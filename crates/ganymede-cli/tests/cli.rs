@@ -669,9 +669,11 @@ fn info_json() {
 #[test]
 fn serve_answers_the_api() {
     let root = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("hello.txt"), "hi").unwrap();
     let mut child = ganymede(&["serve", "--port", "0", "--token", "secret", "--root-dir"])
         .arg(root.path())
+        .env("JUPYTER_RUNTIME_DIR", runtime.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

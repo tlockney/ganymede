@@ -99,8 +99,10 @@ fn ui_serves_the_newest_install_and_logs_in() {
 #[test]
 fn ui_without_install_says_how_to_install() {
     let data = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
     let out = ganymede(&["ui", "--no-browser", "--port", "0"])
         .env("GANYMEDE_DATA_DIR", data.path())
+        .env("JUPYTER_RUNTIME_DIR", runtime.path())
         .output()
         .unwrap();
     assert!(!out.status.success());

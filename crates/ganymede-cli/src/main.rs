@@ -1,6 +1,7 @@
 //! `ganymede`: the command line for the engine. Every subcommand is a thin
 //! layer over `ganymede-engine` (or `ganymede-server` for `serve`).
 
+mod attach;
 mod console;
 mod crash;
 mod grant;
@@ -65,7 +66,7 @@ impl Cli {
     /// `--log-file` apply before the server starts.
     fn serve_args(&self) -> Option<&ganymede_server::serve::ServeArgs> {
         match &self.cmd {
-            Cmd::Serve(a) => Some(a),
+            Cmd::Serve(a) => Some(&a.serve),
             Cmd::Lab {
                 cmd: None, start, ..
             }
@@ -217,13 +218,17 @@ enum Cmd {
     /// Serve ganymede-ui and open it; install and remove its builds.
     ///
     /// ganymede-ui is Ganymede's own notebook app. With no subcommand,
-    /// serves your home directory (or --root-dir) with it and opens it in
-    /// the browser.
+    /// attaches to a running Ganymede server whose root holds the folder,
+    /// or serves your home directory (or --root-dir) with it and opens it
+    /// in the browser.
     /// The subcommands install, list, and remove it.
     #[command(args_conflicts_with_subcommands = true)]
     Ui {
         #[command(subcommand)]
         cmd: Option<ui::UiCmd>,
+        /// Start a dedicated server even when a running Ganymede server covers the target folder.
+        #[arg(long)]
+        own_server: bool,
         #[command(flatten)]
         start: Box<lab_start::StartArgs>,
     },
@@ -238,8 +243,10 @@ enum Cmd {
     /// Serve the Jupyter REST and websocket API.
     ///
     /// Clients such as JupyterLab and VS Code connect to it as a Jupyter
-    /// server.
-    Serve(Box<ganymede_server::serve::ServeArgs>),
+    /// server. If a running Ganymede server of the same version already
+    /// covers the target folder, reports it instead of starting another
+    /// unless `--own-server` is passed.
+    Serve(Box<ServeCmdArgs>),
     /// Show versions and every directory Ganymede uses.
     ///
     /// Prints build details; Jupyter's runtime, config, and data dirs;
@@ -262,6 +269,15 @@ enum Cmd {
     #[cfg(debug_assertions)]
     #[command(hide = true)]
     DebugPanic,
+}
+
+#[derive(Args)]
+struct ServeCmdArgs {
+    /// Start a dedicated server even when a running Ganymede server covers the target folder.
+    #[arg(long)]
+    own_server: bool,
+    #[command(flatten)]
+    serve: ganymede_server::serve::ServeArgs,
 }
 
 #[derive(Subcommand)]
@@ -817,7 +833,11 @@ async fn dispatch(
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Ui { cmd: Some(cmd), .. } => tokio::task::spawn_blocking(move || ui::run(cmd)).await?,
-        Cmd::Ui { cmd: None, start } => {
+        Cmd::Ui {
+            cmd: None,
+            own_server,
+            start,
+        } => {
             let lab_start::StartArgs {
                 no_browser,
                 no_redirect_file,
@@ -828,14 +848,64 @@ async fn dispatch(
                 no_redirect_file,
             };
             let mut cfg = server_cfg.expect("server config prepared for ui");
+            if !own_server {
+                if let Ok(target) = cfg.root_dir.canonicalize() {
+                    match tokio::task::spawn_blocking(move || attach::discover_api(&target, false))
+                        .await?
+                    {
+                        attach::DiscoverOutcome::Attach(server) => {
+                            let (display_url, open_url) = attach::ui_urls(&server);
+                            eprintln!("{}", attach::attached_message("ui", &server));
+                            println!("{display_url}");
+                            if !browser.no_browser {
+                                let redirect = (!browser.no_redirect_file
+                                    && server.token.is_some())
+                                .then(|| attach::write_attach_redirect(server.pid, &open_url))
+                                .flatten();
+                                lab_start::open_browser(&open_url, redirect.as_deref());
+                            }
+                            return Ok(ExitCode::SUCCESS);
+                        }
+                        attach::DiscoverOutcome::None {
+                            mismatched,
+                            mcp_unavailable,
+                        } => {
+                            attach::warn_not_attached("ui", &mismatched, &mcp_unavailable);
+                        }
+                    }
+                }
+            }
             if cfg.static_dir.is_none() {
                 cfg.static_dir = Some(ui::newest()?);
             }
             lab_start::run(cfg, browser, false).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Serve(_) => {
+        Cmd::Serve(args) => {
+            let own_server = args.own_server;
             let cfg = server_cfg.expect("server config prepared for serve");
+            let require_mcp = cfg.mcp_enabled;
+            if !own_server {
+                if let Ok(target) = cfg.root_dir.canonicalize() {
+                    match tokio::task::spawn_blocking(move || {
+                        attach::discover_api(&target, require_mcp)
+                    })
+                    .await?
+                    {
+                        attach::DiscoverOutcome::Attach(server) => {
+                            eprintln!("{}", attach::attached_message("serve", &server));
+                            println!("{}", server.url);
+                            return Ok(ExitCode::SUCCESS);
+                        }
+                        attach::DiscoverOutcome::None {
+                            mismatched,
+                            mcp_unavailable,
+                        } => {
+                            attach::warn_not_attached("serve", &mismatched, &mcp_unavailable);
+                        }
+                    }
+                }
+            }
             // The update check is `check_for_updates`' to turn on (#956);
             // the server only gets a way to make it.
             ganymede_server::serve::run_with(cfg, update::server_startup()).await?;
@@ -1687,7 +1757,7 @@ mod tests {
 
     fn serve_config(cli: Cli) -> ganymede_server::config::Config {
         let args = match cli.cmd {
-            Cmd::Serve(a) => *a,
+            Cmd::Serve(a) => a.serve,
             Cmd::Lab {
                 cmd: None, start, ..
             }
@@ -1697,6 +1767,26 @@ mod tests {
             _ => panic!("not a server command"),
         };
         server_config(args, &cli.kernelspec_root, cli.startup_timeout, cli.quiet).unwrap()
+    }
+
+    #[test]
+    fn own_server_flag_parses_on_serve_ui_and_mcp() {
+        assert!(matches!(
+            parse(&["serve", "--own-server"]).cmd,
+            Cmd::Serve(ref a) if a.own_server
+        ));
+        assert!(matches!(
+            parse(&["ui", "--own-server"]).cmd,
+            Cmd::Ui {
+                own_server: true,
+                cmd: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["mcp", "--own-server"]).cmd,
+            Cmd::Mcp(ref a) if a.own_server
+        ));
     }
 
     #[test]

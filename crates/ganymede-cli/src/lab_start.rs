@@ -60,7 +60,7 @@ pub struct Browser {
 /// `jupyter_server` does, so the token stays out of the opener's argv;
 /// `url` when there is none. A failure is only reported: the URL is on
 /// stdout to open by hand.
-fn open_browser(url: &str, page: Option<&Path>) {
+pub(crate) fn open_browser(url: &str, page: Option<&Path>) {
     let target = browser_target(url, page);
     let opener = if cfg!(target_os = "macos") {
         "open"
