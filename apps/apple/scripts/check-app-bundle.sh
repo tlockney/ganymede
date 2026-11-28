@@ -47,6 +47,21 @@ plutil -lint "$agent" > /dev/null || fail "LaunchAgent plist is not valid"
   fail "LaunchAgent BundleProgram is not Contents/Helpers/ganymede"
 [[ "$(plist "$agent" ProgramArguments:0)" == ganymede && "$(plist "$agent" ProgramArguments:1)" == serve ]] ||
   fail "LaunchAgent ProgramArguments do not start with ganymede serve"
+[[ "$(plist "$agent" ProgramArguments:2)" == --own-server ]] ||
+  fail "LaunchAgent ProgramArguments missing --own-server"
+[[ "$(plist "$agent" ProgramArguments:3)" == --port && "$(plist "$agent" ProgramArguments:4)" == 0 ]] ||
+  fail "LaunchAgent ProgramArguments missing --port 0"
+[[ "$(plist "$agent" ProgramArguments:5)" == --path-from-login-shell ]] ||
+  fail "LaunchAgent ProgramArguments missing --path-from-login-shell"
+[[ "$(plist "$agent" ProgramArguments:6)" == --log-file && "$(plist "$agent" ProgramArguments:7)" == "~/Library/Logs/Ganymede/server.log" ]] ||
+  fail "LaunchAgent ProgramArguments missing --log-file ~/Library/Logs/Ganymede/server.log"
+if [[ -x "$cli" ]]; then
+  serve_help=$("$cli" serve --help) || fail "Contents/Helpers/ganymede serve --help fails"
+  for flag in --own-server --port --path-from-login-shell --log-file; do
+    grep -q -- "$flag" <<< "$serve_help" ||
+      fail "Contents/Helpers/ganymede serve --help does not list LaunchAgent flag $flag"
+  done
+fi
 [[ "$(plist "$agent" RunAtLoad)" == true ]] || fail "LaunchAgent RunAtLoad is not true"
 [[ "$(plist "$agent" KeepAlive)" == true ]] || fail "LaunchAgent KeepAlive is not true"
 [[ "$(plist "$agent" ProcessType)" == Interactive ]] || fail "LaunchAgent ProcessType is not Interactive"

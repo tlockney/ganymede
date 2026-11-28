@@ -618,10 +618,16 @@ Ganymede finds no `ganymede` on its PATH.
 
 Settings › General › **Keep Ganymede running in the background** registers
 a macOS LaunchAgent (`com.ganymede-server.Ganymede.server`) through
-`SMAppService` that runs the app's bundled `ganymede serve --no-browser
---port 0` in the background (`RunAtLoad`, `KeepAlive`, `ProcessType`
-`Interactive`). It is off by default, and the section is hidden in builds
-that do not bundle the command line tool.
+`SMAppService` that runs the app's bundled `ganymede serve --own-server
+--port 0 --path-from-login-shell --log-file
+~/Library/Logs/Ganymede/server.log` in the background (`RunAtLoad`,
+`KeepAlive`, `ProcessType` `Interactive`). Passing `--own-server` keeps
+`launchd` running its own server instead of attaching to an existing
+session, `--path-from-login-shell` gives background kernels your login
+shell's `PATH`, and `--log-file` writes server logs to
+`~/Library/Logs/Ganymede/server.log` (expanding `~/` with `0700` directory
+and `0600` file permissions). It is off by default, and the section is
+hidden in builds that do not bundle the command line tool.
 
 Under the toggle, Settings shows the service status: **Enabled**, **Needs
 approval in System Settings › Login Items** (with an **Open Login Items…**

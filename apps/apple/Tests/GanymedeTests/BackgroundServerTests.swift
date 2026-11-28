@@ -413,11 +413,23 @@ final class BackgroundServerTests: XCTestCase {
         XCTAssertEqual(plist["BundleProgram"] as? String, "Contents/Helpers/ganymede")
         XCTAssertEqual(
             plist["ProgramArguments"] as? [String],
-            ["ganymede", "serve", "--no-browser", "--port", "0"]
+            [
+                "ganymede",
+                "serve",
+                "--own-server",
+                "--port",
+                "0",
+                "--path-from-login-shell",
+                "--log-file",
+                "~/Library/Logs/Ganymede/server.log",
+            ]
         )
         XCTAssertEqual(plist["RunAtLoad"] as? Bool, true)
         XCTAssertEqual(plist["KeepAlive"] as? Bool, true)
         XCTAssertEqual(plist["ProcessType"] as? String, "Interactive")
+        // Logging goes through --log-file so ganymede expands ~/ with 0700/0600 permissions.
+        XCTAssertNil(plist["StandardOutPath"])
+        XCTAssertNil(plist["StandardErrorPath"])
         // Never keep a token or credentials in the plist.
         let args = plist["ProgramArguments"] as? [String] ?? []
         XCTAssertFalse(args.contains { $0.contains("token") })
