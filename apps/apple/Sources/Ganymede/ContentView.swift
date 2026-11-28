@@ -66,16 +66,20 @@ struct ContentView: View {
             return
         }
         let request = target.wrappedValue == nil ? WorkspaceTabs.pending : nil
-        let loaded = WindowTarget.opening(target.wrappedValue, requested: request?.target, root: AppModel.shared.root)
-        // A restored window's machine is checked once, here, before its
-        // first load (#883): the page is loaded with the place the check
-        // finds, as this Mac's own server's window or a machine's, and is
-        // not made again by a check that answers after it. SwiftUI makes a
-        // window's `ContentView` more than once and keeps only the first;
+        let rawLoaded = WindowTarget.opening(target.wrappedValue, requested: request?.target, root: AppModel.shared.root)
+        // A restored window's machine — or a local window when the background
+        // server is enabled (#954) — is checked once, here, before its first
+        // load (#883): the page is loaded with the place the check finds, as
+        // this Mac's own server's window or a machine's, and is not made again
+        // by a check that answers after it. SwiftUI makes a window's
+        // `ContentView` more than once and keeps only the first;
         // `AppModel.verifyThisMacNow` sees that, and checks for the first of
         // them in a turn.
         let model = AppModel.shared
-        if loaded.place.isMachine { model.verifyThisMacNow() }
+        if rawLoaded.place.isMachine || model.backgroundServerStatus == .enabled {
+            model.verifyThisMacNow()
+        }
+        let loaded = model.routeLocalTarget(rawLoaded)
         let place = model.place(for: loaded)
         let initialPage = PageTabState(
             target: target.wrappedValue,
@@ -252,7 +256,7 @@ struct ContentView: View {
         // nothing at launch shows the first itself. Later, so the change
         // to `pending` is not made while views update.
         .onChange(of: model.openRequests.pending, initial: true) { _, pending in
-            guard !pending.isEmpty, activePlace.isThisDevice, activePage != nil else { return }
+            guard !pending.isEmpty, activePlace.isLocalPlace, activePage != nil else { return }
             DispatchQueue.main.async(execute: takeOpenRequests)
         }
         .onAppear(perform: handleWindowAppear)
@@ -803,10 +807,11 @@ struct ContentView: View {
         handoff == nil && tabController.sessions.count == 1 && activePage != nil && activePage?.target == nil
     }
 
-    /// Only this device's windows take the Finder's open requests, and only
+    /// Only this Mac's local windows (embedded or routed through the
+    /// background server, #954) take the Finder's open requests, and only
     /// single blank page windows count as blank (#740, #904).
     private func noteOpenRequests() {
-        if activePlace.isThisDevice && activePage != nil {
+        if activePlace.isLocalPlace && activePage != nil {
             model.openRequests.register(windowID, blank: isBlankWindow)
         } else {
             model.openRequests.unregister(windowID)
@@ -814,23 +819,26 @@ struct ContentView: View {
     }
 
     private func takeOpenRequests() {
-        guard activePlace.isThisDevice, let activePage else { return }
+        guard activePlace.isLocalPlace, let activePage else { return }
         let (shown, others) = model.openRequests.take(blank: isBlankWindow)
         if let shown { show(shown, in: activePage) }
         for other in others {
-            WorkspaceTabs.openOrFocusTab(other, preferredWindow: tabController.hostWindow) { openWindow(value: $0) }
+            WorkspaceTabs.openOrFocusTab(model.routeLocalTarget(other), preferredWindow: tabController.hostWindow) {
+                openWindow(value: $0)
+            }
         }
     }
 
     /// Shows `shown` in `pageTab`: the page loads it.
     private func show(_ shown: WindowTarget, in pageTab: PageTabState) {
+        let routed = model.routeLocalTarget(shown)
         pageTab.show(
-            shown,
+            routed,
             placeResolver: { model.place(for: $0) },
             thisMacRoot: { model.thisMacRoot(for: $0) }
         )
         if pageTab.id == tabController.selectedID {
-            target = shown
+            target = routed
         }
     }
 
@@ -848,11 +856,15 @@ struct ContentView: View {
     /// Terminal and the panel's + ask.
     private var activeWindowTerminal: TerminalTarget? {
         if let activePage {
-            return activePage.windowTerminal(place: activePlace, remotes: model.remotes)
+            return activePage.windowTerminal(
+                place: activePlace, remotes: model.remotes,
+                thisMacRoot: model.thisMacRoot(for: activePlace))
         }
         if let activeEditor {
             return WindowScope(place: activePlace, serverFolder: FolderEntry.serverPath(activeEditor.sidebarRoot))
-                .terminalTarget(notebook: nil, remotes: model.remotes)
+                .terminalTarget(
+                    notebook: nil, remotes: model.remotes,
+                    thisMacRoot: model.thisMacRoot(for: activePlace))
         }
         if let activeTerminal {
             return activeTerminal.target
@@ -916,11 +928,13 @@ struct ContentView: View {
     }
 
     private var tabNewMenuItems: TabNewMenuItems {
-        let machines = model.places.filter { $0.place.isMachine }
+        let machines = model.places.filter { !$0.place.isLocalPlace }
         return TabNewMenuItems(
             machines: machines,
             onNewNotebook: {
-                let nextTarget = WindowTarget.newTab(place: activePlace, folder: activeSidebarRoot, root: model.root)
+                let nextTarget = model.routeLocalTarget(
+                    WindowTarget.newTab(place: activePlace, folder: activeSidebarRoot, root: model.root)
+                )
                 let nextPlace = model.place(for: nextTarget)
                 let nextMachine = nextPlace.machineID.flatMap(model.machineName(_:))
                 tabController.addPageTab(
@@ -932,7 +946,9 @@ struct ContentView: View {
                 )
             },
             onNewConsole: {
-                let localFolder = activePlace.isThisDevice ? activeSidebarRoot : model.root
+                let localFolder = activePlace.isThisDevice
+                    ? activeSidebarRoot
+                    : (model.thisMacRoot(for: activePlace) ?? model.root)
                 let consoleTarget = WindowTarget.console(folder: localFolder, id: UUID())
                 tabController.addPageTab(
                     target: consoleTarget,
@@ -942,7 +958,10 @@ struct ContentView: View {
                 )
             },
             onNewTerminal: {
-                let terminalTarget = activeWindowTerminal ?? .local(folder: activePlace.isThisDevice ? activeSidebarRoot : model.root)
+                let fallbackFolder = activePlace.isThisDevice
+                    ? activeSidebarRoot
+                    : (model.thisMacRoot(for: activePlace) ?? model.root)
+                let terminalTarget = activeWindowTerminal ?? .local(folder: fallbackFolder)
                 tabController.addTerminalTab(target: terminalTarget, sidebarRoot: activeSidebarRoot)
             },
             onOpenMachine: { entry in
@@ -967,10 +986,11 @@ struct ContentView: View {
             target = WindowTarget(opening: URL(fileURLWithPath: path))
         }
         guard let target else { return }
-        let resolvedPlace = model.place(for: target)
+        let routed = model.routeLocalTarget(target)
+        let resolvedPlace = model.place(for: routed)
         let resolvedMachine = resolvedPlace.machineID.flatMap(model.machineName(_:))
         tabController.addPageTab(
-            target: target,
+            target: routed,
             place: resolvedPlace,
             machineName: resolvedMachine,
             thisMacRoot: model.thisMacRoot(for: resolvedPlace)?.path,
@@ -979,7 +999,9 @@ struct ContentView: View {
     }
 
     private func newNotebookFromSidebar(_ serverPath: String) {
-        let nextTarget = WindowTarget.newTab(place: activePlace, folder: activeSidebarRoot, root: model.root)
+        let nextTarget = model.routeLocalTarget(
+            WindowTarget.newTab(place: activePlace, folder: activeSidebarRoot, root: model.root)
+        )
         let resolvedPlace = model.place(for: nextTarget)
         let resolvedMachine = resolvedPlace.machineID.flatMap(model.machineName(_:))
         let id = tabController.addPageTab(
@@ -1148,18 +1170,28 @@ struct ContentView: View {
     }
 
     /// The page asks for a tab (`openTab`): a notebook or data file, or a
-    /// new DuckDB console. The server is rooted at `/` on the Mac.
+    /// new DuckDB console. Local windows resolve paths against their active
+    /// root (embedded `/` or the background server's `root_dir`, #954).
     private func openTab(_ request: TabRequest) {
-        let nextTarget = request.target(root: model.serverRootFolder)
-        WorkspaceTabs.openOrFocusTab(nextTarget, preferredWindow: tabController.hostWindow) {
+        let next: WindowTarget
+        if activePlace.isLocalPlace {
+            let base = request.target(root: model.pageRoot(for: activePlace).url)
+            next = model.routeLocalTarget(base)
+        } else {
+            next = request.target(root: model.serverRootFolder)
+        }
+        WorkspaceTabs.openOrFocusTab(next, preferredWindow: tabController.hostWindow) {
             openWindow(value: $0)
         }
     }
 
-    /// Why this window's loopback server wasn't trusted as This Mac (#887);
-    /// nil for non-loopback servers, this device, and windows upgraded to
-    /// This Mac.
-    private var thisMacNotice: String? { model.thisMacNotice(for: activePlace) }
+    /// Why this window's loopback server wasn't trusted as This Mac (#887),
+    /// or why a local window fell back to the embedded server while the
+    /// background server is enabled (#954); nil for non-loopback servers and
+    /// windows running on a verified This Mac server.
+    private var thisMacNotice: String? {
+        model.thisMacNotice(for: activePlace, target: activePage?.effectiveTarget ?? target)
+    }
 
     /// The active tab content, with the bottom panel under it (#248), and the status
     /// bar under the workspace (#882). The panel stays in the view tree

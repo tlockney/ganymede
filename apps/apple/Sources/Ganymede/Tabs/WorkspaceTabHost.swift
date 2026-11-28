@@ -115,10 +115,11 @@ struct WorkspaceTabHost: View {
 
     private func openTargetInWindow(_ target: WindowTarget, reuseExisting: Bool) -> Bool {
         let model = AppModel.shared
-        let place = model.place(for: target)
+        let routed = model.routeLocalTarget(target)
+        let place = model.place(for: routed)
         let machineName = place.machineID.flatMap(model.machineName(_:))
         controller.addPageTab(
-            target: target,
+            target: routed,
             place: place,
             machineName: machineName,
             thisMacRoot: model.thisMacRoot(for: place)?.path,
@@ -161,7 +162,9 @@ struct WorkspaceTabHost: View {
             ?? controller.activeEditor?.sidebarRoot
             ?? controller.activeTerminal?.sidebarRoot
             ?? model.root
-        let nextTarget = WindowTarget.newTab(place: basePlace, folder: baseFolder, root: model.root)
+        let nextTarget = model.routeLocalTarget(
+            WindowTarget.newTab(place: basePlace, folder: baseFolder, root: model.root)
+        )
         let resolvedPlace = model.place(for: nextTarget)
         let machineName = resolvedPlace.machineID.flatMap(model.machineName(_:))
         let id = controller.addPageTab(

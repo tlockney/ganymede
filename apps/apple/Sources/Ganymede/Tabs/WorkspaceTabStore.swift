@@ -163,9 +163,9 @@ final class PageTabState: Identifiable {
         return HeaderStatus.make(state: page.state, savedOn: names.savedOn, runsOn: names.runsOn)
     }
 
-    func windowTerminal(place: Place, remotes: [Remote]) -> TerminalTarget? {
+    func windowTerminal(place: Place, remotes: [Remote], thisMacRoot: URL? = nil) -> TerminalTarget? {
         WindowScope(place: place, serverFolder: FolderEntry.serverPath(sidebarRoot))
-            .terminalTarget(notebook: page.state.path, remotes: remotes)
+            .terminalTarget(notebook: page.state.path, remotes: remotes, thisMacRoot: thisMacRoot)
     }
 
     func descriptor(place: Place, machineName: String?) -> WorkspaceTabDescriptor {
