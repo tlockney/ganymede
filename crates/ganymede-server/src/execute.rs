@@ -230,6 +230,8 @@ impl RoomCmd {
 struct Batch {
     kernels: Arc<KernelManager>,
     kernel_id: String,
+    notebook: Option<String>,
+    run_by: String,
     cells: Vec<Queued>,
     finished: Option<oneshot::Sender<BatchEnd>>,
 }
@@ -376,7 +378,12 @@ impl RoomExec {
         self.pending == 0
     }
 
-    pub(crate) fn handle(&mut self, room: &mut Room, cmd: RoomCmd) -> Effects {
+    pub(crate) fn handle(
+        &mut self,
+        room: &mut Room,
+        notebook: Option<&str>,
+        cmd: RoomCmd,
+    ) -> Effects {
         match cmd {
             RoomCmd::Enqueue {
                 kernels,
@@ -411,6 +418,8 @@ impl RoomExec {
                 let _ = worker.send(Batch {
                     kernels,
                     kernel_id,
+                    notebook: notebook.map(str::to_string),
+                    run_by: by,
                     cells: queued,
                     finished,
                 });
@@ -626,6 +635,8 @@ async fn run_worker(room: mpsc::UnboundedSender<Cmd>, mut rx: mpsc::UnboundedRec
                     &room,
                     &batch.kernels,
                     &batch.kernel_id,
+                    batch.notebook.as_deref(),
+                    &batch.run_by,
                     cell_id.clone(),
                     guard,
                 )
@@ -736,11 +747,14 @@ impl Run {
 
     /// Run one cell, asking the room for its source now. With a `guard`
     /// that the source no longer matches, the cell is not run (#943).
+    #[allow(clippy::too_many_arguments)]
     async fn cell(
         &mut self,
         room: &mpsc::UnboundedSender<Cmd>,
         kernels: &KernelManager,
         kernel_id: &str,
+        notebook: Option<&str>,
+        run_by: &str,
         cell_id: String,
         guard: Option<String>,
     ) -> CellEnd {
@@ -779,63 +793,31 @@ impl Run {
         let index = self.cells.len() - 1;
         kernel.touch();
 
-        let mut count: Option<i64> = None;
-        let ids = self.ids.clone();
-        let counts = self.counts.clone();
-        let mut live = LiveOutputs::default();
-        let mut handler = |event: Event<'_>| {
-            if let Event::Output {
-                msg,
-                changed,
-                cells,
-                ..
-            } = event
-            {
-                let msg_type = msg.msg_type();
-                if msg_type == "execute_input" {
-                    count = msg.content["execution_count"].as_i64();
-                }
-                let clear = msg_type == "clear_output";
-                if clear {
-                    live.cleared();
-                }
-                let display = msg.content["transient"]["display_id"].is_string();
-                for &i in changed {
-                    let (Some(Cell::Code(c)), Some(id)) = (cells.get(i), ids.get(i)) else {
-                        continue;
-                    };
-                    if id.is_empty() {
-                        continue;
-                    }
-                    if i == index {
-                        if let Some(from) = live.next(clear, display, c.outputs.len()) {
-                            let outputs = live_outputs(&c.outputs[from..]);
-                            if !outputs.is_empty() {
-                                let _ = room.send(Cmd::Exec(RoomCmd::Append {
-                                    cell_id: id.clone(),
-                                    outputs,
-                                }));
-                            }
-                            continue;
-                        }
-                    }
-                    let outputs = live_outputs(&c.outputs);
-                    // An update to an earlier cell (`update_display`) changes
-                    // an output in place, so the count is the one it shows.
-                    let only_if = (i != index)
-                        .then(|| (outputs.len() as u32, counts.get(i).copied().flatten()));
-                    let _ = room.send(Cmd::Exec(RoomCmd::Outputs {
-                        cell_id: id.clone(),
-                        outputs,
-                        only_if,
-                    }));
-                }
-            }
+        let mut handler = RoomCellHandler {
+            room,
+            kernel: kernel.clone(),
+            notebook: notebook.map(str::to_string),
+            cell_id: cell_id.clone(),
+            run_by: run_by.to_string(),
+            index,
+            ids: self.ids.clone(),
+            counts: self.counts.clone(),
+            count: None,
+            live: LiveOutputs::default(),
+            msg_id: None,
         };
         let status = self
             .run
             .execute_cell_with(&kernel.session(), &mut self.cells, index, &mut handler)
             .await;
+        let count = handler.count;
+        if let Err(e) = &status {
+            if !matches!(e, ganymede_exec::Error::CellTimeout { .. }) {
+                if let Some(msg_id) = handler.msg_id.as_deref() {
+                    kernel.finish_execution(msg_id, ganymede_api::ExecutionStatus::Error);
+                }
+            }
+        }
         kernel.touch();
         self.counts[index] = count;
         let outputs = match &self.cells[index] {
@@ -864,6 +846,92 @@ impl Run {
             CellEnd::Ok
         } else {
             CellEnd::Failed
+        }
+    }
+}
+
+struct RoomCellHandler<'a> {
+    room: &'a mpsc::UnboundedSender<Cmd>,
+    kernel: Arc<ganymede_api::RunningKernel>,
+    notebook: Option<String>,
+    cell_id: String,
+    run_by: String,
+    index: usize,
+    ids: Vec<String>,
+    counts: Vec<Option<i64>>,
+    count: Option<i64>,
+    live: LiveOutputs,
+    msg_id: Option<String>,
+}
+
+impl ganymede_exec::NotebookHandler for RoomCellHandler<'_> {
+    fn on_request(&mut self, _index: usize, msg_id: &str) {
+        self.msg_id = Some(msg_id.to_string());
+        self.kernel.record_execution_start(
+            msg_id,
+            self.notebook.clone(),
+            Some(self.cell_id.clone()),
+            Some(self.run_by.clone()),
+        );
+    }
+
+    fn on_reply(
+        &mut self,
+        _index: usize,
+        msg_id: &str,
+        reply: &ganymede_kernel_host::protocol::Message,
+    ) {
+        self.kernel
+            .finish_execution(msg_id, ganymede_api::executions::status_from_reply(reply));
+    }
+
+    fn on_event(&mut self, event: Event<'_>) {
+        if let Event::Output {
+            msg,
+            changed,
+            cells,
+            ..
+        } = event
+        {
+            let msg_type = msg.msg_type();
+            if msg_type == "execute_input" {
+                self.count = msg.content["execution_count"].as_i64();
+            }
+            let clear = msg_type == "clear_output";
+            if clear {
+                self.live.cleared();
+            }
+            let display = msg.content["transient"]["display_id"].is_string();
+            for &i in changed {
+                let (Some(Cell::Code(c)), Some(id)) = (cells.get(i), self.ids.get(i)) else {
+                    continue;
+                };
+                if id.is_empty() {
+                    continue;
+                }
+                if i == self.index {
+                    if let Some(from) = self.live.next(clear, display, c.outputs.len()) {
+                        let outputs = live_outputs(&c.outputs[from..]);
+                        if !outputs.is_empty() {
+                            let _ = self.room.send(Cmd::Exec(RoomCmd::Append {
+                                cell_id: id.clone(),
+                                outputs,
+                            }));
+                        }
+                        continue;
+                    }
+                }
+                let outputs = live_outputs(&c.outputs);
+                // An update to an earlier cell (`update_display`) changes
+                // an output in place, so the count is the one it shows.
+                let only_if = (i != self.index)
+                    .then(|| (outputs.len() as u32, self.counts.get(i).copied().flatten()));
+                let _ = self.room.send(Cmd::Exec(RoomCmd::Outputs {
+                    cell_id: id.clone(),
+                    outputs,
+                    only_if,
+                }));
+            }
         }
     }
 }

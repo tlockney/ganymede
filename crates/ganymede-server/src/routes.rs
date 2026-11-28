@@ -96,6 +96,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/kernels/{id}/channels", get(crate::ws::channels))
         .route("/api/kernels/{id}/log", get(kernel_log))
+        .route("/api/kernels/{id}/executions", get(kernel_executions))
+        .route("/api/executions", get(list_executions))
         .route("/api/metrics/v1", get(crate::metrics::server))
         .route(
             "/api/metrics/v1/kernel_usage/get_usage/{id}",
@@ -1048,6 +1050,39 @@ async fn kernel_log(
         .unwrap_or(KERNEL_LOG_DEFAULT_LINES)
         .min(ganymede_api::kernel_log::LOG_LINES);
     Ok(Json(s.kernels.log(&id, q.after, lines)?))
+}
+
+#[derive(Deserialize)]
+struct ExecutionsQuery {
+    limit: Option<usize>,
+}
+
+/// A Ganymede extension: recent executions for one kernel, newest first
+/// (404 when the kernel is unknown or shut down). Jupyter Server has no
+/// such route.
+async fn kernel_executions(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<ExecutionsQuery>,
+) -> HttpResult<Json<Vec<ganymede_api::KernelExecution>>> {
+    let limit = q
+        .limit
+        .unwrap_or(ganymede_api::executions::EXECUTION_HISTORY_LIMIT)
+        .min(ganymede_api::executions::EXECUTION_HISTORY_LIMIT);
+    Ok(Json(s.kernels.kernel_executions(&id, limit)?))
+}
+
+/// A Ganymede extension: recent executions across all running kernels,
+/// newest first. Jupyter Server has no such route.
+async fn list_executions(
+    State(s): State<AppState>,
+    Query(q): Query<ExecutionsQuery>,
+) -> Json<Vec<ganymede_api::KernelExecution>> {
+    let limit = q
+        .limit
+        .unwrap_or(ganymede_api::executions::DEFAULT_EXECUTIONS_LIMIT)
+        .min(ganymede_api::executions::MAX_EXECUTIONS_LIMIT);
+    Json(s.kernels.executions(limit))
 }
 
 async fn delete_kernel(

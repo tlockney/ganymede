@@ -458,6 +458,69 @@ a page ends before `last_seq`, ask again. A kernel the
 server runs no process for, an in-process one or one on a gateway, gets
 `{"kernel_id": ..., "lines": [], "last_seq": 0, "reason": "no_process"}`.
 
+## List recent executions
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+These routes are Ganymede extensions (`jupyter_server` answers them 404,
+while `/api/kernels` keeps `jupyter_server`'s exact response shape). Each
+running kernel keeps a bounded ring buffer of its last 50 executions —
+whether started over the kernel websocket, through
+`/api/kernels/{id}/execute`, via MCP, or via `/api/notebooks/run`. Both
+routes need the token, as the other API routes do.
+
+One kernel's recent executions, newest first (404 when the kernel is
+unknown or has shut down):
+
+```http
+GET /api/kernels/5b140482-3d46-486f-8a0c-637e047675f2/executions
+```
+
+```json
+[
+  {
+    "execution_id": "req-2",
+    "kernel_id": "5b140482-3d46-486f-8a0c-637e047675f2",
+    "notebook": "reports/package-stats.ipynb",
+    "cell_id": "cell-2",
+    "run_by": "claude-code",
+    "started_at": "2026-11-28T17:10:04.120411Z",
+    "finished_at": null,
+    "status": "running"
+  },
+  {
+    "execution_id": "req-1",
+    "kernel_id": "5b140482-3d46-486f-8a0c-637e047675f2",
+    "notebook": "reports/package-stats.ipynb",
+    "cell_id": "cell-1",
+    "run_by": "demo",
+    "started_at": "2026-11-28T17:10:01.004819Z",
+    "finished_at": "2026-11-28T17:10:01.215092Z",
+    "status": "ok"
+  }
+]
+```
+
+Recent executions across every running kernel, newest first:
+
+```http
+GET /api/executions?limit=25
+```
+
+- `status` is `running`, `ok`, `error`, or `aborted`. While `running`,
+  `finished_at` is `null`.
+- `notebook`, `cell_id`, and `run_by` are `null` when unknown. On the
+  websocket, `cell_id` comes from `metadata.cellId` (or
+  `metadata.cell_id`), `notebook` from the kernel's session, and `run_by`
+  from the caller's tailnet login or `header.username`.
+- `?limit=` caps the number of returned records (up to 50 on
+  `/api/kernels/{id}/executions`; default 50 and up to 500 on
+  `/api/executions`).
+- When a kernel shuts down or dies and leaves the server, its execution
+  history is dropped with it so memory stays bounded.
+
 ## Run a notebook
 
 Ganymede's own route: the notebook runs top to bottom in a fresh kernel
@@ -574,7 +637,9 @@ What `ganymede serve` answers, beyond the examples above:
   `jupyter-server-documents`' `/api/kernels/{id}/execute`, with Ganymede's
   `wait`, room-source and `by` (who runs the cells) extensions
   ([Live editing and document rooms](rooms.md)); `jupyter-resource-usage`'s `/api/metrics/v1`.
-- Ganymede's own: `/api/kernels/{id}/log`, `/api/notebooks/run`
+- Ganymede's own: `/api/kernels/{id}/log`, `/api/kernels/{id}/executions`
+  and `/api/executions` ([List recent executions](#list-recent-executions)),
+  `/api/notebooks/run`
   ([Run a notebook](#run-a-notebook),
   [Parameters and named results](reference.md#parameters-and-named-results)),
   `/api/update` ([Check for a newer release](#check-for-a-newer-release)),

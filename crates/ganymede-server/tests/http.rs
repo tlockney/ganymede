@@ -12893,3 +12893,523 @@ mod update {
         );
     }
 }
+
+mod execution_history_tests {
+    use super::*;
+    use ganymede_api::executions::EXECUTION_HISTORY_LIMIT;
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as TMsg};
+
+    #[tokio::test]
+    async fn auth_404_and_kernels_backwards_compatibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = build_router(state(dir.path()));
+        let t = Some(TOKEN);
+
+        // Auth is required on both endpoints.
+        assert_eq!(
+            call(&app, "GET", "/api/executions", None, None).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(&app, "GET", "/api/executions", None, Some("wrong"))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(&app, "GET", "/api/kernels/nope/executions", None, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+
+        // Empty list across running kernels; 404 for unknown kernel.
+        let (st, v) = call(&app, "GET", "/api/executions", None, t).await;
+        assert_eq!((st, v), (StatusCode::OK, json!([])));
+        assert_eq!(
+            call(&app, "GET", "/api/kernels/nope/executions", None, t)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Standard /api/kernels response stays 100% compatible with jupyter_server.
+        let (st, k) = call(
+            &app,
+            "POST",
+            "/api/kernels",
+            Some(json!({"name": "fake"})),
+            t,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let id = k["id"].as_str().unwrap().to_string();
+        let (st, kernels) = call(&app, "GET", "/api/kernels", None, t).await;
+        assert_eq!(st, StatusCode::OK);
+        let mut keys: Vec<&str> = kernels[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "connections",
+                "execution_state",
+                "id",
+                "last_activity",
+                "name"
+            ]
+        );
+        let (st, execs) = call(
+            &app,
+            "GET",
+            &format!("/api/kernels/{id}/executions"),
+            None,
+            t,
+        )
+        .await;
+        assert_eq!((st, execs), (StatusCode::OK, json!([])));
+    }
+
+    #[tokio::test]
+    async fn websocket_transitions_attribution_abort_and_shutdown_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let kernels = st.kernels.clone();
+        let app = build_router(st);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve_app = app.clone();
+        tokio::spawn(async move { axum::serve(listener, serve_app).await.unwrap() });
+        let t = Some(TOKEN);
+
+        let (s, sess) = call(
+            &app,
+            "POST",
+            "/api/sessions",
+            Some(json!({"path": "demo.ipynb", "type": "notebook", "kernel": {"name": "fake"}})),
+            t,
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{sess}");
+        let kid = sess["kernel"]["id"].as_str().unwrap().to_string();
+        kernels.wait_started(&kid).await.unwrap();
+
+        let mut req = format!("ws://{addr}/api/kernels/{kid}/channels?session_id=s1")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert("Sec-WebSocket-Protocol", v1::SUBPROTOCOL.parse().unwrap());
+        req.headers_mut()
+            .insert("Authorization", format!("token {TOKEN}").parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+
+        // 1. Slow cell: observe running (finished_at == null) -> ok.
+        let mut slow = Message::new(
+            "execute_request",
+            "ws-sess",
+            "alice",
+            &ExecuteRequest::new("sleep 250"),
+        );
+        slow.metadata.insert("cellId".into(), json!("cell-slow"));
+        ws.send(TMsg::Binary(
+            v1::encode(Channel::Shell, &slow).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+
+        let running_entry = {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                let (code, body) = call(
+                    &app,
+                    "GET",
+                    &format!("/api/kernels/{kid}/executions"),
+                    None,
+                    t,
+                )
+                .await;
+                assert_eq!(code, StatusCode::OK);
+                if let Some(first) = body.as_array().and_then(|a| a.first()) {
+                    if first["execution_id"] == slow.msg_id() {
+                        break first.clone();
+                    }
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for running execution"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        assert_eq!(running_entry["status"], "running");
+        assert!(running_entry["finished_at"].is_null());
+        assert_eq!(running_entry["kernel_id"], kid);
+        assert_eq!(running_entry["notebook"], "demo.ipynb");
+        assert_eq!(running_entry["cell_id"], "cell-slow");
+        assert_eq!(running_entry["run_by"], "alice");
+        assert!(running_entry["started_at"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .is_ok());
+
+        // Wait for slow execute_reply.
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let TMsg::Binary(b) = frame else { continue };
+            let (ch, msg) = v1::decode(&b).unwrap();
+            if ch == Channel::Shell
+                && msg.msg_type() == "execute_reply"
+                && msg.parent_id() == Some(slow.msg_id())
+            {
+                break;
+            }
+        }
+        let (_, body) = call(
+            &app,
+            "GET",
+            &format!("/api/kernels/{kid}/executions"),
+            None,
+            t,
+        )
+        .await;
+        assert_eq!(body[0]["status"], "ok");
+        assert!(body[0]["finished_at"].is_string());
+
+        // 2. Normal cell error (`raise`) -> status: error.
+        let mut fail = Message::new(
+            "execute_request",
+            "ws-sess",
+            "alice",
+            &ExecuteRequest::new("raise"),
+        );
+        fail.metadata.insert("cell_id".into(), json!("cell-err"));
+        ws.send(TMsg::Binary(
+            v1::encode(Channel::Shell, &fail).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let TMsg::Binary(b) = frame else { continue };
+            let (ch, msg) = v1::decode(&b).unwrap();
+            if ch == Channel::Shell
+                && msg.msg_type() == "execute_reply"
+                && msg.parent_id() == Some(fail.msg_id())
+            {
+                break;
+            }
+        }
+
+        // 3. Crash while another request is queued (`die` + `after`) ->
+        // running cell ends in `error`, queued cell ends in `aborted`.
+        let mut crash = Message::new(
+            "execute_request",
+            "ws-sess",
+            "alice",
+            &ExecuteRequest::new("die"),
+        );
+        crash.metadata.insert("cellId".into(), json!("cell-crash"));
+        let mut queued = Message::new(
+            "execute_request",
+            "ws-sess",
+            "alice",
+            &ExecuteRequest::new("after"),
+        );
+        queued
+            .metadata
+            .insert("cellId".into(), json!("cell-aborted"));
+
+        for m in [&crash, &queued] {
+            ws.send(TMsg::Binary(v1::encode(Channel::Shell, m).unwrap().into()))
+                .await
+                .unwrap();
+        }
+        let mut got_crash = false;
+        let mut got_aborted = false;
+        while !(got_crash && got_aborted) {
+            let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let TMsg::Binary(b) = frame else { continue };
+            let (ch, msg) = v1::decode(&b).unwrap();
+            if ch == Channel::Shell && msg.msg_type() == "execute_reply" {
+                if msg.parent_id() == Some(crash.msg_id()) {
+                    got_crash = true;
+                } else if msg.parent_id() == Some(queued.msg_id()) {
+                    got_aborted = true;
+                }
+            }
+        }
+
+        let (code, body) = call(
+            &app,
+            "GET",
+            &format!("/api/kernels/{kid}/executions"),
+            None,
+            t,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let list = body.as_array().unwrap();
+        assert_eq!(list.len(), 4);
+        // Newest first.
+        assert_eq!(
+            (list[0]["cell_id"].as_str(), list[0]["status"].as_str()),
+            (Some("cell-aborted"), Some("aborted"))
+        );
+        assert_eq!(
+            (list[1]["cell_id"].as_str(), list[1]["status"].as_str()),
+            (Some("cell-crash"), Some("error"))
+        );
+        assert_eq!(
+            (list[2]["cell_id"].as_str(), list[2]["status"].as_str()),
+            (Some("cell-err"), Some("error"))
+        );
+        assert_eq!(
+            (list[3]["cell_id"].as_str(), list[3]["status"].as_str()),
+            (Some("cell-slow"), Some("ok"))
+        );
+        assert!(list.iter().all(|e| e["finished_at"].is_string()));
+
+        // 3. Kernel shutdown cleans up history and returns 404.
+        assert_eq!(
+            call(&app, "DELETE", &format!("/api/kernels/{kid}"), None, t)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            call(
+                &app,
+                "GET",
+                &format!("/api/kernels/{kid}/executions"),
+                None,
+                t
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let (code, global) = call(&app, "GET", "/api/executions", None, t).await;
+        assert_eq!((code, global), (StatusCode::OK, json!([])));
+    }
+
+    #[tokio::test]
+    async fn room_execute_and_mcp_record_attribution() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = mcp_app(dir.path());
+        let t = Some(TOKEN);
+
+        let nb = json!({
+            "cells": [
+                code_cell(Some("c1"), "hello", &[]),
+                code_cell(Some("c2"), "raise", &[])
+            ],
+            "metadata": {"kernelspec": {"name": "fake", "display_name": "Fake"}},
+            "nbformat": 4,
+            "nbformat_minor": 5
+        });
+        std::fs::write(dir.path().join("m.ipynb"), nb.to_string()).unwrap();
+
+        // Open notebook via MCP (creates session + kernel) and run both a recorded
+        // cell (room execution path) and a scratch cell (direct MCP path).
+        let sid = mcp_connect(&app, "Claude Test").await;
+        mcp_tool(&app, &sid, "notebook_open", json!({"path": "m.ipynb"})).await;
+
+        let (_, kernels) = call(&app, "GET", "/api/kernels", None, t).await;
+        let kid = kernels[0]["id"].as_str().unwrap().to_string();
+
+        // 1. Direct room execute via REST with explicit `by`.
+        let (st, fid) = call(&app, "POST", "/api/fileid/index?path=m.ipynb", None, t).await;
+        assert_eq!(st, StatusCode::OK, "{fid}");
+        let doc_id = format!("json:notebook:{}", fid["id"].as_str().unwrap());
+        let (st, res) = call(
+            &app,
+            "POST",
+            &format!("/api/kernels/{kid}/execute"),
+            Some(json!({
+                "document_id": doc_id,
+                "cells": [{"cell_id": "c1"}],
+                "by": "room-runner",
+                "wait": 5
+            })),
+            t,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+
+        // 2. MCP cell_run on an erroring cell (through room).
+        mcp_tool(
+            &app,
+            &sid,
+            "cell_edit",
+            json!({"id": "c2", "source": "raise", "run": true}),
+        )
+        .await;
+
+        // 3. MCP scratch run (`record: false`, direct execution).
+        mcp_tool(
+            &app,
+            &sid,
+            "cell_run",
+            json!({"source": "scratch-ok", "record": false}),
+        )
+        .await;
+
+        let (st, body) = call(
+            &app,
+            "GET",
+            &format!("/api/kernels/{kid}/executions"),
+            None,
+            t,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let list = body.as_array().unwrap();
+        assert_eq!(list.len(), 3, "{body:#}");
+
+        // Newest first: scratch -> MCP c2 (error) -> REST room c1 (ok).
+        assert_eq!(list[0]["notebook"], "m.ipynb");
+        assert!(list[0]["cell_id"].is_null());
+        assert_eq!(list[0]["run_by"], "Claude Test");
+        assert_eq!(list[0]["status"], "ok");
+        assert!(list[0]["finished_at"].is_string());
+
+        assert_eq!(list[1]["notebook"], "m.ipynb");
+        assert_eq!(list[1]["cell_id"], "c2");
+        assert_eq!(list[1]["run_by"], "Claude Test");
+        assert_eq!(list[1]["status"], "error");
+        assert!(list[1]["finished_at"].is_string());
+
+        assert_eq!(list[2]["notebook"], "m.ipynb");
+        assert_eq!(list[2]["cell_id"], "c1");
+        assert_eq!(list[2]["run_by"], "room-runner");
+        assert_eq!(list[2]["status"], "ok");
+        assert!(list[2]["finished_at"].is_string());
+    }
+
+    #[tokio::test]
+    async fn ring_buffer_cap_and_cross_kernel_ordering_with_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let kernels = st.kernels.clone();
+        let app = build_router(st);
+        let t = Some(TOKEN);
+
+        let k1 = kernels.start(Some("fake"), None).await.unwrap();
+        let k2 = kernels.start(Some("fake"), None).await.unwrap();
+        kernels.wait_started(&k1.id).await.unwrap();
+        kernels.wait_started(&k2.id).await.unwrap();
+
+        // Run >50 executions on k1 via ClientConnection.
+        let total_k1 = EXECUTION_HISTORY_LIMIT + 7;
+        let mut c1 = kernels.connect_client(&k1.id).unwrap();
+        for i in 0..total_k1 {
+            let mut m = Message::new(
+                "execute_request",
+                "s1",
+                "u1",
+                &ExecuteRequest::new(format!("v{i}")),
+            );
+            m.header.msg_id = format!("k1-{i}");
+            c1.send(Channel::Shell, m).await.unwrap();
+            loop {
+                let (ch, reply) = c1.recv().await.unwrap();
+                if ch == Channel::Shell && reply.msg_type() == "execute_reply" {
+                    break;
+                }
+            }
+        }
+
+        // Run 2 executions on k2 afterwards.
+        let mut c2 = kernels.connect_client(&k2.id).unwrap();
+        for i in 0..2 {
+            let mut m = Message::new(
+                "execute_request",
+                "s2",
+                "u2",
+                &ExecuteRequest::new(format!("w{i}")),
+            );
+            m.header.msg_id = format!("k2-{i}");
+            c2.send(Channel::Shell, m).await.unwrap();
+            loop {
+                let (ch, reply) = c2.recv().await.unwrap();
+                if ch == Channel::Shell && reply.msg_type() == "execute_reply" {
+                    break;
+                }
+            }
+        }
+
+        // Ring buffer cap keeps only newest 50 on k1.
+        let (code, k1_execs) = call(
+            &app,
+            "GET",
+            &format!("/api/kernels/{}/executions", k1.id),
+            None,
+            t,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let arr = k1_execs.as_array().unwrap();
+        assert_eq!(arr.len(), EXECUTION_HISTORY_LIMIT);
+        assert_eq!(arr[0]["execution_id"], format!("k1-{}", total_k1 - 1));
+        assert_eq!(
+            arr[EXECUTION_HISTORY_LIMIT - 1]["execution_id"],
+            format!("k1-{}", total_k1 - EXECUTION_HISTORY_LIMIT)
+        );
+
+        // Per-kernel ?limit= is respected.
+        let (_, limited_k1) = call(
+            &app,
+            "GET",
+            &format!("/api/kernels/{}/executions?limit=4", k1.id),
+            None,
+            t,
+        )
+        .await;
+        assert_eq!(limited_k1.as_array().unwrap().len(), 4);
+
+        // Cross-kernel /api/executions returns newest first across running kernels.
+        let (code, top3) = call(&app, "GET", "/api/executions?limit=3", None, t).await;
+        assert_eq!(code, StatusCode::OK);
+        let ids: Vec<&str> = top3
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["execution_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["k2-1", "k2-0", &format!("k1-{}", total_k1 - 1)]);
+
+        // Huge ?limit= is safely clamped (returns all 52 buffered across k1 + k2).
+        let (code, all) = call(&app, "GET", "/api/executions?limit=999999", None, t).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(all.as_array().unwrap().len(), EXECUTION_HISTORY_LIMIT + 2);
+
+        // Shutting down k1 drops its records from /api/executions immediately.
+        kernels.shutdown(&k1.id).await.unwrap();
+        let (code, after_shutdown) = call(&app, "GET", "/api/executions", None, t).await;
+        assert_eq!(code, StatusCode::OK);
+        let ids: Vec<&str> = after_shutdown
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["execution_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["k2-1", "k2-0"]);
+    }
+}

@@ -157,6 +157,11 @@ pub enum Event<'a> {
 /// Receives one execution's messages as they arrive.
 #[async_trait::async_trait]
 pub trait Handler: Send {
+    /// Called with the outgoing `execute_request`'s `msg_id` right before it is
+    /// sent to the kernel.
+    fn on_request(&mut self, _msg_id: &str) {}
+    /// Called with the `execute_reply` message once the execution completes.
+    fn on_reply(&mut self, _msg_id: &str, _reply: &Message) {}
     /// Every iopub message for the request except `status`: streams,
     /// displays, results, errors, clears, comms.
     fn on_iopub(&mut self, _msg: &Message) {}
@@ -186,6 +191,11 @@ impl Handler for NoHandler {}
 #[async_trait::async_trait]
 pub trait NotebookHandler: Send {
     fn on_event(&mut self, _event: Event<'_>) {}
+    /// Called with cell `index`'s outgoing `execute_request` `msg_id` right
+    /// before it is sent to the kernel.
+    fn on_request(&mut self, _index: usize, _msg_id: &str) {}
+    /// Called with cell `index`'s `execute_reply` once the execution completes.
+    fn on_reply(&mut self, _index: usize, _msg_id: &str, _reply: &Message) {}
     /// The kernel took up cell `index`'s request (see [`Handler::on_busy`]).
     fn on_busy(&mut self, _index: usize) {}
     /// Cell `index` asked for input, which [`Options::allow_stdin`]
@@ -216,6 +226,7 @@ pub async fn execute_streaming(
 ) -> ganymede_kernel_host::Result<Execution> {
     let msg = session.message("execute_request", &req);
     let id = msg.header.msg_id.clone();
+    handler.on_request(&id);
     // Subscribe before sending so nothing is missed.
     let mut sub = session.subscribe();
     // Set once the request is polled, which records it in the session:
@@ -309,6 +320,7 @@ pub async fn execute_streaming(
             handler.on_iopub(m);
         }
     }
+    handler.on_reply(&id, &exec.reply);
     Ok(exec)
 }
 
@@ -804,6 +816,14 @@ struct CellHandler<'a> {
 
 #[async_trait::async_trait]
 impl Handler for CellHandler<'_> {
+    fn on_request(&mut self, msg_id: &str) {
+        self.handler.on_request(self.index, msg_id);
+    }
+
+    fn on_reply(&mut self, msg_id: &str, reply: &Message) {
+        self.handler.on_reply(self.index, msg_id, reply);
+    }
+
     fn on_iopub(&mut self, msg: &Message) {
         let changed = self
             .run

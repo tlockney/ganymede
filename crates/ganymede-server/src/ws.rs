@@ -24,18 +24,22 @@ pub async fn channels(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<ChannelsQuery>,
+    user: Option<axum::Extension<crate::auth::TailnetUser>>,
     headers: HeaderMap,
 ) -> Response {
     if !origin_allowed(&state, &headers) {
         return HttpError(403, "origin not allowed".into()).into_response();
     }
-    let client = match state
+    let mut client = match state
         .kernels
         .connect_client_as(&id, query.session_id.as_deref())
     {
         Ok(c) => c,
         Err(e) => return HttpError::from(e).into_response(),
     };
+    if let Some(axum::Extension(crate::auth::TailnetUser(name))) = user {
+        client.set_actor(Some(name));
+    }
     ws.protocols([v1::SUBPROTOCOL])
         .on_upgrade(move |socket| run(socket, client))
 }

@@ -6,12 +6,14 @@
 //! to routes and frames; an in-app bridge can call them directly.
 
 pub mod bridge;
+pub mod executions;
 pub mod kernel_log;
 pub mod kernels;
 pub mod models;
 pub mod sessions;
 
 pub use bridge::ClientConnection;
+pub use executions::{ExecutionStatus, KernelExecution};
 pub use kernel_log::{KernelLogLine, KernelLogModel};
 #[cfg(feature = "zmq")]
 pub use kernels::ZmqTransportFactory;

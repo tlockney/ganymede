@@ -85,10 +85,12 @@ impl Drop for KernelGuard {
 
 pub async fn run(
     State(state): State<AppState>,
+    user: Option<axum::Extension<crate::auth::TailnetUser>>,
     LenientJson(body): LenientJson<RunBody>,
 ) -> Result<Json<Value>, HttpError> {
     let request = RunRequest::parse(body).map_err(bad)?;
-    run_notebook(&state, &request, Vec::new())
+    let run_by = user.map(|axum::Extension(u)| u.0);
+    run_notebook_as(&state, &request, Vec::new(), run_by)
         .await
         .map(Json)
         .map_err(|e| HttpError(e.status, e.message))
@@ -170,7 +172,16 @@ pub const NOTEBOOK_ENV: &str = "GANYMEDE_HOST_NOTEBOOK";
 pub async fn run_notebook(
     state: &AppState,
     request: &RunRequest,
+    env: Vec<(String, String)>,
+) -> Result<Value, RunError> {
+    run_notebook_as(state, request, env, None).await
+}
+
+async fn run_notebook_as(
+    state: &AppState,
+    request: &RunRequest,
     mut env: Vec<(String, String)>,
+    run_by: Option<String>,
 ) -> Result<Value, RunError> {
     let path = &request.path;
     let params = params_env(&request.params).map_err(|e| RunError {
@@ -261,20 +272,62 @@ pub async fn run_notebook(
             // `e` says which kernel and, when its boot failed, why.
             return Err(format!("{kernel_name}: {}", e.message));
         }
-        let session = state
-            .kernels
-            .get(&model.id)
-            .map_err(|e| e.message)?
-            .session();
-        let mut on_event = |e: Event<'_>| {
-            if let Event::CellStarted { index, .. } = e {
-                ran.insert(index);
+        let kernel = state.kernels.get(&model.id).map_err(|e| e.message)?;
+        let session = kernel.session();
+        struct RunHandler<'a> {
+            ran: &'a mut BTreeSet<usize>,
+            kernel: Arc<ganymede_api::RunningKernel>,
+            notebook: String,
+            run_by: Option<String>,
+            current_cell_id: Option<String>,
+            msg_id: Option<String>,
+        }
+        impl ganymede_exec::NotebookHandler for RunHandler<'_> {
+            fn on_event(&mut self, e: Event<'_>) {
+                if let Event::CellStarted { index, cell } = e {
+                    self.ran.insert(index);
+                    self.current_cell_id = cell.id.clone();
+                }
             }
+
+            fn on_request(&mut self, _index: usize, msg_id: &str) {
+                self.msg_id = Some(msg_id.to_string());
+                self.kernel.record_execution_start(
+                    msg_id,
+                    Some(self.notebook.clone()),
+                    self.current_cell_id.clone(),
+                    self.run_by.clone(),
+                );
+            }
+
+            fn on_reply(
+                &mut self,
+                _index: usize,
+                msg_id: &str,
+                reply: &ganymede_kernel_host::protocol::Message,
+            ) {
+                self.kernel
+                    .finish_execution(msg_id, ganymede_api::executions::status_from_reply(reply));
+            }
+        }
+        let mut handler = RunHandler {
+            ran: &mut ran,
+            kernel: kernel.clone(),
+            notebook: path.to_string(),
+            run_by,
+            current_cell_id: None,
+            msg_id: None,
         };
-        ganymede_exec::execute_notebook_with(&session, &mut nb, &opts, &mut on_event)
+        let res = ganymede_exec::execute_notebook_with(&session, &mut nb, &opts, &mut handler)
             .await
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        if res.is_err() {
+            if let Some(msg_id) = handler.msg_id.as_deref() {
+                kernel.finish_execution(msg_id, ganymede_api::ExecutionStatus::Error);
+            }
+        }
+        res
     })
     .await
     .unwrap_or_else(|_| {
