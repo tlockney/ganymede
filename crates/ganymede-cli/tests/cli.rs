@@ -2504,3 +2504,276 @@ fn serve_hands_the_server_its_update_check() {
         assert_eq!(v["last_check_failed"], true, "the check ran: {v}");
     }
 }
+
+#[cfg(unix)]
+mod login_shell_path_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    fn write_exec(path: &Path, script: &str) {
+        std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn setup_probe(tmp: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
+        let bin_dir = tmp.join("login-bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let probe_out = tmp.join("probe-path.txt");
+        write_exec(
+            &bin_dir.join("ganymede-probe-kernel"),
+            r#"printf '%s' "$PATH" > "$GANYMEDE_PROBE_OUT"
+exit 1"#,
+        );
+        let ks_root = tmp.join("ks");
+        let spec_dir = ks_root.join("kernels").join("probe");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("kernel.json"),
+            r#"{"argv":["ganymede-probe-kernel","{connection_file}"],"display_name":"Probe","language":"none"}"#,
+        )
+        .unwrap();
+        let login_path = format!("{}:/usr/bin:/bin", bin_dir.display());
+        let shell = tmp.join("fake-shell");
+        write_exec(&shell, &format!("printf '%s' '{login_path}'"));
+        (ks_root, probe_out, shell, login_path)
+    }
+
+    fn post_start_probe_kernel(base: &str) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let http = reqwest::Client::new();
+            let _ = http
+                .post(format!("{base}api/kernels"))
+                .header("Authorization", "token secret")
+                .json(&serde_json::json!({"name": "probe"}))
+                .send()
+                .await
+                .unwrap();
+        });
+    }
+
+    /// `--path-from-login-shell` replaces the server's `PATH` with the
+    /// login shell's answer so a kernel named only on that `PATH` launches
+    /// and inherits it, and logs the source without the value (#999).
+    #[test]
+    fn serve_path_from_login_shell_adopts_shell_path_for_kernels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let log_file = tmp.path().join("server.log");
+        let (ks_root, probe_out, shell, login_path) = setup_probe(tmp.path());
+
+        let mut child = KillOnDrop(
+            ganymede(&[
+                "serve",
+                "--path-from-login-shell",
+                "--port",
+                "0",
+                "--token",
+                "secret",
+                "--startup-timeout",
+                "5",
+            ])
+            .arg("--root-dir")
+            .arg(&root)
+            .arg("--kernelspec-root")
+            .arg(&ks_root)
+            .arg("--log-file")
+            .arg(&log_file)
+            .env("SHELL", &shell)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GANYMEDE_PROBE_OUT", &probe_out)
+            .env("JUPYTER_RUNTIME_DIR", tmp.path().join("runtime"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let base = line.trim().split('?').next().unwrap().to_string();
+        post_start_probe_kernel(&base);
+        unsafe {
+            kill(child.0.id() as i32, 15);
+        }
+        assert!(child.0.wait().unwrap().success(), "clean exit on SIGTERM");
+
+        assert_eq!(
+            std::fs::read_to_string(&probe_out)
+                .expect("kernel on login-shell PATH should have run"),
+            login_path
+        );
+        let log = std::fs::read_to_string(&log_file).unwrap();
+        assert!(log.contains("PATH from login shell"), "{log}");
+        assert!(
+            !log.contains(&login_path),
+            "log must never print PATH value: {log}"
+        );
+    }
+
+    /// `path_from_login_shell = true` in `ganymede.toml` turns it on
+    /// without the CLI flag (#999).
+    #[test]
+    fn serve_path_from_login_shell_enabled_by_config_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let log_file = tmp.path().join("server.log");
+        let cfg_file = tmp.path().join("ganymede.toml");
+        std::fs::write(&cfg_file, "path_from_login_shell = true\n").unwrap();
+        let (ks_root, probe_out, shell, login_path) = setup_probe(tmp.path());
+
+        let mut child = KillOnDrop(
+            ganymede(&[
+                "serve",
+                "--port",
+                "0",
+                "--token",
+                "secret",
+                "--startup-timeout",
+                "5",
+            ])
+            .arg("--config")
+            .arg(&cfg_file)
+            .arg("--root-dir")
+            .arg(&root)
+            .arg("--kernelspec-root")
+            .arg(&ks_root)
+            .arg("--log-file")
+            .arg(&log_file)
+            .env("SHELL", &shell)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GANYMEDE_PROBE_OUT", &probe_out)
+            .env("JUPYTER_RUNTIME_DIR", tmp.path().join("runtime"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let base = line.trim().split('?').next().unwrap().to_string();
+        post_start_probe_kernel(&base);
+        unsafe {
+            kill(child.0.id() as i32, 15);
+        }
+        assert!(child.0.wait().unwrap().success(), "clean exit on SIGTERM");
+
+        assert_eq!(
+            std::fs::read_to_string(&probe_out)
+                .expect("kernel on login-shell PATH should have run"),
+            login_path
+        );
+        let log = std::fs::read_to_string(&log_file).unwrap();
+        assert!(log.contains("PATH from login shell"), "{log}");
+        assert!(
+            !log.contains(&login_path),
+            "log must never print PATH value: {log}"
+        );
+    }
+
+    /// A failing login shell keeps the inherited PATH, logs one warning
+    /// saying why, and logs `PATH inherited` without the PATH value.
+    #[test]
+    fn serve_path_from_login_shell_failure_warns_and_keeps_inherited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let log_file = tmp.path().join("server.log");
+        let shell = tmp.path().join("fail-shell");
+        write_exec(&shell, "exit 9");
+        let inherited = "/inherited/sentinel/bin:/usr/bin:/bin";
+
+        let mut child = KillOnDrop(
+            ganymede(&[
+                "serve",
+                "--path-from-login-shell",
+                "--port",
+                "0",
+                "--token",
+                "secret",
+            ])
+            .arg("--root-dir")
+            .arg(&root)
+            .arg("--log-file")
+            .arg(&log_file)
+            .env("SHELL", &shell)
+            .env("PATH", inherited)
+            .env("JUPYTER_RUNTIME_DIR", tmp.path().join("runtime"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert!(line.contains("http://"), "{line}");
+        unsafe {
+            kill(child.0.id() as i32, 15);
+        }
+        assert!(child.0.wait().unwrap().success(), "clean exit on SIGTERM");
+
+        let log = std::fs::read_to_string(&log_file).unwrap();
+        assert!(log.contains("WARN"), "{log}");
+        assert!(log.contains("keeping inherited PATH"), "{log}");
+        assert!(log.contains("PATH inherited"), "{log}");
+        assert!(
+            !log.contains("/inherited/sentinel/bin"),
+            "log must never print PATH value: {log}"
+        );
+    }
+
+    /// Off by default: `$SHELL` is never run and the server logs
+    /// `PATH inherited`.
+    #[test]
+    fn serve_default_logs_inherited_path_without_running_shell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let log_file = tmp.path().join("server.log");
+        let ran_marker = tmp.path().join("shell-ran");
+        let shell = tmp.path().join("sentinel-shell");
+        write_exec(&shell, &format!("touch '{}'\nexit 1", ran_marker.display()));
+        let inherited = "/inherited/sentinel/bin:/usr/bin:/bin";
+
+        let mut child = KillOnDrop(
+            ganymede(&["serve", "--port", "0", "--token", "secret"])
+                .arg("--root-dir")
+                .arg(&root)
+                .arg("--log-file")
+                .arg(&log_file)
+                .env("SHELL", &shell)
+                .env("PATH", inherited)
+                .env("JUPYTER_RUNTIME_DIR", tmp.path().join("runtime"))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert!(line.contains("http://"), "{line}");
+        unsafe {
+            kill(child.0.id() as i32, 15);
+        }
+        assert!(child.0.wait().unwrap().success(), "clean exit on SIGTERM");
+
+        assert!(!ran_marker.exists(), "shell should not run when off");
+        let log = std::fs::read_to_string(&log_file).unwrap();
+        assert!(log.contains("PATH inherited"), "{log}");
+        assert!(!log.contains("PATH from login shell"), "{log}");
+        assert!(
+            !log.contains("/inherited/sentinel/bin"),
+            "log must never print PATH value: {log}"
+        );
+    }
+}

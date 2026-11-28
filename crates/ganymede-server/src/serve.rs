@@ -126,6 +126,11 @@ pub struct ServeArgs {
     /// `check_for_updates` in the config file.
     #[arg(long)]
     pub check_for_updates: bool,
+    /// Take `PATH` from the user's login shell at start, for services
+    /// launched with a minimal `PATH` such as launchd (Unix only). Off by
+    /// default; see `path_from_login_shell` in the config file.
+    #[arg(long)]
+    pub path_from_login_shell: bool,
 }
 
 /// The file name looked for in [`ganymede_config_dir`] when `--config`
@@ -339,6 +344,9 @@ impl ServeArgs {
         }
         if cli.check_for_updates {
             cfg.check_for_updates = true;
+        }
+        if cli.path_from_login_shell {
+            cfg.path_from_login_shell = true;
         }
         cfg.kernelspec_roots.extend(cli.kernelspec_root);
         cfg.labextensions_paths.extend(cli.labextensions_path);
@@ -1385,6 +1393,28 @@ mod tests {
         let (_d, path) = config_file("check_for_updates = false\n");
         let cfg = ServeArgs::default().into_config_with(Some(path)).unwrap();
         assert!(!cfg.check_for_updates);
+    }
+
+    #[test]
+    fn path_from_login_shell_is_off_by_default_and_the_flag_or_the_file_sets_it() {
+        let cfg = ServeArgs::default().into_config_with(None).unwrap();
+        assert!(!cfg.path_from_login_shell, "off by default");
+
+        let cfg = ServeArgs {
+            path_from_login_shell: true,
+            ..Default::default()
+        }
+        .into_config_with(None)
+        .unwrap();
+        assert!(cfg.path_from_login_shell, "the flag sets it");
+
+        let (_d, path) = config_file("path_from_login_shell = true\n");
+        let cfg = ServeArgs::default().into_config_with(Some(path)).unwrap();
+        assert!(cfg.path_from_login_shell, "the file's key sets it");
+
+        let (_d, path) = config_file("path_from_login_shell = false\n");
+        let cfg = ServeArgs::default().into_config_with(Some(path)).unwrap();
+        assert!(!cfg.path_from_login_shell);
     }
 
     #[test]

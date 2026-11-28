@@ -589,6 +589,15 @@ fn main() -> ExitCode {
         // this, and cdp-kernel reports its own crashes only when it is set.
         std::env::set_var(crash::KERNEL_ENV, "1");
     }
+    // Before any thread starts (including Sentry's transport thread and
+    // Tokio's worker pool): adopt the login shell's PATH (#999) while the
+    // process is single-threaded, and log the outcome once tracing is up.
+    let login_path = cli.serve_args().map(|args| {
+        ganymede_server::login_path::adopt_login_shell_path(login_shell_path_enabled(
+            args,
+            config.as_deref(),
+        ))
+    });
     #[cfg(feature = "crash-reporting")]
     let (_reporting, extra) = crash::maybe_start(opted_in, crash::DSN).unzip();
     #[cfg(not(feature = "crash-reporting"))]
@@ -604,11 +613,31 @@ fn main() -> ExitCode {
             "crash reporting is on, but this build can't send reports (built without the crash-reporting feature)"
         );
     }
+    let server_cfg = match cli.serve_args() {
+        Some(args) => match server_config(
+            args.clone(),
+            &cli.kernelspec_root,
+            cli.startup_timeout,
+            cli.quiet,
+        ) {
+            Ok(cfg) => {
+                if let Some(outcome) = login_path {
+                    outcome.log();
+                }
+                Some(cfg)
+            }
+            Err(e) => {
+                eprintln!("ganymede: {}", error_chain(&e));
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("tokio runtime");
-    match rt.block_on(dispatch(cli)) {
+    match rt.block_on(dispatch(cli, server_cfg)) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("ganymede: {}", error_chain(&e));
@@ -619,6 +648,20 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+/// Whether the pre-runtime login-shell PATH step should run: the CLI flag
+/// or `path_from_login_shell = true` in the config file's text. A config
+/// file that doesn't parse counts as false here; `server_config` reports
+/// the parse error right after logging is set up.
+fn login_shell_path_enabled(
+    args: &ganymede_server::serve::ServeArgs,
+    config: Option<&str>,
+) -> bool {
+    args.path_from_login_shell
+        || config
+            .and_then(|text| ganymede_server::config::Config::from_toml(text).ok())
+            .is_some_and(|c| c.path_from_login_shell)
 }
 
 /// A usage error found after parsing, which exits 2 as clap's own do.
@@ -648,7 +691,10 @@ fn error_chain(e: &anyhow::Error) -> String {
     parts.join(": ")
 }
 
-async fn dispatch(cli: Cli) -> Result<ExitCode> {
+async fn dispatch(
+    cli: Cli,
+    server_cfg: Option<ganymede_server::config::Config>,
+) -> Result<ExitCode> {
     let mut b = Engine::builder()
         .quiet(cli.quiet)
         .startup_timeout(Duration::from_secs(cli.startup_timeout.unwrap_or(60)));
@@ -760,13 +806,13 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             let lab_start::StartArgs {
                 no_browser,
                 no_redirect_file,
-                serve,
+                ..
             } = *start;
             let browser = lab_start::Browser {
                 no_browser,
                 no_redirect_file,
             };
-            let cfg = server_config(serve, &cli.kernelspec_root, cli.startup_timeout, cli.quiet)?;
+            let cfg = server_cfg.expect("server config prepared for lab");
             lab_start::run(cfg, browser, true).await?;
             Ok(ExitCode::SUCCESS)
         }
@@ -775,22 +821,21 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             let lab_start::StartArgs {
                 no_browser,
                 no_redirect_file,
-                serve,
+                ..
             } = *start;
             let browser = lab_start::Browser {
                 no_browser,
                 no_redirect_file,
             };
-            let mut cfg =
-                server_config(serve, &cli.kernelspec_root, cli.startup_timeout, cli.quiet)?;
+            let mut cfg = server_cfg.expect("server config prepared for ui");
             if cfg.static_dir.is_none() {
                 cfg.static_dir = Some(ui::newest()?);
             }
             lab_start::run(cfg, browser, false).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Serve(args) => {
-            let cfg = server_config(*args, &cli.kernelspec_root, cli.startup_timeout, cli.quiet)?;
+        Cmd::Serve(_) => {
+            let cfg = server_cfg.expect("server config prepared for serve");
             // The update check is `check_for_updates`' to turn on (#956);
             // the server only gets a way to make it.
             ganymede_server::serve::run_with(cfg, update::server_startup()).await?;
@@ -1645,6 +1690,9 @@ mod tests {
             Cmd::Serve(a) => *a,
             Cmd::Lab {
                 cmd: None, start, ..
+            }
+            | Cmd::Ui {
+                cmd: None, start, ..
             } => start.serve,
             _ => panic!("not a server command"),
         };
@@ -1689,6 +1737,49 @@ mod tests {
             serve_config(parse(&["lab", "--check-for-updates"])).check_for_updates,
             "lab's server too"
         );
+    }
+
+    #[test]
+    fn path_from_login_shell_reaches_the_server_config() {
+        assert!(
+            !serve_config(parse(&["serve"])).path_from_login_shell,
+            "off by default"
+        );
+        assert!(
+            serve_config(parse(&["serve", "--path-from-login-shell"])).path_from_login_shell,
+            "serve flag"
+        );
+        assert!(
+            serve_config(parse(&["lab", "--path-from-login-shell"])).path_from_login_shell,
+            "lab flag"
+        );
+        assert!(
+            serve_config(parse(&["ui", "--path-from-login-shell"])).path_from_login_shell,
+            "ui flag"
+        );
+
+        let default_args = ganymede_server::serve::ServeArgs::default();
+        assert!(!login_shell_path_enabled(&default_args, None));
+        assert!(login_shell_path_enabled(
+            &default_args,
+            Some("path_from_login_shell = true\n")
+        ));
+        assert!(!login_shell_path_enabled(
+            &default_args,
+            Some("path_from_login_shell = false\n")
+        ));
+        assert!(!login_shell_path_enabled(
+            &default_args,
+            Some("not valid =")
+        ));
+        let flag_args = ganymede_server::serve::ServeArgs {
+            path_from_login_shell: true,
+            ..Default::default()
+        };
+        assert!(login_shell_path_enabled(
+            &flag_args,
+            Some("path_from_login_shell = false\n")
+        ));
     }
 
     #[test]

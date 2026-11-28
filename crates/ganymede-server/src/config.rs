@@ -148,6 +148,14 @@ pub struct Config {
     /// sets it. Only the `ganymede` binary can check, and a build of main
     /// is not checked.
     pub check_for_updates: bool,
+    /// Take `PATH` from the user's login shell at start (`$SHELL -l -c
+    /// 'printf %s "$PATH"'`), so kernels started by a launchd or systemd
+    /// service find executables on the user's shell `PATH` (#999). Unix
+    /// only (ignored with a warning on Windows); off by default.
+    /// `--path-from-login-shell` sets it. Applied by the `ganymede` binary
+    /// (`serve`, `lab`, `ui`) before the async runtime starts; an app
+    /// embedding the server manages its own `PATH`.
+    pub path_from_login_shell: bool,
     /// The kernel provider socket (`docs/kernel-provider.md`): a program
     /// of the same user registers kernelspecs and runs their kernels.
     /// Off by default.
@@ -310,6 +318,7 @@ impl Default for Config {
             host: Default::default(),
             tailscale: Default::default(),
             check_for_updates: false,
+            path_from_login_shell: false,
             kernel_providers: Default::default(),
         }
     }
