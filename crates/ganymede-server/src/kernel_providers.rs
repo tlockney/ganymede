@@ -150,22 +150,27 @@ pub fn start(
 /// Warns once for each reservation whose requirement doesn't parse, so a
 /// typo in `[kernel_providers] reserve` shows at startup, not at the first
 /// provider refused. Off macOS every reserved name is refused; one
-/// warning says why.
-fn warn_bad_requirements(reserve: &BTreeMap<String, String>) {
+/// warning says why. Returns the messages it logged.
+fn warn_bad_requirements(reserve: &BTreeMap<String, String>) -> Vec<String> {
+    let mut warnings = Vec::new();
     #[cfg(target_os = "macos")]
     for (name, requirement) in reserve {
         if let Err(e) = parse_requirement(requirement) {
-            tracing::warn!("[kernel_providers] reserve: {name:?}: {e}");
+            warnings.push(format!("[kernel_providers] reserve: {name:?}: {e}"));
         }
     }
     #[cfg(not(target_os = "macos"))]
     if !reserve.is_empty() {
-        tracing::warn!(
+        warnings.push(format!(
             "[kernel_providers] reserve: a code signature is checked on macOS only, so {} \
              reserved name(s) stay refused to every provider",
             reserve.len()
-        );
+        ));
     }
+    for msg in &warnings {
+        tracing::warn!("{msg}");
+    }
+    warnings
 }
 
 /// Binds the socket and starts accepting. Any failure leaves no file
@@ -1112,6 +1117,66 @@ mod tests {
         );
         let e = reservation_allows(&reserve, "other", Some(&token)).unwrap_err();
         assert!(e.contains("reserved"), "{e}");
+    }
+
+    /// An empty reservation map logs no startup warning on any platform.
+    #[test]
+    fn no_reservation_warnings_when_empty() {
+        assert!(warn_bad_requirements(&BTreeMap::new()).is_empty());
+    }
+
+    /// On macOS, startup warns once for each unparsable requirement and stays
+    /// quiet for valid ones.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unparsable_requirements_warn_at_startup_on_macos() {
+        let valid = BTreeMap::from([
+            ("always".to_string(), "always".to_string()),
+            ("never".to_string(), "never".to_string()),
+        ]);
+        assert!(warn_bad_requirements(&valid).is_empty());
+
+        let mixed = BTreeMap::from([
+            ("good".to_string(), "always".to_string()),
+            ("bad".to_string(), "not a requirement((".to_string()),
+            ("also-bad".to_string(), "(((".to_string()),
+        ]);
+        let warnings = warn_bad_requirements(&mixed);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].contains("\"also-bad\"") && warnings[0].contains("not a code requirement"),
+            "{}",
+            warnings[0]
+        );
+        assert!(
+            warnings[1].contains("\"bad\"") && warnings[1].contains("not a code requirement"),
+            "{}",
+            warnings[1]
+        );
+        assert!(
+            warnings.iter().all(|w| !w.contains("\"good\"")),
+            "{warnings:?}"
+        );
+    }
+
+    /// Off macOS, startup warns once that reserved names stay refused because
+    /// code signatures are checked on macOS only.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn reserved_names_warn_at_startup_off_macos() {
+        let reserve = BTreeMap::from([
+            ("cdp-browser".to_string(), "always".to_string()),
+            ("other".to_string(), "never".to_string()),
+        ]);
+        let warnings = warn_bad_requirements(&reserve);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("macOS only")
+                && warnings[0].contains("2 reserved name(s)")
+                && warnings[0].contains("stay refused"),
+            "{}",
+            warnings[0]
+        );
     }
 
     /// A runtime dir this user made owner-only is fine; one another user
