@@ -41,6 +41,12 @@ pub(crate) struct Stamps {
     observer: Option<Arc<WriteObserver>>,
 }
 
+struct PendingWrite {
+    path: PathBuf,
+    after: Option<String>,
+    generation: u64,
+}
+
 /// A write of a local file being watched: its path and its stamp before
 /// the write ([`Stamps::observe`]).
 pub(crate) struct Observed {
@@ -51,29 +57,100 @@ pub(crate) struct Observed {
     before: Option<String>,
     /// The file's stamp right after the write ([`Observed::wrote`]).
     after: Option<String>,
-    /// Whether an app's function was set when the write began: only then
-    /// is the function told of it, though the events socket always is.
+    /// Whether an app's callbacks were set when the write began: only then
+    /// are callbacks told of it, though the events socket always is.
     to_function: bool,
     observer: Arc<WriteObserver>,
+    pending: Arc<Mutex<Option<PendingWrite>>>,
+    finished: bool,
 }
 
 impl Observed {
-    /// The write has just succeeded: takes the file's stamp as it is
-    /// now, before the restamps, which do not change the file.
+    /// Returns a hook to install around the write when callbacks were set at
+    /// the start, invoking `pending` just before the file changes on disk.
+    pub(crate) fn write_hook(&self) -> Option<ganymede_contents::WriteHook> {
+        if !self.to_function {
+            return None;
+        }
+        let observer = self.observer.clone();
+        let before = self.before.clone();
+        let pending = self.pending.clone();
+        Some(Arc::new(move |canonical, planned_after| {
+            if let Some(generation) = observer.pending(canonical, before.as_deref(), planned_after)
+            {
+                *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(PendingWrite {
+                    path: canonical.to_path_buf(),
+                    after: planned_after.map(str::to_string),
+                    generation,
+                });
+            }
+        }))
+    }
+
+    /// The write has just succeeded: takes the temp file's stamp captured
+    /// before the rename when available, otherwise takes the file's stamp as
+    /// it is now, before the restamps, which do not change the file.
     pub(crate) fn wrote(&mut self) {
-        self.after = ganymede_contents::file_stamp(&self.file);
+        let planned = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|p| p.after.clone());
+        self.after = planned.or_else(|| ganymede_contents::file_stamp(&self.file));
+    }
+
+    fn send_cancel(&self, p: PendingWrite) {
+        self.observer.cancel(
+            &p.path,
+            self.before.as_deref(),
+            p.after.as_deref(),
+            p.generation,
+        );
+    }
+
+    fn cancel_pending(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(p) = pending {
+            self.send_cancel(p);
+        }
+    }
+
+    /// Cancels any `pending` notification when the write failed.
+    pub(crate) fn cancel(mut self) {
+        self.cancel_pending();
     }
 
     /// Reports the write with the stamp [`Observed::wrote`] took, and the
     /// file's canonical path (links resolved) and contents-API path. Called
     /// once the file is restamped, inside the turn. Nothing is reported
     /// when the path is not a regular file now (a directory save), or
-    /// cannot be resolved.
-    pub(crate) fn done(self) {
+    /// cannot be resolved (any prior `pending` notification is cancelled).
+    pub(crate) fn done(mut self) {
+        self.finished = true;
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if !self.file.is_file() {
+            if let Some(p) = pending {
+                self.send_cancel(p);
+            }
             return;
         }
         let Ok(file) = std::fs::canonicalize(&self.file) else {
+            if let Some(p) = pending {
+                self.send_cancel(p);
+            }
             return;
         };
         self.observer.notify(
@@ -83,6 +160,12 @@ impl Observed {
             self.after.as_deref(),
             self.to_function,
         );
+    }
+}
+
+impl Drop for Observed {
+    fn drop(&mut self) {
+        self.cancel_pending();
     }
 }
 
@@ -227,6 +310,8 @@ impl Stamps {
             to_function: observer.has_function(),
             file,
             observer: observer.clone(),
+            pending: Arc::default(),
+            finished: false,
         })
     }
 
@@ -393,11 +478,54 @@ struct Stamping {
 }
 
 impl Stamping {
+    /// Runs `write` inside `path`'s already-acquired write/turn guards,
+    /// firing `pending` right before disk mutation, restamping grants on
+    /// success, and reporting `wrote` (or `cancelled` on failure).
+    async fn run_observed<T: Send + 'static>(
+        collab: &Arc<Collab>,
+        path: &str,
+        seen: &Option<Option<String>>,
+        others: Vec<ganymede_contents::Held>,
+        write: impl std::future::Future<Output = Result<T>> + Send + 'static,
+    ) -> Result<T> {
+        let mut watched = collab.stamps.observe(path);
+        let _saving = collab.stamps.begin(path);
+        let hook = watched.as_ref().and_then(Observed::write_hook);
+        // A write that fails isn't restamped: whether it wrote the file
+        // can't be known, and an If-Match failure over an outside
+        // change must not bless it. The grant is then dropped on its
+        // next read if the file did change, which fails safe.
+        let result = match hook {
+            Some(hook) => ganymede_contents::with_write_hook(hook, write).await,
+            None => write.await,
+        };
+        let out = match result {
+            Ok(out) => out,
+            Err(e) => {
+                if let Some(w) = watched {
+                    w.cancel();
+                }
+                return Err(e);
+            }
+        };
+        if let Some(w) = watched.as_mut() {
+            w.wrote();
+        }
+        if let Err(e) = collab.restamp(path, seen).await {
+            tracing::warn!("{e}");
+        }
+        collab.restamp_others(others).await;
+        if let Some(w) = watched {
+            w.done();
+        }
+        Ok(out)
+    }
+
     /// Rewrite the file at `path` with `write`, and keep its grant: one
     /// that its file already outgrew is dropped first, so this write
     /// doesn't bless what came from outside. Runs to the end if the
     /// caller goes away, so a write is never left unstamped, or
-    /// unreported to the write observer (#916) once it succeeded.
+    /// unreported to the write observer (#916, #942) once it succeeded.
     async fn rewrite<T: Send + 'static>(
         &self,
         path: &str,
@@ -414,25 +542,7 @@ impl Stamping {
             // The same file's grants under other roots in the shared
             // database get the same check and restamp.
             let others = collab.check_others(&path).await;
-            let watched = collab.stamps.observe(&path);
-            let _saving = collab.stamps.begin(&path);
-            // A write that fails isn't restamped: whether it wrote the file
-            // can't be known, and an If-Match failure over an outside
-            // change must not bless it. The grant is then dropped on its
-            // next read if the file did change, which fails safe.
-            let out = write.await?;
-            let mut watched = watched;
-            if let Some(w) = watched.as_mut() {
-                w.wrote();
-            }
-            if let Err(e) = collab.restamp(&path, &seen).await {
-                tracing::warn!("{e}");
-            }
-            collab.restamp_others(others).await;
-            if let Some(watched) = watched {
-                watched.done();
-            }
-            Ok(out)
+            Self::run_observed(&collab, &path, &seen, others, write).await
         })
         .await
     }
@@ -524,21 +634,10 @@ impl Contents for Stamping {
                 let _turn = collab.stamps.turn(&dest).await;
                 let seen = collab.check_for_write(&dest).await;
                 let others = collab.check_others(&dest).await;
-                let watched = collab.stamps.observe(&dest);
-                let _saving = collab.stamps.begin(&dest);
-                let model = inner.copy(&from_path, to_dir.as_deref()).await?;
-                let mut watched = watched;
-                if let Some(w) = watched.as_mut() {
-                    w.wrote();
-                }
-                if let Err(e) = collab.restamp(&dest, &seen).await {
-                    tracing::warn!("{e}");
-                }
-                collab.restamp_others(others).await;
-                if let Some(watched) = watched {
-                    watched.done();
-                }
-                return Ok(model);
+                return Self::run_observed(&collab, &dest, &seen, others, async move {
+                    inner.copy(&from_path, to_dir.as_deref()).await
+                })
+                .await;
             }
             // A new file is made in the directory: the move lock for
             // reading and the directory claimed, as `new_untitled` does,
@@ -2745,5 +2844,253 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct EventRecord {
+        kind: &'static str,
+        path: PathBuf,
+        before: Option<String>,
+        after: Option<String>,
+        disk: Option<String>,
+    }
+
+    struct CallbackRecorder {
+        probe_path: PathBuf,
+        events: Arc<Mutex<Vec<EventRecord>>>,
+    }
+
+    impl crate::write_observer::WriteCallbacks for CallbackRecorder {
+        fn pending(&self, path: &std::path::Path, before: Option<&str>, after: Option<&str>) {
+            self.events.lock().unwrap().push(EventRecord {
+                kind: "pending",
+                path: path.to_path_buf(),
+                before: before.map(str::to_string),
+                after: after.map(str::to_string),
+                disk: ganymede_contents::file_stamp(&self.probe_path),
+            });
+        }
+
+        fn wrote(&self, path: &std::path::Path, before: Option<&str>, after: Option<&str>) {
+            self.events.lock().unwrap().push(EventRecord {
+                kind: "wrote",
+                path: path.to_path_buf(),
+                before: before.map(str::to_string),
+                after: after.map(str::to_string),
+                disk: ganymede_contents::file_stamp(&self.probe_path),
+            });
+        }
+
+        fn cancelled(&self, path: &std::path::Path, before: Option<&str>, after: Option<&str>) {
+            self.events.lock().unwrap().push(EventRecord {
+                kind: "cancelled",
+                path: path.to_path_buf(),
+                before: before.map(str::to_string),
+                after: after.map(str::to_string),
+                disk: ganymede_contents::file_stamp(&self.probe_path),
+            });
+        }
+    }
+
+    /// `pending` runs before the temp file is renamed over the target, with
+    /// the old stamp still on disk and the temp file's surviving `after`
+    /// stamp, for both existing and new files, and ignores post-rename
+    /// external writes.
+    #[tokio::test]
+    async fn pending_reports_before_rename_with_surviving_after_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.ipynb"), "{}").unwrap();
+        let observer = Arc::new(crate::write_observer::WriteObserver::new());
+        let events: Arc<Mutex<Vec<EventRecord>>> = Default::default();
+        observer.set_callbacks(Some(Arc::new(CallbackRecorder {
+            probe_path: root.join("a.ipynb"),
+            events: events.clone(),
+        })));
+        let collab = Arc::new(
+            Collab::new(ganymede_contents::FileIds::in_memory(), Some(root.clone()))
+                .with_write_observer(observer.clone()),
+        );
+        let contents = collab.stamping(Arc::new(
+            ganymede_contents::FsContents::new(&root, Default::default()).unwrap(),
+        ));
+
+        let initial = ganymede_contents::file_stamp(&root.join("a.ipynb")).unwrap();
+        contents
+            .save("a.ipynb", SaveRequest::text("{\"saved\": 1}"))
+            .await
+            .unwrap();
+        let final_stamp = ganymede_contents::file_stamp(&root.join("a.ipynb")).unwrap();
+        {
+            let got = events.lock().unwrap();
+            assert_eq!(got.len(), 2, "{got:?}");
+            assert_eq!(got[0].kind, "pending");
+            assert_eq!(got[0].path, root.join("a.ipynb"));
+            assert_eq!(got[0].before.as_deref(), Some(initial.as_str()));
+            assert_eq!(got[0].after.as_deref(), Some(final_stamp.as_str()));
+            assert_eq!(
+                got[0].disk.as_deref(),
+                Some(initial.as_str()),
+                "old file still on disk during pending"
+            );
+            assert_eq!(got[1].kind, "wrote");
+            assert_eq!(got[1].before.as_deref(), Some(initial.as_str()));
+            assert_eq!(got[1].after.as_deref(), Some(final_stamp.as_str()));
+            assert_eq!(got[1].disk.as_deref(), Some(final_stamp.as_str()));
+        }
+
+        // New file: `before` is None, disk has None during pending, and
+        // `after` matches the created file.
+        events.lock().unwrap().clear();
+        observer.set_callbacks(Some(Arc::new(CallbackRecorder {
+            probe_path: root.join("new.ipynb"),
+            events: events.clone(),
+        })));
+        contents
+            .save("new.ipynb", SaveRequest::text("{}"))
+            .await
+            .unwrap();
+        let created_stamp = ganymede_contents::file_stamp(&root.join("new.ipynb")).unwrap();
+        {
+            let got = events.lock().unwrap();
+            assert_eq!(got.len(), 2, "{got:?}");
+            assert_eq!(got[0].kind, "pending");
+            assert_eq!(got[0].path, root.join("new.ipynb"));
+            assert_eq!(got[0].before, None);
+            assert_eq!(got[0].after.as_deref(), Some(created_stamp.as_str()));
+            assert_eq!(got[0].disk, None);
+            assert_eq!(got[1].kind, "wrote");
+            assert_eq!(got[1].before, None);
+            assert_eq!(got[1].after.as_deref(), Some(created_stamp.as_str()));
+        }
+
+        // Chunked upload: chunk 1 reports planned stamp; chunk 2 appends in
+        // place with `after: None` in pending, then real stamp in `wrote`.
+        events.lock().unwrap().clear();
+        observer.set_callbacks(Some(Arc::new(CallbackRecorder {
+            probe_path: root.join("up.txt"),
+            events: events.clone(),
+        })));
+        contents
+            .save("up.txt", SaveRequest::text("part1-").with_chunk(1))
+            .await
+            .unwrap();
+        let c1_stamp = ganymede_contents::file_stamp(&root.join("up.txt")).unwrap();
+        contents
+            .save("up.txt", SaveRequest::text("part2").with_chunk(-1))
+            .await
+            .unwrap();
+        let c2_stamp = ganymede_contents::file_stamp(&root.join("up.txt")).unwrap();
+        let got = events.lock().unwrap();
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got[0].kind, "pending");
+        assert_eq!(got[0].after.as_deref(), Some(c1_stamp.as_str()));
+        assert_eq!(got[1].kind, "wrote");
+        assert_eq!(got[1].after.as_deref(), Some(c1_stamp.as_str()));
+        assert_eq!(got[2].kind, "pending");
+        assert_eq!(got[2].before.as_deref(), Some(c1_stamp.as_str()));
+        assert_eq!(got[2].after, None);
+        assert_eq!(got[3].kind, "wrote");
+        assert_eq!(got[3].before.as_deref(), Some(c1_stamp.as_str()));
+        assert_eq!(got[3].after.as_deref(), Some(c2_stamp.as_str()));
+    }
+
+    /// A write that fails after `pending` ran fires `cancelled` with the
+    /// exact stamps passed to `pending`, and never fires `wrote`; an
+    /// external overwrite between rename and `wrote` does not hijack `wrote`.
+    #[tokio::test]
+    async fn failure_after_pending_cancels_and_outside_overwrite_is_not_blessed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.ipynb"), "{}").unwrap();
+        let observer = Arc::new(crate::write_observer::WriteObserver::new());
+        let events: Arc<Mutex<Vec<EventRecord>>> = Default::default();
+        observer.set_callbacks(Some(Arc::new(CallbackRecorder {
+            probe_path: root.join("a.ipynb"),
+            events: events.clone(),
+        })));
+        let collab = Arc::new(
+            Collab::new(ganymede_contents::FileIds::in_memory(), Some(root.clone()))
+                .with_write_observer(observer.clone()),
+        );
+        let (wrote_gate, release) = (Arc::default(), Arc::default());
+        let contents = collab.stamping(Arc::new(Gated {
+            inner: Arc::new(ganymede_contents::FsContents::new(&root, Default::default()).unwrap()),
+            wrote: Arc::clone(&wrote_gate),
+            release: Arc::clone(&release),
+            fail: true,
+            pre: None,
+        }));
+        let initial = ganymede_contents::file_stamp(&root.join("a.ipynb")).unwrap();
+        let save = tokio::spawn({
+            let contents = contents.clone();
+            async move {
+                contents
+                    .save("a.ipynb", SaveRequest::text("{\"saved\": 1}"))
+                    .await
+            }
+        });
+        wrote_gate.notified().await;
+        assert_eq!(events.lock().unwrap().len(), 1);
+        assert_eq!(events.lock().unwrap()[0].kind, "pending");
+        let planned = events.lock().unwrap()[0].after.clone().unwrap();
+        release.notify_one();
+        assert!(save.await.unwrap().is_err());
+        {
+            let got = events.lock().unwrap();
+            assert_eq!(got.len(), 2, "{got:?}");
+            assert_eq!(got[1].kind, "cancelled");
+            assert_eq!(got[1].path, root.join("a.ipynb"));
+            assert_eq!(got[1].before.as_deref(), Some(initial.as_str()));
+            assert_eq!(got[1].after.as_deref(), Some(planned.as_str()));
+        }
+
+        // Replacing the observer after `pending` and before failure does not
+        // send a spurious `cancelled` to the new observer.
+        events.lock().unwrap().clear();
+        let save = tokio::spawn({
+            let contents = contents.clone();
+            async move {
+                contents
+                    .save("a.ipynb", SaveRequest::text("{\"saved\": 22}"))
+                    .await
+            }
+        });
+        wrote_gate.notified().await;
+        let events_b: Arc<Mutex<Vec<EventRecord>>> = Default::default();
+        observer.set_callbacks(Some(Arc::new(CallbackRecorder {
+            probe_path: root.join("a.ipynb"),
+            events: events_b.clone(),
+        })));
+        release.notify_one();
+        assert!(save.await.unwrap().is_err());
+        assert!(events_b.lock().unwrap().is_empty());
+
+        // An external overwrite after rename while `Gated` holds does not
+        // change `wrote`'s `after` stamp away from the temp file's stamp.
+        let (wrote_ok, release_ok) = (Arc::default(), Arc::default());
+        let ok_contents = collab.stamping(Arc::new(Gated {
+            inner: Arc::new(ganymede_contents::FsContents::new(&root, Default::default()).unwrap()),
+            wrote: Arc::clone(&wrote_ok),
+            release: Arc::clone(&release_ok),
+            fail: false,
+            pre: None,
+        }));
+        let save = tokio::spawn(async move {
+            ok_contents
+                .save("a.ipynb", SaveRequest::text("{\"saved\": 333}"))
+                .await
+        });
+        wrote_ok.notified().await;
+        let expected_after = events_b.lock().unwrap()[0].after.clone().unwrap();
+        std::fs::write(root.join("a.ipynb"), "{\"outside\": \"sneaky write\"}").unwrap();
+        let sneaky_stamp = ganymede_contents::file_stamp(&root.join("a.ipynb")).unwrap();
+        assert_ne!(sneaky_stamp, expected_after);
+        release_ok.notify_one();
+        save.await.unwrap().unwrap();
+        let got_b = events_b.lock().unwrap();
+        assert_eq!(got_b.len(), 2, "{got_b:?}");
+        assert_eq!(got_b[1].kind, "wrote");
+        assert_eq!(got_b[1].after.as_deref(), Some(expected_after.as_str()));
     }
 }

@@ -25,6 +25,21 @@ const MAX_SYMLINK_HOPS: usize = 40;
 /// `PermissionDenied`, as an in-place write would be, although the rename
 /// only needs a writable directory.
 pub fn atomic_write(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_with(path, bytes, |_, _| {})
+}
+
+/// [`atomic_write`], calling `before_rename(&temp_path, &resolved_target)`
+/// right before renaming the synced temp file over `resolved_target`.
+///
+/// The temp file's open descriptor is closed before `before_rename` runs, so
+/// its metadata (`size`, `mtime`, and `inode`) is settled and survives the
+/// rename intact. If the rename fails, `before_rename` has still run and the
+/// target file is left untouched.
+pub fn atomic_write_with(
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+    before_rename: impl FnOnce(&Path, &Path),
+) -> io::Result<()> {
     let target = resolve_symlinks(path.as_ref())?;
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
@@ -73,7 +88,10 @@ pub fn atomic_write(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
     if let Some(permissions) = existing_permissions {
         tmp.as_file().set_permissions(permissions)?;
     }
-    tmp.persist(&target).map_err(|e| e.error)?;
+    let (file, temp_path) = tmp.into_parts();
+    drop(file);
+    before_rename(&temp_path, &target);
+    temp_path.persist(&target).map_err(|e| e.error)?;
     // Make the rename durable too. Not every filesystem allows fsync on a
     // directory handle, so a failure here is not an error.
     if let Ok(dir_handle) = fs::File::open(dir) {

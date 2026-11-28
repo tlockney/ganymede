@@ -1620,3 +1620,134 @@ async fn copy_and_checkpoint_refuse_a_fifo() {
         .expect("checkpoint returns");
     assert_eq!(status(&cp), 404);
 }
+
+#[tokio::test]
+async fn with_write_hook_reports_pre_rename_stamp_for_file_writes_only() {
+    use ganymede_contents::{file_stamp, with_write_hook, WriteHook};
+    use std::sync::{Arc, Mutex};
+
+    let (dir, c) = setup();
+    let root = dir.path().canonicalize().unwrap();
+    c.save("a.txt", SaveRequest::text("before")).await.unwrap();
+    let old_stamp = file_stamp(&root.join("a.txt")).unwrap();
+
+    type Seen = Vec<(std::path::PathBuf, Option<String>, Option<String>)>;
+    let seen: Arc<Mutex<Seen>> = Default::default();
+    let hook = |target_for_disk_check: std::path::PathBuf| -> WriteHook {
+        let seen = seen.clone();
+        Arc::new(move |p, planned| {
+            let disk = file_stamp(&target_for_disk_check);
+            seen.lock()
+                .unwrap()
+                .push((p.to_path_buf(), planned.map(str::to_string), disk));
+        })
+    };
+
+    // Overwrite: hook sees the old stamp still on disk and the planned new stamp.
+    with_write_hook(
+        hook(root.join("a.txt")),
+        c.save("a.txt", SaveRequest::text("after")),
+    )
+    .await
+    .unwrap();
+    let after_stamp = file_stamp(&root.join("a.txt")).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(
+            root.join("a.txt"),
+            Some(after_stamp.clone()),
+            Some(old_stamp)
+        )]
+    );
+
+    // New file: canonical path is resolved and planned stamp matches the file made.
+    seen.lock().unwrap().clear();
+    with_write_hook(
+        hook(root.join("new.txt")),
+        c.save("new.txt", SaveRequest::text("fresh")),
+    )
+    .await
+    .unwrap();
+    let new_stamp = file_stamp(&root.join("new.txt")).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(root.join("new.txt"), Some(new_stamp), None)]
+    );
+
+    // Named copy and checkpoint restore report; directory save, new_untitled,
+    // copy into directory, create_checkpoint, and failed save do not.
+    seen.lock().unwrap().clear();
+    c.create_checkpoint("a.txt").await.unwrap();
+    with_write_hook(
+        hook(root.join("a.txt")),
+        c.save("a.txt", SaveRequest::text("changed")),
+    )
+    .await
+    .unwrap();
+    let changed_stamp = file_stamp(&root.join("a.txt")).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    seen.lock().unwrap().clear();
+    with_write_hook(
+        hook(root.join("a.txt")),
+        c.restore_checkpoint("a.txt", "checkpoint"),
+    )
+    .await
+    .unwrap();
+    let restored_stamp = file_stamp(&root.join("a.txt")).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(
+            root.join("a.txt"),
+            Some(restored_stamp),
+            Some(changed_stamp)
+        )]
+    );
+
+    seen.lock().unwrap().clear();
+    with_write_hook(
+        hook(root.join("copied.txt")),
+        c.copy("a.txt", Some("copied.txt")),
+    )
+    .await
+    .unwrap();
+    let copied_stamp = file_stamp(&root.join("copied.txt")).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(root.join("copied.txt"), Some(copied_stamp), None)]
+    );
+
+    seen.lock().unwrap().clear();
+    with_write_hook(hook(root.join("d")), async {
+        c.save("d", SaveRequest::directory()).await.unwrap();
+        c.new_untitled("", ContentType::File, Some(".txt"))
+            .await
+            .unwrap();
+        c.copy("a.txt", Some("d")).await.unwrap();
+        let bad = SaveRequest::text("no")
+            .with_if_match(ganymede_contents::IfMatch::Hashes(vec!["bad".into()]));
+        assert!(c.save("a.txt", bad).await.is_err());
+    })
+    .await;
+    assert!(seen.lock().unwrap().is_empty());
+
+    // Chunked upload: chunk 1 reports planned stamp; chunk 2 appends in place (None).
+    seen.lock().unwrap().clear();
+    let c1 = SaveRequest::text("one-").with_chunk(1);
+    with_write_hook(hook(root.join("chunks.txt")), c.save("chunks.txt", c1))
+        .await
+        .unwrap();
+    let chunk1_stamp = file_stamp(&root.join("chunks.txt")).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(root.join("chunks.txt"), Some(chunk1_stamp.clone()), None)]
+    );
+    seen.lock().unwrap().clear();
+    let c2 = SaveRequest::text("two").with_chunk(-1);
+    with_write_hook(hook(root.join("chunks.txt")), c.save("chunks.txt", c2))
+        .await
+        .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(root.join("chunks.txt"), None, Some(chunk1_stamp))]
+    );
+}

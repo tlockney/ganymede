@@ -20,10 +20,11 @@
 //! (#894, `docs/embedding.md`).
 //!
 //! An app that keeps answers per notebook file can watch the server's own
-//! writes of them ([`ganymede_server_set_write_observer`]): the callback
-//! gets each written file's path and its stamp before and after, so the
-//! app can tell the server's writes from a file replaced outside (#916,
-//! `docs/embedding.md`).
+//! writes of them ([`ganymede_server_set_write_observer`],
+//! [`ganymede_server_set_write_callbacks`]): the callbacks get each
+//! written file's path and its stamps before and after (including before
+//! the new file is renamed into place), so the app can tell the server's
+//! writes from a file replaced outside (#916, #942, `docs/embedding.md`).
 //!
 //! Built without the `zmq` or `subprocess` feature, as the iOS slices
 //! of the XCFramework are, the server can't run kernelspecs itself. It
@@ -45,7 +46,7 @@ use ganymede_kernel_host::{
 use ganymede_server::config::Config;
 use ganymede_server::mount::Machines;
 use ganymede_server::serve::{gateway_configured, run_with, RoomLocks, Startup};
-use ganymede_server::write_observer::WriteObserver;
+use ganymede_server::write_observer::{WriteCallbacks, WriteObserver};
 
 /// A running server. Opaque to C.
 pub struct GanymedeServer {
@@ -206,12 +207,11 @@ pub unsafe extern "C" fn ganymede_server_machines(server: *const GanymedeServer)
     into_c(ids)
 }
 
-/// Called after the server writes a file: `path` is the file's absolute
-/// path, `before` and `after` its stamp (size, modification time in
-/// nanoseconds and, on Unix, inode, as `ganymede_contents::file_stamp`
-/// makes it) just before and just after the write, or NULL when it could
-/// not be read, as `before` for a file that is new. All three strings are
-/// valid only during the call.
+/// Called for a write of a file: `path` is the file's absolute path,
+/// `before` and `after` its stamp (size, modification time in nanoseconds
+/// and, on Unix, inode, as `ganymede_contents::file_stamp` makes it), or
+/// NULL when it could not be read, as `before` for a file that is new. All
+/// three strings are valid only during the call.
 pub type GanymedeWriteCallback = extern "C" fn(
     ctx: *mut c_void,
     path: *const c_char,
@@ -219,22 +219,52 @@ pub type GanymedeWriteCallback = extern "C" fn(
     after: *const c_char,
 );
 
-/// An app's write callback and its context, as the server calls them.
-struct CWriteObserver {
+/// An app's callbacks for observing the server's file writes (#916, #942).
+///
+/// The server calls `pending`, `wrote` and `cancelled` on its own threads,
+/// never the main thread, maybe at once for different files, with the
+/// path's turn held; they must not block. `ctx` must be usable from any
+/// thread until the observer is replaced or the server stopped.
+#[repr(C)]
+pub struct GanymedeWriteCallbacks {
+    /// Passed to each callback; the app's until `release`.
+    pub ctx: *mut c_void,
+    /// Called before the file on disk changes (right before an atomic
+    /// write's rename into place, or before an in-place chunk append).
+    /// `before` is the stamp before the write (`NULL` for a new file);
+    /// `after` is the temp file's stamp (which survives the rename), or
+    /// `NULL` when not known beforehand (an in-place chunk append).
+    pub pending: Option<GanymedeWriteCallback>,
+    /// Called once after the write succeeds and the server has restamped
+    /// its own grants.
+    pub wrote: Option<GanymedeWriteCallback>,
+    /// Called if a write for which `pending` ran failed or did not leave
+    /// a regular file, with the same `before` and `after` passed to
+    /// `pending`. Not called if the observer was replaced or removed first.
+    pub cancelled: Option<GanymedeWriteCallback>,
+    /// Called with `ctx` once after the last call using `ctx` returns and
+    /// none follows. NULL if there is nothing to free.
+    pub release: Option<extern "C" fn(ctx: *mut c_void)>,
+}
+
+/// An app's write callbacks and context, as the server calls them.
+struct CWriteCallbacks {
     ctx: *mut c_void,
-    callback: GanymedeWriteCallback,
+    pending: Option<GanymedeWriteCallback>,
+    wrote: Option<GanymedeWriteCallback>,
+    cancelled: Option<GanymedeWriteCallback>,
     release: Option<extern "C" fn(*mut c_void)>,
 }
 
-// SAFETY: the C contract (`ganymede_server_set_write_observer`) has the
-// app accept calls with `ctx` on any of the server's threads, until the
-// observer is replaced or the server stopped; the server never touches
-// what `ctx` points to.
-unsafe impl Send for CWriteObserver {}
+// SAFETY: the C contract (`ganymede_server_set_write_observer` and
+// `ganymede_server_set_write_callbacks`) has the app accept calls with `ctx`
+// on any of the server's threads, until the observer is replaced or the
+// server stopped; the server never touches what `ctx` points to.
+unsafe impl Send for CWriteCallbacks {}
 // SAFETY: as above; concurrent calls are part of the same contract.
-unsafe impl Sync for CWriteObserver {}
+unsafe impl Sync for CWriteCallbacks {}
 
-impl Drop for CWriteObserver {
+impl Drop for CWriteCallbacks {
     /// The last clone of the observer is gone, and no call is under way
     /// or follows: the app may free `ctx`.
     fn drop(&mut self) {
@@ -244,8 +274,17 @@ impl Drop for CWriteObserver {
     }
 }
 
-impl CWriteObserver {
-    fn call(&self, path: &std::path::Path, before: Option<&str>, after: Option<&str>) {
+impl CWriteCallbacks {
+    fn call(
+        &self,
+        cb: Option<GanymedeWriteCallback>,
+        path: &std::path::Path,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) {
+        let Some(cb) = cb else {
+            return;
+        };
         // A path that isn't UTF-8, or has a NUL, can't be passed as a C
         // string without changing it; no file name on the platforms the
         // apps run on is either, so the call is skipped rather than given
@@ -256,7 +295,21 @@ impl CWriteObserver {
         let stamp = |s: Option<&str>| s.and_then(|s| CString::new(s).ok());
         let (before, after) = (stamp(before), stamp(after));
         let ptr = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
-        (self.callback)(self.ctx, path.as_ptr(), ptr(&before), ptr(&after));
+        cb(self.ctx, path.as_ptr(), ptr(&before), ptr(&after));
+    }
+}
+
+impl WriteCallbacks for CWriteCallbacks {
+    fn pending(&self, path: &std::path::Path, before: Option<&str>, after: Option<&str>) {
+        self.call(self.pending, path, before, after);
+    }
+
+    fn wrote(&self, path: &std::path::Path, before: Option<&str>, after: Option<&str>) {
+        self.call(self.wrote, path, before, after);
+    }
+
+    fn cancelled(&self, path: &std::path::Path, before: Option<&str>, after: Option<&str>) {
+        self.call(self.cancelled, path, before, after);
     }
 }
 
@@ -304,18 +357,49 @@ pub unsafe extern "C" fn ganymede_server_set_write_observer(
 ) {
     // SAFETY: the caller passes a live server.
     let server = unsafe { &*server };
-    server.write_observer.set(callback.map(|callback| {
-        let observer = CWriteObserver {
+    server.write_observer.set_callbacks(callback.map(|wrote| {
+        Arc::new(CWriteCallbacks {
             ctx,
-            callback,
+            pending: None,
+            wrote: Some(wrote),
+            cancelled: None,
             release,
-        };
-        Arc::new(
-            move |path: &std::path::Path, before: Option<&str>, after: Option<&str>| {
-                observer.call(path, before, after)
-            },
-        ) as Arc<ganymede_server::write_observer::WriteObserverFn>
+        }) as Arc<dyn WriteCallbacks>
     }));
+}
+
+/// Like [`ganymede_server_set_write_observer`], taking `pending`, `wrote`
+/// and `cancelled` callbacks in `callbacks` (copied before this returns).
+///
+/// Passing NULL or all three callbacks NULL removes the observer (and
+/// `release` is then ignored). Replaces any observer set before by either
+/// function. Any thread.
+///
+/// # Safety
+///
+/// `server` is live; `callbacks` is NULL or points to a valid
+/// [`GanymedeWriteCallbacks`] whose non-NULL function pointers the app
+/// accepts calls of on any thread, with `ctx`, until `release`.
+#[no_mangle]
+pub unsafe extern "C" fn ganymede_server_set_write_callbacks(
+    server: *mut GanymedeServer,
+    callbacks: *const GanymedeWriteCallbacks,
+) {
+    // SAFETY: the caller passes a live server and NULL or a valid struct.
+    let (server, cb) = unsafe { (&*server, callbacks.as_ref()) };
+    let next = cb.and_then(|cb| {
+        if cb.pending.is_none() && cb.wrote.is_none() && cb.cancelled.is_none() {
+            return None;
+        }
+        Some(Arc::new(CWriteCallbacks {
+            ctx: cb.ctx,
+            pending: cb.pending,
+            wrote: cb.wrote,
+            cancelled: cb.cancelled,
+            release: cb.release,
+        }) as Arc<dyn WriteCallbacks>)
+    });
+    server.write_observer.set_callbacks(next);
 }
 
 /// Stops the server: open requests get a moment to finish, every kernel
@@ -993,21 +1077,30 @@ mod tests {
     /// with a NUL) is skipped, as the docs say (#918); others are passed.
     #[test]
     fn the_write_callback_skips_paths_it_cannot_pass() {
-        let observer = super::CWriteObserver {
+        use ganymede_server::write_observer::WriteCallbacks;
+        let observer = super::CWriteCallbacks {
             ctx: std::ptr::null_mut(),
-            callback: count_write,
+            pending: Some(count_write),
+            wrote: Some(count_write),
+            cancelled: Some(count_write),
             release: None,
         };
-        observer.call(std::path::Path::new("/a\0b.ipynb"), None, None);
+        observer.pending(std::path::Path::new("/a\0b.ipynb"), None, None);
+        observer.wrote(std::path::Path::new("/a\0b.ipynb"), None, None);
+        observer.cancelled(std::path::Path::new("/a\0b.ipynb"), None, None);
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
             let bytes = std::ffi::OsStr::from_bytes(b"/\xff.ipynb");
-            observer.call(std::path::Path::new(bytes), None, None);
+            observer.pending(std::path::Path::new(bytes), None, None);
+            observer.wrote(std::path::Path::new(bytes), None, None);
+            observer.cancelled(std::path::Path::new(bytes), None, None);
         }
         assert_eq!(WRITES.load(std::sync::atomic::Ordering::SeqCst), 0);
-        observer.call(std::path::Path::new("/a.ipynb"), None, Some("1:2:3"));
-        assert_eq!(WRITES.load(std::sync::atomic::Ordering::SeqCst), 1);
+        observer.pending(std::path::Path::new("/a.ipynb"), None, Some("1:2:3"));
+        observer.wrote(std::path::Path::new("/a.ipynb"), None, Some("1:2:3"));
+        observer.cancelled(std::path::Path::new("/a.ipynb"), None, Some("1:2:3"));
+        assert_eq!(WRITES.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
     #[test]

@@ -38,6 +38,46 @@ const CONFLICT_WINDOW: SignedDuration = SignedDuration::from_millis(500);
 // Shared with the notebook export, so the two accept the same input.
 use ganymede_nbformat::BASE64_LENIENT;
 
+/// Callback invoked on the write's blocking thread right before a write takes
+/// effect on disk: `(canonical_path, planned_after)`, where `planned_after` is
+/// the temp file's [`file_stamp`](crate::file_stamp) right before the rename,
+/// or `None` when the file is modified in place (a later chunk append).
+pub type WriteHook = Arc<dyn Fn(&Path, Option<&str>) + Send + Sync>;
+
+tokio::task_local! {
+    static WRITE_HOOK: WriteHook;
+}
+
+/// Runs `fut` with `hook` invoked right before any local file write inside
+/// [`FsContents`] puts new bytes into place (other than new untitled files,
+/// copies into a directory, and checkpoints).
+pub async fn with_write_hook<F>(hook: WriteHook, fut: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    WRITE_HOOK.scope(hook, fut).await
+}
+
+fn current_hook() -> Option<WriteHook> {
+    WRITE_HOOK.try_with(Arc::clone).ok()
+}
+
+/// The canonical path of `resolved`, which has already followed symlinks.
+/// When the file does not exist yet (a new file or dangling symlink target),
+/// canonicalizes its existing parent directory and keeps its file name.
+fn canonical_target(resolved: &Path) -> PathBuf {
+    if let Ok(c) = fs::canonicalize(resolved) {
+        return c;
+    }
+    match (
+        resolved.parent().and_then(|p| fs::canonicalize(p).ok()),
+        resolved.file_name(),
+    ) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => resolved.to_path_buf(),
+    }
+}
+
 /// Options for [`FsContents`].
 #[derive(Debug, Clone, Default)]
 pub struct FsOptions {
@@ -122,9 +162,13 @@ impl FsContents {
         F: FnOnce(&Inner) -> Result<T> + Send + 'static,
     {
         let inner = Arc::clone(&self.inner);
-        tokio::task::spawn_blocking(move || f(&inner))
-            .await
-            .map_err(|e| Error::Io(io::Error::other(e)))?
+        let hook = current_hook();
+        tokio::task::spawn_blocking(move || match hook {
+            Some(hook) => WRITE_HOOK.sync_scope(hook, || f(&inner)),
+            None => f(&inner),
+        })
+        .await
+        .map_err(|e| Error::Io(io::Error::other(e)))?
     }
 }
 
@@ -513,8 +557,18 @@ impl Inner {
 // Writes.
 impl Inner {
     fn save(&self, path: &str, request: SaveRequest) -> Result<ContentsModel> {
+        self.save_with_notify(path, request, true)
+    }
+
+    fn save_with_notify(
+        &self,
+        path: &str,
+        request: SaveRequest,
+        notify: bool,
+    ) -> Result<ContentsModel> {
         let r = self.resolve_for_write(path)?;
-        let (message, hash) = self.with_save_lock(&r.os, || self.save_locked(&r, request))?;
+        let (message, hash) =
+            self.with_save_lock(&r.os, || self.save_locked(&r, request, notify))?;
         let mut model = self.get_without_content(&r.api)?;
         model.message = message;
         if let Some(hash) = hash {
@@ -559,6 +613,7 @@ impl Inner {
         &self,
         r: &Resolved,
         request: SaveRequest,
+        notify: bool,
     ) -> Result<(Option<String>, Option<String>)> {
         if let Some(cond) = &request.if_match {
             // Later chunks append to the upload in progress.
@@ -566,8 +621,11 @@ impl Inner {
                 check_precondition(r, cond)?;
             }
         }
+        let hook = notify.then(current_hook).flatten();
         if let Some(chunk) = request.chunk {
-            return self.save_chunk(r, chunk, request).map(|()| (None, None));
+            return self
+                .save_chunk(r, chunk, request, hook.as_ref())
+                .map(|()| (None, None));
         }
         let mut message = None;
         let mut hash = None;
@@ -615,7 +673,7 @@ impl Inner {
                 if let Some(nb) = sign {
                     self.sign(&r.api, &nb);
                 }
-                self.atomic_write(&r.os, &r.api, &bytes)?;
+                self.atomic_write_observed(&r.os, &r.api, &bytes, hook.as_ref())?;
                 hash = Some(sha256_hex(&bytes));
                 // jupyter_server: "One checkpoint should always exist for
                 // notebooks", so the first save can be reverted to.
@@ -633,7 +691,13 @@ impl Inner {
     /// One piece of a chunked upload, as jupyter_server's
     /// `LargeFileManager.save`: chunk 1 writes the file, any other chunk
     /// (2, 3, ... and -1 for the last) appends to it.
-    fn save_chunk(&self, r: &Resolved, chunk: i64, request: SaveRequest) -> Result<()> {
+    fn save_chunk(
+        &self,
+        r: &Resolved,
+        chunk: i64,
+        request: SaveRequest,
+        hook: Option<&WriteHook>,
+    ) -> Result<()> {
         if request.kind != ContentType::File {
             return Err(Error::BadRequest(format!(
                 "File type \"{}\" is not supported for large file transfer",
@@ -648,13 +712,17 @@ impl Inner {
             return Err(Error::BadRequest(format!("{} is a directory", r.api)));
         }
         if chunk == 1 {
-            return self.atomic_write(&r.os, &r.api, &bytes);
+            return self.atomic_write_observed(&r.os, &r.api, &bytes, hook);
         }
         let mut file = fs::OpenOptions::new()
             .append(true)
             .create(true)
             .open(&r.os)
             .map_err(|e| io_to_error(e, &r.api.parent()))?;
+        if let Some(hook) = hook {
+            let canonical = canonical_target(&r.os);
+            hook(&canonical, None);
+        }
         file.write_all(&bytes)?;
         Ok(())
     }
@@ -699,10 +767,30 @@ impl Inner {
     /// mode of an existing target is kept, and a symlink (already checked to
     /// stay inside the root) has its target replaced, not the link.
     fn atomic_write(&self, target: &Path, api: &ApiPath, bytes: &[u8]) -> Result<()> {
+        self.atomic_write_observed(target, api, bytes, None)
+    }
+
+    fn atomic_write_observed(
+        &self,
+        target: &Path,
+        api: &ApiPath,
+        bytes: &[u8],
+        hook: Option<&WriteHook>,
+    ) -> Result<()> {
         if target == self.root {
             return Err(Error::Forbidden("cannot write the contents root".into()));
         }
-        ganymede_nbformat::atomic_write(target, bytes).map_err(|e| {
+        let result = match hook {
+            Some(hook) => {
+                ganymede_nbformat::atomic_write_with(target, bytes, |temp_path, resolved| {
+                    let canonical = canonical_target(resolved);
+                    let stamp = crate::file_stamp(temp_path);
+                    hook(&canonical, stamp.as_deref());
+                })
+            }
+            None => ganymede_nbformat::atomic_write(target, bytes),
+        };
+        result.map_err(|e| {
             // An existing file is refused for itself; otherwise the
             // directory is what couldn't be written.
             if target.is_file() {
@@ -806,11 +894,12 @@ impl Inner {
             ContentType::File => SaveRequest::text(""),
             ContentType::Directory => SaveRequest::directory(),
         };
-        self.save(&path, request).inspect_err(|_| {
-            if kind != ContentType::Directory {
-                let _ = fs::remove_file(dir.os.join(&name));
-            }
-        })
+        self.save_with_notify(&path, request, false)
+            .inspect_err(|_| {
+                if kind != ContentType::Directory {
+                    let _ = fs::remove_file(dir.os.join(&name));
+                }
+            })
     }
 
     fn copy(&self, from_path: &str, to_dir: Option<&str>) -> Result<ContentsModel> {
@@ -860,7 +949,8 @@ impl Inner {
                 }
             }
         }
-        self.atomic_write(&dest.os, &dest.api, &bytes)
+        let hook = (!reserved).then(current_hook).flatten();
+        self.atomic_write_observed(&dest.os, &dest.api, &bytes, hook.as_ref())
             .inspect_err(|_| {
                 if reserved {
                     let _ = fs::remove_file(&dest.os);
@@ -1041,7 +1131,8 @@ impl Inner {
         let r = self.resolve_for_write(path)?;
         let cp = self.checkpoint_file(&r.api, id)?;
         let bytes = fs::read(&cp)?;
-        self.atomic_write(&r.os, &r.api, &bytes)
+        let hook = current_hook();
+        self.atomic_write_observed(&r.os, &r.api, &bytes, hook.as_ref())
     }
 
     fn delete_checkpoint(&self, path: &str, id: &str) -> Result<()> {

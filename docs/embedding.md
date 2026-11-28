@@ -625,6 +625,50 @@ A client that doesn't embed the server — one talking to `ganymede serve`
 over the API — hears the same writes on `/api/events/subscribe`
 ([Hear of a write](api.md#hear-of-a-write)), one event per write.
 
+#### Pending writes before the file is in place
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`ganymede_server_set_write_observer` calls `wrote` after the new file is
+renamed into place and the server has restamped its own grants, leaving a
+short window where the file on disk already has the new stamp before
+`wrote` runs. To hear of each write before the file changes on disk, pass
+a `GanymedeWriteCallbacks` struct to `ganymede_server_set_write_callbacks`:
+
+```c
+static void pending(void *ctx, const char *path, const char *before, const char *after) {
+    /* File at path is about to move from before to after (or an in-place append if after is NULL). */
+}
+static void wrote(void *ctx, const char *path, const char *before, const char *after) {
+    /* Write succeeded and restamped; move kept answers from before to after. */
+}
+static void cancelled(void *ctx, const char *path, const char *before, const char *after) {
+    /* A write for which pending ran failed or did not leave a regular file. */
+}
+GanymedeWriteCallbacks cbs = { ctx, pending, wrote, cancelled, done_with };
+ganymede_server_set_write_callbacks(server, &cbs);
+```
+
+`pending` (may be NULL) runs right before the server's atomic rename into
+place, while `before` is still on disk. `after` is the synced temp file's
+stamp (`file_stamp`), whose size, modification time and inode survive the
+rename (the change time is not in the stamp), or NULL when the new stamp
+cannot be known beforehand (an in-place chunk append). `wrote` (may be
+NULL) runs once after the write succeeds and the server restamps its
+grants. `cancelled` (may be NULL) runs if a write for which `pending` ran
+fails or does not leave a regular file, with the same `before` and `after`
+passed to `pending`; it is skipped if the observer was replaced or removed
+first. Passing `NULL` or a struct with `pending`, `wrote` and `cancelled`
+all `NULL` removes the observer (and `release` is ignored). Replaces any
+observer set by either `ganymede_server_set_write_observer` or
+`ganymede_server_set_write_callbacks`, with the same non-blocking,
+thread-safety and `release` rules.
+
+From Rust, implement `ganymede_server::write_observer::WriteCallbacks`
+and pass it to `WriteObserver::set_callbacks`.
+
 ### Two servers on one notebook
 
 An embedded server's rooms lock their notebooks as every Ganymede server's

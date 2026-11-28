@@ -10,8 +10,9 @@ use std::time::Duration;
 use ganymede_ffi::{
     ganymede_kernel_deliver, ganymede_kernel_ended, ganymede_kernel_register,
     ganymede_server_add_machine, ganymede_server_machines, ganymede_server_remove_machine,
-    ganymede_server_set_write_observer, ganymede_server_start, ganymede_server_stop,
-    ganymede_server_url, ganymede_string_free, GanymedeKernelCallbacks, GanymedeServer,
+    ganymede_server_set_write_callbacks, ganymede_server_set_write_observer, ganymede_server_start,
+    ganymede_server_stop, ganymede_server_url, ganymede_string_free, GanymedeKernelCallbacks,
+    GanymedeServer, GanymedeWriteCallbacks,
 };
 
 /// `GET path` with the token as a header; the status line and body.
@@ -678,6 +679,229 @@ fn reports_the_servers_writes_to_the_app() {
     assert_eq!(released(&second), 1);
     unsafe { ganymede_server_stop(server) };
     assert_eq!((released(&first), released(&second)), (1, 2), "stopped");
+}
+
+type FullWriteEvent = (
+    &'static str,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+#[derive(Default)]
+struct FullWriteCtx {
+    events: Mutex<Vec<FullWriteEvent>>,
+    known_stamps: Mutex<std::collections::HashSet<String>>,
+    released: std::sync::atomic::AtomicUsize,
+}
+
+fn disk_stamp(path: &std::path::Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("{}:{mtime}:{}", meta.len(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    Some(format!("{}:{mtime}", meta.len()))
+}
+
+unsafe fn opt_str(s: *const c_char) -> Option<String> {
+    (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_str().unwrap().to_string())
+}
+
+fn record_full(
+    kind: &'static str,
+    ctx: *mut c_void,
+    path: *const c_char,
+    before: *const c_char,
+    after: *const c_char,
+) {
+    let ctx = unsafe { &*(ctx as *const FullWriteCtx) };
+    let path = unsafe { opt_str(path) }.expect("a path");
+    let before = unsafe { opt_str(before) };
+    let after = unsafe { opt_str(after) };
+    let disk = disk_stamp(std::path::Path::new(&path));
+    if kind == "pending" {
+        if let Some(a) = &after {
+            ctx.known_stamps.lock().unwrap().insert(a.clone());
+        }
+    }
+    if let Some(b) = &before {
+        ctx.known_stamps.lock().unwrap().insert(b.clone());
+    }
+    ctx.events
+        .lock()
+        .unwrap()
+        .push((kind, path, before, after, disk));
+}
+
+extern "C" fn record_pending(
+    ctx: *mut c_void,
+    path: *const c_char,
+    before: *const c_char,
+    after: *const c_char,
+) {
+    record_full("pending", ctx, path, before, after);
+}
+
+extern "C" fn record_committed(
+    ctx: *mut c_void,
+    path: *const c_char,
+    before: *const c_char,
+    after: *const c_char,
+) {
+    record_full("wrote", ctx, path, before, after);
+}
+
+extern "C" fn record_cancelled(
+    ctx: *mut c_void,
+    path: *const c_char,
+    before: *const c_char,
+    after: *const c_char,
+) {
+    record_full("cancelled", ctx, path, before, after);
+}
+
+extern "C" fn release_full_ctx(ctx: *mut c_void) {
+    let ctx = unsafe { &*(ctx as *const FullWriteCtx) };
+    ctx.released.fetch_add(1, Ordering::SeqCst);
+}
+
+#[test]
+fn pending_callback_explains_every_stamp_before_the_file_is_in_place() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap();
+    let target = dir.join("a.txt");
+    std::fs::write(&target, "seed").unwrap();
+    let initial = disk_stamp(&target).unwrap();
+
+    let (server, url) = start_server(&dir, "pending");
+    let first = FullWriteCtx::default();
+    first.known_stamps.lock().unwrap().insert(initial.clone());
+
+    let cbs = GanymedeWriteCallbacks {
+        ctx: &first as *const FullWriteCtx as *mut c_void,
+        pending: Some(record_pending),
+        wrote: Some(record_committed),
+        cancelled: Some(record_cancelled),
+        release: Some(release_full_ctx),
+    };
+    unsafe { ganymede_server_set_write_callbacks(server, &cbs) };
+
+    // Poll disk stamp on a separate thread during writes: every stamp ever
+    // observed on disk must already be in `known_stamps` (never unexplained).
+    let stop_polling = std::sync::atomic::AtomicBool::new(false);
+    struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    std::thread::scope(|s| {
+        let _stop_guard = Stop(&stop_polling);
+        let target_poll = target.clone();
+        let first_ref = &first;
+        let stop_ref = &stop_polling;
+        let handle = s.spawn(move || {
+            while !stop_ref.load(Ordering::Relaxed) {
+                if let Some(stamp) = disk_stamp(&target_poll) {
+                    let known = first_ref.known_stamps.lock().unwrap();
+                    assert!(
+                        known.contains(&stamp),
+                        "saw unexplained stamp {stamp} on disk; known: {known:?}"
+                    );
+                }
+                std::thread::yield_now();
+            }
+        });
+
+        for i in 0..10 {
+            put_text(&url, "a.txt", &format!("write-{i}-payload"));
+        }
+        stop_polling.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    });
+
+    {
+        let events = first.events.lock().unwrap();
+        assert_eq!(events.len(), 20, "{events:?}");
+        let canonical = target.to_str().unwrap();
+        let mut prev = initial;
+        let (pairs, rem) = events.as_chunks::<2>();
+        assert!(rem.is_empty());
+        for [p, w] in pairs {
+            assert_eq!(p.0, "pending");
+            assert_eq!(w.0, "wrote");
+            assert_eq!(p.1, canonical);
+            assert_eq!(w.1, canonical);
+            assert_eq!(p.2.as_deref(), Some(prev.as_str()));
+            assert_eq!(w.2.as_deref(), Some(prev.as_str()));
+            // During `pending`, the old stamp was still on disk; the
+            // temp file's stamp in `after` matches `wrote`'s `after` and
+            // what `wrote` sees on disk.
+            assert_eq!(p.4.as_deref(), Some(prev.as_str()));
+            let after = p.3.as_deref().expect("pending after stamp");
+            assert_eq!(w.3.as_deref(), Some(after));
+            assert_eq!(w.4.as_deref(), Some(after));
+            prev = after.to_string();
+        }
+    }
+
+    // Creating a new file reports `pending` with `before: None` and the new
+    // stamp in `after`, followed by `wrote` with the same stamps.
+    first.events.lock().unwrap().clear();
+    put_text(&url, "new.txt", "brand-new");
+    {
+        let events = first.events.lock().unwrap();
+        assert_eq!(events.len(), 2, "{events:?}");
+        let new_path = dir.join("new.txt").to_str().unwrap().to_string();
+        let made = disk_stamp(&dir.join("new.txt")).unwrap();
+        assert_eq!(events[0].0, "pending");
+        assert_eq!(events[0].1, new_path);
+        assert_eq!(events[0].2, None);
+        assert_eq!(events[0].3.as_deref(), Some(made.as_str()));
+        assert_eq!(events[0].4, None);
+        assert_eq!(events[1].0, "wrote");
+        assert_eq!(events[1].2, None);
+        assert_eq!(events[1].3.as_deref(), Some(made.as_str()));
+    }
+
+    // A failed write calls neither `pending`, `wrote`, nor `cancelled`.
+    first.events.lock().unwrap().clear();
+    let bad = request(
+        &url,
+        "PUT",
+        "/api/contents/missing/x.txt",
+        r#"{"type": "file", "format": "text", "content": "x"}"#,
+    );
+    assert!(!code(&bad).starts_with('2'), "{bad}");
+    assert!(first.events.lock().unwrap().is_empty());
+
+    // Replacing with an all-NULL callbacks struct clears the observer
+    // (releasing the old ctx once) without registering the new release.
+    let ignored = FullWriteCtx::default();
+    let empty = GanymedeWriteCallbacks {
+        ctx: &ignored as *const FullWriteCtx as *mut c_void,
+        pending: None,
+        wrote: None,
+        cancelled: None,
+        release: Some(release_full_ctx),
+    };
+    unsafe { ganymede_server_set_write_callbacks(server, &empty) };
+    assert_eq!(first.released.load(Ordering::SeqCst), 1);
+
+    // Re-registering and stopping releases it at stop.
+    unsafe { ganymede_server_set_write_callbacks(server, &cbs) };
+    unsafe { ganymede_server_stop(server) };
+    assert_eq!(first.released.load(Ordering::SeqCst), 2);
+    assert_eq!(ignored.released.load(Ordering::SeqCst), 0);
 }
 
 /// The server the app starts honours another process's room lock (#966):

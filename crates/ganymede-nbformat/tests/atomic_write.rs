@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use ganymede_nbformat::{atomic_write, Notebook};
+use ganymede_nbformat::{atomic_write, atomic_write_with, Notebook};
 
 fn names(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(dir)
@@ -102,4 +102,45 @@ fn a_read_only_file_is_refused() {
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(fs::read(&path).unwrap(), b"old");
     assert_eq!(names(dir.path()), ["ro.ipynb"]);
+}
+
+/// `atomic_write_with` passes the synced temp file before the rename while
+/// the target still has its old bytes, and the temp file's stamp metadata
+/// (size, mtime, inode) survives the rename intact.
+#[test]
+fn atomic_write_with_runs_before_rename_with_surviving_metadata() {
+    use std::time::UNIX_EPOCH;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("n.ipynb");
+    fs::write(&path, b"old").unwrap();
+
+    fn stamp_parts(p: &Path) -> (u64, u128, u64) {
+        let m = fs::metadata(p).unwrap();
+        let mtime = m
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        #[cfg(unix)]
+        let ino = {
+            use std::os::unix::fs::MetadataExt;
+            m.ino()
+        };
+        #[cfg(not(unix))]
+        let ino = 0;
+        (m.len(), mtime, ino)
+    }
+
+    let mut before_stamp = None;
+    let mut resolved_seen = None;
+    atomic_write_with(&path, b"updated", |temp_path, resolved| {
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read(temp_path).unwrap(), b"updated");
+        before_stamp = Some(stamp_parts(temp_path));
+        resolved_seen = Some(resolved.to_path_buf());
+    })
+    .unwrap();
+    assert_eq!(resolved_seen.as_deref(), Some(path.as_path()));
+    assert_eq!(before_stamp, Some(stamp_parts(&path)));
 }
