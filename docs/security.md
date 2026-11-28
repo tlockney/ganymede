@@ -370,7 +370,9 @@ app's own pages:
   reaches the page.
 - A machine's HTML lands on the app's origin, so every forwarded response
   carries this server's sandbox policy, whatever the route, not the
-  machine's.
+  machine's (`sandbox allow-scripts`, or with `allow-downloads` for
+  `nbconvert/html/...` and for `files/...` when the machine's own policy
+  was that published-page sandbox — never anything wider).
 
 The machine's token is held by the server and is never given to the page.
 A page the machine serves can run only in the sandbox; it can't act as the

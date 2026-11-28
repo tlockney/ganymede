@@ -10,9 +10,11 @@
 //! Only this server's own page session may use the mount
 //! (`crate::auth::mount`): its login cookie, or its token from loopback.
 //! A tailnet identity and the MCP token get 403. The page's cookie, token,
-//! `Origin` and the rest are stripped before forwarding, and a `files` or
-//! `nbconvert` response gets this server's own sandbox policy, since the
-//! machine's HTML lands on the app's origin.
+//! `Origin` and the rest are stripped before forwarding, and every HTTP
+//! response gets this server's own sandbox policy (`PAGE_CSP` for
+//! `nbconvert/html/...` and for `files/...` whose upstream response carried
+//! it, `FILES_CSP` for everything else), since the machine's HTML lands on
+//! the app's origin.
 //!
 //! The forwarding itself is in `ganymede-gateway` (`mount`), beside the
 //! kernel gateway; this module joins it to the router.

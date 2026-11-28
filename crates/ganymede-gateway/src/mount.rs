@@ -45,6 +45,10 @@ const MAX_ID: usize = 64;
 pub enum Kind {
     /// `nbconvert/html/...`: a published page, which may download.
     Page,
+    /// `files/...`: a file, which may download only when the machine's own
+    /// response carried the published-page policy (`sandbox allow-scripts
+    /// allow-downloads`).
+    Files,
     /// Everything else.
     Other,
 }
@@ -121,7 +125,8 @@ pub fn route(rest: &str) -> Result<Kind, Refused> {
         ["api", "status"] | ["api", "me"] | ["api", "notebooks", "run"] => Kind::Other,
         ["api", "events", "subscribe"] | ["api", "nbconvert"] => Kind::Other,
         ["nbconvert", "html", ..] => Kind::Page,
-        ["files", ..] | ["nbconvert", ..] => Kind::Other,
+        ["files", ..] => Kind::Files,
+        ["nbconvert", ..] => Kind::Other,
         // A notebook's access settings, and nothing else under `api/host` (#972).
         ["api", "host", "grants", ..] => Kind::Other,
         ["api", "contents" | "collaboration" | "fileid" | "kernels", ..]
@@ -228,6 +233,66 @@ fn pass_response_header(name: &str) -> bool {
             | "vary"
             | "x-content-type-options"
     )
+}
+
+/// Whether the machine's `Content-Security-Policy` is Ganymede's
+/// published-page sandbox (`sandbox allow-scripts allow-downloads`,
+/// optionally alongside one `frame-ancestors` directive as Ganymede's
+/// middleware appends it), and nothing else.
+///
+/// Fails closed on missing, multiple, comma-separated, wider, or custom
+/// policies: the mount never passes the machine's policy through, and uses
+/// this only to decide whether a `files/...` response gets this server's
+/// own `PAGE_CSP` instead of `FILES_CSP` (#899).
+fn is_page_csp(headers: &HeaderMap) -> bool {
+    let mut all = headers
+        .get_all(reqwest::header::CONTENT_SECURITY_POLICY)
+        .iter();
+    let Some(first) = all.next() else {
+        return false;
+    };
+    if all.next().is_some() {
+        return false;
+    }
+    let Ok(value) = first.to_str() else {
+        return false;
+    };
+    // A comma starts a second policy in one header.
+    if value.contains(',') {
+        return false;
+    }
+    let mut saw_sandbox = false;
+    let mut saw_frame_ancestors = false;
+    for raw in value.split(';') {
+        let mut tokens = raw.split_ascii_whitespace();
+        let Some(name) = tokens.next() else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("sandbox") {
+            if saw_sandbox {
+                return false;
+            }
+            let (Some(a), Some(b), None) = (tokens.next(), tokens.next(), tokens.next()) else {
+                return false;
+            };
+            let exact = (a.eq_ignore_ascii_case("allow-scripts")
+                && b.eq_ignore_ascii_case("allow-downloads"))
+                || (a.eq_ignore_ascii_case("allow-downloads")
+                    && b.eq_ignore_ascii_case("allow-scripts"));
+            if !exact {
+                return false;
+            }
+            saw_sandbox = true;
+        } else if name.eq_ignore_ascii_case("frame-ancestors") {
+            if saw_frame_ancestors || tokens.next().is_none() {
+                return false;
+            }
+            saw_frame_ancestors = true;
+        } else {
+            return false;
+        }
+    }
+    saw_sandbox
 }
 
 /// The machine's response headers as the page gets them: only those
@@ -504,6 +569,7 @@ impl Machine {
         Ok(Forwarded {
             status: resp.status(),
             headers: sanitize_response(resp.headers(), self.base.path(), mount_prefix),
+            upstream_page_csp: is_page_csp(resp.headers()),
             body: resp,
             id: self.id.clone(),
             closed,
@@ -590,6 +656,12 @@ pub enum ForwardError {
 pub struct Forwarded {
     pub status: reqwest::StatusCode,
     pub headers: HeaderMap,
+    /// Whether the machine's own `Content-Security-Policy` was the
+    /// published-page sandbox (`sandbox allow-scripts allow-downloads`,
+    /// with or without `frame-ancestors`), before [`sanitize_response`]
+    /// dropped it. The server uses this only on `files/...` responses to
+    /// pick its own `PAGE_CSP` instead of `FILES_CSP`.
+    pub upstream_page_csp: bool,
     body: reqwest::Response,
     id: String,
     closed: watch::Receiver<bool>,
@@ -801,7 +873,8 @@ mod tests {
         ] {
             assert_eq!(route(no), Err(Refused::NotAllowed), "{no}");
         }
-        assert_eq!(route("files/a"), Ok(Kind::Other));
+        assert_eq!(route("files/a"), Ok(Kind::Files));
+        assert_eq!(route("%66iles/a"), Ok(Kind::Files));
         assert_eq!(route("nbconvert/html/a"), Ok(Kind::Page));
         assert_eq!(route("nbconvert/%68tml/a"), Ok(Kind::Page));
         assert_eq!(route("nbconvert/script/a"), Ok(Kind::Other));
@@ -922,6 +995,73 @@ mod tests {
         assert_eq!(out["x-content-type-options"], "nosniff");
         // The machine's policy is not passed on: the server sets its own.
         assert!(out.get("content-security-policy").is_none());
+    }
+
+    #[test]
+    fn upstream_page_csp_matches_only_the_published_page_sandbox() {
+        for yes in [
+            "sandbox allow-scripts allow-downloads",
+            "sandbox allow-scripts allow-downloads; frame-ancestors 'self'",
+            "sandbox allow-scripts allow-downloads; frame-ancestors 'self' https://portal.example",
+            "sandbox allow-downloads allow-scripts",
+            "SANDBOX ALLOW-SCRIPTS ALLOW-DOWNLOADS; FRAME-ANCESTORS 'self'",
+            "frame-ancestors 'self'; sandbox allow-scripts allow-downloads;",
+        ] {
+            let h = headers(&[("content-security-policy", yes)]);
+            assert!(is_page_csp(&h), "expected true for {yes:?}");
+        }
+        for no in [
+            "",
+            ";",
+            "sandbox",
+            "sandbox allow-scripts",
+            "sandbox allow-scripts; frame-ancestors 'self'",
+            "sandbox allow-downloads",
+            "sandbox allow-scripts allow-same-origin allow-downloads",
+            "sandbox allow-scripts allow-same-origin allow-downloads; frame-ancestors 'self'",
+            "sandbox allow-scripts allow-downloads allow-popups",
+            "sandbox allow-scripts allow-downloads allow-forms",
+            "sandbox allow-scripts allow-downloads; default-src *",
+            "sandbox allow-scripts allow-downloads; sandbox allow-scripts",
+            "sandbox allow-scripts allow-downloads; frame-ancestors",
+            "sandbox allow-scripts allow-downloads; frame-ancestors 'self'; frame-ancestors 'none'",
+            "sandbox allow-scripts allow-downloads, sandbox allow-scripts",
+            "sandbox allow-scripts allow-downloads; frame-ancestors 'self', default-src *",
+            "default-src *",
+            "frame-ancestors 'self'",
+        ] {
+            let h = headers(&[("content-security-policy", no)]);
+            assert!(!is_page_csp(&h), "expected false for {no:?}");
+        }
+        // Missing header fails closed.
+        assert!(!is_page_csp(&HeaderMap::new()));
+        // Multiple Content-Security-Policy headers fail closed.
+        let two = headers(&[
+            (
+                "content-security-policy",
+                "sandbox allow-scripts allow-downloads",
+            ),
+            ("content-security-policy", "sandbox allow-scripts"),
+        ]);
+        assert!(!is_page_csp(&two));
+        let dup = headers(&[
+            (
+                "content-security-policy",
+                "sandbox allow-scripts allow-downloads",
+            ),
+            (
+                "content-security-policy",
+                "sandbox allow-scripts allow-downloads",
+            ),
+        ]);
+        assert!(!is_page_csp(&dup));
+        // Non-UTF-8 header value fails closed.
+        let mut bad = HeaderMap::new();
+        bad.insert(
+            reqwest::header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_bytes(b"sandbox allow-scripts allow-downloads\xff").unwrap(),
+        );
+        assert!(!is_page_csp(&bad));
     }
 
     #[test]

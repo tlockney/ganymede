@@ -252,6 +252,111 @@ async fn record(State(log): State<Log>, req: Request) -> Response {
             return axum::body::Body::from_stream(first.chain(futures::stream::pending()))
                 .into_response();
         }
+        "/files/published-bare.html" | "/%66iles/published-bare.html" => {
+            return (
+                [
+                    ("content-type", "text/html"),
+                    (
+                        "content-security-policy",
+                        "sandbox allow-scripts allow-downloads",
+                    ),
+                ],
+                "<p>published</p>",
+            )
+                .into_response();
+        }
+        "/files/published-with-fa.html" => {
+            return (
+                [
+                    ("content-type", "text/html"),
+                    (
+                        "content-security-policy",
+                        "sandbox allow-scripts allow-downloads; frame-ancestors 'self' https://other.example",
+                    ),
+                ],
+                "<p>published</p>",
+            )
+                .into_response();
+        }
+        "/files/plain-files-csp.html" => {
+            return (
+                [
+                    ("content-type", "text/html"),
+                    (
+                        "content-security-policy",
+                        "sandbox allow-scripts; frame-ancestors 'self'",
+                    ),
+                ],
+                "<p>plain</p>",
+            )
+                .into_response();
+        }
+        "/files/no-csp.html" => {
+            return ([("content-type", "text/html")], "<p>bare</p>").into_response();
+        }
+        "/files/wider-csp.html" => {
+            return (
+                [
+                    ("content-type", "text/html"),
+                    (
+                        "content-security-policy",
+                        "sandbox allow-scripts allow-same-origin allow-downloads",
+                    ),
+                ],
+                "<p>wider</p>",
+            )
+                .into_response();
+        }
+        "/files/extra-directive.html" => {
+            return (
+                [
+                    ("content-type", "text/html"),
+                    (
+                        "content-security-policy",
+                        "sandbox allow-scripts allow-downloads; default-src *",
+                    ),
+                ],
+                "<p>extra</p>",
+            )
+                .into_response();
+        }
+        "/files/two-csp-headers.html" => {
+            return (
+                [
+                    ("content-type", "text/html"),
+                    (
+                        "content-security-policy",
+                        "sandbox allow-scripts allow-downloads",
+                    ),
+                    ("content-security-policy", "sandbox allow-scripts"),
+                ],
+                "<p>two</p>",
+            )
+                .into_response();
+        }
+        "/api/contents/claims-page-csp" => {
+            return (
+                [(
+                    "content-security-policy",
+                    "sandbox allow-scripts allow-downloads",
+                )],
+                axum::Json(json!({"ok": true})),
+            )
+                .into_response();
+        }
+        "/nbconvert/script/claims-page-csp.ipynb" => {
+            return (
+                [
+                    ("content-type", "text/plain"),
+                    (
+                        "content-security-policy",
+                        "sandbox allow-scripts allow-downloads",
+                    ),
+                ],
+                "print(1)",
+            )
+                .into_response();
+        }
         _ => {}
     }
     if path == "/nbconvert/html/bare.ipynb" {
@@ -744,6 +849,104 @@ async fn every_response_gets_the_sandbox_policy_and_no_cookie() {
         let csp: Vec<_> = h.get_all("content-security-policy").iter().collect();
         assert_eq!(csp, [want], "{path}: {h:?}");
         assert!(h.get("set-cookie").is_none(), "{path}: {h:?}");
+    }
+}
+
+/// `/machines/{id}/files/...` gets `PAGE_CSP` only when the machine's own
+/// policy for that file was the published-page sandbox, and never widens
+/// beyond `PAGE_CSP` or grants it to other routes (#899).
+#[tokio::test(flavor = "multi_thread")]
+async fn files_gets_page_csp_only_when_machine_sent_page_csp() {
+    let (addr, _log) = stand_in().await;
+    let local = start(|_| {}).await;
+    local
+        .machines
+        .add("m", &format!("http://{addr}/"), None)
+        .unwrap();
+    let files_csp = "sandbox allow-scripts; frame-ancestors 'self'";
+    let page_csp = "sandbox allow-scripts allow-downloads; frame-ancestors 'self'";
+    for (path, want) in [
+        // Upstream carried exact PAGE_CSP (bare or with its own frame-ancestors):
+        // local server sets its own PAGE_CSP + its own frame-ancestors.
+        ("files/published-bare.html", page_csp),
+        ("files/published-with-fa.html", page_csp),
+        ("%66iles/published-bare.html", page_csp),
+        // Upstream carried FILES_CSP, no CSP, a wider sandbox, extra directives,
+        // multiple CSP headers, or an arbitrary CSP: local server keeps FILES_CSP.
+        ("files/plain-files-csp.html", files_csp),
+        ("files/no-csp.html", files_csp),
+        ("files/wider-csp.html", files_csp),
+        ("files/extra-directive.html", files_csp),
+        ("files/two-csp-headers.html", files_csp),
+        ("files/page.html", files_csp),
+        // Non-`files/` routes stay on FILES_CSP even when upstream sends PAGE_CSP.
+        ("api/contents/claims-page-csp", files_csp),
+        ("nbconvert/script/claims-page-csp.ipynb", files_csp),
+        // `nbconvert/html/...` always keeps PAGE_CSP.
+        ("nbconvert/html/a.ipynb", page_csp),
+        ("nbconvert/html/bare.ipynb", page_csp),
+    ] {
+        let resp = get(&local, &format!("/machines/m/{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "{path}");
+        let csp: Vec<_> = resp
+            .headers()
+            .get_all("content-security-policy")
+            .iter()
+            .collect();
+        assert_eq!(csp, [want], "{path}: {:?}", resp.headers());
+    }
+}
+
+/// End-to-end against a real mounted Ganymede server: a page written by
+/// `nb publish` keeps `allow-downloads` through `/machines/{id}/files/...`
+/// (even when the machine configures its own `frame_ancestors`), while
+/// ordinary HTML and text files keep `FILES_CSP` and `nbconvert/html/...`
+/// keeps `PAGE_CSP` (#899).
+#[tokio::test(flavor = "multi_thread")]
+async fn published_page_on_a_real_machine_keeps_allow_downloads() {
+    let mini = start(|cfg| {
+        cfg.token = Some(MACHINE_TOKEN.into());
+        cfg.frame_ancestors = "'self' https://portal.example.com".into();
+    })
+    .await;
+    let local = start(|_| {}).await;
+    local.mount("mini", &mini);
+
+    let nb_json = json!({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5});
+    let nb = ganymede_engine::nbformat::Notebook::from_value(nb_json.clone()).unwrap();
+    let published = ganymede_engine::nbformat::to_html(
+        &nb,
+        "Report",
+        &ganymede_engine::nbformat::HtmlOptions::default(),
+    );
+    std::fs::write(mini.work().join("published.html"), &published.body).unwrap();
+    std::fs::write(mini.work().join("plain.html"), "<p>plain</p>").unwrap();
+    std::fs::write(mini.work().join("notes.txt"), "hello").unwrap();
+    std::fs::write(
+        mini.work().join("nb.ipynb"),
+        serde_json::to_string(&nb_json).unwrap(),
+    )
+    .unwrap();
+
+    let files_csp = "sandbox allow-scripts; frame-ancestors 'self'";
+    let page_csp = "sandbox allow-scripts allow-downloads; frame-ancestors 'self'";
+    for (path, want) in [
+        ("/machines/mini/files/published.html", page_csp),
+        ("/machines/mini/files/plain.html", files_csp),
+        ("/machines/mini/files/notes.txt", files_csp),
+        ("/machines/mini/nbconvert/html/nb.ipynb", page_csp),
+    ] {
+        let resp = get(&local, path).send().await.unwrap();
+        assert_eq!(resp.status(), 200, "{path}");
+        let csp: Vec<_> = resp
+            .headers()
+            .get_all("content-security-policy")
+            .iter()
+            .collect();
+        assert_eq!(csp, [want], "{path}: {:?}", resp.headers());
     }
 }
 

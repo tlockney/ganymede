@@ -545,7 +545,11 @@ Every response that is not a websocket upgrade carries this server's own
 `Content-Security-Policy`, whatever the route and whatever the machine
 sent, since the machine's HTML lands on the app's origin: `sandbox
 allow-scripts`, as its `/files` sends, and with `allow-downloads` for
-`nbconvert/html/...`.
+`nbconvert/html/...` and for `files/...` when the machine's own policy
+was the published-page sandbox (`sandbox allow-scripts allow-downloads`,
+with or without `frame-ancestors`). Any other policy from the machine is
+ignored, and routes outside `files/...` and `nbconvert/html/...` always
+get `sandbox allow-scripts`.
 
 A machine that cannot be reached is a 502 with a `{"message": ...}` body (a
 websocket is refused with it at the handshake), and one that accepts the
