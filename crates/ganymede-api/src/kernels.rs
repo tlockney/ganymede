@@ -1,5 +1,6 @@
 //! Running kernels by id, and the models for them.
 
+use crate::executions::{status_from_reply, ExecutionHistory, ExecutionStatus, KernelExecution};
 use crate::kernel_log::{KernelLog, KernelLogModel};
 use crate::{
     now_iso, ApiError, GatewayModel, KernelModel, KernelspecModel, KernelspecSpec,
@@ -181,6 +182,11 @@ pub struct RunningKernel {
     /// Its processes' output and the host's lines about them, across
     /// restarts.
     log: Arc<KernelLog>,
+    /// API path of the notebook associated with this kernel via a session,
+    /// when known.
+    notebook: Mutex<Option<String>>,
+    /// Recent executions on this kernel, newest last inside the ring buffer.
+    executions: ExecutionHistory,
 }
 
 impl std::fmt::Debug for RunningKernel {
@@ -227,6 +233,36 @@ impl RunningKernel {
 
     pub fn touch(&self) {
         *self.last_activity.lock().unwrap() = now_iso();
+    }
+
+    /// API path of the notebook associated with this kernel via a session,
+    /// when known.
+    pub fn notebook(&self) -> Option<String> {
+        self.notebook.lock().unwrap().clone()
+    }
+
+    /// Record the start of an execution on this kernel. If `notebook` is
+    /// `None`, the kernel's associated session notebook (when any) is used.
+    pub fn record_execution_start(
+        &self,
+        execution_id: impl Into<String>,
+        notebook: Option<String>,
+        cell_id: Option<String>,
+        run_by: Option<String>,
+    ) {
+        let notebook = notebook.or_else(|| self.notebook());
+        self.executions
+            .start(&self.id, execution_id, notebook, cell_id, run_by);
+    }
+
+    /// Transition a recorded execution on this kernel to a terminal status.
+    pub fn finish_execution(&self, execution_id: &str, status: ExecutionStatus) {
+        self.executions.finish(execution_id, status);
+    }
+
+    /// Up to `limit` recent executions for this kernel, newest first.
+    pub fn executions(&self, limit: usize) -> Vec<KernelExecution> {
+        self.executions.list(limit)
     }
 
     /// Wait out a start or restart in progress. A message sent to the
@@ -314,6 +350,9 @@ impl RunningKernel {
                     .lock()
                     .unwrap()
                     .retain(|h| h.msg_id != parent);
+                if msg.msg_type() == "execute_reply" {
+                    self.finish_execution(parent, status_from_reply(&msg));
+                }
             }
         }
         if channel == Channel::IoPub && msg.msg_type() == "status" && tracks_state(&msg) {
@@ -407,6 +446,16 @@ impl RunningKernel {
             } else {
                 serde_json::json!({"status": "aborted"})
             };
+            if parent.msg_type == "execute_request" {
+                self.finish_execution(
+                    &parent.msg_id,
+                    if running {
+                        ExecutionStatus::Error
+                    } else {
+                        ExecutionStatus::Aborted
+                    },
+                );
+            }
             clients.dispatch(&self.id, Channel::Shell, &msg(&reply_type, content));
             clients.dispatch(
                 &self.id,
@@ -414,6 +463,10 @@ impl RunningKernel {
                 &msg("status", serde_json::json!({"execution_state": "idle"})),
             );
         }
+        // Any execution not tracked in `unanswered` (such as a room or MCP
+        // cell run) also stops when the kernel crashes.
+        self.executions
+            .finish_all_running(ExecutionStatus::Error, ExecutionStatus::Aborted);
     }
 
     /// Tell a boot in progress to stop waiting (see [`Core::boot`]), and
@@ -441,6 +494,8 @@ impl RunningKernel {
             };
         }
         core.keep_log(self);
+        self.executions
+            .finish_all_running(ExecutionStatus::Aborted, ExecutionStatus::Aborted);
         tracing::warn!(kernel = %self.id, "kernel died");
         self.set_state("dead");
         let mut status = serde_json::json!({"execution_state": "dead"});
@@ -711,6 +766,8 @@ impl KernelManager {
             losses: Mutex::default(),
             asked_to_exit: AtomicBool::new(false),
             log,
+            notebook: Mutex::new(None),
+            executions: ExecutionHistory::default(),
         });
         let guard = kernel.lifecycle.clone().lock_owned().await;
         kernel.pump(&session, Arc::downgrade(&self.core));
@@ -749,6 +806,42 @@ impl KernelManager {
     pub fn set_session_name(&self, id: &str, session_name: String) -> Result<()> {
         *self.get(id)?.session_name.lock().unwrap() = Some(session_name);
         Ok(())
+    }
+
+    /// Record or clear the notebook API path associated with kernel `id`
+    /// through a Jupyter session.
+    pub fn set_notebook(&self, id: &str, notebook: Option<String>) -> Result<()> {
+        *self.get(id)?.notebook.lock().unwrap() = notebook;
+        Ok(())
+    }
+
+    /// Recent executions for kernel `id`, newest first, up to `limit`.
+    /// Returns 404 when `id` is unknown or has been shut down.
+    pub fn kernel_executions(&self, id: &str, limit: usize) -> Result<Vec<KernelExecution>> {
+        Ok(self.get(id)?.executions(limit))
+    }
+
+    /// Recent executions across all running kernels, newest first, up to
+    /// `limit`.
+    pub fn executions(&self, limit: usize) -> Vec<KernelExecution> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let kernels: Vec<Arc<RunningKernel>> = self
+            .core
+            .kernels
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        let mut all: Vec<(u64, KernelExecution)> = kernels
+            .iter()
+            .flat_map(|k| k.executions.list_with_seq())
+            .collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.0));
+        all.truncate(limit);
+        all.into_iter().map(|(_, record)| record).collect()
     }
 
     /// Wait for a start or restart of `id` in progress, and its model once
@@ -810,6 +903,9 @@ impl KernelManager {
         kernel.log.host(&format!("shutting down {why}"));
         self.core.kernels.write().unwrap().remove(id);
         self.core.keep_log(&kernel);
+        kernel
+            .executions
+            .finish_all_running(ExecutionStatus::Aborted, ExecutionStatus::Aborted);
         let result = kernel
             .session()
             .shutdown(false, self.core.config.shutdown_grace)
@@ -1277,6 +1373,9 @@ impl Core {
         *kernel.launched.lock().unwrap() = Some(launched);
         // Requests to the old session will never be answered by this one.
         kernel.unanswered.lock().unwrap().clear();
+        kernel
+            .executions
+            .finish_all_running(ExecutionStatus::Aborted, ExecutionStatus::Aborted);
         kernel.asked_to_exit.store(false, Ordering::SeqCst);
         kernel.pump(&session, Arc::downgrade(self));
         Ok(())

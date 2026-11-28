@@ -2167,13 +2167,13 @@ async fn run_room(
                             }
                         }
                         let cmd = crate::execute::RoomCmd::Append { cell_id, outputs };
-                        let fx = exec.handle(&mut room, cmd);
+                        let fx = exec.handle(&mut room, disk.as_ref().map(|d| d.path.as_str()), cmd);
                         if fx.changed { last_edit = Some(Instant::now()) }
                         dispatch(&clients, fx.send);
                     }
                     Cmd::Exec(cmd) => {
                         let ran = cmd.ran_cell().map(str::to_owned);
-                        let fx = exec.handle(&mut room, cmd);
+                        let fx = exec.handle(&mut room, disk.as_ref().map(|d| d.path.as_str()), cmd);
                         if let (Some(d), Some(id)) = (disk.as_mut(), ran) { d.ran(&room, &id) }
                         if fx.changed { last_edit = Some(Instant::now()) }
                         dispatch(&clients, fx.send);

@@ -165,6 +165,9 @@ pub struct ClientConnection {
     replaced: bool,
     /// Whether the client's `header.session` has been recorded.
     session_known: bool,
+    /// Server-verified actor identity (e.g. tailnet user) for execution
+    /// history attribution, taking precedence over `header.username`.
+    actor: Option<String>,
 }
 
 impl KernelManager {
@@ -253,6 +256,7 @@ impl KernelManager {
             kick,
             replaced: false,
             session_known: false,
+            actor: None,
         })
     }
 }
@@ -260,6 +264,12 @@ impl KernelManager {
 impl ClientConnection {
     pub fn kernel_id(&self) -> &str {
         &self.kernel.id
+    }
+
+    /// Attribute executions sent on this connection to `actor` (such as a
+    /// server-verified tailnet login), overriding `header.username`.
+    pub fn set_actor(&mut self, actor: Option<String>) {
+        self.actor = actor.filter(|s| !s.is_empty());
     }
 
     /// Whether [`ClientConnection::recv`] ended because a newer connection
@@ -288,7 +298,25 @@ impl ClientConnection {
         if msg.msg_type() == "shutdown_request" {
             self.kernel.asked_to_exit();
         }
-        self.kernel.session().send(channel, msg).await?;
+        let exec_id =
+            (channel == Channel::Shell && msg.msg_type() == "execute_request").then(|| {
+                let id = msg.header.msg_id.clone();
+                let cell_id = crate::executions::cell_id_from_metadata(&msg.metadata);
+                let run_by = self.actor.clone().or_else(|| {
+                    let u = msg.header.username.trim();
+                    (!u.is_empty()).then(|| u.to_string())
+                });
+                self.kernel
+                    .record_execution_start(id.clone(), None, cell_id, run_by);
+                id
+            });
+        if let Err(e) = self.kernel.session().send(channel, msg).await {
+            if let Some(id) = exec_id {
+                self.kernel
+                    .finish_execution(&id, crate::ExecutionStatus::Error);
+            }
+            return Err(e.into());
+        }
         Ok(())
     }
 

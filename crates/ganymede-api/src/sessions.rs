@@ -232,6 +232,11 @@ impl SessionManager {
             .write()
             .unwrap()
             .insert(s.id.clone(), s.clone());
+        if s.type_ == "notebook" {
+            let _ = self
+                .kernels
+                .set_notebook(&s.kernel_id, Some(s.path.clone()));
+        }
         Ok((self.model(&s)?, true))
     }
 
@@ -294,6 +299,12 @@ impl SessionManager {
             }
             None => false,
         };
+        if kept {
+            let notebook = (s.type_ == "notebook")
+                .then(|| s.path.clone())
+                .or_else(|| self.notebook_of_kernel(&s.kernel_id).map(|(_, p)| p));
+            let _ = self.kernels.set_notebook(&s.kernel_id, notebook);
+        }
         if kept && renamed && !started {
             // Takes effect on the kernel's next restart, as in jupyter_server.
             let _ = self

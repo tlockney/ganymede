@@ -2966,12 +2966,22 @@ impl Notebooks {
         };
         // Whether the kernel took the request up: its `busy` for the
         // request (`on_busy`, which a lag doesn't lose).
-        let mut started = Started(false);
+        let mut handler = ScratchHandler {
+            started: false,
+            kernel: kernel.clone(),
+            run_by: Some(self.client_name()),
+            msg_id: None,
+        };
         let mut cells = vec![Cell::Code(cell)];
         let r = ganymede_exec::NotebookRun::new(opts)
-            .execute_cell_with(&kernel.session(), &mut cells, 0, &mut started)
+            .execute_cell_with(&kernel.session(), &mut cells, 0, &mut handler)
             .await;
-        let started = started.0;
+        if let Err(ganymede_exec::Error::Kernel(_)) = &r {
+            if let Some(msg_id) = handler.msg_id.as_deref() {
+                kernel.finish_execution(msg_id, ganymede_api::ExecutionStatus::Error);
+            }
+        }
+        let started = handler.started;
         let Some(Cell::Code(cell)) = cells.pop() else {
             unreachable!("one code cell went in")
         };
@@ -3277,11 +3287,32 @@ fn strip_html(s: &str) -> String {
 
 /// Whether a scratch run's request was taken up by the kernel (#340),
 /// by [`ganymede_exec::Handler::on_busy`]'s rule.
-struct Started(bool);
+struct ScratchHandler {
+    started: bool,
+    kernel: Arc<ganymede_api::RunningKernel>,
+    run_by: Option<String>,
+    msg_id: Option<String>,
+}
 
-impl ganymede_exec::NotebookHandler for Started {
+impl ganymede_exec::NotebookHandler for ScratchHandler {
+    fn on_request(&mut self, _index: usize, msg_id: &str) {
+        self.msg_id = Some(msg_id.to_string());
+        self.kernel
+            .record_execution_start(msg_id, None, None, self.run_by.clone());
+    }
+
+    fn on_reply(
+        &mut self,
+        _index: usize,
+        msg_id: &str,
+        reply: &ganymede_kernel_host::protocol::Message,
+    ) {
+        self.kernel
+            .finish_execution(msg_id, ganymede_api::executions::status_from_reply(reply));
+    }
+
     fn on_busy(&mut self, _index: usize) {
-        self.0 = true;
+        self.started = true;
     }
 }
 
