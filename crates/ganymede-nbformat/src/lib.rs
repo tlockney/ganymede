@@ -37,7 +37,7 @@ mod upgrade;
 mod writer;
 
 pub use ansi::strip_ansi;
-pub use atomic::atomic_write;
+pub use atomic::{atomic_write, atomic_write_with};
 pub use export::{
     fenced, overwrite_returns, replace_attachment_refs, to_markdown, to_script, url_path, Export,
     Resource, ResourceData, BASE64_LENIENT, FORMATS,

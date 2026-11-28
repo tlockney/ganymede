@@ -28,6 +28,14 @@ static int wrote_released = 0;
 static void wrote_release(void *ctx) {
     (*(int *)ctx)++;
 }
+static void pending(void *ctx, const char *path, const char *before,
+                    const char *after) {
+    (void)ctx; (void)path; (void)before; (void)after;
+}
+static void cancelled(void *ctx, const char *path, const char *before,
+                      const char *after) {
+    (void)ctx; (void)path; (void)before; (void)after;
+}
 static void release(void *ctx) {
     (*(int *)ctx)++;
 }
@@ -130,9 +138,27 @@ int main(void) {
         fprintf(stderr, "write observer released %d times after a replace\n", wrote_released);
         return 1;
     }
-    ganymede_server_set_write_observer(server, NULL, NULL, NULL);
+    GanymedeWriteCallbacks write_cbs = {&wrote_released, pending, wrote, cancelled, wrote_release};
+    ganymede_server_set_write_callbacks(server, &write_cbs);
     if (wrote_released != 2) {
-        fprintf(stderr, "write observer released %d times after a remove\n", wrote_released);
+        fprintf(stderr, "write observer released %d times after callbacks replace\n", wrote_released);
+        return 1;
+    }
+    ganymede_server_set_write_callbacks(server, NULL);
+    if (wrote_released != 3) {
+        fprintf(stderr, "write observer released %d times after callbacks NULL\n", wrote_released);
+        return 1;
+    }
+    ganymede_server_set_write_callbacks(server, &write_cbs);
+    GanymedeWriteCallbacks empty_cbs = {&wrote_released, NULL, NULL, NULL, wrote_release};
+    ganymede_server_set_write_callbacks(server, &empty_cbs);
+    if (wrote_released != 4) {
+        fprintf(stderr, "write observer released %d times after empty callbacks\n", wrote_released);
+        return 1;
+    }
+    ganymede_server_set_write_observer(server, NULL, NULL, NULL);
+    if (wrote_released != 4) {
+        fprintf(stderr, "empty callbacks should not register release (%d)\n", wrote_released);
         return 1;
     }
     ganymede_server_stop(server);

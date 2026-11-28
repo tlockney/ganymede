@@ -52,14 +52,45 @@ int ganymede_server_remove_machine(GanymedeServer *server, const char *id);
  * ganymede_string_free. NULL when server is NULL. Any thread. */
 char *ganymede_server_machines(const GanymedeServer *server);
 
-/* Called after the server writes a file. path is the file's canonical
- * absolute path (links resolved; \\?\C:\... on Windows). before and after
- * are its stamp (size, modification time in ns and, on Unix, inode: the same
- * as file_stamp in crates/ganymede-contents/src/fileid.rs) just before and
- * just after the write, or NULL when it can't be read (before, for a new
- * file). Strings are valid during the call. */
+/* Called for a write of a file: path is the file's canonical absolute path
+ * (links resolved; \\?\C:\... on Windows). before and after are its stamp
+ * (size, modification time in ns and, on Unix, inode: the same as
+ * file_stamp in crates/ganymede-contents/src/fileid.rs), or NULL when it
+ * can't be read (before, for a new file). Strings are valid during the
+ * call. */
 typedef void (*GanymedeWriteCallback)(void *ctx, const char *path,
                                       const char *before, const char *after);
+
+/* Callbacks for observing the server's file writes (#916, #942). The server
+ * calls pending, wrote and cancelled on its own threads, never the main
+ * thread, maybe at once for different files, with the path's turn held;
+ * they must not block. Strings are valid during the call.
+ *
+ * pending (may be NULL) runs before the file on disk changes (right before
+ * an atomic write's rename into place, or before an in-place chunk append):
+ * before is the stamp before the write (NULL for a new file), and after is
+ * the temp file's stamp (which survives the rename), or NULL when not
+ * known beforehand (an in-place chunk append).
+ *
+ * wrote (may be NULL) runs once after the write succeeds and the server has
+ * restamped its own grants, with before and after.
+ *
+ * cancelled (may be NULL) runs if a write for which pending ran failed or
+ * did not leave a regular file, with the same before and after passed to
+ * pending. Not called if the observer was replaced or removed first.
+ *
+ * release (may be NULL) runs with ctx once, after the last call that uses
+ * that ctx has returned and none follows: when replaced, removed, or when
+ * the server stops. It runs on a server thread or on the thread of the
+ * call that replaced/removed it or of ganymede_server_stop, and must not
+ * block. */
+typedef struct GanymedeWriteCallbacks {
+    void *ctx;
+    GanymedeWriteCallback pending;
+    GanymedeWriteCallback wrote;
+    GanymedeWriteCallback cancelled;
+    void (*release)(void *ctx);
+} GanymedeWriteCallbacks;
 
 /* Calls callback(ctx, ...) once after each write the server makes of a file
  * under its root (#916): a REST save, a room's autosave, a run saving its
@@ -87,6 +118,13 @@ void ganymede_server_set_write_observer(GanymedeServer *server,
                                         GanymedeWriteCallback callback,
                                         void (*release)(void *ctx),
                                         void *ctx);
+
+/* Like ganymede_server_set_write_observer, taking pending, wrote and
+ * cancelled callbacks in callbacks (copied before this returns). Passing
+ * NULL or all three callbacks NULL removes the observer (and release is
+ * then ignored). Replaces any observer set by either function. Any thread. */
+void ganymede_server_set_write_callbacks(GanymedeServer *server,
+                                         const GanymedeWriteCallbacks *callbacks);
 
 /* Frees a string returned by this library. NULL is ignored. */
 void ganymede_string_free(char *s);
