@@ -18,6 +18,7 @@ pub mod host;
 #[cfg(unix)]
 pub mod kernel_providers;
 pub mod lab;
+pub mod login_path;
 pub mod mcp;
 pub mod metrics;
 pub mod mount;

@@ -76,13 +76,14 @@ same name in snake case, except where the last column says otherwise.
 | `-q`, `--quiet` | As above. | `quiet` |
 | `--mcp` | Serve notebook tools for coding agents at `/mcp`, behind the token; see [Agents over MCP](mcp.md). | `mcp_enabled` |
 | `--check-for-updates` | Check GitHub once at start, then once a day, for a newer release, and report it at `GET /api/update`; see [Security](security.md#update-check). Off by default. A build of `main` is not checked. | `check_for_updates` |
+| `--path-from-login-shell` | Take `PATH` from the user's login shell (`$SHELL -l -c 'printf %s "$PATH"'`, fallback `/bin/zsh` on macOS and `/bin/sh` elsewhere, 5 s timeout) at start so kernels inherit it, for services launched with a minimal `PATH` such as launchd. Unix only (ignored with a warning on Windows). Off by default. | `path_from_login_shell` |
 | `--config <file>` | The config file to read. Default: `ganymede.toml` in Ganymede's config dir, if it exists; see [Config file](#config-file). | |
 | `--log-level`, `--log-file` | See [Logging](#logging). | |
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. The latest release serves the current directory by
-> default, and has no `--check-for-updates`.
+> default, and has no `--check-for-updates` or `--path-from-login-shell`.
 
 `serve` prints the URL, with its token, as the only line on stdout.
 [Security](security.md) covers what `--ip 0.0.0.0` and `--token ""`
@@ -390,6 +391,7 @@ mcp_images = false               # /mcp sends images in outputs to the model
 # mcp_token = "..."              # a token only /mcp accepts (see MCP)
 crash_reporting = false          # true: send crash reports (see Privacy)
 check_for_updates = false        # true: ask GitHub once a day for a newer release (see Security)
+path_from_login_shell = false    # true: take PATH from the user's login shell at start (Unix only)
 frame_ancestors = "'self'"       # who may frame the server's pages
 
 # Extra response headers for files from a static_dir that
@@ -432,7 +434,7 @@ frame_ancestors = "'self'"       # who may frame the server's pages
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. Without `root_dir` (or `--root-dir`) the latest
 > release serves the current directory, and it has no
-> `check_for_updates` key.
+> `check_for_updates` or `path_from_login_shell` key.
 
 These ten keys have no flag. The terminal keys, the MCP keys other
 than `mcp_enabled`, `static_headers` and `language_servers` have none
