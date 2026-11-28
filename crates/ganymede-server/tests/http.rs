@@ -7379,6 +7379,174 @@ async fn mcp_serves_the_journal_skills() {
     assert!(v.get("error").is_some(), "{v}");
 }
 
+/// Direct HTTP clients on protocol `2026-07-28` aren't offered stateless
+/// mode on `/mcp`: `server/discover` answers `-32601` (Method not found)
+/// so clients fall back to `initialize`, direct `2026-07-28` tool calls
+/// are rejected with `-32022` (unsupported protocol version), and an
+/// `initialize` fallback creates a stateful session (#937).
+#[tokio::test]
+async fn mcp_http_refuses_2026_07_28_and_falls_back_to_stateful_initialize() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = mcp_app(dir.path());
+    let inline_meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "http-client", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+
+    // Unauthenticated `server/discover` is still stopped by auth first.
+    let unauth = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, "localhost:8888")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "server/discover")
+        .body(Body::from(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover",
+                   "params": {"_meta": inline_meta}})
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(unauth).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Authenticated `server/discover` is refused as Method not found so
+    // 2026-07-28 clients fall back to `initialize`.
+    let discover_req = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, "localhost:8888")
+        .header(header::AUTHORIZATION, format!("token {TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "server/discover")
+        .body(Body::from(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover",
+                   "params": {"_meta": inline_meta}})
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(discover_req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["id"], 1, "{v}");
+    assert_eq!(v["error"]["code"], -32601, "{v}");
+    assert_eq!(v["error"]["message"], "Method not found", "{v}");
+
+    // A direct 2026-07-28 request without `server/discover` is rejected
+    // rather than served statelessly.
+    let direct_call = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, "localhost:8888")
+        .header(header::AUTHORIZATION, format!("token {TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "tools/call")
+        .header("mcp-name", "notebooks_list")
+        .body(Body::from(
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                   "params": {"name": "notebooks_list", "arguments": {},
+                              "_meta": inline_meta}})
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(direct_call).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], -32022, "{v}");
+    let supported = v["error"]["data"]["supported"]
+        .as_array()
+        .expect("supported versions");
+    assert!(
+        supported.iter().any(|ver| ver == "2025-11-25"),
+        "supported versions should include 2025-11-25: {v}"
+    );
+    assert!(
+        !supported.iter().any(|ver| ver == "2026-07-28"),
+        "supported versions must exclude 2026-07-28: {v}"
+    );
+
+    // Falling back to `initialize` creates a stateful session that keeps
+    // the open notebook and client name across calls.
+    let init_req = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, "localhost:8888")
+        .header(header::AUTHORIZATION, format!("token {TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .body(Body::from(
+            json!({"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "http-client", "version": "1"}}})
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(init_req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .expect("stateful session id")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&bytes);
+    let init: Value = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("data:").map(str::trim))
+        .filter(|l| !l.is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .next_back()
+        .unwrap_or_else(|| serde_json::from_str(&body).unwrap());
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25", "{init}");
+    let (s, _, _) = mcp_call(
+        &app,
+        Some(&sid),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+    assert!(s.is_success(), "{s}");
+    let open = mcp_text(
+        &mcp_tool(
+            &app,
+            &sid,
+            "notebook_open",
+            json!({"path": "direct.ipynb", "title": "Direct"}),
+        )
+        .await,
+    );
+    assert!(open.starts_with("Created direct.ipynb"), "{open}");
+    // Path-less follow-up uses the session's open notebook.
+    let added = mcp_text(
+        &mcp_tool(
+            &app,
+            &sid,
+            "cell_add",
+            json!({"source": "Stateful over HTTP."}),
+        )
+        .await,
+    );
+    assert!(!added.contains("no notebook open"), "{added}");
+    let read = mcp_text(&mcp_tool(&app, &sid, "notebook_read", json!({})).await);
+    assert!(read.contains("Stateful over HTTP."), "{read}");
+}
+
 /// `keep_outputs: false` records the code but leaves its outputs out of
 /// the notebook, and they stay out when the cell runs again, until
 /// `cell_clear_outputs(keep: true)`.
