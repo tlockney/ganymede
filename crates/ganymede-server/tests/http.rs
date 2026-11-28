@@ -12977,8 +12977,32 @@ mod execution_history_tests {
     #[tokio::test]
     async fn websocket_transitions_attribution_abort_and_shutdown_cleanup() {
         let dir = tempfile::tempdir().unwrap();
-        let st = state(dir.path());
-        let kernels = st.kernels.clone();
+        let mut st = state(dir.path());
+        let spec = Kernelspec {
+            name: "fake".into(),
+            resource_dir: dir.path().into(),
+            gateway: false,
+            argv: vec!["fake".into()],
+            display_name: "Fake".into(),
+            language: "fake".into(),
+            interrupt_mode: ganymede_kernel_host::InterruptMode::Message,
+            env: Default::default(),
+            metadata: Default::default(),
+            extra: Default::default(),
+        };
+        let kernels = Arc::new(KernelManager::new(
+            Arc::new(StaticKernelspecs(vec![spec])),
+            Arc::new(FakeProvisioner),
+            Arc::new(FakeTransports),
+            KernelManagerConfig {
+                startup_timeout: Duration::from_secs(5),
+                shutdown_grace: Duration::from_millis(100),
+                root_dir: dir.path().into(),
+                ..Default::default()
+            },
+        ));
+        st.sessions = Arc::new(SessionManager::new(kernels.clone()));
+        st.kernels = kernels.clone();
         let app = build_router(st);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -13113,48 +13137,55 @@ mod execution_history_tests {
             }
         }
 
-        // 3. Crash while another request is queued (`die` + `after`) ->
-        // running cell ends in `error`, queued cell ends in `aborted`.
-        let mut crash = Message::new(
+        // 3. Restart while a long cell is running -> in-flight execution
+        // transitions cleanly from `running` to `aborted`.
+        let mut long = Message::new(
             "execute_request",
             "ws-sess",
             "alice",
-            &ExecuteRequest::new("die"),
+            &ExecuteRequest::new("sleep 60000"),
         );
-        crash.metadata.insert("cellId".into(), json!("cell-crash"));
-        let mut queued = Message::new(
-            "execute_request",
-            "ws-sess",
-            "alice",
-            &ExecuteRequest::new("after"),
-        );
-        queued
-            .metadata
-            .insert("cellId".into(), json!("cell-aborted"));
+        long.metadata.insert("cellId".into(), json!("cell-aborted"));
+        ws.send(TMsg::Binary(
+            v1::encode(Channel::Shell, &long).unwrap().into(),
+        ))
+        .await
+        .unwrap();
 
-        for m in [&crash, &queued] {
-            ws.send(TMsg::Binary(v1::encode(Channel::Shell, m).unwrap().into()))
-                .await
-                .unwrap();
-        }
-        let mut got_crash = false;
-        let mut got_aborted = false;
-        while !(got_crash && got_aborted) {
-            let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let TMsg::Binary(b) = frame else { continue };
-            let (ch, msg) = v1::decode(&b).unwrap();
-            if ch == Channel::Shell && msg.msg_type() == "execute_reply" {
-                if msg.parent_id() == Some(crash.msg_id()) {
-                    got_crash = true;
-                } else if msg.parent_id() == Some(queued.msg_id()) {
-                    got_aborted = true;
-                }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let (code, body) = call(
+                &app,
+                "GET",
+                &format!("/api/kernels/{kid}/executions"),
+                None,
+                t,
+            )
+            .await;
+            assert_eq!(code, StatusCode::OK);
+            if body
+                .as_array()
+                .and_then(|a| a.first())
+                .is_some_and(|e| e["execution_id"] == long.msg_id() && e["status"] == "running")
+            {
+                break;
             }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for long execution to start"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+
+        let (code, _) = call(
+            &app,
+            "POST",
+            &format!("/api/kernels/{kid}/restart"),
+            None,
+            t,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
 
         let (code, body) = call(
             &app,
@@ -13166,7 +13197,7 @@ mod execution_history_tests {
         .await;
         assert_eq!(code, StatusCode::OK);
         let list = body.as_array().unwrap();
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 3);
         // Newest first.
         assert_eq!(
             (list[0]["cell_id"].as_str(), list[0]["status"].as_str()),
@@ -13174,19 +13205,15 @@ mod execution_history_tests {
         );
         assert_eq!(
             (list[1]["cell_id"].as_str(), list[1]["status"].as_str()),
-            (Some("cell-crash"), Some("error"))
-        );
-        assert_eq!(
-            (list[2]["cell_id"].as_str(), list[2]["status"].as_str()),
             (Some("cell-err"), Some("error"))
         );
         assert_eq!(
-            (list[3]["cell_id"].as_str(), list[3]["status"].as_str()),
+            (list[2]["cell_id"].as_str(), list[2]["status"].as_str()),
             (Some("cell-slow"), Some("ok"))
         );
         assert!(list.iter().all(|e| e["finished_at"].is_string()));
 
-        // 3. Kernel shutdown cleans up history and returns 404.
+        // 4. Kernel shutdown cleans up history and returns 404.
         assert_eq!(
             call(&app, "DELETE", &format!("/api/kernels/{kid}"), None, t)
                 .await
@@ -13411,5 +13438,122 @@ mod execution_history_tests {
             .map(|e| e["execution_id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, vec!["k2-1", "k2-0"]);
+    }
+
+    #[tokio::test]
+    async fn kernel_aborted_execute_reply_is_recorded() {
+        struct AbortingTransports;
+        #[async_trait]
+        impl TransportFactory for AbortingTransports {
+            async fn connect(
+                &self,
+                _: &LaunchedKernel,
+            ) -> ganymede_kernel_host::Result<KernelTransport> {
+                let (host, mut side) = in_process_pair(64);
+                tokio::spawn(async move {
+                    while let Some((ch, msg)) = side.incoming.recv().await {
+                        match (ch, msg.msg_type()) {
+                            (Channel::Shell | Channel::Control, "kernel_info_request") => {
+                                let _ = side
+                                    .outgoing
+                                    .send((
+                                        Channel::IoPub,
+                                        Message::reply_to(
+                                            &msg,
+                                            "status",
+                                            &json!({"execution_state": "busy"}),
+                                        ),
+                                    ))
+                                    .await;
+                                let _ = side
+                                    .outgoing
+                                    .send((
+                                        ch,
+                                        Message::reply_to(
+                                            &msg,
+                                            "kernel_info_reply",
+                                            &json!({
+                                                "status": "ok",
+                                                "protocol_version": "5.4",
+                                                "implementation": "fake",
+                                                "implementation_version": "0",
+                                                "language_info": {"name": "fake"},
+                                                "banner": ""
+                                            }),
+                                        ),
+                                    ))
+                                    .await;
+                                let _ = side
+                                    .outgoing
+                                    .send((
+                                        Channel::IoPub,
+                                        Message::reply_to(
+                                            &msg,
+                                            "status",
+                                            &json!({"execution_state": "idle"}),
+                                        ),
+                                    ))
+                                    .await;
+                            }
+                            (Channel::Shell, "execute_request") => {
+                                let _ = side
+                                    .outgoing
+                                    .send((
+                                        Channel::Shell,
+                                        Message::reply_to(
+                                            &msg,
+                                            "execute_reply",
+                                            &json!({"status": "aborted", "execution_count": null}),
+                                        ),
+                                    ))
+                                    .await;
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+                Ok(host)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let st = state_with(
+            dir.path(),
+            Arc::new(FakeProvisioner),
+            Arc::new(AbortingTransports),
+        );
+        let kernels = st.kernels.clone();
+        let app = build_router(st);
+        let k = kernels.start(Some("fake"), None).await.unwrap();
+        kernels.wait_started(&k.id).await.unwrap();
+
+        let mut c = kernels.connect_client(&k.id).unwrap();
+        let mut m = Message::new("execute_request", "s", "bob", &ExecuteRequest::new("x"));
+        m.metadata.insert("cellId".into(), json!("cell-ab"));
+        let msg_id = m.msg_id().to_string();
+        c.send(Channel::Shell, m).await.unwrap();
+        loop {
+            let (ch, reply) = c.recv().await.unwrap();
+            if ch == Channel::Shell && reply.msg_type() == "execute_reply" {
+                break;
+            }
+        }
+
+        let (code, body) = call(
+            &app,
+            "GET",
+            &format!("/api/kernels/{}/executions", k.id),
+            None,
+            Some(TOKEN),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let list = body.as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["execution_id"], msg_id);
+        assert_eq!(list[0]["cell_id"], "cell-ab");
+        assert_eq!(list[0]["run_by"], "bob");
+        assert_eq!(list[0]["status"], "aborted");
+        assert!(list[0]["finished_at"].is_string());
     }
 }
