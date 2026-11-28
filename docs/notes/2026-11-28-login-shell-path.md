@@ -18,13 +18,16 @@ warning. The `PATH` source (`PATH from login shell` or `PATH inherited`) is
 logged once at info level at startup; the `PATH` value itself is never
 logged.
 
-`ganymede` resolves the server configuration and runs
-`apply_login_shell_path` in `main` right after logging is initialized and
-before the multi-threaded Tokio runtime spawns worker threads, so mutating
-`PATH` happens while single-threaded and before any kernel can launch. An
-embedded server (`ganymede-ffi`) is untouched because the host app manages
-its own environment. The host stays language-agnostic: it only sets `PATH`
-and names no interpreter.
+`ganymede` adopts the login shell's `PATH` via `adopt_login_shell_path`
+in `main` before any background thread starts — before both
+`crash::maybe_start` (Sentry's transport thread) and Tokio's worker pool —
+and `login_shell_path` joins its stdout reader thread before returning on
+success, so `std::env::set_var("PATH", ...)` runs strictly single-threaded.
+The returned `LoginPathOutcome` is logged right after logging is
+initialized and server config is validated. An embedded server
+(`ganymede-ffi`) is untouched because the host app manages its own
+environment. The host stays language-agnostic: it only sets `PATH` and
+names no interpreter.
 
 Reading stdout on a helper thread bounded to 1 MiB while polling
 `try_wait` against the deadline avoids both stdout pipe deadlocks and

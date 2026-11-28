@@ -88,7 +88,7 @@ pub fn login_shell_path(shell: &Path, timeout: Duration) -> Result<String, Strin
         .take()
         .ok_or_else(|| "login shell stdout was not piped".to_string())?;
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let res = stdout
             .take((MAX_OUTPUT_BYTES + 1) as u64)
@@ -132,8 +132,14 @@ pub fn login_shell_path(shell: &Path, timeout: Duration) -> Result<String, Strin
         .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(50));
     let bytes = match rx.recv_timeout(remaining) {
-        Ok(Ok(bytes)) => bytes,
+        Ok(Ok(bytes)) => {
+            // Wait for the reader thread to finish tearing down so the
+            // process is single-threaded again before callers call `set_var`.
+            let _ = reader.join();
+            bytes
+        }
         Ok(Err(e)) => {
+            let _ = reader.join();
             return Err(format!(
                 "reading output from login shell {}: {e}",
                 shell.display()
@@ -183,36 +189,64 @@ pub fn login_shell_path(_shell: &Path, _timeout: Duration) -> Result<String, Str
     Err("login shell PATH is Unix only".into())
 }
 
+/// Result of [`adopt_login_shell_path`], held so callers can adopt `PATH`
+/// before any background thread starts and emit the log lines once tracing
+/// is initialized.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginPathOutcome {
+    source: PathSource,
+    warning: Option<String>,
+}
+
+impl LoginPathOutcome {
+    /// Where the server's `PATH` came from.
+    pub fn source(&self) -> PathSource {
+        self.source
+    }
+
+    /// Warning message explaining why the inherited `PATH` was kept, if any.
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
+    }
+
+    /// Emit the warning (if any) and one info line naming the `PATH` source
+    /// (`PATH from login shell` or `PATH inherited`), never the `PATH` value.
+    pub fn log(&self) -> PathSource {
+        if let Some(msg) = &self.warning {
+            tracing::warn!("{msg}");
+        }
+        match self.source {
+            PathSource::LoginShell => tracing::info!("PATH from login shell"),
+            PathSource::Inherited => tracing::info!("PATH inherited"),
+        }
+        self.source
+    }
+}
+
+/// Adopt `PATH` from the user's login shell when `enabled` is true, without
+/// logging yet. Call [`LoginPathOutcome::log`] once tracing is initialized.
+///
+/// Call at startup before spawning any background threads (including crash
+/// reporting or async runtimes) so mutating `PATH` is single-threaded and
+/// every child process inherits it. On non-Unix platforms, `enabled = true`
+/// records one warning and keeps the inherited `PATH`.
+pub fn adopt_login_shell_path(enabled: bool) -> LoginPathOutcome {
+    let shell = resolve_shell(std::env::var_os("SHELL").as_deref());
+    let (source, warning) = resolve_with(enabled, &shell, DEFAULT_TIMEOUT, |path| {
+        std::env::set_var("PATH", path);
+    });
+    LoginPathOutcome { source, warning }
+}
+
 /// Adopt `PATH` from the user's login shell when `enabled` is true, and
 /// log the `PATH` source once (`PATH from login shell` or `PATH inherited`)
 /// without ever logging the `PATH` value.
 ///
-/// Call at startup before spawning worker threads or launching kernels, so
-/// setting `PATH` is single-threaded and every child process inherits it.
-/// On non-Unix platforms, `enabled = true` logs one warning and keeps the
-/// inherited `PATH`.
+/// Equivalent to [`adopt_login_shell_path`] followed by
+/// [`LoginPathOutcome::log`]. Call before spawning worker threads or
+/// launching kernels.
 pub fn apply_login_shell_path(enabled: bool) -> PathSource {
-    let shell = resolve_shell(std::env::var_os("SHELL").as_deref());
-    apply_with(enabled, &shell, DEFAULT_TIMEOUT, |path| {
-        std::env::set_var("PATH", path);
-    })
-}
-
-fn apply_with(
-    enabled: bool,
-    shell: &Path,
-    timeout: Duration,
-    set_path: impl FnOnce(&str),
-) -> PathSource {
-    let (source, warning) = resolve_with(enabled, shell, timeout, set_path);
-    if let Some(msg) = warning {
-        tracing::warn!("{msg}");
-    }
-    match source {
-        PathSource::LoginShell => tracing::info!("PATH from login shell"),
-        PathSource::Inherited => tracing::info!("PATH inherited"),
-    }
-    source
+    adopt_login_shell_path(enabled).log()
 }
 
 fn resolve_with(
