@@ -121,16 +121,14 @@ struct Endpoint {
     dir: Option<String>,
 }
 
-/// `root` relative to `server_root` (which holds it), as an API path;
-/// `None` when they are the same directory.
-fn dir_under(root: &Path, server_root: &Path) -> Option<String> {
-    let rest = root.strip_prefix(server_root).ok()?;
-    let dir = rest
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
-    (!dir.is_empty()).then_some(dir)
+/// Convert a discovered running server into an MCP [`Endpoint`].
+fn endpoint_from_server(server: crate::attach::RunningServer) -> Endpoint {
+    let token = server.mcp_auth_token().map(str::to_string);
+    Endpoint {
+        url: mcp_url(&server.url),
+        token,
+        dir: server.dir,
+    }
 }
 
 pub async fn run(
@@ -155,9 +153,10 @@ pub async fn run(
     }
     if let Some(McpCmd::Call(call_args)) = &args.cmd {
         let (at, server, token) = (root.clone(), args.server.clone(), args.token.clone());
-        let ep =
-            tokio::task::spawn_blocking(move || endpoint(&at, server.as_deref(), token.as_ref()))
-                .await?;
+        let ep = tokio::task::spawn_blocking(move || {
+            endpoint_with_warnings(&at, server.as_deref(), token.as_ref(), true)
+        })
+        .await?;
         let Some(ep) = ep else {
             bail!(
                 "no server for {}: start `ganymede serve --mcp`, or an agent's `ganymede mcp`",
@@ -194,14 +193,23 @@ pub async fn run(
         return tokio::task::spawn_blocking(move || proxy(ep)).await?;
     }
     if !own {
-        let found = tokio::task::spawn_blocking({
+        let outcome = tokio::task::spawn_blocking({
             let root = root.clone();
-            move || find_server(&root)
+            move || crate::attach::discover_mcp(&root)
         })
         .await?;
-        if let Some(ep) = found {
-            tracing::info!("using the server at {}", ep.url);
-            return tokio::task::spawn_blocking(move || proxy(ep)).await?;
+        match outcome {
+            crate::attach::DiscoverOutcome::Attach(server) => {
+                eprintln!("{}", crate::attach::attached_message("mcp", &server));
+                let ep = endpoint_from_server(server);
+                return tokio::task::spawn_blocking(move || proxy(ep)).await?;
+            }
+            crate::attach::DiscoverOutcome::None {
+                mismatched,
+                mcp_unavailable,
+            } => {
+                crate::attach::warn_not_attached("mcp", &mismatched, &mcp_unavailable);
+            }
         }
     }
 
@@ -341,6 +349,14 @@ fn find_own(root: &Path) -> Option<Endpoint> {
         else {
             continue;
         };
+        if let Some(pid) = info["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) {
+            if !crate::attach::pid_is_alive(pid) {
+                continue;
+            }
+        }
+        let Some(url) = crate::attach::validate_loopback_url(url) else {
+            continue;
+        };
         let Ok(server_root) = Path::new(server_root).canonicalize() else {
             continue;
         };
@@ -348,9 +364,9 @@ fn find_own(root: &Path) -> Option<Endpoint> {
             continue;
         }
         let ep = Endpoint {
-            url: mcp_url(url),
+            url: mcp_url(&url),
             token: info["token"].as_str().map(String::from),
-            dir: dir_under(root, &server_root),
+            dir: crate::attach::dir_under(root, &server_root),
         };
         let modified = entry
             .metadata()
@@ -508,13 +524,56 @@ fn watch(
 /// The server `mcp call` and `mcp watch` talk to: `server` when given,
 /// else a running one whose root holds `root`, else an agent's own.
 fn endpoint(root: &Path, server: Option<&str>, token: Option<&String>) -> Option<Endpoint> {
+    endpoint_with_warnings(root, server, token, false)
+}
+
+fn endpoint_with_warnings(
+    root: &Path,
+    server: Option<&str>,
+    token: Option<&String>,
+    warn: bool,
+) -> Option<Endpoint> {
     match server {
         Some(s) => Some(Endpoint {
             url: mcp_url(s),
             token: token.cloned(),
             dir: None,
         }),
-        None => find_server(root).or_else(|| find_own(root)),
+        None => match crate::attach::discover_mcp(root) {
+            crate::attach::DiscoverOutcome::Attach(s) => Some(endpoint_from_server(s)),
+            crate::attach::DiscoverOutcome::None {
+                mismatched,
+                mcp_unavailable,
+            } => {
+                if let Some(ep) = find_own(root) {
+                    return Some(ep);
+                }
+                if warn {
+                    for m in &mismatched {
+                        eprintln!(
+                            "ganymede mcp call: not attaching to running Ganymede {} at {} \
+                             (pid {}, root {}): version mismatch (CLI is {})",
+                            m.server_version,
+                            m.url,
+                            m.pid,
+                            m.root_dir.display(),
+                            m.cli_version
+                        );
+                    }
+                    for u in &mcp_unavailable {
+                        eprintln!(
+                            "ganymede mcp call: not attaching to running Ganymede at {} \
+                             (pid {}, root {}): {}",
+                            u.url,
+                            u.pid,
+                            u.root_dir.display(),
+                            u.reason
+                        );
+                    }
+                }
+                None
+            }
+        },
     }
 }
 
@@ -823,49 +882,6 @@ fn agent() -> ureq::Agent {
         .proxy(None)
         .build()
         .into()
-}
-
-/// A running server whose root holds `root` and that serves `/mcp`; the
-/// one with the deepest root.
-fn find_server(root: &Path) -> Option<Endpoint> {
-    let dir = ganymede_engine::host::kernelspec::jupyter_runtime_dir();
-    let mut found: Vec<(usize, Endpoint)> = Vec::new();
-    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !(name.starts_with("jpserver-") && name.ends_with(".json")) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let Ok(info) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let (Some(url), Some(server_root)) = (info["url"].as_str(), info["root_dir"].as_str())
-        else {
-            continue;
-        };
-        let Ok(server_root) = Path::new(server_root).canonicalize() else {
-            continue;
-        };
-        if !root.starts_with(&server_root) {
-            continue;
-        }
-        let ep = Endpoint {
-            url: mcp_url(url),
-            token: info["token"]
-                .as_str()
-                .filter(|t| !t.is_empty())
-                .map(String::from),
-            dir: dir_under(root, &server_root),
-        };
-        if serves_mcp(&ep) {
-            found.push((server_root.components().count(), ep));
-        }
-    }
-    found.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
-    found.into_iter().next().map(|(_, ep)| ep)
 }
 
 /// Whether the server answers at `/mcp`: a `GET` without a session is

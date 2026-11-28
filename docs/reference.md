@@ -77,13 +77,16 @@ same name in snake case, except where the last column says otherwise.
 | `--mcp` | Serve notebook tools for coding agents at `/mcp`, behind the token; see [Agents over MCP](mcp.md). | `mcp_enabled` |
 | `--check-for-updates` | Check GitHub once at start, then once a day, for a newer release, and report it at `GET /api/update`; see [Security](security.md#update-check). Off by default. A build of `main` is not checked. | `check_for_updates` |
 | `--path-from-login-shell` | Take `PATH` from the user's login shell (`$SHELL -l -c 'printf %s "$PATH"'`, fallback `/bin/zsh` on macOS and `/bin/sh` elsewhere, 5 s timeout) at start so kernels inherit it, for services launched with a minimal `PATH` such as launchd. Unix only (ignored with a warning on Windows). Off by default. | `path_from_login_shell` |
+| `--own-server` | `serve` and `ui`: start a dedicated server even when a running Ganymede server already covers the target folder; see [Attaching to a running server](#attaching-to-a-running-server). | |
 | `--config <file>` | The config file to read. Default: `ganymede.toml` in Ganymede's config dir, if it exists; see [Config file](#config-file). | |
 | `--log-level`, `--log-file` | See [Logging](#logging). | |
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. The latest release serves the current directory by
-> default, and has no `--check-for-updates` or `--path-from-login-shell`.
+> default, has no `--check-for-updates` or `--path-from-login-shell`, and
+> does not attach `serve` or `ui` to a running server or accept
+> `--own-server` on them.
 
 `serve` prints the URL, with its token, as the only line on stdout.
 [Security](security.md) covers what `--ip 0.0.0.0` and `--token ""`
@@ -753,6 +756,50 @@ arguments. Snap and Flatpak browsers, the default Firefox and Chromium on
 Ubuntu 22.04 and later, can't read the runtime dir and show an
 access-denied page; `--no-redirect-file` opens the URL itself instead, as
 `jupyter_server`'s `use_redirect_file = False` does.
+
+### Attaching to a running server
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+Before starting a new server, `ganymede serve`, `ganymede ui`, and
+`ganymede mcp` scan the Jupyter runtime dir's `jpserver-<pid>.json` files
+for a running Ganymede server whose `root_dir` contains the target folder
+(after resolving symlinks and canonical paths). When several live servers
+match, the one with the deepest `root_dir` wins.
+
+Every candidate info file is checked before use:
+
+- It must be a regular file (not a symbolic link), owned by the current
+  user with owner-only permissions (`0600` or stricter on Unix).
+- Its `url` must be a loopback `http://` or `https://` URL with an explicit
+  non-zero port and no userinfo, query, or fragment.
+- Its `pid` must be alive and the server must respond over loopback HTTP
+  (stale files for dead processes or unresponsive servers are skipped).
+- Its `ganymede_version` (and live `/api/update` version, when available)
+  must match the CLI's version. On a version mismatch, the CLI prints a
+  warning on stderr and refuses to attach rather than connecting to an
+  incompatible server.
+
+When a matching live server is found, the CLI prints a message on stderr
+naming the running server (without any token) and attaches to it:
+
+- `ganymede serve` reports the existing server's base URL (without the
+  token) on stdout and exits `0` instead of spawning a duplicate server.
+  With `--mcp` (or `mcp_enabled = true` in `ganymede.toml`), it only
+  attaches when the running server also has MCP enabled.
+- `ganymede ui` prints the URL for the target folder on that server
+  (with `?dir=<path>` for subdirectories, never including the token) on
+  stdout, opens it in the browser via a private `0600` redirect page in
+  the runtime dir unless `--no-browser` is passed, and exits `0`.
+- `ganymede mcp` proxies stdio MCP traffic to that server's `/mcp`
+  endpoint using `mcp_token` (if present in the `0600` info file) or
+  `token`. If the running server has MCP disabled or no valid MCP token,
+  it reports why on stderr and starts its own in-process server.
+
+Pass `--own-server` to `serve`, `ui`, or `mcp` to skip discovery and
+always start a dedicated server process.
 
 ## Environment variables
 
