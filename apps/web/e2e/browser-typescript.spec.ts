@@ -6,6 +6,8 @@
 import { expect, test } from '@playwright/test';
 import { outputs, useThisBrowser, waitForReady } from './helpers';
 
+test.use({ serviceWorkers: 'allow' });
+
 test('type errors and typed completion from TypeScript the app serves', async ({ page }) => {
   const fetched: string[] = [];
   // The context sees the service worker's requests too, not just the page's.

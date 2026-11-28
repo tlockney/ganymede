@@ -8,6 +8,8 @@ import { expect, test } from '@playwright/test';
 import { FIXTURE, GANYMEDE_URL, ROOT_DIR, TOKEN } from './env';
 import { openNotebook, outputs, removeFromServer, statusLine } from './helpers';
 
+test.use({ serviceWorkers: 'allow' });
+
 const COPY = 'Served by Ganymede.ipynb';
 
 test.beforeEach(() => {
