@@ -492,5 +492,7 @@ breaking single-root behavior:
    `"Ganymede"`), `AppModel.swift` / `ServerHost.swift` / `IPadChrome.swift`
    (start in multi-root mode with `Ganymede` plus security-scoped folder
    bookmarks managed via `ganymede-ffi`), and `AppKernels.swift` /
-   `KernelHost.swift` / `LinkOpener.swift` / `NotebookIntents.swift` (replace
-   single `notebookRoot` with mount-aware folder resolution).
+   `KernelHost.swift` / `LinkOpener.swift` / `AppURLHandler.swift` /
+   `WebView.swift` / `ContentView.swift` / `NotebookIntents.swift` (replace
+   single `serverRootFolder` / `notebookRoot` assumptions with mount-aware
+   folder resolution).
