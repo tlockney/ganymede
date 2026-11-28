@@ -27,8 +27,11 @@ pub struct ServeArgs {
     /// `CRITICAL` as in Jupyter). Overrides -v and `RUST_LOG`.
     #[arg(long, value_name = "LEVEL", value_parser = parse_log_level)]
     pub log_level: Option<tracing::Level>,
-    /// Append the log to this file instead of writing it to stderr.
-    #[arg(long, value_name = "FILE")]
+    /// Append the log to this file instead of writing it to stderr. A
+    /// leading `~/` expands to the home directory; missing parent
+    /// directories are created (`0700` on Unix) and new files are `0600`.
+    /// Pass an empty string to override `log_file` in the config file.
+    #[arg(long, value_name = "FILE", value_parser = log_file_value_parser())]
     pub log_file: Option<PathBuf>,
     /// Address to listen on. Default 127.0.0.1; a non-loopback address
     /// also turns on --allow-remote-access.
@@ -332,6 +335,9 @@ impl ServeArgs {
         if let Some(v) = cli.cookie_secret_file {
             cfg.cookie_secret_file = Some(v);
         }
+        if let Some(v) = cli.log_file {
+            cfg.log_file = (!v.as_os_str().is_empty()).then_some(v);
+        }
         cfg.allow_origins.extend(cli.allow_origin);
         if cli.allow_credentials {
             cfg.allow_credentials = true;
@@ -353,6 +359,13 @@ impl ServeArgs {
 
         Ok(cfg)
     }
+}
+
+/// Accepts any path for `--log-file`, including `""` (which overrides a
+/// config file's `log_file` back to stderr) and non-UTF-8 Unix paths.
+fn log_file_value_parser() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    use clap::builder::TypedValueParser;
+    clap::builder::OsStringValueParser::new().map(PathBuf::from)
 }
 
 /// `--log-level`: tracing's names and numbers, plus Python logging's
@@ -377,10 +390,75 @@ pub fn log_filter(level: tracing::Level) -> String {
     }
 }
 
+/// Expands a leading `~` or `~/` against `home`. Leaves `~user/...` and
+/// non-leading `~` untouched. Fails when `path` starts with `~` and `home`
+/// is missing or empty.
+pub fn expand_home(path: &Path, home: Option<&Path>) -> Result<PathBuf> {
+    let Ok(rest) = path.strip_prefix("~") else {
+        return Ok(path.to_path_buf());
+    };
+    let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) else {
+        anyhow::bail!("cannot expand {}: no home directory is set", path.display());
+    };
+    if rest.as_os_str().is_empty() {
+        Ok(home.to_path_buf())
+    } else {
+        Ok(home.join(rest))
+    }
+}
+
+/// The log file for a server run: `--log-file` when given, else `log_file`
+/// from `--config` or `default_config_path`. An empty path means stderr (so
+/// `--log-file ""` overrides a config file's `log_file`). A missing or
+/// invalid config file yields `None` here so `into_config` reports it after
+/// logging is initialized.
+fn resolve_log_file(args: &ServeArgs, default_config_path: Option<&Path>) -> Option<PathBuf> {
+    let path = match &args.log_file {
+        Some(path) => Some(path.clone()),
+        None => {
+            let config_path = args.config.as_deref().or(default_config_path)?;
+            let text = std::fs::read_to_string(config_path).ok()?;
+            Config::from_toml(&text).ok()?.log_file
+        }
+    };
+    path.filter(|p| !p.as_os_str().is_empty())
+}
+
+/// Opens `path` for appending after expanding a leading `~/`, creating
+/// missing parent directories (`0700` on Unix) and creating new files with
+/// mode `0600` on Unix.
+fn open_log_file(path: &Path, home: Option<&Path>) -> Result<std::fs::File> {
+    let path = expand_home(path, home)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if !parent.is_dir() {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(parent)
+                .with_context(|| format!("creating log directory {}", parent.display()))?;
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(&path)
+        .with_context(|| format!("log file {}", path.display()))
+}
+
 /// Install the global tracing subscriber. The filter is `--log-level`'s
 /// when given, else `RUST_LOG`, else `default_filter`; the log goes to
-/// `--log-file` (appended, no colors) when given, else stderr. `args` is
-/// `None` for commands that do not serve.
+/// `--log-file` or `log_file` from the config file (appended, no colors)
+/// when set, else stderr. `args` is `None` for commands that do not serve.
 pub fn init_logging(default_filter: &str, args: Option<&ServeArgs>) -> Result<()> {
     init_logging_with(default_filter, args, None)
 }
@@ -404,13 +482,17 @@ pub fn init_logging_with(
         Some(level) => EnvFilter::new(log_filter(level)),
         None => EnvFilter::try_from_default_env().unwrap_or_else(|_| default_filter.into()),
     };
-    let (writer, ansi) = match args.and_then(|a| a.log_file.as_ref()) {
+    let log_path = args.and_then(|a| {
+        if a.log_file.is_some() {
+            resolve_log_file(a, None)
+        } else {
+            let default = default_config().path;
+            resolve_log_file(a, default.as_deref())
+        }
+    });
+    let (writer, ansi) = match log_path {
         Some(path) => {
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .with_context(|| format!("log file {}", path.display()))?;
+            let file = open_log_file(&path, dirs::home_dir().as_deref())?;
             (BoxMakeWriter::new(std::sync::Mutex::new(file)), false)
         }
         None => (BoxMakeWriter::new(std::io::stderr), true),
@@ -1614,6 +1696,119 @@ mod tests {
         assert!(super::parse_log_level("loud").is_err());
         assert_eq!(super::log_filter(Level::WARN), "warn,zeromq=error");
         assert!(super::log_filter(Level::DEBUG).starts_with("debug,"));
+    }
+
+    #[test]
+    fn expand_home_expands_leading_tilde_only() {
+        use super::expand_home;
+        use std::path::Path;
+        let home = Path::new("/Users/alice");
+        assert_eq!(
+            expand_home(Path::new("~/Library/Logs/Ganymede/server.log"), Some(home)).unwrap(),
+            PathBuf::from("/Users/alice/Library/Logs/Ganymede/server.log")
+        );
+        assert_eq!(
+            expand_home(Path::new("~"), Some(home)).unwrap(),
+            PathBuf::from("/Users/alice")
+        );
+        assert_eq!(
+            expand_home(Path::new("~bob/server.log"), Some(home)).unwrap(),
+            PathBuf::from("~bob/server.log")
+        );
+        assert_eq!(
+            expand_home(Path::new("/var/log/~/server.log"), Some(home)).unwrap(),
+            PathBuf::from("/var/log/~/server.log")
+        );
+        assert_eq!(
+            expand_home(Path::new("logs/server.log"), Some(home)).unwrap(),
+            PathBuf::from("logs/server.log")
+        );
+        let err = expand_home(Path::new("~/server.log"), None).unwrap_err();
+        assert!(err.to_string().contains("no home directory"), "{err:#}");
+        let err = expand_home(Path::new("~/server.log"), Some(Path::new(""))).unwrap_err();
+        assert!(err.to_string().contains("no home directory"), "{err:#}");
+    }
+
+    #[test]
+    fn open_log_file_creates_private_parent_and_appends() {
+        use super::open_log_file;
+        use std::io::Write;
+
+        let home = tempfile::tempdir().unwrap();
+        let rel = std::path::Path::new("~/Library/Logs/Ganymede/server.log");
+        let mut f = open_log_file(rel, Some(home.path())).unwrap();
+        writeln!(f, "first line").unwrap();
+        drop(f);
+
+        let dir = home.path().join("Library/Logs/Ganymede");
+        let file = dir.join("server.log");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700, "created log dir mode");
+            assert_eq!(file_mode, 0o600, "created log file mode");
+        }
+
+        // Opening again appends rather than truncating.
+        let mut f = open_log_file(rel, Some(home.path())).unwrap();
+        writeln!(f, "second line").unwrap();
+        drop(f);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "first line\nsecond line\n"
+        );
+    }
+
+    #[test]
+    fn resolve_log_file_uses_flag_then_config_and_empty_flag_disables() {
+        use super::resolve_log_file;
+
+        let (_dir, path) = config_file("log_file = \"~/Library/Logs/Ganymede/server.log\"\n");
+        let args = ServeArgs::default();
+        assert_eq!(
+            resolve_log_file(&args, Some(&path)),
+            Some(PathBuf::from("~/Library/Logs/Ganymede/server.log"))
+        );
+
+        let args = ServeArgs {
+            config: Some(path.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_log_file(&args, None),
+            Some(PathBuf::from("~/Library/Logs/Ganymede/server.log"))
+        );
+
+        let args = ServeArgs {
+            config: Some(path.clone()),
+            log_file: Some(PathBuf::from("/tmp/cli.log")),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_log_file(&args, None),
+            Some(PathBuf::from("/tmp/cli.log"))
+        );
+
+        // An empty `--log-file ""` overrides the config key back to stderr.
+        let args = ServeArgs {
+            config: Some(path.clone()),
+            log_file: Some(PathBuf::new()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_log_file(&args, None), None);
+        let cfg = args.into_config().unwrap();
+        assert_eq!(cfg.log_file, None);
+
+        // A config with an invalid syntax yields None here so `into_config`
+        // reports the parse error cleanly.
+        let (_bad_dir, bad) = config_file("log_file = [broken\n");
+        let args = ServeArgs {
+            config: Some(bad),
+            ..Default::default()
+        };
+        assert_eq!(resolve_log_file(&args, None), None);
     }
 
     #[test]

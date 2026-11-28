@@ -985,6 +985,103 @@ fn serve_defaults_to_the_home_directory() {
     );
 }
 
+/// `--log-file ~/...` and `log_file = "~/..."` in `ganymede.toml` expand `~`
+/// against `HOME`, create missing parent directories `0700` and the log file
+/// `0600`, and append server logs without ANSI colors; `--log-file ""`
+/// overrides a configured `log_file` back to stderr.
+#[cfg(unix)]
+#[test]
+fn serve_writes_logs_to_tilde_log_file_from_flag_and_config() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let config_dir = state.path().join("ganymede");
+
+    let run_once = |extra: &[&str]| -> String {
+        let err_path = state.path().join("stderr.log");
+        let mut child = KillOnDrop(
+            ganymede(&["serve", "--port", "0", "--token", "secret"])
+                .args(extra)
+                .current_dir(cwd.path())
+                .env("HOME", home.path())
+                .env("JUPYTER_DATA_DIR", data.path())
+                .env("JUPYTER_PATH", "")
+                .env("JUPYTER_CONFIG_DIR", state.path().join("jupyter"))
+                .env("GANYMEDE_CONFIG_DIR", &config_dir)
+                .env("JUPYTER_RUNTIME_DIR", runtime.path())
+                .stdout(Stdio::piped())
+                .stderr(std::fs::File::create(&err_path).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert!(
+            line.starts_with("http://"),
+            "expected URL line, got {line:?}"
+        );
+        drop(child);
+        std::fs::read_to_string(&err_path).unwrap()
+    };
+
+    // 1. CLI `--log-file ~/Library/Logs/Ganymede/server.log`.
+    let err = run_once(&["--log-file", "~/Library/Logs/Ganymede/server.log"]);
+    assert!(err.is_empty(), "expected logs in file, got stderr: {err}");
+
+    let log_dir = home.path().join("Library/Logs/Ganymede");
+    let log_file = log_dir.join("server.log");
+    assert_eq!(
+        std::fs::metadata(&log_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&log_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let first = std::fs::read_to_string(&log_file).unwrap();
+    assert!(first.contains("serving"), "{first}");
+    assert!(
+        !first.contains('\x1b'),
+        "no ANSI escapes in log file: {first}"
+    );
+
+    // 2. `log_file = "~/Library/Logs/Ganymede/server.log"` in `ganymede.toml`
+    //    appends to the same file without `--log-file`.
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("ganymede.toml"),
+        "log_file = \"~/Library/Logs/Ganymede/server.log\"\n",
+    )
+    .unwrap();
+    let err = run_once(&[]);
+    assert!(err.is_empty(), "expected logs in file, got stderr: {err}");
+    let second = std::fs::read_to_string(&log_file).unwrap();
+    assert!(second.starts_with(&first), "second run should append");
+    assert!(
+        second.len() > first.len(),
+        "second run should write new lines"
+    );
+    assert!(
+        second[first.len()..].contains("reading config from"),
+        "{second}"
+    );
+
+    // 3. `--log-file ""` overrides `log_file` in `ganymede.toml` back to stderr.
+    let err = run_once(&["--log-file", ""]);
+    assert!(err.contains("reading config from"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&log_file).unwrap(),
+        second,
+        "empty --log-file should not append to the configured log file"
+    );
+}
+
 /// Runs `serve` in `cwd` with `HOME` set to `home` and `extra` flags, and
 /// waits up to ten seconds for it to exit. For a server that should
 /// refuse to start, this reads its exit status and stderr, where

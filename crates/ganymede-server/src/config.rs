@@ -17,6 +17,10 @@ pub struct Config {
     /// stay logged in across restarts. Defaults to `jupyter_cookie_secret`
     /// in the Jupyter runtime dir, the file `jupyter_server` uses.
     pub cookie_secret_file: Option<PathBuf>,
+    /// Append server logs to this file instead of stderr. A leading `~/`
+    /// expands to the user's home directory; missing parent directories are
+    /// created (`0700` on Unix) and new files are created `0600` on Unix.
+    pub log_file: Option<PathBuf>,
     /// Contents root. Defaults to the home directory of the user running
     /// the server ([`default_root_dir`]); the server refuses to start
     /// without one ([`require_root`]).
@@ -279,6 +283,7 @@ impl Default for Config {
             port: 8888,
             token: None,
             cookie_secret_file: None,
+            log_file: None,
             // The serve path refuses this case before the root is used
             // (`require_root`); the embedded server passes a root itself.
             root_dir: default_root_dir().unwrap_or_else(|| PathBuf::from(".")),
