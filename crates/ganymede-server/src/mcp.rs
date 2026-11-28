@@ -136,6 +136,8 @@ pub fn router(state: AppState, mcp: &McpState) -> axum::Router {
     // the limit stays, for clients that never end theirs.
     let mut sessions = LocalSessionManager::default();
     sessions.session_config.keep_alive = Some(SESSION_IDLE);
+    let config = StreamableHttpServerConfig::default().disable_allowed_hosts();
+    let max_body = config.max_request_body_bytes;
     let service: StreamableHttpService<Notebooks, LocalSessionManager> = StreamableHttpService::new(
         move || {
             Ok(Notebooks::new(
@@ -145,14 +147,66 @@ pub fn router(state: AppState, mcp: &McpState) -> axum::Router {
             ))
         },
         Arc::new(sessions),
-        StreamableHttpServerConfig::default().disable_allowed_hosts(),
+        config,
     );
     axum::Router::new()
         .route_service("/mcp", service)
         .route_layer(axum::middleware::from_fn_with_state(
+            max_body,
+            refuse_discover,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
             (state, mcp.token.clone()),
             auth,
         ))
+}
+
+/// Direct `/mcp` HTTP clients aren't offered MCP protocol revision
+/// `2026-07-28` (#937): rmcp serves `2026-07-28` requests statelessly with
+/// a fresh handler per call, which drops the open notebook, read marks and
+/// client name. Refusing `server/discover` with `-32601` (Method not found)
+/// makes 2026-07-28 HTTP clients fall back to `initialize` and get stateful
+/// sessions (`ganymede mcp` over stdio bridges `server/discover` to
+/// `initialize` itself, so it keeps 2026-07-28 and MCP skills).
+async fn refuse_discover(
+    axum::extract::State(max_body): axum::extract::State<usize>,
+    req: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    if req.method() != axum::http::Method::POST {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, max_body).await {
+        Ok(b) => b,
+        Err(_) => {
+            return (
+                axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                "Payload Too Large",
+            )
+                .into_response();
+        }
+    };
+    if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+        if v["method"] == "server/discover" {
+            if let Some(id) = v.get("id") {
+                let err = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32601, "message": "Method not found"},
+                });
+                return (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    err.to_string(),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let req = axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
+    next.run(req).await
 }
 
 /// `/mcp`'s auth: `mcp_token` passes here, with no login cookie set, so
@@ -1684,6 +1738,16 @@ impl ServerHandler for Notebooks {
             *self.client.lock().expect("client") = name;
         }
         self.negotiate_initialize(&request)
+    }
+
+    /// Direct HTTP `/mcp` supports revisions with an `initialize` handshake
+    /// (`<= 2025-11-25`) so every connection keeps session state (#937).
+    /// Direct `2026-07-28` requests that skip `server/discover` are rejected
+    /// with `UNSUPPORTED_PROTOCOL_VERSION` rather than served statelessly.
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Borrowed(ProtocolVersion::known_up_to(
+            &ProtocolVersion::LATEST_WITH_INITIALIZE,
+        ))
     }
 
     fn get_info(&self) -> ServerConfig {

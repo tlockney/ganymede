@@ -895,6 +895,9 @@ struct Session {
     /// The client's `initialize`, to start a new session with when the
     /// server has ended ours.
     init: Option<Value>,
+    /// The server's `InitializeResult`, so a repeated `server/discover` on
+    /// the same stdio connection doesn't replace the active session.
+    init_result: Option<Value>,
     /// How many times starting a new session has failed.
     failed_starts: u64,
 }
@@ -1059,7 +1062,10 @@ fn post(
     mut ticket: Ticket,
 ) -> Result<()> {
     ticket.wait();
-    let inline = inline_version(msg).is_some() && msg["method"] != "server/discover";
+    if msg["method"] == "server/discover" {
+        return discover(agent, ep, session, out, msg, ticket);
+    }
+    let inline = inline_version(msg).is_some();
     if msg["method"] == "initialize" {
         session.lock().expect("session").init = Some(msg.clone());
     } else if inline {
@@ -1067,10 +1073,9 @@ fn post(
         // gets the session its messages need from one made up of what
         // they say about it. It is kept as the client's `initialize`, so
         // a session the server ends is replaced the same way. The server
-        // serves a message that names its own protocol version without
-        // any session (what a notebook is open, the client's folder and
-        // name stay with the session), so it goes on in the session
-        // without those keys, in the session's version.
+        // only serves revisions with an `initialize` handshake on `/mcp`,
+        // so the message goes on in the session without the inline keys,
+        // in the session's version.
         let has_session = {
             let mut s = session.lock().expect("session");
             if s.id.is_none() {
@@ -1100,11 +1105,7 @@ fn post(
         resp = send(agent, ep, session, wire).0?;
     }
     let status = resp.status();
-    // `server/discover` is answered without a session.
-    if let (Some(id), false) = (
-        resp.headers().get("mcp-session-id"),
-        msg["method"] == "server/discover",
-    ) {
+    if let Some(id) = resp.headers().get("mcp-session-id") {
         session.lock().expect("session").id = id.to_str().ok().map(String::from);
     }
     let is_sse = resp
@@ -1138,6 +1139,107 @@ fn post(
     }
 }
 
+/// Protocol versions `ganymede mcp` advertises to stdio clients in
+/// `server/discover`: every version `rmcp` speaks, including `2026-07-28`,
+/// which the proxy bridges to a stateful `initialize` session on `/mcp`
+/// (#937).
+const DISCOVER_VERSIONS: &[&str] = &[
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+    "2026-07-28",
+];
+
+/// Answers `server/discover` on stdio by starting (or reusing) a stateful
+/// `initialize` session on `/mcp` and shaping its `InitializeResult` as a
+/// `2026-07-28` `DiscoverResult` (#937). Direct `/mcp` HTTP endpoints don't
+/// offer `2026-07-28`, so the proxy bridges the handshake here while
+/// keeping stateful sessions and MCP skills over stdio.
+fn discover(
+    agent: &ureq::Agent,
+    ep: &Endpoint,
+    session: &Mutex<Session>,
+    out: &Mutex<std::io::Stdout>,
+    msg: &Value,
+    mut ticket: Ticket,
+) -> Result<()> {
+    let Some(id) = msg.get("id") else {
+        return Ok(());
+    };
+    if let Some(ver) = inline_version(msg).filter(|v| !DISCOVER_VERSIONS.contains(v)) {
+        ticket.release();
+        write_line(
+            out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32022,
+                    "message": format!("Unsupported protocol version: {ver}"),
+                    "data": {"requested": ver, "supported": DISCOVER_VERSIONS},
+                },
+            }),
+        );
+        return Ok(());
+    }
+    let cached = {
+        let mut s = session.lock().expect("session");
+        if s.id.is_none() {
+            s.init.get_or_insert_with(|| synthesized_init(msg));
+        }
+        s.id.is_some().then(|| s.init_result.clone()).flatten()
+    };
+    let init_result = match cached {
+        Some(r) => r,
+        None => {
+            reinitialize(agent, ep, session, None)?;
+            session
+                .lock()
+                .expect("session")
+                .init_result
+                .clone()
+                .context("server/discover: initialize returned no result")?
+        }
+    };
+    ticket.release();
+    write_line(out, &discover_response(id, &init_result));
+    Ok(())
+}
+
+/// Builds a `2026-07-28` `DiscoverResult` JSON-RPC response from the
+/// server's `InitializeResult`.
+fn discover_response(id: &Value, init_result: &Value) -> Value {
+    let mut meta = init_result
+        .get("_meta")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(info) = init_result.get("serverInfo") {
+        meta.insert(
+            "io.modelcontextprotocol/serverInfo".to_string(),
+            info.clone(),
+        );
+    }
+    let mut result = json!({
+        "resultType": "complete",
+        "supportedVersions": DISCOVER_VERSIONS,
+        "capabilities": init_result
+            .get("capabilities")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+        "ttlMs": 0,
+        "cacheScope": "private",
+    });
+    if let Some(instructions) = init_result.get("instructions").filter(|v| !v.is_null()) {
+        result["instructions"] = instructions.clone();
+    }
+    if !meta.is_empty() {
+        result["_meta"] = Value::Object(meta);
+    }
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
 /// Posts `msg` with the session's headers (none on an `initialize`, which
 /// starts a session); also returns the session id it went with.
 fn send(
@@ -1149,7 +1251,7 @@ fn send(
     Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     Option<String>,
 ) {
-    let (id, version) = if msg["method"] == "initialize" || msg["method"] == "server/discover" {
+    let (id, version) = if msg["method"] == "initialize" {
         (None, None)
     } else {
         let s = session.lock().expect("session");
@@ -1177,14 +1279,7 @@ fn send_with(
     if let Some(id) = id {
         req = req.header("Mcp-Session-Id", id);
     }
-    // `server/discover` names its protocol version in its headers too.
-    if let (Some(v), "server/discover") =
-        (inline_version(msg), msg["method"].as_str().unwrap_or(""))
-    {
-        req = req
-            .header("MCP-Protocol-Version", v)
-            .header("Mcp-Method", "server/discover");
-    } else if let Some(v) = version {
+    if let Some(v) = version {
         req = req.header("MCP-Protocol-Version", v);
     }
     if let (Some(dir), Some("initialize")) = (&ep.dir, msg["method"].as_str()) {
@@ -1240,11 +1335,17 @@ fn reinitialize(
     let r = start(agent, ep, &init, version.as_deref());
     let mut s = session.lock().expect("session");
     match r {
-        Ok((id, negotiated)) => {
+        Ok((id, init_result)) => {
             s.id = Some(id);
             // A session made for an inline client has no version yet.
             if s.version.is_none() {
-                s.version = negotiated;
+                s.version = init_result
+                    .as_ref()
+                    .and_then(|r| r["protocolVersion"].as_str())
+                    .map(String::from);
+            }
+            if init_result.is_some() {
+                s.init_result = init_result;
             }
             Ok(())
         }
@@ -1256,13 +1357,13 @@ fn reinitialize(
 }
 
 /// Sends `init` and `notifications/initialized`; returns the new session
-/// id and the protocol version the server settled on.
+/// id and the server's `InitializeResult`.
 fn start(
     agent: &ureq::Agent,
     ep: &Endpoint,
     init: &Value,
     version: Option<&str>,
-) -> Result<(String, Option<String>)> {
+) -> Result<(String, Option<Value>)> {
     let mut resp = send_with(agent, ep, init, None, None)?;
     if !resp.status().is_success() {
         bail!("starting a new session: {}", resp.status());
@@ -1279,24 +1380,36 @@ fn start(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/event-stream"));
     let reader = resp.body_mut().as_reader();
-    let mut negotiated = None;
+    let mut init_result = None;
     if is_sse {
         relay_events(reader, init.get("id"), |v| {
-            negotiated = v["result"]["protocolVersion"].as_str().map(String::from)
+            if v.get("id") == init.get("id") && v.get("method").is_none() {
+                init_result = v.get("result").cloned();
+            }
         })?;
     } else {
         let mut body = String::new();
         reader.take(1 << 20).read_to_string(&mut body)?;
-        negotiated = serde_json::from_str::<Value>(&body)
+        init_result = serde_json::from_str::<Value>(&body)
             .ok()
-            .and_then(|v| v["result"]["protocolVersion"].as_str().map(String::from));
+            .and_then(|v| v.get("result").cloned());
     }
+    let negotiated = init_result
+        .as_ref()
+        .and_then(|r| r["protocolVersion"].as_str())
+        .map(String::from);
     let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-    let resp = send_with(agent, ep, &initialized, Some(&id), version)?;
+    let resp = send_with(
+        agent,
+        ep,
+        &initialized,
+        Some(&id),
+        version.or(negotiated.as_deref()),
+    )?;
     if !resp.status().is_success() {
         bail!("starting a new session: {}", resp.status());
     }
-    Ok((id, negotiated))
+    Ok((id, init_result))
 }
 
 /// `_meta` key of the protocol version a message is sent under.
@@ -1442,13 +1555,46 @@ fn relay_events(
 /// The protocol version `initialize` settled on, sent on later requests.
 fn note_version(session: &Mutex<Session>, v: &Value) {
     if let Some(ver) = v["result"]["protocolVersion"].as_str() {
-        session.lock().expect("session").version = Some(ver.to_string());
+        let mut s = session.lock().expect("session");
+        s.version = Some(ver.to_string());
+        s.init_result = Some(v["result"].clone());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `discover_response` shapes an `InitializeResult` as a `2026-07-28`
+    /// `DiscoverResult` with `serverInfo` in `_meta`, capabilities,
+    /// instructions and `supportedVersions` including `2026-07-28`.
+    #[test]
+    fn discover_response_shapes_initialize_result() {
+        let init = json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {
+                "tools": {},
+                "extensions": {"io.modelcontextprotocol/skills": {}}
+            },
+            "serverInfo": {"name": "ganymede", "version": "0.18.0"},
+            "instructions": "Keep a journal."
+        });
+        let resp = discover_response(&json!(7), &init);
+        assert_eq!(resp["id"], 7);
+        let r = &resp["result"];
+        assert_eq!(r["resultType"], "complete");
+        assert_eq!(r["ttlMs"], 0);
+        assert_eq!(r["cacheScope"], "private");
+        assert_eq!(r["instructions"], "Keep a journal.");
+        assert_eq!(
+            r["_meta"]["io.modelcontextprotocol/serverInfo"],
+            json!({"name": "ganymede", "version": "0.18.0"})
+        );
+        assert!(r["capabilities"]["extensions"]["io.modelcontextprotocol/skills"].is_object());
+        let versions = r["supportedVersions"].as_array().unwrap();
+        assert!(versions.iter().any(|v| v == "2026-07-28"));
+        assert!(versions.iter().any(|v| v == "2025-11-25"));
+    }
 
     /// The keys of the 2026-07-28 handshake come off a message that goes
     /// in a session; others in `_meta` stay.

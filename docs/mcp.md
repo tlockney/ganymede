@@ -194,15 +194,17 @@ claude mcp add ganymede -- ganymede mcp
 
 the conventions load as `ganymede:journal` and the page style as
 `ganymede:page-style`, with no plugin installed. They are the plugin's own
-files, built into `ganymede`, so the two never differ. `ganymede serve
---mcp` serves them the same way to a client that connects to `/mcp`
-itself.
+files, built into `ganymede`, so the two never differ.
 
-Claude Code opens a server with `server/discover` and no `initialize`,
-and asks for skills only on such a connection. `ganymede mcp` answers
-`server/discover` and starts the server's session for the messages that
-follow, so the notebook the agent opened stays open, and relative paths
-and the agent's name work as for any client.
+Claude Code opens a server with `server/discover` (protocol `2026-07-28`)
+and no `initialize`, and asks for skills only on such a connection.
+`ganymede mcp` answers `server/discover` by starting a stateful
+`initialize` session on the server for the messages that follow, so the
+notebook the agent opened stays open, and relative paths and the agent's
+name work as for any client. On `ganymede serve --mcp`, `/mcp` itself
+refuses `server/discover` and does not offer `2026-07-28`, so direct HTTP
+clients fall back to `initialize` and get stateful sessions rather than
+stateless per-request answers (and do not load skills over `server/discover`).
 
 The plugin turns the skills off with `GANYMEDE_MCP_SKILLS=off` (`off`,
 `0`, `false` or `no`) in its server's settings, because it ships them

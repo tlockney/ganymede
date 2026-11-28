@@ -1987,6 +1987,12 @@ fn mcp_on_stdio_serves_the_skills_to_a_client_that_skips_initialize() {
         "{v}"
     );
     assert!(
+        v["result"]["supportedVersions"]
+            .as_array()
+            .is_some_and(|vs| vs.iter().any(|ver| ver == "2026-07-28")),
+        "{v}"
+    );
+    assert!(
         v["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"].is_object(),
         "{v}"
     );
@@ -2052,6 +2058,20 @@ fn mcp_on_stdio_serves_the_skills_to_a_client_that_skips_initialize() {
     );
     assert!(
         v.get("error").is_none() && v["result"]["isError"] != true,
+        "{v}"
+    );
+    // A second `server/discover` on the same stdio connection reuses the
+    // active session instead of dropping the open notebook (#937).
+    let v = mcp.inline("server/discover", serde_json::json!({}));
+    assert!(v.get("error").is_none(), "{v}");
+    let v = mcp.inline(
+        "tools/call",
+        serde_json::json!({"name": "notebook_read", "arguments": {}}),
+    );
+    assert!(
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("A finding.")),
         "{v}"
     );
     assert!(mcp.finish().success());
