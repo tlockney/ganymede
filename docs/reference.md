@@ -77,7 +77,7 @@ same name in snake case, except where the last column says otherwise.
 | `--mcp` | Serve notebook tools for coding agents at `/mcp`, behind the token; see [Agents over MCP](mcp.md). | `mcp_enabled` |
 | `--check-for-updates` | Check GitHub once at start, then once a day, for a newer release, and report it at `GET /api/update`; see [Security](security.md#update-check). Off by default. A build of `main` is not checked. | `check_for_updates` |
 | `--config <file>` | The config file to read. Default: `ganymede.toml` in Ganymede's config dir, if it exists; see [Config file](#config-file). | |
-| `--log-level`, `--log-file` | See [Logging](#logging). | |
+| `--log-level`, `--log-file` | See [Logging](#logging). | `log_file` |
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
@@ -361,6 +361,7 @@ port = 8888
 # checkpoint_dir = "/path"       # unset: .ipynb_checkpoints beside each file
 # notary_dir = "/path"           # unset: the Jupyter data dir
 # cookie_secret_file = "/path"   # unset: jupyter_cookie_secret in the runtime dir
+# log_file = "~/Library/Logs/Ganymede/server.log"  # unset: log to stderr
 # static_dir = "/path"           # unset: the newest JupyterLab from `ganymede lab install`
 # lab_version = "4.6.6"
 labextensions_paths = []
@@ -859,9 +860,19 @@ goes to `runs/_private/nb/`), so copies are never hidden files.
 `serve`, `lab` and `ui` log at info level on stderr; `-v` raises it to
 debug, and `RUST_LOG` overrides both. `--log-level` (`trace`, `debug`,
 `info`, `warn`, `error`, or Jupyter's `WARNING` and `CRITICAL`)
-overrides all three, and `--log-file` appends the log to a file instead
-of stderr. Kernels' own output lines start with
-`[kernel <first 8 of its id>]`.
+overrides all three. `--log-file <path>` (or `log_file` in
+`ganymede.toml`) appends the log to a file instead of stderr, without
+ANSI colors; pass `--log-file ""` to override a configured `log_file`
+and log to stderr. A leading `~/` expands to the user's home directory,
+missing parent directories are created (`0700` on Unix), and a new log
+file is created owner-only (`0600` on Unix). Kernels' own output lines
+start with `[kernel <first 8 of its id>]`.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The latest release has `--log-file`, but not the
+> `log_file` config key, leading `~/` expansion, parent directory
+> creation, or `0600` file permissions.
 
 ## Exit status
 
