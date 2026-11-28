@@ -157,12 +157,118 @@ fn apply_to(text: &str, patch: &JsonValue, what: &str) -> Result<String> {
     let mut doc: DocumentMut = text
         .parse()
         .with_context(|| format!("reading {what} as TOML"))?;
+    let had_root_values = !doc.as_table().get_values().is_empty();
+    let had_leading_blank = text.starts_with('\n') || text.starts_with("\r\n");
     merge_table(doc.as_table_mut(), patch)?;
+    keep_first_table_spacing(&mut doc, had_root_values, had_leading_blank);
     let text = doc.to_string();
     if let Err(e) = Config::from_toml(&text) {
         bail!("the change would make {what} invalid: {e}");
     }
     Ok(text)
+}
+
+/// A step from the document root to a table or an element of an array of
+/// tables, so the first table printed after top-level keys can be found
+/// and adjusted in place.
+#[derive(Clone)]
+enum TableStep {
+    Key(String),
+    Array(String, usize),
+}
+
+/// The path to the first table `toml_edit` prints after the root's own
+/// key-value pairs, matching `DocumentMut`'s display order (smallest
+/// `position()`, ties in traversal order, skipping empty implicit tables).
+fn first_visible_table_path(root: &Table) -> Option<Vec<TableStep>> {
+    fn walk(
+        table: &Table,
+        path: &mut Vec<TableStep>,
+        last_pos: &mut isize,
+        best: &mut Option<(isize, Vec<TableStep>)>,
+    ) {
+        for (key, item) in table.iter() {
+            match item {
+                Item::Table(sub) if !sub.is_dotted() => {
+                    if let Some(pos) = sub.position() {
+                        *last_pos = pos;
+                    }
+                    path.push(TableStep::Key(key.to_string()));
+                    let visible = !(sub.is_implicit() && sub.get_values().is_empty());
+                    if visible && best.as_ref().is_none_or(|(p, _)| *last_pos < *p) {
+                        *best = Some((*last_pos, path.clone()));
+                    }
+                    walk(sub, path, last_pos, best);
+                    path.pop();
+                }
+                Item::ArrayOfTables(array) => {
+                    for (idx, sub) in array.iter().enumerate() {
+                        if let Some(pos) = sub.position() {
+                            *last_pos = pos;
+                        }
+                        path.push(TableStep::Array(key.to_string(), idx));
+                        if best.as_ref().is_none_or(|(p, _)| *last_pos < *p) {
+                            *best = Some((*last_pos, path.clone()));
+                        }
+                        walk(sub, path, last_pos, best);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut path = Vec::new();
+    let mut last_pos = root.position().unwrap_or(0);
+    let mut best = None;
+    walk(root, &mut path, &mut last_pos, &mut best);
+    best.map(|(_, path)| path)
+}
+
+fn table_at_path_mut<'a>(mut table: &'a mut Table, path: &[TableStep]) -> Option<&'a mut Table> {
+    for step in path {
+        table = match step {
+            TableStep::Key(key) => table.get_mut(key)?.as_table_mut()?,
+            TableStep::Array(key, idx) => table
+                .get_mut(key)?
+                .as_array_of_tables_mut()?
+                .get_mut(*idx)?,
+        };
+    }
+    Some(table)
+}
+
+/// Keeps a blank line between top-level keys and the first `[table]` when
+/// an edit adds the first top-level key to a table-only file, and drops
+/// an orphaned leading blank line when an edit removes everything before
+/// the first `[table]` of a file that did not start with one.
+fn keep_first_table_spacing(doc: &mut DocumentMut, had_root_values: bool, had_leading_blank: bool) {
+    let has_root_values = !doc.as_table().get_values().is_empty();
+    let Some(path) = first_visible_table_path(doc.as_table()) else {
+        return;
+    };
+    let Some(first) = table_at_path_mut(doc.as_table_mut(), &path) else {
+        return;
+    };
+    if !had_root_values && has_root_values {
+        if let Some(prefix) = first.decor().prefix().and_then(|p| p.as_str()) {
+            if !prefix.starts_with('\n') && !prefix.starts_with("\r\n") {
+                let updated = format!("\n{prefix}");
+                first.decor_mut().set_prefix(updated);
+            }
+        }
+    } else if !has_root_values && !had_leading_blank {
+        if let Some(prefix) = first.decor().prefix().and_then(|p| p.as_str()) {
+            if let Some(rest) = prefix
+                .strip_prefix("\r\n")
+                .or_else(|| prefix.strip_prefix('\n'))
+            {
+                let updated = rest.to_string();
+                first.decor_mut().set_prefix(updated);
+            }
+        }
+    }
 }
 
 /// Merges `patch` into a standard table: the document's, or one with a
@@ -853,6 +959,220 @@ lab_started = 1979-05-27T07:32:00Z
         assert_eq!(
             to_value(&json!([1, null])).unwrap_err().to_string(),
             "null in an array"
+        );
+    }
+
+    #[test]
+    fn blank_lines_between_tables_survive_edits() {
+        let with_comments = "\
+port = 1
+
+# Tailnet peers.
+[tailscale]
+allow = [\"a\"]
+
+# Host grants.
+[host]
+read = []
+";
+        assert_eq!(
+            apply(with_comments, &json!({"port": 2})).unwrap(),
+            "\
+port = 2
+
+# Tailnet peers.
+[tailscale]
+allow = [\"a\"]
+
+# Host grants.
+[host]
+read = []
+"
+        );
+        assert_eq!(
+            apply(with_comments, &json!({"mcp_enabled": true})).unwrap(),
+            "\
+port = 1
+mcp_enabled = true
+
+# Tailnet peers.
+[tailscale]
+allow = [\"a\"]
+
+# Host grants.
+[host]
+read = []
+"
+        );
+        assert_eq!(
+            apply(with_comments, &json!({"tailscale": {"whois": true}})).unwrap(),
+            "\
+port = 1
+
+# Tailnet peers.
+[tailscale]
+allow = [\"a\"]
+whois = true
+
+# Host grants.
+[host]
+read = []
+"
+        );
+
+        let without_comments = "\
+port = 1
+
+[tailscale]
+allow = [\"a\"]
+
+[host]
+read = []
+";
+        assert_eq!(
+            apply(without_comments, &json!({"port": 2})).unwrap(),
+            "\
+port = 2
+
+[tailscale]
+allow = [\"a\"]
+
+[host]
+read = []
+"
+        );
+        assert_eq!(
+            apply(without_comments, &json!({"host": {"edit_self": true}})).unwrap(),
+            "\
+port = 1
+
+[tailscale]
+allow = [\"a\"]
+
+[host]
+read = []
+edit_self = true
+"
+        );
+    }
+
+    #[test]
+    fn adding_a_top_level_key_before_tables_keeps_a_blank_line() {
+        let with_comments = "\
+# Tailnet peers.
+[tailscale]
+allow = [\"a\"]
+
+# Host grants.
+[host]
+read = []
+";
+        assert_eq!(
+            apply(with_comments, &json!({"port": 2})).unwrap(),
+            "\
+port = 2
+
+# Tailnet peers.
+[tailscale]
+allow = [\"a\"]
+
+# Host grants.
+[host]
+read = []
+"
+        );
+
+        let without_comments = "\
+[tailscale]
+allow = [\"a\"]
+
+[host]
+read = []
+";
+        assert_eq!(
+            apply(without_comments, &json!({"port": 2})).unwrap(),
+            "\
+port = 2
+
+[tailscale]
+allow = [\"a\"]
+
+[host]
+read = []
+"
+        );
+
+        // Nested header under an implicit parent table.
+        let nested = "\
+[kernel_providers.reserve]
+cdp-browser = \"always\"
+";
+        assert_eq!(
+            apply(nested, &json!({"port": 2})).unwrap(),
+            "\
+port = 2
+
+[kernel_providers.reserve]
+cdp-browser = \"always\"
+"
+        );
+    }
+
+    #[test]
+    fn removing_everything_before_a_table_leaves_no_leading_blank_line() {
+        let with_comment = "\
+port = 1
+
+# Tailnet peers.
+[tailscale]
+allow = [\"a\"]
+
+# Host grants.
+[host]
+read = []
+";
+        assert_eq!(
+            apply(with_comment, &json!({"port": null})).unwrap(),
+            "\
+# Tailnet peers.
+[tailscale]
+allow = [\"a\"]
+
+# Host grants.
+[host]
+read = []
+"
+        );
+
+        let without_comment = "\
+port = 1
+
+[tailscale]
+allow = [\"a\"]
+";
+        assert_eq!(
+            apply(without_comment, &json!({"port": null})).unwrap(),
+            "\
+[tailscale]
+allow = [\"a\"]
+"
+        );
+
+        let tables_only = "\
+[tailscale]
+allow = [\"a\"]
+
+# Host grants.
+[host]
+read = []
+";
+        assert_eq!(
+            apply(tables_only, &json!({"tailscale": null})).unwrap(),
+            "\
+# Host grants.
+[host]
+read = []
+"
         );
     }
 }
