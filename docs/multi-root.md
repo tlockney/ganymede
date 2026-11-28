@@ -338,8 +338,9 @@ and nonzero with `*error_out` freed via `ganymede_string_free`):
   mirroring why remote machines have no HTTP mutation routes and host grants
   keep native selection out of band. On iOS/macOS, mounts change only via
   `ganymede-ffi`; if CLI dynamic mount/unmount is added later, it belongs on
-  a local-only control path (alongside the kernel-provider socket or
-  `SIGHUP` config reload) rather than the HTTP listener.
+  a per-instance, PID-scoped local control path (alongside
+  `ganymede-kernels-<pid>.sock` or `SIGHUP` config reload) rather than the
+  HTTP listener or a global singleton socket.
 
 ### Graceful unmount without dropping other mounts
 
@@ -388,9 +389,14 @@ callback/trait backed by the live mount registry:
   `kernel_cwd(&mount_disk_root, rel)`, confining symlink/missing-dir
   fallbacks to `<mount_disk_root>` and setting `JPY_SESSION_NAME` to the
   resolved path under `<mount_disk_root>`.
-- **Pathless kernel (`path = None` or `""`)** — resolves to the first active
-  mount's disk directory (or fails cleanly with `400 BadRequest` when zero
-  mounts are registered, rather than falling back to `/`).
+- **Pathless or mountless kernel (`path = None`, `""`, or unrecognized prefix)** —
+  resolves to the first active mount's disk directory (or fails cleanly with
+  `400 BadRequest` when zero mounts are registered, rather than falling back
+  to `/`). Falling back on an unrecognized first segment preserves
+  compatibility with remote clients such as VS Code's Jupyter extension,
+  which creates sessions with synthetic local-style paths like
+  `Untitled-1-jvsc-<uuid>.ipynb` (`validation/vscode.cjs`), matching how
+  single-root `kernel_cwd` falls back to `root_dir` for non-existent paths.
 - **Apple in-process kernels (`RegisteredKernels` / `AppKernels`)** —
   `ganymede-ui` today resolves notebook paths under a single `notebookRoot`.
   In multi-root mode, `KernelHost` / `AppKernels` map `<mount>` to its
@@ -418,10 +424,11 @@ and `JUPYTER_SERVER_ROOT`. With a dynamic root resolver:
 `<root_dir>/.virtual_documents`, and `Lab::page_config` (`lab.rs`) emits
 `serverRoot`, `rootUri`, and `virtualDocumentsUri` derived from `Lab::server_root`.
 Virtual `""` is read-only and has no single filesystem path, so `.virtual_documents`
-cannot live there: either isolate `.virtual_documents` under a server runtime
-cache directory with per-mount LSP `workspaceFolders`, or explicitly disable
-LSP and document the gap in [known gaps](known-gaps.md) in the initial PRs
-while keeping single-root `Lab` / `LspManager` unchanged.
+cannot live there: either isolate `.virtual_documents` under a per-instance
+(PID- or temp-scoped) server runtime directory with per-mount LSP
+`workspaceFolders`, or explicitly disable LSP and document the gap in
+[known gaps](known-gaps.md) in the initial PRs while keeping single-root
+`Lab` / `LspManager` unchanged.
 
 ### MCP (`ganymede mcp` and `/mcp`)
 
@@ -449,6 +456,65 @@ while keeping single-root `Lab` / `LspManager` unchanged.
   `folder_kernel` (`.ganymede.toml`), and `routes.rs`'s `server_redactions` /
   `publish_redactions` must all resolve against the target path's owning
   mount (or all active mounts for redactions) instead of `self.state.collab.root()`.
+
+## Standard Jupyter client compatibility and multiple instances
+
+### JupyterLab, VS Code, and other Jupyter clients
+
+In single-root mode (the default), nothing changes on the wire or in
+behavior. In multi-root mode, all standard Jupyter Server REST and WebSocket
+endpoints (`/api/contents`, `/api/kernels`, `/api/sessions`,
+`/api/kernelspecs`, `/api/terminals`, `/files`, `/nbconvert`,
+`/api/collaboration`, `/api/fileid`) remain spec-compliant, using the same
+read-only virtual root (`writable: false`) model as Jupyter's
+`HybridContentsManager`. Additive Ganymede routes such as `GET /api/mounts`
+are ignored by standard clients.
+
+Visible differences in multi-root mode:
+
+- **JupyterLab** — lists active mounts as top-level folders at `/`; once
+  inside a mount, editing, saving, checkpoints, same-mount renames, copies,
+  kernels, terminals, and live collaboration rooms work identically. Sitting
+  at `/`, **Launcher → New Notebook** or upload sends `POST /api/contents/`
+  and gets `403 Forbidden` until a mount folder is opened, and renaming or
+  deleting a mount directory itself returns `403`. Dragging a file between
+  two mounts sends a cross-mount `PATCH` and gets `400 BadRequest`
+  (cross-mount copy works). `jupyterlab-lsp` is unavailable unless PR 3 adds
+  per-instance `.virtual_documents` with multi-workspace folders, and
+  runtime mount additions/removals appear in JupyterLab on its next
+  file-browser refresh.
+- **VS Code ("Existing Jupyter Server")** — connecting by URL and token
+  (`/api/kernelspecs`, `/api/kernels`, `/api/sessions`, channels, stdin,
+  interrupt, restart) works unchanged (`validation/vscode.cjs`), because
+  synthetic mountless session paths (`*-jvsc-*.ipynb`) fall back to the
+  first active mount's disk directory when resolving kernel `cwd`.
+- **`jpserver-<pid>.json` discovery** — explicit URL + token clients (VS Code,
+  JupyterLab, `nb connect --server ... --token ...`) are unaffected.
+  External tools that auto-discover via `jupyter server list` expect a
+  string `root_dir` field, so omitting `root_dir` in multi-root `ServerInfo`
+  intentionally keeps legacy single-root auto-discovery from attaching with
+  a wrong root while `ganymede mcp` reads `mounts`.
+
+### Running multiple Ganymede instances concurrently
+
+Multi-root support introduces no singleton lock or fixed port: multiple
+Ganymede instances (single-root, multi-root, or mixed) can run side by side
+on the same machine by passing a unique `--port` (or `--port 0` in tests):
+
+- **Per-instance runtime files** — `jpserver-<pid>.json`,
+  `jpserver-<pid>-open.html`, `ganymede-kernels-<pid>.sock`, and any
+  per-instance LSP `.virtual_documents` or future local control socket are
+  PID- or temp-scoped and never collide across instances.
+- **Per-instance overlap check and cross-instance safety** — the
+  non-overlapping mount check is enforced within one server instance, not
+  globally across processes. Two separate instances on different ports may
+  independently mount the same or overlapping folders: `ganymede_file_ids.db`
+  keys rows by `(canonical_root, rel_api_path)`, and `room_lock.rs` takes
+  OS file locks keyed by the notebook's canonical disk path, so a second
+  instance opening an already-locked notebook sees `Acquire::Elsewhere` and
+  opens its room read-only instead of racing on autosaves. Tests needing
+  complete isolation can also set separate `JUPYTER_RUNTIME_DIR` and
+  `GANYMEDE_DATA_DIR` alongside unique `--port` values.
 
 ## Implementation sequence
 
