@@ -86,10 +86,12 @@ async fn forward(State(state): State<AppState>, req: Request) -> Response {
     // A machine's HTML lands on this origin: whatever the route, run it in
     // an opaque one, as this server's own `/files` does, in place of any
     // policy the machine sent (websockets, which are not documents, return
-    // above).
+    // above). `files/...` gets `PAGE_CSP` only when the machine's own
+    // response carried the published-page sandbox, never anything wider (#899).
     let csp = match kind {
         Kind::Page => PAGE_CSP,
-        Kind::Other => FILES_CSP,
+        Kind::Files if forwarded.upstream_page_csp => PAGE_CSP,
+        Kind::Files | Kind::Other => FILES_CSP,
     };
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
