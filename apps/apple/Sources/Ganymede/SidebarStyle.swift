@@ -137,6 +137,16 @@ struct SidebarGlassTint: NSViewRepresentable {
             applyTint(force: true)
         }
 
+        override func layout() {
+            super.layout()
+            applyTint(force: false)
+        }
+
+        override func viewWillDraw() {
+            super.viewWillDraw()
+            applyTint(force: false)
+        }
+
         func applyTintIfNeeded() {
             applyTint(force: false)
         }

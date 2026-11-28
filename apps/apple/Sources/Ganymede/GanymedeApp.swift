@@ -58,6 +58,9 @@ struct GanymedeApp: App {
                 Divider()
                 TerminalCommands(model: model)
             }
+            CommandGroup(after: .windowArrangement) {
+                WindowTabCommands()
+            }
             // Release builds only (#411).
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesCommand()
@@ -334,6 +337,9 @@ enum DefaultApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // Custom tab strip owns all workspace tabs; prevent AppKit from
+        // automatically grouping or restoring a native window tab bar (#905).
+        NSWindow.allowsAutomaticWindowTabbing = false
         AppModel.shared.adoptLoginShellPath()
         // A page's Settings, Keyboard Shortcuts or Connect (#332).
         SettingsOpener.listen()
@@ -387,6 +393,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppModel.shared.refreshThisMac()
         // Keep the menu bar's server status and running kernels list fresh (#924).
         AppModel.shared.menuBar.start { AppModel.shared.activeKernelEndpoints }
+        // Reliable ⌃Tab / ⌃⇧Tab tab cycling even when WKWebView or TerminalView has focus (#905).
+        WorkspaceTabs.installKeyMonitor()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(windowWillClose(_:)),

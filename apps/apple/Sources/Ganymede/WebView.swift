@@ -33,14 +33,25 @@ struct WebView: NSViewRepresentable {
     /// again, so a check that verified its machine applies on this load and
     /// not under the page that was showing.
     var onLoad: (() -> Void)? = nil
+    /// Persistent live `WKWebView` + coordinator store owned by `PageTabState`
+    /// so detaching a tab to a new window or docking it into another window
+    /// preserves unsaved edits, scroll position, and live DOM without reloading (#905).
+    var store: PageWebViewStore? = nil
 
     func makeCoordinator() -> WebViewCoordinator {
-        WebViewCoordinator(
+        store?.coordinator ?? WebViewCoordinator(
             place: place, sharesName: sharesName, usesDevice: usesDevice, pageRoot: pageRoot)
     }
 
     func makeNSView(context: Context) -> WKWebView {
-        context.coordinator.makeWebView()
+        if let store {
+            let view = store.webView
+            if view.superview != nil {
+                view.removeFromSuperview()
+            }
+            return view
+        }
+        return context.coordinator.makeWebView()
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
@@ -56,6 +67,45 @@ struct WebView: NSViewRepresentable {
 
     static func dismantleNSView(_ view: WKWebView, coordinator: WebViewCoordinator) {
         coordinator.detach()
+    }
+}
+
+/// Owns a live macOS `WKWebView` and `WebViewCoordinator` for one
+/// `PageTabState` (#905) so cross-window drag-docking, `Move Tab to New Window`,
+/// and `Merge All Windows` reparent the live view without reloading or losing
+/// unsaved edits.
+@MainActor
+final class PageWebViewStore: PageWebViewRetiring {
+    let pagePlace: WorkspacePagePlace
+    let coordinator: WebViewCoordinator
+    let webView: WKWebView
+
+    init(
+        pagePlace: WorkspacePagePlace,
+        place: Place,
+        sharesName: Bool,
+        usesDevice: Bool,
+        pageRoot: PageRoot
+    ) {
+        self.pagePlace = pagePlace
+        self.coordinator = WebViewCoordinator(
+            place: place,
+            sharesName: sharesName,
+            usesDevice: usesDevice,
+            pageRoot: pageRoot
+        )
+        self.webView = coordinator.makeWebView()
+    }
+
+    func retire() {
+        coordinator.page = nil
+        coordinator.document = nil
+        coordinator.onNavigate = nil
+        coordinator.onOpenTab = nil
+        coordinator.onOpenFile = nil
+        coordinator.onLoad = nil
+        webView.stopLoading()
+        webView.removeFromSuperview()
     }
 }
 #else
@@ -460,6 +510,11 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         if names.contains("document") { handlers.add(DocumentHandler(self), name: "document") }
         // Notebooks, data files and DuckDB consoles open as tabs (#729).
         if names.contains("openFile") { handlers.add(OpenTabHandler(self), name: "openTab") }
+        #endif
+        #if os(macOS)
+        // Sit transparently over PageTabContentView's themed backdrop so the
+        // web view never flashes plain white/grey before CSS paints (#905).
+        view.setValue(false, forKey: "drawsBackground")
         #endif
         // Safari's Web Inspector can attach (Develop menu).
         view.isInspectable = true
