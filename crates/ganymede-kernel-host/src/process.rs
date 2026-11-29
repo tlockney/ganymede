@@ -333,6 +333,36 @@ fn reserve_port_in(dir: &Path, port: u16) -> bool {
     }
 }
 
+#[cfg(all(feature = "subprocess", unix, not(target_os = "linux")))]
+/// Serializes `TcpListener::bind` in [`allocate_ports`] against `cmd.spawn()`
+/// in [`spawn_tied_to_host`] on platforms without atomic `SOCK_CLOEXEC` (macOS).
+/// Without this, a concurrent `posix_spawn` between `socket()` and `fcntl(FD_CLOEXEC)`
+/// duplicates the unbound socket into the child process, which shares the kernel
+/// socket through `bind()`/`listen()` and keeps the port bound until the child exits.
+static SPAWN_FD_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(feature = "subprocess")]
+fn bind_cloexec_listener(
+    addrs: &[std::net::IpAddr],
+    port: u16,
+) -> std::io::Result<std::net::TcpListener> {
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let _guard = SPAWN_FD_LOCK.read().unwrap_or_else(|e| e.into_inner());
+    let mut last_err = None;
+    for &addr in addrs {
+        match std::net::TcpListener::bind(std::net::SocketAddr::new(addr, port)) {
+            Ok(l) => return Ok(l),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        )
+    }))
+}
+
 #[cfg(feature = "subprocess")]
 /// Five free TCP ports on `ip`, picked at random below the ephemeral port
 /// ranges (Linux 32768-60999, macOS and Windows 49152-65535). Port 0 would
@@ -346,6 +376,20 @@ fn reserve_port_in(dir: &Path, port: u16) -> bool {
 /// binding the same port; `ipc` transport avoids this on POSIX.
 pub async fn allocate_ports(ip: &str) -> Result<[u16; 5]> {
     const RANGE: std::ops::Range<u16> = 20000..32768;
+    let addrs: Vec<std::net::IpAddr> = if let Ok(addr) = ip.parse() {
+        vec![addr]
+    } else {
+        tokio::net::lookup_host((ip, 0))
+            .await?
+            .map(|sa| sa.ip())
+            .collect()
+    };
+    if addrs.is_empty() {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        )));
+    }
     let mut listeners = Vec::new();
     let mut ports = [0u16; 5];
     let mut found = 0;
@@ -358,7 +402,7 @@ pub async fn allocate_ports(ip: &str) -> Result<[u16; 5]> {
         if ports[..found].contains(&port) {
             continue;
         }
-        if let Ok(l) = tokio::net::TcpListener::bind((ip, port)).await {
+        if let Ok(l) = bind_cloexec_listener(&addrs, port) {
             if reserve_port(port) {
                 ports[found] = port;
                 listeners.push(l);
@@ -369,7 +413,7 @@ pub async fn allocate_ports(ip: &str) -> Result<[u16; 5]> {
     // A crowded range: fall back to ports the OS picks. Holding each
     // listener keeps the OS from returning the same port twice here.
     while found < ports.len() {
-        let l = tokio::net::TcpListener::bind((ip, 0)).await?;
+        let l = bind_cloexec_listener(&addrs, 0)?;
         let port = l.local_addr()?.port();
         listeners.push(l);
         if reserve_port(port) {
@@ -954,6 +998,8 @@ async fn spawn_tied_to_host(
     }
     #[cfg(not(target_os = "linux"))]
     {
+        #[cfg(unix)]
+        let _guard = SPAWN_FD_LOCK.write().unwrap_or_else(|e| e.into_inner());
         cmd.spawn()
     }
 }
@@ -1956,5 +2002,44 @@ mod tests {
             );
         }
         write_connection_file(dir.path(), "6f1c0c2e-2b9f-4c1e-9d8b-1a2b3c4d5e6f", &info).unwrap();
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[tokio::test]
+    async fn spawn_and_port_bind_serialize_over_cloexec_window() {
+        let attempting = Arc::new(AtomicBool::new(false));
+        let attempting_flag = attempting.clone();
+        let spawned = Arc::new(AtomicBool::new(false));
+        let spawned_flag = spawned.clone();
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "true"]);
+
+        let read_guard = SPAWN_FD_LOCK.read().unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let spawn_task = tokio::task::spawn_blocking(move || {
+            attempting_flag.store(true, Ordering::SeqCst);
+            let child = rt.block_on(spawn_tied_to_host(cmd)).unwrap();
+            spawned_flag.store(true, Ordering::SeqCst);
+            child
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !attempting.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "spawn task did not start"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !spawned.load(Ordering::SeqCst),
+            "spawn proceeded while a port bind read lock was held"
+        );
+        drop(read_guard);
+
+        let mut child = spawn_task.await.unwrap();
+        let _ = child.wait().await;
+        assert!(spawned.load(Ordering::SeqCst));
     }
 }
