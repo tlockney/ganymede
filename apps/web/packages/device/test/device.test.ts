@@ -435,6 +435,27 @@ test("supportTable says what ships, what's planned and what can't work", () => {
   );
 });
 
+test("supportTable links methods when given a link callback, leaving notes and unlinked methods plain", () => {
+  const table = supportTable(
+    {
+      "clipboard.readText": { call: "clipboard.readText()", returns: "text", onDevice: "yes", remote: "yes", browser: "yes", note: "Needs a click." },
+      planned: { call: "planned()", returns: "nothing", onDevice: "planned", remote: "no", browser: "no" },
+    },
+    { link: (method) => (method === "clipboard.readText" ? "https://example.com/ref#device-clipboard-readtext-options" : undefined) },
+  );
+  assert.equal(
+    table,
+    [
+      "| Method | Returns | In the app | Remote kernel | Browser |",
+      "| --- | --- | --- | --- | --- |",
+      "| [`device.clipboard.readText()`](https://example.com/ref#device-clipboard-readtext-options) | text | yes | yes | yes |",
+      "| `device.planned()` | nothing | planned | no | no |",
+      "",
+      "- `device.clipboard.readText()`: Needs a click.",
+    ].join("\n"),
+  );
+});
+
 test("dialogs send what the cell asked and return what the person chose", async () => {
   const sent: [string, Record<string, unknown>][] = [];
   const answers: Record<string, unknown> = {

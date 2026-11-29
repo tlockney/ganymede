@@ -549,23 +549,34 @@ export function cell(support: Support, detail?: string): string {
   return detail && support === "planned" ? `planned, ${detail}` : support;
 }
 
+export interface SupportTableOptions {
+  /**
+   * URL for a method's entry in the API reference, given its `SUPPORT` key
+   * (such as `"clipboard.readText"`). When omitted or returning `undefined`,
+   * the method is rendered without a link.
+   */
+  link?: (method: string) => string | undefined;
+}
+
 /**
  * SUPPORT as Markdown: a table with one row per method, then a list of the
  * notes. A list, not footnotes, so it renders where footnotes don't
  * (VitePress without a plugin). Unpadded: run Prettier on the page that
  * embeds it.
  */
-export function supportTable(support: Record<string, SupportRow> = SUPPORT): string {
+export function supportTable(support: Record<string, SupportRow> = SUPPORT, options: SupportTableOptions = {}): string {
   const rows: string[] = [];
   const notes: string[] = [];
   // The Permission column shows once a method needs one.
   const permissions = Object.values(support).some((row) => row.permission);
-  for (const row of Object.values(support)) {
-    const method = `\`device.${row.call}\``;
+  for (const [key, row] of Object.entries(support)) {
+    const code = `\`device.${row.call}\``;
+    const href = options.link?.(key);
+    const method = href ? `[${code}](${href})` : code;
     const browser = cell(row.browser, row.browserClick ? "after a click" : undefined);
     const permission = permissions ? ` ${row.permission ?? "none"} |` : "";
     rows.push(`| ${method} | ${row.returns} | ${cell(row.onDevice, row.devices)} |${permission} ${cell(row.remote)} | ${browser} |`);
-    if (row.note) notes.push(`- ${method}: ${row.note}`);
+    if (row.note) notes.push(`- ${code}: ${row.note}`);
   }
   return [
     `| Method | Returns | In the app |${permissions ? " Permission |" : ""} Remote kernel | Browser |`,
