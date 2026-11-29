@@ -59,6 +59,8 @@ export type PaletteContext = {
   publish?: boolean;
   /** Whether the server can run the notebook with parameters. */
   runParams?: boolean;
+  /** Whether the current folder accepts new notebooks; false when read-only. */
+  canCreate?: boolean;
   /** Whether a backend is connected. */
   connected: boolean;
 };
@@ -120,7 +122,10 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
   const entries: PaletteEntry[] = [
     app('new-notebook', 'New Notebook', 'File', {
       arg: context.folder,
-      disabled: !context.connected,
+      disabled: !context.connected || context.canCreate === false,
+      ...(context.connected && context.canCreate === false
+        ? { title: 'Open a writable folder to create a notebook' }
+        : {}),
     }),
     app('open-examples', 'Open Example Notebooks', 'File', {
       arg: context.folder,

@@ -1,7 +1,9 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServerConnection, type Session } from '@jupyterlab/services';
+import { Stream } from '@lumino/signaling';
+import { MOUNTS_EVENT_SCHEMA, type Mount } from '../lib/mounts';
 import { entry, fakeBackend, fakeServices } from '../test/fakes';
 import { Sidebar } from './Sidebar';
 
@@ -647,5 +649,409 @@ describe('Sidebar on a connected machine (#701)', () => {
     renderSidebar();
     await screen.findByText('Saturn');
     expect(screen.queryByRole('tablist', { name: 'Place' })).toBeNull();
+  });
+});
+
+describe('Sidebar multi-root mounts (#465)', () => {
+  function actions() {
+    return {
+      rename: vi.fn(async () => true),
+      duplicate: vi.fn(async () => {}),
+      remove: vi.fn(async () => {}),
+      newFolder: vi.fn(async (dir: string) => (dir ? `${dir}/Untitled Folder` : 'Untitled Folder')),
+    };
+  }
+
+  function renderMultiRoot({
+    mounts = [
+      { name: 'Archive', writable: false },
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ] as Mount[],
+    readOnlyDirs = ['', 'Archive'],
+    tree = {
+      '': [
+        { name: 'Archive', type: 'directory' as const, writable: false },
+        { name: 'Ganymede', type: 'directory' as const, writable: true },
+        { name: 'Work', type: 'directory' as const, writable: true },
+      ],
+      Ganymede: [{ name: 'Start.ipynb', type: 'notebook' as const, writable: true }],
+      Work: [
+        { name: 'sub', type: 'directory' as const, writable: true },
+        { name: 'Io.ipynb', type: 'notebook' as const, writable: true },
+      ],
+      'Work/sub': [],
+      Archive: [{ name: 'Report.ipynb', type: 'notebook' as const, writable: false }],
+    },
+    mountsStatus = 200,
+    onDirWritableChange = vi.fn(),
+  } = {}) {
+    let activeMounts = [...mounts];
+    const ro = new Set(readOnlyDirs);
+    const fake = fakeServices(structuredClone(tree));
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      const model = await origGet(path);
+      return ro.has(path) ? { ...model, writable: false } : model;
+    });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async (r: Request) => {
+          const url = r.url.split('?')[0]!;
+          if (url.endsWith('/api/mounts')) {
+            return mountsStatus === 200
+              ? new Response(JSON.stringify(activeMounts), { status: 200 })
+              : new Response('not found', { status: mountsStatus });
+          }
+          return new Response('{}', { status: 404 });
+        }) as unknown as typeof fetch,
+      });
+
+    const a = actions();
+    a.newFolder.mockImplementation(async (dir: string) => {
+      const path = dir ? `${dir}/Untitled Folder` : 'Untitled Folder';
+      fake.tree[dir]?.push({ name: 'Untitled Folder', type: 'directory', writable: true });
+      fake.tree[path] = [];
+      return path;
+    });
+    const handlers = { onOpen: vi.fn(), onNew: vi.fn(), onConnect: vi.fn() };
+    const utils = render(
+      <Sidebar
+        backend={fakeBackend(fake.services)}
+        connecting={false}
+        actions={a}
+        onDirWritableChange={onDirWritableChange}
+        {...handlers}
+      />,
+    );
+    return {
+      ...utils,
+      ...handlers,
+      actions: a,
+      fake,
+      stream,
+      onDirWritableChange,
+      setMounts(next: Mount[]) {
+        activeMounts = [...next];
+      },
+    };
+  }
+
+  it('disables New Notebook and file drop at read-only virtual root and shows Folders header', async () => {
+    const { container, fake, onDirWritableChange } = renderMultiRoot();
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+    const filesList = screen.getByRole('list', { name: 'Files' });
+    expect(within(filesList).getByText('Ganymede')).toBeInTheDocument();
+
+    const newBtn = screen.getByRole('button', { name: /New Notebook/ });
+    expect(newBtn).toBeDisabled();
+    expect(newBtn).toHaveAttribute('title', 'Open a folder to create a notebook');
+    expect(onDirWritableChange).toHaveBeenLastCalledWith(false);
+
+    // Dragging and dropping a notebook onto the virtual root is disabled.
+    const sidebar = container.querySelector('.sidebar')!;
+    const nb = new File([JSON.stringify({ nbformat: 4, cells: [] })], 'Drop.ipynb');
+    const files = { dataTransfer: { types: ['Files'], files: [nb] } };
+    fireEvent.dragEnter(sidebar, files);
+    expect(sidebar).not.toHaveClass('drop-active');
+    await act(async () => {
+      fireEvent.drop(sidebar, files);
+    });
+    expect(fake.contents.save).not.toHaveBeenCalled();
+  });
+
+  it('omits Rename and Delete on mount roots while keeping New Notebook/Folder in writable mounts and full menus inside mounts', async () => {
+    const { onNew } = renderMultiRoot();
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    // Writable mount root: only create-inside actions, no Rename/Delete or leading separator.
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Work' }));
+    const menu = screen.getByRole('menu');
+    expect(within(menu).queryByRole('menuitem', { name: 'Rename' })).not.toBeInTheDocument();
+    expect(within(menu).queryByRole('menuitem', { name: 'Delete…' })).not.toBeInTheDocument();
+    expect(within(menu).queryByRole('separator')).not.toBeInTheDocument();
+    expect(
+      within(menu).getByRole('menuitem', { name: 'New Notebook in “Work”' }),
+    ).toBeInTheDocument();
+    expect(
+      within(menu).getByRole('menuitem', { name: 'New Folder in “Work”' }),
+    ).toBeInTheDocument();
+    await userEvent.click(within(menu).getByRole('menuitem', { name: 'New Notebook in “Work”' }));
+    expect(onNew).toHaveBeenCalledWith('Work');
+
+    // Read-only mount root: shows Read-only badge and has no Actions button.
+    const archiveBtn = screen.getByText('Archive').closest('button')!;
+    expect(within(archiveBtn).getByText('Read-only')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Actions for Archive' })).not.toBeInTheDocument();
+
+    // New Folder in a writable mount enters it and opens the inline rename input.
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Work' }));
+    await userEvent.click(
+      within(screen.getByRole('menu')).getByRole('menuitem', { name: 'New Folder in “Work”' }),
+    );
+    const renameField = await screen.findByRole('textbox', {
+      name: 'New name for Untitled Folder',
+    });
+    expect(renameField).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Work' }));
+
+    // Enter writable mount: New Notebook re-enables, and subdirectories keep Rename & Delete.
+    await userEvent.click(await screen.findByText('Work'));
+    expect(await screen.findByText('Io')).toBeInTheDocument();
+    const newBtn = screen.getByRole('button', { name: 'New Notebook' });
+    expect(newBtn).toBeEnabled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for sub' }));
+    const subMenu = screen.getByRole('menu');
+    expect(within(subMenu).getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument();
+    expect(within(subMenu).getByRole('menuitem', { name: 'Delete…' })).toBeInTheDocument();
+    expect(
+      within(subMenu).getByRole('menuitem', { name: 'New Notebook in “sub”' }),
+    ).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+
+    // Enter read-only mount: New Notebook stays disabled, Read-only shows, notebooks still open.
+    await userEvent.click(screen.getByRole('button', { name: 'Work' }));
+    await userEvent.click(await screen.findByText('Archive'));
+    expect(await screen.findByText('Report')).toBeInTheDocument();
+    const archiveNew = screen.getByRole('button', { name: /New Notebook/ });
+    expect(archiveNew).toBeDisabled();
+    expect(archiveNew).toHaveAttribute('title', 'This folder is read-only');
+    expect(screen.getByText('Read-only')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Actions for Report' })).not.toBeInTheDocument();
+    expect(screen.getByText('Report').closest('button')).toBeEnabled();
+  });
+
+  it('refreshes mounts and listing on live add_mount and remove_mount events', async () => {
+    const { fake, stream, setMounts } = renderMultiRoot();
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+    expect(screen.queryByText('Scratch')).not.toBeInTheDocument();
+
+    // Add a mount at runtime.
+    const nextMounts: Mount[] = [
+      { name: 'Archive', writable: false },
+      { name: 'Ganymede', writable: true },
+      { name: 'Scratch', writable: true },
+      { name: 'Work', writable: true },
+    ];
+    setMounts(nextMounts);
+    fake.tree['']!.push({ name: 'Scratch', type: 'directory', writable: true });
+    fake.tree.Scratch = [];
+
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'added',
+        name: 'Scratch',
+        writable: true,
+      });
+    });
+    expect(await screen.findByText('Scratch')).toBeInTheDocument();
+
+    // Navigate into Work, then remove Work at runtime: returns cleanly to virtual root.
+    await userEvent.click(screen.getByText('Work'));
+    expect(await screen.findByText('Io')).toBeInTheDocument();
+
+    setMounts(nextMounts.filter(m => m.name !== 'Work'));
+    fake.tree[''] = fake.tree['']!.filter(e => e.name !== 'Work');
+    delete fake.tree.Work;
+
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Work',
+        writable: true,
+      });
+    });
+
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+    expect(screen.queryByText('Work')).not.toBeInTheDocument();
+    expect(screen.getByText('Scratch')).toBeInTheDocument();
+  });
+
+  it('keeps single-root behavior unchanged when /api/mounts returns 404', async () => {
+    renderMultiRoot({
+      mounts: [],
+      mountsStatus: 404,
+      readOnlyDirs: [],
+      tree: {
+        '': [
+          { name: 'moons', type: 'directory', writable: true },
+          { name: 'Saturn.ipynb', type: 'notebook', writable: true },
+        ],
+        moons: [],
+      } as never,
+    });
+    expect(await screen.findByText('Saturn')).toBeInTheDocument();
+    expect(screen.getByText('Notebooks')).toBeInTheDocument();
+    expect(screen.getByTitle('New Notebook')).toBeEnabled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for moons' }));
+    const menu = screen.getByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: 'Delete…' })).toBeInTheDocument();
+  });
+
+  it('closes open menu/rename and returns to root when removing a nested mount, without affecting sibling prefix Work2', async () => {
+    const { fake, stream, setMounts } = renderMultiRoot({
+      mounts: [
+        { name: 'Ganymede', writable: true },
+        { name: 'Work', writable: true },
+        { name: 'Work2', writable: true },
+      ],
+      readOnlyDirs: [''],
+      tree: {
+        '': [
+          { name: 'Ganymede', type: 'directory' as const, writable: true },
+          { name: 'Work', type: 'directory' as const, writable: true },
+          { name: 'Work2', type: 'directory' as const, writable: true },
+        ],
+        Ganymede: [],
+        Work: [{ name: 'sub', type: 'directory' as const, writable: true }],
+        'Work/sub': [{ name: 'Deep.ipynb', type: 'notebook' as const, writable: true }],
+        Work2: [{ name: 'Sibling.ipynb', type: 'notebook' as const, writable: true }],
+      } as never,
+    });
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    // Navigate into Work/sub and open the context menu on Deep.ipynb.
+    await userEvent.click(screen.getByText('Work'));
+    await userEvent.click(await screen.findByText('sub'));
+    expect(await screen.findByText('Deep')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Deep' }));
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+
+    // Remove Work while viewing Work/sub: closes menu and returns cleanly to "".
+    setMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work2', writable: true },
+    ]);
+    fake.tree[''] = fake.tree['']!.filter(e => e.name !== 'Work');
+    delete fake.tree.Work;
+    delete fake.tree['Work/sub'];
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(screen.queryByText('Work')).not.toBeInTheDocument();
+
+    // Prefix-collision check: re-add Work, enter Work2, then remove Work -> stays in Work2!
+    setMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+      { name: 'Work2', writable: true },
+    ]);
+    await userEvent.click(screen.getByText('Work2'));
+    expect(await screen.findByText('Sibling')).toBeInTheDocument();
+
+    setMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work2', writable: true },
+    ]);
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Sibling')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Work2' })).toBeInTheDocument();
+  });
+
+  it('recovers from a mount removed while disconnected when resyncing on window focus', async () => {
+    const { fake, setMounts } = renderMultiRoot();
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    // Navigate into Work/sub and start renaming Io or open menu.
+    await userEvent.click(screen.getByText('Work'));
+    expect(await screen.findByText('Io')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Io' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    expect(screen.getByRole('textbox', { name: 'New name for Io' })).toBeInTheDocument();
+
+    // Mount Work is removed while events socket missed the frame (no stream.emit!).
+    setMounts([
+      { name: 'Archive', writable: false },
+      { name: 'Ganymede', writable: true },
+    ]);
+    fake.tree[''] = fake.tree['']!.filter(e => e.name !== 'Work');
+    delete fake.tree.Work;
+
+    // Tab regains focus: useMounts resyncs GET /api/mounts and Sidebar returns to "".
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByText('Work')).not.toBeInTheDocument();
+  });
+
+  it('ignores stale directory listings when navigating rapidly (refreshSeq guard)', async () => {
+    let resolveRoot!: () => void;
+    let firstRoot = true;
+    const fake = fakeServices({
+      '': [{ name: 'Work', type: 'directory' as const, writable: true }],
+      Work: [{ name: 'Io.ipynb', type: 'notebook' as const, writable: true }],
+    });
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      if (path === '' && !firstRoot) {
+        await new Promise<void>(r => {
+          resolveRoot = r;
+        });
+      }
+      if (path === '') firstRoot = false;
+      const model = await origGet(path);
+      return path === '' ? { ...model, writable: false } : model;
+    });
+
+    render(
+      <Sidebar
+        backend={fakeBackend(fake.services)}
+        connecting={false}
+        onOpen={vi.fn()}
+        onNew={vi.fn()}
+        onConnect={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText('Work')).toBeInTheDocument();
+
+    // Trigger a slow root refresh via fileChanged, then immediately navigate into Work.
+    act(() => {
+      fake.contents.fileChanged.emit({
+        type: 'new',
+        oldValue: null,
+        newValue: entry({ name: 'Late.ipynb', type: 'notebook' }),
+      });
+    });
+    await userEvent.click(screen.getByText('Work'));
+    expect(await screen.findByText('Io')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New Notebook' })).toBeEnabled();
+
+    // Now the older slow root listing resolves; Work's listing and enabled state must stay.
+    await act(async () => {
+      resolveRoot();
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Io')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New Notebook' })).toBeEnabled();
   });
 });

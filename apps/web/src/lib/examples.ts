@@ -5,11 +5,16 @@
  * own chunk (`example-notebooks.ts`), on first use.
  */
 import type { Contents, KernelSpec } from '@jupyterlab/services';
+import { type Mount, resolveWritableRoot } from './mounts';
 import { lookUp, renameFile } from './rename';
 import { freePath, sampleKernel } from './sample';
 
 /** The folder's name; another copy gets a number (`Examples 2`). */
 export const EXAMPLES_FOLDER = 'Examples';
+
+/** Error message when no writable folder or mount can receive examples. */
+export const NO_WRITABLE_EXAMPLES_DIR =
+  'No writable folder is available for the example notebooks.';
 
 /** The example notebooks' file names, in order (`01 Start Here.ipynb`, ...). */
 export const exampleNames = (notebooks: Record<string, string>): string[] =>
@@ -46,15 +51,37 @@ export function prepare(text: string, kernelspec: ReturnType<typeof examplesKern
 }
 
 /**
+ * Resolves where example notebooks should be copied when given `dir`.
+ * Non-empty `dir` passes through unchanged. At the root (`""`), single-root
+ * writable servers return `""`; on a read-only multi-root virtual root,
+ * returns `"Ganymede"` if present and writable, else the first writable mount,
+ * or throws a clear error when no writable mount exists (#465).
+ */
+export async function resolveExamplesDir(
+  contents: Contents.IManager,
+  dir: string,
+  mounts?: readonly Mount[] | null,
+): Promise<string> {
+  if (dir !== '') return dir;
+  const target = await resolveWritableRoot(contents, mounts);
+  if (target === null) throw new Error(NO_WRITABLE_EXAMPLES_DIR);
+  return target;
+}
+
+/**
  * Copies the examples into a new folder in `dir` and returns the first
  * notebook's path. An earlier copy, perhaps edited, is left as it is.
+ * When `dir === ''` is a read-only virtual root, copies into `"Ganymede"`
+ * (or the first writable mount).
  */
 export async function copyExamples(
   contents: Contents.IManager,
   dir: string,
   specs?: KernelSpec.ISpecModels | null,
+  mounts?: readonly Mount[] | null,
 ): Promise<string> {
-  return copyInto(contents, dir, await freePath(contents, dir, EXAMPLES_FOLDER), specs);
+  const targetDir = await resolveExamplesDir(contents, dir, mounts);
+  return copyInto(contents, targetDir, await freePath(contents, targetDir, EXAMPLES_FOLDER), specs);
 }
 
 /** Copies the examples into the new folder `folder` in `dir`; the first notebook's path. */
@@ -102,14 +129,16 @@ export async function addExamples(
   contents: Contents.IManager,
   dir: string,
   specs?: KernelSpec.ISpecModels | null,
+  mounts?: readonly Mount[] | null,
 ): Promise<string | null> {
+  const targetDir = await resolveExamplesDir(contents, dir, mounts);
   for (let n = 1; n <= MAX_EXAMPLE_NAMES; n++) {
     const name = n === 1 ? EXAMPLES_FOLDER : `${EXAMPLES_FOLDER} ${n}`;
-    const target = dir ? `${dir}/${name}` : name;
+    const target = targetDir ? `${targetDir}/${name}` : name;
     const there = await lookUp(contents, target);
     if (there?.type === 'directory') return null;
     if (there) continue;
-    await copyInto(contents, dir, target, specs);
+    await copyInto(contents, targetDir, target, specs);
     return target;
   }
   throw new Error(`There are already ${MAX_EXAMPLE_NAMES} files named “${EXAMPLES_FOLDER}” here.`);

@@ -205,6 +205,12 @@ button {
   letter-spacing: 0.01em;
 }
 
+.sidebar-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .source-list {
   list-style: none;
   margin: 0;
@@ -262,6 +268,7 @@ button {
 }
 
 .item-meta {
+  flex: none;
   color: var(--text-3);
   font-size: 11px;
 }
@@ -301,6 +308,10 @@ button {
 .icon-button:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
+}
+
+.icon-button:disabled {
+  opacity: 0.35;
 }
 
 .link-button {
@@ -1825,8 +1836,8 @@ button {
   opacity: 1;
 }
 
-.file-item:hover .source-item,
-.file-item:has(.source-item.selected) .source-item {
+.file-item:has(.row-more):hover .source-item,
+.file-item:has(.row-more):has(.source-item.selected) .source-item {
   padding-right: 30px;
 }
 
@@ -1840,6 +1851,8 @@ button {
   }
   .file-item .source-item {
     height: 36px;
+  }
+  .file-item:has(.row-more) .source-item {
     padding-right: 38px;
   }
 }

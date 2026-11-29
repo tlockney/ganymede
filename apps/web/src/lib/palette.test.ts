@@ -231,6 +231,8 @@ describe('paletteEntries', () => {
     expect(find('New Notebook', none)?.disabled).toBe(false);
     expect(find('Open Io', none)).toBeDefined();
     expect(find('New Notebook', { ...none, connected: false })?.disabled).toBe(true);
+    expect(find('New Notebook', { ...none, canCreate: false })?.disabled).toBe(true);
+    expect(find('Open Example Notebooks', { ...none, canCreate: false })?.disabled).toBe(false);
   });
 });
 

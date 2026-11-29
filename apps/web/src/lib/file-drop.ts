@@ -10,7 +10,7 @@
  * A name that is taken gets a "-Copy1" suffix, as Jupyter names a
  * duplicate (the sidebar's Duplicate, #203).
  */
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type * as nbformat from '@jupyterlab/nbformat';
 import type { Contents } from '@jupyterlab/services';
@@ -84,6 +84,14 @@ export async function copyIntoFolder(
   let taken: string[];
   try {
     const listing = await contents.get(dir, { content: true });
+    if (listing.writable === false) {
+      result.errors.push(
+        dir
+          ? `“${dir.split('/').pop()}” is read-only.`
+          : 'This folder is read-only. Open a writable folder first.',
+      );
+      return result;
+    }
     taken = (listing.content as Contents.IModel[]).map(m => m.name);
   } catch (e) {
     result.errors.push(`Couldn’t read the folder: ${messageOf(e)}`);
@@ -109,6 +117,8 @@ type Options = {
   contents?: Contents.IManager;
   /** The folder dropped notebooks go in. */
   dir: string;
+  /** Whether the folder accepts dropped files; false disables dropping (e.g. a read-only root). */
+  writable?: boolean;
   /** Told the paths of the notebooks saved, when there are any. */
   onCopied?(paths: string[]): void;
   /** Told what went wrong, one line per file. */
@@ -134,22 +144,34 @@ export type FileDrop = {
  * aren't notebooks are left to what is under the pointer (an editor pastes
  * a text file), and otherwise kept from replacing the page.
  */
-export function useFileDrop({ contents, dir, onCopied, onError }: Options): FileDrop {
+export function useFileDrop({
+  contents,
+  dir,
+  writable = true,
+  onCopied,
+  onError,
+}: Options): FileDrop {
   const [active, setActive] = useState(false);
   // dragenter and dragleave come for every element crossed inside.
   const depth = useRef(0);
-  const latest = useRef({ contents, dir, onCopied, onError });
-  latest.current = { contents, dir, onCopied, onError };
+  const latest = useRef({ contents, dir, writable, onCopied, onError });
+  latest.current = { contents, dir, writable, onCopied, onError };
 
   const drop = useCallback(async (files: File[]) => {
-    const { contents, dir, onCopied, onError } = latest.current;
-    if (!contents) return;
+    const { contents, dir, writable, onCopied, onError } = latest.current;
+    if (!contents || !writable) return;
     const { paths, errors } = await copyIntoFolder(contents, dir, files);
     if (errors.length) onError(errors.join('\n'));
     if (paths.length) onCopied?.(paths);
   }, []);
 
-  const enabled = !!contents;
+  const enabled = !!contents && writable;
+  useEffect(() => {
+    if (!enabled) {
+      depth.current = 0;
+      setActive(false);
+    }
+  }, [enabled]);
   const handlers = useMemo<FileDrop['handlers']>(() => {
     if (!enabled) return {};
     const reset = () => {

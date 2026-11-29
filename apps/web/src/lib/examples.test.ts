@@ -222,3 +222,111 @@ describe('addExamples', () => {
     expect(c.save).not.toHaveBeenCalled();
   });
 });
+
+describe('multi-root examples target resolution (#465)', () => {
+  function multiRootContents(
+    mounts: { name: string; writable: boolean }[],
+    existing: string[] = [],
+  ) {
+    const base = contents(existing);
+    const origGet = base.get;
+    base.get = vi.fn(async (path: string) => {
+      if (path === '') {
+        return {
+          path: '',
+          name: '',
+          type: 'directory',
+          writable: false,
+          content: mounts.map(m => ({
+            path: m.name,
+            name: m.name,
+            type: 'directory',
+            writable: m.writable,
+          })),
+        };
+      }
+      return origGet(path);
+    });
+    const origNewUntitled = base.newUntitled;
+    base.newUntitled = vi.fn(async ({ path }: { path: string }) => {
+      if (path === '') {
+        throw Object.assign(new Error('Forbidden'), { response: { status: 403 } });
+      }
+      return origNewUntitled({ path });
+    });
+    return base;
+  }
+
+  it('copyExamples targets writable Ganymede when at read-only virtual root', async () => {
+    const mounts = [
+      { name: 'Archive', writable: false },
+      { name: 'Work', writable: true },
+      { name: 'Ganymede', writable: true },
+    ];
+    const c = multiRootContents(mounts);
+    const first = await copyExamples(c as unknown as Contents.IManager, '', null);
+    expect(first).toBe('Ganymede/Examples/01 Start Here.ipynb');
+    expect(c.newUntitled).toHaveBeenCalledWith({ type: 'directory', path: 'Ganymede' });
+    expect(c.files.has('Ganymede/Examples/01 Start Here.ipynb')).toBe(true);
+  });
+
+  it('copyExamples falls back to the first writable mount when Ganymede is absent or read-only', async () => {
+    const mounts = [
+      { name: 'Archive', writable: false },
+      { name: 'Ganymede', writable: false },
+      { name: 'Work', writable: true },
+    ];
+    const c = multiRootContents(mounts);
+    const first = await copyExamples(c as unknown as Contents.IManager, '', null, mounts);
+    expect(first).toBe('Work/Examples/01 Start Here.ipynb');
+    expect(c.newUntitled).toHaveBeenCalledWith({ type: 'directory', path: 'Work' });
+  });
+
+  it('copyExamples throws a clean error when no writable mount exists', async () => {
+    const mounts = [{ name: 'Archive', writable: false }];
+    const c = multiRootContents(mounts);
+    await expect(copyExamples(c as unknown as Contents.IManager, '', null, mounts)).rejects.toThrow(
+      /No writable folder/,
+    );
+    expect(c.newUntitled).not.toHaveBeenCalled();
+
+    const empty = multiRootContents([]);
+    await expect(copyExamples(empty as unknown as Contents.IManager, '', null)).rejects.toThrow(
+      /No writable folder/,
+    );
+    expect(empty.newUntitled).not.toHaveBeenCalled();
+  });
+
+  it('addExamples targets writable Ganymede or first writable mount, and skips if already present', async () => {
+    const mounts = [
+      { name: 'Work', writable: true },
+      { name: 'Ganymede', writable: true },
+    ];
+    const c = multiRootContents(mounts);
+    expect(await addExamples(c as unknown as Contents.IManager, '', null, mounts)).toBe(
+      'Ganymede/Examples',
+    );
+    expect(c.files.has('Ganymede/Examples/01 Start Here.ipynb')).toBe(true);
+
+    // Calling again finds Ganymede/Examples and returns null without writing.
+    c.newUntitled.mockClear();
+    expect(await addExamples(c as unknown as Contents.IManager, '', null, mounts)).toBeNull();
+    expect(c.newUntitled).not.toHaveBeenCalled();
+  });
+
+  it('addExamples returns a clean error when no writable mount exists, and keeps explicit dir', async () => {
+    const ro = [{ name: 'Archive', writable: false }];
+    const c = multiRootContents(ro);
+    await expect(addExamples(c as unknown as Contents.IManager, '', null, ro)).rejects.toThrow(
+      /No writable folder/,
+    );
+
+    const w = multiRootContents([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ]);
+    expect(await addExamples(w as unknown as Contents.IManager, 'Work/sub', null)).toBe(
+      'Work/sub/Examples',
+    );
+  });
+});

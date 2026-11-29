@@ -130,6 +130,15 @@ describe('copyIntoFolder', () => {
     expect(fake.save).not.toHaveBeenCalled();
     expect(result.errors).toEqual(['Couldn’t read the folder: Not found']);
   });
+
+  it('refuses a read-only folder before attempting to save (#465)', async () => {
+    const fake = contents();
+    fake.get.mockResolvedValueOnce({ content: [], writable: false } as never);
+    const result = await copyIntoFolder(asManager(fake), '', [notebook('Io.ipynb')]);
+    expect(fake.save).not.toHaveBeenCalled();
+    expect(result.paths).toEqual([]);
+    expect(result.errors).toEqual(['This folder is read-only. Open a writable folder first.']);
+  });
 });
 
 describe('useFileDrop', () => {
@@ -218,6 +227,30 @@ describe('useFileDrop', () => {
     const target = screen.getByTestId('target');
     expect(fireEvent.dragOver(target, files())).toBe(true);
     fireEvent.dragEnter(target, files());
+    expect(target).not.toHaveClass('drop-active');
+  });
+
+  it('is disabled on read-only directories and clears active state if writable flips false (#465)', async () => {
+    const fake = contents();
+    const onError = vi.fn();
+    const { rerender } = render(
+      <Target contents={asManager(fake)} dir="" writable={false} onError={onError} />,
+    );
+    const target = screen.getByTestId('target');
+    expect(fireEvent.dragOver(target, files())).toBe(true);
+    fireEvent.dragEnter(target, files());
+    expect(target).not.toHaveClass('drop-active');
+    await act(async () => {
+      fireEvent.drop(target, files(notebook('Io.ipynb')));
+    });
+    expect(fake.save).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+
+    // Flipping writable from true to false during an active drag clears drop-active.
+    rerender(<Target contents={asManager(fake)} dir="Work" writable={true} onError={onError} />);
+    fireEvent.dragEnter(target, files());
+    expect(target).toHaveClass('drop-active');
+    rerender(<Target contents={asManager(fake)} dir="" writable={false} onError={onError} />);
     expect(target).not.toHaveClass('drop-active');
   });
 });

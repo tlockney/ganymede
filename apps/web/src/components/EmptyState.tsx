@@ -7,6 +7,10 @@ type Props = {
   backend?: Backend;
   connecting: boolean;
   onNew(): void;
+  /** Whether the current folder accepts new notebooks; false disables New Notebook (e.g. read-only root). */
+  canCreate?: boolean;
+  /** Tooltip explaining why New Notebook is disabled when `canCreate` is false. */
+  canCreateTitle?: string;
   /** Copies the example notebooks into the folder and opens the first (#414). */
   onOpenExamples?(): void;
   /** Connect to a Server… (the connection sheet), and, with a backend, Onboarding's Change…. */
@@ -33,6 +37,8 @@ export function EmptyState({
   backend,
   connecting,
   onNew,
+  canCreate = true,
+  canCreateTitle,
   onOpenExamples,
   onConnect,
   onTry,
@@ -53,7 +59,16 @@ export function EmptyState({
       ) : backend ? (
         <>
           <p className="subtle">Choose a notebook in the sidebar, or start a new one.</p>
-          <button className="push-button primary" onClick={onNew}>
+          <button
+            className="push-button primary"
+            disabled={!canCreate}
+            title={
+              !canCreate
+                ? (canCreateTitle ?? 'Open a writable folder to create a notebook')
+                : undefined
+            }
+            onClick={onNew}
+          >
             <NotebookIcon width={16} height={16} /> New Notebook
           </button>
           {onOpenExamples && (
