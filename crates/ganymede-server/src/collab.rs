@@ -6943,4 +6943,315 @@ mod multi_root_tests {
         assert_eq!(mount_b.with_ids(|ids| ids.get("b.ipynb")).await, None);
         assert_eq!(mount_b.with_ids(move |ids| ids.path(&id_b)).await, None);
     }
+
+    /// Exercises the exact mid-`.await` race in `run_room`'s empty-room cleanup
+    /// path (`collab.rs`): the pre-`contents.get` `is_mount_draining` check sees
+    /// `false`, `contents.get` suspends, `MountB` enters draining and is hidden
+    /// from public dispatch so `contents.get` resolves to `NotFound`, and the
+    /// post-`contents.get` `if gone && collab.is_mount_draining(&d.path)` guard
+    /// keeps the dirty room open without writing a spurious `file_gone` recovery
+    /// copy so `Cmd::Unmount` can flush it cleanly (#1030).
+    #[tokio::test(start_paused = true)]
+    async fn empty_room_cleanup_mid_await_drain_guard_keeps_room_open_for_unmount() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::sync::Notify;
+
+        struct GetRaceGate {
+            fail_save: AtomicBool,
+            arm_get: AtomicBool,
+            get_entered: AtomicBool,
+            entered: Notify,
+            released: AtomicBool,
+            release: Notify,
+        }
+
+        impl GetRaceGate {
+            fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    fail_save: AtomicBool::new(false),
+                    arm_get: AtomicBool::new(false),
+                    get_entered: AtomicBool::new(false),
+                    entered: Notify::new(),
+                    released: AtomicBool::new(false),
+                    release: Notify::new(),
+                })
+            }
+
+            async fn wait_entered(&self) {
+                loop {
+                    let notified = self.entered.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if self.get_entered.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    notified.await;
+                }
+            }
+
+            fn release_all(&self) {
+                self.released.store(true, Ordering::SeqCst);
+                self.release.notify_waiters();
+            }
+        }
+
+        struct RaceContents {
+            inner: Arc<dyn Contents>,
+            gate: Arc<GetRaceGate>,
+        }
+
+        #[async_trait::async_trait]
+        impl Contents for RaceContents {
+            async fn get(
+                &self,
+                path: &str,
+                options: GetOptions,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                if path == "MountB/b.ipynb" && self.gate.arm_get.swap(false, Ordering::SeqCst) {
+                    self.gate.get_entered.store(true, Ordering::SeqCst);
+                    self.gate.entered.notify_waiters();
+                    loop {
+                        let notified = self.gate.release.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        if self.gate.released.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        notified.await;
+                    }
+                }
+                self.inner.get(path, options).await
+            }
+
+            async fn save(
+                &self,
+                path: &str,
+                request: ganymede_contents::SaveRequest,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                if path == "MountB/b.ipynb" && self.gate.fail_save.load(Ordering::SeqCst) {
+                    // Arm the `contents.get` gate immediately after the first
+                    // failed autosave so we pause exclusively on the empty-room
+                    // cleanup's `contents.get(&d.path, GetOptions::default())`.
+                    self.gate.arm_get.store(true, Ordering::SeqCst);
+                    return Err(ganymede_contents::Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "simulated transient save failure",
+                    )));
+                }
+                self.inner.save(path, request).await
+            }
+
+            async fn delete(&self, path: &str) -> ganymede_contents::Result<()> {
+                self.inner.delete(path).await
+            }
+
+            async fn rename(
+                &self,
+                old_path: &str,
+                new_path: &str,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                self.inner.rename(old_path, new_path).await
+            }
+
+            async fn new_untitled(
+                &self,
+                parent_dir: &str,
+                kind: ganymede_contents::ContentType,
+                ext: Option<&str>,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                self.inner.new_untitled(parent_dir, kind, ext).await
+            }
+
+            async fn copy(
+                &self,
+                from_path: &str,
+                to_dir: Option<&str>,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                self.inner.copy(from_path, to_dir).await
+            }
+
+            async fn list_checkpoints(
+                &self,
+                path: &str,
+            ) -> ganymede_contents::Result<Vec<ganymede_contents::Checkpoint>> {
+                self.inner.list_checkpoints(path).await
+            }
+
+            async fn create_checkpoint(
+                &self,
+                path: &str,
+            ) -> ganymede_contents::Result<ganymede_contents::Checkpoint> {
+                self.inner.create_checkpoint(path).await
+            }
+
+            async fn restore_checkpoint(
+                &self,
+                path: &str,
+                checkpoint_id: &str,
+            ) -> ganymede_contents::Result<()> {
+                self.inner.restore_checkpoint(path, checkpoint_id).await
+            }
+
+            async fn delete_checkpoint(
+                &self,
+                path: &str,
+                checkpoint_id: &str,
+            ) -> ganymede_contents::Result<()> {
+                self.inner.delete_checkpoint(path, checkpoint_id).await
+            }
+        }
+
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let rec = tempfile::tempdir().unwrap();
+        std::fs::write(a.path().join("a.ipynb"), NB_A).unwrap();
+        std::fs::write(b.path().join("b.ipynb"), NB_B).unwrap();
+
+        let a_canon = a.path().canonicalize().unwrap();
+        let b_canon = b.path().canonicalize().unwrap();
+        let collab = Arc::new(
+            Collab::new_multi(vec![
+                CollabMount {
+                    name: "MountA".into(),
+                    ids: FileIds::in_memory(),
+                    root: Some(a_canon),
+                    configured_root: Some(a.path().to_path_buf()),
+                },
+                CollabMount {
+                    name: "MountB".into(),
+                    ids: FileIds::in_memory(),
+                    root: Some(b_canon.clone()),
+                    configured_root: Some(b.path().to_path_buf()),
+                },
+            ])
+            .with_recovery_dir(rec.path().to_path_buf())
+            .with_cleanup_delay(Duration::from_secs(1)),
+        );
+        let multi = Arc::new(
+            MultiRootContents::new(
+                &[
+                    MountSpec {
+                        name: "MountA".into(),
+                        path: a.path().to_path_buf(),
+                        read_only: false,
+                    },
+                    MountSpec {
+                        name: "MountB".into(),
+                        path: b.path().to_path_buf(),
+                        read_only: false,
+                    },
+                ],
+                FsOptions::default(),
+            )
+            .unwrap(),
+        );
+        let gate = GetRaceGate::new();
+        let contents: Arc<dyn Contents> = Arc::new(RaceContents {
+            inner: collab.stamping(multi.clone()),
+            gate: gate.clone(),
+        });
+
+        // Open MountB/b.ipynb, join a client, make an unsaved edit with transient
+        // save failure enabled, then disconnect so the room becomes empty.
+        let room_b = notebook_room_id(&collab, &contents, "MountB/b.ipynb")
+            .await
+            .unwrap();
+        let (out, _rx, _) = ClientTx::new(usize::MAX);
+        let tx = send_to_notebook_room(
+            &collab,
+            &contents,
+            &room_b,
+            Cmd::Join(1, out, Some("test".into()), Listing::Person),
+        )
+        .await
+        .unwrap();
+
+        gate.fail_save.store(true, Ordering::SeqCst);
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        tx.send(Cmd::With(Box::new(move |room: &mut Room| {
+            let ((), fx) = room.edit(|txn, roots| {
+                assert!(crate::room_ops::set_source(
+                    txn,
+                    roots,
+                    "cell-b",
+                    "survived_mid_await_cleanup_drain",
+                    "test"
+                ));
+            });
+            let _ = ack_tx.send(());
+            fx
+        })))
+        .unwrap();
+        ack_rx.await.unwrap();
+        tx.send(Cmd::Leave(1)).unwrap();
+
+        // Advance paused time through SAVE_DELAY + cleanup_delay until `run_room`
+        // fails autosave once (`save_failures == 1`), passes the pre-`get`
+        // `is_mount_draining` check while it is still `false`, and suspends inside
+        // empty-room cleanup's `contents.get(&d.path, GetOptions::default())`.
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+            .await
+            .expect("empty-room cleanup did not reach contents.get after save failure");
+        assert!(
+            !collab.is_mount_draining("MountB/b.ipynb"),
+            "pre-contents.get is_mount_draining check must have seen false"
+        );
+
+        // Mid-await: transition MountB into draining and hide it from public
+        // dispatch (exact Step 1 sequence of `MountRegistry::remove_mount`), so
+        // the suspended `contents.get` will resolve to `Err(NotFound)`.
+        collab.mark_unmounting("MountB");
+        multi.begin_remove_mount("MountB").unwrap();
+        let _ = collab.begin_remove_mount("MountB");
+        assert!(collab.is_mount_draining("MountB/b.ipynb"));
+
+        // Resume real time before releasing the gate so any blocking recovery
+        // write (if the post-`get` guard were missing) can complete cleanly
+        // before we probe the room.
+        tokio::time::resume();
+        gate.release_all();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Without the post-`contents.get` `is_mount_draining` guard, `run_room`
+        // writes a spurious `file_gone` recovery copy and retires the room.
+        // With the guard, it continues waiting for `Cmd::Unmount`.
+        let (info_tx, info_rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(Cmd::Info(info_tx));
+        let info = tokio::time::timeout(Duration::from_secs(5), info_rx)
+            .await
+            .expect("room did not finish empty-room cleanup tick")
+            .expect("room closed with FileGone instead of staying open for Cmd::Unmount");
+        assert_eq!(info.path, "MountB/b.ipynb");
+        assert!(
+            info.recovery.is_none(),
+            "spurious recovery copy recorded during mount drain: {:?}",
+            info.recovery
+        );
+        assert_eq!(
+            collab.open_rooms(),
+            1,
+            "dirty room must stay open for Cmd::Unmount"
+        );
+
+        let store = recovery::Store::new(rec.path(), Some(&b_canon));
+        assert!(
+            recovery::list(&store, "b.ipynb").unwrap().is_empty(),
+            "must not write a spurious file_gone recovery copy while mount is draining"
+        );
+
+        // Complete the unmount drain: `Cmd::Unmount` flushes the dirty edit
+        // through the draining handle cleanly, leaving zero recovery copies.
+        let draining = collab.stamping_draining(multi.draining_contents("MountB").unwrap());
+        collab.drain_mount_rooms("MountB", draining).await;
+        assert_eq!(collab.open_rooms(), 0);
+        let on_disk = std::fs::read_to_string(b.path().join("b.ipynb")).unwrap();
+        assert!(
+            on_disk.contains("survived_mid_await_cleanup_drain"),
+            "dirty room edit lost before Cmd::Unmount: {on_disk}"
+        );
+        assert!(
+            recovery::list(&store, "b.ipynb").unwrap().is_empty(),
+            "clean unmount flush must leave zero recovery copies"
+        );
+    }
 }

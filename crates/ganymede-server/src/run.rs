@@ -572,4 +572,426 @@ mod tests {
             "runs/reports/daily/2026-11-11T193005Z.ipynb"
         );
     }
+
+    /// Exercises `run_notebook_as`'s `state.mounts.track_run(&m)` call site
+    /// (`run.rs`) *after* `start_with_env`, cell execution, and transient kernel
+    /// shutdown have all returned, by pausing `save: "copy"` outside `Stamping`.
+    /// That guarantees neither `kernels.in_flight.wait_for_mount`, nor
+    /// `kernels.shutdown_for_mount`, nor `stamps.drain` can mask
+    /// `MountRegistry::remove_mount`'s `self.runs.wait_drained` barrier (#1030).
+    #[tokio::test]
+    async fn remove_mount_blocks_on_run_notebook_track_run_after_start_with_env() {
+        use super::{run_notebook, RunRequest};
+        use crate::collab::{Collab, CollabMount};
+        use crate::mounts::{LiveMounts, MountRegistry};
+        use crate::serve::MultiRootResolver;
+        use crate::AppState;
+        use ganymede_api::{
+            KernelManager, KernelManagerConfig, KernelRootResolver, SessionManager,
+            StaticKernelspecs, TransportFactory,
+        };
+        use ganymede_contents::{
+            Checkpoint, ContentType, Contents, ContentsModel, FileIds, FsOptions, GetOptions,
+            MountSpec, MultiRootContents, Notary, SaveRequest,
+        };
+        use ganymede_kernel_host::protocol::ConnectionInfo;
+        use ganymede_kernel_host::testing::{FakeKernel, ReplyOrder};
+        use ganymede_kernel_host::{
+            attach, in_process_pair, KernelTransport, Kernelspec, LaunchOptions, LaunchedKernel,
+            Provisioner,
+        };
+        use serde_json::json;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tokio::sync::Notify;
+
+        struct FakeProvisioner;
+        #[async_trait::async_trait]
+        impl Provisioner for FakeProvisioner {
+            async fn launch(
+                &self,
+                _: &Kernelspec,
+                _: LaunchOptions,
+            ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+                Ok(attach(ConnectionInfo::new_tcp(
+                    "127.0.0.1",
+                    [1, 2, 3, 4, 5],
+                )))
+            }
+        }
+
+        struct FakeTransports;
+        #[async_trait::async_trait]
+        impl TransportFactory for FakeTransports {
+            async fn connect(
+                &self,
+                _: &LaunchedKernel,
+            ) -> ganymede_kernel_host::Result<KernelTransport> {
+                let (host, side) = in_process_pair(64);
+                FakeKernel::spawn(side, ReplyOrder::IdleThenReply);
+                Ok(host)
+            }
+        }
+
+        struct SaveGate {
+            entered: AtomicBool,
+            entered_notify: Notify,
+            released: AtomicBool,
+            release_notify: Notify,
+        }
+
+        impl SaveGate {
+            fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    entered: AtomicBool::new(false),
+                    entered_notify: Notify::new(),
+                    released: AtomicBool::new(false),
+                    release_notify: Notify::new(),
+                })
+            }
+
+            async fn wait_entered(&self) {
+                loop {
+                    let notified = self.entered_notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if self.entered.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    notified.await;
+                }
+            }
+
+            fn release_all(&self) {
+                self.released.store(true, Ordering::SeqCst);
+                self.release_notify.notify_waiters();
+            }
+        }
+
+        /// Wraps `Stamping` on the *outside* so pausing on `save` for `prefix`
+        /// does not enter `Stamping::save` or hold a `Stamps` write guard.
+        struct GatedSaveContents {
+            inner: Arc<dyn Contents>,
+            prefix: String,
+            gate: Arc<SaveGate>,
+        }
+
+        #[async_trait::async_trait]
+        impl Contents for GatedSaveContents {
+            async fn get(
+                &self,
+                path: &str,
+                options: GetOptions,
+            ) -> ganymede_contents::Result<ContentsModel> {
+                self.inner.get(path, options).await
+            }
+
+            async fn save(
+                &self,
+                path: &str,
+                request: SaveRequest,
+            ) -> ganymede_contents::Result<ContentsModel> {
+                if path.starts_with(&self.prefix) && !self.gate.released.load(Ordering::SeqCst) {
+                    self.gate.entered.store(true, Ordering::SeqCst);
+                    self.gate.entered_notify.notify_waiters();
+                    loop {
+                        let notified = self.gate.release_notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        if self.gate.released.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        notified.await;
+                    }
+                }
+                self.inner.save(path, request).await
+            }
+
+            async fn delete(&self, path: &str) -> ganymede_contents::Result<()> {
+                self.inner.delete(path).await
+            }
+
+            async fn rename(
+                &self,
+                old_path: &str,
+                new_path: &str,
+            ) -> ganymede_contents::Result<ContentsModel> {
+                self.inner.rename(old_path, new_path).await
+            }
+
+            async fn new_untitled(
+                &self,
+                parent_dir: &str,
+                kind: ContentType,
+                ext: Option<&str>,
+            ) -> ganymede_contents::Result<ContentsModel> {
+                self.inner.new_untitled(parent_dir, kind, ext).await
+            }
+
+            async fn copy(
+                &self,
+                from_path: &str,
+                to_dir: Option<&str>,
+            ) -> ganymede_contents::Result<ContentsModel> {
+                self.inner.copy(from_path, to_dir).await
+            }
+
+            async fn list_checkpoints(
+                &self,
+                path: &str,
+            ) -> ganymede_contents::Result<Vec<Checkpoint>> {
+                self.inner.list_checkpoints(path).await
+            }
+
+            async fn create_checkpoint(&self, path: &str) -> ganymede_contents::Result<Checkpoint> {
+                self.inner.create_checkpoint(path).await
+            }
+
+            async fn restore_checkpoint(
+                &self,
+                path: &str,
+                checkpoint_id: &str,
+            ) -> ganymede_contents::Result<()> {
+                self.inner.restore_checkpoint(path, checkpoint_id).await
+            }
+
+            async fn delete_checkpoint(
+                &self,
+                path: &str,
+                checkpoint_id: &str,
+            ) -> ganymede_contents::Result<()> {
+                self.inner.delete_checkpoint(path, checkpoint_id).await
+            }
+        }
+
+        let a = tempfile::tempdir().unwrap();
+        let c = tempfile::tempdir().unwrap();
+        let cfg_dir = tempfile::tempdir().unwrap();
+        let a_canon = a.path().canonicalize().unwrap();
+        let c_canon = c.path().canonicalize().unwrap();
+
+        let nb_json = |code: &str| {
+            json!({
+                "nbformat": 4,
+                "nbformat_minor": 5,
+                "metadata": {"kernelspec": {"name": "fake", "display_name": "Fake", "language": "fake"}},
+                "cells": [{
+                    "cell_type": "code",
+                    "id": "c1",
+                    "source": code,
+                    "metadata": {},
+                    "outputs": [],
+                    "execution_count": null
+                }]
+            })
+            .to_string()
+        };
+        std::fs::write(a.path().join("a.ipynb"), nb_json("result sibling 1")).unwrap();
+        std::fs::write(c.path().join("c.ipynb"), nb_json("result answer 42")).unwrap();
+
+        let fake_spec = Kernelspec {
+            name: "fake".into(),
+            resource_dir: cfg_dir.path().to_path_buf(),
+            gateway: false,
+            argv: vec!["fake".into()],
+            display_name: "Fake".into(),
+            language: "fake".into(),
+            interrupt_mode: ganymede_kernel_host::InterruptMode::Message,
+            env: Default::default(),
+            metadata: Default::default(),
+            extra: Default::default(),
+        };
+
+        let multi = Arc::new(
+            MultiRootContents::new(
+                &[
+                    MountSpec {
+                        name: "MountA".into(),
+                        path: a.path().to_path_buf(),
+                        read_only: false,
+                    },
+                    MountSpec {
+                        name: "MountC".into(),
+                        path: c.path().to_path_buf(),
+                        read_only: false,
+                    },
+                ],
+                FsOptions {
+                    notary: Some(Arc::new(Notary::ephemeral().unwrap())),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let resolver = Arc::new(MultiRootResolver::new(multi.clone()));
+        let kernels = Arc::new(KernelManager::new(
+            Arc::new(StaticKernelspecs(vec![fake_spec])),
+            Arc::new(FakeProvisioner),
+            Arc::new(FakeTransports),
+            KernelManagerConfig {
+                startup_timeout: Duration::from_secs(5),
+                restart_limit: 0,
+                root_resolver: Some(resolver as Arc<dyn KernelRootResolver>),
+                ..Default::default()
+            },
+        ));
+        let sessions = Arc::new(SessionManager::new(kernels.clone()));
+        let collab = Arc::new(Collab::new_multi(vec![
+            CollabMount {
+                name: "MountA".into(),
+                ids: FileIds::in_memory(),
+                root: Some(a_canon),
+                configured_root: Some(a.path().to_path_buf()),
+            },
+            CollabMount {
+                name: "MountC".into(),
+                ids: FileIds::in_memory(),
+                root: Some(c_canon),
+                configured_root: Some(c.path().to_path_buf()),
+            },
+        ]));
+        let registry = Arc::new(MountRegistry::new());
+        registry.bind_multi_root(LiveMounts {
+            multi: multi.clone(),
+            collab: collab.clone(),
+            sessions: sessions.clone(),
+            kernels: kernels.clone(),
+            terminals: None,
+            info_files: None,
+            file_ids: Arc::new(|_| FileIds::in_memory()),
+            handle: tokio::runtime::Handle::current(),
+        });
+
+        let gate = SaveGate::new();
+        let contents: Arc<dyn Contents> = Arc::new(GatedSaveContents {
+            inner: collab.stamping(multi.clone()),
+            prefix: "MountC/runs".into(),
+            gate: gate.clone(),
+        });
+
+        let state = AppState {
+            sessions,
+            kernels: kernels.clone(),
+            contents,
+            token: None,
+            cookie_secret: Arc::from(&b"test-secret"[..]),
+            allow_origins: vec![],
+            allow_credentials: false,
+            allow_remote_access: false,
+            local_hostnames: vec!["localhost".into()],
+            trust_xheaders: false,
+            tailnet_allow: Arc::from([]),
+            tailnet_whois: None,
+            tailnet_seen: Default::default(),
+            max_body_size: 512 * 1024 * 1024,
+            base_url: "/".into(),
+            config_dir: cfg_dir.path().to_path_buf(),
+            lab: None,
+            static_dir: None,
+            static_headers: Arc::new([]),
+            frame_ancestors: crate::frame_ancestors_directive("'self'").unwrap(),
+            collab,
+            write_observer: Default::default(),
+            terminals: None,
+            lsp: None,
+            mcp: None,
+            metrics: Default::default(),
+            host: Default::default(),
+            machines: Default::default(),
+            mounts: registry.clone(),
+            registered: None,
+            update: Default::default(),
+        };
+
+        // Keep an unrelated sibling kernel on MountA running throughout.
+        let kernel_a = state
+            .kernels
+            .start(Some("fake"), Some("MountA/a.ipynb"))
+            .await
+            .unwrap();
+        state.kernels.wait_started(&kernel_a.id).await.unwrap();
+
+        // Start a real `run_notebook` (`save: "copy"`) on MountC/c.ipynb.
+        let run_state = state.clone();
+        let req = RunRequest::from_value(json!({
+            "path": "MountC/c.ipynb",
+            "save": "copy"
+        }))
+        .unwrap();
+        let run_task =
+            tokio::spawn(async move { run_notebook(&run_state, &req, Vec::new()).await });
+
+        // Wait until `start_with_env`, cell execution, and transient kernel
+        // shutdown have ALL finished and `save_copy` pauses before `Stamping`.
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+            .await
+            .expect("run_notebook did not reach save_copy after kernel execution");
+
+        // Confirm zero MountC kernels remain (neither in-flight nor running),
+        // so `kernels.shutdown_for_mount` cannot block `remove_mount`.
+        let running = state.kernels.list();
+        assert_eq!(
+            running.len(),
+            1,
+            "expected only MountA sibling kernel once run_notebook shut down its transient kernel"
+        );
+        assert_eq!(running[0].id, kernel_a.id);
+
+        // `remove_mount("MountC")` MUST block strictly on `self.runs.wait_drained`
+        // via `_run_guard` acquired in `run_notebook_as`.
+        let reg_c = registry.clone();
+        let mut remove_c = tokio::spawn(async move { reg_c.remove_mount("MountC").await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut remove_c)
+                .await
+                .is_err(),
+            "remove_mount must stay blocked on runs.wait_drained while run_notebook_as holds _run_guard"
+        );
+        // Verify `remove_mount` already completed Step 1 (hiding MountC) and
+        // reached Step 4 (`self.runs.wait_drained`), rather than stalling earlier.
+        assert!(
+            matches!(
+                multi.get("MountC/c.ipynb", GetOptions::default()).await,
+                Err(ganymede_contents::Error::NotFound(_))
+            ),
+            "MountC should already be hidden from public contents while remove_mount waits on runs"
+        );
+
+        // Releasing `save_copy` lets `run_notebook_as` finish and drop `_run_guard`,
+        // unblocking `remove_mount("MountC")`.
+        gate.release_all();
+        tokio::time::timeout(Duration::from_secs(5), remove_c)
+            .await
+            .expect("remove_mount(MountC) did not finish after run_notebook returned")
+            .unwrap()
+            .unwrap();
+
+        let answer = tokio::time::timeout(Duration::from_secs(5), run_task)
+            .await
+            .expect("run_notebook did not finish after gate released")
+            .unwrap()
+            .expect("run_notebook should return an answer after kernel ran");
+        assert_eq!(
+            answer["results"]["answer"],
+            json!(42),
+            "cell execution did not complete before save_copy paused: {answer}"
+        );
+        assert_eq!(answer["status"], "error", "{answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("the copy wasn't saved")),
+            "expected save_copy failure once MountC was hidden: {answer}"
+        );
+
+        // MountA and its sibling kernel remain intact.
+        let mounts: Vec<String> = registry.list().into_iter().map(|m| m.name).collect();
+        assert_eq!(mounts, vec!["MountA"]);
+        let remaining = state.kernels.list();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, kernel_a.id);
+
+        let _ = state.kernels.shutdown(&kernel_a.id).await;
+    }
 }
