@@ -523,7 +523,12 @@ until the Swift follow-up PRs replace it with `SharedSecrets`; see
   `notebookMoved` without touching the keychain (no pending-rename
   machinery is needed).
 - **Keychain layout and index.** `KeychainSecretStore` stores one
-  generic password per name:
+  generic password per name; all `SecItem*` calls run off the main actor
+  on a shared serial background queue (`SecretStore` and
+  `NotebookSecrets`'s store methods are asynchronous, and
+  `NotebookSecrets` serializes operations per `pendingKey` across
+  instances — including separate `UserDefaults(suiteName:)` handles to
+  the same suite — so renames and concurrent calls don't interleave):
   - `kSecAttrService`: `ganymede.device.secrets`; `kSecAttrAccount`:
     the lowercase name; `kSecAttrLabel`: `Ganymede secret “<label>”`
     using the spelling first saved (set on `SecItemAdd`, left unchanged
