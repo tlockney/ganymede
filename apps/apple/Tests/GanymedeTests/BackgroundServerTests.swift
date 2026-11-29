@@ -217,6 +217,47 @@ final class BackgroundServerTests: XCTestCase {
         }
     }
 
+    /// Test world wrapping `ThisMacVerifier` and `FakeService` with no-op OS
+    /// watches so fake PIDs never register real `DispatchSource.makeProcessSource`
+    /// monitors that fire `.exit` immediately and loop `waitForChecks()` (#983).
+    @MainActor
+    private final class TestCheckWorld: ThisMacCheckWorld {
+        private final class NoOpWatch: ThisMacWatch {
+            func cancel() {}
+        }
+
+        private let verifier: ThisMacVerifier
+        private let directory: URL
+        private let service: FakeService
+        private let signal: @Sendable (Int32) -> Void
+
+        init(
+            verifier: ThisMacVerifier,
+            directory: URL,
+            service: FakeService,
+            signal: @escaping @Sendable (Int32) -> Void
+        ) {
+            self.verifier = verifier
+            self.directory = directory
+            self.service = service
+            self.signal = signal
+        }
+
+        func scan() async -> ThisMacScanResult {
+            let verifier = verifier
+            let directory = directory
+            return await Task.detached(priority: .utility) { verifier.scan(in: directory) }.value
+        }
+
+        func scanNow() -> ThisMacScanResult { verifier.scan(in: directory) }
+        func watch(pid: Int32, exit: @escaping @MainActor @Sendable () -> Void) -> any ThisMacWatch { NoOpWatch() }
+        func watchRuntimeDirectory(_ change: @escaping @MainActor @Sendable () -> Void) -> (any ThisMacWatch)? { nil }
+        func infoFileDates() -> [String: Date] { AppMCP.infoFileDates(in: directory) }
+        var debounce: Duration { .milliseconds(500) }
+        var isBackgroundServerEnabled: Bool { service.status == .enabled }
+        func terminate(pid: Int32) { signal(pid) }
+    }
+
     @discardableResult
     private func writeInfo(pid: Int32, port: Int = 8888, version: String) throws -> URL {
         let info: [String: Any] = [
@@ -250,7 +291,7 @@ final class BackgroundServerTests: XCTestCase {
         let service = FakeService()
         service.status = .enabled
         let signals = SignalRecorder()
-        let world = SystemThisMacCheckWorld(
+        let world = TestCheckWorld(
             verifier: ThisMacVerifier(probe: probe),
             directory: directory,
             service: service,
@@ -294,7 +335,7 @@ final class BackgroundServerTests: XCTestCase {
         let service = FakeService()
         service.status = .enabled
         let signals = SignalRecorder()
-        let world = SystemThisMacCheckWorld(
+        let world = TestCheckWorld(
             verifier: ThisMacVerifier(probe: probe),
             directory: directory,
             service: service,
@@ -358,7 +399,7 @@ final class BackgroundServerTests: XCTestCase {
             ("noVersion", noVersion),
         ] {
             let signals = SignalRecorder()
-            let world = SystemThisMacCheckWorld(
+            let world = TestCheckWorld(
                 verifier: ThisMacVerifier(probe: probe),
                 directory: directory,
                 service: service,
@@ -383,7 +424,7 @@ final class BackgroundServerTests: XCTestCase {
         let service = FakeService()
         service.status = .notRegistered
         let signals = SignalRecorder()
-        let world = SystemThisMacCheckWorld(
+        let world = TestCheckWorld(
             verifier: ThisMacVerifier(probe: probe),
             directory: directory,
             service: service,
