@@ -159,6 +159,16 @@ test("extraIssues are readable with beforeDate filtering while unlisted issues s
     assert.equal(denied.result.isError, true, JSON.stringify(bad));
     assert.doesNotMatch(denied.result.content[0].text, /399/, "refusal must not reveal extraIssues");
   }
+
+  // Non-number/non-string values that coerce to 1 via Number() must still be denied against issue #1.
+  const oneCtx = { repo: "tlockney/ganymede", issue: 1, fetch: (p) => `GOT ${p}` };
+  for (const coerced of [true, [1]]) {
+    const denied = handle(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "issue_read", arguments: { owner: "tlockney", repo: "ganymede", issue_number: coerced, method: "get" } } },
+      oneCtx,
+    );
+    assert.equal(denied.result.isError, true, JSON.stringify(coerced));
+  }
 });
 
 test("mcpConfig emits CASE_EXTRA_ISSUES only when extraIssues are present, and parseExtraIssues validates strictly", () => {
@@ -218,5 +228,6 @@ test("stdio server rejects malformed CASE_EXTRA_ISSUES and enforces allowlist on
   assert.equal(lines.length, 2);
   assert.equal(lines[0].result.serverInfo.name, "github");
   assert.equal(lines[1].result.isError, true);
+  assert.equal(lines[1].result.content[0].text, "only the issues for this case can be read in this session");
   assert.doesNotMatch(lines[1].result.content[0].text, /399/);
 });
