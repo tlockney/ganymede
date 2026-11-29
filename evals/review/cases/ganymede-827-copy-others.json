@@ -1,0 +1,19 @@
+{
+  "id": "ganymede-827-copy-others",
+  "repo": "tlockney/ganymede",
+  "pr": 827,
+  "issue": 767,
+  "base": "bd2dabb8203938cd63cfe86966a2b7d1b3191941",
+  "head": "d4d9416add06f2e112b6d9801de9f5911b300650",
+  "branch": "claude/project-thread-6yjitj-ganymede-767",
+  "kind": "missed",
+  "findings": [
+    {
+      "summary": "On the copy-onto-a-named-file path in `Stamping::copy` (stamping.rs:356), the pre-write check of other roots' grants (`check_others` and `restamp_others`) has no test that fails without it: replacing it with an unchecked restamp (`restamp_others_unchecked`) leaves every test passing, which would bless an outside-replaced file's grant under another root. `a_copy_keeps_the_grants_other_roots_hold` only covers an unchanged file, and `a_copy_over_a_file_replaced_outside_drops_the_grant` only covers the server's own root.",
+      "severity": "Medium",
+      "class": "E",
+      "source": "https://github.com/tlockney/ganymede/pull/827 (GitHub review 5908424386 of d4d9416, Review: changes needed; Gaps entry 20)"
+    }
+  ],
+  "notes": "Added after the first baseline ran, so not in its numbers. Same PR as ganymede-827, after the fixes for review 5908090814. Base is main at bd2dabb."
+}

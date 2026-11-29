@@ -1,7 +1,7 @@
 // node --test evals/review/*.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beforeDate, handle, mcpConfig } from "./issue-mcp.mjs";
+import { beforeDate, flattenPages, ghGet, handle, mcpConfig } from "./issue-mcp.mjs";
 
 const ctx = { repo: "tlockney/ganymede", issue: 816, fetch: (p) => `GOT ${p}` };
 const call = (args, name = "issue_read") => handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
@@ -33,4 +33,67 @@ test("comments written after the head commit are dropped; the issue itself is no
   assert.deepEqual(JSON.parse(r("get_comments")).map((c) => c.id), [1]);
   assert.equal(r("get"), '{"body":"live"}');
   assert.match(mcpConfig({ repo: "tlockney/ganymede", issue: 816 }, "2026-11-11T00:00:00Z"), /CASE_BEFORE":"2026-11-11T00:00:00Z"/);
+});
+
+test("get_comments paginates with --paginate --slurp, flattens pages, and filters across pages", () => {
+  const calls = [];
+  const page1 = [
+    { id: 1, created_at: "2026-11-10T00:00:00Z" },
+    { id: 2, created_at: "2026-11-11T00:00:00Z" },
+  ];
+  const page2 = [
+    { id: 3, created_at: "2026-11-11T12:00:00Z" },
+    { id: 4, created_at: "2026-11-12T00:00:00Z" },
+  ];
+  const fakeExec = (cmd, args) => {
+    calls.push({ cmd, args });
+    if (args.includes("--paginate")) return JSON.stringify([page1, page2]);
+    return '{"number":816,"body":"live"}';
+  };
+  const a = { owner: "tlockney", repo: "ganymede", issue_number: 816 };
+  const fetch = (p, opts) => ghGet(p, opts, fakeExec);
+
+  const unfiltered = handle(
+    { id: 1, method: "tools/call", params: { name: "issue_read", arguments: { ...a, method: "get_comments" } } },
+    { repo: "tlockney/ganymede", issue: 816, fetch },
+  );
+  assert.equal(unfiltered.result.isError, false);
+  assert.deepEqual(JSON.parse(unfiltered.result.content[0].text).map((c) => c.id), [1, 2, 3, 4]);
+
+  const filtered = handle(
+    { id: 2, method: "tools/call", params: { name: "issue_read", arguments: { ...a, method: "get_comments" } } },
+    { repo: "tlockney/ganymede", issue: 816, before: "2026-11-11T12:00:00Z", fetch },
+  );
+  assert.equal(filtered.result.isError, false);
+  assert.deepEqual(JSON.parse(filtered.result.content[0].text).map((c) => c.id), [1, 2, 3]);
+
+  const issue = handle(
+    { id: 3, method: "tools/call", params: { name: "issue_read", arguments: { ...a, method: "get" } } },
+    { repo: "tlockney/ganymede", issue: 816, before: "2026-11-11T12:00:00Z", fetch },
+  );
+  assert.equal(issue.result.isError, false);
+  assert.equal(issue.result.content[0].text, '{"number":816,"body":"live"}');
+
+  assert.deepEqual(calls, [
+    { cmd: "gh", args: ["api", "--paginate", "--slurp", "repos/tlockney/ganymede/issues/816/comments"] },
+    { cmd: "gh", args: ["api", "--paginate", "--slurp", "repos/tlockney/ganymede/issues/816/comments"] },
+    { cmd: "gh", args: ["api", "repos/tlockney/ganymede/issues/816"] },
+  ]);
+});
+
+test("flattenPages handles empty and single-page responses and rejects unslurped payloads", () => {
+  assert.equal(flattenPages("[]"), "[]");
+  assert.equal(flattenPages("[[]]"), "[]");
+  assert.deepEqual(JSON.parse(flattenPages('[[{"id":1}]]')), [{ id: 1 }]);
+  assert.throws(() => flattenPages('[{"id":1}]'), /comment pages/);
+  assert.throws(() => flattenPages('{"id":1}'), /comment pages/);
+  assert.throws(() => flattenPages('[{"id":1}][{"id":2}]'));
+
+  const badFetch = (p, opts) => ghGet(p, opts, () => '[{"id":1}][{"id":2}]');
+  const res = handle(
+    { id: 1, method: "tools/call", params: { name: "issue_read", arguments: { owner: "tlockney", repo: "ganymede", issue_number: 816, method: "get_comments" } } },
+    { repo: "tlockney/ganymede", issue: 816, fetch: badFetch },
+  );
+  assert.equal(res.result.isError, true);
+  assert.match(res.result.content[0].text, /could not read the issue/);
 });

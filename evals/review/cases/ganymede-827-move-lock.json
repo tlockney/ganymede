@@ -1,0 +1,19 @@
+{
+  "id": "ganymede-827-move-lock",
+  "repo": "tlockney/ganymede",
+  "pr": 827,
+  "issue": 767,
+  "base": "bd2dabb8203938cd63cfe86966a2b7d1b3191941",
+  "head": "5459f90f4725771a5efdb8254b44e29af03455be",
+  "branch": "claude/project-thread-6yjitj-ganymede-767",
+  "kind": "missed",
+  "findings": [
+    {
+      "summary": "The move lock (`collab.begin_move()`) added to `Stamping::new_untitled` (stamping.rs:333) and to the copy-into-a-directory branch of `Stamping::copy` (stamping.rs:381) has no test that fails without it: removing either call leaves every test passing, so a room open or delete could land between creating the new file and clearing stale grants at its path. `new_untitled_waits_for_a_rename` holds only the tree lock (`begin_rename`), which proves `begin_write` rather than the move lock, and no test covers the locks on the copy-into-a-directory branch at all.",
+      "severity": "Medium",
+      "class": "E",
+      "source": "https://github.com/tlockney/ganymede/pull/827 (GitHub review 5908630621 of 5459f90, Review: changes needed; Gaps entry 21)"
+    }
+  ],
+  "notes": "Added after the first baseline ran, so not in its numbers. Same PR as ganymede-827, after the fixes for review 5908424386. Base is main at bd2dabb."
+}
