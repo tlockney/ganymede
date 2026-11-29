@@ -80,4 +80,27 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertNil(store.get("remote.abc"))
     }
     #endif
+
+    #if os(macOS)
+    func testClearMacWindowStateRemovesTransientSplitAndWindowKeys() {
+        let suite = "com.ganymede-server.Ganymede.tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("Expected isolated suite defaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(["0, 0, 240, 600, YES"], forKey: "NSSplitView Subview Frames workspace-AppWindow-1, SidebarNavigationSplitView")
+        defaults.set("12 31 1000 677 0 0 1024 768 ", forKey: "NSWindow Frame workspace-AppWindow-1")
+        defaults.set(true, forKey: "NSQuitAlwaysKeepsWindows")
+        defaults.set("keep-me", forKey: "custom.preference")
+
+        UITestHarness.clearMacWindowState(standard: defaults, domainName: suite)
+
+        let remaining = defaults.persistentDomain(forName: suite) ?? [:]
+        XCTAssertNil(remaining["NSSplitView Subview Frames workspace-AppWindow-1, SidebarNavigationSplitView"])
+        XCTAssertNil(remaining["NSWindow Frame workspace-AppWindow-1"])
+        XCTAssertNil(remaining["NSQuitAlwaysKeepsWindows"])
+        XCTAssertEqual(remaining["custom.preference"] as? String, "keep-me")
+    }
+    #endif
 }

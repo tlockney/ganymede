@@ -247,12 +247,54 @@ enum UITestHarness {
         #endif
     }
 
+    #if os(macOS)
+    /// Clears AppKit window and split-view persistence from the app domain so a
+    /// collapsed sidebar or window frame in one `-UITesting` test cannot leak
+    /// into subsequent launches.
+    static func clearMacWindowState(
+        standard: UserDefaults = .standard,
+        domainName: String? = Bundle.main.bundleIdentifier,
+        fm: FileManager = .default
+    ) {
+        if let domainName, var domain = standard.persistentDomain(forName: domainName) {
+            let staleKeys = domain.keys.filter(isTransientWindowStateKey)
+            if !staleKeys.isEmpty {
+                for key in staleKeys {
+                    domain.removeValue(forKey: key)
+                }
+                standard.setPersistentDomain(domain, forName: domainName)
+            }
+        }
+        if let domainName,
+           domainName == Bundle.main.bundleIdentifier,
+           let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first {
+            let savedState = library
+                .appendingPathComponent("Saved Application State")
+                .appendingPathComponent("\(domainName).savedState")
+            try? fm.removeItem(at: savedState)
+        }
+    }
+
+    static func isTransientWindowStateKey(_ key: String) -> Bool {
+        key.hasPrefix("NSSplitView ")
+            || key.hasPrefix("NSWindow Frame ")
+            || key.hasPrefix("NSToolbar ")
+            || key.hasPrefix("NSWindow ")
+            || key.hasPrefix("com.apple.SwiftUI")
+            || key.contains("SidebarNavigationSplitView")
+            || key == "NSQuitAlwaysKeepsWindows"
+    }
+    #endif
+
     private static func prepare(config: Config, defaults: UserDefaults, secrets: FileSecretStore) {
         let fm = FileManager.default
         try? fm.createDirectory(at: config.root, withIntermediateDirectories: true)
         if !config.keepState {
             defaults.removePersistentDomain(forName: config.suiteName)
             try? fm.removeItem(at: config.stateDirectory)
+            #if os(macOS)
+            clearMacWindowState(fm: fm)
+            #endif
         }
         try? fm.createDirectory(
             at: config.stateDirectory,
@@ -278,6 +320,7 @@ enum UITestHarness {
             defaults.set(true, forKey: "examplesAdded")
         }
         defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
 
         // Seed `--uitest-remote` / `--uitest-token` so connected-machine tests
         // can target a local `ganymede serve` without UI setup boilerplate.

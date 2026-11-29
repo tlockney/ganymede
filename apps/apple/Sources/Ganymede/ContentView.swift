@@ -363,6 +363,9 @@ struct ContentView: View {
             UITestHarness.markInitialOpenConsumed()
             didRestoreTabs = true
             if UITestHarness.shouldSkipTabRestore {
+                sidebarShown = true
+                inspectorShown = false
+                panelShown = false
                 if target == nil, let activeTarget = activePage?.target {
                     target = activeTarget
                 }
