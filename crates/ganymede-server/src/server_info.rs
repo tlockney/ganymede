@@ -112,6 +112,10 @@ fn html_attr(s: &str) -> String {
 /// The written files; dropping it removes them.
 pub struct ServerInfoFiles {
     paths: Vec<PathBuf>,
+    json_path: Option<PathBuf>,
+    /// Last serialized JSON payload, kept so runtime mount changes can
+    /// atomically rewrite `jpserver-<pid>.json` with updated `mounts`.
+    last_json: std::sync::Mutex<Option<Value>>,
 }
 
 impl ServerInfoFiles {
@@ -121,21 +125,34 @@ impl ServerInfoFiles {
     /// and leaves the server running without the files, as in
     /// `jupyter_server`.
     pub fn write(runtime_dir: &Path, info: &ServerInfo<'_>) -> Self {
-        let mut files = ServerInfoFiles { paths: Vec::new() };
+        let mut files = ServerInfoFiles {
+            paths: Vec::new(),
+            json_path: None,
+            last_json: std::sync::Mutex::new(None),
+        };
         if let Err(e) = create_private_dir(runtime_dir) {
             tracing::warn!("cannot create {}: {e}", runtime_dir.display());
             return files;
         }
         let pid = std::process::id();
-        let mut json = serde_json::to_string_pretty(&info.to_json()).expect("plain JSON");
+        let value = info.to_json();
+        let mut json = serde_json::to_string_pretty(&value).expect("plain JSON");
         json.push('\n');
+        let json_name = format!("jpserver-{pid}.json");
         for (name, text) in [
-            (format!("jpserver-{pid}.json"), json),
+            (json_name.clone(), json),
             (format!("jpserver-{pid}-open.html"), info.open_html()),
         ] {
-            let path = runtime_dir.join(name);
+            let path = runtime_dir.join(&name);
             match write_private(&path, text.as_bytes()) {
-                Ok(()) => files.paths.push(path),
+                Ok(()) => {
+                    if name == json_name {
+                        files.json_path = Some(path.clone());
+                        *files.last_json.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(value.clone());
+                    }
+                    files.paths.push(path);
+                }
                 Err(e) => tracing::warn!("cannot write {}: {e}", path.display()),
             }
         }
@@ -143,6 +160,25 @@ impl ServerInfoFiles {
             tracing::debug!("wrote {}", p.display());
         }
         files
+    }
+
+    /// Atomically rewrites `jpserver-<pid>.json` with an updated `mounts`
+    /// array when the server's active mounts change at runtime. No-op when
+    /// the JSON file was not written.
+    pub fn rewrite_mounts(&self, mounts: &[MountInfo<'_>]) {
+        let Some(path) = &self.json_path else {
+            return;
+        };
+        let mut guard = self.last_json.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(value) = guard.as_mut() else {
+            return;
+        };
+        value["mounts"] = json!(mounts);
+        let mut json = serde_json::to_string_pretty(value).expect("plain JSON");
+        json.push('\n');
+        if let Err(e) = write_private(path, json.as_bytes()) {
+            tracing::warn!("cannot update {}: {e}", path.display());
+        }
     }
 
     /// The files written, the JSON first.
@@ -354,5 +390,51 @@ mod tests {
             let mode = std::fs::metadata(&runtime).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700);
         }
+    }
+
+    #[test]
+    fn rewrites_mounts_atomically_on_runtime_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("runtime");
+        let pid = std::process::id();
+        let json_path = runtime.join(format!("jpserver-{pid}.json"));
+        let initial = [MountInfo {
+            name: "Alpha",
+            path: Path::new("/srv/alpha"),
+        }];
+        let files = ServerInfoFiles::write(
+            &runtime,
+            &ServerInfo {
+                ip: "127.0.0.1",
+                addr: "127.0.0.1:8890".parse().unwrap(),
+                base_url: "/",
+                token: Some("tok"),
+                root_dir: None,
+                mounts: Some(&initial),
+                page: "",
+                kernel_providers_socket: None,
+            },
+        );
+        let updated = [
+            MountInfo {
+                name: "Alpha",
+                path: Path::new("/srv/alpha"),
+            },
+            MountInfo {
+                name: "Work",
+                path: Path::new("/srv/work"),
+            },
+        ];
+        files.rewrite_mounts(&updated);
+        let v: Value = serde_json::from_slice(&std::fs::read(&json_path).unwrap()).unwrap();
+        assert_eq!(
+            v["mounts"],
+            json!([
+                {"name": "Alpha", "path": "/srv/alpha"},
+                {"name": "Work", "path": "/srv/work"},
+            ])
+        );
+        assert!(v.get("root_dir").is_none());
+        assert_eq!(v["token"], "tok");
     }
 }

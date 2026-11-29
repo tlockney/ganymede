@@ -72,6 +72,7 @@ pub const JUPYTER_SERVER_VERSION: &str = "2.21.1";
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/status", get(status))
+        .route("/api/mounts", get(list_mounts))
         .route("/api/update", get(update_status))
         .route("/api/me", get(me))
         .route("/api/config/{section}", get(get_config).patch(patch_config))
@@ -171,6 +172,13 @@ pub fn router(state: AppState) -> Router {
 
 async fn api_version() -> Json<Value> {
     Json(json!({ "version": JUPYTER_SERVER_VERSION }))
+}
+
+/// Read-only listing of active mounts (`[{"name", "writable"}]`), sorted by
+/// name, never exposing raw host filesystem paths. Returns `[]` in single-root
+/// mode or when zero mounts are active.
+async fn list_mounts(State(state): State<AppState>) -> Json<Vec<crate::mounts::PublicMountEntry>> {
+    Json(state.mounts.list_public())
 }
 
 #[derive(Deserialize, Default)]

@@ -1,4 +1,4 @@
-//! HTTP and startup tests for multi-root named mounts (`tlockney/ganymede#1010`, `#1011`, `#1012`).
+//! HTTP and startup tests for multi-root named mounts (`tlockney/ganymede#1010`, `#1011`, `#1012`, `#1013`).
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -128,7 +128,7 @@ fn multi_state(specs: &[MountSpec], opts: MultiOptions) -> AppState {
         .iter()
         .map(|s| (s.name.as_str(), s.path.as_path()))
         .collect();
-    let collab_mounts = multi.mounts().iter().map(|m| {
+    let collab_mounts = multi.mounts().into_iter().map(|m| {
         let canonical = m.root().to_path_buf();
         let ids = match &opts.file_ids_db {
             Some(db) => FileIds::open(db, &canonical),
@@ -179,6 +179,7 @@ fn multi_state(specs: &[MountSpec], opts: MultiOptions) -> AppState {
         metrics: Default::default(),
         host: Arc::new(opts.host),
         machines: Default::default(),
+        mounts: Default::default(),
         registered: None,
         update: Default::default(),
     }
@@ -2126,4 +2127,572 @@ async fn serve_run_with_wires_multi_root_lab_kernels_and_terminals() {
 
     stop_tx.send(()).await.unwrap();
     handle.await.unwrap().unwrap();
+}
+
+/// Starts a real multi-root server on loopback port 0 using the in-process fake
+/// kernel, returning `(base_url_without_query, stop_tx, mounts_registry, server_task)`.
+async fn start_live_multi_server(
+    mounts: Vec<MountSpec>,
+    room_locks: RoomLocks,
+) -> (
+    String,
+    tokio::sync::mpsc::Sender<()>,
+    Arc<ganymede_server::mounts::MountRegistry>,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    let scratch = tempfile::tempdir().unwrap().keep();
+    let fake_spec = Kernelspec {
+        name: "fake".into(),
+        resource_dir: scratch.clone(),
+        gateway: false,
+        argv: vec!["fake".into()],
+        display_name: "Fake".into(),
+        language: "fake".into(),
+        interrupt_mode: ganymede_kernel_host::InterruptMode::Message,
+        env: Default::default(),
+        metadata: Default::default(),
+        extra: Default::default(),
+    };
+    let mut cfg = Config {
+        port: 0,
+        token: Some(TOKEN.into()),
+        mounts: Some(mounts),
+        cookie_secret_file: Some(scratch.join("cookie-secret")),
+        config_dir: Some(scratch.join("config")),
+        notary_dir: Some(scratch.join("notary")),
+        mcp_enabled: true,
+        kernel_restart_limit: 0,
+        ..Default::default()
+    };
+    if cfg!(unix) {
+        cfg.terminal_shell = vec!["/bin/sh".into()];
+    }
+    let registry = Arc::new(ganymede_server::mounts::MountRegistry::new());
+    let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(4);
+    let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+    let startup = Startup {
+        on_listening: Some(Box::new(move |url: &str| {
+            let _ = url_tx.send(url.to_string());
+        })),
+        stop: Some(stop_rx),
+        room_locks,
+        kernelspecs: Some(Arc::new(StaticKernelspecs(vec![fake_spec]))),
+        provisioner: Some(Arc::new(FakeProvisioner)),
+        transports: Some(Arc::new(FakeTransports)),
+        mounts: Some(registry.clone()),
+        ..Default::default()
+    };
+    let handle = tokio::spawn(run_with(cfg, startup));
+    let full_url = tokio::time::timeout(Duration::from_secs(10), url_rx)
+        .await
+        .expect("server did not start listening")
+        .expect("server exited before listening");
+    let base = full_url
+        .split('?')
+        .next()
+        .unwrap()
+        .trim_end_matches('/')
+        .to_string();
+    (base, stop_tx, registry, handle)
+}
+
+/// Minimal HTTP/1.1 client over `tokio::net::TcpStream` for talking to live
+/// loopback servers in integration tests without extra dev-dependencies.
+async fn live_http(
+    base: &str,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<&Value>,
+) -> (StatusCode, HeaderMap, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = base.strip_prefix("http://").unwrap();
+    let payload = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: token {TOKEN}\r\nConnection: close\r\n"
+    );
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if body.is_some() {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            payload.len()
+        ));
+    }
+    req.push_str("\r\n");
+    req.push_str(&payload);
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP response separator");
+    let head = std::str::from_utf8(&raw[..sep]).unwrap();
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap();
+    let code: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let status = StatusCode::from_u16(code).unwrap();
+    let mut headers = HeaderMap::new();
+    let mut chunked = false;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let name = header::HeaderName::from_bytes(k.trim().as_bytes()).unwrap();
+            let val = header::HeaderValue::from_str(v.trim()).unwrap();
+            if name == header::TRANSFER_ENCODING && v.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            }
+            headers.append(name, val);
+        }
+    }
+    let body_bytes = &raw[sep + 4..];
+    let body_text = if chunked {
+        let mut out = Vec::new();
+        let mut cur = body_bytes;
+        while let Some(pos) = cur.windows(2).position(|w| w == b"\r\n") {
+            let size_str = std::str::from_utf8(&cur[..pos]).unwrap().trim();
+            let size = usize::from_str_radix(size_str.split(';').next().unwrap(), 16).unwrap();
+            cur = &cur[pos + 2..];
+            if size == 0 {
+                break;
+            }
+            out.extend_from_slice(&cur[..size]);
+            cur = &cur[size + 2..];
+        }
+        String::from_utf8(out).unwrap()
+    } else {
+        String::from_utf8(body_bytes.to_vec()).unwrap()
+    };
+    (status, headers, body_text)
+}
+
+#[tokio::test]
+async fn get_api_mounts_is_read_only_and_hides_os_paths() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let (base, stop_tx, _registry, server) = start_live_multi_server(
+        vec![
+            spec("Zebra", b.path(), true),
+            spec("Alpha", a.path(), false),
+        ],
+        RoomLocks::Off,
+    )
+    .await;
+
+    let (status, _, raw) = live_http(&base, "GET", "/api/mounts", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !raw.contains(a.path().to_string_lossy().as_ref()),
+        "raw OS path leaked: {raw}"
+    );
+    assert!(
+        !raw.contains(b.path().to_string_lossy().as_ref()),
+        "raw OS path leaked: {raw}"
+    );
+    let body: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        body,
+        json!([
+            {"name": "Alpha", "writable": true},
+            {"name": "Zebra", "writable": false}
+        ])
+    );
+
+    // No HTTP mutation routes are exposed on /api/mounts.
+    let payload = json!({"name": "Evil", "path": "/"});
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        let (status, _, _) = live_http(&base, method, "/api/mounts", &[], Some(&payload)).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{method}");
+    }
+
+    let _ = stop_tx.send(()).await;
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn runtime_add_and_remove_mount_flushes_rooms_stops_kernels_and_preserves_other_mounts() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    write_notebook(&a.path().join("a.ipynb"), Some("fake"), "mount_a_initial");
+    write_notebook(&b.path().join("b.ipynb"), Some("fake"), "mount_b_initial");
+
+    let (base, stop_tx, registry, server) =
+        start_live_multi_server(vec![spec("MountA", a.path(), false)], RoomLocks::Off).await;
+
+    // Subscribe to /api/events/subscribe before any runtime mount changes.
+    let ws_base = base.replacen("http://", "ws://", 1);
+    let mut events_req = format!("{ws_base}/api/events/subscribe?token={TOKEN}")
+        .into_client_request()
+        .unwrap();
+    events_req
+        .headers_mut()
+        .insert(header::ORIGIN, base.parse().unwrap());
+    let (mut events_ws, _) = tokio_tungstenite::connect_async(events_req).await.unwrap();
+
+    // 1. Dynamically attach MountB and verify event + HTTP listing.
+    registry
+        .add_mount(spec("MountB", b.path(), false))
+        .await
+        .unwrap();
+
+    let added_frame = tokio::time::timeout(Duration::from_secs(5), events_ws.next())
+        .await
+        .expect("timed out waiting for add mount event")
+        .unwrap()
+        .unwrap();
+    let added_json: Value = match added_frame {
+        WsMsg::Text(t) => serde_json::from_str(t.as_str()).unwrap(),
+        other => panic!("expected text mount event, got {other:?}"),
+    };
+    assert_eq!(
+        added_json["__schema__"],
+        ganymede_server::mounts::MOUNTS_SCHEMA
+    );
+    assert_eq!(added_json["action"], "added");
+    assert_eq!(added_json["name"], "MountB");
+    assert_eq!(added_json["writable"], true);
+    assert!(added_json.get("path").is_none());
+
+    // 2. Open collaboration rooms on both MountA/a.ipynb and MountB/b.ipynb.
+    let (_, _, body_a) = live_http(
+        &base,
+        "PUT",
+        "/api/collaboration/session/MountA/a.ipynb",
+        &[],
+        Some(&json!({"format": "json", "type": "notebook"})),
+    )
+    .await;
+    let session_a: Value = serde_json::from_str(&body_a).unwrap();
+    let (_, _, body_b) = live_http(
+        &base,
+        "PUT",
+        "/api/collaboration/session/MountB/b.ipynb",
+        &[],
+        Some(&json!({"format": "json", "type": "notebook"})),
+    )
+    .await;
+    let session_b: Value = serde_json::from_str(&body_b).unwrap();
+
+    let room_url_a = format!(
+        "{ws_base}/api/collaboration/room/json:notebook:{}?sessionId={}&token={TOKEN}",
+        session_a["fileId"].as_str().unwrap(),
+        session_a["sessionId"].as_str().unwrap()
+    );
+    let mut req_a = room_url_a.into_client_request().unwrap();
+    req_a
+        .headers_mut()
+        .insert(header::ORIGIN, base.parse().unwrap());
+    let (mut room_ws_a, _) = tokio_tungstenite::connect_async(req_a).await.unwrap();
+
+    let room_url_b = format!(
+        "{ws_base}/api/collaboration/room/json:notebook:{}?sessionId={}&token={TOKEN}",
+        session_b["fileId"].as_str().unwrap(),
+        session_b["sessionId"].as_str().unwrap()
+    );
+    let mut req_b = room_url_b.into_client_request().unwrap();
+    req_b
+        .headers_mut()
+        .insert(header::ORIGIN, base.parse().unwrap());
+    let (mut room_ws_b, _) = tokio_tungstenite::connect_async(req_b).await.unwrap();
+
+    // Wait for initial sync frame on both rooms so both room tasks are loaded.
+    let _ = tokio::time::timeout(Duration::from_secs(5), room_ws_a.next()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), room_ws_b.next()).await;
+
+    // Start Jupyter sessions + kernels on both mounts, and a terminal in MountB.
+    let (_, _, sa_body) = live_http(
+        &base,
+        "POST",
+        "/api/sessions",
+        &[],
+        Some(&json!({"path": "MountA/a.ipynb", "type": "notebook", "kernel": {"name": "fake"}})),
+    )
+    .await;
+    let s_a: Value = serde_json::from_str(&sa_body).unwrap();
+    let (_, _, sb_body) = live_http(
+        &base,
+        "POST",
+        "/api/sessions",
+        &[],
+        Some(&json!({"path": "MountB/b.ipynb", "type": "notebook", "kernel": {"name": "fake"}})),
+    )
+    .await;
+    let s_b: Value = serde_json::from_str(&sb_body).unwrap();
+    assert_ne!(s_a["kernel"]["id"], s_b["kernel"]["id"]);
+
+    #[cfg(unix)]
+    let term_b_name = {
+        let (_, _, tb_body) = live_http(
+            &base,
+            "POST",
+            "/api/terminals",
+            &[],
+            Some(&json!({"cwd": "MountB"})),
+        )
+        .await;
+        let t: Value = serde_json::from_str(&tb_body).unwrap();
+        t["name"].as_str().unwrap().to_string()
+    };
+
+    // Make an unsaved edit in MountB/b.ipynb's room via MCP (within the 1s
+    // autosave delay) and immediately detach MountB without waiting for autosave.
+    let (init_status, init_headers, _) = live_http(
+        &base,
+        "POST",
+        "/mcp",
+        &[("Accept", "application/json, text/event-stream")],
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"}
+            }
+        })),
+    )
+    .await;
+    assert_eq!(init_status, StatusCode::OK);
+    let mcp_sid = init_headers
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (open_status, _, open_body) = live_http(
+        &base,
+        "POST",
+        "/mcp",
+        &[
+            ("Accept", "application/json, text/event-stream"),
+            ("mcp-session-id", &mcp_sid),
+        ],
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "notebook_open",
+                "arguments": {"path": "MountB/b.ipynb"}
+            }
+        })),
+    )
+    .await;
+    assert_eq!(open_status, StatusCode::OK, "{open_body}");
+    let (edit_status, _, edit_body) = live_http(
+        &base,
+        "POST",
+        "/mcp",
+        &[
+            ("Accept", "application/json, text/event-stream"),
+            ("mcp-session-id", &mcp_sid),
+        ],
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "cell_edit",
+                "arguments": {
+                    "path": "MountB/b.ipynb",
+                    "id": "c1",
+                    "source": "flushed_before_unmount_marker"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(edit_status, StatusCode::OK, "{edit_body}");
+    assert!(!edit_body.contains("\"isError\":true"), "{edit_body}");
+
+    // 3. Detach MountB immediately (before the 1s autosave timer fires).
+    registry.remove_mount("MountB").await.unwrap();
+
+    // Dirty edit MUST already be flushed to disk before remove_mount returned!
+    let disk_b = std::fs::read_to_string(b.path().join("b.ipynb")).unwrap();
+    assert!(
+        disk_b.contains("flushed_before_unmount_marker"),
+        "unsaved room edit was not flushed to disk before unmount returned: {disk_b}"
+    );
+
+    // MountB room websocket closes with 4404.
+    let closed_b = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(msg) = room_ws_b.next().await {
+            match msg {
+                Ok(WsMsg::Close(frame)) => return frame,
+                Ok(_) => continue,
+                Err(_) => return None,
+            }
+        }
+        None
+    })
+    .await
+    .expect("MountB room websocket did not close");
+    assert_eq!(closed_b.as_ref().map(|f| f.code.into()), Some(4404u16));
+
+    // Public APIs immediately 404 MountB and stop listing it.
+    let (gone_status, _, _) =
+        live_http(&base, "GET", "/api/contents/MountB/b.ipynb", &[], None).await;
+    assert_eq!(gone_status, StatusCode::NOT_FOUND);
+
+    // MountB's session, kernel, and terminal are gone; MountA's session & kernel stay alive!
+    let (_, _, sessions_body) = live_http(&base, "GET", "/api/sessions", &[], None).await;
+    let sessions: Value = serde_json::from_str(&sessions_body).unwrap();
+    let session_paths: Vec<&str> = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(session_paths, vec!["MountA/a.ipynb"]);
+
+    let (_, _, kernels_body) = live_http(&base, "GET", "/api/kernels", &[], None).await;
+    let kernels: Value = serde_json::from_str(&kernels_body).unwrap();
+    let kernel_ids: Vec<&str> = kernels
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(kernel_ids, vec![s_a["kernel"]["id"].as_str().unwrap()]);
+
+    #[cfg(unix)]
+    {
+        let (term_status, _, _) = live_http(
+            &base,
+            "GET",
+            &format!("/api/terminals/{term_b_name}"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(term_status, StatusCode::NOT_FOUND);
+    }
+
+    // MountA's open room is still live (ping succeeds and /api/collaboration/rooms lists only MountA).
+    let (_, _, rooms_body) = live_http(&base, "GET", "/api/collaboration/rooms", &[], None).await;
+    let open_rooms: Value = serde_json::from_str(&rooms_body).unwrap();
+    let room_paths: Vec<&str> = open_rooms["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(room_paths, vec!["MountA/a.ipynb"]);
+    room_ws_a
+        .send(WsMsg::Ping(vec![1, 2].into()))
+        .await
+        .unwrap();
+
+    // Events socket received the mount-removed event (possibly after the write event from flush).
+    let removed_event = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(WsMsg::Text(t))) = events_ws.next().await {
+            let v: Value = serde_json::from_str(t.as_str()).unwrap();
+            if v["__schema__"] == ganymede_server::mounts::MOUNTS_SCHEMA && v["action"] == "removed"
+            {
+                return v;
+            }
+        }
+        panic!("events socket closed before mount-removed event");
+    })
+    .await
+    .expect("timed out waiting for mount-removed event");
+    assert_eq!(removed_event["name"], "MountB");
+    assert_eq!(removed_event["writable"], true);
+    assert!(removed_event.get("path").is_none());
+
+    let _ = stop_tx.send(()).await;
+    server.await.unwrap().unwrap();
+}
+
+/// Two independent multi-root server instances run concurrently on distinct
+/// loopback ports (`port = 0`) and share canonical-path `room_lock` protection
+/// when mounting the same physical directory under different mount names.
+#[cfg(not(target_os = "ios"))]
+#[tokio::test]
+async fn two_concurrent_multi_root_servers_run_side_by_side_and_share_room_locks() {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let shared = tempfile::tempdir().unwrap();
+    write_notebook(&shared.path().join("shared.ipynb"), Some("fake"), "x = 1");
+
+    let (base1, stop1, reg1, srv1) = start_live_multi_server(
+        vec![spec("Alpha", shared.path(), false)],
+        RoomLocks::RuntimeDir,
+    )
+    .await;
+    let (base2, stop2, _reg2, srv2) = start_live_multi_server(
+        vec![spec("Beta", shared.path(), false)],
+        RoomLocks::RuntimeDir,
+    )
+    .await;
+    assert_ne!(base1, base2);
+
+    let writable_on_srv2 = || async {
+        let (_, _, body) = live_http(
+            &base2,
+            "GET",
+            "/api/contents/Beta/shared.ipynb?content=0",
+            &[],
+            None,
+        )
+        .await;
+        let model: Value = serde_json::from_str(&body).unwrap();
+        model["writable"].as_bool().unwrap()
+    };
+    assert!(writable_on_srv2().await, "no room owns the file yet");
+
+    // Server 1 opens a collaboration room on Alpha/shared.ipynb, taking the canonical room lock.
+    let (_, _, s1_body) = live_http(
+        &base1,
+        "PUT",
+        "/api/collaboration/session/Alpha/shared.ipynb",
+        &[],
+        Some(&json!({"format": "json", "type": "notebook"})),
+    )
+    .await;
+    let session1: Value = serde_json::from_str(&s1_body).unwrap();
+    let ws1_url = format!(
+        "{}/api/collaboration/room/json:notebook:{}?sessionId={}&token={TOKEN}",
+        base1.replacen("http://", "ws://", 1),
+        session1["fileId"].as_str().unwrap(),
+        session1["sessionId"].as_str().unwrap()
+    );
+    let mut req1 = ws1_url.into_client_request().unwrap();
+    req1.headers_mut()
+        .insert(header::ORIGIN, base1.parse().unwrap());
+    let (mut room_ws1, _) = tokio_tungstenite::connect_async(req1).await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(5), room_ws1.next()).await;
+
+    // Server 2 sees Beta/shared.ipynb as read-only while Server 1's room owns it.
+    assert!(
+        !writable_on_srv2().await,
+        "server 2 must see shared.ipynb as read-only while server 1 holds the canonical lock"
+    );
+
+    // Server 1 unmounts Alpha -> releases the canonical room lock -> Server 2 sees writable again.
+    reg1.remove_mount("Alpha").await.unwrap();
+    assert!(
+        writable_on_srv2().await,
+        "server 2 must see shared.ipynb as writable once server 1 unmounts Alpha"
+    );
+
+    let _ = stop1.send(()).await;
+    let _ = stop2.send(()).await;
+    srv1.await.unwrap().unwrap();
+    srv2.await.unwrap().unwrap();
 }

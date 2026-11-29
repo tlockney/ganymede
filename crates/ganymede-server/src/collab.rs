@@ -70,7 +70,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 // The runtime's clock, so a test can pause it and let minutes of backoff pass.
@@ -145,6 +145,9 @@ pub(crate) struct MountCollab {
     /// Where a room keeps a copy of edits it would otherwise lose
     /// (`recovery.rs`); `None` in tests and embedding apps that set none.
     pub(crate) recovery: Option<recovery::Store>,
+    /// Set once this mount enters draining during runtime unmount so any
+    /// late `send_to_room` that already resolved it refuses to open a room.
+    pub(crate) unmounting: AtomicBool,
 }
 
 impl MountCollab {
@@ -171,6 +174,7 @@ impl MountCollab {
             move_lock: Arc::new(tokio::sync::RwLock::new(())),
             lookups: Arc::default(),
             recovery,
+            unmounting: AtomicBool::new(false),
         }
     }
 
@@ -188,6 +192,7 @@ impl MountCollab {
             move_lock: self.move_lock.clone(),
             lookups: self.lookups.clone(),
             recovery: self.recovery.clone(),
+            unmounting: AtomicBool::new(self.unmounting.load(Ordering::SeqCst)),
         }
     }
 
@@ -201,6 +206,7 @@ impl MountCollab {
             move_lock: self.move_lock.clone(),
             lookups: self.lookups.clone(),
             recovery: Some(recovery::Store::new(dir, self.root.as_deref())),
+            unmounting: AtomicBool::new(self.unmounting.load(Ordering::SeqCst)),
         }
     }
 
@@ -214,6 +220,7 @@ impl MountCollab {
             move_lock: self.move_lock.clone(),
             lookups: self.lookups.clone(),
             recovery: self.recovery.clone(),
+            unmounting: AtomicBool::new(self.unmounting.load(Ordering::SeqCst)),
         }
     }
 
@@ -251,6 +258,10 @@ enum Roots {
     Single(Arc<MountCollab>),
     Multi {
         mounts: std::sync::RwLock<HashMap<String, Arc<MountCollab>>>,
+        /// Mounts currently draining during runtime unmount: hidden from
+        /// public lookups while closing rooms flush and in-flight writes
+        /// restamp or write recovery copies.
+        draining: std::sync::RwLock<HashMap<String, Arc<MountCollab>>>,
         /// Cache from `file_id` -> owning mount name for fast UUID routing.
         id_index: Mutex<HashMap<String, String>>,
     },
@@ -331,6 +342,7 @@ impl Collab {
             session_id: uuid::Uuid::new_v4().to_string(),
             roots: Roots::Multi {
                 mounts: std::sync::RwLock::new(map),
+                draining: std::sync::RwLock::new(HashMap::new()),
                 id_index: Mutex::default(),
             },
             watcher: Watcher::new(),
@@ -437,6 +449,126 @@ impl Collab {
                 guard.get(first).map(|m| (m.clone(), rest.to_string()))
             }
         }
+    }
+
+    /// Resolve a virtual API path across active mounts, falling back to
+    /// currently draining mounts so in-flight writes and closing rooms can
+    /// restamp grants and write recovery copies during runtime unmount.
+    pub(crate) fn resolve_mount_or_draining(
+        &self,
+        path: &str,
+    ) -> Option<(Arc<MountCollab>, String)> {
+        let norm = normalize_api_path(path);
+        match &self.roots {
+            Roots::Single(m) => Some((m.clone(), norm)),
+            Roots::Multi {
+                mounts, draining, ..
+            } => {
+                if norm.is_empty() {
+                    return None;
+                }
+                let (first, rest) = norm.split_once('/').unwrap_or((&norm, ""));
+                if let Some(m) = mounts.read().expect("mounts").get(first) {
+                    return Some((m.clone(), rest.to_string()));
+                }
+                draining
+                    .read()
+                    .expect("draining")
+                    .get(first)
+                    .map(|m| (m.clone(), rest.to_string()))
+            }
+        }
+    }
+
+    /// Attach a new mount to a multi-root [`Collab`] at runtime, wiring the
+    /// server's shared write observer and recovery directory automatically.
+    pub(crate) fn add_mount(&self, mount: CollabMount) -> Result<(), String> {
+        let Roots::Multi { mounts, .. } = &self.roots else {
+            return Err("server is not in multi-root mode".into());
+        };
+        let name = mount.name.clone();
+        let entry = Arc::new(MountCollab::new(
+            mount.name,
+            mount.ids,
+            mount.root,
+            mount.configured_root,
+            self.write_observer.clone(),
+            self.recovery_dir.as_deref(),
+        ));
+        mounts.write().expect("mounts").insert(name, entry);
+        Ok(())
+    }
+
+    /// Roll back a mount entry that was registered in [`Collab`] before
+    /// publishing into `MultiRootContents` failed.
+    pub(crate) fn rollback_mount(&self, name: &str) {
+        if let Roots::Multi { mounts, .. } = &self.roots {
+            mounts.write().expect("mounts").remove(name);
+        }
+    }
+
+    /// Hide `name` from public [`Collab`] lookups and move it into the
+    /// internal draining slot so closing rooms and in-flight writes can finish
+    /// cleanly.
+    pub(crate) fn begin_remove_mount(&self, name: &str) -> Option<Arc<MountCollab>> {
+        let Roots::Multi {
+            mounts, draining, ..
+        } = &self.roots
+        else {
+            return None;
+        };
+        let removed = mounts.write().expect("mounts").remove(name)?;
+        removed.unmounting.store(true, Ordering::SeqCst);
+        draining
+            .write()
+            .expect("draining")
+            .insert(name.to_string(), removed.clone());
+        Some(removed)
+    }
+
+    /// Drop `name` from the internal draining slot and purge cached file ids
+    /// pointing to it once all rooms and in-flight writes have drained.
+    pub(crate) fn finish_remove_mount(&self, name: &str) {
+        if let Roots::Multi {
+            draining, id_index, ..
+        } = &self.roots
+        {
+            draining.write().expect("draining").remove(name);
+            id_index
+                .lock()
+                .expect("id_index")
+                .retain(|_, mount_name| mount_name != name);
+        }
+    }
+
+    /// Flush, close, and release watchers and locks for every open room under
+    /// `mount`, routing its final save through `draining_contents`. Rooms
+    /// belonging to other mounts are untouched.
+    pub(crate) async fn drain_mount_rooms(
+        &self,
+        mount: &str,
+        draining_contents: Arc<dyn Contents>,
+    ) {
+        let waits: Vec<_> = self
+            .rooms
+            .lock()
+            .expect("rooms")
+            .values()
+            .filter_map(|room| {
+                let (done, rx) = tokio::sync::oneshot::channel();
+                room.send(Cmd::Unmount {
+                    mount: mount.to_string(),
+                    contents: draining_contents.clone(),
+                    done,
+                })
+                .ok()
+                .map(|()| rx)
+            })
+            .collect();
+        futures::future::join_all(waits.into_iter().map(|rx| async move {
+            let _ = tokio::time::timeout(Duration::from_secs(15), rx).await;
+        }))
+        .await;
     }
 
     /// The owning mount name for `path` in multi-root mode (`None` in
@@ -551,7 +683,9 @@ impl Collab {
     async fn find_mount_by_file_id(&self, id: &str) -> Option<Arc<MountCollab>> {
         match &self.roots {
             Roots::Single(m) => Some(m.clone()),
-            Roots::Multi { mounts, id_index } => {
+            Roots::Multi {
+                mounts, id_index, ..
+            } => {
                 let cached = id_index.lock().expect("id_index").get(id).cloned();
                 if let Some(name) = cached {
                     let mount = mounts.read().expect("mounts").get(&name).cloned();
@@ -593,6 +727,15 @@ impl Collab {
 
     fn recovery_store_for(&self, path: &str) -> Option<(String, recovery::Store, String)> {
         let (mount, rel) = self.resolve_mount(path)?;
+        let store = mount.recovery.clone()?;
+        Some((mount.name.clone(), store, rel))
+    }
+
+    fn recovery_store_for_or_draining(
+        &self,
+        path: &str,
+    ) -> Option<(String, recovery::Store, String)> {
+        let (mount, rel) = self.resolve_mount_or_draining(path)?;
         let store = mount.recovery.clone()?;
         Some((mount.name.clone(), store, rel))
     }
@@ -859,7 +1002,7 @@ impl Collab {
     /// [`Collab::restamp`] after the write: `None`, no grant stands, so
     /// none is stamped; `Some(stamp)`, the stamp it is stored under.
     pub(crate) async fn check_for_write(&self, path: &str) -> Option<Option<String>> {
-        let (mount, rel) = self.resolve_mount(path)?;
+        let (mount, rel) = self.resolve_mount_or_draining(path)?;
         let stamps = mount.stamps.clone();
         mount
             .with_ids(move |ids| {
@@ -895,7 +1038,7 @@ impl Collab {
         path: &str,
         seen: &Option<Option<String>>,
     ) -> Result<(), String> {
-        let Some((mount, rel)) = self.resolve_mount(path) else {
+        let Some((mount, rel)) = self.resolve_mount_or_draining(path) else {
             return Ok(());
         };
         let seen = seen.clone();
@@ -923,7 +1066,7 @@ impl Collab {
     /// another process reading one of these grants between the write and
     /// [`Collab::restamp_others`] drops it, which fails safe.
     pub(crate) async fn check_others(&self, path: &str) -> Vec<ganymede_contents::Held> {
-        let Some((mount, rel)) = self.resolve_mount(path) else {
+        let Some((mount, rel)) = self.resolve_mount_or_draining(path) else {
             return Vec::new();
         };
         let Some(root) = mount.root.clone() else {
@@ -1380,6 +1523,16 @@ pub(crate) enum Cmd {
     With(Box<dyn FnOnce(&mut Room) -> ganymede_documents::Effects + Send>),
     /// Save now if there are unsaved edits; answered when done.
     Flush(tokio::sync::oneshot::Sender<()>),
+    /// Runtime unmount of `mount`: if this room belongs to `mount`, flush
+    /// dirty edits through `contents` (the mount's draining handle), close
+    /// clients, drop file watcher and room lock, and exit before replying on
+    /// `done`. Rooms on other mounts reply on `done` immediately and keep
+    /// running.
+    Unmount {
+        mount: String,
+        contents: Arc<dyn Contents>,
+        done: tokio::sync::oneshot::Sender<()>,
+    },
 }
 
 /// How a connection to a room is listed by [`Collab::list_rooms`].
@@ -2010,6 +2163,9 @@ async fn send_to_room(
         let id = file_id?;
         let mount = collab.find_mount_by_file_id(id).await?;
         let _no_rename = mount.move_lock.read().await;
+        if mount.unmounting.load(Ordering::SeqCst) {
+            return None;
+        }
         // The path is only known once looked up: register it, which waits
         // while a create claims a directory above it, and look again. A
         // path that is the same under the registration can't be one a
@@ -2722,6 +2878,45 @@ async fn run_room(
                         }
                         let _ = done.send(());
                     }
+                    Cmd::Unmount { mount, contents: drain_contents, done } => {
+                        let Some(d) = disk.as_mut() else {
+                            let _ = done.send(());
+                            continue;
+                        };
+                        if !is_under(&d.path, &mount) {
+                            let _ = done.send(());
+                            continue;
+                        }
+                        let status = if room.is_dirty() {
+                            save_room(drain_contents.as_ref(), &mut room, d, &clients, false).await
+                        } else {
+                            SaveStatus::Skipped
+                        };
+                        after_save(status, &mut last_edit, &mut save_failures);
+                        if room.is_dirty() || !d.lost.is_empty() {
+                            let reason = if room.is_read_only() {
+                                recovery::Reason::ReadOnly
+                            } else {
+                                recovery::Reason::SaveFailed
+                            };
+                            let kept = kept_before_closing(&mut room, d, &clients, &mut recovered_at, reason).await;
+                            if !kept || !keep_lost(&mut room, d, &clients).await {
+                                tracing::error!(room = %room_id, path = %d.path, "unmounting without a recovery copy of the room's unsaved edits");
+                            }
+                        }
+                        tracing::info!(room = %room_id, mount = %mount, path = %d.path, "mount unmounted; closing room");
+                        let reason = format!("Mount removed: {mount}");
+                        for out in clients.values() {
+                            out.send(Out::Close(4404, reason.clone()));
+                        }
+                        // Release OS directory watches and room lock files before
+                        // reporting completion to the unmounting caller.
+                        drop(watch.take());
+                        drop(lock.take());
+                        close_room(&collab, &room_id, &mut rx, 4404, &reason, &reason);
+                        let _ = done.send(());
+                        break;
+                    }
                 }
             }
             Some(()) = changed(&mut watch) => {
@@ -2987,7 +3182,7 @@ fn close_room(
                 out.send(Out::Close(code, reason.to_string()));
             }
             Cmd::Exec(cmd) => cmd.unavailable(exec_reason),
-            Cmd::Flush(done) => {
+            Cmd::Flush(done) | Cmd::Unmount { done, .. } => {
                 let _ = done.send(());
             }
             _ => {}
@@ -3239,7 +3434,7 @@ async fn keep_copy(
     let Some(collab) = disk.recovery.clone() else {
         return Ok(None);
     };
-    let Some((mount_name, store, rel)) = collab.recovery_store_for(&disk.path) else {
+    let Some((mount_name, store, rel)) = collab.recovery_store_for_or_draining(&disk.path) else {
         return Ok(None);
     };
     let (mut meta, pruned) =

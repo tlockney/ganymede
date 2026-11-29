@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -175,14 +176,94 @@ impl MountedRoot {
     }
 }
 
+#[derive(Debug)]
+struct MountTable {
+    /// Active mounts, sorted by name.
+    active: Vec<MountedRoot>,
+    /// Mounts currently draining during runtime unmount: hidden from public
+    /// dispatch while open rooms flush and in-flight writes finish.
+    draining: HashMap<String, MountedRoot>,
+}
+
 /// [`Contents`] router serving named filesystem mounts under a read-only
-/// virtual root `""`.
+/// virtual root `""`. Supports live runtime mount attach and draining detach
+/// while keeping public dispatch lock-free of I/O.
 #[derive(Debug, Clone)]
 pub struct MultiRootContents {
-    /// Active mounts, sorted by name.
-    mounts: Vec<MountedRoot>,
+    table: Arc<RwLock<MountTable>>,
+    /// Base filesystem options applied to every mount added at startup or runtime.
+    options: FsOptions,
     /// Deterministic RFC 3339 UTC timestamp for the synthetic virtual root.
     started_at: String,
+}
+
+fn build_mounted_root(m: ValidatedMount, options: &FsOptions) -> Result<MountedRoot> {
+    let mount_opts = FsOptions {
+        checkpoint_dir: options
+            .checkpoint_dir
+            .as_deref()
+            .map(|dir| mount_checkpoint_dir(dir, &m.root)),
+        allow_hidden: options.allow_hidden,
+        read_only: options.read_only || m.read_only,
+        notary: options.notary.clone(),
+    };
+    let contents = FsContents::new(&m.root, mount_opts)?;
+    let read_only = contents.options().read_only;
+    Ok(MountedRoot {
+        name: m.name,
+        root: m.root,
+        read_only,
+        contents,
+    })
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+fn validate_one_spec(spec: &MountSpec) -> Result<ValidatedMount> {
+    validate_mount_name(&spec.name)?;
+    let root = fs::canonicalize(&spec.path).map_err(|e| {
+        Error::BadRequest(format!(
+            "mount {:?} path {}: {e}",
+            spec.name,
+            spec.path.display()
+        ))
+    })?;
+    if !root.is_dir() {
+        return Err(Error::BadRequest(format!(
+            "mount {:?} path {} is not a directory",
+            spec.name,
+            root.display()
+        )));
+    }
+    Ok(ValidatedMount {
+        name: spec.name.clone(),
+        root,
+        read_only: spec.read_only,
+    })
+}
+
+fn check_mount_conflicts(candidate: &ValidatedMount, table: &MountTable) -> Result<()> {
+    let lower = candidate.name.to_lowercase();
+    for existing in table.active.iter().chain(table.draining.values()) {
+        if existing.name.to_lowercase() == lower {
+            return Err(Error::BadRequest(format!(
+                "mount name {:?} collides with {:?} (names must be unique case-insensitively)",
+                candidate.name, existing.name
+            )));
+        }
+        if paths_overlap(&candidate.root, &existing.root) {
+            return Err(Error::BadRequest(format!(
+                "mounts {:?} ({}) and {:?} ({}) overlap on disk",
+                candidate.name,
+                candidate.root.display(),
+                existing.name,
+                existing.root.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl MultiRootContents {
@@ -193,45 +274,105 @@ impl MultiRootContents {
     /// namespaced under `<checkpoint_dir>/<sha256(canonical_root)>/`.
     pub fn new(specs: &[MountSpec], options: FsOptions) -> Result<Self> {
         let validated = validate_mounts(specs)?;
-        let mut mounts = Vec::with_capacity(validated.len());
+        let mut active = Vec::with_capacity(validated.len());
         for m in validated {
-            let mount_opts = FsOptions {
-                checkpoint_dir: options
-                    .checkpoint_dir
-                    .as_deref()
-                    .map(|dir| mount_checkpoint_dir(dir, &m.root)),
-                allow_hidden: options.allow_hidden,
-                read_only: options.read_only || m.read_only,
-                notary: options.notary.clone(),
-            };
-            let contents = FsContents::new(&m.root, mount_opts)?;
-            let read_only = contents.options().read_only;
-            mounts.push(MountedRoot {
-                name: m.name,
-                root: m.root,
-                read_only,
-                contents,
-            });
+            active.push(build_mounted_root(m, &options)?);
         }
         Ok(Self {
-            mounts,
+            table: Arc::new(RwLock::new(MountTable {
+                active,
+                draining: HashMap::new(),
+            })),
+            options,
             started_at: format_time(SystemTime::now()),
         })
     }
 
-    /// Active mounts, sorted by name.
-    pub fn mounts(&self) -> &[MountedRoot] {
-        &self.mounts
+    /// Snapshot of active mounts, sorted by name.
+    pub fn mounts(&self) -> Vec<MountedRoot> {
+        self.table
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .clone()
     }
 
-    fn find_mount(&self, name: &str) -> Option<&MountedRoot> {
-        self.mounts.iter().find(|m| m.name == name)
+    /// Look up an active mount by exact name.
+    pub fn find_mount(&self, name: &str) -> Option<MountedRoot> {
+        self.table
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .iter()
+            .find(|m| m.name == name)
+            .cloned()
+    }
+
+    /// Validate `spec` against active and draining mounts without publishing
+    /// it yet: checks mount name syntax, canonicalizes `spec.path`, verifies
+    /// it is a directory, and checks case-insensitive uniqueness and canonical
+    /// non-overlap.
+    pub fn validate_new_mount(&self, spec: &MountSpec) -> Result<ValidatedMount> {
+        let validated = validate_one_spec(spec)?;
+        let table = self.table.read().unwrap_or_else(|e| e.into_inner());
+        check_mount_conflicts(&validated, &table)?;
+        Ok(validated)
+    }
+
+    /// Validate and attach a new mount at runtime. Rejects invalid names,
+    /// case-insensitive name collisions, non-directory paths, and canonical
+    /// path overlaps against both active and draining mounts.
+    pub fn add_mount(&self, spec: &MountSpec) -> Result<MountedRoot> {
+        let validated = validate_one_spec(spec)?;
+        let mut table = self.table.write().unwrap_or_else(|e| e.into_inner());
+        check_mount_conflicts(&validated, &table)?;
+        let mounted = build_mounted_root(validated, &self.options)?;
+        table.active.push(mounted.clone());
+        table.active.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(mounted)
+    }
+
+    /// Hide `name` from public dispatch immediately (new requests return
+    /// `404 NotFound`) while moving its handle into the internal draining table
+    /// so closing rooms can flush via [`Self::draining_contents`].
+    pub fn begin_remove_mount(&self, name: &str) -> Result<MountedRoot> {
+        let mut table = self.table.write().unwrap_or_else(|e| e.into_inner());
+        let Some(pos) = table.active.iter().position(|m| m.name == name) else {
+            return Err(Error::NotFound(name.to_string()));
+        };
+        let removed = table.active.remove(pos);
+        table.draining.insert(removed.name.clone(), removed.clone());
+        Ok(removed)
+    }
+
+    /// Drop the internal draining handle for `name` once all rooms, writes,
+    /// kernels, and terminals for that mount have finished draining.
+    pub fn finish_remove_mount(&self, name: &str) -> Option<MountedRoot> {
+        self.table
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .draining
+            .remove(name)
+    }
+
+    /// Return a prefixed [`Contents`] handle backed directly by a draining
+    /// mount's [`FsContents`], so closing rooms can flush dirty edits to disk
+    /// even after `name` is hidden from public requests.
+    pub fn draining_contents(&self, name: &str) -> Option<Arc<dyn Contents>> {
+        let mount = self
+            .table
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .draining
+            .get(name)
+            .cloned()?;
+        Some(Arc::new(DrainingMountContents(mount)))
     }
 
     /// Split a validated API path into `(mount, relative_path)` or return
     /// `None` for the virtual root `""`. Returns `NotFound` when the first
     /// segment does not match an active mount.
-    fn route<'a>(&'a self, api: &ApiPath) -> Result<Option<(&'a MountedRoot, String)>> {
+    fn route(&self, api: &ApiPath) -> Result<Option<(MountedRoot, String)>> {
         let Some((first, rest)) = api.components().split_first() else {
             return Ok(None);
         };
@@ -239,6 +380,129 @@ impl MultiRootContents {
             .find_mount(first)
             .ok_or_else(|| Error::NotFound(api.to_string()))?;
         Ok(Some((mount, rest.join("/"))))
+    }
+}
+
+/// Internal [`Contents`] adapter for flushing a single draining mount during
+/// runtime unmount. Routes only `<mount>/<rel>` paths into that mount's
+/// [`FsContents`] and re-prefixes returned models.
+struct DrainingMountContents(MountedRoot);
+
+impl DrainingMountContents {
+    fn route(&self, path: &str) -> Result<String> {
+        let api = ApiPath::parse(path)?;
+        let Some((first, rest)) = api.components().split_first() else {
+            return Err(Error::NotFound(api.to_string()));
+        };
+        if first != &self.0.name {
+            return Err(Error::NotFound(api.to_string()));
+        }
+        Ok(rest.join("/"))
+    }
+}
+
+#[async_trait]
+impl Contents for DrainingMountContents {
+    async fn get(&self, path: &str, options: GetOptions) -> Result<ContentsModel> {
+        let rel = self.route(path)?;
+        let model = self.0.contents.get(&rel, options).await?;
+        Ok(prefix_model(model, &self.0.name))
+    }
+
+    async fn open_file(&self, path: &str) -> Result<Option<OpenFile>> {
+        let rel = self.route(path)?;
+        if rel.is_empty() {
+            return Err(Error::BadRequest(format!(
+                "{} is a directory, not a file",
+                self.0.name
+            )));
+        }
+        self.0.contents.open_file(&rel).await
+    }
+
+    async fn save(&self, path: &str, request: SaveRequest) -> Result<ContentsModel> {
+        let rel = self.route(path)?;
+        if rel.is_empty() {
+            return Err(Error::Forbidden(format!(
+                "cannot modify mount root: {}",
+                self.0.name
+            )));
+        }
+        let model = self.0.contents.save(&rel, request).await?;
+        Ok(prefix_model(model, &self.0.name))
+    }
+
+    async fn delete(&self, path: &str) -> Result<()> {
+        let rel = self.route(path)?;
+        if rel.is_empty() {
+            return Err(Error::Forbidden(format!(
+                "cannot delete mount root: {}",
+                self.0.name
+            )));
+        }
+        self.0.contents.delete(&rel).await
+    }
+
+    async fn rename(&self, old_path: &str, new_path: &str) -> Result<ContentsModel> {
+        let old_rel = self.route(old_path)?;
+        let new_rel = self.route(new_path)?;
+        if old_rel.is_empty() || new_rel.is_empty() {
+            return Err(Error::Forbidden(format!(
+                "cannot rename mount root: {}",
+                self.0.name
+            )));
+        }
+        let model = self.0.contents.rename(&old_rel, &new_rel).await?;
+        Ok(prefix_model(model, &self.0.name))
+    }
+
+    async fn new_untitled(
+        &self,
+        parent_dir: &str,
+        kind: ContentType,
+        ext: Option<&str>,
+    ) -> Result<ContentsModel> {
+        let rel = self.route(parent_dir)?;
+        let model = self.0.contents.new_untitled(&rel, kind, ext).await?;
+        Ok(prefix_model(model, &self.0.name))
+    }
+
+    async fn copy(&self, from_path: &str, to_dir: Option<&str>) -> Result<ContentsModel> {
+        let from_rel = self.route(from_path)?;
+        let to_rel = match to_dir {
+            Some(d) => Some(self.route(d)?),
+            None => None,
+        };
+        let model = self.0.contents.copy(&from_rel, to_rel.as_deref()).await?;
+        Ok(prefix_model(model, &self.0.name))
+    }
+
+    async fn list_checkpoints(&self, path: &str) -> Result<Vec<Checkpoint>> {
+        let rel = self.route(path)?;
+        self.0.contents.list_checkpoints(&rel).await
+    }
+
+    async fn create_checkpoint(&self, path: &str) -> Result<Checkpoint> {
+        let rel = self.route(path)?;
+        self.0.contents.create_checkpoint(&rel).await
+    }
+
+    async fn restore_checkpoint(&self, path: &str, checkpoint_id: &str) -> Result<()> {
+        let rel = self.route(path)?;
+        self.0
+            .contents
+            .restore_checkpoint(&rel, checkpoint_id)
+            .await
+    }
+
+    async fn delete_checkpoint(&self, path: &str, checkpoint_id: &str) -> Result<()> {
+        let rel = self.route(path)?;
+        self.0.contents.delete_checkpoint(&rel, checkpoint_id).await
+    }
+
+    async fn trust(&self, path: &str) -> Result<()> {
+        let rel = self.route(path)?;
+        self.0.contents.trust(&rel).await
     }
 }
 
@@ -281,8 +545,9 @@ impl Contents for MultiRootContents {
                 )));
             }
             let (format, content) = if options.content {
-                let mut entries = Vec::with_capacity(self.mounts.len());
-                for mount in &self.mounts {
+                let active = self.mounts();
+                let mut entries = Vec::with_capacity(active.len());
+                for mount in &active {
                     match mount.contents.get("", GetOptions::default()).await {
                         Ok(model) => {
                             entries.push(serde_json::to_value(prefix_model(model, &mount.name))?);
@@ -991,5 +1256,86 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, Error::OutsideRoot(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn runtime_add_and_draining_remove_mounts() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let sub = a.path().join("nested");
+        fs::create_dir(&sub).unwrap();
+        fs::write(a.path().join("note.txt"), "v1").unwrap();
+
+        let multi =
+            MultiRootContents::new(&[spec("Alpha", a.path())], FsOptions::default()).unwrap();
+
+        // Reject case-insensitive collision and canonical overlap.
+        let err = multi.add_mount(&spec("alpha", b.path())).unwrap_err();
+        assert_eq!(err.status(), 400, "{err}");
+        let err = multi.add_mount(&spec("Nested", &sub)).unwrap_err();
+        assert_eq!(err.status(), 400, "{err}");
+
+        // Attach Beta at runtime (sorted alphabetically after Alpha).
+        let beta = multi
+            .add_mount(&MountSpec {
+                name: "Beta".into(),
+                path: b.path().into(),
+                read_only: true,
+            })
+            .unwrap();
+        assert!(beta.read_only());
+        assert_eq!(
+            multi
+                .mounts()
+                .iter()
+                .map(|m| m.name().to_string())
+                .collect::<Vec<_>>(),
+            vec!["Alpha", "Beta"]
+        );
+
+        // Begin removing Alpha: public dispatch immediately 404s while draining_contents
+        // still flushes to disk and blocks re-adding Alpha or an overlapping path.
+        let removed = multi.begin_remove_mount("Alpha").unwrap();
+        assert_eq!(removed.name(), "Alpha");
+        assert_eq!(
+            multi
+                .get("Alpha/note.txt", GetOptions::default())
+                .await
+                .unwrap_err()
+                .status(),
+            404
+        );
+        assert!(multi.add_mount(&spec("Alpha", a.path())).is_err());
+        assert!(multi.add_mount(&spec("Sub", &sub)).is_err());
+
+        let draining = multi.draining_contents("Alpha").expect("draining handle");
+        let saved = draining
+            .save("Alpha/note.txt", SaveRequest::text("flushed"))
+            .await
+            .unwrap();
+        assert_eq!(saved.path, "Alpha/note.txt");
+        assert_eq!(
+            fs::read_to_string(a.path().join("note.txt")).unwrap(),
+            "flushed"
+        );
+        assert_eq!(
+            draining
+                .get("Beta/other.txt", GetOptions::default())
+                .await
+                .unwrap_err()
+                .status(),
+            404
+        );
+
+        // Finishing removal drops the draining slot and lets Alpha be re-attached.
+        assert!(multi.finish_remove_mount("Alpha").is_some());
+        assert!(multi.draining_contents("Alpha").is_none());
+        assert!(multi.add_mount(&spec("Alpha", a.path())).is_ok());
+
+        // Removing an unknown mount fails with 404.
+        assert_eq!(
+            multi.begin_remove_mount("Missing").unwrap_err().status(),
+            404
+        );
     }
 }

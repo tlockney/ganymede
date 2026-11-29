@@ -1108,6 +1108,32 @@ impl KernelManager {
         .await;
     }
 
+    /// Shut down every running kernel rooted inside `canonical_root` (matching
+    /// its working directory) or associated with a notebook session under
+    /// `mount_name`, waiting for every matching kernel to exit before
+    /// returning. Kernels belonging to other mounts stay untouched.
+    pub async fn shutdown_for_mount(&self, mount_name: &str, canonical_root: &std::path::Path) {
+        let ids: Vec<String> =
+            self.core
+                .kernels
+                .read()
+                .unwrap()
+                .values()
+                .filter(|k| {
+                    let cwd_match = k.cwd.as_deref().is_some_and(|cwd| {
+                        cwd == canonical_root || cwd.starts_with(canonical_root)
+                    });
+                    let nb_match = k
+                        .notebook()
+                        .is_some_and(|nb| ganymede_contents::path_under(&nb, mount_name).is_some());
+                    cwd_match || nb_match
+                })
+                .map(|k| k.id.clone())
+                .collect();
+        let why = format!("because mount {mount_name:?} was removed");
+        futures::future::join_all(ids.iter().map(|id| self.shutdown_because(id, &why))).await;
+    }
+
     pub fn connections(&self) -> usize {
         self.core
             .kernels

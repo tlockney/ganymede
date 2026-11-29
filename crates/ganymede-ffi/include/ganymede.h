@@ -52,6 +52,40 @@ int ganymede_server_remove_machine(GanymedeServer *server, const char *id);
  * ganymede_string_free. NULL when server is NULL. Any thread. */
 char *ganymede_server_machines(const GanymedeServer *server);
 
+/* Attaches directory path under virtual mount name on a multi-root server
+ * (started with "mounts" in config_json). Validates name, case-insensitive
+ * uniqueness, directory existence, and canonical non-overlap against active
+ * and draining mounts. read_only nonzero mounts it read-only. Emits a mount
+ * event on /api/events/subscribe. Callers on iOS must start security-scoped
+ * access before calling this. Any thread.
+ * Returns 0, or nonzero on failure (including when the server is not in
+ * multi-root mode): then *error_out (if error_out is not NULL) is a message
+ * to free with ganymede_string_free. */
+int ganymede_server_add_mount(GanymedeServer *server, const char *name,
+                              const char *path, int read_only,
+                              char **error_out);
+
+/* Detaches mount name from a multi-root server without disturbing other
+ * mounts. Immediately hides it from public requests (404), flushes dirty
+ * rooms (writing a recovery copy if disk save fails), closes their
+ * websockets and file watchers, shuts down the mount's sessions, kernels and
+ * terminals and waits for them to exit, drains in-flight writes and notebook
+ * runs, and emits a mount event on /api/events/subscribe. Blocks until done
+ * so callers on iOS may safely stop security-scoped access once it returns;
+ * call it off the main thread when registered kernels need the main thread.
+ * Any thread.
+ * Returns 0, or nonzero on failure (not in multi-root mode, unknown mount):
+ * then *error_out (if error_out is not NULL) is a message to free with
+ * ganymede_string_free. */
+int ganymede_server_remove_mount(GanymedeServer *server, const char *name,
+                                 char **error_out);
+
+/* The mounts active now, sorted by name, as a JSON array of objects:
+ * [{"name": "...", "path": "...", "writable": true}, ...] (or [] in
+ * single-root mode or when none are mounted). Free it with
+ * ganymede_string_free. NULL when server is NULL. Any thread. */
+char *ganymede_server_mounts(const GanymedeServer *server);
+
 /* Called for a write of a file: path is the file's canonical absolute path
  * (links resolved; \\?\C:\... on Windows). before and after are its stamp
  * (size, modification time in ns and, on Unix, inode: the same as
