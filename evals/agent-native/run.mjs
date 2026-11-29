@@ -11,7 +11,8 @@
 //   - person.py, a room client that edits the same notebook as the
 //     scenario's steps say, interleaved with the agent's edits.
 // When the agent exits the person is stopped, the server stops (saving
-// the notebook), and the notebook it left is scored: file state only.
+// the notebook), and the run is scored from the notebook, the person's
+// log, and the agent's stream-json log.
 //
 // `ganymede` comes from GANYMEDE_BIN or PATH; CLAUDE_BIN and CLAUDE_ARGS
 // replace the claude command; EVAL_PYTHON is the Python with jupyter_ydoc,
@@ -218,7 +219,7 @@ async function runOne(scenario, run, out) {
     else if (noEvidence(log)) result.error = noEvidence(log);
     else if (!log2) result.error = "no log from the simulated person";
     else if (!log2.connected) result.error = `the simulated person couldn't connect: ${log2.error}`;
-    else result.score = score(scenario, readJson(path.join(out, `${run}.ipynb`)), log2);
+    else result.score = score(scenario, readJson(path.join(out, `${run}.ipynb`)), log2, log);
   } catch (e) {
     result.error = String(e.message ?? e);
   } finally {
@@ -261,10 +262,11 @@ export function rescore(out) {
     const nb = path.join(out, `${r.run}.ipynb`);
     const person = path.join(out, `${r.run}.person.json`);
     if (r.error || !scenario || !fs.existsSync(nb)) return { ...r, score: null };
-    const log = path.join(out, `${r.run}.log`);
-    const why = fs.existsSync(log) ? noEvidence(fs.readFileSync(log, "utf8")) : "no agent log";
+    const logPath = path.join(out, `${r.run}.log`);
+    const log = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : null;
+    const why = log !== null ? noEvidence(log) : "no agent log";
     if (why) return { ...r, error: why, score: null };
-    return { ...r, score: score(scenario, readJson(nb), fs.existsSync(person) ? readJson(person) : null) };
+    return { ...r, score: score(scenario, readJson(nb), fs.existsSync(person) ? readJson(person) : null, log) };
   });
   finish(results, out);
   return results;
