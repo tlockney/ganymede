@@ -335,12 +335,31 @@ mod tests {
     #[cfg(unix)]
     mod unix_tests {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
+        use std::process::{Command, Stdio};
 
         fn fake_shell(dir: &Path, name: &str, body: &str) -> PathBuf {
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Create and chmod the script inside a short-lived child process so
+            // the test binary never holds a writable fd to its inode; otherwise
+            // a concurrent `fork()` on another test thread can inherit the fd
+            // until `execve` and trigger Linux `ETXTBSY` (`os error 26`) (#1035).
+            let mut child = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(r#"cat > "$1" && chmod 755 "$1""#)
+                .arg("_")
+                .arg(&path)
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("spawn /bin/sh to write fake shell");
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
+                .unwrap();
+            let status = child.wait().expect("wait for fake shell writer");
+            assert!(status.success(), "failed to write fake shell: {status}");
             path
         }
 
