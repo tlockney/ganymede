@@ -3,21 +3,22 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { caseIssues } from "./cases.mjs";
 
 /** The git subcommands a review may run. Each rule is `git <sub>:*`; `-C`, `--git-dir` and `-c` before it don't match. */
 export const GIT_READ = ["log", "show", "diff", "status", "ls-files", "cat-file", "rev-parse", "merge-base", "ls-tree", "show-ref", "describe"];
 
 /**
- * The REST path of a case's issue, exactly. Its comments are not allowed
- * here: the `issue_read` tool serves them, only those written before the
- * case's head commit.
+ * The REST path of each allowed issue on a case (its main issue plus any
+ * `extraIssues`), exactly. Comments are not allowed here: the `issue_read`
+ * tool serves them, only those written before the case's head commit.
  */
-export const issuePaths = (c) => [`repos/${c.repo}/issues/${c.issue}`];
+export const issuePaths = (c) => caseIssues(c).map(({ repo, number }) => `repos/${repo}/issues/${number}`);
 
 /**
  * Allowed: reads inside the clone (the cwd), subagents and skills, read-only
- * git, and `gh api` for this case's issue only. `gh issue view` needs GraphQL,
- * which is not available to these sessions.
+ * git, and `gh api` for this case's allowed issues only. `gh issue view` needs
+ * GraphQL, which is not available to these sessions.
  */
 export function allowedTools(c) {
   return [

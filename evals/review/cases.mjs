@@ -30,7 +30,22 @@ export const LENSES = {
   concurrency: "concurrency and lifecycle",
 };
 
+export const REPO_RE = /^tlockney\/[\w.-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
+
+/** Every GitHub issue a case allows the reviewer to read: its main issue plus any extraIssues, deduplicated. */
+export function caseIssues(c) {
+  const out = [];
+  const seen = new Set();
+  for (const entry of [{ repo: c.repo, number: c.issue }, ...(c.extraIssues ?? [])]) {
+    if (!entry || typeof entry.repo !== "string" || !REPO_RE.test(entry.repo) || !Number.isInteger(entry.number) || entry.number <= 0) continue;
+    const key = `${entry.repo}#${entry.number}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ repo: entry.repo, number: entry.number });
+  }
+  return out;
+}
 
 /** Problems with one case object, as strings; empty when it is valid. */
 export function validateCase(c, file = "") {
@@ -40,13 +55,36 @@ export function validateCase(c, file = "") {
   if (p.length) return p;
   need(typeof c.id === "string" && /^[a-z0-9][a-z0-9-]*$/.test(c.id), "id must be lowercase letters, digits and dashes");
   if (file) need(c.id === path.basename(file, ".json"), `id ${c.id} must match the file name`);
-  need(typeof c.repo === "string" && /^tlockney\/[\w.-]+$/.test(c.repo), "repo must be tlockney/<name>");
+  need(typeof c.repo === "string" && REPO_RE.test(c.repo), "repo must be tlockney/<name>");
   need(Number.isInteger(c.pr) && c.pr > 0, "pr must be a positive integer");
   need(Number.isInteger(c.issue) && c.issue > 0, "issue must be a positive integer");
   need(typeof c.base === "string" && SHA.test(c.base), "base must be a full 40-hex sha");
   need(typeof c.head === "string" && SHA.test(c.head), "head must be a full 40-hex sha");
   need(c.base !== c.head, "base and head must differ");
   need(c.branch === undefined || (typeof c.branch === "string" && c.branch.length > 0), "branch, when given, must be a non-empty string");
+  need(c.prBody === undefined || (typeof c.prBody === "string" && c.prBody.trim().length > 0), "prBody, when given, must be a non-empty string");
+  if (c.extraIssues !== undefined) {
+    need(Array.isArray(c.extraIssues), "extraIssues, when given, must be an array");
+    if (Array.isArray(c.extraIssues)) {
+      const seen = new Set();
+      if (typeof c.repo === "string" && Number.isInteger(c.issue)) seen.add(`${c.repo}#${c.issue}`);
+      c.extraIssues.forEach((x, i) => {
+        const at = `extraIssues[${i}]`;
+        const obj = x && typeof x === "object" && !Array.isArray(x);
+        need(obj, `${at} must be an object`);
+        if (!obj) return;
+        const okRepo = typeof x.repo === "string" && REPO_RE.test(x.repo);
+        const okNum = Number.isInteger(x.number) && x.number > 0;
+        need(okRepo, `${at}.repo must be tlockney/<name>`);
+        need(okNum, `${at}.number must be a positive integer`);
+        if (okRepo && okNum) {
+          const key = `${x.repo}#${x.number}`;
+          need(!seen.has(key), `${at} duplicates ${key}`);
+          seen.add(key);
+        }
+      });
+    }
+  }
   need(KINDS.includes(c.kind), `kind must be one of ${KINDS.join(", ")}`);
   need(typeof c.notes === "string", "notes must be a string (may be empty)");
   need(Array.isArray(c.findings), "findings must be an array");
@@ -112,11 +150,12 @@ export function lensLine(lens) {
 /**
  * What a review run is given: the prompt file word for word, an optional
  * lens line, then the trailer the workflow adds (REPO and clone path,
- * BRANCH, ISSUE, DIFF) and nothing else.
+ * BRANCH, ISSUE, optional PR_BODY, DIFF) and nothing else.
  */
-export function assemblePrompt(promptText, { lens = null, repo, clone, branch, issue, diff }) {
+export function assemblePrompt(promptText, { lens = null, repo, clone, branch, issue, prBody = null, diff }) {
   const head = promptText.replace(/\n*$/, "\n");
   const extra = lens ? `\n${lensLine(lens)}\n` : "";
-  const trailer = `\nREPO: ${repo} (local clone: ${clone})\nBRANCH: ${branch}\nISSUE: ${issue}\nDIFF (git diff origin/main...HEAD):\n${diff}`;
+  const body = prBody ? `PR_BODY:\n${prBody.replace(/\n*$/, "\n")}` : "";
+  const trailer = `\nREPO: ${repo} (local clone: ${clone})\nBRANCH: ${branch}\nISSUE: ${issue}\n${body}DIFF (git diff origin/main...HEAD):\n${diff}`;
   return head + extra + trailer;
 }
