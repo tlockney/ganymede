@@ -322,16 +322,24 @@ impl MountRegistry {
         let _op = self.ops.lock().await;
         let live = self.live()?;
 
-        // 1. Transition to draining: hide publicly, retain internal handles.
-        let mounted = live
-            .multi
-            .begin_remove_mount(name)
-            .map_err(|e| e.to_string())?;
+        // 1. Transition to draining: mark unmounting first (so room ticks and
+        //    `file_gone` never mistake the upcoming 404 for an external delete
+        //    while public `Stamping` still sees the mount), then hide publicly
+        //    in `MultiRootContents`, then move `Collab` to its draining slot.
+        live.collab.mark_unmounting(name);
+        let mounted = match live.multi.begin_remove_mount(name) {
+            Ok(mounted) => mounted,
+            Err(e) => {
+                live.collab.clear_unmounting(name);
+                return Err(e.to_string());
+            }
+        };
         let collab_mount = live.collab.begin_remove_mount(name);
         if let Some(ref cm) = collab_mount {
-            // Barrier: wait for any in-flight `send_to_room` holding
-            // `move_lock.read()` to finish before we drain open rooms. Any
-            // task acquiring `move_lock.read()` afterwards sees `unmounting`.
+            // Barrier: wait for any in-flight `send_to_room`, `rename`,
+            // `delete`, `begin_create`, or `file_gone` holding `move_lock` to
+            // finish before we drain open rooms. Any task acquiring `move_lock`
+            // afterwards sees `unmounting`.
             let _barrier = cm.move_lock.write().await;
         }
 
@@ -341,27 +349,23 @@ impl MountRegistry {
             live.collab.drain_mount_rooms(name, draining_stamped).await;
         }
 
-        // 3. Stop sessions, kernels, and terminals belonging to this mount and
-        //    wait for child processes to exit so no OS directory FDs remain.
-        let sessions_to_delete: Vec<String> = live
-            .sessions
-            .list()
-            .into_iter()
-            .filter(|s| ganymede_contents::path_under(&s.path, name).is_some())
-            .map(|s| s.id)
-            .collect();
-        for sid in sessions_to_delete {
-            let _ = live.sessions.delete(&sid).await;
-        }
+        // 3. Wait for any in-flight session creates/updates targeting this
+        //    mount, then delete sessions and shut down kernels (waiting for
+        //    in-flight kernel launches targeting this mount) and terminals so
+        //    no OS directory FDs remain.
+        live.sessions.wait_in_flight_for_mount(name).await;
+        live.sessions.delete_for_mount(name).await;
         live.kernels.shutdown_for_mount(name, mounted.root()).await;
         if let Some(terminals) = &live.terminals {
             terminals.shutdown_under_root(mounted.root()).await;
         }
 
         // 4. Drain in-flight `run_notebook` tasks and `Stamping` writes, shut
-        //    down any kernel a racing task may have spawned during drain, then
-        //    release the draining handles.
+        //    down any session/kernel a racing task may have spawned during
+        //    drain, then release the draining handles.
         self.runs.wait_drained(name).await;
+        live.sessions.wait_in_flight_for_mount(name).await;
+        live.sessions.delete_for_mount(name).await;
         live.kernels.shutdown_for_mount(name, mounted.root()).await;
         if let Some(ref cm) = collab_mount {
             let _drained = cm.stamps.drain().await;
@@ -408,4 +412,172 @@ fn rewrite_server_info(live: &LiveMounts) {
         })
         .collect();
     info.rewrite_mounts(&infos);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server_info::ServerInfo;
+    use ganymede_api::{KernelManagerConfig, TransportFactory};
+    use ganymede_contents::FsOptions;
+    use ganymede_kernel_host::{
+        KernelTransport, Kernelspec, KernelspecSource, LaunchOptions, LaunchedKernel, Provisioner,
+    };
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::time::Duration;
+
+    struct EmptySpecs;
+    impl KernelspecSource for EmptySpecs {
+        fn list(&self) -> ganymede_kernel_host::Result<Vec<Kernelspec>> {
+            Ok(Vec::new())
+        }
+        fn get(&self, name: &str) -> ganymede_kernel_host::Result<Kernelspec> {
+            Err(ganymede_kernel_host::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                name.to_string(),
+            )))
+        }
+    }
+
+    struct UnusedProvisioner;
+    #[async_trait::async_trait]
+    impl Provisioner for UnusedProvisioner {
+        async fn launch(
+            &self,
+            _: &Kernelspec,
+            _: LaunchOptions,
+        ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+            Err(ganymede_kernel_host::Error::Io(std::io::Error::other(
+                "unused",
+            )))
+        }
+    }
+
+    struct UnusedTransports;
+    #[async_trait::async_trait]
+    impl TransportFactory for UnusedTransports {
+        async fn connect(
+            &self,
+            _: &LaunchedKernel,
+        ) -> ganymede_kernel_host::Result<KernelTransport> {
+            Err(ganymede_kernel_host::Error::Io(std::io::Error::other(
+                "unused",
+            )))
+        }
+    }
+
+    #[tokio::test]
+    async fn mount_registry_rewrites_server_info_and_drains_stamping_writes() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let a_canon = a.path().canonicalize().unwrap();
+        let b_canon = b.path().canonicalize().unwrap();
+
+        let multi = Arc::new(
+            MultiRootContents::new(
+                &[MountSpec {
+                    name: "MountA".into(),
+                    path: a.path().to_path_buf(),
+                    read_only: false,
+                }],
+                FsOptions::default(),
+            )
+            .unwrap(),
+        );
+        let collab = Arc::new(Collab::new_multi(vec![CollabMount {
+            name: "MountA".into(),
+            ids: FileIds::in_memory(),
+            root: Some(a_canon.clone()),
+            configured_root: Some(a.path().to_path_buf()),
+        }]));
+        let kernels = Arc::new(KernelManager::new(
+            Arc::new(EmptySpecs),
+            Arc::new(UnusedProvisioner),
+            Arc::new(UnusedTransports),
+            KernelManagerConfig {
+                root_dir: a_canon.clone(),
+                ..Default::default()
+            },
+        ));
+        let sessions = Arc::new(SessionManager::new(kernels.clone()));
+        let initial_mounts = [MountInfo {
+            name: "MountA",
+            path: &a_canon,
+        }];
+        let info_files = Arc::new(ServerInfoFiles::write(
+            runtime.path(),
+            &ServerInfo {
+                ip: "127.0.0.1",
+                addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8888),
+                base_url: "/",
+                token: Some("tok"),
+                root_dir: None,
+                mounts: Some(&initial_mounts),
+                page: "",
+                kernel_providers_socket: None,
+            },
+        ));
+        let info_path = runtime
+            .path()
+            .join(format!("jpserver-{}.json", std::process::id()));
+
+        let registry = Arc::new(MountRegistry::new());
+        registry.bind_multi_root(LiveMounts {
+            multi: multi.clone(),
+            collab: collab.clone(),
+            sessions,
+            kernels,
+            terminals: None,
+            info_files: Some(Arc::downgrade(&info_files)),
+            file_ids: Arc::new(|_| FileIds::in_memory()),
+            handle: tokio::runtime::Handle::current(),
+        });
+
+        let read_info = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&info_path).unwrap()).unwrap()
+        };
+        assert_eq!(read_info()["mounts"].as_array().unwrap().len(), 1);
+
+        // Attach MountB -> jpserver-<pid>.json updated atomically with both mounts.
+        registry
+            .add_mount(MountSpec {
+                name: "MountB".into(),
+                path: b.path().to_path_buf(),
+                read_only: false,
+            })
+            .await
+            .unwrap();
+        let after_add = read_info();
+        let mounts_after_add = after_add["mounts"].as_array().unwrap();
+        assert_eq!(mounts_after_add.len(), 2, "{after_add}");
+        assert_eq!(mounts_after_add[1]["name"], "MountB");
+        assert_eq!(
+            mounts_after_add[1]["path"],
+            b_canon.to_string_lossy().as_ref()
+        );
+
+        // Hold an in-flight Stamping write on MountB while remove_mount runs.
+        let (mount_b, _) = collab.resolve_mount("MountB/b.ipynb").unwrap();
+        let writing = mount_b.stamps.begin_write(&["b.ipynb"]).await;
+        let reg = registry.clone();
+        let mut remove_task = tokio::spawn(async move { reg.remove_mount("MountB").await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut remove_task)
+                .await
+                .is_err(),
+            "remove_mount must wait for in-flight Stamping writes to drain"
+        );
+        drop(writing);
+        tokio::time::timeout(Duration::from_secs(5), remove_task)
+            .await
+            .expect("remove_mount did not finish after Stamping write drained")
+            .unwrap()
+            .unwrap();
+
+        let after_remove = read_info();
+        let mounts_after_remove = after_remove["mounts"].as_array().unwrap();
+        assert_eq!(mounts_after_remove.len(), 1, "{after_remove}");
+        assert_eq!(mounts_after_remove[0]["name"], "MountA");
+    }
 }

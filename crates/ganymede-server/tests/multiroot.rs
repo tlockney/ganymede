@@ -2696,3 +2696,266 @@ async fn two_concurrent_multi_root_servers_run_side_by_side_and_share_room_locks
     srv1.await.unwrap().unwrap();
     srv2.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn remove_mount_drains_in_flight_run_and_races_with_session_and_kernel_launches() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct LaunchGate {
+        target_root: Mutex<PathBuf>,
+        entered_count: AtomicUsize,
+        entered: tokio::sync::Notify,
+        released: AtomicBool,
+        release: tokio::sync::Notify,
+    }
+
+    impl LaunchGate {
+        fn new(root: PathBuf) -> Arc<Self> {
+            Arc::new(Self {
+                target_root: Mutex::new(root),
+                entered_count: AtomicUsize::new(0),
+                entered: tokio::sync::Notify::new(),
+                released: AtomicBool::new(false),
+                release: tokio::sync::Notify::new(),
+            })
+        }
+
+        fn reset(&self, root: PathBuf) {
+            *self.target_root.lock().unwrap() = root;
+            self.entered_count.store(0, Ordering::SeqCst);
+            self.released.store(false, Ordering::SeqCst);
+        }
+
+        async fn wait_entered(&self, expected: usize) {
+            loop {
+                let notified = self.entered.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.entered_count.load(Ordering::SeqCst) >= expected {
+                    return;
+                }
+                notified.await;
+            }
+        }
+
+        fn release_all(&self) {
+            self.released.store(true, Ordering::SeqCst);
+            self.release.notify_waiters();
+        }
+    }
+
+    struct GatedProvisioner(Arc<LaunchGate>);
+    #[async_trait]
+    impl Provisioner for GatedProvisioner {
+        async fn launch(
+            &self,
+            spec: &Kernelspec,
+            opts: LaunchOptions,
+        ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+            let matches = {
+                let target = self.0.target_root.lock().unwrap().clone();
+                opts.cwd
+                    .as_deref()
+                    .is_some_and(|cwd| cwd == target || cwd.starts_with(&target))
+            };
+            if matches {
+                self.0.entered_count.fetch_add(1, Ordering::SeqCst);
+                self.0.entered.notify_waiters();
+                loop {
+                    let notified = self.0.release.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if self.0.released.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    notified.await;
+                }
+            }
+            FakeProvisioner.launch(spec, opts).await
+        }
+    }
+
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let c = tempfile::tempdir().unwrap();
+    write_notebook(&a.path().join("a.ipynb"), Some("fake"), "mount_a_initial");
+    write_notebook(&b.path().join("b.ipynb"), Some("fake"), "mount_b_initial");
+    write_notebook(&c.path().join("c.ipynb"), Some("fake"), "mount_c_initial");
+
+    let b_canon = b.path().canonicalize().unwrap();
+    let c_canon = c.path().canonicalize().unwrap();
+    let gate = LaunchGate::new(b_canon);
+
+    let scratch = tempfile::tempdir().unwrap().keep();
+    let fake_spec = Kernelspec {
+        name: "fake".into(),
+        resource_dir: scratch.clone(),
+        gateway: false,
+        argv: vec!["fake".into()],
+        display_name: "Fake".into(),
+        language: "fake".into(),
+        interrupt_mode: ganymede_kernel_host::InterruptMode::Message,
+        env: Default::default(),
+        metadata: Default::default(),
+        extra: Default::default(),
+    };
+    let cfg = Config {
+        port: 0,
+        token: Some(TOKEN.into()),
+        mounts: Some(vec![
+            spec("MountA", a.path(), false),
+            spec("MountB", b.path(), false),
+            spec("MountC", c.path(), false),
+        ]),
+        cookie_secret_file: Some(scratch.join("cookie-secret")),
+        config_dir: Some(scratch.join("config")),
+        notary_dir: Some(scratch.join("notary")),
+        kernel_restart_limit: 0,
+        ..Default::default()
+    };
+    let registry = Arc::new(ganymede_server::mounts::MountRegistry::new());
+    let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(4);
+    let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+    let startup = Startup {
+        on_listening: Some(Box::new(move |url: &str| {
+            let _ = url_tx.send(url.to_string());
+        })),
+        stop: Some(stop_rx),
+        room_locks: RoomLocks::Off,
+        kernelspecs: Some(Arc::new(StaticKernelspecs(vec![fake_spec]))),
+        provisioner: Some(Arc::new(GatedProvisioner(gate.clone()))),
+        transports: Some(Arc::new(FakeTransports)),
+        mounts: Some(registry.clone()),
+        ..Default::default()
+    };
+    let server = tokio::spawn(run_with(cfg, startup));
+    let full_url = tokio::time::timeout(Duration::from_secs(10), url_rx)
+        .await
+        .expect("server did not start listening")
+        .unwrap();
+    let base = full_url
+        .split('?')
+        .next()
+        .unwrap()
+        .trim_end_matches('/')
+        .to_string();
+
+    // Keep an active session + kernel in MountA that must survive both unmounts.
+    let (sa_status, _, sa_body) = live_http(
+        &base,
+        "POST",
+        "/api/sessions",
+        &[],
+        Some(&json!({"path": "MountA/a.ipynb", "type": "notebook", "kernel": {"name": "fake"}})),
+    )
+    .await;
+    assert_eq!(sa_status, StatusCode::CREATED, "{sa_body}");
+    let s_a: Value = serde_json::from_str(&sa_body).unwrap();
+
+    // 1. Start an in-flight POST /api/sessions with a leading-slash path AND an
+    //    in-flight POST /api/kernels targeting MountB; both pause inside launch().
+    let base_sess = base.clone();
+    let sess_req = tokio::spawn(async move {
+        live_http(
+            &base_sess,
+            "POST",
+            "/api/sessions",
+            &[],
+            Some(
+                &json!({"path": "/MountB/b.ipynb", "type": "notebook", "kernel": {"name": "fake"}}),
+            ),
+        )
+        .await
+    });
+    let base_kern = base.clone();
+    let kern_req = tokio::spawn(async move {
+        live_http(
+            &base_kern,
+            "POST",
+            "/api/kernels",
+            &[],
+            Some(&json!({"name": "fake", "path": "MountB"})),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), gate.wait_entered(2))
+        .await
+        .expect("expected both MountB launches to enter provisioner");
+
+    let reg_b = registry.clone();
+    let mut remove_b = tokio::spawn(async move { reg_b.remove_mount("MountB").await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut remove_b)
+            .await
+            .is_err(),
+        "remove_mount must wait for in-flight session/kernel launches targeting MountB"
+    );
+
+    gate.release_all();
+    tokio::time::timeout(Duration::from_secs(5), remove_b)
+        .await
+        .expect("remove_mount(MountB) did not finish after launches completed")
+        .unwrap()
+        .unwrap();
+    let _ = sess_req.await;
+    let _ = kern_req.await;
+
+    // Neither the racing session (even with leading slash) nor the racing kernel
+    // may survive remove_mount("MountB"); MountA's session & kernel stay alive.
+    let (_, _, sess_list_raw) = live_http(&base, "GET", "/api/sessions", &[], None).await;
+    let sess_list: Vec<Value> = serde_json::from_str(&sess_list_raw).unwrap();
+    assert_eq!(sess_list.len(), 1, "leaked MountB session: {sess_list_raw}");
+    assert_eq!(sess_list[0]["id"], s_a["id"]);
+
+    let (_, _, kern_list_raw) = live_http(&base, "GET", "/api/kernels", &[], None).await;
+    let kern_list: Vec<Value> = serde_json::from_str(&kern_list_raw).unwrap();
+    assert_eq!(kern_list.len(), 1, "leaked MountB kernel: {kern_list_raw}");
+    assert_eq!(kern_list[0]["id"], s_a["kernel"]["id"]);
+
+    // 2. Start an in-flight POST /api/notebooks/run on MountC and verify
+    //    remove_mount("MountC") waits for the run to drain and leaves no kernel.
+    gate.reset(c_canon);
+    let base_run = base.clone();
+    let run_req = tokio::spawn(async move {
+        live_http(
+            &base_run,
+            "POST",
+            "/api/notebooks/run",
+            &[],
+            Some(&json!({"path": "MountC/c.ipynb", "kernel": "fake"})),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), gate.wait_entered(1))
+        .await
+        .expect("expected MountC run_notebook launch to enter provisioner");
+
+    let reg_c = registry.clone();
+    let mut remove_c = tokio::spawn(async move { reg_c.remove_mount("MountC").await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut remove_c)
+            .await
+            .is_err(),
+        "remove_mount must wait for in-flight POST /api/notebooks/run on MountC"
+    );
+
+    gate.release_all();
+    tokio::time::timeout(Duration::from_secs(5), remove_c)
+        .await
+        .expect("remove_mount(MountC) did not finish after run_notebook drained")
+        .unwrap()
+        .unwrap();
+    let _ = run_req.await;
+
+    let (_, _, kern_after_c_raw) = live_http(&base, "GET", "/api/kernels", &[], None).await;
+    let kern_after_c: Vec<Value> = serde_json::from_str(&kern_after_c_raw).unwrap();
+    assert_eq!(
+        kern_after_c.len(),
+        1,
+        "leaked MountC run_notebook kernel: {kern_after_c_raw}"
+    );
+    assert_eq!(kern_after_c[0]["id"], s_a["kernel"]["id"]);
+
+    let _ = stop_tx.send(()).await;
+    server.await.unwrap().unwrap();
+}

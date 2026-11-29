@@ -151,6 +151,11 @@ impl TerminalManager {
         if !Self::supported() {
             return Err(Error::Unsupported);
         }
+        let shell = self.shell();
+        // Hold the map while resolving the root and spawning so two requests
+        // can't take one name and `shutdown_under_root` cannot race with a
+        // launch whose mount is being removed (#1013).
+        let mut terms = self.inner.terminals.lock().unwrap();
         let ResolvedTerminalRoot { cwd, server_root } = match &self.inner.config.root_resolver {
             Some(resolver) => resolver.resolve(cwd)?,
             None => ResolvedTerminalRoot {
@@ -158,9 +163,6 @@ impl TerminalManager {
                 server_root: self.inner.config.root_dir.clone(),
             },
         };
-        let shell = self.shell();
-        // Hold the map while spawning so two requests can't take one name.
-        let mut terms = self.inner.terminals.lock().unwrap();
         let name = match name.filter(|n| !n.is_empty()) {
             Some(n) => {
                 if n.contains('/') || n.chars().any(char::is_control) {
@@ -1003,6 +1005,61 @@ mod tests {
                 "JUPYTER_SERVER_ROOT leaked fallback root: {out:?}"
             );
             m.delete(&model.name).unwrap();
+        }
+
+        #[tokio::test]
+        async fn shutdown_under_root_kills_matching_and_awaits_child_exit() {
+            struct MapResolver {
+                roots: std::collections::HashMap<String, PathBuf>,
+            }
+            impl TerminalRootResolver for MapResolver {
+                fn resolve(&self, cwd: Option<&str>) -> Result<ResolvedTerminalRoot> {
+                    let key = cwd.unwrap_or("");
+                    let root = self
+                        .roots
+                        .get(key)
+                        .ok_or_else(|| Error::BadRequest(key.to_string()))?;
+                    Ok(ResolvedTerminalRoot {
+                        cwd: root.clone(),
+                        server_root: root.clone(),
+                    })
+                }
+            }
+
+            let a = tempfile::tempdir().unwrap();
+            let b = tempfile::tempdir().unwrap();
+            let a_canon = a.path().canonicalize().unwrap();
+            let b_canon = b.path().canonicalize().unwrap();
+            let mut roots = std::collections::HashMap::new();
+            roots.insert("A".into(), a_canon.clone());
+            roots.insert("B".into(), b_canon.clone());
+
+            let m = TerminalManager::new(TerminalConfig {
+                shell: vec!["/bin/sh".into()],
+                root_dir: a_canon.clone(),
+                root_resolver: Some(Arc::new(MapResolver { roots })),
+            });
+            let term_a = m.create(Some("a".into()), Some("A")).unwrap();
+            let term_b = m.create(Some("b".into()), Some("B")).unwrap();
+            let exited_a = m.find(&term_a.name).unwrap().exited.subscribe();
+            let exited_b = m.find(&term_b.name).unwrap().exited.subscribe();
+
+            assert!(!*exited_b.borrow(), "terminal B should still be running");
+            m.shutdown_under_root(&b_canon).await;
+
+            assert!(
+                *exited_b.borrow(),
+                "shutdown_under_root must wait for child process exit before returning"
+            );
+            assert!(
+                m.get(&term_b.name).is_err(),
+                "terminal B should be removed from registry"
+            );
+            assert!(
+                !*exited_a.borrow() && m.get(&term_a.name).is_ok(),
+                "terminal A in another root must stay alive"
+            );
+            m.delete(&term_a.name).unwrap();
         }
     }
 }

@@ -507,6 +507,51 @@ impl Collab {
         }
     }
 
+    /// Mark `name` as unmounting *before* hiding it from `MultiRootContents` so
+    /// room poll/debounce ticks and `file_gone` immediately treat `404` on this
+    /// mount as an unmount in progress rather than an external deletion, while
+    /// leaving `name` in `mounts` until `MultiRootContents` hides it so public
+    /// `Stamping` writes still acquire stamps.
+    pub(crate) fn mark_unmounting(&self, name: &str) {
+        if let Roots::Multi { mounts, .. } = &self.roots {
+            if let Some(m) = mounts.read().expect("mounts").get(name) {
+                m.unmounting.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Undo [`Self::mark_unmounting`] if hiding the mount in `MultiRootContents`
+    /// returned an error.
+    pub(crate) fn clear_unmounting(&self, name: &str) {
+        if let Roots::Multi { mounts, .. } = &self.roots {
+            if let Some(m) = mounts.read().expect("mounts").get(name) {
+                m.unmounting.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// True when `path` belongs to a multi-root mount that is currently
+    /// unmounting or draining.
+    pub(crate) fn is_mount_draining(&self, path: &str) -> bool {
+        let Roots::Multi {
+            mounts, draining, ..
+        } = &self.roots
+        else {
+            return false;
+        };
+        let norm = normalize_api_path(path);
+        if norm.is_empty() {
+            return false;
+        }
+        let (first, _) = norm.split_once('/').unwrap_or((&norm, ""));
+        if let Some(m) = mounts.read().expect("mounts").get(first) {
+            if m.unmounting.load(Ordering::SeqCst) {
+                return true;
+            }
+        }
+        draining.read().expect("draining").contains_key(first)
+    }
+
     /// Hide `name` from public [`Collab`] lookups and move it into the
     /// internal draining slot so closing rooms and in-flight writes can finish
     /// cleanly.
@@ -1257,9 +1302,11 @@ impl Collab {
                 if collab.room_in_use(&path).await {
                     return Ok(DeleteIf::InUse);
                 }
-                let now = collab.resolve_mount(&path).and_then(|(mount, rel)| {
-                    ganymede_contents::fileid::api_file_stamp(mount.root.as_deref()?, &rel)
-                });
+                let now = collab
+                    .resolve_mount_or_draining(&path)
+                    .and_then(|(mount, rel)| {
+                        ganymede_contents::fileid::api_file_stamp(mount.root.as_deref()?, &rel)
+                    });
                 if now.as_deref() != Some(stamp.as_str()) {
                     return Ok(DeleteIf::Changed);
                 }
@@ -1371,9 +1418,10 @@ impl Collab {
     /// `old` (a file or directory) was renamed to `new` through the
     /// contents API: ids follow, and open rooms take the new path.
     pub async fn moved(&self, old: &str, new: &str) {
-        if let (Some((old_mount, old_rel)), Some((new_mount, new_rel))) =
-            (self.resolve_mount(old), self.resolve_mount(new))
-        {
+        if let (Some((old_mount, old_rel)), Some((new_mount, new_rel))) = (
+            self.resolve_mount_or_draining(old),
+            self.resolve_mount_or_draining(new),
+        ) {
             if Arc::ptr_eq(&old_mount, &new_mount) {
                 old_mount
                     .with_ids(move |ids| ids.moved(&old_rel, &new_rel))
@@ -1392,9 +1440,10 @@ impl Collab {
     /// with their grants. The stamp of a file doesn't change with its
     /// path, so they need no restamp.
     async fn moved_in_other_roots(&self, old: &str, new: &str) {
-        let (Some((old_mount, old_rel)), Some((new_mount, new_rel))) =
-            (self.resolve_mount(old), self.resolve_mount(new))
-        else {
+        let (Some((old_mount, old_rel)), Some((new_mount, new_rel))) = (
+            self.resolve_mount_or_draining(old),
+            self.resolve_mount_or_draining(new),
+        ) else {
             return;
         };
         if !Arc::ptr_eq(&old_mount, &new_mount) {
@@ -1414,7 +1463,7 @@ impl Collab {
     /// that other roots above it hold under it go too, as
     /// [`Collab::moved_in_other_roots`] moves them.
     async fn removed_in_other_roots(&self, path: &str) {
-        let Some((mount, rel)) = self.resolve_mount(path) else {
+        let Some((mount, rel)) = self.resolve_mount_or_draining(path) else {
             return;
         };
         let Some(abs) = mount.abs_path(&rel) else {
@@ -1457,7 +1506,7 @@ impl Collab {
     /// `path` (a file or directory) was deleted through the contents
     /// API: its ids go, and rooms on it close their clients.
     pub async fn removed(&self, path: &str) {
-        if let Some((mount, rel)) = self.resolve_mount(path) {
+        if let Some((mount, rel)) = self.resolve_mount_or_draining(path) {
             mount.with_ids(move |ids| ids.removed(&rel)).await;
         }
         let rooms = self.rooms.lock().expect("rooms");
@@ -2929,6 +2978,12 @@ async fn run_room(
                     if clients.is_empty() && next.is_none() && retire(&collab, &room_id, &mut rx, &mut lock) { break }
                     continue;
                 };
+                // While this room's mount is unmounting/draining, wait for
+                // `Cmd::Unmount` to flush through the draining handle instead
+                // of hitting 404 on the hidden public contents (#1013).
+                if collab.is_mount_draining(&d.path) {
+                    continue;
+                }
                 if lock_retry && last_lock_try.elapsed() >= POLL_INTERVAL {
                     last_lock_try = Instant::now();
                     // A room writable without the lock may find another
@@ -2982,6 +3037,9 @@ async fn run_room(
                     // Why the room closes with edits the file doesn't have.
                     let mut closing = None;
                     if room.is_dirty() && save_failures > 0 {
+                        if collab.is_mount_draining(&d.path) {
+                            continue;
+                        }
                         let gone = matches!(
                             contents.get(&d.path, GetOptions::default()).await,
                             Err(ganymede_contents::Error::NotFound(_)
@@ -3398,11 +3456,23 @@ async fn poll(
 /// later at the path gets a new id and room instead of joining this one.
 /// True when it did; the room's own [`Cmd::Removed`] is then queued.
 async fn file_gone(collab: &Collab, contents: &dyn Contents, path: &str) -> bool {
+    if collab.is_mount_draining(path) {
+        return false;
+    }
     let _deleting = collab.begin_move_for(path).await;
+    if collab.is_mount_draining(path) {
+        return false;
+    }
     let gone = matches!(
         contents.get(path, GetOptions::default()).await,
         Err(ganymede_contents::Error::NotFound(_) | ganymede_contents::Error::Hidden(_))
     );
+    // Re-check after `contents.get`: `remove_mount` marks the mount unmounting
+    // before hiding it from `MultiRootContents`, so any 404 caused by an
+    // unmount observes `is_mount_draining == true` here (#1013).
+    if gone && collab.is_mount_draining(path) {
+        return false;
+    }
     if gone {
         tracing::info!(
             path,
@@ -6570,5 +6640,300 @@ mod multi_root_tests {
         // MountB's room stays untouched.
         let nb_b = collab.open_notebook("MountB/b.ipynb").await.unwrap();
         assert_eq!(nb_b.cells[0].source().map(|s| s.as_str()), Some("beta"));
+    }
+
+    #[tokio::test]
+    async fn unmount_writes_recovery_copy_on_dirty_save_failure() {
+        struct FailSave(Arc<dyn Contents>);
+        #[async_trait::async_trait]
+        impl Contents for FailSave {
+            async fn get(
+                &self,
+                path: &str,
+                options: GetOptions,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                self.0.get(path, options).await
+            }
+            async fn save(
+                &self,
+                _path: &str,
+                _request: ganymede_contents::SaveRequest,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                Err(ganymede_contents::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated read-only failure",
+                )))
+            }
+            async fn delete(&self, path: &str) -> ganymede_contents::Result<()> {
+                self.0.delete(path).await
+            }
+            async fn rename(
+                &self,
+                old_path: &str,
+                new_path: &str,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                self.0.rename(old_path, new_path).await
+            }
+            async fn new_untitled(
+                &self,
+                parent_dir: &str,
+                kind: ganymede_contents::ContentType,
+                ext: Option<&str>,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                self.0.new_untitled(parent_dir, kind, ext).await
+            }
+            async fn copy(
+                &self,
+                from_path: &str,
+                to_dir: Option<&str>,
+            ) -> ganymede_contents::Result<ganymede_contents::ContentsModel> {
+                self.0.copy(from_path, to_dir).await
+            }
+            async fn list_checkpoints(
+                &self,
+                path: &str,
+            ) -> ganymede_contents::Result<Vec<ganymede_contents::Checkpoint>> {
+                self.0.list_checkpoints(path).await
+            }
+            async fn create_checkpoint(
+                &self,
+                path: &str,
+            ) -> ganymede_contents::Result<ganymede_contents::Checkpoint> {
+                self.0.create_checkpoint(path).await
+            }
+            async fn restore_checkpoint(
+                &self,
+                path: &str,
+                checkpoint_id: &str,
+            ) -> ganymede_contents::Result<()> {
+                self.0.restore_checkpoint(path, checkpoint_id).await
+            }
+            async fn delete_checkpoint(
+                &self,
+                path: &str,
+                checkpoint_id: &str,
+            ) -> ganymede_contents::Result<()> {
+                self.0.delete_checkpoint(path, checkpoint_id).await
+            }
+        }
+
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let rec = tempfile::tempdir().unwrap();
+        std::fs::write(a.path().join("a.ipynb"), NB_A).unwrap();
+        std::fs::write(b.path().join("b.ipynb"), NB_B).unwrap();
+
+        let a_canon = a.path().canonicalize().unwrap();
+        let b_canon = b.path().canonicalize().unwrap();
+        let collab = Arc::new(
+            Collab::new_multi(vec![
+                CollabMount {
+                    name: "MountA".into(),
+                    ids: FileIds::in_memory(),
+                    root: Some(a_canon),
+                    configured_root: Some(a.path().to_path_buf()),
+                },
+                CollabMount {
+                    name: "MountB".into(),
+                    ids: FileIds::in_memory(),
+                    root: Some(b_canon.clone()),
+                    configured_root: Some(b.path().to_path_buf()),
+                },
+            ])
+            .with_recovery_dir(rec.path().to_path_buf()),
+        );
+        let multi = Arc::new(
+            MultiRootContents::new(
+                &[
+                    MountSpec {
+                        name: "MountA".into(),
+                        path: a.path().to_path_buf(),
+                        read_only: false,
+                    },
+                    MountSpec {
+                        name: "MountB".into(),
+                        path: b.path().to_path_buf(),
+                        read_only: false,
+                    },
+                ],
+                FsOptions::default(),
+            )
+            .unwrap(),
+        );
+        let contents = collab.stamping(multi.clone());
+        let room_b = notebook_room_id(&collab, &contents, "MountB/b.ipynb")
+            .await
+            .unwrap();
+        let _hold_b = hold_notebook(&collab, &contents, &room_b, Listing::Person)
+            .await
+            .unwrap();
+
+        // Dirty the room via an in-memory edit before autosave fires.
+        let tx = collab
+            .rooms
+            .lock()
+            .expect("rooms")
+            .get(&room_b)
+            .cloned()
+            .unwrap();
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        tx.send(Cmd::With(Box::new(move |room: &mut Room| {
+            let ((), fx) = room.edit(|txn, roots| {
+                assert!(crate::room_ops::set_source(
+                    txn,
+                    roots,
+                    "cell-b",
+                    "unsaved_recovery_marker",
+                    "test"
+                ));
+            });
+            let _ = ack_tx.send(());
+            fx
+        })))
+        .unwrap();
+        ack_rx.await.unwrap();
+
+        collab.mark_unmounting("MountB");
+        multi.begin_remove_mount("MountB").unwrap();
+        let _ = collab.begin_remove_mount("MountB");
+        let draining_fail: Arc<dyn Contents> =
+            Arc::new(FailSave(multi.draining_contents("MountB").unwrap()));
+        collab.drain_mount_rooms("MountB", draining_fail).await;
+
+        let store = recovery::Store::new(rec.path(), Some(&b_canon));
+        let copies = recovery::list(&store, "b.ipynb").unwrap();
+        assert_eq!(
+            copies.len(),
+            1,
+            "expected recovery copy on failed unmount save"
+        );
+        assert_eq!(copies[0].reason, "save_failed");
+        let body =
+            std::fs::read_to_string(store.dir.join(format!("{}.ipynb", copies[0].id))).unwrap();
+        assert!(
+            body.contains("unsaved_recovery_marker"),
+            "recovery copy missing unsaved edit: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn file_gone_ignores_unmounting_mount_and_preserves_dirty_flush() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        std::fs::write(a.path().join("a.ipynb"), NB_A).unwrap();
+        std::fs::write(b.path().join("b.ipynb"), NB_B).unwrap();
+
+        let a_canon = a.path().canonicalize().unwrap();
+        let b_canon = b.path().canonicalize().unwrap();
+        let collab = Arc::new(Collab::new_multi(vec![
+            CollabMount {
+                name: "MountA".into(),
+                ids: FileIds::in_memory(),
+                root: Some(a_canon),
+                configured_root: Some(a.path().to_path_buf()),
+            },
+            CollabMount {
+                name: "MountB".into(),
+                ids: FileIds::in_memory(),
+                root: Some(b_canon),
+                configured_root: Some(b.path().to_path_buf()),
+            },
+        ]));
+        let multi = Arc::new(
+            MultiRootContents::new(
+                &[
+                    MountSpec {
+                        name: "MountA".into(),
+                        path: a.path().to_path_buf(),
+                        read_only: false,
+                    },
+                    MountSpec {
+                        name: "MountB".into(),
+                        path: b.path().to_path_buf(),
+                        read_only: false,
+                    },
+                ],
+                FsOptions::default(),
+            )
+            .unwrap(),
+        );
+        let contents = collab.stamping(multi.clone());
+        let room_b = notebook_room_id(&collab, &contents, "MountB/b.ipynb")
+            .await
+            .unwrap();
+        let _hold_b = hold_notebook(&collab, &contents, &room_b, Listing::Person)
+            .await
+            .unwrap();
+        let tx = collab
+            .rooms
+            .lock()
+            .expect("rooms")
+            .get(&room_b)
+            .cloned()
+            .unwrap();
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        tx.send(Cmd::With(Box::new(move |room: &mut Room| {
+            let ((), fx) = room.edit(|txn, roots| {
+                assert!(crate::room_ops::set_source(
+                    txn,
+                    roots,
+                    "cell-b",
+                    "survived_unmount_file_gone_check",
+                    "test"
+                ));
+            });
+            let _ = ack_tx.send(());
+            fx
+        })))
+        .unwrap();
+        ack_rx.await.unwrap();
+
+        // Hide MountB just as `remove_mount` does before `Cmd::Unmount` arrives.
+        collab.mark_unmounting("MountB");
+        multi.begin_remove_mount("MountB").unwrap();
+        let _ = collab.begin_remove_mount("MountB");
+
+        assert!(
+            !file_gone(&collab, contents.as_ref(), "MountB/b.ipynb").await,
+            "file_gone must not treat a draining mount's 404 as external deletion"
+        );
+        assert_eq!(
+            collab.open_rooms(),
+            1,
+            "dirty room must stay open for Cmd::Unmount"
+        );
+
+        let draining = collab.stamping_draining(multi.draining_contents("MountB").unwrap());
+        collab.drain_mount_rooms("MountB", draining).await;
+        let on_disk = std::fs::read_to_string(b.path().join("b.ipynb")).unwrap();
+        assert!(
+            on_disk.contains("survived_unmount_file_gone_check"),
+            "dirty room edit lost before Cmd::Unmount: {on_disk}"
+        );
+    }
+
+    #[tokio::test]
+    async fn draining_mount_still_updates_file_ids_on_moved_and_removed() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let (collab, _) = multi_fixture(a.path(), b.path(), None);
+
+        let (id_a, _) = collab.index("MountB/a.ipynb").await;
+        let (id_b, _) = collab.index("MountB/b.ipynb").await;
+        let mount_b = collab.begin_remove_mount("MountB").unwrap();
+
+        collab.moved("MountB/a.ipynb", "MountB/renamed.ipynb").await;
+        collab.removed("MountB/b.ipynb").await;
+
+        assert_eq!(
+            mount_b
+                .with_ids(|ids| ids.get("renamed.ipynb"))
+                .await
+                .as_deref(),
+            Some(id_a.as_str())
+        );
+        assert_eq!(mount_b.with_ids(|ids| ids.get("a.ipynb")).await, None);
+        assert_eq!(mount_b.with_ids(|ids| ids.get("b.ipynb")).await, None);
+        assert_eq!(mount_b.with_ids(move |ids| ids.path(&id_b)).await, None);
     }
 }

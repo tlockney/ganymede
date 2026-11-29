@@ -3,7 +3,9 @@
 use crate::{ApiError, KernelManager, NotebookRef, Result, SessionModel};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::Notify;
 
 #[derive(Debug, Clone)]
 struct Session {
@@ -47,6 +49,64 @@ pub struct SessionPatch {
     pub kernel: Option<KernelRef>,
 }
 
+#[derive(Default)]
+struct InFlightSessions {
+    next_id: AtomicU64,
+    active: Mutex<Vec<(u64, Vec<String>)>>,
+    changed: Notify,
+}
+
+struct InFlightSessionGuard {
+    tracker: Arc<InFlightSessions>,
+    id: u64,
+}
+
+impl InFlightSessions {
+    fn enter(self: &Arc<Self>, paths: Vec<String>) -> InFlightSessionGuard {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, paths));
+        InFlightSessionGuard {
+            tracker: self.clone(),
+            id,
+        }
+    }
+
+    async fn wait_for_mount(&self, mount_name: &str) {
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let matching = {
+                let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+                active.iter().any(|(_, paths)| {
+                    paths.iter().any(|p| {
+                        let norm = ganymede_contents::normalize_api_path(p);
+                        ganymede_contents::path_under(&norm, mount_name).is_some()
+                    })
+                })
+            };
+            if !matching {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl Drop for InFlightSessionGuard {
+    fn drop(&mut self) {
+        self.tracker
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(id, _)| *id != self.id);
+        self.tracker.changed.notify_waiters();
+    }
+}
+
 pub struct SessionManager {
     kernels: Arc<KernelManager>,
     sessions: RwLock<HashMap<String, Session>>,
@@ -55,6 +115,7 @@ pub struct SessionManager {
     /// the other's session (#430). Per path, so a slow start (a gateway
     /// that takes its time) holds up only its own notebook.
     path_locks: PathLocks,
+    in_flight: Arc<InFlightSessions>,
 }
 
 type PathLocks = std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
@@ -103,6 +164,32 @@ impl SessionManager {
             kernels,
             sessions: RwLock::new(HashMap::new()),
             path_locks: Default::default(),
+            in_flight: Arc::default(),
+        }
+    }
+
+    /// Wait for any in-flight `create` or `update` targeting a path under
+    /// `mount_name` to finish inserting or updating before detaching the mount.
+    pub async fn wait_in_flight_for_mount(&self, mount_name: &str) {
+        self.in_flight.wait_for_mount(mount_name).await;
+    }
+
+    /// Delete every session whose normalized path lies under `mount_name`,
+    /// shutting down its kernel.
+    pub async fn delete_for_mount(&self, mount_name: &str) {
+        let ids: Vec<String> = self
+            .sessions
+            .read()
+            .unwrap()
+            .values()
+            .filter(|s| {
+                let norm = ganymede_contents::normalize_api_path(&s.path);
+                ganymede_contents::path_under(&norm, mount_name).is_some()
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for id in ids {
+            let _ = self.delete(&id).await;
         }
     }
 
@@ -184,6 +271,7 @@ impl SessionManager {
     /// when one for the path existed, including one another caller made
     /// while this one waited for the path).
     pub async fn create_reporting(&self, req: SessionCreate) -> Result<(SessionModel, bool)> {
+        let _in_flight = self.in_flight.enter(vec![req.path.clone()]);
         let find = || {
             self.sessions
                 .read()
@@ -253,6 +341,11 @@ impl SessionManager {
                 .ok_or_else(|| ApiError::not_found(format!("session {id}")))
         };
         let path = current()?.path;
+        let mut tracked_paths = vec![path.clone()];
+        if let Some(ref next_path) = patch.path {
+            tracked_paths.push(next_path.clone());
+        }
+        let _in_flight = self.in_flight.enter(tracked_paths);
         let changing = PathGuard::lock(&self.path_locks, &path).await;
         let mut s = current()?;
         let renamed = patch.path.is_some() || patch.name.is_some();
