@@ -20,6 +20,13 @@ struct FolderSidebar: View {
     var place: Place = .thisDevice
     /// The machine's name for words about it, when the window is a machine's.
     var machineName: String?
+    /// Configured start folder relative to the server's root (#827).
+    var startFolder: String? = nil
+    /// Missing start folder notice shown above the tree (#827).
+    var notice: String? = nil
+    var onDismissNotice: () -> Void = {}
+    var onChangeFolder: (URL) -> Void = { _ in }
+    var onMissingStartFolder: (URL, String) -> Void = { _, _ in }
     var page: PageModel?
     var onOpenNotebook: (String) -> Void = { _ in }
     var onNewNotebook: (String) -> Void = { _ in }
@@ -49,8 +56,21 @@ struct FolderSidebar: View {
                 Text(machineName.map { "“\($0)” is offline. Reconnecting…" } ?? "The machine is offline. Reconnecting…")
                     .foregroundStyle(SidebarCaption()).font(.caption)
             }
-            Section(folder.lastPathComponent.isEmpty ? (place.isMachine ? "/" : folder.path) : folder.lastPathComponent) {
-                FolderContents(folder: folder, source: source, actions: actions, generation: generation)
+            if let notice {
+                StartFolderNoticeRow(message: notice, dismiss: onDismissNotice)
+            }
+            Section {
+                FolderContents(
+                    folder: folder, source: source, actions: actions, generation: generation,
+                    onError: handleRootError(_:)
+                )
+            } header: {
+                FilesSectionHeader(
+                    title: MachineFolder.sectionTitle(for: folder, in: place, showFullLocalPath: true),
+                    parent: MachineFolder.parentFolder(of: folder, in: place),
+                    preserveCase: place.isMachine,
+                    onGoUp: onChangeFolder
+                )
             }
         }
         .listStyle(.sidebar)
@@ -98,6 +118,17 @@ struct FolderSidebar: View {
     }
 
     private var canChange: Bool { FileChanges.allowed(place: place, reachable: reachable, busy: busy) }
+
+    /// Falls back to the machine root when the configured start folder is
+    /// missing on the server (#827).
+    private func handleRootError(_ error: Error) -> Bool {
+        guard let fallback = MachineFolder.fallbackIfMissingStartFolder(
+            error: error, folder: folder, startFolder: startFolder,
+            place: place, machineName: machineName
+        ) else { return false }
+        onMissingStartFolder(fallback.root, fallback.notice)
+        return true
+    }
 
     /// A file operation's error, in words for a machine's window.
     private func show(_ error: Error) {
@@ -324,6 +355,7 @@ private struct FolderContents: View {
     let source: any FileSource
     let actions: FolderActions
     let generation: Int
+    var onError: ((Error) -> Bool)? = nil
     @State private var entries: [FolderEntry] = []
     @State private var error: String?
 
@@ -394,6 +426,10 @@ private struct FolderContents: View {
                 Text("No files").foregroundStyle(SidebarCaption())
             }
         }
+        .onChange(of: folder) {
+            entries = []
+            error = nil
+        }
         .task(id: "\(folder.absoluteString)#\(generation)") { await load() }
     }
 
@@ -408,6 +444,7 @@ private struct FolderContents: View {
             actions.listed(listed, folder)
         } catch {
             guard !Task.isCancelled else { return }
+            if onError?(error) == true { return }
             self.error = FileSourceError.message(error, place: actions.place, machineName: actions.machineName)
         }
     }
@@ -1182,7 +1219,9 @@ struct NewCommands: View {
 
     /// What New Tab and New Window open: the front window's own place.
     private var newTarget: WindowTarget {
-        model.routeLocalTarget(WindowTarget.newTab(place: scope?.place, folder: folder, root: model.root))
+        model.routeLocalTarget(WindowTarget.newTab(
+            place: scope?.place, folder: folder, root: model.root,
+            startFolder: scope.flatMap { model.startFolder(for: $0.place) }))
     }
 
     var body: some View {

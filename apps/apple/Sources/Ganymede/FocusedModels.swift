@@ -15,6 +15,8 @@ extension FocusedValues {
     #if os(iOS)
     /// The iPad's scene's place, for the commands of this device's own (#758).
     @Entry var iPadPlace: Place?
+    /// The iPad's scene's current server folder, for File › New Notebook (#827).
+    @Entry var iPadServerFolder: String?
     #endif
 }
 

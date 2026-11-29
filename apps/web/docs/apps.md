@@ -1233,6 +1233,20 @@ with only SSH stays in Settings for shells.
   independent, so one can show the Mac mini while another shows this Mac.
   On the iPad and iPhone the scene shows one place at a time: the
   machine's sidebar has the switcher back to this device.
+- **Start folder.** A remote with a server URL has an optional **Start
+  folder** in Settings > Remotes (Edit), naming a folder relative to the
+  server's root; leave it empty for the server root. Opening that
+  machine starts its Files tab at that folder on Mac, iPad and iPhone,
+  and you can still step up to parent folders and back to `/` from the
+  back button next to the section title. If the folder is missing or not
+  a directory on the server, the app falls back to `/` and shows a
+  notice saying the start folder wasn't found.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where a machine always opens at the server root
+  > and has no Start folder setting.
+
 - **This Mac's own server.** A remote whose server is this Mac's own
   Ganymede — the app's bundled `ganymede serve`, started by hand or in the
   background — is listed with the machines and wears a "This Mac" badge,

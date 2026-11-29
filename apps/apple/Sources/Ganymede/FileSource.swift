@@ -108,6 +108,73 @@ enum FileSourceError: LocalizedError, Equatable {
         let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
         return isNotMounted((json?["message"] as? String) ?? String(decoding: body, as: UTF8.self))
     }
+
+    /// Whether `error` indicates a requested folder doesn't exist (or is not a
+    /// directory) on the server, as opposed to offline/auth/mount failures (#827).
+    static func isMissingFolder(_ error: Error) -> Bool {
+        guard let sourceError = error as? FileSourceError else { return false }
+        switch sourceError {
+        case .server(let status, let message):
+            return status == 404 && !isNotMounted(message)
+        case .badResponse(let what):
+            return what == "a folder listing"
+        default:
+            return false
+        }
+    }
+}
+
+/// Pure helpers for a connected machine's Files folder navigation and
+/// missing-start-folder fallback (#827).
+enum MachineFolder {
+    /// The parent folder for "go up" navigation in the Files tab: non-nil
+    /// only for a remote machine (`place.isMachine && !place.isLocalPlace`)
+    /// when `folder` is inside a subfolder (`FolderEntry.serverPath(folder)`
+    /// is non-empty). At the machine's root `/`, returns nil.
+    static func parentFolder(of folder: URL, in place: Place) -> URL? {
+        guard place.isMachine, !place.isLocalPlace else { return nil }
+        guard !FolderEntry.serverPath(folder).isEmpty else { return nil }
+        let parent = FolderEntry.parent(of: folder)
+        return parent == folder ? nil : parent
+    }
+
+    /// Title shown in the Files section header.
+    static func sectionTitle(for folder: URL, in place: Place, showFullLocalPath: Bool) -> String {
+        if place.isMachine {
+            return FolderEntry.serverPath(folder).isEmpty ? "/" : folder.lastPathComponent
+        }
+        if folder.lastPathComponent.isEmpty {
+            return showFullLocalPath ? folder.path : "/"
+        }
+        return folder.lastPathComponent
+    }
+
+    /// Human-readable notice when a machine's configured start folder does
+    /// not exist on the server and the Files tab falls back to the root.
+    static func missingStartFolderNotice(startFolder: String, machineName: String?) -> String {
+        if let name = machineName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return "Start folder “\(startFolder)” wasn’t found on \(name) — showing the root folder."
+        }
+        return "Start folder “\(startFolder)” wasn’t found — showing the root folder."
+    }
+
+    /// If `error` means the machine's configured `startFolder` is missing on
+    /// the server (or isn't a directory) while listing that exact folder,
+    /// returns the machine root URL to fall back to and the notice to display.
+    static func fallbackIfMissingStartFolder(
+        error: Error,
+        folder: URL,
+        startFolder: String?,
+        place: Place,
+        machineName: String?
+    ) -> (root: URL, notice: String)? {
+        guard place.isMachine, !place.isLocalPlace, let id = place.machineID else { return nil }
+        guard let configured = startFolder.flatMap(Remote.startFolderSetting), !configured.isEmpty else { return nil }
+        guard FolderEntry.serverPath(folder) == configured else { return nil }
+        guard FileSourceError.isMissingFolder(error) else { return nil }
+        guard let root = FolderEntry.machineURL(id, path: "") else { return nil }
+        return (root, missingStartFolderNotice(startFolder: configured, machineName: machineName))
+    }
 }
 
 /// Which file operations a machine's sidebar allows (#753).

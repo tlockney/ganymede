@@ -17,6 +17,11 @@ struct NavigatorSidebar: View {
     /// The window's bottom panel, for terminals the foot's menu opens (a
     /// machine's window has one too, #858).
     var panel: PanelController?
+    /// Missing start folder notice shown in Files (#827).
+    var startFolderNotice: String? = nil
+    var onDismissStartFolderNotice: () -> Void = {}
+    var onChangeFolder: (URL) -> Void = { _ in }
+    var onMissingStartFolder: (URL, String) -> Void = { _, _ in }
     /// Shows the window's sidebar column (#879): its keys bring it back
     /// when the window has it hidden, or an area fills over it.
     var showSidebar: () -> Void = {}
@@ -43,7 +48,8 @@ struct NavigatorSidebar: View {
                     entries: model.places, current: place, reachability: .shared
                 ) { picked in
                     if picked != place,
-                       let target = WindowTarget.root(of: picked, device: model.root) {
+                       let target = WindowTarget.root(
+                           of: picked, device: model.root, startFolder: model.startFolder(for: picked)) {
                         WorkspaceTabs.openTarget(target) { openWindow(value: $0) }
                     }
                 }
@@ -75,6 +81,11 @@ struct NavigatorSidebar: View {
                 FolderSidebar(
                     folder: folder, source: source, place: place,
                     machineName: place.machineID.flatMap(model.machineName(_:)),
+                    startFolder: model.startFolder(for: place),
+                    notice: startFolderNotice,
+                    onDismissNotice: onDismissStartFolderNotice,
+                    onChangeFolder: onChangeFolder,
+                    onMissingStartFolder: onMissingStartFolder,
                     page: page,
                     onOpenNotebook: onOpenNotebook,
                     onNewNotebook: onNewNotebook,

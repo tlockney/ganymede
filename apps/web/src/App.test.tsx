@@ -3380,3 +3380,31 @@ describe('App server update notice (#826)', () => {
     expect(updateCalls).toHaveLength(0);
   });
 });
+
+describe('remote start folder (#827)', () => {
+  it('updates the empty-state folder and URL via set-dir in native chrome', async () => {
+    history.replaceState(null, '', '/?kernels=server&chrome=native&dir=%2Fwork%2Fmissing');
+    const newUntitled = vi.fn(async (opts?: { path?: string }) =>
+      entry({
+        name: 'Untitled.ipynb',
+        path: opts?.path ? `${opts.path}/Untitled.ipynb` : 'Untitled.ipynb',
+        type: 'notebook',
+      }),
+    );
+    const fake = fakeServices({ '': [] });
+    fake.contents.newUntitled = newUntitled;
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' }),
+    );
+    render(<App />);
+    await screen.findByRole('button', { name: 'New Notebook' });
+
+    expect(await window.ganymede!.command('set-dir', '')).toBe(true);
+    await waitFor(() => expect(window.location.search).not.toContain('dir='));
+    await userEvent.click(screen.getByRole('button', { name: 'New Notebook' }));
+    await waitFor(() => expect(newUntitled).toHaveBeenCalledWith({ type: 'notebook', path: '' }));
+
+    expect(await window.ganymede!.command('set-dir', '/projects/sub/')).toBe(true);
+    await waitFor(() => expect(window.location.search).toContain('dir=projects%2Fsub'));
+  });
+});

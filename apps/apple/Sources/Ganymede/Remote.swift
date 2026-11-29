@@ -18,6 +18,10 @@ struct Remote: Codable, Identifiable, Hashable {
     /// and a machine's notebook can be written by other people and agents
     /// there, so its calls leave this device only when the person said so.
     var usesDevice: Bool?
+    /// Optional start folder for a connected machine's Files tab (#827),
+    /// relative to the server's root (contents API path). Nil means the
+    /// server's root; an older saved remote has no key and decodes as nil.
+    var startFolder: String?
 
     /// Whether the name goes to this machine's rooms: on unless the
     /// setting says off.
@@ -27,6 +31,11 @@ struct Remote: Codable, Identifiable, Hashable {
     /// the setting says so.
     var letsNotebooksUseDevice: Bool { usesDevice ?? false }
 
+    /// The normalized relative start folder path (`nil` for root or unset).
+    var resolvedStartFolder: String? {
+        startFolder.flatMap(Self.startFolderSetting)
+    }
+
     /// The saved form of the editor's toggle: on stays nil, as a remote
     /// saved by an older build is; off is `false` (#842).
     static func sharesNameSetting(_ on: Bool) -> Bool? { on ? nil : false }
@@ -35,6 +44,35 @@ struct Remote: Codable, Identifiable, Hashable {
     /// remote saved by an older build has no key and means off; off stays
     /// nil.
     static func usesDeviceSetting(_ on: Bool) -> Bool? { on ? true : nil }
+
+    /// Whether `raw` can be saved as a start folder (#827): empty (meaning
+    /// the server's root) or a relative contents-API path with no `.`, `..`,
+    /// or `\` segments.
+    static func isValidStartFolder(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if trimmed.contains("\\") { return false }
+        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: true)
+        return !segments.contains { FolderEntry.isDotSegment(String($0)) }
+    }
+
+    /// Normalizes a start folder input for saving (#827): trims whitespace
+    /// and outer slashes, collapses empty or `/` into nil (server root),
+    /// and returns nil when invalid.
+    static func startFolderSetting(_ raw: String) -> String? {
+        guard isValidStartFolder(raw) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: true)
+        let clean = segments.joined(separator: "/")
+        return clean.isEmpty ? nil : clean
+    }
+
+    /// The configured start folder of `place` in `remotes` (#827), or nil
+    /// when unset or the place isn't a remote with a server.
+    static func startFolder(for place: Place, in remotes: [Remote]) -> String? {
+        guard let id = place.machineID else { return nil }
+        return remotes.first { $0.id.uuidString == id && $0.hasServer }?.resolvedStartFolder
+    }
 
     /// Whether a window of `place` gets the person's name (#842): this
     /// device always; a machine when the remote with its id and a server
@@ -116,14 +154,15 @@ struct Remote: Codable, Identifiable, Hashable {
         specs.remote.map { served.describing(chosen)?.title ?? $0.name }
     }
 
-    /// Whether the remote can be saved: a valid http(s) server URL, SSH
-    /// with a host, or both.
+    /// Whether the remote can be saved: a valid http(s) server URL (with a
+    /// valid start folder, if set), SSH with a host, or both.
     var isValid: Bool {
         if let ssh {
             if ssh.host.trimmingCharacters(in: .whitespaces).isEmpty { return false }
             if let port = ssh.port, !(1...65535).contains(port) { return false }
         }
         if serverURL.trimmingCharacters(in: .whitespaces).isEmpty { return ssh != nil }
+        guard Self.isValidStartFolder(startFolder ?? "") else { return false }
         return ServerEndpoint(string: serverURL, token: "") != nil
     }
 }

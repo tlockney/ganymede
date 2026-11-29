@@ -213,6 +213,8 @@ struct RemoteEditor: View {
     @State private var sharesName: Bool
     /// Whether this machine's notebooks may use this device (#877).
     @State private var usesDevice: Bool
+    /// Optional path relative to the server's root for the Files tab (#827).
+    @State private var startFolder: String
     #if os(macOS)
     /// Other devices on the tailnet, to fill in the URL (ganymede#816).
     @State private var peers: [AppTailnet.Peer] = []
@@ -232,6 +234,7 @@ struct RemoteEditor: View {
         _runsKernels = State(initialValue: AppModel.shared.kernelRemoteID == remote.id)
         _sharesName = State(initialValue: remote.shares)
         _usesDevice = State(initialValue: remote.letsNotebooksUseDevice)
+        _startFolder = State(initialValue: remote.resolvedStartFolder ?? "")
         self.isNew = isNew
     }
 
@@ -280,6 +283,20 @@ struct RemoteEditor: View {
                     }
                     SecureField("Token", text: $token)
                     if !remote.serverURL.trimmingCharacters(in: .whitespaces).isEmpty {
+                        LabeledContent("Start folder") {
+                            TextField("Start folder", text: $startFolder, prompt: Text("Server root"))
+                                .labelsHidden()
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                .multilineTextAlignment(.trailing)
+                                #endif
+                        }
+                        if !startFolderIsValid {
+                            Text("Start folder can’t contain “.”, “..”, or “\\”.")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                         Toggle("Run kernels on this remote", isOn: $runsKernels)
                         Toggle("Show my name in this machine's notebooks", isOn: $sharesName)
                         Toggle("Let this machine's notebooks use this device", isOn: $usesDevice)
@@ -343,7 +360,7 @@ struct RemoteEditor: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 380)
+        .frame(minWidth: 420, minHeight: 420)
         #else
         .modifier(SwitchSaveAlert(coordinator: model.kernelSwitchGuard))
         #endif
@@ -411,14 +428,15 @@ struct RemoteEditor: View {
             + "Tailnet and your Tailscale login is listed."
         #endif
         guard !remote.serverURL.trimmingCharacters(in: .whitespaces).isEmpty else { return words }
+        let startNote = " Start folder is a path relative to the server’s root; leave it empty for the root."
         // The name setting's words, under its toggle (#842).
         #if os(macOS)
-        return words + " "
+        return words + startNote + " "
             + "With Show my name on, your Mac account's name goes to that machine's notebooks, "
             + "so its agents and other people there see who edited; off, they see \"a person\". "
             + "A machine that lets you in by your tailnet login shows that login either way."
         #else
-        return words + " "
+        return words + startNote + " "
             + "An iPad or iPhone sends no name, so Show my name has no effect here."
         #endif
     }
@@ -461,6 +479,10 @@ struct RemoteEditor: View {
         port.trimmingCharacters(in: .whitespaces).isEmpty || Int(port.trimmingCharacters(in: .whitespaces)) != nil
     }
 
+    private var startFolderIsValid: Bool {
+        Remote.isValidStartFolder(startFolder)
+    }
+
     /// The remote as it would be saved.
     private var edited: Remote {
         var result = remote
@@ -478,6 +500,13 @@ struct RemoteEditor: View {
         // Off stays nil, as a remote saved by an older build is, which means
         // off too (#877).
         result.usesDevice = Remote.usesDeviceSetting(usesDevice)
+        if result.serverURL.trimmingCharacters(in: .whitespaces).isEmpty {
+            result.startFolder = nil
+        } else if startFolderIsValid {
+            result.startFolder = Remote.startFolderSetting(startFolder)
+        } else {
+            result.startFolder = startFolder.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         return result
     }
 }

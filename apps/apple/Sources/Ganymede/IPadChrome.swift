@@ -32,6 +32,13 @@ struct IPadSidebar: View {
     /// The scene's place (#758): a machine's gets the Mac's gates.
     var place: Place = .thisDevice
     var page: PageModel
+    /// Configured start folder relative to the server's root (#827).
+    var startFolder: String? = nil
+    /// Missing start folder notice shown in Files (#827).
+    var startFolderNotice: String? = nil
+    var onDismissStartFolderNotice: () -> Void = {}
+    var onChangeFolder: (URL) -> Void = { _ in }
+    var onMissingStartFolder: (URL, String) -> Void = { _, _ in }
     let openFile: (String) -> Void
     /// After a notebook is opened from the sidebar.
     var opened: () -> Void = {}
@@ -173,6 +180,7 @@ struct IPadSidebar: View {
             .onChange(of: folder) {
                 selection = nil
                 tree = SidebarTree()
+                if !query.trimmingCharacters(in: .whitespaces).isEmpty { search() }
             }
             .navigationTitle(tabbed ? "" : "Notebooks")
             .navigationBarTitleDisplayMode(tabbed ? .inline : .automatic)
@@ -441,8 +449,21 @@ struct IPadSidebar: View {
             Text(machineName.map { "“\($0)” is offline. Reconnecting…" } ?? "The machine is offline. Reconnecting…")
                 .foregroundStyle(SidebarCaption()).font(.caption)
         }
-        Section(folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent) {
-            IPadFolderContents(folder: folder, source: source, actions: actions, generation: generation)
+        if let startFolderNotice {
+            StartFolderNoticeRow(message: startFolderNotice, dismiss: onDismissStartFolderNotice)
+        }
+        Section {
+            IPadFolderContents(
+                folder: folder, source: source, actions: actions, generation: generation,
+                onError: handleRootError(_:)
+            )
+        } header: {
+            FilesSectionHeader(
+                title: MachineFolder.sectionTitle(for: folder, in: place, showFullLocalPath: false),
+                parent: MachineFolder.parentFolder(of: folder, in: place),
+                preserveCase: place.isMachine,
+                onGoUp: onChangeFolder
+            )
         }
     }
 
@@ -485,7 +506,7 @@ struct IPadSidebar: View {
     // MARK: Search and Recents (#240)
 
     private func search() {
-        page.run("search", arg: PageState.searchRequest(query, contents: searchContents))
+        page.run("search", arg: PageState.searchRequest(query, in: source.serverPath(folder), contents: searchContents))
     }
 
     /// The notebooks opened last on this backend, as the page keeps them.
@@ -652,6 +673,17 @@ struct IPadSidebar: View {
     /// A file operation's or listing's error, in words for the place.
     private func words(_ error: Error) -> String {
         FileSourceError.message(error, place: place, machineName: machineName)
+    }
+
+    /// Falls back to the machine root when the configured start folder is
+    /// missing on the server (#827).
+    private func handleRootError(_ error: Error) -> Bool {
+        guard let fallback = MachineFolder.fallbackIfMissingStartFolder(
+            error: error, folder: folder, startFolder: startFolder,
+            place: place, machineName: machineName
+        ) else { return false }
+        onMissingStartFolder(fallback.root, fallback.notice)
+        return true
     }
 
     /// The iPad's server is rooted at `folder`, so paths are relative to
@@ -912,6 +944,7 @@ private struct IPadFolderContents: View {
     let source: any FileSource
     let actions: IPadFolderActions
     let generation: Int
+    var onError: ((Error) -> Bool)? = nil
     @Environment(\.colorScheme) private var colorScheme
     @State private var entries: [FolderEntry] = []
     @State private var error: String?
@@ -978,6 +1011,10 @@ private struct IPadFolderContents: View {
                 Text("No files").foregroundStyle(SidebarCaption())
             }
         }
+        .onChange(of: folder) {
+            entries = []
+            error = nil
+        }
         .task(id: "\(folder.absoluteString)#\(generation)") { await load() }
     }
 
@@ -992,6 +1029,7 @@ private struct IPadFolderContents: View {
             actions.listed(listed, folder)
         } catch {
             guard !Task.isCancelled else { return }
+            if onError?(error) == true { return }
             self.error = FileSourceError.message(error, place: actions.place, machineName: actions.machineName)
         }
     }
@@ -1438,10 +1476,11 @@ private struct IPadJournalButton: View {
 private struct IPadNewNotebook: View {
     @FocusedValue(\.pageModel) private var page
     @FocusedValue(\.iPadPlace) private var place
+    @FocusedValue(\.iPadServerFolder) private var serverFolder
 
     var body: some View {
         let local = place?.isThisDevice ?? true
-        Button("New Notebook") { page?.run("new-notebook", arg: "") }
+        Button("New Notebook") { page?.run("new-notebook", arg: serverFolder ?? "") }
             .keyboardShortcut("n")
             .disabled(page == nil)
         // A DuckDB prompt in the page, for the notebook folder (#679).

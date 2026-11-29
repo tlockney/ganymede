@@ -30,6 +30,8 @@ final class PageTabState: Identifiable {
     var pagePlace: WorkspacePagePlace
     /// The folder the sidebar lists and New Notebook uses when this tab is active.
     var sidebarRoot: URL
+    /// One-time notice shown when a machine's start folder wasn't found (#827).
+    var startFolderNotice: String? = nil
     /// Whether the page has said what it shows outside its initial load.
     var pageReported: Bool
     /// What the page shows, and the commands it runs.

@@ -420,4 +420,41 @@ final class WindowTargetTests: XCTestCase {
         XCTAssertTrue(WindowTarget.console(folder: realDir, id: c1).matchesOpenTarget(.console(folder: linkDir, id: c1)))
         XCTAssertFalse(WindowTarget.console(folder: realDir, id: c1).matchesOpenTarget(.console(folder: realDir, id: c2)))
     }
+
+    // MARK: Per-remote start folder (#827)
+
+    func testMachineRootUsesConfiguredStartFolderAndNormalizes() throws {
+        let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let device = URL(fileURLWithPath: "/Users/me", isDirectory: true)
+
+        XCTAssertEqual(
+            WindowTarget.root(of: .machine(id), device: device, startFolder: "projects/moons"),
+            .machineFolder(machine: id, path: "/projects/moons")
+        )
+        XCTAssertEqual(
+            WindowTarget.root(of: .thisMac(id), device: device, startFolder: "/projects/"),
+            .machineFolder(machine: id, path: "/projects")
+        )
+        XCTAssertEqual(
+            WindowTarget.root(of: .machine(id), device: device, startFolder: ""),
+            .machineFolder(machine: id, path: "/")
+        )
+        XCTAssertEqual(
+            WindowTarget.root(of: .machine(id), device: device, startFolder: "/"),
+            .machineFolder(machine: id, path: "/")
+        )
+        XCTAssertEqual(
+            WindowTarget.root(of: .machine(id), device: device, startFolder: "../escape"),
+            .machineFolder(machine: id, path: "/")
+        )
+        XCTAssertEqual(
+            WindowTarget.newTab(place: .machine(id), folder: nil, root: device, startFolder: "projects/moons"),
+            .machineFolder(machine: id, path: "/projects/moons")
+        )
+
+        let target = try XCTUnwrap(WindowTarget.root(of: .machine(id), device: device, startFolder: "projects/moons"))
+        XCTAssertEqual(target.displayTitle(machineName: "m4mini"), "moons · m4mini")
+        XCTAssertEqual(target.folder, FolderEntry.machineURL(id, path: "projects/moons"))
+        XCTAssertEqual(query(target.pageURL(server: server, kernels: "server"))["dir"], "/projects/moons")
+    }
 }

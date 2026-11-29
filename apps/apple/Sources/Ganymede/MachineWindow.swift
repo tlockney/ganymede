@@ -105,3 +105,79 @@ struct ThisMacNoticeBar: View {
     }
 }
 #endif
+
+/// Files section header in the native sidebar (#827): when inside a subfolder
+/// on a connected machine (`parent != nil`), offers a back button to step up
+/// toward the server root.
+struct FilesSectionHeader: View {
+    let title: String
+    let parent: URL?
+    var preserveCase = false
+    let onGoUp: (URL) -> Void
+
+    var body: some View {
+        if let parent {
+            let parentName = FolderEntry.serverPath(parent).isEmpty ? "/" : parent.lastPathComponent
+            Button {
+                onGoUp(parent)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                    Text(title)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            #if os(macOS)
+            .buttonStyle(.plain)
+            #else
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            #endif
+            .textCase(nil)
+            .help("Go up to \(parentName)")
+            .accessibilityLabel("Go up to \(parentName)")
+        } else if preserveCase {
+            Text(title)
+                .textCase(nil)
+        } else {
+            Text(title)
+        }
+    }
+}
+
+/// Dismissible notice row shown in the Files tab when a machine's configured
+/// start folder was missing on the server and the listing fell back to `/`
+/// (#827).
+struct StartFolderNoticeRow: View {
+    let message: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss start folder notice")
+        }
+        .padding(.vertical, 2)
+    }
+}

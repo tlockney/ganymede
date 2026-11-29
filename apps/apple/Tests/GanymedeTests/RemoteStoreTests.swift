@@ -193,12 +193,74 @@ final class RemoteStoreTests: XCTestCase {
     func testValidation() {
         XCTAssertFalse(Remote().isValid)
         XCTAssertTrue(Remote(serverURL: "https://host:8888").isValid)
+        XCTAssertTrue(Remote(serverURL: "https://host:8888", startFolder: "work/notes").isValid)
+        XCTAssertFalse(Remote(serverURL: "https://host:8888", startFolder: "../secret").isValid)
+        XCTAssertFalse(Remote(serverURL: "https://host:8888", startFolder: "work/./notes").isValid)
+        XCTAssertFalse(Remote(serverURL: "https://host:8888", startFolder: "work\\notes").isValid)
         XCTAssertFalse(Remote(serverURL: "ftp://host").isValid)
         XCTAssertFalse(Remote(serverURL: "not a url").isValid)
         XCTAssertTrue(Remote(ssh: .init(host: "alias")).isValid)
         XCTAssertFalse(Remote(ssh: .init(host: " ")).isValid)
         XCTAssertFalse(Remote(ssh: .init(host: "h", port: 70000)).isValid)
         XCTAssertFalse(Remote(serverURL: "https://host", ssh: .init(host: "")).isValid)
+    }
+
+    // MARK: - Per-remote start folder (#827)
+
+    func testARemoteSavedByAnOlderBuildHasNoStartFolderAndRoundTrips() throws {
+        // JSON as an older build wrote it, with no `startFolder` key (#827).
+        let old = """
+        [{"id":"D1A0E1C8-9B54-4A11-9DA3-2F3B8C1E0001","name":"mini","serverURL":"http://mini:8888","ssh":null}]
+        """
+        let decoded = try XCTUnwrap(JSONDecoder().decode([Remote].self, from: Data(old.utf8)).first)
+        XCTAssertNil(decoded.startFolder)
+        XCTAssertNil(decoded.resolvedStartFolder)
+
+        var configured = Remote(name: "mini", serverURL: "http://mini:8888", startFolder: "work/projects")
+        try store.save([configured], kernels: nil)
+        XCTAssertEqual(store.load().remotes, [configured])
+        XCTAssertEqual(store.load().remotes.first?.resolvedStartFolder, "work/projects")
+
+        configured.startFolder = nil
+        try store.save([configured], kernels: nil)
+        XCTAssertNil(store.load().remotes.first?.startFolder)
+    }
+
+    func testStartFolderNormalizationValidationAndLookup() {
+        XCTAssertNil(Remote.startFolderSetting(""))
+        XCTAssertNil(Remote.startFolderSetting("   "))
+        XCTAssertNil(Remote.startFolderSetting("/"))
+        XCTAssertNil(Remote.startFolderSetting("///"))
+        XCTAssertEqual(Remote.startFolderSetting("work"), "work")
+        XCTAssertEqual(Remote.startFolderSetting("/work/"), "work")
+        XCTAssertEqual(Remote.startFolderSetting("  /work//notes/ "), "work/notes")
+        XCTAssertEqual(Remote.startFolderSetting("My Projects/2026"), "My Projects/2026")
+        XCTAssertNil(Remote.startFolderSetting("../secret"))
+        XCTAssertNil(Remote.startFolderSetting("a/./b"))
+        XCTAssertNil(Remote.startFolderSetting("a/%2e%2e/b"))
+        XCTAssertNil(Remote.startFolderSetting("a\\b"))
+
+        XCTAssertTrue(Remote.isValidStartFolder(""))
+        XCTAssertTrue(Remote.isValidStartFolder("/"))
+        XCTAssertTrue(Remote.isValidStartFolder("work/notes"))
+        XCTAssertFalse(Remote.isValidStartFolder("."))
+        XCTAssertFalse(Remote.isValidStartFolder(".."))
+        XCTAssertFalse(Remote.isValidStartFolder("a/../b"))
+        XCTAssertFalse(Remote.isValidStartFolder("a/%2E%2E/b"))
+        XCTAssertFalse(Remote.isValidStartFolder("a\\b"))
+
+        let withFolder = Remote(name: "mini", serverURL: "http://mini:8888", startFolder: "/projects/sub/")
+        let withoutFolder = Remote(name: "lab", serverURL: "http://lab:8888")
+        let sshOnly = Remote(name: "box", ssh: .init(host: "box"))
+        let remotes = [withFolder, withoutFolder, sshOnly]
+
+        XCTAssertEqual(Remote.startFolder(for: .machine(withFolder.id.uuidString), in: remotes), "projects/sub")
+        XCTAssertEqual(Remote.startFolder(for: .thisMac(withFolder.id.uuidString), in: remotes), "projects/sub")
+        XCTAssertNil(Remote.startFolder(for: .machine(withoutFolder.id.uuidString), in: remotes))
+        XCTAssertNil(Remote.startFolder(for: .machine(sshOnly.id.uuidString), in: remotes))
+        XCTAssertNil(Remote.startFolder(for: .thisDevice, in: remotes))
+        XCTAssertNil(Remote.startFolder(for: .thisMac(ThisMacServers.backgroundMountID), in: remotes))
+        XCTAssertNil(Remote.startFolder(for: .machine(UUID().uuidString), in: remotes))
     }
 
     // MARK: - Where kernels can run (#473)

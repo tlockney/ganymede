@@ -148,12 +148,15 @@ enum WindowTarget: Codable, Hashable {
         }
     }
 
-    /// The folder window of `place`'s root: what the place menu opens.
-    /// `device` is this device's folder.
-    static func root(of place: Place, device: URL) -> WindowTarget? {
+    /// The folder window of `place`'s root (or configured `startFolder` for
+    /// a connected machine, #827): what the place menu opens. `device` is
+    /// this device's folder.
+    static func root(of place: Place, device: URL, startFolder: String? = nil) -> WindowTarget? {
         switch place {
-        case .thisDevice: .folder(device)
-        case .machine(let id), .thisMac(let id): machine(id, path: "/", isFolder: true)
+        case .thisDevice: return .folder(device)
+        case .machine(let id), .thisMac(let id):
+            let clean = startFolder.flatMap(Remote.startFolderSetting)
+            return machine(id, path: clean.map { "/" + $0 } ?? "/", isFolder: true)
         }
     }
 
@@ -164,11 +167,15 @@ enum WindowTarget: Codable, Hashable {
     }
 
     /// What File > New Tab and New Window open from a window of `place`: a
-    /// machine's window opens that machine's root, so the new window is on
-    /// the same machine (#741); this device's, `folder` (the window's own)
-    /// or else `root`. A nil `place` (no window) is this device.
-    static func newTab(place: Place?, folder: URL?, root: URL) -> WindowTarget {
-        if let place, place.isMachine, let target = Self.root(of: place, device: root) {
+    /// machine's window opens that machine's start folder (or root, #741,
+    /// #827), so the new window is on the same machine; this device's,
+    /// `folder` (the window's own) or else `root`. A nil `place` (no
+    /// window) is this device.
+    static func newTab(
+        place: Place?, folder: URL?, root: URL, startFolder: String? = nil
+    ) -> WindowTarget {
+        if let place, place.isMachine,
+           let target = Self.root(of: place, device: root, startFolder: startFolder) {
             return target
         }
         return .folder(folder ?? root)

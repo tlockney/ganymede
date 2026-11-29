@@ -118,6 +118,12 @@ struct ContentView: View {
     /// machine, whose files and notebooks come through the app's mount. Both
     /// have the app's own sidebar and toolbar (#758); `switchPlace` changes it.
     @State private var place: Place = .thisDevice
+    /// Current machine folder shown in the Files sidebar (#827).
+    @State private var machineFolder: URL?
+    /// Configured start folder captured when switching to the current machine (#827).
+    @State private var machineStartFolder: String?
+    /// One-time notice shown when a machine's start folder was missing (#827).
+    @State private var startFolderNotice: String?
     /// What Settings shows over its first screen: the Agent or Keyboard
     /// Shortcuts, when the page asked for them (#332).
     @State private var settingsPath: [SettingsTab] = []
@@ -632,6 +638,7 @@ struct ContentView: View {
         }
         .focusedSceneValue(\.pageModel, pageModel)
         .focusedSceneValue(\.iPadPlace, place)
+        .focusedSceneValue(\.iPadServerFolder, place.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : "")
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
         // the Settings sheet, or a cover. Only one of them takes it.
@@ -900,6 +907,15 @@ struct ContentView: View {
                     place: activePlace,
                     page: activePage?.page,
                     panel: activeIsTerminal ? nil : panel,
+                    startFolderNotice: activePage?.startFolderNotice,
+                    onDismissStartFolderNotice: { activePage?.startFolderNotice = nil },
+                    onChangeFolder: { newFolder in
+                        setActiveSidebarRoot(newFolder)
+                    },
+                    onMissingStartFolder: { root, notice in
+                        setActiveSidebarRoot(root, fallenBackToRoot: true)
+                        activePage?.startFolderNotice = notice
+                    },
                     // The column the sidebar's keys bring back (#879): the
                     // window folds it, or an area fills over it.
                     showSidebar: {
@@ -933,7 +949,9 @@ struct ContentView: View {
             machines: machines,
             onNewNotebook: {
                 let nextTarget = model.routeLocalTarget(
-                    WindowTarget.newTab(place: activePlace, folder: activeSidebarRoot, root: model.root)
+                    WindowTarget.newTab(
+                        place: activePlace, folder: activeSidebarRoot, root: model.root,
+                        startFolder: model.startFolder(for: activePlace))
                 )
                 let nextPlace = model.place(for: nextTarget)
                 let nextMachine = nextPlace.machineID.flatMap(model.machineName(_:))
@@ -965,7 +983,9 @@ struct ContentView: View {
                 tabController.addTerminalTab(target: terminalTarget, sidebarRoot: activeSidebarRoot)
             },
             onOpenMachine: { entry in
-                guard let machineTarget = WindowTarget.root(of: entry.place, device: model.root) else { return }
+                guard let machineTarget = WindowTarget.root(
+                    of: entry.place, device: model.root, startFolder: model.startFolder(for: entry.place)
+                ) else { return }
                 tabController.addPageTab(
                     target: machineTarget,
                     place: entry.place,
@@ -1000,7 +1020,9 @@ struct ContentView: View {
 
     private func newNotebookFromSidebar(_ serverPath: String) {
         let nextTarget = model.routeLocalTarget(
-            WindowTarget.newTab(place: activePlace, folder: activeSidebarRoot, root: model.root)
+            WindowTarget.newTab(
+                place: activePlace, folder: activeSidebarRoot, root: model.root,
+                startFolder: model.startFolder(for: activePlace))
         )
         let resolvedPlace = model.place(for: nextTarget)
         let resolvedMachine = resolvedPlace.machineID.flatMap(model.machineName(_:))
@@ -1013,6 +1035,34 @@ struct ContentView: View {
         )
         if let page = tabController.sessions.first(where: { $0.id == id })?.pageTab?.page {
             page.run("new-notebook", arg: serverPath)
+        }
+    }
+
+    /// Updates the active tab's sidebar folder when stepping up to a machine
+    /// parent folder or falling back from a missing start folder (#827).
+    private func setActiveSidebarRoot(_ newFolder: URL, fallenBackToRoot: Bool = false) {
+        let serverPath = FolderEntry.serverPath(newFolder)
+        if let activePage {
+            activePage.sidebarRoot = newFolder
+            if case .machineFolder(let id, _) = activePage.effectiveTarget,
+               !activePage.page.state.hasNotebook,
+               let next = WindowTarget.machine(id, path: serverPath, isFolder: true) {
+                activePage.target = next
+                if !activePage.page.ready {
+                    activePage.loaded = next
+                } else {
+                    activePage.page.run("set-dir", arg: serverPath)
+                }
+                target = next
+                tabController.syncPageTab(id: activePage.id, place: activePlace, machineName: activeMachineName)
+            } else {
+                activePage.page.run("set-dir", arg: serverPath)
+            }
+            _ = fallenBackToRoot
+        } else if let activeEditor {
+            activeEditor.sidebarRoot = newFolder
+        } else if let activeTerminal {
+            activeTerminal.sidebarRoot = newFolder
         }
     }
 
@@ -1348,8 +1398,9 @@ struct ContentView: View {
     /// with the app's chrome around either (#758). Nil until the server
     /// listens.
     private var page: URL? {
-        guard let id = place.machineID else { return model.url }
-        return WindowTarget.machine(id, path: "/", isFolder: true).flatMap { model.page(for: $0) }
+        guard place.isMachine else { return model.url }
+        return WindowTarget.root(of: place, device: model.root, startFolder: machineStartFolder)
+            .flatMap { model.page(for: $0) }
     }
 
     /// A machine's name, for the title and the subtitle.
@@ -1366,11 +1417,13 @@ struct ContentView: View {
     }
 
     /// The sidebar's folder and files (#758): this device's notebook folder
-    /// (its source is the sidebar's own default), or a machine's root through
-    /// `MachineFileSource`. Nil for a machine until the server listens.
+    /// (its source is the sidebar's own default), or a machine's start folder
+    /// (or root) through `MachineFileSource`. Nil for a machine until the
+    /// server listens.
     private var sidebarScope: (folder: URL, source: (any FileSource)?)? {
         guard let id = place.machineID else { return (model.root, nil) }
-        guard let root = WindowTarget.machine(id, path: "/", isFolder: true)?.folder,
+        guard let root = machineFolder
+            ?? WindowTarget.root(of: place, device: model.root, startFolder: machineStartFolder)?.folder,
               let server = model.serverURL
         else { return nil }
         return (root, MachineFileSource(id: id, server: server))
@@ -1386,6 +1439,14 @@ struct ContentView: View {
         if let scope = sidebarScope {
             IPadSidebar(
                 folder: scope.folder, fileSource: scope.source, place: place, page: pageModel,
+                startFolder: machineStartFolder,
+                startFolderNotice: startFolderNotice,
+                onDismissStartFolderNotice: { startFolderNotice = nil },
+                onChangeFolder: { newFolder in setIOSMachineFolder(newFolder) },
+                onMissingStartFolder: { root, notice in
+                    setIOSMachineFolder(root, fallenBackToRoot: true)
+                    startFolderNotice = notice
+                },
                 openFile: openEditor, opened: opened, tabbed: tabbed, panel: panel,
                 showTerminal: showTerminal,
                 columnShown: NavigatorTab.sidebarColumnShown(
@@ -1397,6 +1458,16 @@ struct ContentView: View {
             .id("\(place.mountPath)|\(place.isMachine ? model.serverURL?.absoluteString ?? "" : "")")
         } else {
             ProgressView()
+        }
+    }
+
+    private func setIOSMachineFolder(_ newFolder: URL, fallenBackToRoot: Bool = false) {
+        machineFolder = newFolder
+        let serverPath = FolderEntry.serverPath(newFolder)
+        if fallenBackToRoot && !pageModel.state.hasNotebook && !pageModel.ready {
+            machineStartFolder = nil
+        } else {
+            pageModel.run("set-dir", arg: serverPath)
         }
     }
 
@@ -1436,6 +1507,10 @@ struct ContentView: View {
                         place: new, sharesName: sharesName(for: new), usesDevice: usesDevice(for: new))
                 }
                 pageModel.forgetPage()
+                let start = model.startFolder(for: new)
+                machineStartFolder = start
+                machineFolder = WindowTarget.root(of: new, device: model.root, startFolder: start)?.folder
+                startFolderNotice = nil
                 place = new
                 afterSwitch()
             }
@@ -1596,7 +1671,8 @@ struct ContentView: View {
     /// panel, as before.
     private var terminalTarget: TerminalTarget? {
         guard place.isMachine else { return nil }
-        return place.terminalTarget(notebook: pageModel.state.path, fallbackFolder: "", remotes: model.remotes)
+        let fallback = machineFolder.map(FolderEntry.serverPath) ?? machineStartFolder ?? ""
+        return place.terminalTarget(notebook: pageModel.state.path, fallbackFolder: fallback, remotes: model.remotes)
     }
 
     /// Whether the panel fills the detail area over the notebook.

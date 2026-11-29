@@ -811,6 +811,9 @@ export function App() {
         if (!backend) return false;
         // A failure shows the page's notice (#195) and returns false.
         return newNotebook(clean(arg ?? ''));
+      case 'set-dir':
+        setFolder(clean(arg ?? ''));
+        return true;
       case 'open-examples':
         return openExamples(clean(arg ?? ''));
       case 'shutdown-kernel': {

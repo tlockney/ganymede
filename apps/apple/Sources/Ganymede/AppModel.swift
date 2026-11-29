@@ -678,6 +678,12 @@ final class AppModel {
         Remote.usesDevice(for: place, in: remotes)
     }
 
+    /// The configured start folder (relative to the server's root) for
+    /// `place`, or nil for the root (#827).
+    func startFolder(for place: Place) -> String? {
+        Remote.startFolder(for: place, in: remotes)
+    }
+
     /// Mounts each remote with a server (plus the verified background server
     /// when enabled, #954) on the running server, and takes away the mounts
     /// of remotes that were removed or changed. Runs when the server starts
@@ -890,6 +896,7 @@ final class AppModel {
         var remote = remote
         remote.name = remote.name.trimmingCharacters(in: .whitespaces)
         remote.serverURL = remote.serverURL.trimmingCharacters(in: .whitespaces)
+        remote.startFolder = remote.hasServer ? remote.resolvedStartFolder : nil
         let oldURL = self.remote(remote.id)?.serverURL
         let oldToken = self.token(for: remote.id)
         let newToken = remote.hasServer ? (token ?? oldToken) : ""

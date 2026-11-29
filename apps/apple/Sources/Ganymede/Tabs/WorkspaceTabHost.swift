@@ -163,7 +163,9 @@ struct WorkspaceTabHost: View {
             ?? controller.activeTerminal?.sidebarRoot
             ?? model.root
         let nextTarget = model.routeLocalTarget(
-            WindowTarget.newTab(place: basePlace, folder: baseFolder, root: model.root)
+            WindowTarget.newTab(
+                place: basePlace, folder: baseFolder, root: model.root,
+                startFolder: model.startFolder(for: basePlace))
         )
         let resolvedPlace = model.place(for: nextTarget)
         let machineName = resolvedPlace.machineID.flatMap(model.machineName(_:))
