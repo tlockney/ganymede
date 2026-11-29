@@ -220,6 +220,12 @@ export type PageState = {
   readOnly: boolean;
   /** Room save failed or a server recovery copy needs review (#831). */
   saveAttention?: boolean;
+  /** A save write is currently in flight (#808). */
+  saving?: boolean;
+  /** Offline/disconnected with unsaved or local-recovery edits not yet synced (#808). */
+  offlineEdits?: boolean;
+  /** A save attempt timed out or dropped before confirmation, until a later save succeeds (#808). */
+  saveUnconfirmed?: boolean;
   trusted: boolean;
   /** Whether Notebook Access works here: a Ganymede server that runs the kernels. */
   hostGrants: boolean;

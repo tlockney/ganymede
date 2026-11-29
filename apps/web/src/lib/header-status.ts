@@ -62,6 +62,12 @@ export type StatusInput = {
   readOnly?: boolean;
   /** Room save failed or a server recovery copy needs review (#831). */
   saveAttention?: boolean;
+  /** A save write is currently in flight (#808). */
+  saving?: boolean;
+  /** Offline/disconnected with unsaved or local-recovery edits not yet synced (#808). */
+  offlineEdits?: boolean;
+  /** A save attempt timed out or dropped before confirmation, until a later save succeeds (#808). */
+  saveUnconfirmed?: boolean;
   /** The kernel's spec name, if one is chosen. */
   kernelName?: string;
   /** The kernel's display name, if known. */
@@ -74,16 +80,31 @@ export type StatusInput = {
   pageKernel?: boolean;
 };
 
-/** The save part: Saved in this browser, Saved on <host>, Edited, Locked, Save needs attention, or Read-only. */
-export function saveText({ place, dirty, locked, readOnly, saveAttention }: StatusInput): string {
+/**
+ * The save part: Locked, Save needs attention, Offline edits, Saving,
+ * Save unconfirmed, Read-only, Edited, or Saved <place>.
+ */
+export function saveText({
+  place,
+  dirty,
+  locked,
+  readOnly,
+  saveAttention,
+  saving,
+  offlineEdits,
+  saveUnconfirmed,
+}: StatusInput): string {
   if (locked) return dirty ? 'Edited · Locked: changed on disk' : 'Locked: changed on disk';
   if (saveAttention) return dirty ? 'Edited · Save needs attention' : 'Save needs attention';
+  if (offlineEdits) return 'Offline edits';
+  if (saving) return 'Saving';
+  if (saveUnconfirmed) return 'Save unconfirmed';
   if (readOnly) return 'Read-only';
   return dirty ? 'Edited' : `Saved ${place.saved}`;
 }
 
 /**
- * The phone's form: the save state as one word, then where it runs, with
+ * The phone's form: the compact save state, then where it runs, with
  * no kernel (the dot shows its state; the full line is the button's name
  * and the menu has the kernel), so a long host doesn't push the runs part
  * out of the two rows the line has.
@@ -97,11 +118,17 @@ export function shortStatusText(input: StatusInput): string {
       ? input.dirty
         ? 'Edited · Attention'
         : 'Needs attention'
-      : input.readOnly
-        ? 'Read-only'
-        : input.dirty
-          ? 'Edited'
-          : 'Saved';
+      : input.offlineEdits
+        ? 'Offline edits'
+        : input.saving
+          ? 'Saving'
+          : input.saveUnconfirmed
+            ? 'Save unconfirmed'
+            : input.readOnly
+              ? 'Read-only'
+              : input.dirty
+                ? 'Edited'
+                : 'Saved';
   const runs = input.place.runs(
     input.missingKernel ? undefined : input.kernelName,
     input.pageKernel,

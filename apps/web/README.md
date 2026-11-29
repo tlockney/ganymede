@@ -173,11 +173,20 @@ it runs, and the kernel, as in "Saved in this browser · Runs here ·
 TypeScript". With a Ganymede server it reads "Saved on _host_ · Runs on
 _host_" (a connected machine's name in place of the host; "Runs here"
 when the kernels are in the page). It says "Edited" while there are
-unsaved edits and "Locked: changed on disk" when saving is locked, and
+unsaved edits, "Saving" while a save is in flight, "Offline edits" while
+disconnected with unsaved or local-recovery edits, "Save unconfirmed"
+when a save timed out or dropped before confirmation (until a later save
+confirms), "Save needs attention" when a room save failed or has a
+recovery copy, and "Locked: changed on disk" when saving is locked, and
 adds the kernel's state (Running, Starting, Restarting, Stopped) only
 when it isn't idle. A kernel the file names that isn't installed reads
 "_name_ (not installed) · Choose kernel". The line is a button: it opens
 the file's path, the kernel's version and the kernel picker.
+
+> [!NOTE]
+> **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+> document states in the browser status line are available only from a
+> build of `main` (HEAD), not in the latest release.
 
 Run Cell (⇧↩) and Interrupt are always in view, whatever the width: Run
 Cell has a ▾ button for Run All, Run with Parameters…, Clear All Outputs,

@@ -179,4 +179,157 @@ describe('statusText (#801)', () => {
       'Needs attention · Runs here',
     );
   });
+
+  describe('document save states (#808)', () => {
+    it('shows Saving, Offline edits, and Save unconfirmed in full and short forms', () => {
+      expect(statusText(base(LOCAL, { saving: true, dirty: true }))).toBe(
+        'Saving · Runs on local server · TypeScript',
+      );
+      expect(shortStatusText(base(LOCAL, { saving: true, dirty: true }))).toBe(
+        'Saving · Runs on local server',
+      );
+
+      expect(statusText(base(LOCAL, { offlineEdits: true, dirty: true }))).toBe(
+        'Offline edits · Runs on local server · TypeScript',
+      );
+      expect(shortStatusText(base(LOCAL, { offlineEdits: true, dirty: true }))).toBe(
+        'Offline edits · Runs on local server',
+      );
+
+      expect(statusText(base(LOCAL, { saveUnconfirmed: true, dirty: true }))).toBe(
+        'Save unconfirmed · Runs on local server · TypeScript',
+      );
+      expect(shortStatusText(base(LOCAL, { saveUnconfirmed: true, dirty: true }))).toBe(
+        'Save unconfirmed · Runs on local server',
+      );
+    });
+
+    it('enforces exact precedence: locked > saveAttention > offlineEdits > saving > saveUnconfirmed > readOnly > dirty > saved', () => {
+      // locked beats everything
+      expect(
+        statusText(
+          base(LOCAL, {
+            locked: true,
+            saveAttention: true,
+            offlineEdits: true,
+            saving: true,
+            saveUnconfirmed: true,
+            readOnly: true,
+            dirty: true,
+          }),
+        ),
+      ).toBe('Edited · Locked: changed on disk · Runs on local server · TypeScript');
+      expect(
+        shortStatusText(
+          base(LOCAL, {
+            locked: true,
+            saveAttention: true,
+            offlineEdits: true,
+            saving: true,
+            saveUnconfirmed: true,
+            readOnly: true,
+            dirty: true,
+          }),
+        ),
+      ).toBe('Edited · Locked · Runs on local server');
+
+      // saveAttention beats offlineEdits, saving, saveUnconfirmed, readOnly
+      expect(
+        statusText(
+          base(LOCAL, {
+            saveAttention: true,
+            offlineEdits: true,
+            saving: true,
+            saveUnconfirmed: true,
+            readOnly: true,
+            dirty: true,
+          }),
+        ),
+      ).toBe('Edited · Save needs attention · Runs on local server · TypeScript');
+      expect(
+        shortStatusText(
+          base(LOCAL, {
+            saveAttention: true,
+            offlineEdits: true,
+            saving: true,
+            saveUnconfirmed: true,
+            readOnly: true,
+            dirty: false,
+          }),
+        ),
+      ).toBe('Needs attention · Runs on local server');
+
+      // offlineEdits beats saving, saveUnconfirmed, readOnly, dirty
+      expect(
+        statusText(
+          base(LOCAL, {
+            offlineEdits: true,
+            saving: true,
+            saveUnconfirmed: true,
+            readOnly: true,
+            dirty: true,
+          }),
+        ),
+      ).toBe('Offline edits · Runs on local server · TypeScript');
+      expect(
+        shortStatusText(
+          base(LOCAL, {
+            offlineEdits: true,
+            readOnly: true,
+            dirty: true,
+          }),
+        ),
+      ).toBe('Offline edits · Runs on local server');
+
+      // saving beats saveUnconfirmed, readOnly, dirty (retrying an unconfirmed save shows Saving)
+      expect(
+        statusText(
+          base(LOCAL, {
+            saving: true,
+            saveUnconfirmed: true,
+            readOnly: true,
+            dirty: true,
+          }),
+        ),
+      ).toBe('Saving · Runs on local server · TypeScript');
+      expect(
+        shortStatusText(
+          base(LOCAL, {
+            saving: true,
+            saveUnconfirmed: true,
+            readOnly: true,
+            dirty: true,
+          }),
+        ),
+      ).toBe('Saving · Runs on local server');
+
+      // saveUnconfirmed beats readOnly and dirty
+      expect(
+        statusText(
+          base(LOCAL, {
+            saveUnconfirmed: true,
+            readOnly: true,
+            dirty: true,
+          }),
+        ),
+      ).toBe('Save unconfirmed · Runs on local server · TypeScript');
+      expect(
+        shortStatusText(
+          base(LOCAL, {
+            saveUnconfirmed: true,
+            readOnly: true,
+            dirty: true,
+          }),
+        ),
+      ).toBe('Save unconfirmed · Runs on local server');
+
+      // readOnly still beats dirty when not offline
+      expect(statusText(base(LOCAL, { readOnly: true, dirty: true }))).toBe(
+        'Read-only · Runs on local server · TypeScript',
+      );
+      expect(shortStatusText(base(LOCAL, { readOnly: true, dirty: true }))).toBe(
+        'Read-only · Runs on local server',
+      );
+    });
+  });
 });

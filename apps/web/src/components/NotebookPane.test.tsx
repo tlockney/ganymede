@@ -25,6 +25,10 @@ import {
   setLocalRecoveryStoreForTests,
 } from '../lib/local-recovery';
 import { recentsKey } from '../lib/recents';
+import { Toolbar } from './Toolbar';
+import { placeOf } from '../lib/header-status';
+import { handedOff } from '../lib/rename';
+import { SAVE_TIMEOUT_MS, SaveUnconfirmed } from '../lib/saver';
 
 // No kernel and no real notebook widget: the pane's loading, dirty state and
 // saving are tested here with JupyterLab's real NotebookModel. Rendering,
@@ -4355,5 +4359,488 @@ describe('local recovery copy (#808)', () => {
     });
     second.unmount();
     join.mockRestore();
+  });
+});
+
+describe('document save states (#808)', () => {
+  beforeEach(() => {
+    setLocalRecoveryStoreForTests(createMemoryLocalRecoveryStore());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function renderPaneWithToolbar(config?: BackendConfig) {
+    const fake = fakeServices();
+    if (serverSettings) Object.assign(fake.services, { serverSettings });
+    fake.contents.get = vi.fn(async () => ({
+      path: 'moons/Io.ipynb',
+      content: structuredClone(NOTEBOOK),
+      last_modified: '2026-10-20T10:00:00Z',
+    })) as never;
+    const backend = fakeBackend(fake.services, config);
+    const place = placeOf(backend.config);
+    let current: NotebookController | undefined;
+    function Harness() {
+      const [ctrl, setCtrl] = useState<NotebookController>();
+      const handle = useCallback((c: NotebookController | undefined) => {
+        current = c;
+        setCtrl(c);
+      }, []);
+      return (
+        <>
+          <Toolbar
+            controller={ctrl}
+            specs={fake.services.kernelspecs.specs ?? undefined}
+            place={place}
+            sidebarOpen
+            onToggleSidebar={() => {}}
+          />
+          <NotebookPane backend={backend} path="moons/Io.ipynb" onController={handle} />
+        </>
+      );
+    }
+    const utils = render(<Harness />);
+    return { ...utils, fake, latest: () => current };
+  }
+
+  it('shows Saving while a contents-API save is in flight, Save unconfirmed on timeout, and clears on confirmed retry', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { fake, latest } = renderPaneWithToolbar();
+      await waitFor(() => expect(latest()?.status).toBe('none'));
+      expect(
+        screen.getByRole('button', {
+          name: 'Saved on local server · Runs on local server · Python 3',
+        }),
+      ).toBeVisible();
+
+      act(() => modelOf().cells.get(0).sharedModel.setSource('print("saving")'));
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: 'Edited · Runs on local server · Python 3' }),
+        ).toBeVisible(),
+      );
+
+      // First save hangs -> status line shows Saving while in flight.
+      let resolveSave!: (v: unknown) => void;
+      fake.contents.save.mockImplementationOnce(() => new Promise(r => (resolveSave = r)) as never);
+      let firstSave!: Promise<boolean>;
+      act(() => {
+        firstSave = latest()!.save();
+      });
+      await waitFor(() => expect(latest()?.saving).toBe(true));
+      expect(
+        screen.getByRole('button', { name: 'Saving · Runs on local server · Python 3' }),
+      ).toBeVisible();
+
+      // Timeout fires -> transitions to Save unconfirmed (distinct from Saved / Edited).
+      await act(() => vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS));
+      expect(await firstSave).toBe(false);
+      await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(true));
+      expect(latest()?.saving).toBe(false);
+      expect(
+        screen.getByRole('button', {
+          name: 'Save unconfirmed · Runs on local server · Python 3',
+        }),
+      ).toBeVisible();
+
+      // Retry save succeeds -> clears Save unconfirmed and returns to Saved.
+      fake.contents.save.mockResolvedValueOnce(
+        entry({
+          name: 'Io.ipynb',
+          path: 'moons/Io.ipynb',
+          type: 'notebook',
+          last_modified: '2026-10-20T10:01:00Z',
+        }),
+      );
+      let retryResult = false;
+      await act(async () => {
+        retryResult = await latest()!.save();
+      });
+      expect(retryResult).toBe(true);
+      await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(false));
+      expect(
+        screen.getByRole('button', {
+          name: 'Saved on local server · Runs on local server · Python 3',
+        }),
+      ).toBeVisible();
+      resolveSave({ last_modified: '2026-10-20T10:00:30Z' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows Offline edits when a non-room server notebook goes offline while dirty, and never for browser storage', async () => {
+    const serverView = renderPaneWithToolbar();
+    await waitFor(() => expect(serverView.latest()?.status).toBe('none'));
+
+    act(() => modelOf().cells.get(0).sharedModel.setSource('print("offline-server")'));
+    await waitFor(() => expect(serverView.latest()?.dirty).toBe(true));
+
+    act(() => {
+      window.dispatchEvent(new Event('offline'));
+    });
+    await waitFor(() => expect(serverView.latest()?.offlineEdits).toBe(true));
+    expect(
+      screen.getByRole('button', { name: 'Offline edits · Runs on local server · Python 3' }),
+    ).toBeVisible();
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    await waitFor(() => expect(serverView.latest()?.offlineEdits).toBe(false));
+    expect(
+      screen.getByRole('button', { name: 'Edited · Runs on local server · Python 3' }),
+    ).toBeVisible();
+    serverView.unmount();
+
+    // Browser-backed notebooks save locally in IndexedDB, so network offline does not mark Offline edits.
+    const browserView = renderPaneWithToolbar({ kind: 'browser' });
+    await waitFor(() => expect(browserView.latest()?.status).toBe('none'));
+    act(() => {
+      (fakes.notebooks.at(-1) as { model: NotebookModel }).model.cells
+        .get(0)
+        .sharedModel.setSource('print("browser-local")');
+      window.dispatchEvent(new Event('offline'));
+    });
+    await waitFor(() => expect(browserView.latest()?.dirty).toBe(true));
+    expect(browserView.latest()?.offlineEdits).toBe(false);
+    expect(screen.getByRole('button', { name: 'Edited · Runs here · Python 3' })).toBeVisible();
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    browserView.unmount();
+  });
+
+  it('shows Offline edits when a room goes offline with dirty edits or local recovery copy, and clears Save unconfirmed on room autosave', async () => {
+    const { YNotebook } = await import('@jupyter/ydoc');
+    const shared = new YNotebook();
+    shared.fromJSON(structuredClone(NOTEBOOK) as never);
+    let live = true;
+    const listeners = new Set<(v: boolean) => void>();
+    const roomSave = vi.fn<() => Promise<'success' | 'failed' | 'skipped'>>();
+    const room = {
+      notebook: shared,
+      get live() {
+        return live;
+      },
+      get connected() {
+        return live;
+      },
+      onConnection: () => () => {},
+      watchLive(cb: (v: boolean) => void) {
+        listeners.add(cb);
+        cb(live);
+        return () => void listeners.delete(cb);
+      },
+      save: roomSave,
+      dispose: vi.fn(),
+    };
+    const setLive = (next: boolean) => {
+      live = next;
+      listeners.forEach(cb => cb(next));
+    };
+    vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    serverSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:1/',
+      fetch: (async () => new Response('Not Found', { status: 404 })) as unknown as typeof fetch,
+    });
+
+    const { latest } = renderPaneWithToolbar();
+    await waitFor(() => expect(latest()?.status).toBe('none'));
+
+    // Edit in room, then drop connection before server autosave finishes -> Offline edits (not Read-only / Edited).
+    act(() => {
+      modelOf().cells.get(0).sharedModel.setSource('print("room-offline")');
+      setLive(false);
+    });
+    await waitFor(() => expect(latest()?.offlineEdits).toBe(true));
+    expect(
+      screen.getByRole('button', { name: 'Offline edits · Runs on local server · Python 3' }),
+    ).toBeVisible();
+
+    // Reconnect while still dirty -> returns to Edited.
+    act(() => setLive(true));
+    await waitFor(() => expect(latest()?.offlineEdits).toBe(false));
+    expect(
+      screen.getByRole('button', { name: 'Edited · Runs on local server · Python 3' }),
+    ).toBeVisible();
+
+    // Room save drops before confirmation -> Save unconfirmed and save-failed alert shown.
+    roomSave.mockRejectedValueOnce(
+      new SaveUnconfirmed('The connection to the server dropped before the save was confirmed'),
+    );
+    await act(async () => {
+      expect(await latest()!.save()).toBe(false);
+    });
+    await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(true));
+    expect(screen.getByRole('alert')).toHaveTextContent('dropped before the save was confirmed');
+    expect(
+      screen.getByRole('button', { name: 'Save unconfirmed · Runs on local server · Python 3' }),
+    ).toBeVisible();
+
+    // Server background autosave confirms persistence -> clears Save unconfirmed and alert to Saved.
+    act(() => {
+      shared.ystate.set('save', 'saved');
+      shared.setState('dirty', false);
+    });
+    await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(false));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', {
+        name: 'Saved on local server · Runs on local server · Python 3',
+      }),
+    ).toBeVisible();
+  });
+
+  it('shows Offline edits when offline with a local recovery copy even while clean, and resets save states on reload', async () => {
+    const scope = recentsKey({ kind: 'ganymede', url: '', token: '' });
+    const recovered = structuredClone(NOTEBOOK);
+    recovered.cells[0]!.source = 'print("offline-local-copy")';
+    await getLocalRecoveryStore().save({
+      scope,
+      path: 'moons/Io.ipynb',
+      content: recovered,
+      reason: 'offline',
+    });
+
+    const { fake, latest } = renderPaneWithToolbar();
+    await waitFor(() => expect(latest()?.status).toBe('none'));
+    expect(await screen.findByText('Local unsaved copy')).toBeVisible();
+    expect(latest()?.dirty).toBe(false);
+
+    // Going offline with an unsynced local recovery copy surfaces Offline edits.
+    act(() => {
+      window.dispatchEvent(new Event('offline'));
+    });
+    await waitFor(() => expect(latest()?.offlineEdits).toBe(true));
+    expect(
+      screen.getByRole('button', { name: 'Offline edits · Runs on local server · Python 3' }),
+    ).toBeVisible();
+
+    // Back online and trigger an unconfirmed save -> reload resets saveUnconfirmed cleanly.
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    await waitFor(() => expect(latest()?.offlineEdits).toBe(false));
+
+    fake.contents.save.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => {
+      expect(await latest()!.save()).toBe(false);
+    });
+    await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(true));
+    expect(
+      screen.getByRole('button', { name: 'Save unconfirmed · Runs on local server · Python 3' }),
+    ).toBeVisible();
+
+    // Reloading resets saveUnconfirmed (and does not leak old saver state into the new open).
+    act(() => {
+      expect(latest()!.reload()).toBe(true);
+    });
+    await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(false));
+    expect(latest()?.saving).toBe(false);
+  });
+
+  it('does not leak timeouts or stale save errors into a freshly reloaded pane (#808)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const scope = recentsKey({ kind: 'ganymede', url: '', token: '' });
+      const { fake, latest } = renderPaneWithToolbar();
+      await waitFor(() => expect(latest()?.status).toBe('none'));
+
+      let rejectHung!: (e: Error) => void;
+      fake.contents.save.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectHung = reject;
+          }) as never,
+      );
+
+      let pendingSave!: Promise<boolean>;
+      act(() => {
+        pendingSave = latest()!.save();
+      });
+      await waitFor(() => expect(latest()?.saving).toBe(true));
+
+      // Reload the pane while the first save is still in flight.
+      act(() => {
+        expect(latest()!.reload()).toBe(true);
+      });
+      await waitFor(() => expect(latest()?.status).toBe('none'));
+      expect(latest()?.saving).toBe(false);
+      expect(latest()?.saveUnconfirmed).toBe(false);
+
+      // Advancing past SAVE_TIMEOUT_MS must not fire the disposed saver's timer or show an alert.
+      await act(() => vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS + 1_000));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(latest()?.saveUnconfirmed).toBe(false);
+      expect(await getLocalRecoveryStore().get(scope, 'moons/Io.ipynb')).toBeUndefined();
+
+      // Even if the abandoned fetch later rejects, the stale catch must not mutate the reloaded pane.
+      await act(async () => {
+        rejectHung(new Error('Aborted after reload'));
+        expect(await pendingSave).toBe(false);
+      });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(latest()?.saveUnconfirmed).toBe(false);
+      expect(await getLocalRecoveryStore().get(scope, 'moons/Io.ipynb')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('protects clean saveUnconfirmed notebooks on beforeunload, guardReload, teardown handoff, and clears on recovery restore (#808)', async () => {
+    const scope = recentsKey({ kind: 'ganymede', url: '', token: '' });
+    const { fake, latest, unmount } = renderPaneWithToolbar();
+    await waitFor(() => expect(latest()?.status).toBe('none'));
+
+    // Trigger an unconfirmed save while the notebook is clean (dirty === false).
+    fake.contents.save.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => {
+      expect(await latest()!.save()).toBe(false);
+    });
+    await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(true));
+    expect(latest()?.dirty).toBe(false);
+
+    // beforeunload blocks leaving while saveUnconfirmed is true.
+    const unload = () => {
+      const e = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(unload()).toBe(true);
+
+    // guardReload attempts an explicit save even though dirty is false, and asks on failure.
+    const reload = vi.fn();
+    const ask = vi.fn(() => false);
+    fake.contents.save.mockRejectedValueOnce(new Error('Disk full'));
+    expect(await act(() => reloadPage(reload, ask))).toBe(false);
+    expect(fake.contents.save).toHaveBeenCalledTimes(2);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(reload).not.toHaveBeenCalled();
+
+    // When guardReload's save succeeds, saveUnconfirmed clears and reload proceeds without asking.
+    expect(await act(() => reloadPage(reload, ask))).toBe(true);
+    expect(fake.contents.save).toHaveBeenCalledTimes(3);
+    expect(reload).toHaveBeenCalledOnce();
+    await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(false));
+    expect(unload()).toBe(false);
+
+    // Unmount teardown hands off an explicit save when dirty === false && saveUnconfirmed === true.
+    fake.contents.save.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => {
+      expect(await latest()!.save()).toBe(false);
+    });
+    await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(true));
+    let finishHandoff!: () => void;
+    fake.contents.save.mockImplementationOnce(
+      () =>
+        new Promise(r => {
+          finishHandoff = () =>
+            r(entry({ name: 'Io.ipynb', path: 'moons/Io.ipynb', type: 'notebook' }));
+        }),
+    );
+    unmount();
+    const handed = handedOff('moons/Io.ipynb');
+    expect(handed).toBeDefined();
+    await waitFor(() => expect(fake.contents.save).toHaveBeenCalledTimes(5));
+    finishHandoff();
+    await handed;
+
+    // Restoring a local recovery copy also clears saveUnconfirmed when dirty === false.
+    const recovered = structuredClone(NOTEBOOK);
+    recovered.cells[0]!.source = 'print("restored-clears-unconfirmed")';
+    await getLocalRecoveryStore().save({
+      scope,
+      path: 'moons/Io.ipynb',
+      content: recovered,
+      reason: 'save_failed',
+    });
+    const user = userEvent.setup();
+    const restoredView = renderPaneWithToolbar();
+    await waitFor(() => expect(restoredView.latest()?.status).toBe('none'));
+    expect(await screen.findByText('Local unsaved copy')).toBeVisible();
+
+    restoredView.fake.contents.save.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => {
+      expect(await restoredView.latest()!.save()).toBe(false);
+    });
+    await waitFor(() => expect(restoredView.latest()?.saveUnconfirmed).toBe(true));
+    expect(restoredView.latest()?.dirty).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: 'Review Copy…' }));
+    expect(await screen.findByRole('dialog')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Restore Copy' }));
+    await waitFor(() => expect(restoredView.latest()?.saveUnconfirmed).toBe(false));
+    expect(
+      screen.getByRole('button', {
+        name: 'Saved on local server · Runs on local server · Python 3',
+      }),
+    ).toBeVisible();
+    restoredView.unmount();
+  });
+
+  it('ignores local dirty=false metadata writes in a room and clears saveUnconfirmed only on remote clean or save=saved (#808)', async () => {
+    const Y = await import('yjs');
+    const { YNotebook } = await import('@jupyter/ydoc');
+    const shared = new YNotebook();
+    shared.fromJSON(structuredClone(NOTEBOOK) as never);
+    shared.setState('dirty', false);
+    const roomSave = vi.fn<() => Promise<'success' | 'failed' | 'skipped'>>();
+    const room = {
+      notebook: shared,
+      live: true,
+      connected: true,
+      onConnection: () => () => {},
+      watchLive(cb: (v: boolean) => void) {
+        cb(true);
+        return () => {};
+      },
+      save: roomSave,
+      dispose: vi.fn(),
+    };
+    vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    serverSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:1/',
+      fetch: (async () => new Response('Not Found', { status: 404 })) as unknown as typeof fetch,
+    });
+
+    const { latest } = renderPaneWithToolbar();
+    await waitFor(() => expect(latest()?.status).toBe('none'));
+
+    roomSave.mockRejectedValueOnce(new SaveUnconfirmed('The server didn’t answer the save'));
+    await act(async () => {
+      expect(await latest()!.save()).toBe(false);
+    });
+    await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(true));
+
+    // Local metadata write that restores wasDirty = false (like syncLanguage / trust / download):
+    // local Yjs transaction (tr.local === true) must NOT clear saveUnconfirmed.
+    act(() => {
+      const m = modelOf();
+      const wasDirty = m.dirty;
+      m.setMetadata('language_info', { name: 'python' });
+      m.dirty = wasDirty;
+    });
+    expect(latest()?.saveUnconfirmed).toBe(true);
+
+    // Remote Yjs update from server setting state.dirty = false (tr.local === false) DOES clear it.
+    act(() => {
+      const remote = new Y.Doc();
+      Y.applyUpdate(remote, Y.encodeStateAsUpdate(shared.ydoc));
+      const state = remote.getMap('state');
+      remote.transact(() => {
+        state.set('dirty', true);
+      });
+      Y.applyUpdate(shared.ydoc, Y.encodeStateAsUpdate(remote), 'remote');
+      remote.transact(() => {
+        state.set('dirty', false);
+      });
+      Y.applyUpdate(shared.ydoc, Y.encodeStateAsUpdate(remote), 'remote');
+      remote.destroy();
+    });
+    await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(false));
   });
 });

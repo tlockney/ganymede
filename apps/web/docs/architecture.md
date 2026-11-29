@@ -137,7 +137,17 @@ Snapshots clear automatically when a save succeeds or edits are
 discarded; on reopen after a failed save, offline reload, or WebKit
 content-process termination, `NotebookPane` offers the copy in a
 non-blocking `RecoveryBanner` and `RecoverySheet` alongside any distinct
-server recovery copies.
+server recovery copies. `NotebookSaver` and `RoomSaver` also report
+in-flight (`saving`) and unconfirmed (`SaveUnconfirmed` timeout or
+mid-save drop, cleared on the next confirmed save) states to
+`NotebookPane`, which pairs them with room/browser offline state to
+surface `Saving`, `Offline edits`, and `Save unconfirmed` in
+`header-status.ts`, `Toolbar`, and `PageState`.
+
+> [!NOTE]
+> **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+> document states are available only from a build of `main` (HEAD), not in
+> the latest release.
 
 Switching backends disposes the old `ServiceManager`, once the last
 saves of the panes that closed on it (`pendingHandoffs` in

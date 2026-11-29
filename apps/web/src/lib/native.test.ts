@@ -123,6 +123,15 @@ describe('native', () => {
     vi.stubGlobal('webkit', { messageHandlers: { state: { postMessage } } });
     postState(state);
     expect(postMessage).toHaveBeenCalledWith(state);
+
+    const withDocStates = {
+      ...state,
+      saving: true,
+      offlineEdits: false,
+      saveUnconfirmed: true,
+    };
+    postState(withDocStates);
+    expect(postMessage).toHaveBeenLastCalledWith(withDocStates);
   });
 
   it('runs find-in-notebook with a query, and clears it with none (#879)', () => {

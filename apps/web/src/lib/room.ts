@@ -20,7 +20,13 @@ import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import type { INotebookModel } from '@jupyterlab/notebook';
 import { WebsocketProvider } from 'y-websocket';
-import type { SaveOptions, Saver } from './saver';
+import {
+  isSaveUnconfirmed,
+  SAVE_TIMEOUT_MS,
+  SaveUnconfirmed,
+  type SaveOptions,
+  type Saver,
+} from './saver';
 import { sameOutputs } from './trust';
 
 /** `jupyter-collaboration`'s raw message type: a JSON string. */
@@ -28,9 +34,6 @@ const MSG_RAW = 2;
 
 /** How long the first sync may take before the pane gives up on the room. */
 export const SYNC_TIMEOUT_MS = 15_000;
-
-/** How long a save may take to answer. */
-const SAVE_TIMEOUT_MS = 30_000;
 
 /**
  * How long a save waits for a dropped connection to come back and sync,
@@ -180,7 +183,9 @@ export class NotebookRoom {
     this.provider.on('connection-close', event => {
       // A save sent on this connection can't be answered on the next one.
       for (const { reject } of this.saves.values()) {
-        reject(new Error('The connection to the server dropped before the save was confirmed'));
+        reject(
+          new SaveUnconfirmed('The connection to the server dropped before the save was confirmed'),
+        );
       }
       this.saves.clear();
       // The server restarted: its session id changed, and it asks clients
@@ -300,7 +305,7 @@ export class NotebookRoom {
     return new Promise<SaveStatus>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.saves.delete(id);
-        reject(new Error('The server didn’t answer the save'));
+        reject(new SaveUnconfirmed('The server didn’t answer the save'));
       }, SAVE_TIMEOUT_MS);
       this.saves.set(id, {
         resolve: status => {
@@ -411,6 +416,11 @@ async function requestSession(
 export class RoomSaver implements Saver {
   readonly live = true;
   private queue: Promise<void> = Promise.resolve();
+  private pending = 0;
+  private activeWrites = 0;
+  private savingState = false;
+  private unconfirmedState = false;
+  private disposed = false;
 
   constructor(
     private readonly o: {
@@ -419,11 +429,39 @@ export class RoomSaver implements Saver {
       model: INotebookModel;
       /** Runs just before each save: widget state goes into the model. */
       beforeSave?: () => void;
+      /** Called whenever the in-flight saving state changes (#808). */
+      onSaving?: (saving: boolean) => void;
+      /** Called whenever the unconfirmed-save state changes (#808). */
+      onUnconfirmed?: (unconfirmed: boolean) => void;
     },
   ) {}
 
   get path(): string {
     return this.o.path;
+  }
+
+  get saving(): boolean {
+    return this.savingState;
+  }
+
+  get unconfirmed(): boolean {
+    return this.unconfirmedState;
+  }
+
+  clearUnconfirmed(): void {
+    this.setUnconfirmed(false);
+  }
+
+  private setSaving(next: boolean): void {
+    if (this.savingState === next) return;
+    this.savingState = next;
+    if (!this.disposed) this.o.onSaving?.(next);
+  }
+
+  private setUnconfirmed(next: boolean): void {
+    if (this.unconfirmedState === next) return;
+    this.unconfirmedState = next;
+    if (!this.disposed) this.o.onUnconfirmed?.(next);
   }
 
   /**
@@ -432,17 +470,34 @@ export class RoomSaver implements Saver {
    * room's version of that part isn't in the file.
    */
   save(options: SaveOptions = {}): Promise<void> {
-    const run = this.queue.then(async () => {
-      const { room, model, beforeSave } = this.o;
-      if (options.ifDirty && !model.dirty) return;
-      beforeSave?.();
-      const status = await room.save();
-      if (status === 'failed') {
-        throw new Error(
-          'the file changed on disk at the same time; its version of the cells you both changed was kept',
-        );
-      }
-    });
+    this.pending++;
+    const run = this.queue
+      .then(async () => {
+        const { room, model, beforeSave } = this.o;
+        if (options.ifDirty && !model.dirty) return;
+        this.activeWrites++;
+        this.setSaving(true);
+        try {
+          beforeSave?.();
+          const status = await room.save();
+          if (status === 'failed') {
+            throw new Error(
+              'the file changed on disk at the same time; its version of the cells you both changed was kept',
+            );
+          }
+          if (!this.disposed) this.setUnconfirmed(false);
+        } catch (e) {
+          if (isSaveUnconfirmed(e)) this.setUnconfirmed(true);
+          throw e;
+        } finally {
+          this.activeWrites--;
+          if (this.activeWrites === 0 && this.pending <= 1) this.setSaving(false);
+        }
+      })
+      .finally(() => {
+        this.pending--;
+        if (this.pending === 0 && this.activeWrites === 0) this.setSaving(false);
+      });
     this.queue = run.catch(() => {});
     return run;
   }
@@ -469,7 +524,9 @@ export class RoomSaver implements Saver {
     return Promise.resolve(false);
   }
 
-  dispose(): void {}
+  dispose(): void {
+    this.disposed = true;
+  }
 }
 
 /**

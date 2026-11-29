@@ -705,6 +705,110 @@ describe('Toolbar', () => {
     expect(named('Share')).toHaveAttribute('aria-expanded', 'false');
   });
 
+  it('renders Saving, Offline edits, and Save unconfirmed in the status line and menu (#808)', async () => {
+    const save = vi.fn(async () => true);
+    const reviewRecovery = vi.fn();
+    const { rerender } = render(
+      bar({ controller: controller({ dirty: true, saving: true, save }) }),
+    );
+    const savingBtn = screen.getByRole('button', { name: 'Saving · Runs here · Python 3' });
+    expect(savingBtn).toBeVisible();
+    expect(savingBtn).not.toHaveClass('locked');
+    expect(document.querySelector('.status-short')).toHaveTextContent('Saving · Runs here');
+
+    // Offline edits shows emphasized status line and explanation note in status menu.
+    rerender(
+      bar({
+        controller: controller({
+          dirty: true,
+          offlineEdits: true,
+          readOnly: true,
+          reviewRecovery,
+          save,
+        }),
+      }),
+    );
+    const offlineBtn = screen.getByRole('button', {
+      name: 'Offline edits · Runs here · Python 3',
+    });
+    expect(offlineBtn).toBeVisible();
+    expect(offlineBtn).toHaveClass('locked');
+    expect(document.querySelector('.status-short')).toHaveTextContent('Offline edits · Runs here');
+    await userEvent.click(offlineBtn);
+    expect(
+      screen.getByText('Offline edits: changes are not yet synced to the server'),
+    ).toBeVisible();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Review Recovery Copies…' }));
+    expect(reviewRecovery).toHaveBeenCalledOnce();
+
+    // Save unconfirmed shows emphasized status line, status menu Retry Save, and enabled More -> Save.
+    rerender(
+      bar({
+        controller: controller({
+          dirty: false,
+          saveUnconfirmed: true,
+          save,
+        }),
+      }),
+    );
+    const unconfirmedBtn = screen.getByRole('button', {
+      name: 'Save unconfirmed · Runs here · Python 3',
+    });
+    expect(unconfirmedBtn).toBeVisible();
+    expect(unconfirmedBtn).toHaveClass('locked');
+    expect(document.querySelector('.status-short')).toHaveTextContent(
+      'Save unconfirmed · Runs here',
+    );
+    await userEvent.click(unconfirmedBtn);
+    expect(
+      screen.getByText('Save unconfirmed: the server did not confirm the last save'),
+    ).toBeVisible();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Retry Save' }));
+    expect(save).toHaveBeenCalledTimes(1);
+
+    // More -> Save stays enabled to confirm an unconfirmed save even when dirty is false.
+    await userEvent.click(named('More'));
+    expect(menuItem('Save')).toBeEnabled();
+    await userEvent.keyboard('{Escape}');
+
+    // While retrying an unconfirmed save, status line shows calm Saving.
+    rerender(
+      bar({
+        controller: controller({
+          dirty: true,
+          saveUnconfirmed: true,
+          saving: true,
+          save,
+        }),
+      }),
+    );
+    const retryingBtn = screen.getByRole('button', { name: 'Saving · Runs here · Python 3' });
+    expect(retryingBtn).toBeVisible();
+    expect(retryingBtn).not.toHaveClass('locked');
+
+    // Locked takes precedence over saveUnconfirmed in the status menu (no Retry Save offered while locked).
+    rerender(
+      bar({
+        controller: controller({
+          dirty: true,
+          locked: true,
+          saveUnconfirmed: true,
+          save,
+        }),
+      }),
+    );
+    const lockedBtn = screen.getByRole('button', {
+      name: 'Edited · Locked: changed on disk · Runs here · Python 3',
+    });
+    expect(lockedBtn).toBeVisible();
+    await userEvent.click(lockedBtn);
+    expect(
+      screen.getByText('Locked: the file changed on disk since it was opened or last saved'),
+    ).toBeVisible();
+    expect(screen.queryByText(/Save unconfirmed/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Retry Save' })).not.toBeInTheDocument();
+  });
+
   it('portals toolbar menus to document.body outside .toolbar (#927)', async () => {
     const { container } = render(bar());
     await userEvent.click(named('More'));

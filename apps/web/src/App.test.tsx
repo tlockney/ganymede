@@ -720,6 +720,9 @@ describe('App', () => {
       journal: true,
       locked: true,
       saveAttention: true,
+      saving: true,
+      offlineEdits: true,
+      saveUnconfirmed: true,
       reviewRecovery: vi.fn(),
     };
     const fake = fakeServices({
@@ -756,6 +759,9 @@ describe('App', () => {
         // Saving locked by a change on disk, for the status line (#812).
         locked: true,
         saveAttention: true,
+        saving: true,
+        offlineEdits: true,
+        saveUnconfirmed: true,
         kernels: [
           { name: 'python3', displayName: 'Python 3', device: false },
           { name: 'cdp-browser', displayName: 'TypeScript (in app)', device: true },
@@ -3124,6 +3130,23 @@ describe('closing a notebook with unsaved edits (#808)', () => {
     expect(discard).toHaveBeenCalledTimes(1);
     expect(await screen.findByTestId('pane')).toHaveTextContent('work/Moons.ipynb');
     expect(undo).not.toHaveBeenCalled();
+  });
+
+  it('guards switching when saveUnconfirmed is true even if dirty is false (#808)', async () => {
+    const save = vi.fn(async () => false);
+    await openOnServer({
+      dirty: false,
+      saveUnconfirmed: true,
+      save,
+      download: vi.fn(),
+      discard: vi.fn(() => () => {}),
+    });
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Moons' }));
+    expect(save).toHaveBeenCalledTimes(1);
+    const dialog = await screen.findByRole('dialog', { name: 'Unsaved edits' });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Couldn’t save “Orbits.ipynb”');
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Orbits.ipynb');
   });
 
   it('shows the timeout reason when the save does not answer in time', async () => {

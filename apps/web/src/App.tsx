@@ -335,7 +335,7 @@ export function App() {
     async (proceed: () => boolean | Promise<boolean> | void): Promise<boolean> => {
       const attempt = ++closeTry.current;
       const open = controllerRef.current;
-      if (open && open.path === openPathRef.current && open.dirty) {
+      if (open && open.path === openPathRef.current && (open.dirty || open.saveUnconfirmed)) {
         const saved = await saveWithTimeout(open);
         if (closeTry.current !== attempt) return false;
         if (saved !== true) {
@@ -712,7 +712,7 @@ export function App() {
     const attempt = ++switchTry.current;
     const open = controllerRef.current;
     // The controller outlives its pane: a data file or console opened since has none.
-    if (open && open.path === openPath && open.dirty) {
+    if (open && open.path === openPath && (open.dirty || open.saveUnconfirmed)) {
       setSavingForSwitch(true);
       const saved = await saveWithTimeout(open);
       if (switchTry.current !== attempt) return;
@@ -1020,7 +1020,7 @@ export function App() {
       exposeHooks({
         save: async () => {
           const c = controllerRef.current;
-          return !c?.dirty || (await c.save());
+          return (!c?.dirty && !c?.saveUnconfirmed) || (await c.save());
         },
         command: (id, arg) => runCommand.current(id, arg),
         call: (id, arg) => {
@@ -1206,6 +1206,9 @@ export function App() {
       locked: shown?.locked ?? false,
       readOnly: shown?.readOnly ?? false,
       saveAttention: shown?.saveAttention ?? false,
+      saving: shown?.saving ?? false,
+      offlineEdits: shown?.offlineEdits ?? false,
+      saveUnconfirmed: shown?.saveUnconfirmed ?? false,
       trusted: shown?.trusted ?? true,
       hostGrants,
       publish: publishAvailable(backend),
