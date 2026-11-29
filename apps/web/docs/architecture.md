@@ -419,6 +419,19 @@ system setting (`theme.ts`), and `src/styles/jupyter.css` overrides some of
 them so the notebook matches the shell. Restyling through those variables
 works; changing Lumino's layout does not, so the notebook scrolls itself.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+In the web UI, `useServerUpdate` (`src/lib/update-notice.ts`) checks
+`GET /api/update` on non-machine Ganymede server connections and renders
+`UpdateNotice` (`src/components/UpdateNotice.tsx`) at the foot of the content
+pane when a newer `ganymede` binary is available. It skips the native Apple
+apps (`isNativeApp` in `src/lib/native.ts`), connected-machine mounts, and the
+in-browser backend, degrades quietly on `404` or errors, retries briefly while
+a newly started server's first check is in flight, and remembers dismissal per
+target version in `localStorage` (`ganymede-ui:update-notice`).
+
 ## Build and PWA
 
 Vite builds the app (`npm run build`, output in `dist/`). `vite.config.ts`

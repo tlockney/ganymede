@@ -4,6 +4,7 @@ import {
   canOpenFiles,
   canOpenTabs,
   exposeHooks,
+  isNativeApp,
   nativeChrome,
   openFile,
   openTab,
@@ -184,6 +185,30 @@ describe('native', () => {
     expect(nativeChrome('?chrome=native&open=a.ipynb')).toBe(true);
     expect(nativeChrome('?chrome=web')).toBe(false);
     expect(nativeChrome('')).toBe(false);
+  });
+
+  it('detects the native Apple apps via chrome=native or registered app handlers (#826)', () => {
+    expect(isNativeApp('')).toBe(false);
+    expect(isNativeApp('?chrome=native')).toBe(true);
+    expect(isNativeApp('?machine=mini-1&chrome=native')).toBe(true);
+
+    // Non-Ganymede WKWebView handlers (e.g. third-party iOS browsers) do not count.
+    vi.stubGlobal('webkit', { messageHandlers: { crWeb: { postMessage: vi.fn() } } });
+    expect(isNativeApp('')).toBe(false);
+
+    for (const name of [
+      'state',
+      'document',
+      'settings',
+      'openFile',
+      'openTab',
+      'agentKeys',
+      'kernelRelay',
+      'deviceRemote',
+    ]) {
+      vi.stubGlobal('webkit', { messageHandlers: { [name]: { postMessage: vi.fn() } } });
+      expect(isNativeApp(''), name).toBe(true);
+    }
   });
 
   it('reads the app’s search requests (#240)', () => {

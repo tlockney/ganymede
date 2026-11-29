@@ -25,6 +25,7 @@ import { loadConsoles, saveConsole } from './lib/console-recents';
 import { handOff } from './lib/rename';
 import { SERVER_TIMEOUT_MS } from './lib/server-request';
 import { NoGrantsRoute } from './lib/host-grants';
+import { resetUpdateNoticeForTests, UPDATE_NOTICE_KEY } from './lib/update-notice';
 
 // The shell's wiring: which backend it connects to, the sheet, and new
 // notebooks. The backends and the notebook pane are tested on their own.
@@ -3239,5 +3240,143 @@ describe('closing a notebook with unsaved edits (#808)', () => {
     await waitFor(async () => {
       expect(await getLocalRecoveryStore().get(scope, 'work/Renamed.ipynb')).toBeUndefined();
     });
+  });
+});
+
+describe('App server update notice (#826)', () => {
+  const updateBody = {
+    enabled: true,
+    running: '0.18.0',
+    latest: '0.19.0',
+    update_available: true,
+    checked_at: '2026-11-28T01:00:00Z',
+    last_check_failed: false,
+    main_build: false,
+  };
+
+  function connectWithUpdateFetch(
+    fetchFn: typeof fetch,
+    search = '/?token=test',
+    configOverride?: BackendConfig,
+  ) {
+    history.replaceState(null, '', search);
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      token: 'test',
+      fetch: fetchFn,
+    });
+    Object.assign(fake.contents, { serverSettings: settings });
+    Object.assign(fake.services, { serverSettings: settings });
+    mocks.connect.mockImplementation(async c => fakeBackend(fake.services, configOverride ?? c));
+    return render(<App />);
+  }
+
+  beforeEach(() => {
+    resetUpdateNoticeForTests();
+  });
+
+  it('shows the notice for a newer release, dismisses per version, and re-shows for a later one', async () => {
+    let latest = '0.19.0';
+    const updateCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/update')) {
+        updateCalls.push(url);
+        return new Response(JSON.stringify({ ...updateBody, latest }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const first = connectWithUpdateFetch(fetchMock);
+    const notice = await screen.findByRole('status', { name: 'Server update available' });
+    expect(notice).toHaveTextContent(
+      'Ganymede 0.19.0 is available (running 0.18.0). Run ganymede update.',
+    );
+
+    await userEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('status', { name: 'Server update available' })).toBeNull();
+    expect(localStorage.getItem(UPDATE_NOTICE_KEY)).toBe('0.19.0');
+    first.unmount();
+
+    // Reload for the same target version stays dismissed.
+    resetUpdateNoticeForTests();
+    const second = connectWithUpdateFetch(fetchMock);
+    await waitFor(() => expect(updateCalls).toHaveLength(2));
+    expect(screen.queryByRole('status', { name: 'Server update available' })).toBeNull();
+    second.unmount();
+
+    // A later release surfaces again.
+    latest = '0.20.0';
+    const third = connectWithUpdateFetch(fetchMock);
+    const nextNotice = await screen.findByRole('status', { name: 'Server update available' });
+    expect(nextNotice).toHaveTextContent('Ganymede 0.20.0 is available (running 0.18.0).');
+    third.unmount();
+  });
+
+  it('shows nothing when up to date, checks are off, or /api/update is missing (404)', async () => {
+    for (const answer of [
+      () =>
+        new Response(JSON.stringify({ ...updateBody, latest: '0.18.0', update_available: false }), {
+          status: 200,
+        }),
+      () => new Response(JSON.stringify({ ...updateBody, enabled: false }), { status: 200 }),
+      () => new Response('Not Found', { status: 404 }),
+    ]) {
+      const updateCalls: string[] = [];
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/api/update')) {
+          updateCalls.push(url);
+          return answer();
+        }
+        return new Response('{}', { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const view = connectWithUpdateFetch(fetchMock);
+      await waitFor(() => expect(updateCalls).toHaveLength(1));
+      expect(screen.queryByRole('status', { name: 'Server update available' })).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it('never fetches or shows in the native Apple apps or connected-machine windows', async () => {
+    const updateCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/update')) {
+        updateCalls.push(url);
+        return new Response(JSON.stringify(updateBody), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    // Mac / iPad / iPhone app window with chrome=native.
+    const nativeView = connectWithUpdateFetch(fetchMock, '/?kernels=server&chrome=native');
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalled());
+    expect(screen.queryByRole('status', { name: 'Server update available' })).toBeNull();
+    nativeView.unmount();
+
+    // Connected-machine window in the native app.
+    const machineView = connectWithUpdateFetch(
+      fetchMock,
+      '/?machine=mini-1&machine_name=m4mini&chrome=native',
+    );
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('status', { name: 'Server update available' })).toBeNull();
+    machineView.unmount();
+
+    // Native app WebKit message handler without chrome=native.
+    vi.stubGlobal('webkit', {
+      messageHandlers: { settings: { postMessage: vi.fn() } },
+    });
+    const handlerView = connectWithUpdateFetch(fetchMock, '/?token=test');
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole('status', { name: 'Server update available' })).toBeNull();
+    handlerView.unmount();
+    vi.unstubAllGlobals();
+
+    expect(updateCalls).toHaveLength(0);
   });
 });

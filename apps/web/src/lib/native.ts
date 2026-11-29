@@ -464,6 +464,31 @@ export function nativeChrome(search: string = window.location.search): boolean {
 }
 
 /**
+ * Script message handlers registered by the native Apple apps (Mac, iPad,
+ * iPhone) across local and connected-machine windows (`Place.handlerNames`).
+ * Checking our own handler names avoids false positives from third-party
+ * WKWebView browsers on iOS, which inject their own `webkit.messageHandlers`.
+ */
+const APP_HANDLERS = [
+  'state',
+  'document',
+  'settings',
+  'openFile',
+  'openTab',
+  'agentKeys',
+  'kernelRelay',
+  'deviceRemote',
+] as const;
+
+/**
+ * Whether this page is hosted inside one of the native Apple apps (Mac, iPad
+ * or iPhone), including connected-machine windows (#826).
+ */
+export function isNativeApp(search: string = window.location.search): boolean {
+  return nativeChrome(search) || APP_HANDLERS.some(name => !!handler(name));
+}
+
+/**
  * Whether the app opens text files in its own editor (#122): the Mac and
  * iPad apps register an `openFile` handler, a browser has none.
  */

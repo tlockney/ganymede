@@ -430,6 +430,22 @@ taken in the few seconds before it died, had the machine nearly out of
 memory (under 5% available) or the kernel holding over 90% of it, the
 notice says the kernel ran out of memory.
 
+### Server update notice
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+In the web UI (such as `ganymede ui`), when the connected Ganymede server has
+its opt-in update check enabled (`check_for_updates` or `--check-for-updates`)
+and `GET /api/update` reports a newer `ganymede` release, a notice appears at
+the bottom of the window naming the running and available versions and telling
+you to run `ganymede update`. Dismissing it remembers that target version in
+local storage (`ganymede-ui:update-notice`), so a later release surfaces again.
+Servers without `/api/update` or with checks off show nothing, and the native
+Apple apps (Mac, iPad and iPhone, including connected-machine windows) never
+show it.
+
 ## Where your data lives
 
 - **This browser:** notebooks are stored in the browser's IndexedDB for this
@@ -451,6 +467,14 @@ notice says the kernel ran out of memory.
 - **Recents:** the paths of the notebooks you opened last, for each
   backend, are kept in local storage (`ganymede-ui:recents`) until you
   clear them from the sidebar.
+- **Update notice:** dismissing the web UI's server update notice stores the
+  dismissed target version in local storage (`ganymede-ui:update-notice`) so
+  that release stays hidden until a newer one is reported.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
 - **Local recovery copies:** while a notebook has unsaved edits, a local
   snapshot is kept in the page's IndexedDB (`ganymede-ui:local-recovery`,
   capped at 10 MB per notebook and 50 MB total across the origin,

@@ -110,6 +110,8 @@ import { pendingHandoffs } from './lib/rename';
 import { SERVER_TIMEOUT_MS } from './lib/server-request';
 import { refreshKernelsOnReturn } from './lib/kernel-refresh';
 import { StorageNotice } from './components/StorageNotice';
+import { UpdateNotice } from './components/UpdateNotice';
+import { useServerUpdate } from './lib/update-notice';
 import { RunSheet } from './components/RunSheet';
 import { runAvailable, runWithParams } from './lib/run';
 import { EXPORT_FORMATS, type ExportFormat } from './lib/export';
@@ -1058,6 +1060,8 @@ export function App() {
   const places = useKernelPlaces(
     backend?.config.kind === 'ganymede' ? backend.services.serverSettings : undefined,
   );
+  // Newer `ganymede` binary reported by `GET /api/update` (#826): web UI only.
+  const { update: serverUpdate, dismiss: dismissServerUpdate } = useServerUpdate(backend);
   useSignals(backend?.services.sessions.runningChanged, backend?.services.kernelspecs.specsChanged);
   useEffect(
     () => (backend ? refreshKernelsOnReturn(backend.services.kernelspecs) : undefined),
@@ -1492,6 +1496,17 @@ export function App() {
                 controller?.path === openPath && (
                   <StorageNotice key={openPath} onDownload={() => controller.download()} />
                 )
+            }
+            {
+              // Newer `ganymede` release reported by `GET /api/update` (#826):
+              // web UI only, never in the Apple apps or connected-machine windows.
+              serverUpdate && (
+                <UpdateNotice
+                  running={serverUpdate.running}
+                  latest={serverUpdate.latest}
+                  onDismiss={dismissServerUpdate}
+                />
+              )
             }
             {newError && (
               <div className="pane-notice" role="alert">
