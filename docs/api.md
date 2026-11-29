@@ -321,6 +321,44 @@ all for 10 seconds is dropped without a close frame. Either way its view
 may be stale: reconnect and re-read what it depends on. Other clients on
 the same server are unaffected.
 
+## List mounts
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+On a multi-root server, `GET /api/mounts` lists the active named mounts
+sorted by name without exposing raw host filesystem paths (returns `[]` in
+single-root mode or when zero mounts are active):
+
+```http
+GET /api/mounts
+```
+
+```json
+[
+  {"name": "Docs", "writable": false},
+  {"name": "Work", "writable": true}
+]
+```
+
+Mounts are mutated only in-process (for example through
+[embedding FFI](embedding.md#multi-root-mounts)); no `POST`, `PUT`, `PATCH`,
+or `DELETE` routes exist on `/api/mounts`. When a mount is attached or
+detached at runtime, `/api/events/subscribe` emits an event in
+`jupyter_events`' envelope so open sidebars can refresh `/` without
+reloading:
+
+```json
+{"__schema__": "https://ganymede-server.com/events/mounts/v1",
+ "__schema_version__": 1,
+ "__metadata_version__": 1,
+ "__timestamp__": "2026-11-28T18:20:00.000Z",
+ "action": "added",
+ "name": "Work",
+ "writable": true}
+```
+
 ## Download a file
 
 ```http

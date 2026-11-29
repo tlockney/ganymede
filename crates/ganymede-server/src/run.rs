@@ -184,6 +184,10 @@ async fn run_notebook_as(
     run_by: Option<String>,
 ) -> Result<Value, RunError> {
     let path = &request.path;
+    let _run_guard = state
+        .collab
+        .mount_of(path)
+        .map(|m| state.mounts.track_run(&m));
     let params = params_env(&request.params).map_err(|e| RunError {
         status: 400,
         message: e,

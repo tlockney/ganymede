@@ -334,6 +334,7 @@ fn state(
         metrics: Default::default(),
         host: Default::default(),
         machines: Default::default(),
+        mounts: Default::default(),
         registered: Some(registered.clone()),
         update: Default::default(),
     }

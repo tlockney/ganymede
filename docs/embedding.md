@@ -236,6 +236,9 @@ code.
 | `int ganymede_server_add_machine(GanymedeServer *server, const char *id, const char *url, const char *token, char **error_out)` | Mounts the Ganymede server at `url` as machine `id` (see [Connected machines](#connected-machines)). `token` may be NULL. Returns 0, or nonzero for a bad `id` or `url`, and then `*error_out` holds a message. Any thread. |
 | `int ganymede_server_remove_machine(GanymedeServer *server, const char *id)` | Unmounts machine `id` and closes its open websockets. Its requests still waiting for an answer end with a 502, and its response bodies still streaming end with an error. Returns 1 if it was mounted, 0 if not. Any thread. |
 | `char *ganymede_server_machines(const GanymedeServer *server)` | The ids of the machines mounted now, sorted, as a JSON array of strings (`["laptop","mini"]`, or `[]`). Free it with `ganymede_string_free`. NULL when `server` is NULL. Any thread. |
+| `int ganymede_server_add_mount(GanymedeServer *server, const char *name, const char *path, int read_only, char **error_out)` | Attaches directory `path` under virtual mount `name` on a multi-root server (see [Multi-root mounts](#multi-root-mounts)). Nonzero `read_only` mounts it read-only. Returns 0, or nonzero on failure (including on a single-root server), with `*error_out` holding a message. Any thread. |
+| `int ganymede_server_remove_mount(GanymedeServer *server, const char *name, char **error_out)` | Gracefully detaches mount `name` from a multi-root server without disturbing other mounts: hides it from public requests (`404`), flushes dirty rooms, closes their websockets and file watchers, shuts down the mount's sessions, kernels and terminals, drains in-flight writes and runs, and emits a mount event. Blocks until done. Returns 0, or nonzero on failure, with `*error_out` holding a message. Any thread. |
+| `char *ganymede_server_mounts(const GanymedeServer *server)` | The mounts active now, sorted by name, as a JSON array of objects (`[{"name":"Work","path":"...","writable":true}]`, or `[]` in single-root mode). Free it with `ganymede_string_free`. NULL when `server` is NULL. Any thread. |
 | `char *ganymede_config_read(const char *dir, char **error_out)` | The keys of `ganymede.toml` in `dir` (NULL: Ganymede's config dir) as a JSON object, `"{}"` when there is no file, for passing to `ganymede_server_start`. The file's keys as they are, not checked against the server's. Free it with `ganymede_string_free`. NULL on failure, and then `*error_out` holds a message. Any thread; no server needed. |
 | `int ganymede_config_set(const char *dir, const char *json, char **error_out)` | Applies `json`, a JSON object, to `ganymede.toml` in `dir` (NULL: Ganymede's config dir): a value sets a key, `null` removes it, an object merges into that table. Comments, order and other keys are kept, and the file is replaced atomically with mode 0600. An edit that would make the config invalid is refused and the file is left as it was. Returns 0, or nonzero with `*error_out` set. Any thread; no server needed. |
 | `void ganymede_string_free(char *s)` | Frees a string the library returned, such as the error, the list of machines or the config's keys. NULL is ignored. |
@@ -458,6 +461,38 @@ with the same `kernel_id`. Frames carry only that id, so once a provider
 has received `stop` it sends nothing more for the old run, no `deliver`
 and no `ended`, until it has answered the next `start`: a late frame
 would reach the new run.
+
+### Multi-root mounts
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+When `config_json` includes `"mounts"` (including `"mounts": []` with no
+`root_dir`), the server runs in multi-root mode with a read-only virtual
+root (`""`) listing each mounted folder by name. The app can attach, detach
+and inspect mounts at runtime without restarting the server:
+
+- `ganymede_server_add_mount(server, name, path, read_only, &err)` validates
+  the mount name (single segment, no leading `.`, case-insensitively unique),
+  canonicalizes `path`, refuses paths that overlap any active or draining
+  mount, attaches the folder, and emits a mount-added event on
+  `/api/events/subscribe`. On iOS, call
+  `url.startAccessingSecurityScopedResource()` before attaching.
+- `ganymede_server_remove_mount(server, name, &err)` immediately hides
+  `name` from public API requests (`404`), flushes dirty collaboration rooms
+  through an internal draining handle (writing recovery copies if disk saves
+  fail), closes those rooms' websockets and file watchers, stops sessions,
+  kernels and terminals rooted in `name` and waits for them to exit, drains
+  in-flight writes and notebook runs, and emits a mount-removed event on
+  `/api/events/subscribe`. Rooms, sessions and kernels in other mounts keep
+  running untouched. On iOS, wait for `ganymede_server_remove_mount` to
+  return before calling `url.stopAccessingSecurityScopedResource()`.
+- `ganymede_server_mounts(server)` returns the active mounts sorted by name
+  as JSON `[{"name": "...", "path": "...", "writable": true}]` (freed with
+  `ganymede_string_free`). Over HTTP, `GET /api/mounts` returns only
+  `[{"name": "...", "writable": true}]` and never exposes raw host paths or
+  mutation routes.
 
 ### Connected machines
 

@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use ganymede_ffi::{
     ganymede_kernel_deliver, ganymede_kernel_ended, ganymede_kernel_register,
-    ganymede_server_add_machine, ganymede_server_machines, ganymede_server_remove_machine,
+    ganymede_server_add_machine, ganymede_server_add_mount, ganymede_server_machines,
+    ganymede_server_mounts, ganymede_server_remove_machine, ganymede_server_remove_mount,
     ganymede_server_set_write_callbacks, ganymede_server_set_write_observer, ganymede_server_start,
     ganymede_server_stop, ganymede_server_url, ganymede_string_free, GanymedeKernelCallbacks,
     GanymedeServer, GanymedeWriteCallbacks,
@@ -1015,4 +1016,239 @@ fn starts_in_multi_root_mode_with_empty_and_named_mounts() {
     let msg = unsafe { CStr::from_ptr(err) }.to_str().unwrap().to_string();
     assert!(msg.contains("root_dir"), "{msg}");
     unsafe { ganymede_string_free(err) };
+}
+
+#[test]
+fn multi_root_ffi_add_remove_and_list_mounts() {
+    temp_runtime_dir();
+    let scratch = tempfile::tempdir().unwrap();
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir_c = tempfile::tempdir().unwrap();
+    let sub_a = dir_a.path().join("nested");
+    std::fs::create_dir(&sub_a).unwrap();
+    let nb = r#"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}"#;
+    std::fs::write(dir_a.path().join("a.ipynb"), nb).unwrap();
+    std::fs::write(dir_b.path().join("b.ipynb"), nb).unwrap();
+
+    // NULL server is handled safely.
+    assert!(unsafe { ganymede_server_mounts(std::ptr::null()) }.is_null());
+    let mut err: *mut c_char = std::ptr::null_mut();
+    assert_ne!(
+        unsafe {
+            ganymede_server_add_mount(
+                std::ptr::null_mut(),
+                c"Work".as_ptr(),
+                CString::new(dir_a.path().to_str().unwrap())
+                    .unwrap()
+                    .as_ptr(),
+                0,
+                &mut err,
+            )
+        },
+        0
+    );
+    assert!(!err.is_null());
+    unsafe { ganymede_string_free(err) };
+    err = std::ptr::null_mut();
+
+    // Single-root server reports [] and rejects runtime mount mutations.
+    let single_cfg = CString::new(format!(
+        r#"{{"root_dir": {:?}, "cookie_secret_file": {:?}}}"#,
+        dir_a.path(),
+        scratch.path().join("secret-single")
+    ))
+    .unwrap();
+    let single = unsafe { ganymede_server_start(single_cfg.as_ptr(), &mut err) };
+    assert!(!single.is_null());
+    let list_ptr = unsafe { ganymede_server_mounts(single) };
+    assert_eq!(str_of(list_ptr), "[]");
+    unsafe { ganymede_string_free(list_ptr) };
+    assert_ne!(
+        unsafe {
+            ganymede_server_add_mount(
+                single,
+                c"Docs".as_ptr(),
+                CString::new(dir_b.path().to_str().unwrap())
+                    .unwrap()
+                    .as_ptr(),
+                0,
+                &mut err,
+            )
+        },
+        0
+    );
+    assert!(str_of(err).contains("multi-root"), "{}", str_of(err));
+    unsafe { ganymede_string_free(err) };
+    err = std::ptr::null_mut();
+    assert_ne!(
+        unsafe { ganymede_server_remove_mount(single, c"Docs".as_ptr(), &mut err) },
+        0
+    );
+    assert!(str_of(err).contains("multi-root"), "{}", str_of(err));
+    unsafe { ganymede_string_free(err) };
+    err = std::ptr::null_mut();
+    unsafe { ganymede_server_stop(single) };
+
+    // Multi-root server starts empty, dynamically attaches & detaches mounts,
+    // stops detached mount's registered kernel, and leaves other mounts intact.
+    let cfg = CString::new(format!(
+        r#"{{"mounts": [], "cookie_secret_file": {:?}, "kernel_restart_limit": 0}}"#,
+        scratch.path().join("secret-multi")
+    ))
+    .unwrap();
+    let server = unsafe { ganymede_server_start(cfg.as_ptr(), &mut err) };
+    assert!(err.is_null());
+    assert!(!server.is_null());
+    let url = str_of(unsafe { ganymede_server_url(server) }).to_string();
+
+    let empty_ptr = unsafe { ganymede_server_mounts(server) };
+    assert_eq!(str_of(empty_ptr), "[]");
+    unsafe { ganymede_string_free(empty_ptr) };
+
+    // Register an in-app kernel so this test runs identically on iOS-like builds
+    // without zmq/subprocess.
+    let app = Box::into_raw(Box::new(App::default()));
+    unsafe { (*app).server.store(server, Ordering::SeqCst) };
+    let spec = c"{\"name\": \"app-fake\", \"display_name\": \"App Fake\", \"language\": \"typescript\", \"argv\": []}";
+    let callbacks = GanymedeKernelCallbacks {
+        ctx: app.cast(),
+        start: Some(start),
+        send: Some(send),
+        stop: Some(stop),
+        release: Some(release),
+    };
+    assert_eq!(
+        unsafe { ganymede_kernel_register(server, spec.as_ptr(), &callbacks, &mut err) },
+        0
+    );
+
+    let path_a = CString::new(dir_a.path().to_str().unwrap()).unwrap();
+    let path_b = CString::new(dir_b.path().to_str().unwrap()).unwrap();
+    let path_c = CString::new(dir_c.path().to_str().unwrap()).unwrap();
+    let path_sub_a = CString::new(sub_a.to_str().unwrap()).unwrap();
+
+    assert_eq!(
+        unsafe {
+            ganymede_server_add_mount(server, c"Work".as_ptr(), path_a.as_ptr(), 0, &mut err)
+        },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            ganymede_server_add_mount(server, c"Docs".as_ptr(), path_b.as_ptr(), 1, &mut err)
+        },
+        0
+    );
+
+    // Reject case-insensitive collision and canonical overlap.
+    assert_ne!(
+        unsafe {
+            ganymede_server_add_mount(server, c"work".as_ptr(), path_c.as_ptr(), 0, &mut err)
+        },
+        0
+    );
+    assert!(str_of(err).contains("collides"), "{}", str_of(err));
+    unsafe { ganymede_string_free(err) };
+    err = std::ptr::null_mut();
+
+    assert_ne!(
+        unsafe {
+            ganymede_server_add_mount(server, c"Nested".as_ptr(), path_sub_a.as_ptr(), 0, &mut err)
+        },
+        0
+    );
+    assert!(str_of(err).contains("overlap"), "{}", str_of(err));
+    unsafe { ganymede_string_free(err) };
+    err = std::ptr::null_mut();
+
+    // FFI mounts() includes canonical OS paths and is sorted by name.
+    let mounts_ptr = unsafe { ganymede_server_mounts(server) };
+    let ffi_mounts: serde_json::Value = serde_json::from_str(str_of(mounts_ptr)).unwrap();
+    unsafe { ganymede_string_free(mounts_ptr) };
+    assert_eq!(
+        ffi_mounts,
+        serde_json::json!([
+            {
+                "name": "Docs",
+                "path": dir_b.path().canonicalize().unwrap(),
+                "writable": false
+            },
+            {
+                "name": "Work",
+                "path": dir_a.path().canonicalize().unwrap(),
+                "writable": true
+            }
+        ])
+    );
+
+    // HTTP GET /api/mounts is read-only and omits raw OS paths.
+    let http_mounts = get(&url, "/api/mounts");
+    assert!(http_mounts.starts_with("HTTP/1.1 200"), "{http_mounts}");
+    let body = &http_mounts[http_mounts.find("\r\n\r\n").unwrap() + 4..];
+    let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        parsed,
+        serde_json::json!([
+            {"name": "Docs", "writable": false},
+            {"name": "Work", "writable": true}
+        ])
+    );
+
+    // Start sessions on both mounts.
+    let s_work = request(
+        &url,
+        "POST",
+        "/api/sessions",
+        r#"{"path":"Work/a.ipynb","name":"a.ipynb","type":"notebook","kernel":{"name":"app-fake"}}"#,
+    );
+    assert!(s_work.starts_with("HTTP/1.1 201"), "{s_work}");
+    let s_docs = request(
+        &url,
+        "POST",
+        "/api/sessions",
+        r#"{"path":"Docs/b.ipynb","name":"b.ipynb","type":"notebook","kernel":{"name":"app-fake"}}"#,
+    );
+    assert!(s_docs.starts_with("HTTP/1.1 201"), "{s_docs}");
+
+    // Detach Docs: stops Docs's session & kernel while Work keeps running.
+    assert_eq!(
+        unsafe { ganymede_server_remove_mount(server, c"Docs".as_ptr(), &mut err) },
+        0
+    );
+    assert!(err.is_null());
+
+    // Docs is now 404; Work is still 200; only Work's session remains.
+    let gone = get(&url, "/api/contents/Docs/b.ipynb");
+    assert!(gone.starts_with("HTTP/1.1 404"), "{gone}");
+    let kept = get(&url, "/api/contents/Work/a.ipynb");
+    assert!(kept.starts_with("HTTP/1.1 200"), "{kept}");
+
+    let sessions_reply = get(&url, "/api/sessions");
+    let sessions_body = &sessions_reply[sessions_reply.find("\r\n\r\n").unwrap() + 4..];
+    let sessions: serde_json::Value = serde_json::from_str(sessions_body).unwrap();
+    let paths: Vec<&str> = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["Work/a.ipynb"]);
+    assert!(
+        unsafe { (*app).stops.load(Ordering::SeqCst) } >= 1,
+        "detached mount's kernel was not stopped"
+    );
+
+    // Removing a non-existent mount fails with an error message.
+    assert_ne!(
+        unsafe { ganymede_server_remove_mount(server, c"Docs".as_ptr(), &mut err) },
+        0
+    );
+    assert!(!err.is_null());
+    unsafe { ganymede_string_free(err) };
+
+    unsafe { ganymede_server_stop(server) };
+    // Safe to reclaim `App` now that the server stopped and `release` ran.
+    let app = unsafe { Box::from_raw(app) };
+    assert_eq!(app.released.load(Ordering::SeqCst), 1);
 }

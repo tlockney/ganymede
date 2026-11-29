@@ -45,6 +45,7 @@ use ganymede_kernel_host::{
 };
 use ganymede_server::config::Config;
 use ganymede_server::mount::Machines;
+use ganymede_server::mounts::{MountRegistry, MountSpec};
 use ganymede_server::serve::{gateway_configured, run_with, RoomLocks, Startup};
 use ganymede_server::write_observer::{WriteCallbacks, WriteObserver};
 
@@ -55,6 +56,8 @@ pub struct GanymedeServer {
     registered: Arc<RegisteredKernels>,
     /// The machines mounted under `/machines/{id}/`.
     machines: Arc<Machines>,
+    /// Named filesystem mounts for a multi-root server.
+    mounts: Arc<MountRegistry>,
     /// Told of the server's writes of files.
     write_observer: Arc<WriteObserver>,
     stop: tokio::sync::mpsc::Sender<()>,
@@ -205,6 +208,122 @@ pub unsafe extern "C" fn ganymede_server_machines(server: *const GanymedeServer)
     };
     let ids = serde_json::to_string(&server.machines.ids()).unwrap_or_else(|_| "[]".to_string());
     into_c(ids)
+}
+
+/// Attaches directory `path` under virtual mount `name` on a multi-root
+/// server (started with `"mounts"` in `config_json`). Validates `name`,
+/// case-insensitive uniqueness, directory existence, and canonical non-overlap
+/// against active and draining mounts. Nonzero `read_only` mounts it
+/// read-only. Emits a mount event on `/api/events/subscribe`. Callers on iOS
+/// must start security-scoped access before calling this. Takes any thread.
+///
+/// Returns 0 on success. On failure (including when the server is not in
+/// multi-root mode) returns nonzero and, if `error_out` is not NULL, sets
+/// `*error_out` to a message to free with [`ganymede_string_free`].
+///
+/// # Safety
+///
+/// `server` is live; `name` and `path` are NUL-terminated strings;
+/// `error_out` is NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ganymede_server_add_mount(
+    server: *mut GanymedeServer,
+    name: *const c_char,
+    path: *const c_char,
+    read_only: c_int,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    let result = (|| -> Result<(), String> {
+        // SAFETY: the caller passes a live server or NULL, and strings or NULL.
+        let Some(server) = (unsafe { server.as_ref() }) else {
+            return Err("server is NULL".to_string());
+        };
+        let (name, path) = unsafe { (from_c(name), from_c(path)) };
+        let name = name.ok_or_else(|| "name must not be NULL".to_string())?;
+        let path = path.ok_or_else(|| "path must not be NULL".to_string())?;
+        server
+            .mounts
+            .add_mount_blocking(MountSpec {
+                name: name.into_owned(),
+                path: path.into_owned().into(),
+                read_only: read_only != 0,
+            })
+            .map(|_| ())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            if !error_out.is_null() {
+                // SAFETY: the caller passes a pointer valid for a write.
+                unsafe { *error_out = into_c(e) };
+            }
+            1
+        }
+    }
+}
+
+/// Detaches mount `name` from a multi-root server without disturbing other
+/// mounts. Immediately hides it from public requests (`404`), flushes dirty
+/// rooms (writing a recovery copy if disk save fails), closes their
+/// websockets and file watchers, shuts down the mount's sessions, kernels and
+/// terminals and waits for them to exit, drains in-flight writes and notebook
+/// runs, and emits a mount event on `/api/events/subscribe`.
+///
+/// Blocks until done so callers on iOS may safely stop security-scoped access
+/// once it returns; call it off the main thread when registered kernels need
+/// the main thread. Takes any thread.
+///
+/// Returns 0 on success. On failure (not in multi-root mode, unknown mount)
+/// returns nonzero and, if `error_out` is not NULL, sets `*error_out` to a
+/// message to free with [`ganymede_string_free`].
+///
+/// # Safety
+///
+/// `server` is live; `name` is a NUL-terminated string; `error_out` is NULL
+/// or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ganymede_server_remove_mount(
+    server: *mut GanymedeServer,
+    name: *const c_char,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    let result = (|| -> Result<(), String> {
+        // SAFETY: the caller passes a live server or NULL, and a string or NULL.
+        let Some(server) = (unsafe { server.as_ref() }) else {
+            return Err("server is NULL".to_string());
+        };
+        let name = unsafe { from_c(name) }.ok_or_else(|| "name must not be NULL".to_string())?;
+        server.mounts.remove_mount_blocking(&name)
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            if !error_out.is_null() {
+                // SAFETY: the caller passes a pointer valid for a write.
+                unsafe { *error_out = into_c(e) };
+            }
+            1
+        }
+    }
+}
+
+/// The mounts active now, sorted by name, as a JSON array of objects:
+/// `[{"name": "...", "path": "...", "writable": true}, ...]` (or `[]` in
+/// single-root mode or when none are mounted). Free it with
+/// [`ganymede_string_free`]. Returns NULL when `server` is NULL. Takes any
+/// thread.
+///
+/// # Safety
+///
+/// `server` is NULL or live.
+#[no_mangle]
+pub unsafe extern "C" fn ganymede_server_mounts(server: *const GanymedeServer) -> *mut c_char {
+    // SAFETY: the caller passes a live server or NULL.
+    let Some(server) = (unsafe { server.as_ref() }) else {
+        return std::ptr::null_mut();
+    };
+    let json = serde_json::to_string(&server.mounts.list()).unwrap_or_else(|_| "[]".to_string());
+    into_c(json)
 }
 
 /// Called for a write of a file: `path` is the file's absolute path,
@@ -959,6 +1078,8 @@ fn start(json: Option<&str>) -> anyhow::Result<GanymedeServer> {
     let for_server = registered.clone();
     let machines = Arc::new(Machines::new());
     let machines_for_server = machines.clone();
+    let mounts = Arc::new(MountRegistry::new());
+    let mounts_for_server = mounts.clone();
     let write_observer = Arc::new(WriteObserver::new());
     let write_observer_for_server = write_observer.clone();
     let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(4);
@@ -985,6 +1106,7 @@ fn start(json: Option<&str>) -> anyhow::Result<GanymedeServer> {
                 stop: Some(stop_rx),
                 registered: Some(for_server),
                 machines: Some(machines_for_server),
+                mounts: Some(mounts_for_server),
                 write_observer: Some(write_observer_for_server),
                 ..kernels
             };
@@ -999,6 +1121,7 @@ fn start(json: Option<&str>) -> anyhow::Result<GanymedeServer> {
             url: CString::new(url)?,
             registered,
             machines,
+            mounts,
             write_observer,
             stop: stop_tx,
             thread: Some(thread),

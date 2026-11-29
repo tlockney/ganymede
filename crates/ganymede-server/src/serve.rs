@@ -611,6 +611,9 @@ pub struct Startup {
     /// The machines mounted under `/machines/{id}/`, kept by the app so
     /// it can add and remove them while the server runs (#894).
     pub machines: Option<Arc<crate::mount::Machines>>,
+    /// The named filesystem mounts on a multi-root server, kept by the app so
+    /// it can attach, detach, and list mounts while the server runs.
+    pub mounts: Option<Arc<crate::mounts::MountRegistry>>,
     /// Told of each write the server makes of a file, with the file's
     /// stamp before and after (#916), kept by the app so it can set and
     /// replace its function while the server runs. Nothing is reported
@@ -859,6 +862,7 @@ impl LocalHost {
             metrics: Default::default(),
             host: Arc::new(cfg.host.clone()),
             machines: Default::default(),
+            mounts: Default::default(),
             registered: None,
             // `ganymede grant`'s host API asks no one anything.
             update: Default::default(),
@@ -1314,7 +1318,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
                 .iter()
                 .map(|s| (s.name.as_str(), s.path.as_path()))
                 .collect();
-            let mounts = multi.mounts().iter().map(|m| {
+            let mounts = multi.mounts().into_iter().map(|m| {
                 let canonical = m.root().to_path_buf();
                 let raw = configured.get(m.name()).map(|p| p.to_path_buf());
                 crate::collab::CollabMount {
@@ -1361,9 +1365,10 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         cfg.check_for_updates,
         startup.update_check.clone(),
     ));
+    let mounts_registry = startup.mounts.clone().unwrap_or_default();
     let state = AppState {
         kernels: kernels.clone(),
-        sessions,
+        sessions: sessions.clone(),
         contents,
         token: token.clone(),
         cookie_secret: crate::auth::load_cookie_secret(&cookie_secret_file).into(),
@@ -1401,6 +1406,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         metrics: Default::default(),
         host: Arc::new(cfg.host.clone()),
         machines: startup.machines.clone().unwrap_or_default(),
+        mounts: mounts_registry.clone(),
         registered: Some(registered),
         update: update.clone(),
     };
@@ -1502,24 +1508,25 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         tracing::warn!("the kernel provider socket is Unix only; not opened");
     }
     let info_files = (!embedded).then(|| {
-        let mount_infos: Option<Vec<crate::server_info::MountInfo<'_>>> = match &root_mode {
+        let active_mounts = match &root_mode {
             RootMode::Single { .. } => None,
-            RootMode::Multi { multi } => Some(
-                multi
-                    .mounts()
+            RootMode::Multi { multi } => Some(multi.mounts()),
+        };
+        let mount_infos: Option<Vec<crate::server_info::MountInfo<'_>>> =
+            active_mounts.as_ref().map(|mounts| {
+                mounts
                     .iter()
                     .map(|m| crate::server_info::MountInfo {
                         name: m.name(),
                         path: m.root(),
                     })
-                    .collect(),
-            ),
-        };
+                    .collect()
+            });
         let info_root_dir = match &root_mode {
             RootMode::Single { root_dir } => Some(root_dir.as_path()),
             RootMode::Multi { .. } => None,
         };
-        crate::server_info::ServerInfoFiles::write(
+        Arc::new(crate::server_info::ServerInfoFiles::write(
             &ganymede_kernel_host::kernelspec::jupyter_runtime_dir(),
             &crate::server_info::ServerInfo {
                 ip: &cfg.ip,
@@ -1534,8 +1541,21 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
                 #[cfg(not(unix))]
                 kernel_providers_socket: None,
             },
-        )
+        ))
     });
+    match &root_mode {
+        RootMode::Single { .. } => mounts_registry.bind_single_root(),
+        RootMode::Multi { multi } => mounts_registry.bind_multi_root(crate::mounts::LiveMounts {
+            multi: multi.clone(),
+            collab: state_collab.clone(),
+            sessions: sessions.clone(),
+            kernels: kernels.clone(),
+            terminals: terminals.clone(),
+            info_files: info_files.as_ref().map(Arc::downgrade),
+            file_ids: Arc::new(file_ids),
+            handle: tokio::runtime::Handle::current(),
+        }),
+    }
     if !embedded {
         println!("{url}");
     }
@@ -1554,6 +1574,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
     let update_task = update.start();
 
     serve_until(listener, app, stop, DRAIN_TIMEOUT).await?;
+    mounts_registry.unbind();
     if let Some(task) = update_task {
         task.abort();
     }

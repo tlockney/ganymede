@@ -351,6 +351,13 @@ impl Stamps {
         self.writes.claim(&[old, new]).await
     }
 
+    /// Holds back new writes on this mount and waits for every in-flight
+    /// write on it to finish, used during runtime unmount after the mount has
+    /// been hidden from public dispatch and its rooms have flushed.
+    pub(crate) async fn drain(self: &Arc<Self>) -> RenameGuard {
+        self.writes.claim(&[""]).await
+    }
+
     /// Whether any write is registered, for tests to wait on.
     #[cfg(test)]
     fn any_write(&self) -> bool {
@@ -487,6 +494,21 @@ impl Collab {
         Arc::new(Stamping {
             collab: self.clone(),
             inner: contents,
+            allow_draining: false,
+        })
+    }
+
+    /// Internal [`Contents`] wrapper used while flushing a mount that has
+    /// transitioned to draining during runtime unmount, so its closing rooms
+    /// still restamp host grants and notify the write observer.
+    pub(crate) fn stamping_draining(
+        self: &Arc<Self>,
+        contents: Arc<dyn Contents>,
+    ) -> Arc<dyn Contents> {
+        Arc::new(Stamping {
+            collab: self.clone(),
+            inner: contents,
+            allow_draining: true,
         })
     }
 }
@@ -494,6 +516,7 @@ impl Collab {
 struct Stamping {
     collab: Arc<Collab>,
     inner: Arc<dyn Contents>,
+    allow_draining: bool,
 }
 
 impl Stamping {
@@ -578,9 +601,15 @@ impl Stamping {
         write: impl std::future::Future<Output = Result<T>> + Send + 'static,
     ) -> Result<T> {
         let collab = self.collab.clone();
+        let allow_draining = self.allow_draining;
         let path = path.to_string();
         detached(async move {
-            let Some((mount, rel)) = collab.resolve_mount(&path) else {
+            let resolved = if allow_draining {
+                collab.resolve_mount_or_draining(&path)
+            } else {
+                collab.resolve_mount(&path)
+            };
+            let Some((mount, rel)) = resolved else {
                 return write.await;
             };
             let _writing = mount.stamps.begin_write(&[&rel]).await;

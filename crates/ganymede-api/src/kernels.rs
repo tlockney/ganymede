@@ -13,10 +13,10 @@ use ganymede_kernel_host::{
 };
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 
 /// Launches tried before a kernel that never answers counts as failed.
 const START_ATTEMPTS: u32 = 3;
@@ -605,9 +605,101 @@ pub trait GatewayStatus: Send + Sync {
     fn gateway_status(&self) -> GatewayModel;
 }
 
+#[derive(Default)]
+struct InFlightLaunches {
+    next_id: AtomicU64,
+    active: Mutex<Vec<InFlightLaunch>>,
+    changed: Notify,
+}
+
+struct InFlightLaunch {
+    id: u64,
+    path: Option<String>,
+    cwd: Option<PathBuf>,
+}
+
+struct InFlightLaunchGuard {
+    tracker: Arc<InFlightLaunches>,
+    id: u64,
+}
+
+impl InFlightLaunches {
+    fn enter(self: &Arc<Self>, path: Option<&str>) -> InFlightLaunchGuard {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(InFlightLaunch {
+                id,
+                path: path.map(str::to_string),
+                cwd: None,
+            });
+        InFlightLaunchGuard {
+            tracker: self.clone(),
+            id,
+        }
+    }
+
+    fn set_cwd(&self, id: u64, cwd: &std::path::Path) {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = active.iter_mut().find(|e| e.id == id) {
+            entry.cwd = Some(cwd.to_path_buf());
+        }
+        drop(active);
+        self.changed.notify_waiters();
+    }
+
+    async fn wait_for_mount(&self, mount_name: &str, canonical_root: &std::path::Path) {
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let matching = {
+                let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+                active.iter().any(|entry| {
+                    let cwd_match = entry.cwd.as_deref().is_some_and(|cwd| {
+                        cwd == canonical_root || cwd.starts_with(canonical_root)
+                    });
+                    let path_match = entry.path.as_deref().is_some_and(|p| {
+                        let norm = ganymede_contents::normalize_api_path(p);
+                        ganymede_contents::path_under(&norm, mount_name).is_some()
+                    });
+                    // Any launch still inside the synchronous `resolve_cwd`
+                    // call hasn't recorded its canonical `cwd` yet; wait for
+                    // it so a relative or aliased path can't slip past.
+                    let unresolved = entry.cwd.is_none();
+                    cwd_match || path_match || unresolved
+                })
+            };
+            if !matching {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl InFlightLaunchGuard {
+    fn set_cwd(&self, cwd: &std::path::Path) {
+        self.tracker.set_cwd(self.id, cwd);
+    }
+}
+
+impl Drop for InFlightLaunchGuard {
+    fn drop(&mut self) {
+        self.tracker
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|e| e.id != self.id);
+        self.tracker.changed.notify_waiters();
+    }
+}
+
 pub struct KernelManager {
     specs: Arc<dyn KernelspecSource>,
     core: Arc<Core>,
+    in_flight: Arc<InFlightLaunches>,
     pub started: String,
 }
 
@@ -629,6 +721,7 @@ impl KernelManager {
                 host: OnceLock::new(),
                 gateway: OnceLock::new(),
             }),
+            in_flight: Arc::default(),
             started: now_iso(),
         }
     }
@@ -761,11 +854,17 @@ impl KernelManager {
         }
         let spec = self.specs.get(&name)?;
         let id = uuid::Uuid::new_v4().to_string();
+        // Register the launch before resolving `cwd` so a concurrent
+        // `shutdown_for_mount` waits until this kernel is inserted (or fails
+        // to resolve) before detaching the mount (#1013).
+        let in_flight = self.in_flight.enter(path);
         // The kernel runs in the notebook's directory, or the nearest
         // existing directory above it, or the contents root (or mount root),
         // as it does under jupyter_server. A path that would leave its root
         // is confined to that root.
-        let cwd = Some(self.resolve_cwd(path)?);
+        let resolved_cwd = self.resolve_cwd(path)?;
+        in_flight.set_cwd(&resolved_cwd);
+        let cwd = Some(resolved_cwd);
         let log = Arc::new(KernelLog::default());
         let (session, launched) = self
             .core
@@ -805,6 +904,7 @@ impl KernelManager {
             .write()
             .unwrap()
             .insert(id.clone(), kernel.clone());
+        drop(in_flight);
         // Answer once the process is running, as jupyter_server does: its
         // start returns before the kernel's first reply. The handshake runs
         // in the background, holding the lifecycle lock so a shutdown or
@@ -1106,6 +1206,36 @@ impl KernelManager {
                 .map(|id| self.shutdown_because(id, "as the server stops")),
         )
         .await;
+    }
+
+    /// Shut down every running kernel rooted inside `canonical_root` (matching
+    /// its working directory) or associated with a notebook session under
+    /// `mount_name`, waiting for every matching kernel to exit before
+    /// returning. Kernels belonging to other mounts stay untouched.
+    pub async fn shutdown_for_mount(&self, mount_name: &str, canonical_root: &std::path::Path) {
+        self.in_flight
+            .wait_for_mount(mount_name, canonical_root)
+            .await;
+        let ids: Vec<String> =
+            self.core
+                .kernels
+                .read()
+                .unwrap()
+                .values()
+                .filter(|k| {
+                    let cwd_match = k.cwd.as_deref().is_some_and(|cwd| {
+                        cwd == canonical_root || cwd.starts_with(canonical_root)
+                    });
+                    let nb_match = k.notebook().is_some_and(|nb| {
+                        let norm = ganymede_contents::normalize_api_path(&nb);
+                        ganymede_contents::path_under(&norm, mount_name).is_some()
+                    });
+                    cwd_match || nb_match
+                })
+                .map(|k| k.id.clone())
+                .collect();
+        let why = format!("because mount {mount_name:?} was removed");
+        futures::future::join_all(ids.iter().map(|id| self.shutdown_because(id, &why))).await;
     }
 
     pub fn connections(&self) -> usize {

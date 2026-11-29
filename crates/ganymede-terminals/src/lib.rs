@@ -151,6 +151,11 @@ impl TerminalManager {
         if !Self::supported() {
             return Err(Error::Unsupported);
         }
+        let shell = self.shell();
+        // Hold the map while resolving the root and spawning so two requests
+        // can't take one name and `shutdown_under_root` cannot race with a
+        // launch whose mount is being removed (#1013).
+        let mut terms = self.inner.terminals.lock().unwrap();
         let ResolvedTerminalRoot { cwd, server_root } = match &self.inner.config.root_resolver {
             Some(resolver) => resolver.resolve(cwd)?,
             None => ResolvedTerminalRoot {
@@ -158,9 +163,6 @@ impl TerminalManager {
                 server_root: self.inner.config.root_dir.clone(),
             },
         };
-        let shell = self.shell();
-        // Hold the map while spawning so two requests can't take one name.
-        let mut terms = self.inner.terminals.lock().unwrap();
         let name = match name.filter(|n| !n.is_empty()) {
             Some(n) => {
                 if n.contains('/') || n.chars().any(char::is_control) {
@@ -177,7 +179,13 @@ impl TerminalManager {
                 .expect("a free number"),
         };
         let process = pty::spawn(&shell, &cwd, &server_root)?;
-        let term = Terminal::start(name.clone(), process, Arc::downgrade(&self.inner));
+        let term = Terminal::start(
+            name.clone(),
+            cwd.clone(),
+            server_root,
+            process,
+            Arc::downgrade(&self.inner),
+        );
         tracing::info!(terminal = %name, cmd = ?shell, cwd = %cwd.display(), "terminal started");
         let model = term.model();
         terms.insert(name, term);
@@ -218,6 +226,40 @@ impl TerminalManager {
         let terms = std::mem::take(&mut *self.inner.terminals.lock().unwrap());
         for t in terms.values() {
             t.kill();
+        }
+    }
+
+    /// Ends every terminal whose `server_root` or initial `cwd` lies inside
+    /// `root` and waits for their shells to exit so no child process holds a
+    /// working-directory descriptor inside an unmounted folder.
+    pub async fn shutdown_under_root(&self, root: &Path) {
+        let doomed: Vec<Arc<Terminal>> = {
+            let mut terms = self.inner.terminals.lock().unwrap();
+            let names: Vec<String> = terms
+                .iter()
+                .filter(|(_, t)| {
+                    t.server_root == root
+                        || t.server_root.starts_with(root)
+                        || t.cwd == root
+                        || t.cwd.starts_with(root)
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            names
+                .into_iter()
+                .filter_map(|name| terms.remove(&name))
+                .collect()
+        };
+        let mut waiters = Vec::with_capacity(doomed.len());
+        for t in doomed {
+            let rx = t.exited.subscribe();
+            t.kill();
+            waiters.push(rx);
+        }
+        for mut rx in waiters {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(|done| *done))
+                    .await;
         }
     }
 
@@ -318,9 +360,12 @@ impl TerminalClient {
 
 struct Terminal {
     name: String,
+    cwd: PathBuf,
+    server_root: PathBuf,
     process: pty::Process,
     input: std::sync::mpsc::Sender<Vec<u8>>,
     tx: broadcast::Sender<Output>,
+    exited: tokio::sync::watch::Sender<bool>,
     history: Mutex<History>,
     last_activity: Mutex<String>,
 }
@@ -332,17 +377,28 @@ struct History {
 }
 
 impl Terminal {
-    fn start(name: String, process: pty::Process, manager: Weak<Inner>) -> Arc<Self> {
+    fn start(
+        name: String,
+        cwd: PathBuf,
+        server_root: PathBuf,
+        process: pty::Process,
+        manager: Weak<Inner>,
+    ) -> Arc<Self> {
         let (tx, _) = broadcast::channel(CLIENT_QUEUE);
+        let (exited, _) = tokio::sync::watch::channel(false);
         let (input, input_rx) = std::sync::mpsc::channel::<Vec<u8>>();
         let reader = process.take_reader();
         let waiter = process.waiter();
         let mut writer = process.take_writer();
+        let exited_reader = exited.clone();
         let term = Arc::new(Terminal {
             name,
+            cwd,
+            server_root,
             process,
             input,
             tx,
+            exited,
             history: Mutex::new(History::default()),
             last_activity: Mutex::new(now_iso()),
         });
@@ -366,7 +422,7 @@ impl Terminal {
         let weak = Arc::downgrade(&term);
         std::thread::Builder::new()
             .name(format!("terminal-{}-out", term.name))
-            .spawn(move || read_loop(reader, waiter, weak, manager))
+            .spawn(move || read_loop(reader, waiter, weak, manager, exited_reader))
             .expect("spawn terminal reader");
         term
     }
@@ -418,6 +474,7 @@ fn read_loop(
     waiter: pty::Waiter,
     term: Weak<Terminal>,
     manager: Weak<Inner>,
+    exited: tokio::sync::watch::Sender<bool>,
 ) {
     let mut buf = [0u8; 8192];
     let mut decoder = Utf8Decoder::default();
@@ -437,6 +494,7 @@ fn read_loop(
     // Wait through a handle of our own: a deleted terminal may be gone by
     // now, and its shell would stay a zombie (#486).
     let code = waiter.wait();
+    let _ = exited.send(true);
     let Some(t) = term.upgrade() else {
         tracing::info!(?code, "deleted terminal's shell exited");
         return;
@@ -947,6 +1005,61 @@ mod tests {
                 "JUPYTER_SERVER_ROOT leaked fallback root: {out:?}"
             );
             m.delete(&model.name).unwrap();
+        }
+
+        #[tokio::test]
+        async fn shutdown_under_root_kills_matching_and_awaits_child_exit() {
+            struct MapResolver {
+                roots: std::collections::HashMap<String, PathBuf>,
+            }
+            impl TerminalRootResolver for MapResolver {
+                fn resolve(&self, cwd: Option<&str>) -> Result<ResolvedTerminalRoot> {
+                    let key = cwd.unwrap_or("");
+                    let root = self
+                        .roots
+                        .get(key)
+                        .ok_or_else(|| Error::BadRequest(key.to_string()))?;
+                    Ok(ResolvedTerminalRoot {
+                        cwd: root.clone(),
+                        server_root: root.clone(),
+                    })
+                }
+            }
+
+            let a = tempfile::tempdir().unwrap();
+            let b = tempfile::tempdir().unwrap();
+            let a_canon = a.path().canonicalize().unwrap();
+            let b_canon = b.path().canonicalize().unwrap();
+            let mut roots = std::collections::HashMap::new();
+            roots.insert("A".into(), a_canon.clone());
+            roots.insert("B".into(), b_canon.clone());
+
+            let m = TerminalManager::new(TerminalConfig {
+                shell: vec!["/bin/sh".into()],
+                root_dir: a_canon.clone(),
+                root_resolver: Some(Arc::new(MapResolver { roots })),
+            });
+            let term_a = m.create(Some("a".into()), Some("A")).unwrap();
+            let term_b = m.create(Some("b".into()), Some("B")).unwrap();
+            let exited_a = m.find(&term_a.name).unwrap().exited.subscribe();
+            let exited_b = m.find(&term_b.name).unwrap().exited.subscribe();
+
+            assert!(!*exited_b.borrow(), "terminal B should still be running");
+            m.shutdown_under_root(&b_canon).await;
+
+            assert!(
+                *exited_b.borrow(),
+                "shutdown_under_root must wait for child process exit before returning"
+            );
+            assert!(
+                m.get(&term_b.name).is_err(),
+                "terminal B should be removed from registry"
+            );
+            assert!(
+                !*exited_a.borrow() && m.get(&term_a.name).is_ok(),
+                "terminal A in another root must stay alive"
+            );
+            m.delete(&term_a.name).unwrap();
         }
     }
 }

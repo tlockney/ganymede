@@ -22,6 +22,7 @@ pub mod login_path;
 pub mod mcp;
 pub mod metrics;
 pub mod mount;
+pub mod mounts;
 mod path_locks;
 pub(crate) mod recovery;
 pub(crate) mod room_lock;
@@ -121,6 +122,9 @@ pub struct AppState {
     /// Machines mounted under `/machines/{id}/`; none until an embedding
     /// app adds one. See [`mount`].
     pub machines: Arc<mount::Machines>,
+    /// Named filesystem mounts for a multi-root server, and their live
+    /// add/remove lifecycle and event stream. See [`mounts`].
+    pub mounts: Arc<mounts::MountRegistry>,
     /// The kernels an embedding app registered, or a kernel provider
     /// will. [`serve::run_with`] always sets one, in front of the server's
     /// own kernels, so an app or the kernel provider socket (#983) has

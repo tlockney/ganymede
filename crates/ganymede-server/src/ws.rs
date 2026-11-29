@@ -1,6 +1,7 @@
 //! `/api/kernels/{id}/channels`: one websocket per client, framed with the
 //! v1 subprotocol when the client offers it and legacy JSON otherwise.
 
+use crate::mounts::MountEvent;
 use crate::routes::{origin_allowed, HttpError};
 use crate::write_observer::WriteEvent;
 use crate::AppState;
@@ -108,13 +109,14 @@ async fn run(mut socket: WebSocket, mut client: ClientConnection) {
 }
 
 /// `/api/events/subscribe`: `jupyter_events`' stream of server events.
-/// JupyterLab keeps one open. One event per write the server makes of a
-/// file is sent, in `jupyter_events`' envelope
-/// ([`crate::write_observer::WriteEvent`]); nothing else is, so the socket
-/// is quiet while the server writes nothing. A client that falls behind
-/// is closed with 1011 `missed events`, and one that takes no frame for
-/// ten seconds is dropped: its view of the files may be stale,
-/// and forgetting what it can't confirm fails safe.
+/// JupyterLab keeps one open. Sends one event per file write the server makes
+/// ([`crate::write_observer::WriteEvent`]) and one event per runtime mount
+/// attach/detach ([`crate::mounts::MountEvent`]), multiplexed from a dedicated
+/// mount-event channel so mount listeners never inflate
+/// `WriteObserver::is_set()`. A client that falls behind is closed with 1011
+/// `missed events`, and one that takes no frame for ten seconds is dropped:
+/// its view of the files may be stale, and forgetting what it can't confirm
+/// fails safe.
 pub async fn events(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -123,41 +125,62 @@ pub async fn events(
     if !origin_allowed(&state, &headers) {
         return HttpError(403, "origin not allowed".into()).into_response();
     }
-    // Taken before the upgrade, so a write between the request and it is
-    // not missed.
+    // Taken before the upgrade, so a write or mount change between the request
+    // and upgrade is not missed.
     let writes = state.write_observer.subscribe();
-    ws.on_upgrade(move |socket| run_events(socket, writes, EVENT_SEND_WAIT))
+    let mounts = state.mounts.subscribe();
+    ws.on_upgrade(move |socket| run_events(socket, writes, mounts, EVENT_SEND_WAIT))
 }
 
-/// Sends `writes` to `socket` until either ends. A client that takes no
-/// frame within `send_wait` has stopped reading and is dropped, with its
-/// subscription. Over any socket, so a test can give it one that never
-/// takes a frame.
+/// Sends `writes` and `mounts` events to `socket` until either ends. A client
+/// that takes no frame within `send_wait` has stopped reading and is dropped,
+/// with its subscriptions. Over any socket, so a test can give it one that
+/// never takes a frame.
 async fn run_events<S, E>(
     mut socket: S,
     mut writes: broadcast::Receiver<WriteEvent>,
+    mut mounts: broadcast::Receiver<MountEvent>,
     send_wait: std::time::Duration,
 ) where
     S: futures::Stream<Item = Result<WsMessage, E>> + futures::Sink<WsMessage> + Unpin,
 {
     use futures::{SinkExt, StreamExt};
+    let mut writes_closed = false;
+    let mut mounts_closed = false;
     loop {
-        tokio::select! {
+        let frame = tokio::select! {
             incoming = socket.next() => match incoming {
                 Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
-                Some(Ok(_)) => {}
+                Some(Ok(_)) => continue,
             },
-            frame = next_event_frame(&mut writes) => {
-                let Some(frame) = frame else { break };
-                let closing = matches!(frame, WsMessage::Close(_));
-                // A client that takes no data for this long has stopped
-                // reading: drop it, and its subscription with it, rather
-                // than wait on it while the channel moves on without it.
-                match tokio::time::timeout(send_wait, socket.send(frame)).await {
-                    Ok(Ok(())) if !closing => {}
-                    _ => break,
+            frame = next_event_frame(&mut writes), if !writes_closed => match frame {
+                Some(frame) => frame,
+                None => {
+                    writes_closed = true;
+                    if mounts_closed {
+                        break;
+                    }
+                    continue;
                 }
-            }
+            },
+            frame = next_mount_event_frame(&mut mounts), if !mounts_closed => match frame {
+                Some(frame) => frame,
+                None => {
+                    mounts_closed = true;
+                    if writes_closed {
+                        break;
+                    }
+                    continue;
+                }
+            },
+        };
+        let closing = matches!(frame, WsMessage::Close(_));
+        // A client that takes no data for this long has stopped
+        // reading: drop it, and its subscriptions with it, rather
+        // than wait on it while the channels move on without it.
+        match tokio::time::timeout(send_wait, socket.send(frame)).await {
+            Ok(Ok(())) if !closing => {}
+            _ => break,
         }
     }
 }
@@ -173,6 +196,20 @@ const EVENT_SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 async fn next_event_frame(writes: &mut broadcast::Receiver<WriteEvent>) -> Option<WsMessage> {
     match writes.recv().await {
         Ok(write) => Some(WsMessage::Text(write.envelope().to_string().into())),
+        Err(broadcast::error::RecvError::Lagged(_)) => {
+            Some(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1011,
+                reason: "missed events".into(),
+            })))
+        }
+        Err(broadcast::error::RecvError::Closed) => None,
+    }
+}
+
+/// Same as [`next_event_frame`] for runtime mount add/remove events.
+async fn next_mount_event_frame(mounts: &mut broadcast::Receiver<MountEvent>) -> Option<WsMessage> {
+    match mounts.recv().await {
+        Ok(event) => Some(WsMessage::Text(event.envelope().to_string().into())),
         Err(broadcast::error::RecvError::Lagged(_)) => {
             Some(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
                 code: 1011,
@@ -381,10 +418,13 @@ mod tests {
     #[tokio::test]
     async fn a_client_that_takes_no_frame_is_dropped_with_its_subscription() {
         let observer = WriteObserver::new();
+        let registry = crate::mounts::MountRegistry::new();
         let writes = observer.subscribe();
+        let mounts = registry.subscribe();
         let run = tokio::spawn(run_events(
             Stuck,
             writes,
+            mounts,
             std::time::Duration::from_millis(50),
         ));
         observer.notify(Path::new("/root/x"), "a.ipynb", None, Some("after"), false);
@@ -393,6 +433,15 @@ mod tests {
             .expect("the stuck client was not dropped")
             .unwrap();
         assert!(!observer.is_set(), "its subscription is gone");
+    }
+
+    /// Subscribing to mount events never inflates `WriteObserver::is_set()`.
+    #[test]
+    fn mount_event_subscription_does_not_inflate_write_observer() {
+        let observer = WriteObserver::new();
+        let registry = crate::mounts::MountRegistry::new();
+        let _mounts = registry.subscribe();
+        assert!(!observer.is_set());
     }
 
     /// The channel gone, there is nothing more to send.
