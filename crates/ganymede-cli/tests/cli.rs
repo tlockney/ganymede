@@ -2369,6 +2369,8 @@ struct FakeMcp {
     /// The `MCP-Protocol-Version` of each `tools/call`, and whether its
     /// body still had a 2026-07-28 handshake key in `_meta`.
     calls: Vec<(String, bool)>,
+    /// `Mcp-Session-Id` of each `DELETE` request received.
+    deletes: Vec<Option<String>>,
 }
 
 impl FakeMcp {
@@ -2432,6 +2434,9 @@ impl FakeMcp {
                     f.calls.push((version, leaked));
                 }
                 f.answer(&msg, session)
+            } else if start.starts_with("DELETE") {
+                state.lock().unwrap().deletes.push(session);
+                (202, String::new(), String::new())
             } else {
                 (200, String::new(), String::new())
             };
@@ -2635,6 +2640,63 @@ fn mcp_on_stdio_finishes_requests_and_saves_on_sigterm() {
     }
     mcp.child.wait().unwrap();
     assert_eq!(sources("b.ipynb"), ["kept"]);
+}
+
+/// `ganymede mcp watch` reuses one MCP session across polls and closes it
+/// with `DELETE` on SIGTERM (#763).
+#[cfg(unix)]
+#[test]
+fn mcp_watch_reuses_session_and_deletes_on_sigterm() {
+    let fake = std::sync::Arc::new(std::sync::Mutex::new(FakeMcp::default()));
+    let url = FakeMcp::serve(fake.clone());
+    struct KillOnDrop(Option<std::process::Child>);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+    let mut child = KillOnDrop(Some(
+        ganymede(&["mcp", "watch", "--every", "1", "--settle", "0", "--server"])
+            .arg(&url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while fake.lock().unwrap().calls.len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "watch did not complete 2 polls in time"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let pid = child.0.as_ref().unwrap().id();
+    unsafe {
+        kill(pid as i32, 15);
+    }
+    let out = child.0.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(143),
+        "expected SIGTERM exit code 143, stderr: {}",
+        stderr(&out)
+    );
+    let f = fake.lock().unwrap();
+    assert_eq!(f.inits, 1, "expected exactly 1 initialize across polls");
+    assert!(
+        f.calls.len() >= 2,
+        "expected >= 2 polls, got {}",
+        f.calls.len()
+    );
+    assert_eq!(
+        f.deletes,
+        vec![Some("s1".to_string())],
+        "expected 1 DELETE for session s1 on SIGTERM"
+    );
 }
 
 /// `ganymede mcp call` calls a tool on an agent's own server, found by
