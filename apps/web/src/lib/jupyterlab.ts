@@ -22,7 +22,6 @@ import {
   CodeMirrorEditorFactory,
   CodeMirrorMimeTypeService,
   EditorExtensionRegistry,
-  ybinding,
 } from '@jupyterlab/codemirror';
 import {
   CompletionProviderManager,
@@ -87,7 +86,12 @@ import '@jupyterlab/tooltip/style/index.js';
 import '@jupyterlab/documentsearch/style/index.js';
 import '@jupyterlab/cell-toolbar/style/index.js';
 
-import { createEditorExtensions, editorLanguages, editorThemes } from './editor-setup';
+import {
+  createEditorExtensions,
+  editorLanguages,
+  editorThemes,
+  sharedModelBinding,
+} from './editor-setup';
 import { liveMarkdownPreview, liveMarkdownResolver } from './markdown-preview';
 import { wrapCode } from './wrap-code';
 
@@ -108,9 +112,7 @@ const extensions = createEditorExtensions(registry => {
     name: 'shared-model-binding',
     factory: options => {
       const shared = options.model.sharedModel as IYText;
-      return EditorExtensionRegistry.createImmutableExtension(
-        ybinding({ ytext: shared.ysource, undoManager: shared.undoManager ?? undefined }),
-      );
+      return EditorExtensionRegistry.createImmutableExtension(sharedModelBinding(shared));
     },
   });
 

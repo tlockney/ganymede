@@ -91,6 +91,103 @@ describe('ExpandedView (#822)', () => {
     model.dispose();
   });
 
+  it('routes source-mode undo/redo through sharedModel and blocks undo when readOnly (#940)', () => {
+    const model = new NotebookModel({ disableDocumentWideUndoRedo: true });
+    model.fromJSON({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {},
+      cells: [{ cell_type: 'code', id: 'c-undo', source: 'base', metadata: {}, outputs: [] }],
+    });
+    const shared = model.cells.get(0)!.sharedModel;
+    shared.clearUndoHistory();
+
+    const { rerender } = render(
+      <ExpandedView
+        target={{
+          kind: 'source',
+          title: 'In [1]',
+          mimeType: 'text/plain',
+          source: shared.getSource(),
+          sharedModel: shared,
+        }}
+        onClose={() => {}}
+      />,
+    );
+
+    const content = screen.getByRole('dialog').querySelector<HTMLElement>('.cm-content')!;
+    const cmView = EditorView.findFromDOM(content)!;
+    cmView.dispatch({ changes: { from: cmView.state.doc.length, insert: ' +1' } });
+    expect(shared.getSource()).toBe('base +1');
+
+    const undoKey = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    content.dispatchEvent(undoKey);
+    expect(undoKey.defaultPrevented).toBe(true);
+    expect(shared.getSource()).toBe('base');
+
+    const redoShiftZ = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    content.dispatchEvent(redoShiftZ);
+    expect(redoShiftZ.defaultPrevented).toBe(true);
+    expect(shared.getSource()).toBe('base +1');
+
+    const beforeUndo = new InputEvent('beforeinput', {
+      inputType: 'historyUndo',
+      bubbles: true,
+      cancelable: true,
+    });
+    content.dispatchEvent(beforeUndo);
+    expect(beforeUndo.defaultPrevented).toBe(true);
+    expect(shared.getSource()).toBe('base');
+
+    const redoCtrlY = new KeyboardEvent('keydown', {
+      key: 'y',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    content.dispatchEvent(redoCtrlY);
+    expect(redoCtrlY.defaultPrevented).toBe(true);
+    expect(shared.getSource()).toBe('base +1');
+
+    // Reopen read-only with the same sharedModel: undo is blocked while native replay is still prevented.
+    rerender(
+      <ExpandedView
+        target={{
+          kind: 'source',
+          title: 'In [1]',
+          mimeType: 'text/plain',
+          source: shared.getSource(),
+          sharedModel: shared,
+          readOnly: true,
+        }}
+        onClose={() => {}}
+      />,
+    );
+    const roContent = screen.getByRole('dialog').querySelector<HTMLElement>('.cm-content')!;
+    const roUndo = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    roContent.dispatchEvent(roUndo);
+    expect(roUndo.defaultPrevented).toBe(true);
+    expect(shared.getSource()).toBe('base +1');
+
+    model.dispose();
+  });
+
   it('respects readOnly in source mode and keeps Tab inside the modal', async () => {
     const opener = document.createElement('button');
     opener.textContent = 'Expand source';

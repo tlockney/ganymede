@@ -1,12 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { IYText } from '@jupyter/ydoc';
 import { CodeEditor } from '@jupyterlab/codeeditor';
-import { CodeMirrorEditor, EditorExtensionRegistry, ybinding } from '@jupyterlab/codemirror';
+import { CodeMirrorEditor, EditorExtensionRegistry } from '@jupyterlab/codemirror';
 import { MimeModel } from '@jupyterlab/rendermime';
 import { EditorView } from '@codemirror/view';
 import type { Extension } from '@codemirror/state';
 import { Widget } from '@lumino/widgets';
-import { createEditorExtensions, editorLanguages } from '../lib/editor-setup';
+import { createEditorExtensions, editorLanguages, sharedModelBinding } from '../lib/editor-setup';
 import type { ExpandedTarget } from '../lib/expanded-view';
 import { useModalFocus } from '../lib/modal-focus';
 import { forgetFrame, renderFrame } from '../lib/output-frames';
@@ -79,12 +79,7 @@ export function ExpandedView({ target, onClose }: Props) {
       }),
     ];
     if (yShared?.ysource) {
-      extra.push(
-        ybinding({
-          ytext: yShared.ysource,
-          undoManager: target.readOnly ? undefined : (yShared.undoManager ?? undefined),
-        }),
-      );
+      extra.push(sharedModelBinding(yShared, { readOnly: target.readOnly }));
     }
 
     const editor = new CodeMirrorEditor({

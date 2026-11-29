@@ -18,7 +18,6 @@ test.afterEach(async () => {
 test('toggles via palette, supports undo/redo while rendered, copies raw Markdown, reveals on multi-line select, and saves unchanged (#672, #273)', async ({
   page,
   request,
-  browserName,
 }) => {
   await openNewServerNotebook(page);
 
@@ -57,16 +56,12 @@ test('toggles via palette, supports undo/redo while rendered, copies raw Markdow
   await expect.poll(async () => (await mdEditor.innerText()).includes('extra')).toBe(false);
   await mdCell.locator('.cm-line').last().click();
   await expect(mdCell.locator('.cm-md-bullet')).toHaveCount(1);
-  if (browserName !== 'webkit') {
-    // WebKit native contenteditable historyRedo duplicates decorated live-Markdown lines
-    // when Edit mode lacks an editor Mod-Shift-z keybinding (#940).
-    await page.keyboard.press('ControlOrMeta+Shift+z');
-    await expect.poll(async () => (await mdEditor.innerText()).includes('extra')).toBe(true);
-    await mdCell.locator('.cm-line').last().click();
-    await expect(mdCell.locator('.cm-md-bullet')).toHaveCount(1);
-    await page.keyboard.press('ControlOrMeta+z');
-    await expect.poll(async () => (await mdEditor.innerText()).includes('extra')).toBe(false);
-  }
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect.poll(async () => (await mdEditor.innerText()).includes('extra')).toBe(true);
+  await mdCell.locator('.cm-line').last().click();
+  await expect(mdCell.locator('.cm-md-bullet')).toHaveCount(1);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(async () => (await mdEditor.innerText()).includes('extra')).toBe(false);
 
   // Inactive rendered lines hide raw Markdown syntax delimiters.
   const renderedLineTexts = await mdCell
