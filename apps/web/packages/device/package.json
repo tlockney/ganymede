@@ -46,7 +46,8 @@
     },
     "./globals": {
       "types": "./dist/globals.d.ts"
-    }
+    },
+    "./docs/reference.md": "./docs/reference.md"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -62,6 +63,7 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "docs/reference.md"
   ]
 }

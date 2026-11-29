@@ -2,6 +2,7 @@ import { defineConfig, type ProxyOptions, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { kernelModules } from './scripts/kernel-modules.ts';
 import { kernelTypescript } from './scripts/kernel-typescript.ts';
+import { referenceDocs } from './scripts/reference-docs.ts';
 import { sqlPreload } from './scripts/sql-preload.ts';
 import { VitePWA } from 'vite-plugin-pwa';
 import { execFileSync } from 'node:child_process';
@@ -29,7 +30,8 @@ process.env.VITE_RELEASE ??= release();
 // notebook app (#518, #521). kernel.html is the Apple apps' hidden kernel
 // web view (#99); in the apps no worker controls it (#557), but in a
 // browser on the same origin the notebook page's worker does.
-const PAGES = { main: 'index.html', kernel: 'kernel.html' };
+// reference.html is the offline cell API reference (#423).
+const PAGES = { main: 'index.html', kernel: 'kernel.html', reference: 'reference.html' };
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const OTHER_PAGES = Object.values(PAGES)
   .filter(page => page !== 'index.html')
@@ -91,6 +93,7 @@ const config: UserConfig = {
     react(),
     kernelModules(),
     kernelTypescript(),
+    referenceDocs(),
     sqlPreload(),
     {
       name: 'agent-module-graph',
@@ -140,8 +143,11 @@ const config: UserConfig = {
       workbox: {
         // JupyterLab and MathJax make large chunks.
         maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,
-        // SVGs only from icons/: the others are legacy font fallbacks.
-        globPatterns: ['**/*.{js,css,html,png,woff2,wasm}', 'icons/*.svg'],
+        // SVGs only from icons/ and bundled reference-images/: the others are legacy font fallbacks.
+        globPatterns: [
+          '**/*.{js,css,html,png,jpg,jpeg,gif,webp,woff2,wasm}',
+          '{icons/*.svg,reference-images/**/*.svg}',
+        ],
         // Font Awesome (ipywidgets' icons, src/styles/fontawesome.css): only
         // notebooks with icon widgets need it, so cache each font on first
         // use instead of precaching 170 kB for everyone.
@@ -177,9 +183,13 @@ const config: UserConfig = {
             options: { cacheName: 'agent', expiration: { maxEntries: 40 } },
           },
         ],
+        // Offline reference.html links carry `?page=` and `?theme=`; ignore them
+        // when matching precached entries (#423). Keep `?token=` unignored so the
+        // server's login cookie exchange on `/?token=…` still hits the network.
+        ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^page$/, /^theme$/],
         // The server API is never cached. The other pages (kernel.html,
-        // when a browser opens it under this worker): with a query they
-        // miss the precache, and the fallback would load
+        // reference.html, when a browser opens them under this worker): with a
+        // non-ignored query they miss the precache, and the fallback would load
         // the notebook app in their place (#518).
         navigateFallbackDenylist: [/^\/api\//, ...OTHER_PAGES],
         // JupyterLite's service-worker relay (kernel file access and

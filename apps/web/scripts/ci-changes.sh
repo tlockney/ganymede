@@ -55,10 +55,11 @@ version_only() {
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   case $f in
-    # The device package (#560). Its reference is generated from src/ and
-    # checked by its tests; its docs need nothing; its tests only its own
-    # jobs; its sources ship in the apps and the page.
-    packages/device/docs/reference.md) device=true ;;
+    # The device package (#560). Its reference is generated from src/,
+    # checked by its tests, and bundled into reference.html (#423); its
+    # other docs need nothing; its tests only its own jobs; its sources
+    # ship in the apps and the page.
+    packages/device/docs/reference.md) device=true; e2e=true; macos=true ;;
     packages/device/*.md | packages/device/docs/* | packages/device/LICENSE) ;;
     packages/device/test/* | packages/device/scripts/reference.ts) device=true ;;
     packages/device/swift/Tests/*) device_swift=true ;;

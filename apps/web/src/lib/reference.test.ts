@@ -1,0 +1,525 @@
+import '../test/notebook-env';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EditorLanguageRegistry } from '@jupyterlab/codemirror';
+import bundledPages from 'virtual:reference-docs';
+import {
+  classifyReferenceHref,
+  extractMarkdownHeadings,
+  installReferenceTheme,
+  isSafeReferenceImageSrc,
+  mountReferenceApp,
+  parseReferenceLocation,
+  renderReferenceFragment,
+  renderReferenceMarkdown,
+  resolveReferenceTheme,
+  slugify,
+  type ReferencePage,
+} from './reference';
+
+const DEVICE_REFERENCE_MD = readFileSync(
+  join(process.cwd(), 'packages/device/docs/reference.md'),
+  'utf8',
+);
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()!();
+  document.body.innerHTML = '';
+  delete document.documentElement.dataset.theme;
+  document.documentElement.style.colorScheme = '';
+  delete document.body.dataset.jpThemeLight;
+  delete document.body.dataset.jpThemeName;
+  localStorage.clear();
+  window.history.replaceState(null, '', '/reference.html');
+});
+
+describe('slugify', () => {
+  it('matches VitePress heading anchors used by device and cdp-kernel docs', () => {
+    expect(slugify('`device.info(options?)`')).toBe('device-info-options');
+    expect(slugify('`device.sound.player(data, options?)`')).toBe(
+      'device-sound-player-data-options',
+    );
+    expect(slugify('`` jupyter.md`…` ``')).toBe('jupyter-md');
+    expect(slugify('`jupyter.$display`')).toBe('jupyter-display');
+    expect(slugify('`widget.get(key)`')).toBe('widget-get-key');
+    expect(slugify('2D Canvas')).toBe('_2d-canvas');
+  });
+});
+
+describe('renderReferenceMarkdown', () => {
+  it('renders the real packages/device/docs/reference.md with matching anchors, tables, code, callouts and safe external links', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    const { headings } = await renderReferenceMarkdown(host, DEVICE_REFERENCE_MD);
+
+    // Extracted Markdown headings match the rendered DOM heading IDs 1:1.
+    const extracted = extractMarkdownHeadings(DEVICE_REFERENCE_MD);
+    expect(extracted.map(h => h.id)).toEqual(headings.map(h => h.id));
+
+    // Every internal `#anchor` link in the real reference doc points to a real rendered heading ID.
+    const renderedIds = new Set(
+      Array.from(host.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')).map(h => h.id),
+    );
+    expect(renderedIds.has('device-info-options')).toBe(true);
+    expect(renderedIds.has('calloptions')).toBe(true);
+    expect(renderedIds.has('errors')).toBe(true);
+
+    const internalLinks = Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href^="#"]'));
+    expect(internalLinks.length).toBeGreaterThan(80);
+    const broken = internalLinks
+      .map(a => a.getAttribute('href')!.slice(1))
+      .filter(id => !renderedIds.has(id));
+    expect(broken).toEqual([]);
+
+    // Tables render inside scroll wrappers.
+    const tables = host.querySelectorAll('.ref-table-wrap > table');
+    expect(tables.length).toBeGreaterThan(20);
+
+    // Code blocks across the whole document (more than 128 blocks) receive CodeMirror syntax highlighting.
+    const tsBlocks = Array.from(host.querySelectorAll('pre > code.language-ts'));
+    expect(tsBlocks.length).toBeGreaterThan(150);
+    expect(tsBlocks[0]!.querySelectorAll('span').length).toBeGreaterThan(0);
+    expect(tsBlocks.at(-1)!.querySelectorAll('span').length).toBeGreaterThan(0);
+
+    // GitHub-style `[!IMPORTANT]` callout is transformed cleanly.
+    const callout = host.querySelector('blockquote.ref-callout.ref-callout-important');
+    expect(callout).not.toBeNull();
+    expect(callout!.querySelector('.ref-callout-title')?.textContent).toBe('Important');
+    expect(callout!.textContent).not.toContain('[!IMPORTANT]');
+
+    // External links open safely in a new tab.
+    const externalLinks = Array.from(
+      host.querySelectorAll<HTMLAnchorElement>('a[href^="https://"]'),
+    );
+    expect(externalLinks.length).toBeGreaterThan(0);
+    for (const a of externalLinks) {
+      expect(a.target).toBe('_blank');
+      expect(a.rel).toBe('noopener noreferrer');
+    }
+  }, 15_000);
+
+  it('strips YAML frontmatter, notebook markers and cell fence modifiers before rendering', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    const md = [
+      '---',
+      'outline: [2, 4]',
+      '---',
+      '',
+      '# Widgets and comms reference',
+      '',
+      '<!-- notebook: public/notebooks/widgets-reference.ipynb -->',
+      '',
+      '```ts cell',
+      'const w = jupyter.widget({ esm: "export default {}", state: { count: 0 } });',
+      '```',
+    ].join('\n');
+
+    const { headings } = await renderReferenceMarkdown(host, md);
+    expect(headings).toEqual([
+      { id: 'widgets-and-comms-reference', level: 1, text: 'Widgets and comms reference' },
+    ]);
+    expect(host.textContent).not.toContain('outline: [2, 4]');
+    const code = host.querySelector('pre > code.language-ts');
+    expect(code).not.toBeNull();
+    expect(code!.querySelectorAll('span').length).toBeGreaterThan(0);
+  });
+
+  it('strips dangerous HTML, media/form elements, scripts, event handlers, and unsafe URLs via an inert template', async () => {
+    const createElementSpy = vi.spyOn(document, 'createElement');
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    const malicious = [
+      '# Safety check',
+      '',
+      '<script>window.__xss = true;</script>',
+      '<iframe src="https://evil.example"></iframe>',
+      '<video src="https://evil.example/x.mp4" poster="https://evil.example/p.png"></video>',
+      '<audio src="https://evil.example/x.mp3"></audio>',
+      '<map name="m"><area href="https://evil.example" alt="a"></map>',
+      '<img src="x" srcset="https://evil.example/2x.png 2x" onerror="window.__xss = true">',
+      '<img src="data:image/svg+xml,<svg onload=alert(1)>">',
+      '<img src="//evil.example/pixel.png">',
+      '<img src="/\\evil.example/pixel.png">',
+      '<img src="\\/evil.example/pixel.png">',
+      '<img src="\\\\evil.example/pixel.png">',
+      '<img src="/reference-images/widgets/counter.png" alt="ok">',
+      '<a href="javascript:alert(1)">js link</a>',
+      '<a href="data:text/html,<script>alert(1)</script>">data link</a>',
+      '<a href="/\\evil.example/a">bs1</a>',
+      '<a href="\\/evil.example/a">bs2</a>',
+      '<a href="\\\\evil.example/a">bs3</a>',
+      '<div onclick="alert(1)" id="clobber">safe text</div>',
+      '<form action="https://evil.example"><input name="x"><button>go</button></form>',
+    ].join('\n');
+
+    await renderReferenceMarkdown(host, malicious);
+
+    // Parsed through an inert <template> before moving nodes into the live DOM.
+    expect(createElementSpy).toHaveBeenCalledWith('template');
+
+    expect(host.querySelector('script')).toBeNull();
+    expect(host.querySelector('iframe')).toBeNull();
+    expect(host.querySelector('video, audio, source, input, button, area, map, form')).toBeNull();
+    expect(host.querySelector('[onerror], [onclick], [srcset]')).toBeNull();
+    // Arbitrary non-heading `id` is stripped by Sanitizer (preventing DOM clobbering).
+    expect(host.querySelector('#clobber')).toBeNull();
+
+    const links = Array.from(host.querySelectorAll('a'));
+    for (const a of links) {
+      const href = a.getAttribute('href') ?? '';
+      expect(href.toLowerCase()).not.toContain('javascript:');
+      expect(href.toLowerCase()).not.toContain('data:');
+      expect(href).not.toContain('evil.example');
+    }
+
+    const imgs = Array.from(host.querySelectorAll('img'));
+    const srcs = imgs.map(i => i.getAttribute('src')).filter(Boolean);
+    expect(srcs).toEqual(['x', '/reference-images/widgets/counter.png']);
+    expect((window as { __xss?: boolean }).__xss).toBeUndefined();
+  });
+
+  it('validates hrefs and image sources strictly, including backslash protocol-relative URLs', () => {
+    expect(classifyReferenceHref('#device-info-options')).toEqual({
+      kind: 'hash',
+      hash: 'device-info-options',
+    });
+    expect(classifyReferenceHref('?page=widgets#widget-model')).toEqual({
+      kind: 'page',
+      pageId: 'widgets',
+      hash: 'widget-model',
+    });
+    expect(classifyReferenceHref('https://ganymede-server.com/docs')).toEqual({
+      kind: 'external',
+      url: 'https://ganymede-server.com/docs',
+    });
+    expect(classifyReferenceHref('javascript:alert(1)')).toBeNull();
+    expect(classifyReferenceHref('//evil.example/a')).toBeNull();
+    expect(classifyReferenceHref('/\\evil.example/a')).toBeNull();
+    expect(classifyReferenceHref('\\/evil.example/a')).toBeNull();
+    expect(classifyReferenceHref('\\\\evil.example/a')).toBeNull();
+    expect(classifyReferenceHref('https://ok.test/\nboom')).toBeNull();
+
+    expect(isSafeReferenceImageSrc('/reference-images/widgets/counter.png')).toBe(true);
+    expect(isSafeReferenceImageSrc('reference-images/widgets/counter.png')).toBe(true);
+    expect(isSafeReferenceImageSrc('data:image/png;base64,iVBORw0KGgo=')).toBe(true);
+    expect(isSafeReferenceImageSrc('data:image/svg+xml;base64,PHN2Zz4=')).toBe(false);
+    expect(isSafeReferenceImageSrc('javascript:alert(1)')).toBe(false);
+    expect(isSafeReferenceImageSrc('//evil.example/x.png')).toBe(false);
+    expect(isSafeReferenceImageSrc('/\\evil.example/x.png')).toBe(false);
+    expect(isSafeReferenceImageSrc('\\/evil.example/x.png')).toBe(false);
+    expect(isSafeReferenceImageSrc('\\\\evil.example/x.png')).toBe(false);
+  });
+
+  it('keeps plain sanitized code instead of failing when a syntax grammar fails to load', async () => {
+    const orig = EditorLanguageRegistry.prototype.getLanguage;
+    vi.spyOn(EditorLanguageRegistry.prototype, 'getLanguage').mockImplementation(function (
+      this: EditorLanguageRegistry,
+      spec,
+    ) {
+      const name = typeof spec === 'string' ? spec : spec.name;
+      if (name.toLowerCase() === 'python') {
+        return Promise.reject(new Error('grammar load failed'));
+      }
+      return orig.call(this, spec);
+    });
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    await renderReferenceMarkdown(
+      host,
+      '# Heading\n\n```python\nprint("hello")\n```\n\n```ts\nconst x = 1;\n```\n',
+    );
+
+    expect(host.querySelector('h1')?.textContent).toBe('Heading');
+    expect(host.querySelector('pre > code.language-python')?.textContent?.trim()).toBe(
+      'print("hello")',
+    );
+    expect(host.querySelectorAll('pre > code.language-ts span').length).toBeGreaterThan(0);
+  });
+
+  it('round-trips percent-encoded fragment links without double-decoding', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+
+    await renderReferenceMarkdown(host, '[percent](#a%2520b)\n');
+    const link = host.querySelector<HTMLAnchorElement>('a');
+    expect(link?.getAttribute('href')).toBe('#a%2520b');
+  });
+});
+
+describe('bundled virtual:reference-docs', () => {
+  it('exposes the device reference page through the Vite virtual module', () => {
+    const device = bundledPages.find(p => p.id === 'device');
+    expect(device).toBeDefined();
+    expect(device!.markdown).toContain('# `device` reference');
+  });
+});
+
+describe('theme resolution and live sync', () => {
+  it('prioritizes ?theme= over localStorage and falls back to prefers-color-scheme', () => {
+    expect(
+      resolveReferenceTheme({ search: '?theme=dark', stored: 'light', prefersDark: false }),
+    ).toEqual({ choice: 'dark', resolved: 'dark' });
+    expect(
+      resolveReferenceTheme({ search: '?theme=light', stored: 'dark', prefersDark: true }),
+    ).toEqual({ choice: 'light', resolved: 'light' });
+    expect(resolveReferenceTheme({ search: '', stored: 'dark', prefersDark: false })).toEqual({
+      choice: 'dark',
+      resolved: 'dark',
+    });
+    expect(
+      resolveReferenceTheme({ search: '?theme=auto', stored: 'dark', prefersDark: true }),
+    ).toEqual({ choice: 'auto', resolved: 'dark' });
+    expect(resolveReferenceTheme({ search: '', stored: null, prefersDark: false })).toEqual({
+      choice: 'auto',
+      resolved: 'light',
+    });
+  });
+
+  it('applies light/dark variables and reacts to matchMedia and ganymede-theme events', () => {
+    let matches = false;
+    const listeners = new Set<() => void>();
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      media =>
+        ({
+          media,
+          get matches() {
+            return matches;
+          },
+          addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+          removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+          addListener() {},
+          removeListener() {},
+          dispatchEvent: () => true,
+          onchange: null,
+        }) as unknown as MediaQueryList,
+    );
+
+    const handle = installReferenceTheme(document, window, {
+      light: ':root { --jp-test: light; }',
+      dark: ':root { --jp-test: dark; }',
+    });
+    cleanups.push(() => handle.dispose());
+
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(document.body.dataset.jpThemeName).toBe('JupyterLab Light');
+    expect(document.head.querySelector('style[data-reference-theme]')?.textContent).toContain(
+      'light',
+    );
+
+    matches = true;
+    for (const fn of listeners) fn();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.body.dataset.jpThemeName).toBe('JupyterLab Dark');
+
+    window.dispatchEvent(new CustomEvent('ganymede-theme', { detail: 'light' }));
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(document.body.dataset.jpThemeLight).toBe('true');
+  });
+});
+
+describe('mountReferenceApp navigation and filtering', () => {
+  const samplePages: ReferencePage[] = [
+    {
+      id: 'jupyter',
+      label: 'jupyter',
+      title: 'jupyter reference',
+      packageName: '@tlockney/cdp-kernel',
+      packageVersion: '0.18.0',
+      markdown: [
+        '# `jupyter` reference',
+        '',
+        'See [widget model](?page=widgets#widget-model).',
+        '',
+        '## `jupyter`',
+        '',
+        '### `jupyter.display(obj, options?)`',
+        '',
+        'Show a value.',
+      ].join('\n'),
+    },
+    {
+      id: 'widgets',
+      label: 'Widgets & comms',
+      title: 'Widgets and comms reference',
+      packageName: '@tlockney/cdp-kernel',
+      packageVersion: '0.18.0',
+      markdown: [
+        '# Widgets and comms reference',
+        '',
+        '## Widget model',
+        '',
+        '### `widget.get(key)`',
+        '',
+        'Reads state.',
+      ].join('\n'),
+    },
+    {
+      id: 'device',
+      label: 'device',
+      title: 'device reference',
+      packageName: '@tlockney/ganymede-device',
+      packageVersion: '0.0.0',
+      markdown: [
+        '# `device` reference',
+        '',
+        '## `device`',
+        '',
+        '### `device.info(options?)`',
+        '',
+        'Reads host state.',
+      ].join('\n'),
+    },
+  ];
+
+  it('deep-links to bare #device-info-options, ?page=widgets#widget-model, and #widgets/widget-model', () => {
+    const headingsByPage = new Map(
+      samplePages.map(p => [p.id, extractMarkdownHeadings(p.markdown)]),
+    );
+    expect(parseReferenceLocation(samplePages, '', '#device-info-options', headingsByPage)).toEqual(
+      { pageId: 'device', hash: 'device-info-options' },
+    );
+    expect(
+      parseReferenceLocation(samplePages, '?page=widgets', '#widget-model', headingsByPage),
+    ).toEqual({ pageId: 'widgets', hash: 'widget-model' });
+    expect(
+      parseReferenceLocation(samplePages, '', '#widgets/widget-model', headingsByPage),
+    ).toEqual({ pageId: 'widgets', hash: 'widget-model' });
+  });
+
+  it('switches pages via cross-page links and tabs, filters across pages, and preserves theme query', async () => {
+    window.history.replaceState(null, '', '/reference.html?theme=dark#device-info-options');
+    const root = document.createElement('div');
+    document.body.append(root);
+
+    const app = mountReferenceApp(root, samplePages);
+    cleanups.push(() => app.dispose());
+    await app.ready;
+
+    // Bare #device-info-options selected the device page directly.
+    expect(document.title).toBe('device reference — Ganymede');
+    expect(root.querySelector('a.ref-page-tab.active')?.getAttribute('data-page-id')).toBe(
+      'device',
+    );
+    expect(root.querySelector('h3#device-info-options')).not.toBeNull();
+
+    // Switch to jupyter, then click the cross-page link to widgets#widget-model.
+    await app.selectPage('jupyter', '', { pushHistory: true });
+    expect(window.location.search).toContain('theme=dark');
+    expect(window.location.search).toContain('page=jupyter');
+
+    const crossLink = root.querySelector<HTMLAnchorElement>('a[data-ref-page="widgets"]');
+    expect(crossLink).not.toBeNull();
+    crossLink!.click();
+    await expect.poll(() => root.querySelector('h2#widget-model')).not.toBeNull();
+    expect(window.location.search).toContain('page=widgets');
+    expect(window.location.hash).toBe('#widget-model');
+
+    // Filtering finds methods across all bundled pages.
+    const search = root.querySelector<HTMLInputElement>('input.ref-search')!;
+    search.value = 'device.info';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    const results = Array.from(root.querySelectorAll<HTMLAnchorElement>('a.ref-toc-link'));
+    expect(results).toHaveLength(1);
+    expect(results[0]!.dataset.tocPage).toBe('device');
+    expect(results[0]!.dataset.tocHash).toBe('device-info-options');
+
+    // Escape clears the filter query.
+    search.focus();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(search.value).toBe('');
+  });
+
+  it('prevents a slow earlier page render from overwriting a faster subsequent switch', async () => {
+    window.history.replaceState(null, '', '/reference.html?page=jupyter');
+    const root = document.createElement('div');
+    document.body.append(root);
+
+    const gates = new Map<string, () => void>();
+    const controlledRender = async (doc: Document, markdown: string) => {
+      const rendered = await renderReferenceFragment(doc, markdown);
+      const key = rendered.headings[0]?.id ?? markdown;
+      await new Promise<void>(resolve => {
+        gates.set(key, resolve);
+      });
+      return rendered;
+    };
+
+    const app = mountReferenceApp(root, samplePages, { renderMarkdown: controlledRender });
+    cleanups.push(() => app.dispose());
+
+    // Wait for initial jupyter render to reach its gate, then switch immediately to device.
+    await expect.poll(() => gates.has('jupyter-reference')).toBe(true);
+    const deviceDone = app.selectPage('device', 'device-info-options', { pushHistory: true });
+    await expect.poll(() => gates.has('device-reference')).toBe(true);
+
+    // Resolve the faster device render first so it commits to the article.
+    gates.get('device-reference')!();
+    await deviceDone;
+    expect(root.querySelector('h3#device-info-options')).not.toBeNull();
+    expect(root.querySelector('h3#jupyter-display-obj-options')).toBeNull();
+
+    // Now resolve the slow earlier jupyter render: it must NOT overwrite device!
+    gates.get('jupyter-reference')!();
+    await app.ready;
+    expect(root.querySelector('h3#device-info-options')).not.toBeNull();
+    expect(root.querySelector('h3#jupyter-display-obj-options')).toBeNull();
+  });
+
+  it('coalesces back-to-back popstate and hashchange during cross-page navigation and scrolls to the hash', async () => {
+    window.history.replaceState(null, '', '/reference.html?page=device');
+    const root = document.createElement('div');
+    document.body.append(root);
+
+    let renderCount = 0;
+    let releaseWidgets: (() => void) | undefined;
+    const controlledRender = async (doc: Document, markdown: string) => {
+      renderCount++;
+      const rendered = await renderReferenceFragment(doc, markdown);
+      if (rendered.headings[0]?.id === 'widgets-and-comms-reference') {
+        await new Promise<void>(resolve => {
+          releaseWidgets = resolve;
+        });
+      }
+      return rendered;
+    };
+
+    const app = mountReferenceApp(root, samplePages, { renderMarkdown: controlledRender });
+    cleanups.push(() => app.dispose());
+    await app.ready;
+    expect(root.querySelector('h3#device-info-options')).not.toBeNull();
+    expect(renderCount).toBe(1);
+
+    const scrolled: string[] = [];
+    const origScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this.id);
+    };
+    cleanups.push(() => {
+      HTMLElement.prototype.scrollIntoView = origScroll;
+    });
+
+    // Simulate Back/Forward navigating to widgets#widget-model with popstate + hashchange firing back-to-back.
+    window.history.replaceState(null, '', '/reference.html?page=widgets#widget-model');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await expect.poll(() => releaseWidgets).toBeDefined();
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+
+    // hashchange coalesced onto the in-flight render (did not cancel or trigger a second render).
+    expect(renderCount).toBe(2);
+
+    releaseWidgets!();
+    await expect.poll(() => root.querySelector('h2#widget-model')).not.toBeNull();
+    expect(scrolled).toContain('widget-model');
+    expect(root.querySelector('a.ref-toc-link.active')?.getAttribute('data-toc-hash')).toBe(
+      'widget-model',
+    );
+  });
+});
