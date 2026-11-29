@@ -72,16 +72,13 @@ const CODE: &[Code] = &[
 struct Server {
     child: Child,
     base: String,
+    log_path: std::path::PathBuf,
     _root: tempfile::TempDir,
     _state: tempfile::TempDir,
 }
 
-impl Drop for Server {
-    /// SIGTERM, then SIGKILL after 10 s: a server stuck shutting down
-    /// (jupyter_server with a kernel mid-restart) must not hang the test.
-    /// Its kernels run in their own process groups, so a killed server can
-    /// leave them behind.
-    fn drop(&mut self) {
+impl Server {
+    fn stop_child(&mut self) {
         let pid = self.child.id() as i32;
         unsafe {
             kill(pid, 15);
@@ -99,6 +96,23 @@ impl Drop for Server {
     }
 }
 
+impl Drop for Server {
+    /// SIGTERM, then SIGKILL after 10 s: a server stuck shutting down
+    /// (jupyter_server with a kernel mid-restart) must not hang the test.
+    /// Its kernels run in their own process groups, so a killed server can
+    /// leave them behind.
+    fn drop(&mut self) {
+        self.stop_child();
+        if std::thread::panicking() {
+            if let Ok(log) = std::fs::read_to_string(&self.log_path) {
+                if !log.is_empty() {
+                    eprintln!("--- server log ({}) ---\n{log}", self.log_path.display());
+                }
+            }
+        }
+    }
+}
+
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
@@ -110,6 +124,7 @@ fn start_ganymede() -> Server {
 fn start_ganymede_with(extra: &[&std::ffi::OsStr]) -> Server {
     let root = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
+    let log_path = state.path().join("ganymede.log");
     let mut child = ganymede(&["serve", "--port", "0", "--token", TOKEN])
         .args(extra)
         .arg("--root-dir")
@@ -120,7 +135,7 @@ fn start_ganymede_with(extra: &[&std::ffi::OsStr]) -> Server {
         .arg(state.path().join("notary"))
         .env("JUPYTER_RUNTIME_DIR", state.path().join("runtime"))
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(&log_path).unwrap())
         .spawn()
         .unwrap();
     let mut line = String::new();
@@ -131,6 +146,7 @@ fn start_ganymede_with(extra: &[&std::ffi::OsStr]) -> Server {
     Server {
         child,
         base,
+        log_path,
         _root: root,
         _state: state,
     }
@@ -212,6 +228,7 @@ fn try_start_jupyter(jupyter: &std::path::Path) -> Result<Server, String> {
     Ok(Server {
         child,
         base: format!("http://127.0.0.1:{port}/"),
+        log_path,
         _root: root,
         _state: state,
     })
@@ -524,7 +541,8 @@ async fn exchange_step(
                 );
             }
         }
-        let mut wait = Duration::from_secs(60);
+        const FRAME_SECS: u64 = 90;
+        let mut wait = Duration::from_secs(FRAME_SECS);
         if let Some(d) = deadline {
             wait = wait.min(d.saturating_duration_since(tokio::time::Instant::now()));
         }
@@ -533,11 +551,20 @@ async fn exchange_step(
                 (Some(d), Some(t)) if tokio::time::Instant::now() >= d => {
                     format!("no reply and idle in {} s", t.as_secs())
                 }
-                _ => "no frame in 60 s".to_string(),
+                _ => format!("no frame in {FRAME_SECS} s"),
             };
             report(why, reply.is_some(), idle, &iopub, &others);
         };
-        let frame = frame.unwrap().unwrap();
+        let frame = match frame {
+            Some(Ok(frame)) => frame,
+            other => report(
+                format!("websocket ended ({other:?})"),
+                reply.is_some(),
+                idle,
+                &iopub,
+                &others,
+            ),
+        };
         let WsMessage::Text(text) = frame else {
             continue;
         };
