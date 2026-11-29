@@ -175,12 +175,18 @@ Applications, and open it; Gatekeeper opens it without a warning.
 The latest build of `main` is always at
 [`main-build`](https://github.com/tlockney/ganymede-ui/releases/tag/main-build):
 [Ganymede-macOS.zip](https://github.com/tlockney/ganymede-ui/releases/download/main-build/Ganymede-macOS.zip),
-signed and notarized like a release. `main-build.yml` replaces it on
-each push to `main` that changes the app (#539). It is the same app as
-the release, with the same bundle ID, settings and data, so it replaces
-an installed release when moved to Applications. It doesn't update to
-newer main builds; the next release's update replaces it
-([docs/releasing.md](../docs/releasing.md#main-builds)).
+signed and notarized like a release. `main-build.yml` replaces it and its
+signed `appcast.xml` on each push to `main` that changes the app (#539,
+#966). It is the same app as the release, with the same bundle ID, settings
+and data, so it replaces an installed release when moved to Applications. By
+default it waits for the next release; setting **Release channel** to
+**Bleeding edge** in Settings › General › Updates tracks newer main builds
+automatically ([docs/releasing.md](../docs/releasing.md#main-builds)).
+
+> [!NOTE]
+> **Unreleased.** The **Bleeding edge** release channel and `main-build`
+> update feed are available only from a build of `main` (HEAD), not in the
+> latest release.
 
 To sign and notarize a build yourself, run `scripts/release-app.sh` after
 `bootstrap.sh`, with the variables its header lists; with

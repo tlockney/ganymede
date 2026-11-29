@@ -172,14 +172,17 @@ the binary and the reason in the printed log.
 ### Updates
 
 The Mac app updates itself with [Sparkle](https://sparkle-project.org)
-(#411). It reads
+(#411, #966) and checks every hour (`SUScheduledCheckInterval: 3600`). By
+default (**Release channel: Releases**) it reads
 `https://github.com/tlockney/ganymede-ui/releases/latest/download/appcast.xml`,
-so the feed is whatever the latest release (not a prerelease) attaches.
-`release-app.sh` builds the feed's URL and the public key into the
-app's Info.plist (`SUFeedURL`, `SUPublicEDKey`); builds without them
-never update. The app takes an update only if the zip and the feed are
-signed with the private key, and the feed lists the release's
-`CHANGELOG.md` section as its notes.
+the feed attached to the latest release (not a prerelease). When set to
+**Bleeding edge** in Settings › General › Updates, it reads
+`https://github.com/tlockney/ganymede-ui/releases/download/main-build/appcast.xml`
+instead. `release-app.sh` builds both feed URLs and the public key into the
+app's Info.plist (`SUFeedURL`, `GanymedeMainFeedURL`, `SUPublicEDKey`);
+builds without them never update. The app takes an update only if the zip
+and the feed are signed with the private key, and the release feed lists the
+release's `CHANGELOG.md` section as its notes.
 
 The key is an EdDSA key made once, on a Mac, with Sparkle's tools:
 
@@ -209,28 +212,35 @@ become the feed and offer newer installs a downgrade.
 
 `main-build.yml` builds the Mac app from `main` on each push that changes
 the app (`scripts/ci-changes.sh` prints `macos=true`), and on a manual
-run on `main` (#539). It runs `release-app.sh` with `MAIN_BUILD=1`, in
-the same `release` environment with the signing and notary secrets:
-signed, notarized and stapled, zipped as `Ganymede-macOS.zip`, and no
-`appcast.xml`. It signs no update, so it doesn't get
-`SPARKLE_ED_PRIVATE_KEY`: the public key comes from the latest release's
-app. The
-`publish` job attests the zip and replaces it and `SHA256SUMS-macOS` on
-the `main-build` prerelease, so
+run on `main` (#539, #966). It runs `release-app.sh` with `MAIN_BUILD=1`, in
+the same `release` environment with the signing, notary and Sparkle update
+secrets: signed, notarized and stapled, zipped as `Ganymede-macOS.zip`, with
+a signed `appcast.xml` whose enclosure points at a per-build copy
+(`Ganymede-macOS-<build>.zip`). The `publish` job attests both zips, uploads
+`Ganymede-macOS-<build>.zip`, `Ganymede-macOS.zip`, `SHA256SUMS-macOS` and
+`appcast.xml` (in that order, so the feed never points at a missing or
+mismatched zip) on the `main-build` prerelease, and prunes older per-build
+zips beyond the latest five.
 `https://github.com/tlockney/ganymede-ui/releases/download/main-build/Ganymede-macOS.zip`
-is always the latest. A newer push cancels an older build, not its
+stays the permanent direct download link, while the per-build enclosure keeps
+clients that read an older feed across a push from hitting a signature
+mismatch. A newer push cancels an older build, not its
 upload. The `main-build` tag moves to the commit when the workflow token
 may move it (not across commits that change workflow files); the notes
 name the commit either way.
 
-Updates stay with releases. The prerelease is never "latest" and has no
-feed, so `releases/latest/download/appcast.xml` never offers it. The main
-build keeps that feed, with `CFBundleVersion` set to the latest release's
-`sparkle:version` plus `.<run number>` (for example `45.12`): Sparkle
-compares build numbers part by part, so it doesn't offer the current
-release (45) to the main build and does offer the next one. The version
-it shows is `package.json`'s, the latest release's. Release tooling
-reads `releases/latest` and `v*` tags only, so it ignores `main-build`.
+The prerelease is never "latest", so `releases/latest/download/appcast.xml`
+never offers it. Every install defaults to **Release channel: Releases**
+(even a manually downloaded `main-build`); opting into **Bleeding edge**
+switches the updater to `releases/download/main-build/appcast.xml`. The main
+build sets `CFBundleVersion` to the latest release's `sparkle:version` plus
+`.<run number>` (for example `45.12`): Sparkle compares build numbers part
+by part, so it doesn't offer the current release (45) to the main build,
+updates across newer main builds (`45.13`), and offers the next release
+(`46`) when switching back to **Releases**. The version it shows is
+`package.json`'s, with the build number appended in Settings. Release
+tooling reads `releases/latest` and `v*` tags only, so it ignores
+`main-build`.
 
 A main build made after a release branch is cut can hold commits that
 release lacks; the release's update still replaces it. A failed main

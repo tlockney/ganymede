@@ -22,5 +22,23 @@ final class UpdateCheckTests: XCTestCase {
         // Downloaded already: installing it doesn't wait for a download.
         XCTAssertFalse(UpdateCheck.startsFresh(sessionInProgress: true, toolbarUpdateDownloaded: true))
     }
+
+    func testChannelChangeResetsToolbarUpdates() {
+        // Idle updater: keep it so resetUpdateCycleAfterShortDelay() sees the feed changed.
+        XCTAssertFalse(UpdateCheck.resetsControllerOnChannelChange(
+            sessionInProgress: false, toolbarUpdateDownloaded: nil
+        ))
+        // Pending toolbar update from the old channel (downloaded or not): drop it and start fresh.
+        XCTAssertTrue(UpdateCheck.resetsControllerOnChannelChange(
+            sessionInProgress: true, toolbarUpdateDownloaded: false
+        ))
+        XCTAssertTrue(UpdateCheck.resetsControllerOnChannelChange(
+            sessionInProgress: true, toolbarUpdateDownloaded: true
+        ))
+        // Active check/download or open window with no toolbar badge: don't interrupt it.
+        XCTAssertFalse(UpdateCheck.resetsControllerOnChannelChange(
+            sessionInProgress: true, toolbarUpdateDownloaded: nil
+        ))
+    }
 }
 #endif

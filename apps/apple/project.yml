@@ -154,13 +154,16 @@ targets:
         # Missing Compliance (#322): only standard TLS and SSH, no custom
         # algorithms.
         ITSAppUsesNonExemptEncryption: false
-        # Updates (#411). release-app.sh sets the feed and the public key
-        # its updates are signed with; other builds leave them empty and
-        # don't update themselves. Checks run daily without asking first;
-        # installing asks unless the person turns that on in Settings.
+        # Updates (#411, #966). release-app.sh sets the release and main-build
+        # feeds and the public key updates are signed with; other builds leave
+        # them empty and don't update themselves. Checks run hourly without
+        # asking first; installing asks unless the person turns that on in
+        # Settings.
         SUFeedURL: $(SPARKLE_FEED_URL)
+        GanymedeMainFeedURL: $(SPARKLE_MAIN_FEED_URL)
         SUPublicEDKey: $(SPARKLE_PUBLIC_ED_KEY)
         SUEnableAutomaticChecks: true
+        SUScheduledCheckInterval: 3600
         SURequireSignedFeed: true
         SUVerifyUpdateBeforeExtraction: true
         # The device API's permissioned namespaces (#422): the system
@@ -260,8 +263,9 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        # Empty except in release builds (release-app.sh, #411).
+        # Empty except in release builds (release-app.sh, #411, #966).
         SPARKLE_FEED_URL: ''
+        SPARKLE_MAIN_FEED_URL: ''
         SPARKLE_PUBLIC_ED_KEY: ''
   # Quick Look's preview of a notebook (#135): ganymede-ui's notebook view
   # from `npm run build:quicklook`, read-only, no server or kernel.
@@ -684,6 +688,7 @@ targets:
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/Terminal/ProcessTerminalTransport.swift
       - path: Sources/Ganymede/UpdateFeed.swift
+      - path: Sources/Ganymede/AppUpdater.swift
       - path: Sources/Ganymede/NotebookIndex.swift
       - path: Sources/Ganymede/HostDefaults.swift
       - path: Sources/Ganymede/SharedConfig.swift
@@ -703,6 +708,7 @@ targets:
       - framework: build/GanymedeFFI.xcframework
         embed: false
       - package: SwiftTerm
+      - package: Sparkle
       - package: GanymedeDevice
         product: DeviceBridge
     settings:

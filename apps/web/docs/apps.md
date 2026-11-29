@@ -913,22 +913,30 @@ it.
 
 #### Updates
 
-Release builds check GitHub for a newer release once a day. When one is
+Release and `main-build` builds check GitHub for a newer build every hour. When one is
 found, the Dock icon gets a badge and an **Update Available** button
 appears in the window's toolbar. The button opens the release notes with
-Install Update, Skip This Version and Remind Me Later. Installing downloads the release, checks its signature,
+Install Update, Skip This Version and Remind Me Later. Installing downloads the build, checks its signature,
 replaces the app and opens it again. Ganymede > Check for Updates…
 checks now.
 
-Settings > General turns the daily check off, or makes updates download
-and install on their own (they install when you quit). The first release
+Settings > General > Updates turns the hourly check off, makes updates download
+and install on their own (they install when you quit), or changes the
+**Release channel** between **Releases** (the default, even on a manually
+downloaded `main-build`) and **Bleeding edge** (the latest build of `main`).
+Switching back from **Bleeding edge** to **Releases** waits for the next
+release rather than downgrading. The first release
 with updates has to be installed by hand; later ones install themselves.
 Builds made from source don't update
-themselves. The `main-build` download (a build of `main`) takes the
-next release's update and never newer main builds. The check downloads
-the release feed from GitHub (its release asset host serves the file) and sends nothing about you or your
+themselves. The check downloads
+the feed from GitHub (its release asset host serves the file) and sends nothing about you or your
 notebooks; the download carries your IP address and the app's version,
 as any download does.
+
+> [!NOTE]
+> **Unreleased.** Hourly update checks and the **Bleeding edge** release
+> channel are available only from a build of `main` (HEAD); the latest
+> release checks once a day and updates only to newer releases.
 
 #### Code font
 

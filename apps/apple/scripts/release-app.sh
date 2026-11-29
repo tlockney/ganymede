@@ -18,16 +18,17 @@
 #   SPARKLE_ED_PRIVATE_KEY      the key updates are signed with (#411): the
 #                               base64 seed from Sparkle's generate_keys -x
 #   GITHUB_REPOSITORY           where releases are published (default
-#                               tlockney/ganymede-ui), for the update feed
-#   MAIN_BUILD                  1 for a build of main (main-build.yml, #539):
-#                               the zip is Ganymede-macOS.zip and no feed
-#                               is written, so it signs no update and takes
-#   SPARKLE_PUBLIC_ED_KEY       the latest release's public key instead of
-#                               SPARKLE_ED_PRIVATE_KEY
+#                               tlockney/ganymede-ui), for the update feeds
+#   MAIN_BUILD                  1 for a build of main (main-build.yml, #539,
+#                               #966): the zip is Ganymede-macOS.zip and the
+#                               signed appcast.xml targets the rolling
+#                               main-build prerelease instead of v$VERSION
+#   MAIN_COMMIT                 commit SHA for MAIN_BUILD=1 (optional; used
+#                               in the main-build appcast title and notes)
 #
-# Except with MAIN_BUILD=1, it also writes apple/build/appcast.xml, the update feed the app reads
-# from the latest release, signed with the same key. A main build reads
-# the same feed but publishes none, so releases never offer it.
+# Both releases and main builds write apple/build/appcast.xml, signed with
+# SPARKLE_ED_PRIVATE_KEY, and embed both feed URLs (SUFeedURL for releases,
+# GanymedeMainFeedURL for bleeding-edge main builds) in the app's Info.plist.
 set -euo pipefail
 apple=$(cd "$(dirname "$0")/.." && pwd)
 build="$apple/build"
@@ -35,8 +36,7 @@ build="$apple/build"
 missing=()
 main_build=false
 [[ "${MAIN_BUILD:-}" == 1 ]] && main_build=true
-if $main_build; then update_key=SPARKLE_PUBLIC_ED_KEY; else update_key=SPARKLE_ED_PRIVATE_KEY; fi
-required=(VERSION APPLE_TEAM_ID APPSTORE_API_KEY_P8 APPSTORE_API_KEY_ID APPSTORE_API_ISSUER_ID "$update_key")
+required=(VERSION APPLE_TEAM_ID APPSTORE_API_KEY_P8 APPSTORE_API_KEY_ID APPSTORE_API_ISSUER_ID SPARKLE_ED_PRIVATE_KEY)
 # Below the latest release's, Sparkle would offer that release over it.
 $main_build && required+=(BUILD_NUMBER)
 for name in "${required[@]}"; do
@@ -79,16 +79,14 @@ security find-identity -v -p codesigning | grep -q "$identity" || {
   exit 1
 }
 
-# Updates (#411): the app reads the feed attached to the latest release
+# Updates (#411, #966): the app reads the release feed by default, or the
+# main-build feed when Settings › General › Updates is set to Bleeding edge,
 # and accepts only updates signed with this key.
 repo="${GITHUB_REPOSITORY:-tlockney/ganymede-ui}"
 feed_url="https://github.com/$repo/releases/latest/download/appcast.xml"
+main_feed_url="https://github.com/$repo/releases/download/main-build/appcast.xml"
 sparkle_key() { xcrun swift "$apple/scripts/sparkle-key.swift" "$@"; }
-if $main_build; then
-  public_key=$SPARKLE_PUBLIC_ED_KEY
-else
-  public_key=$(sparkle_key public-key)
-fi
+public_key=$(sparkle_key public-key)
 echo "update signing public key: $public_key"
 
 # Archive. Hardened runtime and the entitlements come from project.yml;
@@ -102,7 +100,8 @@ xcodebuild archive -project "$apple/Ganymede.xcodeproj" -scheme Ganymede \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
   OTHER_CODE_SIGN_FLAGS="--timestamp" \
   MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${BUILD_NUMBER:-1}" \
-  SPARKLE_FEED_URL="$feed_url" SPARKLE_PUBLIC_ED_KEY="$public_key"
+  SPARKLE_FEED_URL="$feed_url" SPARKLE_MAIN_FEED_URL="$main_feed_url" \
+  SPARKLE_PUBLIC_ED_KEY="$public_key"
 app="$work/Ganymede.app"
 ditto "$archive/Products/Applications/Ganymede.app" "$app"
 # What the bundle must carry (file types, extensions, Quick Look's page),
@@ -148,6 +147,7 @@ shown=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
 build_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
 minimum_macos=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$plist")" == "$feed_url" ]] || fail "SUFeedURL is not $feed_url"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :GanymedeMainFeedURL' "$plist")" == "$main_feed_url" ]] || fail "GanymedeMainFeedURL is not $main_feed_url"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$plist")" == "$public_key" ]] || fail "SUPublicEDKey is not the signing key's"
 codesign --verify --deep --strict --verbose=2 "$app"
 details=$(codesign -dvv "$app" 2>&1)
@@ -187,12 +187,8 @@ fi
 rm -f "$zip"
 ditto -c -k --keepParent "$app" "$zip"
 (cd "$build" && shasum -a 256 "$(basename "$zip")" | tee SHA256SUMS-macOS)
-if $main_build; then
-  echo "main build: $zip (no update feed)"
-  exit 0
-fi
 
-# The update feed (#411): this release, its notes, and the zip's EdDSA
+# The update feed (#411, #966): this build, its notes, and the zip's EdDSA
 # signature; then the feed itself is signed (SURequireSignedFeed).
 # sign_update comes with Sparkle's package, which the archive resolved.
 sign_update=$(find "$build/DerivedData/SourcePackages/artifacts" -path '*/bin/sign_update' -type f | head -n 1)
@@ -201,9 +197,32 @@ signature=$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign_update" --ed-key-file
 # The key built into the app accepts it.
 sparkle_key verify "$zip" "$signature"
 length=$(stat -f %z "$zip")
-# The version's CHANGELOG.md section, as release.yml takes it.
-notes=$(awk -v v="$VERSION" '/^## /{p = index($0, "## [" v "]") == 1; next} p' "$apple/../CHANGELOG.md" | sed 's/]]>/]]]]><![CDATA[>/g')
-[[ -n "$notes" ]] || notes="See the [release notes](https://github.com/$repo/releases/tag/v$VERSION)."
+if $main_build; then
+  short_sha="${MAIN_COMMIT:+${MAIN_COMMIT::7}}"
+  if [[ -n "$short_sha" ]]; then
+    item_title="Ganymede $VERSION (main, $short_sha)"
+    short_version="$VERSION (main, $short_sha)"
+    notes="Built from [\`$short_sha\`](https://github.com/$repo/commit/$MAIN_COMMIT) on \`main\` (build $build_number). See the [\`main-build\` notes](https://github.com/$repo/releases/tag/main-build)."
+  else
+    item_title="Ganymede $VERSION (main, build $build_number)"
+    short_version="$VERSION (main, $build_number)"
+    notes="Built from \`main\` (build $build_number). See the [\`main-build\` notes](https://github.com/$repo/releases/tag/main-build)."
+  fi
+  item_link="https://github.com/$repo/releases/tag/main-build"
+  # Point the appcast enclosure at a per-build filename (uploaded alongside
+  # Ganymede-macOS.zip by main-build.yml) so a client that read an older feed
+  # across a push still downloads a zip matching its EdDSA signature.
+  enclosure_url="https://github.com/$repo/releases/download/main-build/Ganymede-macOS-$build_number.zip"
+else
+  item_title="Ganymede $VERSION"
+  short_version="$VERSION"
+  item_link="https://github.com/$repo/releases/tag/v$VERSION"
+  enclosure_url="https://github.com/$repo/releases/download/v$VERSION/$(basename "$zip")"
+  # The version's CHANGELOG.md section, as release.yml takes it.
+  notes=$(awk -v v="$VERSION" '/^## /{p = index($0, "## [" v "]") == 1; next} p' "$apple/../CHANGELOG.md")
+  [[ -n "$notes" ]] || notes="See the [release notes](https://github.com/$repo/releases/tag/v$VERSION)."
+fi
+notes=$(printf '%s' "$notes" | sed 's/]]>/]]]]><![CDATA[>/g')
 appcast="$build/appcast.xml"
 cat > "$appcast" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
@@ -212,17 +231,17 @@ cat > "$appcast" <<EOF
     <title>Ganymede</title>
     <link>https://github.com/$repo/releases</link>
     <item>
-      <title>Ganymede $VERSION</title>
+      <title>$item_title</title>
       <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
-      <link>https://github.com/$repo/releases/tag/v$VERSION</link>
+      <link>$item_link</link>
       <sparkle:version>$build_number</sparkle:version>
-      <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
+      <sparkle:shortVersionString>$short_version</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>$minimum_macos</sparkle:minimumSystemVersion>
       <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
       <description sparkle:format="markdown"><![CDATA[
 $notes
 ]]></description>
-      <enclosure url="https://github.com/$repo/releases/download/v$VERSION/$(basename "$zip")"
+      <enclosure url="$enclosure_url"
         length="$length" type="application/octet-stream" sparkle:edSignature="$signature"/>
     </item>
   </channel>
