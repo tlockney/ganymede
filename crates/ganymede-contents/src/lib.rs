@@ -28,6 +28,7 @@
 pub mod fileid;
 mod fs;
 mod model;
+mod multi;
 mod paths;
 pub mod trust;
 
@@ -40,6 +41,10 @@ pub use fs::{
     with_write_hook, FsContents, FsOptions, WriteHook, CHECKPOINT_ID, DEFAULT_CHECKPOINT_DIR,
 };
 pub use model::{Checkpoint, ContentType, ContentsModel, Format, GetOptions, IfMatch, SaveRequest};
+pub use multi::{
+    mount_checkpoint_dir, validate_mount_name, validate_mount_specs_syntax, validate_mounts,
+    MountSpec, MountedRoot, MultiRootContents, ValidatedMount,
+};
 pub use paths::{kernel_cwd, normalize_api_path, path_under};
 pub use trust::Notary;
 

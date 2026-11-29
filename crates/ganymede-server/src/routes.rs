@@ -118,13 +118,21 @@ pub fn router(state: AppState) -> Router {
         .route("/lsp/ws/{name}", get(crate::ws::language_server))
         .route(
             "/api/contents",
-            get(get_contents_root).post(post_contents_root),
+            get(get_contents_root)
+                .post(post_contents_root)
+                .put(put_contents_root)
+                .patch(patch_contents_root)
+                .delete(delete_contents_root),
         )
         // jupyter_server's path pattern takes the root with or without the
         // slash; `{*path}` below matches only a non-empty path.
         .route(
             "/api/contents/",
-            get(get_contents_root).post(post_contents_root),
+            get(get_contents_root)
+                .post(post_contents_root)
+                .put(put_contents_root)
+                .patch(patch_contents_root)
+                .delete(delete_contents_root),
         )
         .route(
             "/api/contents/{*path}",
@@ -1271,6 +1279,14 @@ fn if_match(headers: &HeaderMap) -> Option<IfMatch> {
     Some(IfMatch::Hashes(tags))
 }
 
+async fn put_contents_root(
+    state: State<AppState>,
+    headers: HeaderMap,
+    req: LenientJson<Option<SaveRequest>>,
+) -> HttpResult<Response> {
+    put_contents(state, Path(String::new()), headers, req).await
+}
+
 async fn put_contents(
     State(s): State<AppState>,
     Path(path): Path<String>,
@@ -1303,6 +1319,13 @@ struct RenameBody {
     path: Option<String>,
 }
 
+async fn patch_contents_root(
+    state: State<AppState>,
+    body: LenientJson<RenameBody>,
+) -> HttpResult<Json<ganymede_contents::ContentsModel>> {
+    patch_contents(state, Path(String::new()), body).await
+}
+
 async fn patch_contents(
     State(s): State<AppState>,
     Path(path): Path<String>,
@@ -1318,6 +1341,10 @@ async fn patch_contents(
         .ok_or_else(|| HttpError(400, "PATCH needs {\"path\": ...}".into()))?;
     let new_path = ganymede_contents::normalize_api_path(&new_path);
     Ok(Json(s.collab.rename(&s.contents, &p, &new_path).await?))
+}
+
+async fn delete_contents_root(state: State<AppState>) -> HttpResult<StatusCode> {
+    delete_contents(state, Path(String::new())).await
 }
 
 async fn delete_contents(

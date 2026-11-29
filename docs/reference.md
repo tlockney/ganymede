@@ -52,6 +52,8 @@ same name in snake case, except where the last column says otherwise.
 | Flag | Effect | Config key |
 | --- | --- | --- |
 | `--root-dir` | Where notebooks and files are served from. Default: your home directory. Without a usable home directory (unset, missing, or `/`) the server won't start and asks for `--root-dir`. `jupyter_server` defaults to the current directory. A project outside the home directory needs `--root-dir`. | |
+| `--mount <NAME=PATH>` | Mount a directory under the virtual root as `NAME`. Repeatable. Enables multi-root mode; cannot be combined with `--root-dir` or `root_dir` in the config file. See [Multi-root named mounts](multi-root.md). | `mounts` |
+| `--multi-root` | Start in multi-root mode with a read-only virtual root (even with no `--mount` flags). Cannot be combined with `--root-dir` or `root_dir` in the config file. | `mounts` |
 | `--ip` | Address to listen on. Default `127.0.0.1`; a non-loopback address also turns on `--allow-remote-access`. | |
 | `--port` | Default 8888. `0` picks a free port. `lab` and `ui` try up to 50 more while it is taken. | |
 | `--token` | The auth token. Unset generates one; an empty string disables auth. | |
@@ -84,9 +86,9 @@ same name in snake case, except where the last column says otherwise.
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. The latest release serves the current directory by
-> default, has no `--check-for-updates` or `--path-from-login-shell`, and
-> does not attach `serve` or `ui` to a running server or accept
-> `--own-server` on them.
+> default, has no `--mount`, `--multi-root`, `--check-for-updates`, or
+> `--path-from-login-shell`, and does not attach `serve` or `ui` to a
+> running server or accept `--own-server` on them.
 
 `serve` prints the URL, with its token, as the only line on stdout.
 [Security](security.md) covers what `--ip 0.0.0.0` and `--token ""`
@@ -362,6 +364,12 @@ ip = "127.0.0.1"
 port = 8888
 # token = "..."                  # unset: a new random token each start; "" turns auth off
 # root_dir = "/path"             # unset: your home directory
+#
+# Named mounts for multi-root mode (mutually exclusive with root_dir):
+# [[mounts]]
+# name = "Work"
+# path = "/path/to/work"
+# read_only = false              # default false
 # checkpoint_dir = "/path"       # unset: .ipynb_checkpoints beside each file
 # notary_dir = "/path"           # unset: the Jupyter data dir
 # cookie_secret_file = "/path"   # unset: jupyter_cookie_secret in the runtime dir
@@ -437,8 +445,8 @@ frame_ancestors = "'self'"       # who may frame the server's pages
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. Without `root_dir` (or `--root-dir`) the latest
-> release serves the current directory, and it has no
-> `check_for_updates` or `path_from_login_shell` key.
+> release serves the current directory, and it has no `mounts`,
+> `check_for_updates`, or `path_from_login_shell` key.
 
 These ten keys have no flag. The terminal keys, the MCP keys other
 than `mcp_enabled`, `static_headers` and `language_servers` have none

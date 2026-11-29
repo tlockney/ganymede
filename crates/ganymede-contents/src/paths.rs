@@ -59,7 +59,7 @@ impl ApiPath {
     }
 
     /// [`ApiPath::parse`], with Windows' rules when `windows`.
-    fn parse_for(path: &str, windows: bool) -> Result<Self> {
+    pub(crate) fn parse_for(path: &str, windows: bool) -> Result<Self> {
         if path.contains('\0') {
             return Err(Error::BadRequest("path contains a NUL byte".into()));
         }
@@ -97,6 +97,10 @@ impl ApiPath {
 
     pub fn is_root(&self) -> bool {
         self.components.is_empty()
+    }
+
+    pub(crate) fn components(&self) -> &[String] {
+        &self.components
     }
 
     /// Last component; `""` for the root.
