@@ -195,6 +195,8 @@ test("the support matrix has a row for every method the device calls, and no oth
   await device.secrets.delete("a").catch(() => {}); // null isn't a boolean
   await device.secrets.list().catch(() => {}); // null isn't a list
   await device.shortcuts.run("a");
+  await device.vision.recognizeText(new Uint8Array([1])).catch(() => {}); // null isn't a text result
+  await device.vision.barcodes(new Uint8Array([1])).catch(() => {}); // null isn't a list
   const quiet = console.error;
   console.error = () => {}; // null isn't a stream
   device.on("locale", () => {});

@@ -5,6 +5,7 @@ export {
   type ActionSheetOptions,
   type Attitude,
   type AlertOptions,
+  type BarcodeOptions,
   type Calendar,
   type CalendarEvent,
   type CalendarEventInput,
@@ -57,6 +58,7 @@ export {
   type PlaySoundOptions,
   type PostalAddress,
   type PromptOptions,
+  type RecognizeTextOptions,
   type Reminder,
   type ReminderCalendar,
   type Reminders,
@@ -84,6 +86,11 @@ export {
   type SoundState,
   type UI,
   type Vector3,
+  type Vision,
+  type VisionBarcode,
+  type VisionBox,
+  type VisionTextBlock,
+  type VisionTextResult,
   unavailableDevice,
 } from "./device.ts";
 export { AUTHORIZATION_STATUSES, type Authorization, type AuthorizationStatus, authorization, isGranted } from "./permission.ts";

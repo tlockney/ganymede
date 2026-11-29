@@ -603,6 +603,22 @@ export const SUPPORT = {
     permission: "secrets",
     note: "Sorted names of existing secrets this notebook has a kept read grant for; never prompts and never lists other names. Works the same in headless runs.",
   },
+  "vision.recognizeText": {
+    call: "vision.recognizeText(image, { languages, accurate, languageCorrection })",
+    returns: "a `VisionTextResult`",
+    onDevice: "yes",
+    remote: "no",
+    browser: "no",
+    note: "On-device Vision OCR with top-left normalized bounding boxes; image bytes at most 16 MiB.",
+  },
+  "vision.barcodes": {
+    call: "vision.barcodes(image, { symbologies })",
+    returns: "`VisionBarcode[]`",
+    onDevice: "yes",
+    remote: "no",
+    browser: "no",
+    note: "On-device Vision barcode and QR detection with top-left normalized bounding boxes; image bytes at most 16 MiB.",
+  },
   on: {
     call: "on(event, handler)",
     returns: "a function that removes the handler",

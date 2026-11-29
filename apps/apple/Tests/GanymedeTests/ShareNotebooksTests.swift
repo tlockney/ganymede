@@ -463,6 +463,39 @@ final class ShareNotebooksTests: XCTestCase {
         XCTAssertNil(AppGroup.ledgerStore())
     }
 
+    /// #1012: The Share extension's `ShareBridge.make` (used by `ShareModel.bridge`)
+    /// registers `device.vision` (headless-capable, no permission trio) and never
+    /// exposes it via `deviceRemote`.
+    @MainActor
+    func testShareBridgeExposesVisionHeadlessAndNotRemote() {
+        let bridge = ShareBridge.make(ledgerStore: MemoryLedgerStore())
+        XCTAssertTrue(bridge.capabilities.contains("vision.recognizeText"))
+        XCTAssertTrue(bridge.capabilities.contains("vision.barcodes"))
+        XCTAssertFalse(bridge.capabilities.contains("vision.authorizationStatus"))
+        XCTAssertFalse(bridge.capabilities.contains("vision.requestAuthorization"))
+
+        XCTAssertTrue(ShareModel.bridge.capabilities.contains("vision.recognizeText"))
+        XCTAssertTrue(ShareModel.bridge.capabilities.contains("vision.barcodes"))
+
+        let headless = bridge.engineDevice(headless: true)
+        XCTAssertTrue(headless.allows("vision.recognizeText"))
+        XCTAssertTrue(headless.allows("vision.barcodes"))
+
+        var remoteHello: [String: Any]?
+        bridge.respondRemote(to: ["owner": 1, "method": "hello", "params": [:]]) { remoteHello = $0 }
+        let remoteCaps = (remoteHello?["result"] as? [String: Any])?["capabilities"] as? [String] ?? []
+        XCTAssertFalse(remoteCaps.contains("vision.recognizeText"))
+        XCTAssertFalse(remoteCaps.contains("vision.barcodes"))
+
+        var remoteText: [String: Any]?
+        bridge.respondRemote(to: ["id": 1, "owner": 1, "method": "vision.recognizeText", "params": [:]]) { remoteText = $0 }
+        XCTAssertEqual((remoteText?["error"] as? [String: Any])?["code"] as? String, "unavailable")
+
+        var remoteBarcodes: [String: Any]?
+        bridge.respondRemote(to: ["id": 2, "owner": 1, "method": "vision.barcodes", "params": [:]]) { remoteBarcodes = $0 }
+        XCTAssertEqual((remoteBarcodes?["error"] as? [String: Any])?["code"] as? String, "unavailable")
+    }
+
     /// #1014: `ShareBridge.make` registers `device.maps` for headless Share Sheet
     /// runs on both macOS and iOS/iPadOS without requiring a ledger grant.
     @MainActor

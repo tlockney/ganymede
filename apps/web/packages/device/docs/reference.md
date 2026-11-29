@@ -143,6 +143,8 @@ such API.
 | [`device.secrets.set(name, value, options?)`](#device-secrets-set-name-value-options) | Replaces an existing secret's value for every notebook that reads it. |
 | [`device.secrets.delete(name, options?)`](#device-secrets-delete-name-options) | Deletes a shared secret for every notebook. |
 | [`device.secrets.list(options?)`](#device-secrets-list-options) | The names of existing secrets this notebook has kept read access for, never their values. |
+| [`device.vision.recognizeText(image, options?)`](#device-vision-recognizetext-image-options) | Recognizes text in an image. |
+| [`device.vision.barcodes(image, options?)`](#device-vision-barcodes-image-options) | Detects barcodes and QR codes in an image. |
 | [`player.play(options?)`](#player-play-options) | Plays from the current time. |
 | [`player.pause(options?)`](#player-pause-options) | Pauses at the current time. |
 | [`player.stop(options?)`](#player-stop-options) | Pauses and goes back to the start. |
@@ -397,6 +399,7 @@ if (page) await device.output({ text: `Summary of ${page}: ...` });
 | `input` | `RunInput \| null` | What this run was given, when the share sheet, Shortcuts or a widget started it; `null` in a notebook. |
 | `secrets` | `Secrets` | Named secrets in the keychain, granted per notebook and per name: see `Secrets`. |
 | `shortcuts` | `Shortcuts` | The person's Shortcuts, on iPad, iPhone and Mac: see `Shortcuts`. |
+| `vision` | `Vision` | On-device Vision OCR and barcode/QR detection: see `Vision`. |
 
 ## `device.clipboard`
 
@@ -3019,6 +3022,82 @@ Sorted names of existing secrets this notebook has a kept read grant for; never 
 console.log(await device.secrets.list()); // ["github"]
 ```
 
+## `device.vision`
+
+On-device text recognition (OCR) and barcode/QR detection over Apple's
+Vision framework. Runs locally on image bytes the cell already holds, so
+it needs no permission and works in headless runs too. Bounding boxes are
+normalized to `[0, 1]` with their origin at the top-left of the image.
+
+Available on the Mac, iPad and iPhone, including headless runs (Share Sheet and Shortcuts). See `docs/protocol.md` for the full list of 24 canonical barcode symbology names.
+
+### `device.vision.recognizeText(image, options?)`
+
+```ts
+recognizeText(image: Bytes, options?: RecognizeTextOptions): Promise<VisionTextResult>;
+```
+
+Recognizes text in an image.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `image` | `Bytes` | yes | Decodable image bytes (such as PNG, JPEG or HEIC), at most 16 MiB. |
+| `options` | `RecognizeTextOptions` | no | `languages` for preferred BCP 47 tags, `accurate` (`true` by default), `languageCorrection` (`true` by default), and the call's `signal`. Cancel stops recognition and rejects `cancelled`. |
+
+**Returns** `Promise<VisionTextResult>`: The recognized text joined by newlines and its blocks in reading order.
+
+**Throws** `DeviceError`: `failed` when `image` is empty, over 16 MiB or not a decodable image, or an option has the wrong type.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+On-device Vision OCR with top-left normalized bounding boxes; image bytes at most 16 MiB.
+
+```ts
+const [photo] = await device.photos.pick();
+if (photo) {
+  const { text, blocks } = await device.vision.recognizeText(photo, { languages: ["en-US"] });
+  console.log(text, blocks.length);
+}
+```
+
+### `device.vision.barcodes(image, options?)`
+
+```ts
+barcodes(image: Bytes, options?: BarcodeOptions): Promise<VisionBarcode[]>;
+```
+
+Detects barcodes and QR codes in an image.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `image` | `Bytes` | yes | Decodable image bytes (such as PNG, JPEG or HEIC), at most 16 MiB. |
+| `options` | `BarcodeOptions` | no | `symbologies` to filter by canonical names such as `"qr"` or `"ean13"`, and the call's `signal`. Cancel stops detection and rejects `cancelled`. |
+
+**Returns** `Promise<VisionBarcode[]>`: Each detected barcode with its payload, symbology, confidence and top-left normalized box, or `[]` when none are found.
+
+**Throws** `DeviceError`: `failed` when `image` is empty, over 16 MiB or not a decodable image, or `symbologies` names an unknown symbology.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+On-device Vision barcode and QR detection with top-left normalized bounding boxes; image bytes at most 16 MiB.
+
+```ts
+const png = await device.clipboard.readImage();
+if (png) {
+  for (const code of await device.vision.barcodes(png, { symbologies: ["qr"] })) {
+    console.log(code.symbology, code.payload, code.box);
+  }
+}
+```
+
 ## `SoundPlayer`
 
 A loaded sound a cell controls, from `device.sound.player`: a
@@ -4131,6 +4210,69 @@ One item in a folder, from `Folder.entries()`.
 | `kind` | `"file" \| "directory" \| "link"` | yes | `"link"` is a symlink. Reading it follows it while its target stays in the folder; `remove` takes away the link, not what it points to. |
 | `size` | `number` | no | Bytes, for a file. |
 | `modified` | `Date` | no | When its contents last changed. |
+
+### `VisionBox`
+
+A normalized rectangle in `[0, 1]` with its origin at the top-left of the image.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `x` | `number` | yes | Left edge, from 0 (left) to 1 (right). |
+| `y` | `number` | yes | Top edge, from 0 (top) to 1 (bottom). |
+| `width` | `number` | yes | Width as a fraction of the image's width. |
+| `height` | `number` | yes | Height as a fraction of the image's height. |
+
+### `RecognizeTextOptions`
+
+Options for `device.vision.recognizeText`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `languages` | `string[]` | no | Preferred BCP 47 language tags in priority order, such as `["en-US", "fr-FR"]`. Automatic when omitted. |
+| `accurate` | `boolean` | no | Use Vision's accurate recognition level (`true`, the default) or fast (`false`). |
+| `languageCorrection` | `boolean` | no | Apply Vision's language correction (`true` by default). |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `VisionTextBlock`
+
+One block of text recognized by `device.vision.recognizeText`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `text` | `string` | yes | The recognized string. |
+| `confidence` | `number` | yes | Recognition confidence, from 0 to 1. |
+| `box` | `VisionBox` | yes | Normalized bounding box with top-left origin. |
+
+### `VisionTextResult`
+
+Text recognized in an image by `device.vision.recognizeText`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `text` | `string` | yes | All recognized blocks joined by newlines in reading order. |
+| `blocks` | `VisionTextBlock[]` | yes | Each recognized block with its confidence and top-left normalized bounding box. |
+
+### `BarcodeOptions`
+
+Options for `device.vision.barcodes`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `symbologies` | `string[]` | no | Canonical symbology names to detect, such as `["qr", "ean13"]`. All supported symbologies when omitted. |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `VisionBarcode`
+
+One barcode or QR code detected by `device.vision.barcodes`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `payload` | `string` | yes | The decoded string payload. |
+| `symbology` | `string` | yes | Canonical symbology name, such as `"qr"`, `"ean13"` or `"code128"`. |
+| `confidence` | `number` | yes | Detection confidence, from 0 to 1. |
+| `box` | `VisionBox` | yes | Normalized bounding box with top-left origin. |
 
 ### `AuthorizationStatus`
 

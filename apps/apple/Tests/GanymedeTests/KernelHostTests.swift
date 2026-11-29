@@ -1054,6 +1054,32 @@ final class KernelHostTests: XCTestCase {
         XCTAssertEqual(deleted, 204)
     }
 
+    /// #1012: `KernelHost.systemBridge` registers `device.vision` (on-device,
+    /// no permission trio, allowed headless), while `deviceRemote` never
+    /// exposes Vision methods to remote kernels.
+    @MainActor
+    func testSystemBridgeExposesVisionAndRemoteDoesNot() {
+        let bridge = KernelHost.systemBridge(folders: FolderGrants(store: MemoryFolderStore()))
+        XCTAssertTrue(bridge.capabilities.contains("vision.recognizeText"))
+        XCTAssertTrue(bridge.capabilities.contains("vision.barcodes"))
+        XCTAssertFalse(bridge.capabilities.contains("vision.authorizationStatus"))
+        XCTAssertFalse(bridge.capabilities.contains("vision.requestAuthorization"))
+
+        let headless = bridge.engineDevice(headless: true)
+        XCTAssertTrue(headless.allows("vision.recognizeText"))
+        XCTAssertTrue(headless.allows("vision.barcodes"))
+
+        var remoteHello: [String: Any]?
+        bridge.respondRemote(to: ["owner": 1, "method": "hello", "params": [:]]) { remoteHello = $0 }
+        let remoteCaps = (remoteHello?["result"] as? [String: Any])?["capabilities"] as? [String] ?? []
+        XCTAssertFalse(remoteCaps.contains("vision.recognizeText"))
+        XCTAssertFalse(remoteCaps.contains("vision.barcodes"))
+
+        var remoteCall: [String: Any]?
+        bridge.respondRemote(to: ["id": 1, "owner": 1, "method": "vision.recognizeText", "params": [:]]) { remoteCall = $0 }
+        XCTAssertEqual((remoteCall?["error"] as? [String: Any])?["code"] as? String, "unavailable")
+    }
+
     /// #1014: `KernelHost.systemBridge` wires `device.maps` for on-device and
     /// headless runs, while `deviceRemote` leaves `maps.*` out and refuses it.
     @MainActor

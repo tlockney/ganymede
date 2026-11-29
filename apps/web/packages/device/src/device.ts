@@ -1920,6 +1920,108 @@ export interface Shortcuts extends Authorization {
   run(name: string, options?: RunShortcutOptions): Promise<string | null>;
 }
 
+/** A normalized rectangle in `[0, 1]` with its origin at the top-left of the image. */
+export interface VisionBox {
+  /** Left edge, from 0 (left) to 1 (right). */
+  x: number;
+  /** Top edge, from 0 (top) to 1 (bottom). */
+  y: number;
+  /** Width as a fraction of the image's width. */
+  width: number;
+  /** Height as a fraction of the image's height. */
+  height: number;
+}
+
+/** Options for `device.vision.recognizeText`. */
+export interface RecognizeTextOptions extends CallOptions {
+  /** Preferred BCP 47 language tags in priority order, such as `["en-US", "fr-FR"]`. Automatic when omitted. */
+  languages?: string[];
+  /** Use Vision's accurate recognition level (`true`, the default) or fast (`false`). */
+  accurate?: boolean;
+  /** Apply Vision's language correction (`true` by default). */
+  languageCorrection?: boolean;
+}
+
+/** One block of text recognized by `device.vision.recognizeText`. */
+export interface VisionTextBlock {
+  /** The recognized string. */
+  text: string;
+  /** Recognition confidence, from 0 to 1. */
+  confidence: number;
+  /** Normalized bounding box with top-left origin. */
+  box: VisionBox;
+}
+
+/** Text recognized in an image by `device.vision.recognizeText`. */
+export interface VisionTextResult {
+  /** All recognized blocks joined by newlines in reading order. */
+  text: string;
+  /** Each recognized block with its confidence and top-left normalized bounding box. */
+  blocks: VisionTextBlock[];
+}
+
+/** Options for `device.vision.barcodes`. */
+export interface BarcodeOptions extends CallOptions {
+  /** Canonical symbology names to detect, such as `["qr", "ean13"]`. All supported symbologies when omitted. */
+  symbologies?: string[];
+}
+
+/** One barcode or QR code detected by `device.vision.barcodes`. */
+export interface VisionBarcode {
+  /** The decoded string payload. */
+  payload: string;
+  /** Canonical symbology name, such as `"qr"`, `"ean13"` or `"code128"`. */
+  symbology: string;
+  /** Detection confidence, from 0 to 1. */
+  confidence: number;
+  /** Normalized bounding box with top-left origin. */
+  box: VisionBox;
+}
+
+/**
+ * On-device text recognition (OCR) and barcode/QR detection over Apple's
+ * Vision framework. Runs locally on image bytes the cell already holds, so
+ * it needs no permission and works in headless runs too. Bounding boxes are
+ * normalized to `[0, 1]` with their origin at the top-left of the image.
+ */
+export interface Vision {
+  /**
+   * Recognizes text in an image.
+   *
+   * @param image Decodable image bytes (such as PNG, JPEG or HEIC), at most 16 MiB.
+   * @param options `languages` for preferred BCP 47 tags, `accurate` (`true` by default), `languageCorrection` (`true` by default), and the call's `signal`. Cancel stops recognition and rejects `cancelled`.
+   * @returns The recognized text joined by newlines and its blocks in reading order.
+   * @throws {DeviceError} `failed` when `image` is empty, over 16 MiB or not a decodable image, or an option has the wrong type.
+   * @example
+   * ```ts
+   * const [photo] = await device.photos.pick();
+   * if (photo) {
+   *   const { text, blocks } = await device.vision.recognizeText(photo, { languages: ["en-US"] });
+   *   console.log(text, blocks.length);
+   * }
+   * ```
+   */
+  recognizeText(image: Bytes, options?: RecognizeTextOptions): Promise<VisionTextResult>;
+  /**
+   * Detects barcodes and QR codes in an image.
+   *
+   * @param image Decodable image bytes (such as PNG, JPEG or HEIC), at most 16 MiB.
+   * @param options `symbologies` to filter by canonical names such as `"qr"` or `"ean13"`, and the call's `signal`. Cancel stops detection and rejects `cancelled`.
+   * @returns Each detected barcode with its payload, symbology, confidence and top-left normalized box, or `[]` when none are found.
+   * @throws {DeviceError} `failed` when `image` is empty, over 16 MiB or not a decodable image, or `symbologies` names an unknown symbology.
+   * @example
+   * ```ts
+   * const png = await device.clipboard.readImage();
+   * if (png) {
+   *   for (const code of await device.vision.barcodes(png, { symbologies: ["qr"] })) {
+   *     console.log(code.symbology, code.payload, code.box);
+   *   }
+   * }
+   * ```
+   */
+  barcodes(image: Bytes, options?: BarcodeOptions): Promise<VisionBarcode[]>;
+}
+
 /** Options for `device.folders.pick`. */
 export interface PickFolderOptions extends CallOptions {
   /** Ask for writing too, not only reading. `false` by default. */
@@ -2234,6 +2336,8 @@ export interface Device {
   readonly secrets: Secrets;
   /** The person's Shortcuts, on iPad, iPhone and Mac: see `Shortcuts`. */
   readonly shortcuts: Shortcuts;
+  /** On-device Vision OCR and barcode/QR detection: see `Vision`. */
+  readonly vision: Vision;
 }
 
 /** Asks the host who it is. Rejects when there is no host to ask. */
@@ -3040,6 +3144,35 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
         return names;
       },
     },
+    vision: {
+      async recognizeText(image, options = {}) {
+        const { signal, languages, accurate, languageCorrection } = options;
+        if (languages !== undefined && (!Array.isArray(languages) || languages.some((l) => typeof l !== "string" || l.trim() === ""))) {
+          throw new DeviceError("failed", "vision.recognizeText: languages must be an array of non-empty language tags");
+        }
+        if (accurate !== undefined && typeof accurate !== "boolean") {
+          throw new DeviceError("failed", "vision.recognizeText: accurate must be true or false");
+        }
+        if (languageCorrection !== undefined && typeof languageCorrection !== "boolean") {
+          throw new DeviceError("failed", "vision.recognizeText: languageCorrection must be true or false");
+        }
+        // Checked first, so a host without it fails `unavailable` before a Blob is read.
+        requireMethod("vision.recognizeText");
+        const bytes = await imageBytes("vision.recognizeText", image);
+        const result = await call("vision.recognizeText", { image: bytes, ...defined({ languages, accurate, languageCorrection }) }, { signal });
+        return visionTextResult(result);
+      },
+      async barcodes(image, options = {}) {
+        const { signal, symbologies } = options;
+        if (symbologies !== undefined && (!Array.isArray(symbologies) || symbologies.some((s) => typeof s !== "string" || s.trim() === ""))) {
+          throw new DeviceError("failed", "vision.barcodes: symbologies must be an array of non-empty symbology names");
+        }
+        requireMethod("vision.barcodes");
+        const bytes = await imageBytes("vision.barcodes", image);
+        const result = await call("vision.barcodes", { image: bytes, ...defined({ symbologies }) }, { signal });
+        return visionBarcodes(result);
+      },
+    },
   };
 }
 
@@ -3559,6 +3692,52 @@ async function audioBytes(method: string, data: Bytes): Promise<Uint8Array> {
   if (bytes.byteLength === 0) throw new DeviceError("failed", `${method} needs some bytes`);
   if (bytes.byteLength > MAX_BINARY_BYTES) throw new DeviceError("failed", `${method}: sounds are limited to ${MAX_BINARY_BYTES} bytes`);
   return bytes;
+}
+
+/** Image bytes for Vision, checked non-empty and within the binary limit before the host is asked. */
+async function imageBytes(method: string, image: Bytes): Promise<Uint8Array> {
+  const bytes = await toBytes(image);
+  if (bytes.byteLength === 0) throw new DeviceError("failed", `${method} needs image bytes`);
+  return bytes;
+}
+
+function visionBox(method: string, value: unknown): VisionBox {
+  if (!isRecord(value)) throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  const x = finite(value.x);
+  const y = finite(value.y);
+  const width = finite(value.width);
+  const height = finite(value.height);
+  if (x === undefined || y === undefined || width === undefined || height === undefined) {
+    throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  }
+  return { x, y, width, height };
+}
+
+function visionTextResult(value: unknown): VisionTextResult {
+  const method = "vision.recognizeText";
+  if (!isRecord(value) || typeof value.text !== "string" || !Array.isArray(value.blocks)) {
+    throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  }
+  const blocks = value.blocks.map((item): VisionTextBlock => {
+    const confidence = isRecord(item) ? finite(item.confidence) : undefined;
+    if (!isRecord(item) || typeof item.text !== "string" || confidence === undefined) {
+      throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+    }
+    return { text: item.text, confidence, box: visionBox(method, item.box) };
+  });
+  return { text: value.text, blocks };
+}
+
+function visionBarcodes(value: unknown): VisionBarcode[] {
+  const method = "vision.barcodes";
+  if (!Array.isArray(value)) throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  return value.map((item): VisionBarcode => {
+    const confidence = isRecord(item) ? finite(item.confidence) : undefined;
+    if (!isRecord(item) || typeof item.payload !== "string" || typeof item.symbology !== "string" || confidence === undefined) {
+      throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+    }
+    return { payload: item.payload, symbology: item.symbology, confidence, box: visionBox(method, item.box) };
+  });
 }
 
 /** A name a file can be saved under as it is: no slashes, NUL, `.` or `..`. */

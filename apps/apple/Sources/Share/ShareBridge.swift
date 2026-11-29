@@ -13,6 +13,7 @@ enum ShareBridge {
         bridge.addContacts()
         bridge.addReminders()
         bridge.addCalendar()
+        bridge.addVision()
         return bridge
     }
 }

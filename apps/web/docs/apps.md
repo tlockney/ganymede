@@ -1135,19 +1135,19 @@ Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   answers carry over; if you edit the file outside the app, add it again to
   update it. As with Run Script on Device, it can't show a prompt, so a
   permissioned call works only if the notebook was allowed with Always;
-  location, motion, contacts, reminders and calendar are the namespaces it
-  has. The time limit is 20 seconds, and on iPhone and iPad a run stops
-  waiting early if the extension runs low on memory (as with the time limit,
-  JavaScriptCore has no public API to interrupt a tight loop on its worker
-  thread).
+  location, maps, motion, contacts, reminders, calendar and vision are the
+  namespaces it has. The time limit is 20 seconds, and on iPhone and iPad a
+  run stops waiting early if the extension runs low on memory (as with the
+  time limit, JavaScriptCore has no public API to interrupt a tight loop on
+  its worker thread).
 
   > [!NOTE]
-  > **Unreleased.** `device.calendar` in the share sheet, automatic copy
-  > refresh on save, path tracking across renames and moves,
-  > `UIImage`/`NSImage` encoding, size-checked temporary file loading, and
-  > the iOS low-memory guard are available only from a build of `main`
-  > (HEAD), not in the latest release (in the latest release, add a notebook
-  > again to update its copy).
+  > **Unreleased.** `device.calendar`, `device.maps` and `device.vision` in
+  > the share sheet, automatic copy refresh on save, path tracking across
+  > renames and moves, `UIImage`/`NSImage` encoding, size-checked temporary
+  > file loading, and the iOS low-memory guard are available only from a
+  > build of `main` (HEAD), not in the latest release (in the latest release,
+  > add a notebook again to update its copy).
 
 - **Notebook widgets** (home screen and desktop, Mac too;
   experimental, off until Settings › Device › Notebook Widgets): a cell

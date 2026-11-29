@@ -131,6 +131,13 @@ const sections: Section[] = [
     intro: "The permission methods (`authorizationStatus`, `isAuthorized`, `requestAuthorization`) reflect the `secrets` ledger namespace and work where the rest of the namespace does: in the app, never from a remote kernel or a browser. Because access is per name, `requestAuthorization()` asks nothing; declare `secrets:<name>` in `metadata.ganymede.device` to ask for read access when the notebook opens.",
   },
   {
+    iface: "Vision",
+    prefix: "device.vision.",
+    heading: "device.vision",
+    support: "vision.",
+    intro: "Available on the Mac, iPad and iPhone, including headless runs (Share Sheet and Shortcuts). See `docs/protocol.md` for the full list of 24 canonical barcode symbology names.",
+  },
+  {
     iface: "SoundPlayer",
     prefix: "player.",
     heading: "SoundPlayer",
@@ -224,6 +231,12 @@ const types: { name: string; file: string }[] = [
   { name: "WriteOptions", file: DEVICE },
   { name: "PickFolderOptions", file: DEVICE },
   { name: "FolderEntry", file: DEVICE },
+  { name: "VisionBox", file: DEVICE },
+  { name: "RecognizeTextOptions", file: DEVICE },
+  { name: "VisionTextBlock", file: DEVICE },
+  { name: "VisionTextResult", file: DEVICE },
+  { name: "BarcodeOptions", file: DEVICE },
+  { name: "VisionBarcode", file: DEVICE },
   { name: "AuthorizationStatus", file: "src/permission.ts" },
 ];
 
