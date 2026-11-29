@@ -343,11 +343,6 @@ edit_self = true     # the self.* calls; false turns them off
   must be the server's. A server started without `--root-dir` serves your
   home directory: use `ganymede grant --root-dir ~ …`, or start the server
   with `--root-dir .`.
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release. The latest release's default server root is the
-  > current directory, the same as `grant`'s.
 - **`ganymede execute`** uses `[host]` from the config with
   `--grant read=<path>` or `--grant run=<path>` in place of a key as the
   defaults, and a notebook's own grant over them, as a server does. It

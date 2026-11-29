@@ -245,10 +245,6 @@ code.
 | `void ganymede_set_panic_callback(GanymedePanicCallback cb)` | Calls `cb(message)` on the panicking thread after any panic in the library, with `panicked at <file>:<line>:<col>: <message>`, valid during the call. For the app's crash reporter: a panic in a server task doesn't end the app, so this is how it hears of one. NULL removes it. The library sends nothing itself. |
 | `void ganymede_debug_panic(void)` | Panics on the calling thread, which aborts the process. For testing crash reports. |
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 `ganymede_config_read` and `ganymede_config_set` let an app keep its
 settings in the file `ganymede serve` reads. The app reads `ganymede.toml`
 with `ganymede_config_read`, adds the keys only its launch needs
@@ -387,10 +383,6 @@ whatever the kernelspec says.
 
 ### Kernel providers
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 A program of the same user can register kernelspecs with a running
 `ganymede serve` and run their kernels itself, which the C ABI above
 can't do for a server in another process. The server opens a Unix socket
@@ -463,10 +455,6 @@ and no `ended`, until it has answered the next `start`: a late frame
 would reach the new run.
 
 ### Multi-root mounts
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 When `config_json` includes `"mounts"` (including `"mounts": []` with no
 `root_dir`), the server runs in multi-root mode with a read-only virtual
@@ -652,19 +640,11 @@ From Rust, `ganymede_server::write_observer::WriteObserver` is the same
 thing: keep one, pass it as `Startup::write_observer`, and call `set` with
 a closure taking the path and the two stamps.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 A client that doesn't embed the server — one talking to `ganymede serve`
 over the API — hears the same writes on `/api/events/subscribe`
 ([Hear of a write](api.md#hear-of-a-write)), one event per write.
 
 #### Pending writes before the file is in place
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 `ganymede_server_set_write_observer` calls `wrote` after the new file is
 renamed into place and the server has restamped its own grants, leaving a

@@ -423,10 +423,6 @@ when it connected (cleaned like the [names in the room](#who-runs-a-cell)).
 `kernel` is the name of the kernelspec the kernel ran. Other keys under
 `metadata.ganymede` are left alone.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 The stamp also carries a `fingerprint` of the cells the run read, so that
 a notebook edited while no room was open for it doesn't keep a stamp that
 no longer holds. The badge means "Ran from a fresh kernel", of cells with

@@ -155,11 +155,6 @@ mkdir -p ~/notebooks && cd ~/notebooks
 ganymede lab --root-dir .
 ```
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. Without `--root-dir`, `ganymede lab` serves your home
-> directory; the latest release serves the current directory.
-
 It prints a URL such as
 `http://127.0.0.1:8888/lab?token=2adb019db80b4948942534432a839642` and
 opens it in your browser (`--no-browser` only prints it). The token is a

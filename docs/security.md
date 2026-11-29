@@ -32,10 +32,6 @@ in another site, list that origin in `frame_ancestors`
 
 ## Update check
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 Off by default. With `check_for_updates` on (`--check-for-updates`), the
 server asks GitHub for the latest release's version
 (`github.com/tlockney/ganymede/releases/latest`) once at start and then
@@ -380,10 +376,6 @@ app's UI. A machine you mount is trusted with what the mount sends it: the
 page's requests to its allowlisted routes, with your token.
 
 ## Kernel providers
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 A kernel provider is a program of the same user that registers
 kernelspecs with a `ganymede serve` and runs their kernels

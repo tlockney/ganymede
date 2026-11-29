@@ -17,10 +17,6 @@ release's version once a day
 ([Security](security.md#update-check)), and an agent you connect over
 MCP sees what its tools return.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release: the latest release has no `check_for_updates`.
-
 From ganymede-ui 0.11.0 on, the Mac app gives its own server, on your Mac, your account's full name
 when it opens a notebook, so an agent working in the notebook is told
 who changed a cell. Other clients with that notebook open there (an

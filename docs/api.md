@@ -259,10 +259,6 @@ path.
 
 ## Hear of a write
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 A client that keeps answers per notebook file (a link's "always allow", a
 folder grant) has to forget them when something else replaces the file,
 and keep them when the server writes it. `/api/events/subscribe` carries
@@ -322,10 +318,6 @@ may be stale: reconnect and re-read what it depends on. Other clients on
 the same server are unaffected.
 
 ## List mounts
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 On a multi-root server, `GET /api/mounts` lists the active named mounts
 sorted by name without exposing raw host filesystem paths (returns `[]` in
@@ -498,10 +490,6 @@ server runs no process for, an in-process one or one on a gateway, gets
 
 ## List recent executions
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 These routes are Ganymede extensions (`jupyter_server` answers them 404,
 while `/api/kernels` keeps `jupyter_server`'s exact response shape). Each
 running kernel keeps a bounded ring buffer of its last 50 executions —
@@ -623,10 +611,6 @@ the rest of the errors; `ganymede grant` does the same from the command
 line.
 
 ## Check for a newer release
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 Off by default. With `check_for_updates` on, `ganymede serve`, `lab` and
 `ui` ask GitHub for the latest release's version once at start and then
