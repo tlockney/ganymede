@@ -63,7 +63,7 @@ struct BottomPanel: View {
                 Divider()
             }
             ZStack {
-                if kernelLog {
+                if shown && kernelLog {
                     KernelLogView(
                         kernelID: kernelID,
                         server: server,
@@ -114,7 +114,7 @@ struct BottomPanel: View {
         .clipped()
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityElement(children: shown ? .contain : .ignore)
-        .accessibilityIdentifier("bottom-panel")
+        .accessibilityIdentifier(shown ? "bottom-panel" : "")
         .accessibilityHidden(!shown)
     }
 

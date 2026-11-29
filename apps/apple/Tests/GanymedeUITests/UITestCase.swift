@@ -172,6 +172,20 @@ class GanymedeUITestCase: XCTestCase {
         XCTAssertTrue(found, "Timed out waiting for text '\(text)' in web view", file: file, line: line)
     }
 
+    #if os(macOS)
+    func setSidebarVisible(_ visible: Bool) {
+        let hide = app.buttons["Hide Sidebar"].firstMatch
+        let show = app.buttons["Show Sidebar"].firstMatch
+        if visible {
+            if show.waitForExistence(timeout: 2), show.isHittable {
+                show.click()
+            }
+        } else if hide.waitForExistence(timeout: 2), hide.isHittable {
+            hide.click()
+        }
+    }
+    #endif
+
     #if os(iOS)
     var isPad: Bool {
         UIDevice.current.userInterfaceIdiom == .pad

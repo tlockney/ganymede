@@ -177,6 +177,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
 
         // Open device-check.ipynb on the machine while device permission is off by default (#877).
         deviceRow.click()
+        setSidebarVisible(false)
         waitForNotebookOpen(timeout: 25)
         element("run-button").click()
         waitForTextInWebView("DEVICE_ERR:unavailable", timeout: 25)
@@ -209,7 +210,11 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         }
 
         // Open links.ipynb and verify ganymede://open, ganymede://run refusal, and ../ refusal (#868).
-        sidebarRow("links.ipynb").click()
+        setSidebarVisible(true)
+        let linksRow = sidebarRow("links.ipynb")
+        waitFor(linksRow, timeout: 10)
+        linksRow.click()
+        setSidebarVisible(false)
         waitForNotebookOpen(timeout: 20)
         waitForTextInWebView("jupyter.display", timeout: 20)
         element("run-button").click()
@@ -218,7 +223,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
 
         web.links["RefusedRun"].click()
         let refusedNotice = app.sheets.staticTexts.containing(
-            NSPredicate(format: "label CONTAINS 'another computer'")
+            NSPredicate(format: "label CONTAINS 'another computer' OR value CONTAINS 'another computer'")
         ).firstMatch
         waitFor(refusedNotice, timeout: 10)
         app.sheets.buttons["OK"].firstMatch.click()
@@ -261,6 +266,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         } else if elements("workspace-tab").count > 1 {
             app.typeKey("w", modifierFlags: .command)
         }
+        setSidebarVisible(true)
         let placeMenuAfterClose = element("place-menu")
         waitFor(placeMenuAfterClose, timeout: 10)
         placeMenuAfterClose.click()
@@ -272,6 +278,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let devRow = sidebarRow("device-check.ipynb")
         waitFor(devRow, timeout: 15)
         devRow.click()
+        setSidebarVisible(false)
         waitForNotebookOpen(timeout: 20)
         element("run-button").click()
 

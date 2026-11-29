@@ -81,6 +81,9 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
 
         launchApp(openPath: "slow.ipynb", windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
+        // Collapse sidebar on 1024x768 CI VMs so the full toolbar stays outside overflow.
+        setSidebarVisible(false)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 
         let runButton = element("run-button")
         let runMenu = element("run-menu")
@@ -130,6 +133,7 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         waitForDisabled(interruptButton, timeout: 15)
 
         // Switch to Running navigator tab & inspect status bar (#241, #882).
+        setSidebarVisible(true)
         element("sidebar-tab-running").click()
         waitFor(element("running-list"), timeout: 5)
         waitFor(element("status-bar"), timeout: 5)

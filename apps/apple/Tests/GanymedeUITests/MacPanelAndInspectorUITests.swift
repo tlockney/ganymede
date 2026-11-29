@@ -99,6 +99,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
 
         launchApp(openPath: "inspect.ipynb", windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
+        setSidebarVisible(false)
 
         let inspectorToggle = element("inspector-toggle")
         let inspector = element("inspector-panel")
