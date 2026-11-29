@@ -14,7 +14,7 @@ struct SettingsScreen: View {
     @Environment(AppModel.self) private var model
     @State private var hardwareKeyboard = GCKeyboard.coalesced != nil
     /// General's "Show Developer Settings" (#698).
-    @AppStorage(SettingsTab.developerKey) private var developer = false
+    @AppStorage(SettingsTab.developerKey, store: UITestHarness.defaults) private var developer = false
 
     var body: some View {
         RemotesView {
@@ -121,7 +121,7 @@ struct SettingsScreen: View {
 /// the key goes to the Keychain, where the page reads it.
 struct AgentSettingsView: View {
     var page: PageModel
-    var secrets: SecretStore = KeychainStore()
+    var secrets: SecretStore = UITestHarness.secretStore(fallback: KeychainStore())
 
     @State private var panel: AgentPanel?
     /// Whether the person changed the settings, so loading them doesn't

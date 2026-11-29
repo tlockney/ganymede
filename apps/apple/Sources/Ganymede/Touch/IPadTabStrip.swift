@@ -64,6 +64,7 @@ struct IPadTabStrip: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityLabel("Open tabs")
+        .accessibilityIdentifier("ipad-tab-strip")
     }
 
     private func foldedMenu(title: String, items: [IPadTabItem]) -> some View {
@@ -118,6 +119,7 @@ struct IPadTabStrip: View {
         }
         .padding(.bottom, 5)
         .accessibilityLabel("More tabs, \(title)")
+        .accessibilityIdentifier("ipad-tab-folded-menu")
     }
 
     private func documentEnvironmentBoundary(in visible: [IPadTabItem]) -> Int? {

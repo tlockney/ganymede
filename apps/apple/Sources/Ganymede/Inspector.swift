@@ -30,6 +30,7 @@ struct Inspector: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .accessibilityIdentifier("inspector-tab-picker")
                     FillButton(fills: fills, area: "inspector", action: toggleFill)
                 }
                 .padding(8)
@@ -48,6 +49,7 @@ struct Inspector: View {
         .frame(width: fills ? nil : CGFloat(min(inspector.width, max(InspectorController.minWidth, available - InspectorController.notebookRoom))))
         .frame(maxWidth: fills ? .infinity : nil)
         .background(.background)
+        .accessibilityIdentifier("inspector-panel")
     }
 
     /// Its leading edge, which resizes it.
@@ -192,9 +194,11 @@ struct FoldedStrip: View {
                 .buttonStyle(.borderless)
                 .help("Show \(item.title)")
                 .accessibilityLabel("Show \(item.title)")
+                .accessibilityIdentifier("folded-strip-\(item.title.lowercased().replacingOccurrences(of: " ", with: "-"))")
             }
             Spacer(minLength: 0)
         }
+        .accessibilityIdentifier("folded-strip")
         .padding(4)
         .frame(width: axis == .vertical ? Self.thickness : nil, height: axis == .horizontal ? Self.thickness : nil)
         .frame(maxWidth: axis == .horizontal ? .infinity : nil, maxHeight: axis == .vertical ? .infinity : nil,

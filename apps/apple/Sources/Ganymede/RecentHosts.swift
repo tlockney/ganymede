@@ -69,7 +69,7 @@ enum RecentHosts {
     /// The stored list, normalized and without repeats, most recent
     /// first: entries saved by an older build may still carry a
     /// `user:password@` or name one server twice.
-    static func load(_ defaults: UserDefaults = .standard) -> [String] {
+    static func load(_ defaults: UserDefaults = UITestHarness.defaults) -> [String] {
         let stored = defaults.stringArray(forKey: key) ?? []
         return stored.reversed().reduce(into: [String]()) { list, url in
             list = adding(url, to: list, limit: max(stored.count, 1))
@@ -77,7 +77,7 @@ enum RecentHosts {
     }
 
     /// Records `url` as the most recent one.
-    static func record(_ url: String, _ defaults: UserDefaults = .standard) {
+    static func record(_ url: String, _ defaults: UserDefaults = UITestHarness.defaults) {
         defaults.set(adding(url, to: load(defaults)), forKey: key)
     }
 }

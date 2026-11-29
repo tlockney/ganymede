@@ -7,9 +7,9 @@ import SwiftUI
 /// Shortcuts and Connect sheets are for the browser; in the app they open
 /// a tab here (`SettingsTab`, `SettingsOpener`).
 struct SettingsWindow: View {
-    @AppStorage(SettingsTab.defaultsKey) private var tab = SettingsTab.general
+    @AppStorage(SettingsTab.defaultsKey, store: UITestHarness.defaults) private var tab = SettingsTab.general
     /// General's "Show Developer Settings" (#698).
-    @AppStorage(SettingsTab.developerKey) private var developer = false
+    @AppStorage(SettingsTab.developerKey, store: UITestHarness.defaults) private var developer = false
 
     var body: some View {
         // The kept tab can be Developer while it's hidden: show General.
@@ -61,7 +61,7 @@ enum SettingsOpener {
     private static var observer: NSObjectProtocol?
 
     static func show(_ tab: SettingsTab) {
-        UserDefaults.standard.set(tab.rawValue, forKey: SettingsTab.defaultsKey)
+        UITestHarness.defaults.set(tab.rawValue, forKey: SettingsTab.defaultsKey)
         NSApp.activate()
         open?()
     }
@@ -270,7 +270,9 @@ private struct CommandLineToolSettings: View {
 private struct BackgroundServerSettings: View {
     @Environment(AppModel.self) private var model
     private let bundled = CommandLineTool.bundledTool()
-    @State private var controller = BackgroundServerController()
+    @State private var controller = BackgroundServerController(
+        service: DisabledBackgroundServerService.defaultService()
+    )
 
     var body: some View {
         if bundled != nil {

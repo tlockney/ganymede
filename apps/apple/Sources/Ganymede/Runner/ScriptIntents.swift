@@ -48,7 +48,7 @@ struct RunScriptIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        guard UserDefaults.standard.bool(forKey: Self.enabledKey) else { throw RunScriptError.off }
+        guard UITestHarness.defaults.bool(forKey: Self.enabledKey) else { throw RunScriptError.off }
         guard let engine = ScriptRunner.bundledEngine() else { throw RunScriptError.failed("the runner isn't in this build") }
         let source = try Self.source(data: script.data, filename: script.filename)
         let input = Self.input(text: text, link: link, files: (files ?? []).map { ($0.filename, $0.type, $0.data) })

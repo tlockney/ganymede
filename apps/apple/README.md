@@ -162,6 +162,21 @@ xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 ```
 
+UI tests (`GanymedeUITests` on macOS, `GanymedeUITests-iOS` on iPad and iPhone
+Simulators) and automated dark/light Fremont Bridge screenshot captures live
+under `apple/Tests/GanymedeUITests/` and run via dedicated schemes/test plans
+(kept out of pull-request CI checks; scheduled nightly via
+`.github/workflows/ui-tests.yml`):
+
+```sh
+apple/scripts/run-uitests.sh all
+apple/scripts/capture-screenshots.sh apple/build/screenshots
+```
+
+On macOS, headless XCUITest runs (`GanymedeUITests`) require Automation Mode
+without per-run authentication prompts (`sudo DevToolsSecurity -enable` and
+`sudo automationmodetool enable-automationmode-without-authentication`).
+
 ## Download
 
 Since 0.3.0, each

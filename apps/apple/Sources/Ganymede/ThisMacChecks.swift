@@ -59,7 +59,7 @@ final class SystemThisMacCheckWorld: ThisMacCheckWorld {
     init(
         verifier: ThisMacVerifier = ThisMacVerifier(),
         directory: URL = AppMCP.runtimeDirectory(),
-        service: any BackgroundServerService = SystemBackgroundServerService(),
+        service: any BackgroundServerService = DisabledBackgroundServerService.defaultService(),
         signal: @escaping @Sendable (Int32) -> Void = { pid in
             NSLog("Ganymede: background server pid %d version mismatch; sending SIGTERM so launchd restarts it", pid)
             _ = Darwin.kill(pid, SIGTERM)

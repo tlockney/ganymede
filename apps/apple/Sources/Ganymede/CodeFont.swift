@@ -175,7 +175,7 @@ enum CodeFont {
 
     static var setting: CodeFontSetting {
         get {
-            guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+            guard let data = UITestHarness.defaults.data(forKey: defaultsKey),
                   let value = try? JSONDecoder().decode(CodeFontSetting.self, from: data)
             else { return CodeFontSetting() }
             return normalized(value)
@@ -185,7 +185,7 @@ enum CodeFont {
             let old = setting
             guard value != old else { return }
             if let data = try? JSONEncoder().encode(value) {
-                UserDefaults.standard.set(data, forKey: defaultsKey)
+                UITestHarness.defaults.set(data, forKey: defaultsKey)
             }
             cacheLock.lock()
             cache = [:]

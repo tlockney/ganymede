@@ -65,6 +65,7 @@ struct RunCellMenu: View {
             // Run Cell's words stay for the reader who hears the toolbar,
             // though the toolbar shows "Run" (#892).
             .accessibilityLabel("Run Cell")
+            .accessibilityIdentifier("run-button")
             .help("Run the selected cell and select the next (⇧↩)")
             .disabled(!page.state.hasNotebook || page.state.readOnly == true)
 
@@ -82,6 +83,7 @@ struct RunCellMenu: View {
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
             .accessibilityLabel("Run Cell Menu")
+            .accessibilityIdentifier("run-menu")
             .help("Run All, Run with Parameters, Clear All Outputs, Restart…")
             .disabled(!page.state.hasNotebook)
 
@@ -96,6 +98,7 @@ struct RunCellMenu: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Interrupt")
+            .accessibilityIdentifier("interrupt-button")
             .help("Interrupt the kernel (⌘.)")
             .disabled(!page.state.isBusy)
         }
@@ -109,6 +112,7 @@ struct RunCellMenu: View {
             if page.state.editsCells { page.run("run") }
         }
         .labelStyle(.titleAndIcon)
+        .accessibilityIdentifier("run-button")
         .help("Run the selected cell and select the next (⇧↩)")
         .disabled(!page.state.hasNotebook)
         #endif

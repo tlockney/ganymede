@@ -137,12 +137,17 @@ struct WebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        store?.webView ?? context.coordinator.makeWebView()
+        context.coordinator.hostedCount += 1
+        let view = store?.webView ?? context.coordinator.makeWebView()
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        return view
     }
 
     /// A stored page goes back to its parking place once its screen has
     /// let it go.
     static func dismantleUIView(_ view: WKWebView, coordinator: WebViewCoordinator) {
+        coordinator.hostedCount = max(0, coordinator.hostedCount - 1)
         // A page the scene dropped (another place, #758) must not write into
         // the shared `PageModel`. A stored page (the iPhone's) is only
         // parked: its coordinator keeps its model.
@@ -250,6 +255,7 @@ final class WebViewStore {
     /// Puts the web view back in `parking` when no screen in the window
     /// holds it.
     func park() {
+        guard coordinator.hostedCount == 0 else { return }
         guard webView.window == nil || webView.superview == nil else { return }
         parking.addSubview(webView)
     }
@@ -297,7 +303,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     /// The page's URL, the in-app server's.
     private var loaded: URL? { loads.url }
     private weak var webView: WKWebView?
-    private let agentKeys = AgentKeys(secrets: KeychainStore())
+    private let agentKeys = AgentKeys(secrets: UITestHarness.secretStore(fallback: KeychainStore()))
     private var urlObservation: NSKeyValueObservation?
     /// Where this window's notebooks live. Fixed for the window's life: a
     /// machine's window never becomes a local one, so what it was given
@@ -393,6 +399,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     #if os(iOS)
     /// Puts a stored page back where it waits off screen (`WebViewStore`).
     var park: (() -> Void)?
+    /// Live `WebView` representables currently owning the stored web view so
+    /// background `.task` / `onAppear` hooks never re-park it mid-transition.
+    var hostedCount = 0
     #endif
     var page: PageModel? {
         didSet { page?.webView = webView }

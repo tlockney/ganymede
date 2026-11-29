@@ -63,6 +63,8 @@ struct IPadPanel: View {
         }
         .frame(height: filling ? nil : PanelController.clamp(panel.height, available: available))
         .background(Color(uiColor: .secondarySystemBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("bottom-panel")
     }
 
     /// The top edge: a handle to drag, as on a sheet.
@@ -82,6 +84,7 @@ struct IPadPanel: View {
                     .onEnded { _ in dragStart = nil }
             )
             .accessibilityLabel("Resize the panel")
+            .accessibilityIdentifier("bottom-panel-resize-edge")
     }
 
     private var header: some View {
@@ -117,6 +120,7 @@ struct IPadPanel: View {
             }
             .disabled(newTerminal == nil && remotes.isEmpty)
             .accessibilityLabel("New Terminal")
+            .accessibilityIdentifier("bottom-panel-new-terminal")
             Button {
                 filling.toggle()
             } label: {
@@ -124,6 +128,7 @@ struct IPadPanel: View {
                     .frame(width: 44, height: 44)
             }
             .accessibilityLabel(filling ? "Restore the panel" : "Fill the screen with the panel")
+            .accessibilityIdentifier("bottom-panel-fill")
             Button {
                 filling = false
                 panel.isShown = false
@@ -131,6 +136,7 @@ struct IPadPanel: View {
                 Image(systemName: "chevron.down").frame(width: 44, height: 44)
             }
             .accessibilityLabel("Hide the panel")
+            .accessibilityIdentifier("bottom-panel-hide")
             .padding(.trailing, 4)
         }
         .frame(height: 44)

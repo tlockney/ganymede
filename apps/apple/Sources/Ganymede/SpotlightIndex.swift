@@ -37,7 +37,9 @@ actor SpotlightIndex {
     private let manifestFile: URL?
     private var manifest: Manifest
     /// Off: nothing is indexed, whatever sync was already on its way.
-    private var enabled = UserDefaults.standard.object(forKey: SpotlightKeys.enabled) as? Bool ?? true
+    private var enabled = UITestHarness.isActive
+        ? false
+        : (UITestHarness.defaults.object(forKey: SpotlightKeys.enabled) as? Bool ?? true)
     /// Bumped when Spotlight is turned off or on: an `apply` that was
     /// suspended across the change (actor reentrancy) stops, and takes
     /// back what it had just indexed.
@@ -262,11 +264,11 @@ final class SpotlightSettings {
     @ObservationIgnored private var lastSync: ContinuousClock.Instant?
 
     private init() {
-        defaults = .standard
-        enabled = defaults.object(forKey: SpotlightKeys.enabled) as? Bool ?? true
+        defaults = UITestHarness.defaults
+        enabled = defaults.object(forKey: SpotlightKeys.enabled) as? Bool ?? !UITestHarness.isActive
         code = defaults.bool(forKey: SpotlightKeys.code)
         #if os(macOS)
-        let store = SystemGanymedeConfigStore()
+        let store = SystemGanymedeConfigStore(directory: UITestHarness.active?.configDirectory.path)
         configStore = store
         folders = SharedConfig.load(defaults: defaults, store: store).settings.hostFolders
         #else
@@ -390,13 +392,19 @@ extension PageDocument {
 @Observable
 final class Recents {
     static let shared = Recents()
-    private(set) var urls = NSDocumentController.shared.recentDocumentURLs
+    private(set) var urls: [URL] = UITestHarness.isActive ? [] : NSDocumentController.shared.recentDocumentURLs
 
     /// Records a notebook opened in `place`. A machine's notebooks are not
     /// noted: these Recents, File > Open Recent and Spotlight keep local
     /// file URLs (the page keeps a machine's own Recents, by place).
     func note(_ url: URL, in place: Place = .thisDevice) {
         guard place.indexesLocally, url.isFileURL else { return }
+        if UITestHarness.isActive {
+            let clean = url.standardizedFileURL
+            urls.removeAll { $0.standardizedFileURL == clean }
+            urls.insert(clean, at: 0)
+            return
+        }
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
         urls = NSDocumentController.shared.recentDocumentURLs
         // Recents are in Spotlight (#305).
@@ -404,7 +412,9 @@ final class Recents {
     }
 
     func clear() {
-        NSDocumentController.shared.clearRecentDocuments(nil)
+        if !UITestHarness.isActive {
+            NSDocumentController.shared.clearRecentDocuments(nil)
+        }
         urls = []
         SpotlightSettings.shared.sync()
     }

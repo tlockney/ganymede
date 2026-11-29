@@ -45,7 +45,7 @@ struct ContentView: View {
     /// launches: a window comes back with its usual layout.
     @State private var layout = WindowLayout()
     /// Whether the bottom status bar shows, kept across launches (#882).
-    @AppStorage(StatusBarContent.shownKey) private var statusBarShown = true
+    @AppStorage(StatusBarContent.shownKey, store: UITestHarness.defaults) private var statusBarShown = true
     /// A newer release, once a check found it (#411).
     private let updater = AppUpdater.shared
 
@@ -66,7 +66,9 @@ struct ContentView: View {
             return
         }
         let request = target.wrappedValue == nil ? WorkspaceTabs.pending : nil
-        let rawLoaded = WindowTarget.opening(target.wrappedValue, requested: request?.target, root: AppModel.shared.root)
+        let initialOpen = (target.wrappedValue == nil && request == nil) ? UITestHarness.peekInitialOpenURL() : nil
+        let rawLoaded = initialOpen.map(WindowTarget.init(opening:))
+            ?? WindowTarget.opening(target.wrappedValue, requested: request?.target, root: AppModel.shared.root)
         // A restored window's machine — or a local window when the background
         // server is enabled (#954) — is checked once, here, before its first
         // load (#883): the page is loaded with the place the check finds, as
@@ -82,7 +84,7 @@ struct ContentView: View {
         let loaded = model.routeLocalTarget(rawLoaded)
         let place = model.place(for: loaded)
         let initialPage = PageTabState(
-            target: target.wrappedValue,
+            target: initialOpen != nil ? loaded : target.wrappedValue,
             loaded: loaded,
             loadedPlace: place,
             pagePlace: WorkspacePagePlace(place: place, root: model.thisMacRoot(for: place)?.path),
@@ -162,6 +164,9 @@ struct ContentView: View {
     @State private var newName = ""
     /// The iPhone's Outline sheet (#915).
     @State private var phoneOutlineShown = false
+    /// Initial `-UITesting --uitest-open` notebook path, applied once on launch.
+    @State private var initialOpenPath: String? = nil
+    @State private var didApplyInitialOpen = false
     #endif
 
     #if os(macOS)
@@ -355,8 +360,13 @@ struct ContentView: View {
                 initialTab.target = request.target
             }
         } else if !didRestoreTabs {
+            UITestHarness.markInitialOpenConsumed()
             didRestoreTabs = true
-            if let restored = RestorableTabSet.resolve(
+            if UITestHarness.shouldSkipTabRestore {
+                if target == nil, let activeTarget = activePage?.target {
+                    target = activeTarget
+                }
+            } else if let restored = RestorableTabSet.resolve(
                 savedTabs: savedTabs,
                 legacyTarget: savedTarget,
                 legacySidebar: savedSidebar
@@ -441,6 +451,9 @@ struct ContentView: View {
                 )
                 window.setFrameOrigin(origin)
             }
+        } else if let size = UITestHarness.takeInitialWindowSize() {
+            window.setContentSize(size)
+            window.center()
         }
         noteWindow(window)
         // A page already running when the window arrives gets its dot.
@@ -646,6 +659,16 @@ struct ContentView: View {
             links: links, isEnabled: !settings && !coverShown, grant: startGrant, change: changeFolder
         ))
         .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !settings && !coverShown))
+        .onAppear {
+            UITestHarness.applyAppearance()
+            if !didApplyInitialOpen {
+                didApplyInitialOpen = true
+                if let path = UITestHarness.takeInitialOpenRelativePath() {
+                    initialOpenPath = path
+                    if isPhone { phonePath = [.notebook] }
+                }
+            }
+        }
         .background {
             Color.clear.modifier(
                 SwitchSaveAlert(coordinator: model.kernelSwitchGuard, isEnabled: !settings && !coverShown)
@@ -1398,7 +1421,12 @@ struct ContentView: View {
     /// with the app's chrome around either (#758). Nil until the server
     /// listens.
     private var page: URL? {
-        guard place.isMachine else { return model.url }
+        guard place.isMachine else {
+            if let initialOpenPath, let opened = model.url(opening: initialOpenPath) {
+                return opened
+            }
+            return model.url
+        }
         return WindowTarget.root(of: place, device: model.root, startFolder: machineStartFolder)
             .flatMap { model.page(for: $0) }
     }
@@ -1499,6 +1527,7 @@ struct ContentView: View {
                 // old place's, so a machine's file isn't left over this device's
                 // notebook (#855).
                 openFiles.showNotebook()
+                initialOpenPath = nil
                 phonePath = []
                 panelFills = false
                 if isPhone {
@@ -1774,16 +1803,19 @@ struct ContentView: View {
                 mainFills = false
             }
         }
+        .accessibilityIdentifier("terminal-menu")
         if !isPhone {
             Button(action: togglePanel) {
                 Label(panelShown ? "Hide Terminal Panel" : "Show Terminal Panel", systemImage: "rectangle.bottomthird.inset.filled")
             }
+            .accessibilityIdentifier("panel-toggle-button")
             Button(action: toggleMainFill) {
                 Label(
                     mainFills ? "Restore" : "Fill the Screen",
                     systemImage: mainFills ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
                 )
             }
+            .accessibilityIdentifier("fill-screen-button")
         }
         Button {
             settings = true
@@ -1791,6 +1823,7 @@ struct ContentView: View {
             Label("Settings", systemImage: "gearshape")
         }
         .keyboardShortcut(",")
+        .accessibilityIdentifier("settings-button")
         if place.isThisDevice {
             Button {
                 pickPurpose = .openFolder
@@ -1798,6 +1831,7 @@ struct ContentView: View {
             } label: {
                 Label("Open Folder", systemImage: "folder")
             }
+            .accessibilityIdentifier("open-folder-button")
         }
     }
 

@@ -286,6 +286,7 @@ struct WorkspaceTabStrip: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityLabel("Open tabs")
+        .accessibilityIdentifier("workspace-tab-strip")
     }
 
     private func registerStrip(in window: NSWindow) {
@@ -365,6 +366,7 @@ struct WorkspaceTabStrip: View {
         .padding(.bottom, 6)
         .help("New tab")
         .accessibilityLabel("New tab")
+        .accessibilityIdentifier("workspace-tab-new")
     }
 
     /// Measures title width using the actual AppKit system / mono fonts.
@@ -514,6 +516,7 @@ private struct TabChipView: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityIdentifier("workspace-tab")
 
             if canClose && hovering {
                 Button(action: onClose) {

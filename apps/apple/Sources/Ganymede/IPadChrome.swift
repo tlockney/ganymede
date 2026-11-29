@@ -154,7 +154,11 @@ struct IPadSidebar: View {
     }
 
     private var list: some View {
-        List(selection: selectionBinding) { listContent }
+        // Without `List(selection:)` UIKit `UICollectionView` does not intercept
+        // single taps on `.tag(entry)` cells, so tapping files opens them
+        // reliably while `selection` still drives keyboard navigation (#787, #919).
+        List { listContent }
+            .accessibilityIdentifier("navigator-sidebar")
             .listStyle(.sidebar)
             .scrollContentBackground(tabbed ? .hidden : .automatic)
             .background {
@@ -173,6 +177,21 @@ struct IPadSidebar: View {
                 parent: { tree.parent(of: $0, root: folder) },
                 select: { if filesShown { selection = $0 } }
             ))
+            .onKeyPress(keys: [.upArrow, .downArrow], phases: .down) { press in
+                guard filesShown, press.modifiers.isEmpty else { return .ignored }
+                let visible = visibleFileEntries(in: folder)
+                guard !visible.isEmpty else { return .ignored }
+                let nextIndex: Int
+                if let selection, let current = visible.firstIndex(of: selection) {
+                    nextIndex = press.key == .downArrow
+                        ? min(visible.count - 1, current + 1)
+                        : max(0, current - 1)
+                } else {
+                    nextIndex = press.key == .downArrow ? 0 : visible.count - 1
+                }
+                selection = visible[nextIndex]
+                return .handled
+            }
             // The list is shared by every tab: a selection made in Files
             // mustn't take Return in Search or Running.
             .onChange(of: shownTab) { selection = nil }
@@ -214,11 +233,16 @@ struct IPadSidebar: View {
     /// opens, and nothing stays highlighted.
     private var filesShown: Bool { tabbed && shownTab == .files }
 
-    private var selectionBinding: Binding<FolderEntry?> {
-        Binding(
-            get: { filesShown ? selection : nil },
-            set: { if filesShown { selection = $0 } }
-        )
+    private func visibleFileEntries(in dir: URL) -> [FolderEntry] {
+        guard let entries = tree.entries(in: dir) else { return [] }
+        var result: [FolderEntry] = []
+        for entry in entries {
+            result.append(entry)
+            if entry.isDirectory, expandedFolders.contains(entry.url) {
+                result.append(contentsOf: visibleFileEntries(in: entry.url))
+            }
+        }
+        return result
     }
 
     /// A reloaded page has no search, and a keystroke before the page was
@@ -415,11 +439,15 @@ struct IPadSidebar: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
+                    .accessibilityIdentifier("find-field")
             }
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 searchResults
             } else {
-                Section { Toggle("Search notebook contents", isOn: $searchContents) }
+                Section {
+                    Toggle("Search notebook contents", isOn: $searchContents)
+                        .accessibilityIdentifier("find-contents-toggle")
+                }
             }
         case .running:
             runningSection
@@ -430,6 +458,7 @@ struct IPadSidebar: View {
         case .outline:
             // The open notebook's headings, as on the Mac (#288).
             IPadOutlineRows(page: page, picked: opened)
+                .accessibilityIdentifier("outline-navigator")
         case .find:
             // The Mac's Find (#879); the iPad's tabs keep Search and
             // Outline, so this is never its shown tab.
@@ -965,35 +994,34 @@ private struct IPadFolderContents: View {
                     }
                 } else {
                     let canOpen = entry.canOpen(in: actions.place)
-                    // Not a `Button`: in a list with a selection it can keep
-                    // the tap from selecting the row (#787). A tap gesture
-                    // alongside the list's own selects the row and opens it.
-                    HStack {
-                        Label(entry.title, systemImage: entry.isNotebook ? "book.pages" : "doc.text")
-                        Spacer()
-                        if entry.isNotebook, actions.isRunning(source.serverPath(entry.url)) {
-                            // Its kernel is running.
-                            Circle()
-                                .fill(Color("Ready"))
-                                .frame(width: 6, height: 6)
-                                .accessibilityLabel("Kernel running")
+                    // A `Button` with `.buttonStyle(.plain)` fires reliably on
+                    // iPadOS even when `List(selection:)` is active, while
+                    // calling `actions.select(entry)` preserves row selection
+                    // and hardware-keyboard navigation (#787, #919).
+                    Button {
+                        actions.select(entry)
+                        if canOpen { actions.openByTap(entry) }
+                    } label: {
+                        HStack {
+                            Label(entry.title, systemImage: entry.isNotebook ? "book.pages" : "doc.text")
+                            Spacer()
+                            if entry.isNotebook, actions.isRunning(source.serverPath(entry.url)) {
+                                // Its kernel is running.
+                                Circle()
+                                    .fill(Color("Ready"))
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityLabel("Kernel running")
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                     // Only a file that can't open here is dimmed: the rest keeps
                     // the list's own tint and selected-row colour.
                     .opacity(canOpen ? 1 : 0.5)
-                    .simultaneousGesture(
-                        TapGesture().onEnded {
-                            actions.select(entry)
-                            if canOpen { actions.openByTap(entry) }
-                        }
-                    )
                     .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(canOpen ? .isButton : [])
                     .accessibilityHint(canOpen ? "" : "Can't open here")
-                    .accessibilityAction { if canOpen { actions.open(entry) } }
                     .listRowBackground(
                         source.serverPath(entry.url) == actions.openPath
                             ? IPadPalette.openRowBackground(for: colorScheme) : nil

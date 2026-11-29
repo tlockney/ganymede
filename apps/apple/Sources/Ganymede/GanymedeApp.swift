@@ -27,6 +27,7 @@ struct GanymedeApp: App {
             ContentView(target: $target)
                 .environment(model)
                 .settingsOpener()
+                .uitestEnvironment()
         }
         // Files opened from the Finder go through the app delegate (#228).
         .handlesExternalEvents(matching: [])
@@ -93,6 +94,7 @@ struct GanymedeApp: App {
                 .environment(model)
                 .settingsOpener()
                 .workspaceTab()
+                .uitestEnvironment()
         }
         .handlesExternalEvents(matching: [])
         // Text files opened from a notebook window's sidebar (#122).
@@ -101,6 +103,7 @@ struct GanymedeApp: App {
                 EditorWindow(request: request)
                     .settingsOpener()
                     .workspaceTab()
+                    .uitestEnvironment()
             }
         }
         .handlesExternalEvents(matching: [])
@@ -121,9 +124,11 @@ struct GanymedeApp: App {
         Settings {
             SettingsWindow()
                 .environment(model)
+                .uitestEnvironment()
         }
         MenuBarExtra("Ganymede", systemImage: "book.closed") {
             MenuBarMenu(model: model, menuBar: model.menuBar)
+                .uitestEnvironment()
         }
     }
     #else
@@ -132,6 +137,7 @@ struct GanymedeApp: App {
             ContentView()
                 .environment(model)
                 .crashReportsPrompt()
+                .uitestEnvironment()
                 // A link goes to the window that shows, not a new one
                 // (#640); the Terminal and Editor scenes don't take it.
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
@@ -145,10 +151,12 @@ struct GanymedeApp: App {
         WindowGroup("Terminal", for: TerminalRequest.self) { $request in
             TerminalScene(request: request)
                 .environment(model)
+                .uitestEnvironment()
         }
         .handlesExternalEvents(matching: [])
         WindowGroup("Editor", for: EditorRequest.self) { $request in
             EditorScene(request: request)
+                .uitestEnvironment()
         }
         .handlesExternalEvents(matching: [])
     }
@@ -343,6 +351,7 @@ enum DefaultApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
+        UITestHarness.applyAppearance()
         // Custom tab strip owns all workspace tabs; prevent AppKit from
         // automatically grouping or restoring a native window tab bar (#905).
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -392,8 +401,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var quitting = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Release builds look for a newer release once a day (#411).
-        AppUpdater.shared.start()
+        UITestHarness.applyAppearance()
+        if !UITestHarness.isActive {
+            // Release builds look for a newer release once a day (#411).
+            AppUpdater.shared.start()
+        }
         // Check this Mac's servers at start, including restarting a
         // background server whose version differs from the bundled tool (#912).
         AppModel.shared.refreshThisMac()
@@ -416,11 +428,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             WorkspaceTabs.launching = false
             AppModel.shared.openRequests.finishLaunching()
-            // Asked once, after the windows are up (#318).
-            CrashReportsPrompt.askIfNeeded()
-            // Files changed, moved or deleted while the app was away (#305),
-            // unless becoming active already checked.
-            SpotlightSettings.shared.syncIfStale()
+            if !UITestHarness.isActive {
+                // Asked once, after the windows are up (#318).
+                CrashReportsPrompt.askIfNeeded()
+                // Files changed, moved or deleted while the app was away (#305),
+                // unless becoming active already checked.
+                SpotlightSettings.shared.syncIfStale()
+            }
         }
         NotificationCenter.default.addObserver(
             self,
@@ -433,7 +447,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Back in front: notebooks may have changed, moved or gone meanwhile,
     /// so Spotlight's entries are checked again (#305).
     @objc private func didBecomeActive(_ notification: Notification) {
-        SpotlightSettings.shared.syncIfStale()
+        if !UITestHarness.isActive {
+            SpotlightSettings.shared.syncIfStale()
+        }
         AppModel.shared.backgroundServerStatusChanged()
         AppModel.shared.menuBar.refreshNow()
     }

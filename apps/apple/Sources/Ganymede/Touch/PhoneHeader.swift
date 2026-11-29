@@ -28,6 +28,8 @@ struct PhoneHeaderTitle: View {
                     .lineLimit(1)
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("notebook-title")
     }
 }
 
@@ -65,6 +67,8 @@ struct PhoneHeaderStrip: View {
                     .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09))
                     .frame(height: 0.5)
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("phone-header-strip")
         }
     }
 }
@@ -118,6 +122,7 @@ struct PhoneKernelChip: View {
         }
         .accessibilityLabel(chip.buttonAccessibilityLabel)
         .accessibilityValue(chip.dotAccessibilityLabel)
+        .accessibilityIdentifier("kernel-chip")
         .accessibilityHint("Shows the file and the kernel")
     }
 

@@ -24,6 +24,8 @@ struct PhoneOutlineSheet: View {
             footer
         }
         .background(Color("WindowBackground").ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("outline-sheet")
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -56,6 +58,7 @@ struct PhoneOutlineSheet: View {
                 }
                 .disabled(!sheetState.canRunMenu)
                 .accessibilityLabel("Run all menu")
+                .accessibilityIdentifier("outline-sheet-run-menu")
             }
 
             if let summary = sheetState.summaryText {
@@ -172,6 +175,7 @@ struct PhoneOutlineSheet: View {
             .buttonStyle(.plain)
             .disabled(!sheetState.canInsertCells)
             .accessibilityLabel("Insert Code Cell")
+            .accessibilityIdentifier("outline-sheet-insert-code")
 
             Button {
                 page.run("insert-markdown")
@@ -192,6 +196,7 @@ struct PhoneOutlineSheet: View {
             .buttonStyle(.plain)
             .disabled(!sheetState.canInsertCells)
             .accessibilityLabel("Insert Markdown Cell")
+            .accessibilityIdentifier("outline-sheet-insert-markdown")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

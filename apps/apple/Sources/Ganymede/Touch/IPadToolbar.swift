@@ -32,17 +32,22 @@ struct IPadRedesignedToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            HStack(spacing: 10) {
-                titleStack
-                if let header {
-                    IPadKernelChipMenu(
-                        header: header,
-                        page: page,
-                        place: place,
-                        compact: isCompact
-                    )
-                }
+            titleStack
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .sharedBackgroundVisibility(.hidden)
+
+        if let header {
+            ToolbarItem(placement: .topBarLeading) {
+                IPadKernelChipMenu(
+                    header: header,
+                    page: page,
+                    place: place,
+                    compact: isCompact
+                )
+                .fixedSize()
             }
+            .sharedBackgroundVisibility(.hidden)
         }
 
         // Keeps the centered system title slot clear so the leading display
@@ -54,24 +59,75 @@ struct IPadRedesignedToolbar: ToolbarContent {
                 .accessibilityHidden(true)
         }
 
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            if !isCompact, !page.state.trusted {
+        if !isCompact, !page.state.trusted {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button { page.run("trust") } label: {
                     Label("Trust Notebook", systemImage: "checkmark.shield")
                 }
+                .accessibilityIdentifier("trust-button")
             }
-            if !isCompact, let wanted = page.state.accessWanted, !wanted.isEmpty {
+        }
+        if !isCompact, let wanted = page.state.accessWanted, !wanted.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button { page.run("notebook-access") } label: {
                     Label("Notebook Access", systemImage: "lock.shield")
                 }
                 .accessibilityHint("Asks for \(wanted.joined(separator: ", "))")
+                .accessibilityIdentifier("access-button")
             }
-            if page.state.hasNotebook {
+        }
+        if page.state.hasNotebook {
+            ToolbarItem(placement: .topBarTrailing) {
                 JournalViewPicker(page: page)
+                    .fixedSize()
             }
-            if IPadLayout.showsStandaloneRunPill(width: width) {
-                IPadRunCapsule(page: page)
+        }
+        if IPadLayout.showsStandaloneRunPill(width: width) {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    if page.state.editsCells { page.run("run") }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "play.fill")
+                        Text("Run")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color("OnAccent"))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color("AccentFill"), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityLabel("Run Cell")
+                .accessibilityIdentifier("run-button")
+                .disabled(!page.state.hasNotebook)
             }
+            .sharedBackgroundVisibility(.hidden)
+
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    RunMenuItems(page: page)
+                } label: {
+                    Label("Run Cell Menu", systemImage: "chevron.down")
+                        .labelStyle(.iconOnly)
+                }
+                .accessibilityLabel("Run Cell Menu")
+                .accessibilityIdentifier("run-menu")
+                .disabled(!page.state.hasNotebook)
+
+                Button {
+                    page.run("interrupt")
+                } label: {
+                    Label("Interrupt", systemImage: "stop.fill")
+                        .labelStyle(.iconOnly)
+                }
+                .accessibilityLabel("Interrupt")
+                .accessibilityIdentifier("interrupt-button")
+                .disabled(!page.state.isBusy)
+            }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
             if IPadLayout.showsStandaloneShareButton(width: width) {
                 shareMenu
             }
@@ -98,7 +154,9 @@ struct IPadRedesignedToolbar: ToolbarContent {
                     .lineLimit(1)
             }
         }
-        .frame(maxWidth: isCompact ? 170 : 280, alignment: .leading)
+        .frame(maxWidth: isCompact ? 170 : 240, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("notebook-title")
     }
 
     private var shareMenu: some View {
@@ -107,6 +165,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
         } label: {
             Label("Share", systemImage: "square.and.arrow.up")
         }
+        .accessibilityIdentifier("share-menu")
         .disabled(!page.state.hasNotebook)
     }
 
@@ -153,9 +212,11 @@ struct IPadRedesignedToolbar: ToolbarContent {
             Button(action: onOpenSettings) {
                 Label("Settings", systemImage: "gearshape")
             }
+            .accessibilityIdentifier("more-settings-button")
         } label: {
             Label("More", systemImage: "ellipsis")
         }
+        .accessibilityIdentifier("more-menu")
     }
 
     @ViewBuilder
@@ -236,6 +297,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
                 systemImage: "rectangle.bottomthird.inset.filled"
             )
         }
+        .accessibilityIdentifier("panel-toggle-button")
         Button(action: onToggleMainFill) {
             Label(
                 mainFills ? "Restore" : "Fill the Screen",
@@ -323,6 +385,7 @@ struct IPadKernelChipMenu: View {
         }
         .accessibilityLabel(header.full)
         .accessibilityValue(header.dotLabel)
+        .accessibilityIdentifier("kernel-chip")
         .accessibilityHint(compact ? "Runs cells and shows the file and the kernel" : "Shows the file and the kernel")
     }
 
@@ -417,6 +480,7 @@ struct IPadRunCapsule: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Run Cell")
+            .accessibilityIdentifier("run-button")
             .disabled(!page.state.hasNotebook)
 
             Menu {
@@ -429,6 +493,7 @@ struct IPadRunCapsule: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Run Cell Menu")
+            .accessibilityIdentifier("run-menu")
             .disabled(!page.state.hasNotebook)
 
             Divider()
@@ -445,6 +510,7 @@ struct IPadRunCapsule: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Interrupt")
+            .accessibilityIdentifier("interrupt-button")
             .disabled(!page.state.isBusy)
         }
         .padding(.leading, 3)

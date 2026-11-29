@@ -1,0 +1,154 @@
+#if os(macOS)
+import XCTest
+
+/// macOS bottom panel, Kernel Log scroll-pin (#248, #372), fill window (#250),
+/// and inspector (#249, #892) UI tests.
+@MainActor
+final class MacPanelAndInspectorUITests: GanymedeUITestCase {
+    func testBottomPanelToggleResizePersistenceAndKernelLogScrollPin() throws {
+        try writeNotebook(
+            relativePath: "log-test.ipynb",
+            cells: [
+                codeCell("""
+                for (let i = 1; i <= 50; i++) {
+                  console.error(`UITEST_LOG_LINE_${i}`);
+                }
+                console.log("batch-1-done");
+                """),
+                codeCell("""
+                for (let i = 51; i <= 80; i++) {
+                  console.error(`UITEST_LOG_LINE_${i}`);
+                }
+                console.log("batch-2-done");
+                """),
+            ]
+        )
+
+        launchApp(openPath: "log-test.ipynb", windowSize: "1200x820")
+        waitForNotebookOpen(timeout: 30)
+
+        let panel = element("bottom-panel")
+        XCTAssertFalse(panel.exists && panel.isHittable)
+
+        // ⌃` opens the bottom panel (#248).
+        app.typeKey("`", modifierFlags: .control)
+        waitFor(panel, timeout: 10)
+        XCTAssertTrue(panel.frame.height > 80)
+        let initialHeight = panel.frame.height
+
+        // Drag the top resize edge upward to grow the panel and verify height changes.
+        let resizeEdge = element("bottom-panel-resize-edge")
+        waitFor(resizeEdge, timeout: 5)
+        let start = resizeEdge.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: 0, dy: -90))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        waitUntil(timeout: 5) { abs(panel.frame.height - initialHeight) > 20 }
+        let resizedHeight = panel.frame.height
+
+        // ⌃` hides it, relaunching with --uitest-keep-state remembers the resized height (#248).
+        app.typeKey("`", modifierFlags: .control)
+        waitUntil(timeout: 5) { !panel.isHittable }
+        app.typeKey("`", modifierFlags: .control)
+        waitFor(panel, timeout: 5)
+
+        app.terminate()
+        launchApp(openPath: "log-test.ipynb", windowSize: "1200x820", keepState: true)
+        waitForNotebookOpen(timeout: 30)
+        waitFor(panel, timeout: 10)
+        XCTAssertLessThan(abs(panel.frame.height - resizedHeight), 25)
+
+        // Run first cell to populate stderr lines, then switch to Kernel Log (#248, #372).
+        element("run-button").click()
+        waitForTextInWebView("batch-1-done", timeout: 25)
+
+        element("bottom-panel-tab-kernel-log").click()
+        let kernelLog = element("kernel-log")
+        waitFor(kernelLog, timeout: 10)
+        waitUntil(timeout: 15) {
+            kernelLog.staticTexts.containing(NSPredicate(format: "label CONTAINS 'UITEST_LOG_LINE_50'")).firstMatch.exists
+        }
+
+        // Scroll up away from the end so new lines don't snap back down (#372).
+        kernelLog.scroll(byDeltaX: 0, deltaY: 300)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+
+        element("run-button").click()
+        waitForTextInWebView("batch-2-done", timeout: 25)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+
+        // Scrolled to top/middle, line 1 or early lines should remain visible and line 80 shouldn't force scroll down.
+        let line1 = kernelLog.staticTexts.containing(NSPredicate(format: "label CONTAINS 'UITEST_LOG_LINE_1'")).firstMatch
+        let line80 = kernelLog.staticTexts.containing(NSPredicate(format: "label CONTAINS 'UITEST_LOG_LINE_80'")).firstMatch
+        if line1.exists && line80.exists {
+            XCTAssertFalse(line80.isHittable && !line1.isHittable, "Kernel log snapped down while scrolled up")
+        }
+
+        // Scroll back to end and confirm following resumes (#372).
+        kernelLog.scroll(byDeltaX: 0, deltaY: -800)
+        waitUntil(timeout: 10) { line80.exists && line80.isHittable }
+    }
+
+    func testInspectorToggleTabSwitchAndFillWindowRestore() throws {
+        try writeNotebook(
+            relativePath: "inspect.ipynb",
+            cells: [
+                markdownCell("# First Heading\n\n## Second Heading"),
+                codeCell("const answer = 42;\nconsole.log(answer);"),
+            ]
+        )
+
+        launchApp(openPath: "inspect.ipynb", windowSize: "1200x820")
+        waitForNotebookOpen(timeout: 30)
+
+        let inspectorToggle = element("inspector-toggle")
+        let inspector = element("inspector-panel")
+        waitFor(inspectorToggle, timeout: 10)
+        XCTAssertFalse(inspector.exists && inspector.isHittable)
+
+        // Toggle via toolbar button and ⌥⌘0 (#892, #357).
+        inspectorToggle.click()
+        waitFor(inspector, timeout: 10)
+        waitFor(element("outline-navigator"), timeout: 5)
+
+        // Run cell & switch inspector to Variables.
+        element("run-button").click()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        element("run-button").click()
+        waitForTextInWebView("42", timeout: 25)
+
+        let tabPicker = element("inspector-tab-picker")
+        waitFor(tabPicker, timeout: 5)
+        tabPicker.buttons["Variables"].firstMatch.click()
+        waitUntil(timeout: 10) {
+            inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'answer'")).firstMatch.exists
+        }
+
+        // Fill window with Inspector via its fill button and restore from folded strip (#250).
+        element("inspector-fill-button").click()
+        let folded = element("folded-strip")
+        waitFor(folded, timeout: 10)
+        XCTAssertGreaterThan(inspector.frame.width, 800)
+
+        let restoreTrigger = folded.buttons.firstMatch
+        waitFor(restoreTrigger, timeout: 5)
+        restoreTrigger.click()
+        waitForDisappear(folded, timeout: 10)
+
+        // Toggle inspector off with ⌥⌘0 (#892).
+        app.typeKey("0", modifierFlags: [.command, .option])
+        waitUntil(timeout: 5) { !inspector.exists || !inspector.isHittable }
+
+        // Open bottom panel and fill/restore via ⇧⌘↩ (#250).
+        app.typeKey("`", modifierFlags: .control)
+        let panel = element("bottom-panel")
+        waitFor(panel, timeout: 10)
+        let smallPanelHeight = panel.frame.height
+        element("panel-fill-button").click()
+        waitFor(folded, timeout: 10)
+        XCTAssertGreaterThan(panel.frame.height, smallPanelHeight + 200)
+
+        app.typeKey(.return, modifierFlags: [.command, .shift])
+        waitForDisappear(folded, timeout: 10)
+    }
+}
+#endif

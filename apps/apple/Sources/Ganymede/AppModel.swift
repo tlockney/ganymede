@@ -126,12 +126,14 @@ final class AppModel {
     /// The app's SSH key, for SSH remotes on iOS (the Mac uses its own
     /// ssh and keys).
     private(set) var sshKey: Curve25519.Signing.PrivateKey?
-    private let sshKeys = SSHKeyStore(secrets: KeychainStore())
+    private let sshKeys = SSHKeyStore(secrets: UITestHarness.secretStore(fallback: KeychainStore()))
     /// Host keys trusted on first use, per remote.
-    let hostKeys = HostKeyStore(defaults: .standard)
+    let hostKeys = HostKeyStore(defaults: UITestHarness.defaults)
     #if os(macOS)
     /// Backing store for `ganymede.toml` (`ganymede_config_read` / `set`, #902).
-    @ObservationIgnored private let configStore: any GanymedeConfigStore = SystemGanymedeConfigStore()
+    @ObservationIgnored private let configStore: any GanymedeConfigStore = SystemGanymedeConfigStore(
+        directory: UITestHarness.active?.configDirectory.path
+    )
     /// Error reading or migrating `ganymede.toml`, shown in Settings rather than dropped.
     private(set) var configError: String?
     /// Error saving MCP settings to `ganymede.toml`, shown in Settings › MCP.
@@ -174,7 +176,7 @@ final class AppModel {
     /// The login shell's PATH, which kernels need before the server starts.
     @ObservationIgnored private var pathReady: Task<Void, Never>?
     #endif
-    private let defaults = UserDefaults.standard
+    private let defaults = UITestHarness.defaults
     /// Where the server is started and stopped: at the QoS of its own
     /// threads (#192).
     nonisolated private static let serverQueue = DispatchQueue(label: "ganymede.server", qos: .default)
@@ -189,7 +191,11 @@ final class AppModel {
     #endif
 
     private init() {
-        let store = RemoteStore(defaults: .standard, secrets: KeychainStore())
+        let defaults = UITestHarness.defaults
+        let store = RemoteStore(
+            defaults: defaults,
+            secrets: UITestHarness.secretStore(fallback: KeychainStore())
+        )
         let saved = store.load()
         self.store = store
         remotes = saved.remotes
@@ -197,30 +203,36 @@ final class AppModel {
         keychainError = saved.problem
         sshKey = sshKeys.load()
         #if os(macOS)
-        let loadedConfig = SharedConfig.load(defaults: .standard, store: configStore)
+        let loadedConfig = SharedConfig.load(defaults: defaults, store: configStore)
         mcpMode = loadedConfig.settings.mcpMode
         mcpImages = loadedConfig.settings.mcpImages
         tailnetAllow = loadedConfig.settings.tailnetAllow
         configError = loadedConfig.error
-        tailnetShare = UserDefaults.standard.bool(forKey: AppTailnet.shareKey)
-        if let path = UserDefaults.standard.string(forKey: Keys.root),
-           FileManager.default.fileExists(atPath: path) {
+        tailnetShare = defaults.bool(forKey: AppTailnet.shareKey)
+        if let uitestRoot = UITestHarness.active?.root {
+            root = uitestRoot
+        } else if let path = defaults.string(forKey: Keys.root),
+                  FileManager.default.fileExists(atPath: path) {
             root = URL(fileURLWithPath: path, isDirectory: true)
         } else {
             root = FileManager.default.homeDirectoryForCurrentUser
         }
         #else
-        // A picked folder is kept as a bookmark, since its path can change
-        // between launches; the app's Documents folder otherwise, which
-        // the Files app shows under On My iPad.
-        var stale = false
-        if let bookmark = UserDefaults.standard.data(forKey: Keys.bookmark),
-           let folder = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale),
-           folder.startAccessingSecurityScopedResource() {
-            root = folder
-            scoped = folder
+        if let uitestRoot = UITestHarness.active?.root {
+            root = uitestRoot
         } else {
-            root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            // A picked folder is kept as a bookmark, since its path can change
+            // between launches; the app's Documents folder otherwise, which
+            // the Files app shows under On My iPad.
+            var stale = false
+            if let bookmark = defaults.data(forKey: Keys.bookmark),
+               let folder = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale),
+               folder.startAccessingSecurityScopedResource() {
+                root = folder
+                scoped = folder
+            } else {
+                root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            }
         }
         #endif
         #if os(macOS)
@@ -473,9 +485,17 @@ final class AppModel {
     /// kernel, which the app registers with it (`AppKernels`, ganymede#266)
     /// and which alone reaches the app's bridges, such as ganymede-device's
     /// `device` (#185).
-    private func pageURL(_ url: URL) -> URL {
+    /// The page to open when a `-UITesting` `--uitest-open` notebook is asked for.
+    func url(opening path: String) -> URL? {
+        serverURL.map { pageURL($0, opening: path) }
+    }
+
+    private func pageURL(_ url: URL, opening: String? = nil) -> URL {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         var items = [URLQueryItem(name: "kernels", value: kernels)]
+        if let opening, !opening.isEmpty {
+            items.append(URLQueryItem(name: "open", value: opening))
+        }
         #if os(iOS)
         // The iPad and iPhone draw the sidebar, toolbar and key commands
         // (#208, #209).

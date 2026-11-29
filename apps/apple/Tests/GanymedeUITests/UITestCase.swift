@@ -1,0 +1,449 @@
+import Foundation
+import XCTest
+
+#if os(iOS)
+import UIKit
+#endif
+
+@MainActor
+class GanymedeUITestCase: XCTestCase {
+    var rootDir: URL!
+    var app: XCUIApplication!
+
+    #if os(macOS)
+    static let defaultKernelName = "cdp-node"
+    static let defaultKernelDisplay = "TypeScript (cdp-kernel, node)"
+    #else
+    static let defaultKernelName = "cdp-browser"
+    static let defaultKernelDisplay = "TypeScript (cdp-kernel)"
+    #endif
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        continueAfterFailure = false
+        rootDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ganymede-xcuitest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        app?.terminate()
+        if let rootDir {
+            try? FileManager.default.removeItem(at: rootDir)
+        }
+        try super.tearDownWithError()
+    }
+
+    // MARK: - Launch
+
+    @discardableResult
+    func launchApp(
+        root: URL? = nil,
+        appearance: String? = nil,
+        openPath: String? = nil,
+        remoteURL: String? = nil,
+        remoteToken: String? = nil,
+        remoteName: String = "Test Machine",
+        remoteAllowDevice: Bool = false,
+        windowSize: String? = nil,
+        keepState: Bool = false,
+        extraArguments: [String] = [],
+        extraEnvironment: [String: String] = [:]
+    ) -> XCUIApplication {
+        let application = XCUIApplication()
+        var args = ["-UITesting", "--uitest-root", (root ?? rootDir).path]
+        if let appearance {
+            args += ["--uitest-appearance", appearance]
+        }
+        if let openPath {
+            args += ["--uitest-open", openPath]
+        }
+        if let remoteURL {
+            args += ["--uitest-remote", remoteURL, "--uitest-remote-name", remoteName]
+        }
+        if let remoteToken {
+            args += ["--uitest-token", remoteToken]
+        }
+        if remoteAllowDevice {
+            args.append("--uitest-remote-allow-device")
+        }
+        if let windowSize {
+            args += ["--uitest-window-size", windowSize]
+        }
+        if keepState {
+            args.append("--uitest-keep-state")
+        }
+        args += extraArguments
+        application.launchArguments = args
+        for (key, value) in extraEnvironment {
+            application.launchEnvironment[key] = value
+        }
+        application.launch()
+        self.app = application
+        return application
+    }
+
+    // MARK: - Element Queries & Wait Helpers
+
+    func element(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    func elements(_ identifier: String) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(identifier: identifier)
+    }
+
+    @discardableResult
+    func waitFor(_ element: XCUIElement, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        XCTAssertTrue(
+            element.waitForExistence(timeout: timeout),
+            "Timed out waiting for element \(element)",
+            file: file,
+            line: line
+        )
+        return element
+    }
+
+    func waitForEnabled(_ element: XCUIElement, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
+        let predicate = NSPredicate(format: "exists == true AND enabled == true")
+        let exp = expectation(for: predicate, evaluatedWith: element)
+        let result = XCTWaiter.wait(for: [exp], timeout: timeout)
+        XCTAssertEqual(result, .completed, "Element did not become enabled: \(element)", file: file, line: line)
+    }
+
+    func waitForDisabled(_ element: XCUIElement, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
+        let predicate = NSPredicate(format: "exists == true AND enabled == false")
+        let exp = expectation(for: predicate, evaluatedWith: element)
+        let result = XCTWaiter.wait(for: [exp], timeout: timeout)
+        XCTAssertEqual(result, .completed, "Element did not become disabled: \(element)", file: file, line: line)
+    }
+
+    func waitForDisappear(_ element: XCUIElement, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) {
+        let predicate = NSPredicate(format: "exists == false")
+        let exp = expectation(for: predicate, evaluatedWith: element)
+        let result = XCTWaiter.wait(for: [exp], timeout: timeout)
+        XCTAssertEqual(result, .completed, "Element did not disappear: \(element)", file: file, line: line)
+    }
+
+    @discardableResult
+    func waitUntil(timeout: TimeInterval = 20, pollInterval: TimeInterval = 0.2, condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(pollInterval))
+        }
+        return condition()
+    }
+
+    func waitForNotebookOpen(timeout: TimeInterval = 30) {
+        waitForEnabled(element("run-button"), timeout: timeout)
+    }
+
+    func waitForTextInWebView(_ text: String, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
+        let web = app.webViews.firstMatch
+        waitFor(web, timeout: timeout, file: file, line: line)
+        let found = waitUntil(timeout: timeout) {
+            web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch.exists
+                || app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch.exists
+        }
+        XCTAssertTrue(found, "Timed out waiting for text '\(text)' in web view", file: file, line: line)
+    }
+
+    #if os(iOS)
+    var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+    #endif
+
+    // MARK: - Fixtures
+
+    func codeCell(_ source: String) -> [String: Any] {
+        [
+            "cell_type": "code",
+            "execution_count": NSNull(),
+            "metadata": [:],
+            "outputs": [],
+            "source": [source],
+        ]
+    }
+
+    func markdownCell(_ source: String) -> [String: Any] {
+        [
+            "cell_type": "markdown",
+            "metadata": [:],
+            "source": [source],
+        ]
+    }
+
+    @discardableResult
+    func writeNotebook(
+        relativePath: String,
+        in baseDirectory: URL? = nil,
+        cells: [[String: Any]],
+        kernelName: String = defaultKernelName,
+        kernelDisplayName: String = defaultKernelDisplay,
+        metadataExtra: [String: Any] = [:]
+    ) throws -> URL {
+        let targetDir = baseDirectory ?? rootDir!
+        let url = targetDir.appendingPathComponent(relativePath, isDirectory: false)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        var metadata: [String: Any] = [
+            "kernelspec": [
+                "name": kernelName,
+                "display_name": kernelDisplayName,
+                "language": "typescript",
+            ],
+            "language_info": [
+                "name": "typescript",
+                "file_extension": ".ts",
+            ],
+        ]
+        for (k, v) in metadataExtra {
+            metadata[k] = v
+        }
+
+        let notebook: [String: Any] = [
+            "cells": cells,
+            "metadata": metadata,
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: notebook, options: [.prettyPrinted])
+        try data.write(to: url)
+        return url
+    }
+
+    @discardableResult
+    func writeTextFile(relativePath: String, in baseDirectory: URL? = nil, contents: String) throws -> URL {
+        let targetDir = baseDirectory ?? rootDir!
+        let url = targetDir.appendingPathComponent(relativePath, isDirectory: false)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try contents.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    /// TypeScript helper embedded inside test cells to invoke `ganymede.device.v1`
+    /// over `jupyter.comm` directly, without external package resolution.
+    static let remoteDeviceCellHelper = """
+    async function invokeRemoteDevice(method, params = {}) {
+      const announce = jupyter.comm.open("ganymede.device.v1", { protocol: 1 });
+      const callsComm = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("unavailable")), 4500);
+        jupyter.comm.registerTarget("ganymede.device.v1.calls", (comm) => {
+          clearTimeout(timer);
+          resolve(comm);
+        });
+      });
+      try { announce.close(); } catch {}
+      return await new Promise((resolve, reject) => {
+        const id = 1;
+        callsComm.onMsg((msg) => {
+          if (msg.data?.id !== id) return;
+          if (msg.data?.error) {
+            reject(new Error(String(msg.data.error.code || msg.data.error.message || "failed")));
+          } else {
+            resolve(msg.data?.result ?? null);
+          }
+        });
+        callsComm.onClose(() => reject(new Error("disconnected")));
+        callsComm.send({ id, method, params });
+      });
+    }
+    """
+
+    func copyFremontFixture(to destinationDir: URL, rewriteKernelForIOS: Bool) throws -> URL {
+        let bundle = Bundle(for: GanymedeUITestCase.self)
+        guard let nbURL = bundle.url(
+            forResource: "2026-11-09-fremont-bridge",
+            withExtension: "ipynb",
+            subdirectory: "Fixtures"
+        ) ?? bundle.url(forResource: "2026-11-09-fremont-bridge", withExtension: "ipynb") else {
+            throw NSError(domain: "GanymedeUITests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing Fremont Bridge fixture notebook"])
+        }
+
+        let targetNotebook = destinationDir.appendingPathComponent("2026-11-09-fremont-bridge.ipynb")
+        try FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        if rewriteKernelForIOS {
+            let data = try Data(contentsOf: nbURL)
+            var json = (try JSONSerialization.jsonObject(with: data)) as! [String: Any]
+            var metadata = (json["metadata"] as? [String: Any]) ?? [:]
+            metadata["kernelspec"] = [
+                "name": "cdp-browser",
+                "display_name": "TypeScript (cdp-kernel)",
+                "language": "typescript",
+            ]
+            json["metadata"] = metadata
+            let out = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted])
+            try out.write(to: targetNotebook)
+        } else {
+            if FileManager.default.fileExists(atPath: targetNotebook.path) {
+                try FileManager.default.removeItem(at: targetNotebook)
+            }
+            try FileManager.default.copyItem(at: nbURL, to: targetNotebook)
+        }
+
+        if let tsURL = bundle.url(forResource: "fremont", withExtension: "ts", subdirectory: "Fixtures")
+            ?? bundle.url(forResource: "fremont", withExtension: "ts") {
+            let targetTS = destinationDir.appendingPathComponent("fremont.ts")
+            if FileManager.default.fileExists(atPath: targetTS.path) {
+                try FileManager.default.removeItem(at: targetTS)
+            }
+            try FileManager.default.copyItem(at: tsURL, to: targetTS)
+        }
+
+        return targetNotebook
+    }
+}
+
+#if os(macOS)
+/// Manages a local `ganymede serve` process for connected-machine UI tests.
+final class TestGanymedeServer {
+    let serveRoot: URL
+    let token: String
+    private let baseDir: URL
+    private let binaryURL: URL
+    private(set) var port: Int = 0
+    private var process: Process?
+
+    var urlString: String { "http://127.0.0.1:\(port)" }
+
+    init(binaryURL: URL? = nil, token: String = "uitest-token-\(UUID().uuidString)") throws {
+        self.binaryURL = try binaryURL ?? Self.locateBinary()
+        self.token = token
+        self.baseDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ganymede-uitest-server-\(UUID().uuidString)", isDirectory: true)
+        self.serveRoot = baseDir.appendingPathComponent("root", isDirectory: true)
+        try FileManager.default.createDirectory(at: serveRoot, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        stop()
+        try? FileManager.default.removeItem(at: baseDir)
+    }
+
+    func start(port fixedPort: Int? = nil) throws {
+        stop()
+        let runtimeDir = baseDir.appendingPathComponent("runtime", isDirectory: true)
+        let dataDir = baseDir.appendingPathComponent("data", isDirectory: true)
+        let configDir = baseDir.appendingPathComponent("config", isDirectory: true)
+        for dir in [serveRoot, runtimeDir, dataDir, configDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let targetPort = fixedPort ?? (port > 0 ? port : 0)
+        let proc = Process()
+        proc.executableURL = binaryURL
+        proc.arguments = [
+            "serve",
+            "--ip", "127.0.0.1",
+            "--port", String(targetPort),
+            "--root-dir", serveRoot.path,
+            "--token", token,
+            "--notary-dir", dataDir.appendingPathComponent("notary").path,
+            "--quiet",
+        ]
+        var env = ProcessInfo.processInfo.environment
+        let userJupyter = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Jupyter", isDirectory: true).path
+        env["JUPYTER_PATH"] = [env["JUPYTER_PATH"], userJupyter]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: ":")
+        env["JUPYTER_RUNTIME_DIR"] = runtimeDir.path
+        env["JUPYTER_DATA_DIR"] = dataDir.path
+        env["GANYMEDE_DATA_DIR"] = dataDir.path
+        env["GANYMEDE_CONFIG_DIR"] = configDir.path
+        proc.environment = env
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        proc.standardInput = FileHandle.nullDevice
+        try proc.run()
+        self.process = proc
+
+        let infoFile = runtimeDir.appendingPathComponent("jpserver-\(proc.processIdentifier).json")
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if let data = try? Data(contentsOf: infoFile),
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let resolvedPort = json["port"] as? Int,
+               resolvedPort > 0 {
+                self.port = resolvedPort
+                if waitForStatus(port: resolvedPort) { return }
+            }
+            if !proc.isRunning {
+                throw NSError(
+                    domain: "TestGanymedeServer",
+                    code: Int(proc.terminationStatus),
+                    userInfo: [NSLocalizedDescriptionKey: "ganymede serve exited early with status \(proc.terminationStatus)"]
+                )
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        throw NSError(domain: "TestGanymedeServer", code: 2, userInfo: [NSLocalizedDescriptionKey: "Timed out starting test ganymede serve"])
+    }
+
+    func stop() {
+        if let proc = process, proc.isRunning {
+            proc.terminate()
+            proc.waitUntilExit()
+        }
+        process = nil
+    }
+
+    private func waitForStatus(port: Int) -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/api/status?token=\(token)") else { return false }
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        URLSession.shared.dataTask(with: url) { _, response, _ in
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                ok = true
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 2)
+        return ok
+    }
+
+    static func locateBinary() throws -> URL {
+        if let explicit = ProcessInfo.processInfo.environment["UITEST_GAN_CLI"],
+           FileManager.default.isExecutableFile(atPath: explicit) {
+            return URL(fileURLWithPath: explicit)
+        }
+        let bundleURL = Bundle(for: GanymedeUITestCase.self).bundleURL
+        let candidates = [
+            bundleURL.deletingLastPathComponent().appendingPathComponent("Ganymede.app/Contents/Helpers/ganymede"),
+            bundleURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Ganymede.app/Contents/Helpers/ganymede"),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/ganymede"),
+            URL(fileURLWithPath: "/opt/homebrew/bin/ganymede"),
+            URL(fileURLWithPath: "/usr/local/bin/ganymede"),
+        ]
+        for candidate in candidates where FileManager.default.isExecutableFile(atPath: candidate.path) {
+            return candidate
+        }
+        throw NSError(
+            domain: "TestGanymedeServer",
+            code: 3,
+            userInfo: [NSLocalizedDescriptionKey: "Could not locate ganymede CLI binary"]
+        )
+    }
+}
+#endif
+
+#if os(iOS)
+struct RemoteTestConfig {
+    let url: String
+    let token: String
+    let rootDir: URL?
+
+    static func fromEnvironment() throws -> RemoteTestConfig {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["UITEST_REMOTE_URL"], !url.isEmpty,
+              let token = env["UITEST_REMOTE_TOKEN"], !token.isEmpty else {
+            throw XCTSkip("Set UITEST_REMOTE_URL/TOKEN (via apple/scripts/run-uitests.sh) to run connected-machine iOS tests")
+        }
+        let root = env["UITEST_REMOTE_ROOT"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+        return RemoteTestConfig(url: url, token: token, rootDir: root)
+    }
+}
+#endif

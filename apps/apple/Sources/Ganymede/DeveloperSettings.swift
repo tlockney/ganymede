@@ -4,7 +4,7 @@ import SwiftUI
 /// tab and the iPad and iPhone's Settings screen. Off by default; the
 /// Developer tab, or row, shows only while it's on.
 struct ShowDeveloperSettingsSection: View {
-    @AppStorage(SettingsTab.developerKey) private var shown = false
+    @AppStorage(SettingsTab.developerKey, store: UITestHarness.defaults) private var shown = false
 
     var body: some View {
         Section {

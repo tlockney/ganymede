@@ -36,7 +36,7 @@ final class CrashReports {
 
     var enabled: Bool { choice == true }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = UITestHarness.defaults) {
         self.defaults = defaults
         choice = defaults.object(forKey: Self.key) as? Bool
     }
@@ -201,7 +201,7 @@ enum CrashReportsPrompt {
     /// Asks with an alert, "Don't Send" the default button, unless the
     /// person answered before.
     @MainActor static func askIfNeeded(_ reports: CrashReports = .shared) {
-        guard reports.choice == nil else { return }
+        guard !UITestHarness.isActive, reports.choice == nil else { return }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
@@ -258,7 +258,7 @@ private struct CrashReportsPromptModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.alert(
             CrashReportsPrompt.title,
-            isPresented: Binding(get: { reports.choice == nil }, set: { _ in })
+            isPresented: Binding(get: { !UITestHarness.isActive && reports.choice == nil }, set: { _ in })
         ) {
             Button("Don't Send", role: .cancel) { reports.set(false) }
             Button("Send Crash Reports") { reports.set(true) }

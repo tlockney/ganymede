@@ -60,6 +60,22 @@ struct SystemBackgroundServerService: BackgroundServerService {
     }
 }
 
+/// No-op LaunchAgent service used under `-UITesting` so UI tests never query
+/// or mutate the real system LaunchAgent.
+struct DisabledBackgroundServerService: BackgroundServerService {
+    var status: SMAppService.Status { .notRegistered }
+    func register() throws {}
+    func unregister() throws {}
+    func openLoginItemsSettings() {}
+
+    static func defaultService() -> any BackgroundServerService {
+        #if DEBUG
+        if UITestHarness.isActive { return DisabledBackgroundServerService() }
+        #endif
+        return SystemBackgroundServerService()
+    }
+}
+
 /// Drives Settings › General › "Keep Ganymede running in the background"
 /// (#912): registers and unregisters the LaunchAgent through
 /// `BackgroundServerService`, surfaces approval status, and keeps any

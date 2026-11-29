@@ -23,6 +23,7 @@ struct JournalViewPicker: View {
             Text("Journal").tag(true)
         }
         .pickerStyle(.segmented)
+        .accessibilityIdentifier("journal-view-picker")
         .help("Show the notebook, or its journal view")
     }
 }

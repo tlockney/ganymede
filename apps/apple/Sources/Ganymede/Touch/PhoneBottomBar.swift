@@ -46,6 +46,7 @@ struct PhoneBottomBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Outline")
+            .accessibilityIdentifier("phone-outline-button")
             .accessibilityHint("Opens notebook sections and quick actions")
 
             stepperGroup
@@ -62,6 +63,8 @@ struct PhoneBottomBar: View {
         .padding(.trailing, 6)
         .padding(.vertical, 5)
         .modifier(PhoneGlassCapsule(colorScheme: colorScheme))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("phone-bottom-bar")
     }
 
     private var stepperGroup: some View {
@@ -80,6 +83,7 @@ struct PhoneBottomBar: View {
             .foregroundStyle(barState.canStepPrevious ? AnyShapeStyle(Color("TitleText")) : AnyShapeStyle(SidebarCaption().opacity(0.45)))
             .disabled(!barState.canStepPrevious)
             .accessibilityLabel("Previous cell")
+            .accessibilityIdentifier("phone-stepper-prev")
 
             Button(action: onOpenOutline) {
                 VStack(spacing: 0) {
@@ -101,6 +105,7 @@ struct PhoneBottomBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel(barState.stepperAccessibilityLabel)
             .accessibilityValue(barState.currentSectionTitle ?? "")
+            .accessibilityIdentifier("phone-stepper-label")
             .accessibilityHint("Opens the notebook outline")
 
             Button {
@@ -117,6 +122,7 @@ struct PhoneBottomBar: View {
             .foregroundStyle(barState.canStepNext ? AnyShapeStyle(Color("TitleText")) : AnyShapeStyle(SidebarCaption().opacity(0.45)))
             .disabled(!barState.canStepNext)
             .accessibilityLabel("Next cell")
+            .accessibilityIdentifier("phone-stepper-next")
         }
     }
 
@@ -135,6 +141,7 @@ struct PhoneBottomBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Interrupt")
+        .accessibilityIdentifier("interrupt-button")
         .accessibilityHint("Stops the running kernel")
     }
 
@@ -155,6 +162,7 @@ struct PhoneBottomBar: View {
         }
         .disabled(!barState.canOpenRunMenu)
         .accessibilityLabel("Run Cell")
+        .accessibilityIdentifier("run-button")
         .accessibilityHint("Tap to run the selected cell, or hold for more run actions")
     }
 
@@ -189,6 +197,7 @@ struct PhoneBottomBar: View {
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(barState.journalBarAccessibilityLabel)
+            .accessibilityIdentifier("phone-journal-outline-button")
             .accessibilityHint("Opens the notebook outline")
 
             if barState.showsInterrupt {

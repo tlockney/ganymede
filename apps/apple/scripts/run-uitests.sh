@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Runs Ganymede XCUITests on macOS and iPad/iPhone Simulators (#919).
+#
+# Starts an isolated `ganymede serve` instance for iOS Simulator connected-machine
+# tests (`TEST_RUNNER_UITEST_REMOTE_*`), while macOS UI tests spawn their own
+# isolated test server instances per test.
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+apple="$repo/apple"
+project="$apple/Ganymede.xcodeproj"
+derived=${DERIVED_DATA:-"$apple/build/DerivedData"}
+platform=${1:-all}
+result_dir=${UITEST_RESULT_DIR:-"$apple/build/uitest-results"}
+
+usage() {
+  cat <<'EOF'
+Usage: apple/scripts/run-uitests.sh [all|macos|ipad|iphone|ios]
+
+Environment:
+  DERIVED_DATA       Xcode DerivedData path (default: apple/build/DerivedData)
+  UITEST_RESULT_DIR  Directory for .xcresult bundles (default: apple/build/uitest-results)
+  UITEST_GAN_CLI     Path to ganymede CLI for test servers
+  IPAD_UDID          Specific iPad Simulator UDID (default: newest iPad Pro)
+  IPHONE_UDID        Specific iPhone Simulator UDID (default: newest iPhone Pro)
+EOF
+}
+
+case "$platform" in
+  all|macos|ios|ipad|iphone) ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+mkdir -p "$derived" "$result_dir"
+
+xc_common=(
+  -project "$project"
+  -derivedDataPath "$derived"
+  -skipPackagePluginValidation
+  -onlyUsePackageVersionsFromResolvedFile
+  CODE_SIGN_IDENTITY=-
+  CODE_SIGN_STYLE=Manual
+  DEVELOPMENT_TEAM=
+)
+
+pick_device() {
+  local regex=$1
+  xcrun simctl list -j devices available | python3 -c '
+import json, re, sys
+devs = json.load(sys.stdin)["devices"]
+found = [d for r, ds in devs.items() if "iOS" in r for d in ds if re.search(sys.argv[1], d["name"])]
+found.sort(key=lambda d: [int(x) for x in re.findall(r"\d+", d["name"])])
+if not found:
+    sys.exit(f"no available simulator matching {sys.argv[1]!r}")
+print(found[-1]["udid"])' "$regex"
+}
+
+find_cli() {
+  if [ -n "${UITEST_GAN_CLI:-}" ] && [ -x "${UITEST_GAN_CLI}" ]; then
+    echo "$UITEST_GAN_CLI"
+    return
+  fi
+  for c in \
+    "$derived/Build/Products/Debug/Ganymede.app/Contents/Helpers/ganymede" \
+    "$apple/build/cli/ganymede" \
+    "$(command -v ganymede 2>/dev/null || true)" \
+    "$HOME/.local/bin/ganymede"; do
+    if [ -n "$c" ] && [ -x "$c" ]; then
+      echo "$c"
+      return
+    fi
+  done
+  echo "error: could not locate ganymede CLI (set UITEST_GAN_CLI or run apple/scripts/bootstrap.sh)" >&2
+  exit 1
+}
+
+remote_tmp=""
+server_pid=""
+cleanup() {
+  if [ -n "$server_pid" ] && kill -0 "$server_pid" 2>/dev/null; then
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
+  fi
+  if [ -n "$remote_tmp" ] && [ -d "$remote_tmp" ]; then
+    rm -rf "$remote_tmp"
+  fi
+}
+trap cleanup EXIT
+
+start_remote_server() {
+  local cli
+  cli=$(find_cli)
+  remote_tmp=$(mktemp -d "${TMPDIR:-/tmp}/ganymede-ios-uitest-server.XXXXXX")
+  mkdir -p "$remote_tmp/root" "$remote_tmp/runtime" "$remote_tmp/data" "$remote_tmp/config"
+  local token="ios-uitest-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+
+  JUPYTER_RUNTIME_DIR="$remote_tmp/runtime" \
+  JUPYTER_DATA_DIR="$remote_tmp/data" \
+  JUPYTER_PATH="${JUPYTER_PATH:+$JUPYTER_PATH:}$HOME/Library/Jupyter" \
+  GANYMEDE_DATA_DIR="$remote_tmp/data" \
+  GANYMEDE_CONFIG_DIR="$remote_tmp/config" \
+    "$cli" serve --ip 127.0.0.1 --port 0 --root-dir "$remote_tmp/root" \
+    --token "$token" --notary-dir "$remote_tmp/data/notary" --quiet &
+  server_pid=$!
+
+  local url
+  url=$(python3 - "$remote_tmp/runtime/jpserver-${server_pid}.json" "$server_pid" <<'PY'
+import json, os, sys, time
+info_path, pid = sys.argv[1], int(sys.argv[2])
+deadline = time.time() + 15
+while time.time() < deadline:
+    if os.path.exists(info_path):
+        with open(info_path) as f:
+            data = json.load(f)
+        if data.get("port"):
+            print(f"http://127.0.0.1:{data['port']}")
+            sys.exit(0)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        sys.exit("ganymede serve exited unexpectedly")
+    time.sleep(0.05)
+sys.exit("timed out waiting for ganymede serve info file")
+PY
+  )
+  export TEST_RUNNER_UITEST_REMOTE_URL="$url"
+  export TEST_RUNNER_UITEST_REMOTE_TOKEN="$token"
+  export TEST_RUNNER_UITEST_REMOTE_ROOT="$remote_tmp/root"
+}
+
+run_macos() {
+  local bundle="$result_dir/GanymedeUITests-macOS.xcresult"
+  rm -rf "$bundle"
+  local cli_env=()
+  if cli=$(find_cli 2>/dev/null); then
+    cli_env=("TEST_RUNNER_UITEST_GAN_CLI=$cli")
+  fi
+  echo "==> Running GanymedeUITests (macOS)"
+  xcodebuild test "${xc_common[@]}" \
+    -scheme GanymedeUITests \
+    -destination platform=macOS \
+    -resultBundlePath "$bundle" \
+    "${cli_env[@]}"
+}
+
+run_sim() {
+  local label=$1 udid=$2
+  local bundle="$result_dir/GanymedeUITests-${label}.xcresult"
+  rm -rf "$bundle"
+  xcrun simctl boot "$udid" 2>/dev/null || true
+  xcrun simctl bootstatus "$udid" -b >/dev/null
+  echo "==> Running GanymedeUITests-iOS on $label ($udid)"
+  xcodebuild test "${xc_common[@]}" \
+    -scheme GanymedeUITests-iOS \
+    -destination "id=$udid" \
+    -resultBundlePath "$bundle" \
+    ARCHS=arm64
+}
+
+if [ "$platform" = "all" ] || [ "$platform" = "macos" ]; then
+  run_macos
+fi
+
+if [ "$platform" = "all" ] || [ "$platform" = "ios" ] || [ "$platform" = "ipad" ] || [ "$platform" = "iphone" ]; then
+  start_remote_server
+  if [ "$platform" != "iphone" ]; then
+    ipad_udid=${IPAD_UDID:-$(pick_device '^iPad Pro 13')}
+    run_sim "ipad" "$ipad_udid"
+  fi
+  if [ "$platform" != "ipad" ]; then
+    iphone_udid=${IPHONE_UDID:-$(pick_device '^iPhone .* Pro$')}
+    run_sim "iphone" "$iphone_udid"
+  fi
+fi

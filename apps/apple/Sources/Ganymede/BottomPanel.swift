@@ -109,6 +109,7 @@ struct BottomPanel: View {
         .frame(height: fills ? nil : CGFloat(PanelController.clamp(panel.height, available: available)))
         .frame(maxHeight: fills ? .infinity : nil)
         .background(Color(nsColor: .windowBackgroundColor))
+        .accessibilityIdentifier("bottom-panel")
     }
 
     private var header: some View {
@@ -123,6 +124,7 @@ struct BottomPanel: View {
                             select: { panel.showLog() },
                             close: nil
                         )
+                        .accessibilityIdentifier("bottom-panel-tab-kernel-log")
                     }
                     ForEach(panel.terminals) { terminal in
                         PanelTab(
@@ -138,6 +140,7 @@ struct BottomPanel: View {
                 .padding(.horizontal, 6)
             }
             NewTerminalMenu(model: model, newTerminal: newTerminal) { panel.add($0) }
+                .accessibilityIdentifier("bottom-panel-new-terminal")
             FillButton(fills: fills, area: "panel", action: toggleFill)
             Button {
                 panel.isShown = false
@@ -145,6 +148,8 @@ struct BottomPanel: View {
                 Image(systemName: "chevron.down")
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("Hide the panel")
+            .accessibilityIdentifier("bottom-panel-hide")
             .help("Hide the panel (⌃`)")
             .padding(.trailing, 8)
         }
@@ -288,6 +293,7 @@ private struct KernelLogView: View {
             .padding(8)
         }
         .scrollPosition($position)
+        .accessibilityIdentifier("kernel-log")
         // Whether the end is in view is decided by scrolling only. New
         // lines grow the content before `log.after` changes, and the error
         // bar's inset shrinks the view: neither moves the offset, so
@@ -313,6 +319,7 @@ private struct KernelLogView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(.bar)
+                        .accessibilityIdentifier("kernel-log-error")
                     Divider()
                 }
             }
@@ -449,6 +456,7 @@ private struct ResizeEdge: View {
                 // hides under the pointer, which would leave the stack off.
                 if inside { NSCursor.resizeUpDown.set() } else { NSCursor.arrow.set() }
             }
+            .accessibilityIdentifier("bottom-panel-resize-edge")
     }
 }
 
@@ -467,6 +475,7 @@ struct FillButton: View {
         .buttonStyle(.borderless)
         .help(fills ? "Restore the layout (⇧⌘↩)" : "Fill the window with the \(area)")
         .accessibilityLabel(fills ? "Restore Layout" : "Fill Window")
+        .accessibilityIdentifier("\(area)-fill-button")
     }
 }
 

@@ -170,7 +170,7 @@ final class LinkFolderStore {
     /// works until the folder moves.
     private(set) var problem: String?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = UITestHarness.defaults) {
         self.defaults = defaults
         bookmarks = defaults.array(forKey: Self.defaultsKey) as? [Data] ?? []
         folders = bookmarks.map { Self.describe($0) }

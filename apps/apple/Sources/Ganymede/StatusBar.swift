@@ -24,6 +24,7 @@ struct StatusBar: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .help("Notebook save state")
+                            .accessibilityIdentifier("status-bar-save")
                     }
                     Spacer(minLength: 12)
                     if let version = content.version {
@@ -31,12 +32,14 @@ struct StatusBar: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .help("Kernel version")
+                            .accessibilityIdentifier("status-bar-version")
                     }
                     if let memory = content.memory {
                         Text(memory)
                             .monospacedDigit()
                             .lineLimit(1)
                             .help("Kernel memory")
+                            .accessibilityIdentifier("status-bar-memory")
                     }
                 }
             }
@@ -47,6 +50,7 @@ struct StatusBar: View {
         }
         .frame(height: Self.height)
         .background(Color("WindowBackground"))
+        .accessibilityIdentifier("status-bar")
         .accessibilityHidden(!active)
         .onAppear { watcher.update(page: page, visible: active) }
         .onChange(of: active) { _, active in watcher.update(page: page, visible: active) }
@@ -59,7 +63,7 @@ struct StatusBar: View {
 
 /// View › Show/Hide Status Bar (⌘/), remembered across launches (#882).
 struct StatusBarCommands: View {
-    @AppStorage(StatusBarContent.shownKey) private var shown = true
+    @AppStorage(StatusBarContent.shownKey, store: UITestHarness.defaults) private var shown = true
 
     var body: some View {
         Button(StatusBarContent.menuTitle(shown: shown)) {

@@ -1,0 +1,391 @@
+import CryptoKit
+import Foundation
+import SwiftUI
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
+
+/// Isolated configuration for `-UITesting` launches (#919).
+///
+/// Only compiled in `DEBUG` builds; release builds return `nil` from `active`,
+/// leave `UserDefaults.standard`, Keychain, `ganymede.toml`, Spotlight, Recents,
+/// Sparkle, and LaunchAgents untouched.
+enum UITestHarness {
+    enum Appearance: String, Equatable {
+        case dark
+        case light
+
+        var colorScheme: ColorScheme {
+            switch self {
+            case .dark: .dark
+            case .light: .light
+            }
+        }
+    }
+
+    struct Config: Equatable {
+        let root: URL
+        let stateDirectory: URL
+        let remoteURL: String?
+        let remoteToken: String?
+        let remoteName: String
+        let remoteAllowDevice: Bool
+        let appearance: Appearance?
+        let openPath: String?
+        let windowSize: CGSize?
+        let keepState: Bool
+        let includeExamples: Bool
+        let suiteName: String
+
+        var configDirectory: URL {
+            stateDirectory.appendingPathComponent("config", isDirectory: true)
+        }
+
+        var runtimeDirectory: URL {
+            stateDirectory.appendingPathComponent("runtime", isDirectory: true)
+        }
+
+        var secretsFile: URL {
+            stateDirectory.appendingPathComponent("secrets.json", isDirectory: false)
+        }
+    }
+
+    /// Parses `-UITesting` flags into a configuration. Returns `nil` unless
+    /// `-UITesting` is present in `arguments`.
+    static func parse(
+        arguments: [String],
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        processIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier
+    ) -> Config? {
+        guard arguments.contains("-UITesting") else { return nil }
+
+        func value(after flag: String) -> String? {
+            guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else {
+                return nil
+            }
+            let next = arguments[index + 1]
+            return next.hasPrefix("-") ? nil : next
+        }
+
+        let rootPath = value(after: "--uitest-root")
+            ?? temporaryDirectory
+                .appendingPathComponent("ganymede-uitest-\(processIdentifier)", isDirectory: true)
+                .path
+        let root = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
+        let digest = shortDigest(of: root.path)
+
+        let stateURL = value(after: "--uitest-state").map {
+            URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL
+        } ?? temporaryDirectory
+            .appendingPathComponent("ganymede-uitest-state-\(digest)", isDirectory: true)
+            .standardizedFileURL
+
+        let appearance = value(after: "--uitest-appearance")
+            .flatMap { Appearance(rawValue: $0.lowercased()) }
+
+        return Config(
+            root: root,
+            stateDirectory: stateURL,
+            remoteURL: value(after: "--uitest-remote"),
+            remoteToken: value(after: "--uitest-token"),
+            remoteName: value(after: "--uitest-remote-name") ?? "Test Machine",
+            remoteAllowDevice: arguments.contains("--uitest-remote-allow-device"),
+            appearance: appearance,
+            openPath: value(after: "--uitest-open"),
+            windowSize: value(after: "--uitest-window-size").flatMap(parseSize),
+            keepState: arguments.contains("--uitest-keep-state"),
+            includeExamples: arguments.contains("--uitest-examples"),
+            suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"
+        )
+    }
+
+    private static func shortDigest(of string: String) -> String {
+        let digest = SHA256.hash(data: Data(string.utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func parseSize(_ raw: String) -> CGSize? {
+        let parts = raw.lowercased().split(separator: "x")
+        guard parts.count == 2,
+              let width = Double(parts[0]), let height = Double(parts[1]),
+              width > 0, height > 0
+        else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    #if DEBUG
+    private final class RuntimeState {
+        let config: Config
+        let defaults: UserDefaults
+        let secrets: FileSecretStore
+        private let lock = NSLock()
+        private var consumedInitialOpen = false
+        private var consumedInitialWindowSize = false
+
+        init(config: Config) {
+            self.config = config
+            let defaults = UserDefaults(suiteName: config.suiteName) ?? .standard
+            self.defaults = defaults
+            self.secrets = FileSecretStore(fileURL: config.secretsFile)
+            UITestHarness.prepare(config: config, defaults: defaults, secrets: secrets)
+        }
+
+        func peekInitialOpenPath() -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !consumedInitialOpen, let openPath = config.openPath, !openPath.isEmpty else {
+                return nil
+            }
+            return openPath
+        }
+
+        func markInitialOpenConsumed() {
+            lock.lock()
+            defer { lock.unlock() }
+            consumedInitialOpen = true
+        }
+
+        func takeInitialOpenPath() -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !consumedInitialOpen, let openPath = config.openPath, !openPath.isEmpty else {
+                return nil
+            }
+            consumedInitialOpen = true
+            return openPath
+        }
+
+        func takeInitialWindowSize() -> CGSize? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !consumedInitialWindowSize, let size = config.windowSize else {
+                return nil
+            }
+            consumedInitialWindowSize = true
+            return size
+        }
+    }
+
+    private static let runtime: RuntimeState? = {
+        guard let config = parse(arguments: ProcessInfo.processInfo.arguments) else {
+            return nil
+        }
+        return RuntimeState(config: config)
+    }()
+
+    static var active: Config? { runtime?.config }
+    static var isActive: Bool { runtime != nil }
+    static var defaults: UserDefaults { runtime?.defaults ?? .standard }
+    static var preferredColorScheme: ColorScheme? { runtime?.config.appearance?.colorScheme }
+    static var shouldSkipTabRestore: Bool {
+        guard let config = active else { return false }
+        return !config.keepState
+    }
+
+    static func secretStore(fallback: @autoclosure () -> any SecretStore) -> any SecretStore {
+        runtime?.secrets ?? fallback()
+    }
+
+    static func fileSecretStore() -> (any SecretStore)? {
+        runtime?.secrets
+    }
+
+    static func peekInitialOpenURL() -> URL? {
+        guard let config = runtime?.config, let path = runtime?.peekInitialOpenPath() else {
+            return nil
+        }
+        if path.hasPrefix("/") {
+            return URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL
+        }
+        return config.root.appendingPathComponent(path, isDirectory: false).standardizedFileURL
+    }
+
+    static func markInitialOpenConsumed() {
+        runtime?.markInitialOpenConsumed()
+    }
+
+    static func takeInitialOpenURL() -> URL? {
+        guard let url = peekInitialOpenURL() else { return nil }
+        markInitialOpenConsumed()
+        return url
+    }
+
+    static func takeInitialOpenRelativePath() -> String? {
+        guard let config = runtime?.config, let path = runtime?.takeInitialOpenPath() else {
+            return nil
+        }
+        if path.hasPrefix("/") {
+            let rootPrefix = config.root.path.hasSuffix("/") ? config.root.path : config.root.path + "/"
+            if path.hasPrefix(rootPrefix) {
+                return String(path.dropFirst(rootPrefix.count))
+            }
+            return URL(fileURLWithPath: path).lastPathComponent
+        }
+        return path
+    }
+
+    static func takeInitialWindowSize() -> CGSize? {
+        runtime?.takeInitialWindowSize()
+    }
+
+    @MainActor
+    static func applyAppearance() {
+        guard let appearance = active?.appearance else { return }
+        #if canImport(AppKit)
+        NSApp?.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
+        #elseif canImport(UIKit)
+        let style: UIUserInterfaceStyle = appearance == .dark ? .dark : .light
+        UIWindow.appearance().overrideUserInterfaceStyle = style
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+        #endif
+    }
+
+    private static func prepare(config: Config, defaults: UserDefaults, secrets: FileSecretStore) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: config.root, withIntermediateDirectories: true)
+        if !config.keepState {
+            defaults.removePersistentDomain(forName: config.suiteName)
+            try? fm.removeItem(at: config.stateDirectory)
+        }
+        try? fm.createDirectory(
+            at: config.stateDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? fm.createDirectory(
+            at: config.configDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? fm.createDirectory(
+            at: config.runtimeDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        // Skip first-launch crash reporting modal and automatic Examples copy
+        // unless explicitly kept or requested.
+        if defaults.object(forKey: "crashReports") == nil {
+            defaults.set(false, forKey: "crashReports")
+        }
+        if !config.includeExamples {
+            defaults.set(true, forKey: "examplesAdded")
+        }
+        defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+
+        // Seed `--uitest-remote` / `--uitest-token` so connected-machine tests
+        // can target a local `ganymede serve` without UI setup boilerplate.
+        if let rawURL = config.remoteURL,
+           let normalized = ServerEndpoint(string: rawURL, token: config.remoteToken ?? "")?.base.absoluteString {
+            let store = RemoteStore(defaults: defaults, secrets: secrets)
+            let existing = store.load()
+            if !config.keepState || existing.remotes.isEmpty {
+                let remote = Remote(
+                    name: config.remoteName,
+                    serverURL: normalized,
+                    usesDevice: Remote.usesDeviceSetting(config.remoteAllowDevice)
+                )
+                try? store.save([remote], kernels: nil)
+                if let token = config.remoteToken, !token.isEmpty {
+                    try? store.setToken(token, for: remote.id)
+                }
+            }
+        }
+    }
+    #else
+    static let active: Config? = nil
+    static let isActive = false
+    static let defaults: UserDefaults = .standard
+    static let preferredColorScheme: ColorScheme? = nil
+    static let shouldSkipTabRestore = false
+
+    static func secretStore(fallback: @autoclosure () -> any SecretStore) -> any SecretStore {
+        fallback()
+    }
+
+    static func fileSecretStore() -> (any SecretStore)? { nil }
+    static func peekInitialOpenURL() -> URL? { nil }
+    static func markInitialOpenConsumed() {}
+    static func takeInitialOpenURL() -> URL? { nil }
+    static func takeInitialOpenRelativePath() -> String? { nil }
+    static func takeInitialWindowSize() -> CGSize? { nil }
+    @MainActor static func applyAppearance() {}
+    #endif
+}
+
+#if DEBUG
+/// JSON-backed secret store inside the `-UITesting` temp state directory so
+/// UI tests never touch the login Keychain or share state across suites.
+final class FileSecretStore: SecretStore, @unchecked Sendable {
+    private let fileURL: URL
+    private let lock = NSLock()
+
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+    }
+
+    func get(_ key: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return readMap()[key]
+    }
+
+    func set(_ key: String, _ value: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var map = readMap()
+        if value.isEmpty {
+            map.removeValue(forKey: key)
+        } else {
+            map[key] = value
+        }
+        try writeMap(map)
+    }
+
+    private func readMap() -> [String: String] {
+        guard let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    private func writeMap(_ map: [String: String]) throws {
+        let dir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let data = try JSONEncoder().encode(map)
+        try data.write(to: fileURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    }
+}
+#endif
+
+extension View {
+    /// Applies isolated defaults and forced appearance when running under `-UITesting`.
+    func uitestEnvironment() -> some View {
+        modifier(UITestEnvironmentModifier())
+    }
+}
+
+private struct UITestEnvironmentModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if let scheme = UITestHarness.preferredColorScheme {
+            content
+                .defaultAppStorage(UITestHarness.defaults)
+                .preferredColorScheme(scheme)
+        } else if UITestHarness.isActive {
+            content.defaultAppStorage(UITestHarness.defaults)
+        } else {
+            content
+        }
+    }
+}

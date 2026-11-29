@@ -127,6 +127,7 @@ struct TabOverviewOverlay: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .focused($searchFocused)
+                    .accessibilityIdentifier("tab-overview-search")
                     .onSubmit(activateHighlighted)
                 if !query.isEmpty {
                     Button {
@@ -188,7 +189,10 @@ struct TabOverviewOverlay: View {
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .accessibilityIdentifier("tab-overview-done")
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tab-overview-overlay")
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
     }

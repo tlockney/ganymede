@@ -75,6 +75,7 @@ struct FolderSidebar: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .accessibilityIdentifier("folder-sidebar")
         .modifier(SidebarKeys(
             selection: selection,
             isExpanded: { actions.isExpanded($0.url).wrappedValue },
@@ -527,6 +528,7 @@ struct RunningList: View {
                 }
             }
         }
+        .accessibilityIdentifier("running-list")
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         // The page asks the server for each kernel's memory only while
@@ -673,6 +675,7 @@ struct ProjectLine: View {
         .help(folder.path)
         .accessibilityLabel(lines.title)
         .accessibilityValue(lines.detail)
+        .accessibilityIdentifier("project-line")
     }
 }
 
@@ -764,6 +767,8 @@ struct NotebookToolbar: ToolbarContent {
                 // The toolbar's glass clips its item at the edge: room so
                 // the title's first letter isn't cut off (#867).
                 .padding(.horizontal, 8)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("notebook-title")
             }
             // A plain title over a caption, not two lines squeezed into the
             // toolbar's glass capsule.
@@ -789,6 +794,7 @@ struct NotebookToolbar: ToolbarContent {
             ToolbarItem(placement: .primaryAction) {
                 Button { confirmTrust(page) } label: { Label("Trust", systemImage: "checkmark.shield") }
                     .help("Trust this notebook's HTML and JavaScript outputs")
+                    .accessibilityIdentifier("trust-button")
                     .disabled(!page.state.hasNotebook)
             }
         }
@@ -796,6 +802,7 @@ struct NotebookToolbar: ToolbarContent {
         if let wanted = page.state.accessWanted, !wanted.isEmpty {
             ToolbarItem(placement: .primaryAction) {
                 Button { page.run("notebook-access") } label: { Label("Access", systemImage: "lock.shield") }
+                    .accessibilityIdentifier("access-button")
                     .help("Notebook Access: this notebook asks for \(wanted.joined(separator: ", "))")
             }
         }
@@ -845,6 +852,7 @@ struct NotebookToolbar: ToolbarContent {
         // read as two menus in one capsule (#892).
         .menuIndicator(.hidden)
         .accessibilityLabel("Share")
+        .accessibilityIdentifier("share-menu")
         .help("Download, export or publish the notebook")
         .disabled(!page.state.hasNotebook)
     }
@@ -881,6 +889,7 @@ struct NotebookToolbar: ToolbarContent {
         .labelStyle(.iconOnly)
         .menuIndicator(.hidden)
         .accessibilityLabel("More")
+        .accessibilityIdentifier("more-menu")
         .help("View as journal, show the terminal panel, insert a cell, change its type, save")
     }
 
@@ -893,6 +902,7 @@ struct NotebookToolbar: ToolbarContent {
             }
             .labelStyle(.iconOnly)
             .accessibilityLabel(inspectorShown ? "Hide Inspector" : "Show Inspector")
+            .accessibilityIdentifier("inspector-toggle")
             .help(inspectorShown ? "Hide the inspector (⌥⌘0)" : "Show the inspector (⌥⌘0)")
         }
     }
@@ -1017,6 +1027,7 @@ struct KernelPicker: View {
         // empty value: one modifier, not an `if`, so the button keeps its
         // identity (and an open popover) when the status line comes or goes.
         .accessibilityValue(dotLabel ?? "")
+        .accessibilityIdentifier("kernel-chip")
         .disabled(!page.state.hasNotebook)
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             KernelPopover(page: page, panel: panel, place: place, header: header) { shown = false }
@@ -1107,6 +1118,8 @@ private struct KernelPopover: View {
         }
         .padding()
         .frame(minWidth: 260, maxWidth: 380, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("kernel-popover")
         // The kernels' memory is read only while this shows.
         .onAppear { page.watchMemory(true) }
         .onDisappear { page.watchMemory(false) }
@@ -1150,13 +1163,17 @@ private struct KernelPopover: View {
             }
             if let memory = session?.memoryLabel {
                 LabeledContent("Memory", value: memory)
+                    .accessibilityIdentifier("kernel-memory-row")
             }
             HStack {
                 Button("Interrupt") { page.run("interrupt"); dismiss() }
+                    .accessibilityIdentifier("kernel-popover-interrupt")
                     .disabled(!state.isBusy)
                 Button("Restart") { page.run("restart"); dismiss() }
+                    .accessibilityIdentifier("kernel-popover-restart")
                     .disabled(!state.hasKernel)
                 Button("Kernel Log") { panel?.showLog(); dismiss() }
+                    .accessibilityIdentifier("kernel-log-button")
                     .disabled(panel == nil || state.kernelID == nil)
             }
             // Where every notebook's kernels run (#473): an advanced choice,

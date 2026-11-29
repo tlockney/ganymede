@@ -19,6 +19,7 @@ struct CodeTextView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         // TextKit 1, which Neon highlights most reliably.
         let textView = NSTextView(usingTextLayoutManager: false)
+        textView.setAccessibilityIdentifier("editor-text-view")
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
@@ -166,6 +167,7 @@ struct CodeTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> CodeUITextView {
         // TextKit 1, which Neon highlights most reliably.
         let textView = CodeUITextView(usingTextLayoutManager: false)
+        textView.accessibilityIdentifier = "editor-text-view"
         textView.font = Highlighting.font
         textView.textColor = Highlighting.textColor
         textView.typingAttributes = [.font: Highlighting.font, .foregroundColor: Highlighting.textColor]

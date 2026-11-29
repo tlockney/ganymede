@@ -121,6 +121,11 @@ enum AppMCP {
     static func runtimeDirectory(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
+        #if DEBUG
+        if let uitestDir = UITestHarness.active?.runtimeDirectory {
+            return uitestDir
+        }
+        #endif
         if let dir = environment["JUPYTER_RUNTIME_DIR"], !dir.isEmpty {
             return URL(fileURLWithPath: dir, isDirectory: true)
         }

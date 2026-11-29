@@ -23,3 +23,5 @@ public/fonts/catalog.json
 packages/device
 # The design canvas's boards (#893), kept as the canvas wrote them.
 docs/design/mac-visual-redesign/sources
+# Fremont Bridge fixture copied from ganymede examples (#919).
+apple/Tests/GanymedeUITests/Fixtures

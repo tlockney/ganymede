@@ -1,0 +1,88 @@
+# Nightly and manual XCUITest suite + automated docs screenshots (#919).
+# Kept off pull_request checks to avoid overloading macOS runners.
+name: UI Tests
+
+on:
+  schedule:
+    - cron: '37 8 * * *'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform subset to run
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - macos
+          - ios
+          - ipad
+          - iphone
+      capture_screenshots:
+        description: Run ScreenshotUITests and upload dark/light PNGs
+        required: true
+        default: true
+        type: boolean
+
+env:
+  CDP_KERNEL_VERSION: '0.17.0'
+
+concurrency:
+  group: ui-tests-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  ui-tests:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/apple-setup
+        with:
+          caches: 'true'
+          cli: 'true'
+
+      - name: Enable macOS UI automation mode
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' }}
+        run: |
+          sudo DevToolsSecurity -enable
+          sudo automationmodetool enable-automationmode-without-authentication
+
+      - name: Install cdp-node kernelspec
+        run: |
+          npm install -g "@tlockney/cdp-kernel@$CDP_KERNEL_VERSION"
+          cdp-kernel install --runtime node
+          apple/build/cli/ganymede kernelspec list
+
+      - name: Run XCUITests
+        env:
+          DERIVED_DATA: apple/build/DerivedData
+          UITEST_RESULT_DIR: apple/build/uitest-results
+          UITEST_GAN_CLI: apple/build/cli/ganymede
+        run: apple/scripts/run-uitests.sh "${{ inputs.platform || 'all' }}"
+
+      - name: Capture Fremont Bridge screenshots
+        if: ${{ inputs.capture_screenshots != false }}
+        env:
+          DERIVED_DATA: apple/build/DerivedData
+          SCREENSHOT_PLATFORM: ${{ inputs.platform || 'all' }}
+        run: apple/scripts/capture-screenshots.sh apple/build/screenshots
+
+      - name: Upload screenshots
+        if: ${{ !cancelled() && inputs.capture_screenshots != false }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-screenshots
+          path: apple/build/screenshots
+          if-no-files-found: ignore
+
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-test-results
+          path: apple/build/uitest-results
+          if-no-files-found: ignore

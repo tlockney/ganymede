@@ -100,6 +100,7 @@ struct EditorWindow: View {
                     Button("Close") {
                         if document.dirty { confirmingClose = true } else { onClose() }
                     }
+                    .accessibilityIdentifier("editor-close-button")
                 }
             }
             ToolbarItem(placement: .primaryAction) {

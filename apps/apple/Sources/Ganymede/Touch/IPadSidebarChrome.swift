@@ -51,6 +51,7 @@ struct IPadSidebarHeader: View {
                 .foregroundStyle(shownTab == item ? AnyShapeStyle(SidebarInk()) : AnyShapeStyle(SidebarCaption()))
                 .accessibilityLabel(item.title)
                 .accessibilityValue(item == .running ? NavigatorTab.runningValue(runningCount) : "")
+                .accessibilityIdentifier("sidebar-tab-\(item.rawValue)")
                 .accessibilityAddTraits(shownTab == item ? .isSelected : [])
                 .keyboardShortcut(item.shortcut, modifiers: .command)
                 .hoverEffect()
@@ -187,6 +188,8 @@ struct IPadSidebarOutlineCard: View {
         .padding(.top, 6)
         .padding(.bottom, 10)
         .background(Color("SidebarTint"))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ipad-sidebar-outline-card")
     }
 }
 

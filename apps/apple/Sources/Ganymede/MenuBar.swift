@@ -455,7 +455,7 @@ final class MenuBarController {
     @ObservationIgnored private var endpointsProvider: () -> [ServerEndpoint] = { [] }
 
     init(
-        service: any BackgroundServerService = SystemBackgroundServerService(),
+        service: any BackgroundServerService = DisabledBackgroundServerService.defaultService(),
         fetchKernels: @escaping KernelFetcher = MenuBarController.loadKernels(from:),
         fetchExecutions: @escaping ExecutionFetcher = { endpoints in
             try await MenuBarController.loadExecutions(

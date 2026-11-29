@@ -41,6 +41,7 @@ struct PlaceMenu: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .menuStyle(.borderlessButton)
+        .accessibilityIdentifier("place-menu")
         .accessibilityLabel(
             "Place: \(currentTitle)\(current.isThisMac ? ", this Mac's own server" : ""), "
                 + "\(reachability.isReachable(current) ? "reachable" : "offline")")
@@ -99,6 +100,7 @@ struct ThisMacNoticeBar: View {
             .background(.bar)
             .help(message)
             .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("this-mac-notice")
             .accessibilityLabel(message)
             Divider()
         }

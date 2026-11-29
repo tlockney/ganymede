@@ -17,7 +17,7 @@ struct DeviceSettings: View {
     @State private var model = DeviceGrants()
     @Environment(\.scenePhase) private var scenePhase
     /// Shortcuts' "Run Script on Device" (#434), off by default.
-    @AppStorage(RunScriptIntent.enabledKey) private var shortcutRuns = false
+    @AppStorage(RunScriptIntent.enabledKey, store: UITestHarness.defaults) private var shortcutRuns = false
 
     var body: some View {
         Form {

@@ -615,6 +615,7 @@ targets:
       - path: Sources/Ganymede/WindowTarget.swift
       - path: Sources/Ganymede/HeaderStatus.swift
       - path: Sources/Ganymede/StatusBarState.swift
+      - path: Sources/Ganymede/UITestHarness.swift
       # Places: connected machines (#701).
       - path: Sources/Ganymede/Place.swift
       - path: Sources/Ganymede/PlaceReachability.swift
@@ -736,6 +737,7 @@ targets:
       - path: Sources/Ganymede/WindowTarget.swift
       - path: Sources/Ganymede/HeaderStatus.swift
       - path: Sources/Ganymede/StatusBarState.swift
+      - path: Sources/Ganymede/UITestHarness.swift
       - path: Sources/Ganymede/Place.swift
       - path: Sources/Ganymede/PlaceReachability.swift
       # What checks a server is this Mac's own (#883), and the lifecycle of
@@ -823,6 +825,41 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+  GanymedeUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: Tests/GanymedeUITests
+        excludes:
+          - Fixtures
+          - '*.xctestplan'
+      - path: Tests/GanymedeUITests/Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: Ganymede
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Ganymede
+  GanymedeUITests-iOS:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/GanymedeUITests
+        excludes:
+          - Fixtures
+          - '*.xctestplan'
+      - path: Tests/GanymedeUITests/Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: Ganymede-iOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Ganymede-iOS
+        TARGETED_DEVICE_FAMILY: '1,2'
 schemes:
   Ganymede:
     build:
@@ -838,3 +875,23 @@ schemes:
         GanymedeTests-iOS: [test]
     test:
       targets: [GanymedeTests-iOS]
+  GanymedeUITests:
+    build:
+      targets:
+        Ganymede: all
+        GanymedeUITests: [test]
+    test:
+      testPlans:
+        - path: Tests/GanymedeUITests/GanymedeUITests.xctestplan
+          defaultPlan: true
+        - path: Tests/GanymedeUITests/ScreenshotUITests.xctestplan
+  GanymedeUITests-iOS:
+    build:
+      targets:
+        Ganymede-iOS: all
+        GanymedeUITests-iOS: [test]
+    test:
+      testPlans:
+        - path: Tests/GanymedeUITests/GanymedeUITests-iOS.xctestplan
+          defaultPlan: true
+        - path: Tests/GanymedeUITests/ScreenshotUITests-iOS.xctestplan

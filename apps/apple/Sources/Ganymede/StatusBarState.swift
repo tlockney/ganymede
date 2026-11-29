@@ -14,7 +14,7 @@ struct StatusBarContent: Equatable {
     static let shownKey = "statusBar.shown"
 
     /// Default-on lookup for tests and non-view callers.
-    static func isShown(in defaults: UserDefaults = .standard) -> Bool {
+    static func isShown(in defaults: UserDefaults = UITestHarness.defaults) -> Bool {
         defaults.object(forKey: shownKey) as? Bool ?? true
     }
 

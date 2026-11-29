@@ -24,6 +24,11 @@ enum Keychain {
     /// keychain can't be read (locked, access denied), so a caller can
     /// tell a missing item from one it couldn't see.
     static func read(_ key: String) throws -> String? {
+        #if DEBUG
+        if let uitestSecrets = UITestHarness.fileSecretStore() {
+            return uitestSecrets.get(key)
+        }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -42,6 +47,12 @@ enum Keychain {
     /// Stores `value`, or deletes the item when it is empty. Throws when
     /// the keychain refuses, e.g. locked on iOS before the first unlock.
     static func set(_ key: String, _ value: String) throws {
+        #if DEBUG
+        if let uitestSecrets = UITestHarness.fileSecretStore() {
+            try uitestSecrets.set(key, value)
+            return
+        }
+        #endif
         let match: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

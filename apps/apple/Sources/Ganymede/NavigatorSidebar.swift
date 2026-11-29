@@ -119,6 +119,7 @@ struct NavigatorSidebar: View {
                 showsInFinder: place.isThisDevice,
                 panel: panel)
         }
+        .accessibilityIdentifier("navigator-sidebar")
         .background {
             // ⌥⌘4 and ⌘⇧F, and the capsule's own keys (#879, #905): a key shows
             // its navigator, so the column comes back first when the window
@@ -166,6 +167,7 @@ struct NavigatorSidebar: View {
                 .foregroundStyle(shownTab == item ? AnyShapeStyle(SidebarInk()) : AnyShapeStyle(SidebarCaption()))
                 .help(item.help)
                 .accessibilityLabel(item.title)
+                .accessibilityIdentifier("sidebar-tab-\(item.rawValue)")
                 // How many kernels and terminals run, said here: the badge
                 // itself is hidden from VoiceOver.
                 .accessibilityValue(item == .running ? NavigatorTab.runningValue(running) : "")
@@ -320,9 +322,11 @@ private struct FindNavigator: View {
             FindField(prompt: "Find", text: $query, focusRequest: $focusRequest) {
                 query = ""
             }
+            .accessibilityIdentifier("find-field")
             Toggle("Contents", isOn: $contents)
                 .toggleStyle(.checkbox)
                 .font(.callout)
+                .accessibilityIdentifier("find-contents-toggle")
                 .help("Search the text of the notebooks, not only their names")
         }
         .padding(.horizontal, 10)
@@ -586,6 +590,7 @@ private struct JournalsNavigator: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .accessibilityIdentifier("journals-navigator")
         .overlay { status(journals) }
         // Starts when the tab shows, and is cancelled when it hides or the
         // server (its address and token) changes.
@@ -663,6 +668,7 @@ struct OutlineNavigator: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .accessibilityIdentifier("outline-navigator")
         .overlay {
             if headings.isEmpty {
                 Text(page?.state.hasNotebook == true ? "No headings in this notebook" : "No notebook open")
@@ -721,6 +727,7 @@ private struct RecentsNavigator: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .accessibilityIdentifier("recents-navigator")
         .overlay {
             if entries.isEmpty {
                 Text("Notebooks you open show here").foregroundStyle(SidebarCaption())
