@@ -168,16 +168,17 @@ notebook shows them too ("Secret “github”", "Change secret “github”"),
 with Revoke, and `revoke(notebook:)` drops them with the rest.
 
 Dropping access when a notebook changes is #584's job, not a second
-mechanism. #584 is open; what this note needs from it is that each kept
-row stores what the app last saw of the file, refreshed on the app's own
-saves, and that the stamp includes the inode, as tlockney/ganymede#827
+mechanism (#584 has since landed, including file stamps with size,
+modification time and inode, refreshed on the app's own saves and via the
+server write observer in #949/#969). What this note relies on is that each
+kept row stores what the app last saw of the file, refreshed on the app's
+own saves, and that the stamp includes the inode, as tlockney/ganymede#827
 does for host grants (size, modification time and inode). Size and
 modification time alone miss a file replaced by one of the same size
 with its time set back, which git and archive tools can do; #584's body
 also allows a hash, which is fine if refreshed on the app's saves. When
 the file no longer matches, every kept row for that path goes, secrets
-rows included, and the next call asks again. So secrets depend on #584
-landing first. A notebook is gone when its file is missing and its
+rows included, and the next call asks again. A notebook is gone when its file is missing and its
 folder is there; then its rows go when Settings or a call next looks. A
 notebook on a volume that isn't mounted, or an iCloud file not yet
 downloaded, isn't gone: its rows stay. Settings showing such a notebook

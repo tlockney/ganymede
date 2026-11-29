@@ -39,8 +39,8 @@ _No server required: notebooks in the browser's storage, and the TypeScript kern
 There is no Python in the browser: no Pyodide, unlike JupyterLite. Python
 runs only on a server, through an installed ipykernel. Compared with
 JupyterLab, the web app is the notebook alone (a file list, the running
-kernels, no terminals, consoles or extensions; the Mac and iPad apps add
-terminals and a text editor); compared with JupyterLite, it also runs
+kernels, no terminals, consoles or extensions; the Mac, iPad and iPhone apps
+add terminals and a text editor); compared with JupyterLite, it also runs
 against a real server.
 
 ## Download the Mac app
@@ -356,10 +356,9 @@ marked **Warning**. A stream longer than 20 lines is collapsed to its last
 lines under a bar that says **Log, N lines**; **View full log** opens all
 of it and **Show last lines** goes back. Tables with more than 15 rows or
 that scroll past their box offer **Expand table** to inspect, sort, and page
-through the table full-window. Until this page runs the cell,
-outputs the notebook was saved with say **Saved output**. A line under the
-outputs else says what they are and how long the run took, as in "Text ·
-Image · 1.2 s".
+through the table full-window. A line under the outputs says `saved output`
+until this page runs the cell, and otherwise says what they are and how long
+the run took, as in "Text · Image · 1.2 s".
 
 ### Running cells and errors
 
@@ -487,8 +486,9 @@ It is a prototype. What it doesn't do yet, or does roughly:
   and opened when dropped on the notebook; other files can't be uploaded
   yet.
 
-- **Widgets** need a running kernel; saved widget state isn't restored
-  without one.
+- **Widgets** render from saved widget state without a running kernel (a
+  slider moves and `jslink` holds in the page), but updating kernel state or
+  running widget callbacks needs a running kernel.
 - **The iPad and iPhone app** is on TestFlight for internal testers
   only, not the App Store.
 

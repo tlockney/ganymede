@@ -1,10 +1,12 @@
 # Phase 4: embedded engine and headless runs (spec)
 
-Tracking issue: #69. Design context: [plan.md](plan.md) ("Phases",
-"Permissions") and the iPadOS TypeScript design note (ts-on-ipados tiers
-2 and 3). Waits on the embedded engine kernel (the native in-app kernel,
-tlockney/ganymede#266, on hold until it is designed) and builds on
-Phase 2's ledger (#57).
+Tracking issue: #69 (`ganymede-ui#571`). Design context:
+[plan.md](plan.md) ("Phases", "Permissions") and the iPadOS TypeScript
+design note (ts-on-ipados tiers 2 and 3). Interactive in-app notebooks
+remain on WebKit's Worker (`tlockney/ganymede#646`, 2026-11-20; no
+embedded V8), while Share Sheet, Shortcuts (`Run Script on Device`), and
+Widgets shipped experimentally in `ganymede-ui` on JavaScriptCore
+([docs/apps.md](../../../docs/apps.md)). Builds on Phase 2's ledger (#57).
 
 Phases 0 to 3 run every call through a Worker in a hidden kernel web
 view. Phase 4 adds kernels and scripts that have no web view: a

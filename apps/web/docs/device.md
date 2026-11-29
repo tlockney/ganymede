@@ -12,9 +12,11 @@ The API comes from the device package,
 [`packages/device`](https://github.com/tlockney/ganymede-ui/tree/main/packages/device), which has
 the TypeScript package, the app's Swift side, and the
 [design and phases](https://github.com/tlockney/ganymede-ui/blob/main/packages/device/docs/plan.md).
-It is early: today it has device details, the clipboard (text and
-images), haptics, opening URLs, dialogs, share, Quick Look, file and
-photo pickers, saving files, and sounds.
+Today it covers device details, the clipboard (text and images), haptics,
+opening URLs, dialogs, share, Quick Look, file and photo pickers, saving
+files and photos, sounds, notifications, location, motion, contacts,
+camera, reminders, Bluetooth LE, persistent folders, widgets, Shortcuts,
+and host events (`device.on`).
 
 > [!IMPORTANT]
 > **macOS and iOS only, for now.** Only Ganymede's Mac, iPad and iPhone
@@ -85,7 +87,7 @@ package, which isn't out yet
   device's own window, still reads the clipboard with no dialog (iPadOS
   can show its paste prompt). Connect only to servers you trust. Only a
   connected machine's window asks first
-  ([below](#from-a-machines-kernel)).
+  ([below](#from-a-connected-machine)).
 - In JupyterLab nothing answers, and `connectDevice` gives a `device`
   whose calls fail `unavailable` after five seconds. Another client on
   the same kernel never answers for the one that ran the cell.
@@ -94,7 +96,7 @@ package, which isn't out yet
 - If the app goes away (the iPad suspends it, the window closes), calls
   in flight fail `disconnected`, and the next call asks again.
 
-### From a machine's kernel
+### From a connected machine
 
 A notebook open in a connected machine's window ([the apps](apps.md#connected-machines))
 runs its kernels on that machine, and the window is still this app's, so
@@ -439,7 +441,7 @@ JupyterLab on its own server counts as outside.
 
 Each namespace with a permission also has `authorizationStatus()` and
 `requestAuthorization()`, to check or ask before the first call. Only
-kernels in the app (TypeScript, in the page) reach these methods. A
+kernels in the app (TypeScript, in the app) reach these methods. A
 server kernel's `device` has only the methods that need no permission.
 
 Answers are kept per notebook on trust in the notebook page itself: it

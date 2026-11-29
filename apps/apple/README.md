@@ -22,10 +22,18 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
   its saved state.
 - Opened from the Finder, the app takes `PATH` from your login shell, so
   kernelspecs that run `node`, `deno` or `python3` start.
-- The window's sidebar, toolbar, menus, terminals, text editor and
-  inspector are SwiftUI and AppKit (UIKit on iPadOS); the page shows just
-  the notebook. [docs/architecture.md](../docs/architecture.md) has the
-  split between the shell and the page.
+- The window's sidebar, toolbar, custom tab strip, status bar, menus,
+  terminals, text editor and inspector are SwiftUI and AppKit (UIKit on
+  iPadOS); the page shows just the notebook.
+  [docs/architecture.md](../docs/architecture.md) has the split between the
+  shell and the page.
+- On the Mac, settings shared with `ganymede serve` (MCP, Tailnet allow
+  list, and host read defaults) are stored in `ganymede.toml` through
+  ganymede-ffi's C API rather than `UserDefaults`. Settings › General can
+  also register a macOS LaunchAgent (`com.ganymede-server.Ganymede.server`)
+  that runs the bundled `ganymede` CLI as a persistent background server;
+  when enabled and verified, local notebooks route through it while the
+  embedded server serves the UI bundle and machine mounts.
 - The in-app TypeScript kernel is cdp-kernel in a Worker in a hidden web
   view, registered with the app's server as one of its kernels
   (`AppKernels.swift`, ganymede#266): the page reaches it through the

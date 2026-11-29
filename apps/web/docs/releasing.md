@@ -124,9 +124,10 @@ out and builds the commit otherwise ([apple/README.md](../apple/README.md#build)
 2. archives the arm64 Release build with that identity, hardened
    runtime, a secure timestamp, and the version from `package.json` as
    `CFBundleShortVersionString` (the run number is the build number);
-3. checks the bundle carries the `.ipynb` type, the four app extensions
-   and Quick Look's page (`check-app-bundle.sh`, which ci.yml also runs
-   on the Debug build);
+3. checks the bundle carries the `.ipynb` type, the four app extensions,
+   Quick Look's page, the background server LaunchAgent plist, and (when
+   bundled) a working `ganymede` CLI (`check-app-bundle.sh`, which ci.yml
+   also runs on the Debug build);
 4. checks the signature, team, runtime flag, and that the app has no
    `get-task-allow` entitlement;
 5. submits it to Apple's notary service with `notarytool` and waits

@@ -32,7 +32,14 @@ against a real `ganymede serve` it starts on a copy of
 `e2e/fixtures/Galilean moons.ipynb`. It needs `ganymede` on `PATH` (or
 `GANYMEDE_BIN`) and cdp-kernel's `cdp-node` kernelspec, and no Python.
 It also writes light and dark screenshots to `test-results/screenshots/`,
-the source of the images in `screenshots/`. CI runs all of the above.
+the source of the images in `screenshots/`. `npm run e2e:webkit` runs the
+WebKit desktop, iPad and iPhone viewport projects (`e2e-webkit.yml` runs it
+nightly on macOS, #918). Native XCUITest suites (`GanymedeUITests` and
+`GanymedeUITests-iOS`, `apple/scripts/run-uitests.sh`) and automated dark
+and light Fremont Bridge screenshot captures
+(`apple/scripts/capture-screenshots.sh`) run nightly in
+`.github/workflows/ui-tests.yml` (#919). CI runs build, check, unit tests,
+device tests, Chromium e2e and the macOS/iOS XCTest jobs.
 On a pull request, and on a push to `main`, `scripts/ci-changes.sh`
 skips the e2e and macOS app jobs when the change can't affect them:
 docs, Markdown, a release's version bump, or only the other job's files
@@ -68,11 +75,6 @@ together; the Ganymede site renders `docs/*.md` (all but `notes.md`) under
 The app is a client of Ganymede's REST and websocket API, which matches
 `jupyter_server`. Changes the app needs from the server go to
 [tlockney/ganymede](https://github.com/tlockney/ganymede) as issues there.
-
-## What's next
-
-Besides the README's known gaps: cdp-kernel running natively inside the
-iPad app instead of in its web view.
 
 Report security problems privately, as [SECURITY.md](SECURITY.md) says,
 not in a public issue.

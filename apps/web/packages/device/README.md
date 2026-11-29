@@ -33,28 +33,31 @@ and the Swift side's contract in [docs/protocol.md](docs/protocol.md).
 
 ## Status
 
-Phase 0 and Phase 1's methods are done on both sides. The TypeScript
-side answers `hello`, the text and image clipboard, `info`, haptics,
-`openURL`, the `ui` dialogs (alert, confirm, prompt, action sheet, date
-picker), the share sheet, Quick Look previews, the file and photo
-pickers, and sound, with bytes crossing the bridge as base64
-(docs/protocol.md). It runs in cdp-kernel's browser Worker through its
-`preload` and `host` options
-([tlockney/cdp-kernel#384](https://github.com/tlockney/cdp-kernel/issues/384)),
-and is tested end to end in headless Chromium against a fake Swift
-bridge. The Swift `DeviceBridge` answers the same methods; the Mac and
-iPad apps in this repository (`apple/`)
-register it on their hidden kernel web view.
+Phases 0, 1, 2 and 3 (except shared `device.secrets`, redesigned in
+[docs/secrets.md](docs/secrets.md)), Phase R (remote comm + browser
+fallback, with `ui.*` dialogs in a browser still planned), and the
+Phase 4 bridge (`hostFunctionTransport`, headless runs, `device.input` /
+`device.output`, `device.widget.update`) are built on both sides. The
+TypeScript side runs in cdp-kernel's browser Worker through its `preload`
+and `host` options
+([tlockney/cdp-kernel#384](https://github.com/tlockney/cdp-kernel/issues/384))
+and in embedded JavaScriptCore contexts via `hostFunctionTransport`, and
+is tested end to end in headless Chromium against a fake Swift bridge. The
+Swift `DeviceBridge` answers the same methods; the Mac, iPad and iPhone
+apps in this repository (`apple/`) register it on their hidden kernel web
+view (and on the experimental Share Sheet, Shortcuts script runner, and
+widget extensions).
 
 cdp-kernel running in the app's kernel web view gets `device` as a
 global. A kernel elsewhere, such as cdp-kernel on Node behind Ganymede,
 gets the remote subset (the methods that need no permission) with
 `connectDevice(jupyter.comm)`, answered by the notebook page in the app
-(docs/protocol.md, "Over a Jupyter comm") from the ganymede-ui release
-that carries tlockney/ganymede-ui#378. A notebook page in a browser
-can answer the same calls with web APIs (`/browser`), as ganymede-ui's
-does outside the app (tlockney/ganymede-ui#384); the dialogs (`ui.*`)
-there are still planned. The package isn't published yet (#24).
+(docs/protocol.md, "Over a Jupyter comm"; ganymede-ui#378, and opt-in for
+connected-machine windows in ganymede-ui#880). A notebook page in a
+browser can answer the same calls with web APIs (`/browser`), as
+ganymede-ui's does outside the app (ganymede-ui#384); the dialogs
+(`ui.*`) there are still planned. Publishing the package separately is
+deferred (ganymede-ui#567).
 
 ## Layout
 

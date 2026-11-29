@@ -393,10 +393,10 @@ side has one dispatcher:
 
 | Piece | Repo | Contents |
 | --- | --- | --- |
-| `@tlockney/ganymede-device` | tlockney/ganymede-device (`src/`) | The `device` object over a `DeviceTransport`, types, `DeviceError`, the Worker preload and the page's `webkitHost()`. Pure TS, no Node imports. |
-| cdp-kernel | tlockney/cdp-kernel | Generic only: a **preload** hook (code a host installs in the cell realm before the first cell; none exists today), `capabilities` in `kernel_info_reply` (review.md item 4), and a way for the Worker driver (`runtime/browser-worker.mjs`) to pass non-kernel messages to its owner page. |
+| `@tlockney/ganymede-device` | tlockney/ganymede-ui (`packages/device/src/`) | The `device` object over a `DeviceTransport`, types, `DeviceError`, the Worker preload and the page's `webkitHost()`. Pure TS, no Node imports. |
+| cdp-kernel | tlockney/cdp-kernel | Generic only: a **preload** hook (code a host installs in the cell realm before the first cell), `capabilities` in `kernel_info_reply`, and a way for the Worker driver (`runtime/browser-worker.mjs`) to pass non-kernel messages to its owner page. |
 | Kernel host page | tlockney/ganymede-ui (`src/kernel-host.ts`, `kernel.html`) | The hidden kernel WebView's page: starts the Worker kernels, relays Jupyter messages to Swift, passes the preload and `webkitHost()`. |
-| Swift `DeviceBridge` | tlockney/ganymede-device (`Package.swift`, `swift/`) | The dispatcher, one handler type per capability, the permission ledger, macOS/iPadOS conditionals. A Swift package the apps in ganymede-ui `apple/` depend on. |
+| Swift `DeviceBridge` | tlockney/ganymede-ui (`packages/device/Package.swift`, `packages/device/swift/`) | The dispatcher, one handler type per capability, the permission ledger, macOS/iPadOS conditionals. A local Swift package the apps in `apple/` depend on. |
 | `device-bridge` plugin (remote only) | tlockney/ganymede-ui | Registers the `ganymede.device.v1` comm target, matches the session, enforces the remote subset. Forwards to Swift inside the app; uses the web implementation in a browser. |
 | Web implementation | `@tlockney/ganymede-device` (shared with the plugin) | The browser-fallback handlers and the inline click-through prompts. Reused by a later JupyterLab labextension. |
 | Support matrix | `@tlockney/ganymede-device` | One table of every method × (on-device, remote in app, browser), the source for both `has()` defaults and the docs. |
@@ -528,13 +528,17 @@ Settled by 2026-11-01: the package lives in its own repo,
 Swift `DeviceBridge` beside it; and `device` is a global, installed by
 cdp-kernel's `preload` hook (cdp-kernel#384).
 
-## Where things stand (2026-11-09)
+## Where things stand (updated 2026-11-29)
 
-The device API lives in its own repo, `tlockney/ganymede-device`: not
-Ganymede (the Rust core never sees a device call) and not cdp-kernel (a
-general kernel; it only gets generic hooks). Its two ends, the TS package
-and the Swift package, share the message format, the support matrix and
-the tests.
+Originally built in `tlockney/ganymede-device`, the package moved into
+`tlockney/ganymede-ui` under `packages/device/` with its history
+(`ganymede-ui#560`): not Ganymede (the Rust core never sees a device call)
+and not cdp-kernel (a general kernel; it only gets generic hooks). Its two
+ends, the TS package and the Swift package, share the message format, the
+support matrix and the tests. On 2026-11-20 (`tlockney/ganymede#646`),
+interactive in-app notebooks were settled on WebKit's Worker (no embedded
+V8), while headless runs (Share Sheet, Shortcuts script runner, Widgets)
+shipped experimentally in `ganymede-ui` on JavaScriptCore.
 
 Done:
 
@@ -631,8 +635,10 @@ Done:
 
 Next:
 
-1. Try Phase 1's calls in the Mac and iPad apps, including that an
-   interrupt closes a dialog or picker (#21).
-2. Publish the TS package and tag the Swift package (#24).
-3. The `ui.*` dialogs in a browser (#26).
-4. Phase 2 (#57), Phase 3 (#68) and Phase 4 (#69).
+1. Shared named `device.secrets` implementation ([secrets.md](secrets.md),
+   tracked under `ganymede-ui#570`).
+2. Browser `ui.*` dialogs (`#26`).
+3. Remaining Phase 4 polish for experimental Share Sheet, Shortcuts
+   script runner and Widgets (`ganymede-ui#571`, `#437`, `#446`, `#476`,
+   `#494`).
+4. Separate npm/SwiftPM publishing remains deferred (`ganymede-ui#567`).

@@ -178,7 +178,10 @@ Settings > Remotes.
   Terminal Panel.
   Run All is only in Run's menu, so the two can't be mistaken for
   each other. New Notebook isn't a toolbar button: File > New Notebook
-  (⌘N) makes one in the window's folder, as the sidebar's menu does.
+  (⌘N) makes one in the window's folder, as the sidebar's menu does; the
+  tab strip's `+` button opens a menu (`New Notebook Tab`,
+  `New DuckDB Console`, `New Terminal Tab`, and connected machines) where
+  `New Notebook Tab` opens a new tab on the folder's start screen.
   Everything in these menus is also in the menu bar.
 
 - The Cell menu runs, runs with parameters, inserts, moves and deletes
@@ -312,11 +315,13 @@ a notebook.
 
 A slim bar under the page in a Mac notebook window shows the notebook's
 save state on the left — `Saved on This Mac` (or the machine's name),
-`Edited`, or `Locked: changed on disk` — and the running kernel's
-package and version (`cdp-kernel 0.16.0 · node 24.11.0`) and memory
+`Edited`, `Locked: changed on disk`, `Save needs attention`, or
+`Read-only` — and the running kernel's
+package and version (`cdp-kernel 0.17.0 · node 24.11.0`) and memory
 usage on the right when available. View > Show Status Bar (`⌘/`) toggles
-it and remembers your choice across launches. Consoles, folders, data
-files and machine windows leave the bar empty so switching tabs keeps the
+it and remembers your choice across launches. Tabs without an open
+notebook — consoles, folders, data files, and a machine tab with no
+notebook open — leave the bar empty so switching tabs keeps the
 page at one height.
 
 ### Filling the window
@@ -786,10 +791,11 @@ and lists the kernels installed there. Remotes keeps a list of remotes:
 Jupyter or Ganymede servers, SSH hosts, or both; tokens are kept in the
 keychain. Agent turns the optional agent on and picks its provider, model
 and API key, with a test. Shortcuts lists the notebook's keyboard
-shortcuts and rebinds them.
-
-Developer settings stay hidden until General's **Show Developer
-Settings** is on ([Developer settings](#developer-settings)).
+shortcuts and rebinds them. Device lists and revokes per-notebook
+[device API](device.md) permissions, granted folders and Shortcuts, and
+controls the experimental Share Sheet, Shortcuts script runner and
+Notebook Widgets toggles. Developer settings stay hidden until General's
+**Show Developer Settings** is on ([Developer settings](#developer-settings)).
 
 #### Shared `ganymede.toml` settings
 
@@ -985,11 +991,13 @@ Terminals and text files cover the screen.
 ### On both
 
 - **Settings** (the gear button, ⌘, with a keyboard, or Settings in the ⋯
-  menu) is one screen: where kernels run, the remotes, the SSH key, the
-  optional agent (on or off, provider, model, API key and a test), and,
-  with a keyboard attached, the notebook's keyboard shortcuts, listed and
-  rebound in place. The API key goes to the Keychain. The page's own
-  Settings, Keyboard Shortcuts and Connect open this screen.
+  menu) is one screen: where kernels run, the remotes, the SSH key,
+  Appearance (code and Markdown fonts), the optional agent (on or off,
+  provider, model, API key and a test), Device permissions and switches,
+  Spotlight indexing, Link Folders, crash reports, Help, and, with a
+  keyboard attached, the notebook's keyboard shortcuts, listed and rebound
+  in place. The API key goes to the Keychain. The page's own Settings,
+  Keyboard Shortcuts and Connect open this screen.
 - **Links**: other apps can open a notebook with a `ganymede://open`
   link, in the folder Ganymede has open or one you granted in
   Settings › Link Folders; see [Links](#links).
@@ -1185,7 +1193,7 @@ with only SSH stays in Settings for shells.
   machine's editor (Settings > Remotes, Edit), turns it on for that
   machine, and it applies to that machine's windows opened after the
   change. With it on, a cell on the machine's kernels may call the
-  remote methods ([Device API](device.md#from-a-machines-kernel)),
+  remote methods ([Device API](device.md#from-a-connected-machine)),
   answered by this device: every dialog it raises says where the cell
   runs ("A cell on m4mini asks to use this device."), a picker, share,
   save or preview asks first with Continue and Cancel ("A cell on
@@ -1206,9 +1214,9 @@ with only SSH stays in Settings for shells.
 - **Notebook Access** works in a machine's window and edits that machine's
   settings: the grant's paths and defaults are the machine's API paths and
   its `[host]` defaults, and nothing on this Mac changes. Any machine
-  running Ganymede v0.15.0 or later serves a notebook's grants already;
-  what it needs is an app whose bundled server forwards
-  `api/host/grants` to it, which ganymede#973 adds. A machine's window
+  running Ganymede v0.15.0 or later serves a notebook's grants already,
+  and this app's server forwards `api/host/grants` to it from Ganymede
+  v0.18.0 on (`ganymede#973`). A machine's window
   dims Notebook Access while the app checks the open notebook's grant, and
   keeps it dimmed if the check fails. The exception is an app whose server
   has no such route: it answers 404, Notebook Access stays available, and
@@ -1380,11 +1388,16 @@ It works offline, and a browser keeps it after the first load.
 
 What it checks against: the ES libraries and what a cell in a Worker
 reaches for (`console`, timers, `fetch`, `URL` and so on), and `jupyter`'s
-own types. The DOM's types aren't loaded, since cells run in a Worker. An
-imported package is `any`: its types aren't fetched. TypeScript 6 is the
-last version that runs in a web page, so syntax or library types newer
-than it are unknown here, while the Mac's Node kernels may use a newer
-TypeScript.
+own types. The DOM's types aren't loaded, since cells run in a Worker. For
+imported packages (`npm:`, `jsr:`, bare CDN names and HTTP(S) URLs),
+cdp-kernel 0.17.0's language Worker fetches declaration files over HTTP
+(from `esm.sh`'s `X-TypeScript-Types` header, direct TypeScript URLs, or
+the package's `package.json` on the CDN) and caches them in IndexedDB
+(`cdp-kernel-types-v1`) so previously fetched packages stay typed offline;
+if a package has no types or fetching fails, it falls back silently to
+`any`. TypeScript 6 is the last version that runs in a web page, so syntax
+or library types newer than it are unknown here, while the Mac's Node
+kernels may use a newer TypeScript.
 
 ## Live Markdown preview
 

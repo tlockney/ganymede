@@ -1,8 +1,15 @@
 # Connected machines
 
 > [!NOTE]
-> Design note: not built yet. Tracked in
-> [#697](https://github.com/tlockney/ganymede-ui/issues/697).
+> Design record tracked in
+> [#697](https://github.com/tlockney/ganymede-ui/issues/697). Steps 1–5
+> (open rooms list, `/machines/{id}/` mount, Mac/iPad/iPhone places and
+> machine windows, Journals tab, live Journal view, machine terminals and
+> text editor, Notebook Access forwarding via `ganymede#973`, opt-in
+> `device` bridge, per-remote start folder, and This Mac verification)
+> have shipped through `v0.19.0`; step 6 (pairing, synced list, Bonjour,
+> relay) remains open. For current user documentation, see
+> [docs/apps.md](../apps.md#connected-machines).
 
 The apps should be one app that works on this device's notebooks and on
 another machine's, side by side, as Juno and Juno Connect would be if they

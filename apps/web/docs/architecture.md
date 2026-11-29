@@ -462,11 +462,13 @@ settings button, or a `ganymede:show-settings` window event).
   with a sandbox CSP (since 0.6.0, ganymede#298), so the file runs on an
   opaque origin.
   The Settings sheet then shows no "Remember" choice.
-- The iPad and iPhone apps edit the same settings on their own Settings
-  screen (ganymede-ui#210): the app calls `window.ganymede.call`
-  (`src/lib/native-agent.ts`) to read and save them, list a provider's
-  models and run Test, and writes the key to the Keychain item the page
-  reads. The page's Settings sheet stays for the browser and the Mac.
+- The Mac, iPad and iPhone apps edit the same settings in their native
+  Settings (`SettingsWindow.swift` on the Mac, `SettingsScreen.swift` on
+  iPad and iPhone; ganymede-ui#210, #332): the app calls
+  `window.ganymede.call` (`src/lib/native-agent.ts`) to read and save
+  them, list a provider's models and run Test, and writes the key to the
+  Keychain item the page reads. The page's Settings sheet stays for the
+  browser.
 
 - `models.ts` builds pi-ai's models for the chosen provider: Anthropic,
   OpenAI, Google, or a local OpenAI-compatible server (Ollama, LM Studio).
@@ -501,15 +503,18 @@ own process and shows this web app in a `WKWebView`:
 - The Mac app imports the `org.jupyter.ipynb` type (`.ipynb`, conforming
   to `public.json`) and declares it as a document type it edits, so the
   Finder offers it under Open With and it can be the default app for
-  notebooks (Ganymede > Make Default App for Notebooks). Notebook windows
-  are a `WindowGroup(for: WindowTarget.self)`: File > Open… and Open
-  Folder… open a window per target, or bring the one already showing it to
-  the front. Files opened from the Finder come to the app delegate's
-  `application(_:open:)`, which queues them in `OpenRequests`; the first
-  notebook window to see the queue takes it. The window the app opened on
-  nothing at launch shows the first file, and the others open with
-  `openWindow(value:)`, which brings forward a window already showing one.
-  With no notebook window open, each file gets a new one.
+  notebooks (Ganymede > Make Default App for Notebooks). Workspace windows
+  are a `WindowGroup(id: WorkspaceTabs.sceneID, for: WindowTarget.self)`,
+  each hosting an ordered list of tabs in a custom tab strip directly
+  below the toolbar (`Tabs/WorkspaceTabStore.swift`,
+  `WorkspaceTabStrip.swift`, `TabDragCoordinator.swift`,
+  `TabOverviewOverlay.swift`; #904, #905): notebooks, consoles, folders,
+  connected machines, text editors and standalone terminals live as tabs
+  in one workspace window, with live web views and shells moving across
+  windows intact on drag-detach, dock, `Move Tab to New Window` and
+  `Merge All Windows`. Files opened from the Finder come to the app
+  delegate's `application(_:open:)`, which queues them in `OpenRequests`;
+  opening an already-open notebook focuses its tab.
 - Two sandboxed app extensions give notebooks a Quick Look preview and a
   Finder thumbnail (`apple/Sources/QuickLook`). The preview shows
   `preview.html`, a page of its own (`vite build --mode quicklook`, about
@@ -520,17 +525,17 @@ own process and shows this web app in a `WKWebView`:
   Content-Security-Policy loads nothing from the network. The thumbnail
   draws the first headings, code, and outputs (or the first PNG or JPEG)
   natively from the JSON, which is quicker than starting a web view.
-- A notebook window acts as a document window (`DocumentWindow.swift`).
+- A notebook tab acts as a document (`DocumentWindow.swift`).
   The page posts `{ path, dirty }` to the `document` message handler
   (`src/lib/native.ts`) whenever the open notebook or its unsaved state
-  changes. The window's `PageDocument` sets the proxy icon
-  (`representedURL`) and the edited dot (`isDocumentEdited`), and adds the
-  file to Open Recent (`NSDocumentController`). File > Save, and the Save /
-  Don't Save prompts on close and quit, call `window.ganymede.save()` in
-  the page with `callAsyncJavaScript`. That save returns whether the
-  notebook was saved, so a failed save keeps the window open. The close
-  prompt comes from a stand-in window delegate that forwards everything
-  else to SwiftUI's.
+  changes. Each tab keeps its own `PageDocument` (so background tabs stay
+  tracked for quit confirmation while the active tab drives the window's
+  proxy icon, edited dot, and `NSDocumentController` Open Recent). File >
+  Save, and the Save / Don't Save prompts on close and quit, call
+  `window.ganymede.save()` in the page with `callAsyncJavaScript`. That
+  save returns whether the notebook was saved, so a failed save keeps the
+  tab or window open. The close prompt comes from a stand-in window
+  delegate that forwards everything else to SwiftUI's.
 - Native chrome (#205): loaded with `chrome=native`, the page shows only
   the notebook, with no sidebar or toolbar, so the app can draw its own.
   The page posts its `PageState` (open path, unsaved edits, kernel and its
@@ -539,18 +544,31 @@ own process and shows this web app in a `WKWebView`:
   `window.ganymede.command(id, arg)`: the page's own (`PAGE_COMMANDS` in
   `src/lib/native.ts`: open, new-notebook, run, interrupt, cell-type, …)
   or any notebook command by its id in the shortcuts table. In the app,
-  `PageModel` (`WebView.swift`) holds the state and runs the commands, and
-  `PageCommand` builds the script with its arguments JSON-encoded. The Mac
-  app loads every window this way (#206, #207): its sidebar reads the
-  folder from disk with `FileManager`, not the contents API, since its
-  server is rooted at `/` on the same machine, and its toolbar and Cell
-  and Kernel menus run the page's commands. The iPad (#208) and iPhone
-  (#209) load it this way too, with sidebar paths relative to the notebook
-  folder, where their server is rooted. The iPhone's root screen is that
-  folder list and the notebook is pushed onto it; its page lives in a
-  `WebViewStore`, which keeps the `WKWebView` and its coordinator while
-  the list shows, so going back doesn't reload the page and the list can
-  run the page's commands.
+  `PageModel` (`PageModel.swift`, one per tab on the Mac) holds the state
+  and runs the commands, and `PageCommand` builds the script with its
+  arguments JSON-encoded. The Mac app loads every window this way (#206,
+  #207): its floating sidebar (`NativeChrome.swift`, `NavigatorSidebar.swift`,
+  `NavigatorTab.swift`) reads the folder from disk with `FileManager` (or
+  through a connected machine's mount), and its toolbar, `StatusBar.swift`
+  (#882), `Inspector.swift` and Cell/Kernel menus drive the active tab's
+  page. The iPad (#208, #914) and iPhone (#209, #915) load it this way
+  too, with sidebar paths relative to the notebook folder, where their
+  server is rooted. The iPhone's root screen is that folder list and the
+  notebook is pushed onto it; its page lives in a `WebViewStore`, which
+  keeps the `WKWebView` and its coordinator while the list shows, so going
+  back doesn't reload the page and the list can run the page's commands.
+- Shared Mac config, background server and menu bar: `SharedConfig.swift`
+  reads and patches `ganymede.toml` through `ganymede_config_read` /
+  `ganymede_config_set` (#902) for settings shared with `ganymede serve`
+  (MCP, `[tailscale] allow`, `[host] read`), never writing tokens to disk.
+  `BackgroundServer.swift` registers an optional macOS LaunchAgent
+  (`com.ganymede-server.Ganymede.server`) via `SMAppService` (#912), and
+  when verified (`BackgroundServerRouting.swift`, `ThisMacVerifier`),
+  local notebooks route through the background server while
+  `KernelProviderClient.swift` registers the app's in-app TypeScript
+  kernel over its Unix provider socket (#951, #954). `MenuBar.swift`
+  provides the macOS `MenuBarExtra` with server status, running kernel
+  controls and recent executions (#933, #955).
 
 - `WebView.swift` handles what a browser would: links to other hosts open
   in the default browser, downloads ask where to save (the share sheet on
@@ -641,8 +659,10 @@ the page's: renames and a notebook's declared capabilities, for the
 ledger (`kernelRelay`), and the remote `device` subset for server kernels'
 comm.
 
-A native on-device kernel, cdp-kernel running in the app's process instead
-of the web view, is planned and not started.
+The in-app TypeScript kernel stays on WebKit's Worker (the ganymede#646
+engine decision, 2026-11-20); the apps link no V8. Experimental headless
+runners (Share Sheet, Shortcuts' Run Script on Device, and Widgets) use
+JavaScriptCore (`apple/Sources/Ganymede/Runner/`).
 
 `Terminal/` holds the built-in terminal's pieces (#117): `TerminalSurface`,
 a SwiftUI view over [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)'s
@@ -665,9 +685,10 @@ so there `SSHTerminalTransport` speaks SSH in the app with Apple's
 [swift-nio-ssh](https://github.com/apple/swift-nio-ssh): a pseudo-terminal
 and shell on one session channel, signed in with the app's ed25519 key
 (`SSHKey.swift`, in the keychain), and host keys trusted on first use per
-remote (`HostKeyStore`). On iPad a terminal is its own scene
-(`WindowGroup(for: TerminalRequest.self)`); SwiftTerm's key row gives Esc,
-Ctrl, Tab and arrows on the software keyboard.
+remote (`HostKeyStore`). On iPad, terminals open in a bottom panel under the
+notebook (`IPadPanel.swift`, using the same `PanelController`) or as a
+standalone scene (`WindowGroup(for: TerminalRequest.self)`); SwiftTerm's
+key row gives Esc, Ctrl, Tab and arrows on the software keyboard.
 
 `Editor/` is the text editor (#122). In the apps the page registers no
 editor of its own: its sidebar enables files that aren't notebooks when
@@ -694,8 +715,16 @@ gutter inside the text view on iOS.
 
 ## Tests
 
-Unit tests (Vitest, jsdom) sit next to the code as `*.test.ts(x)`. The
-Playwright suite in `e2e/` runs the built app against a real
-`ganymede serve` with cdp-kernel's `cdp-node` kernelspec, and no Python.
-Swift tests are in `apple/Tests/`. See the [README](../README.md#run) for
-the commands.
+Unit tests (Vitest, jsdom) sit next to the code as `*.test.ts(x)`, and
+`packages/device` has its own TypeScript unit/browser tests and Swift
+`DeviceBridge` tests (`swift test`). The Playwright suite in `e2e/` runs
+the built app against a real `ganymede serve` with cdp-kernel's `cdp-node`
+kernelspec, and no Python: `npm run e2e` runs Chromium in PR CI, and
+`npm run e2e:webkit` runs desktop WebKit plus iPad and iPhone viewports
+(`.github/workflows/e2e-webkit.yml`, #918). Swift unit tests live in
+`apple/Tests/GanymedeTests/`, and native XCUITest suites
+(`GanymedeUITests` on macOS, `GanymedeUITests-iOS` on iPad and iPhone
+Simulators) plus automated dark/light Fremont Bridge screenshot capture
+live in `apple/Tests/GanymedeUITests/` (`.github/workflows/ui-tests.yml`,
+#919). See [CONTRIBUTING.md](../CONTRIBUTING.md) and
+[apple/README.md](../apple/README.md#build) for the commands.

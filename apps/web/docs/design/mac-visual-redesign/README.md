@@ -1,10 +1,10 @@
 # Mac app visual redesign: mockups and how they got here
 
 > [!NOTE]
-> Design reference, kept for later (#893). The work is tracked in
-> [#844](https://github.com/tlockney/ganymede-ui/issues/844); the table
-> at the end says which steps are in the app. Where the app and the
-> **Chosen** boards differ, the boards are the target.
+> Design reference and history (#893), tracked in
+> [#844](https://github.com/tlockney/ganymede-ui/issues/844). Steps 1–7
+> and the README screenshot refresh shipped in `v0.19.0`; the table at the
+> end records each step's issues and pull requests.
 
 These are the boards from the design canvas made on 2026-11-26 and
 2026-11-27 (a private claude.ai design canvas, "Mac app visual
@@ -14,7 +14,7 @@ runtime to render, so use the images.
 
 ## Why: v0.17.1
 
-![Ganymede for Mac, today: v0.17.1 and what reads as bland](boards/Main.png)
+![Ganymede for Mac in v0.17.1 (before the redesign) and what read as bland](boards/Main.png)
 
 Thomas, on v0.17.1: the notebook UI is "bland and boring", doesn't feel
 native, "everything feels compressed or squashed", and the tabs don't
@@ -153,20 +153,20 @@ The steps of #844, and where each stands. Thomas, 2026-11-27: visual
 consistency and a clear visual identity are the point of this work, so the
 toolbar follow-up and the tabs come before the status bar.
 
-| Step                             | Issue                                                      | State                                                                                               |
-| -------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| 1. Color tokens                  | [#845](https://github.com/tlockney/ganymede-ui/issues/845) | Merged (#847)                                                                                       |
-| 2. Cell chrome                   | [#852](https://github.com/tlockney/ganymede-ui/issues/852) | Merged (#863); falls short of the board: [#897](https://github.com/tlockney/ganymede-ui/issues/897) |
-| 3. Mac toolbar                   | [#867](https://github.com/tlockney/ganymede-ui/issues/867) | Merged (#870); falls short of the board: [#892](https://github.com/tlockney/ganymede-ui/issues/892) |
-| 4a. Mac sidebar                  | [#873](https://github.com/tlockney/ganymede-ui/issues/873) | Merged (#876); falls short of the board: [#896](https://github.com/tlockney/ganymede-ui/issues/896) |
-| 4b. Find tab                     | [#879](https://github.com/tlockney/ganymede-ui/issues/879) | Merged (#881)                                                                                       |
-| 3b. Toolbar to match the board   | [#892](https://github.com/tlockney/ganymede-ui/issues/892) | Next                                                                                                |
-| 6. Tabs (spike)                  | not filed yet                                              | After [#892](https://github.com/tlockney/ganymede-ui/issues/892)                                    |
-| 2b. Page type and selection ring | [#897](https://github.com/tlockney/ganymede-ui/issues/897) | After the tabs                                                                                      |
-| 4c. Sidebar float, tint, badges  | [#896](https://github.com/tlockney/ganymede-ui/issues/896) | After the tabs                                                                                      |
-| 5. Status bar                    | [#882](https://github.com/tlockney/ganymede-ui/issues/882) | After the tabs                                                                                      |
-| 7. iPad and iPhone               | not filed yet                                              | Later                                                                                               |
-| 8. Docs and screenshots          | not filed yet                                              | Last                                                                                                |
+| Step                             | Issue                                                                                                                                                                              | State                                                                                                                                |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 1. Color tokens                  | [#845](https://github.com/tlockney/ganymede-ui/issues/845)                                                                                                                         | Shipped in `v0.19.0` (#847)                                                                                                          |
+| 2. Cell chrome                   | [#852](https://github.com/tlockney/ganymede-ui/issues/852)                                                                                                                         | Shipped in `v0.19.0` (#863); follow-ups #897 (#908) and recessed output well #960 (#961)                                             |
+| 3. Mac toolbar                   | [#867](https://github.com/tlockney/ganymede-ui/issues/867)                                                                                                                         | Shipped in `v0.19.0` (#870); mockup parity #892 (#901)                                                                               |
+| 4a. Mac sidebar                  | [#873](https://github.com/tlockney/ganymede-ui/issues/873)                                                                                                                         | Shipped in `v0.19.0` (#876); float, light tint and contrast #896/#878 (#910)                                                         |
+| 4b. Find tab                     | [#879](https://github.com/tlockney/ganymede-ui/issues/879)                                                                                                                         | Shipped in `v0.19.0` (#881); AppKit FindField #890 (#911)                                                                            |
+| 3b. Toolbar to match the board   | [#892](https://github.com/tlockney/ganymede-ui/issues/892)                                                                                                                         | Shipped in `v0.19.0` (#901)                                                                                                          |
+| 6. Custom Mac tabs               | [#903](https://github.com/tlockney/ganymede-ui/issues/903), [#904](https://github.com/tlockney/ganymede-ui/issues/904), [#905](https://github.com/tlockney/ganymede-ui/issues/905) | Shipped in `v0.19.0` (spike #909, unified per-tab store #939, graduation and window-tab parity #965)                                 |
+| 2b. Page type and selection ring | [#897](https://github.com/tlockney/ganymede-ui/issues/897)                                                                                                                         | Shipped in `v0.19.0` (#908)                                                                                                          |
+| 4c. Sidebar float, tint, badges  | [#896](https://github.com/tlockney/ganymede-ui/issues/896)                                                                                                                         | Shipped in `v0.19.0` (#910)                                                                                                          |
+| 5. Status bar                    | [#882](https://github.com/tlockney/ganymede-ui/issues/882)                                                                                                                         | Shipped in `v0.19.0` (#906)                                                                                                          |
+| 7. iPad and iPhone               | [#913](https://github.com/tlockney/ganymede-ui/issues/913), [#914](https://github.com/tlockney/ganymede-ui/issues/914), [#915](https://github.com/tlockney/ganymede-ui/issues/915) | Shipped in `v0.19.0` (shared touch bridge #916, iPad #929, iPhone #942)                                                              |
+| 8. Docs and screenshots          | [#919](https://github.com/tlockney/ganymede-ui/issues/919), [ganymede#1033](https://github.com/tlockney/ganymede/issues/1033)                                                      | README screenshots refreshed in `v0.19.0` (#978) and XCUITest capture added (#977, #985–#987); Ganymede site sync in `ganymede#1033` |
 
 The acceptance check for #844: on a Mac, in dark and light mode, the
 Fremont Bridge journal (`2026-11-09-fremont-bridge.ipynb`) looks like the
