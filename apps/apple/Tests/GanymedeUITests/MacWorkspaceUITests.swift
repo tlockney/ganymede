@@ -21,17 +21,13 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         waitUntil(timeout: 10) { elements("workspace-tab").count == 2 }
         let sidebar = element("folder-sidebar")
         waitFor(sidebar, timeout: 10)
-        let betaRow = sidebar.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == 'beta.ipynb' OR value == 'beta.ipynb' OR title == 'beta.ipynb'"))
-            .firstMatch
+        let betaRow = sidebarRow("beta.ipynb", in: sidebar)
         waitFor(betaRow, timeout: 10)
         betaRow.click()
         waitForTextInWebView("beta-ready", timeout: 25)
 
         // Open a text file from the sidebar -> opens as a tab.
-        let notesRow = sidebar.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == 'notes.txt' OR value == 'notes.txt' OR title == 'notes.txt'"))
-            .firstMatch
+        let notesRow = sidebarRow("notes.txt", in: sidebar)
         waitFor(notesRow, timeout: 10)
         notesRow.click()
         waitFor(app.textViews.firstMatch, timeout: 10)
@@ -45,9 +41,7 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         waitUntil(timeout: 10) { elements("workspace-tab").count == 4 }
 
         // Clicking an already-open notebook focuses its existing tab instead of duplicating (#904).
-        let alphaRow = sidebar.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == 'alpha.ipynb' OR value == 'alpha.ipynb' OR title == 'alpha.ipynb'"))
-            .firstMatch
+        let alphaRow = sidebarRow("alpha.ipynb", in: sidebar)
         waitFor(alphaRow, timeout: 10)
         alphaRow.click()
         waitForTextInWebView("alpha-ready", timeout: 20)
@@ -151,17 +145,14 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         waitForTextInWebView("first-doc", timeout: 25)
 
         // Locate our built Ganymede.app bundle and ask LaunchServices / open to deliver second.ipynb (#216 / #228).
-        let testBundle = Bundle(for: MacWorkspaceUITests.self).bundleURL
-        let builtApp = testBundle.deletingLastPathComponent().appendingPathComponent("Ganymede.app")
-        if FileManager.default.fileExists(atPath: builtApp.path) {
-            let openProc = Process()
-            openProc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            openProc.arguments = ["-a", builtApp.path, second.path]
-            try openProc.run()
-            openProc.waitUntilExit()
-            XCTAssertEqual(openProc.terminationStatus, 0)
-            waitUntil(timeout: 15) { elements("workspace-tab").count >= 2 || app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'second-doc'")).firstMatch.exists }
-        }
+        let builtApp = try XCTUnwrap(Self.builtAppURL(), "Could not locate built Ganymede.app")
+        let openProc = Process()
+        openProc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        openProc.arguments = ["-a", builtApp.path, second.path]
+        try openProc.run()
+        openProc.waitUntilExit()
+        XCTAssertEqual(openProc.terminationStatus, 0)
+        waitUntil(timeout: 15) { elements("workspace-tab").count >= 2 || app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'second-doc'")).firstMatch.exists }
     }
 }
 #endif

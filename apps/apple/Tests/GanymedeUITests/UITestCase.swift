@@ -93,6 +93,29 @@ class GanymedeUITestCase: XCTestCase {
         app.descendants(matching: .any).matching(identifier: identifier)
     }
 
+    nonisolated static func builtAppURL() -> URL? {
+        var dir = Bundle(for: GanymedeUITestCase.self).bundleURL
+        while dir.path != "/" {
+            dir = dir.deletingLastPathComponent()
+            let candidate = dir.appendingPathComponent("Ganymede.app")
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    func sidebarRow(_ name: String, in container: XCUIElement? = nil) -> XCUIElement {
+        let stem = name.hasSuffix(".ipynb") ? String(name.dropLast(6)) : name
+        let root = container ?? app!
+        return root.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "label == %@ OR label == %@ OR value == %@ OR value == %@ OR title == %@ OR title == %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@",
+                name, stem, name, stem, name, stem, "\(name),", "\(stem),"
+            )
+        ).firstMatch
+    }
+
     @discardableResult
     func waitFor(_ element: XCUIElement, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         XCTAssertTrue(
@@ -410,10 +433,11 @@ final class TestGanymedeServer {
            FileManager.default.isExecutableFile(atPath: explicit) {
             return URL(fileURLWithPath: explicit)
         }
-        let bundleURL = Bundle(for: GanymedeUITestCase.self).bundleURL
-        let candidates = [
-            bundleURL.deletingLastPathComponent().appendingPathComponent("Ganymede.app/Contents/Helpers/ganymede"),
-            bundleURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Ganymede.app/Contents/Helpers/ganymede"),
+        var candidates: [URL] = []
+        if let builtApp = GanymedeUITestCase.builtAppURL() {
+            candidates.append(builtApp.appendingPathComponent("Contents/Helpers/ganymede"))
+        }
+        candidates += [
             FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/ganymede"),
             URL(fileURLWithPath: "/opt/homebrew/bin/ganymede"),
             URL(fileURLWithPath: "/usr/local/bin/ganymede"),

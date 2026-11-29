@@ -58,7 +58,7 @@ print(found[-1]["udid"])' "$regex"
 
 find_cli() {
   if [ -n "${UITEST_GAN_CLI:-}" ] && [ -x "${UITEST_GAN_CLI}" ]; then
-    echo "$UITEST_GAN_CLI"
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$UITEST_GAN_CLI"
     return
   fi
   for c in \
@@ -67,7 +67,7 @@ find_cli() {
     "$(command -v ganymede 2>/dev/null || true)" \
     "$HOME/.local/bin/ganymede"; do
     if [ -n "$c" ] && [ -x "$c" ]; then
-      echo "$c"
+      python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$c"
       return
     fi
   done

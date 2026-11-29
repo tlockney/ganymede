@@ -123,7 +123,7 @@ jobs:
         env:
           DERIVED_DATA: apple/build/DerivedData
           UITEST_RESULT_DIR: apple/build/uitest-results
-          UITEST_GAN_CLI: apple/build/cli/ganymede
+          UITEST_GAN_CLI: ${{ github.workspace }}/apple/build/cli/ganymede
         run: apple/scripts/run-uitests.sh "${{ inputs.platform || 'all' }}"
 
       - name: Capture Fremont Bridge screenshots

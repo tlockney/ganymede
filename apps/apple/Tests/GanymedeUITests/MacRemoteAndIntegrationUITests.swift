@@ -76,16 +76,11 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         machineChoice.click()
 
         // Machine window opens; wait for sidebar to list remote notebooks.
-        waitUntil(timeout: 20) {
-            app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label == 'device-check.ipynb' OR value == 'device-check.ipynb' OR title == 'device-check.ipynb'"))
-                .firstMatch.exists
-        }
+        let deviceRow = sidebarRow("device-check.ipynb")
+        waitFor(deviceRow, timeout: 20)
 
         // Open device-check.ipynb on the machine while device permission is off by default (#877).
-        app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == 'device-check.ipynb' OR value == 'device-check.ipynb' OR title == 'device-check.ipynb'"))
-            .firstMatch.click()
+        deviceRow.click()
         waitForNotebookOpen(timeout: 25)
         element("run-button").click()
         waitForTextInWebView("DEVICE_ERR:unavailable", timeout: 25)
@@ -112,9 +107,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         }
 
         // Open links.ipynb and verify ganymede://open, ganymede://run refusal, and ../ refusal (#868).
-        app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == 'links' OR label == 'links.ipynb' OR value == 'links' OR title == 'links'"))
-            .firstMatch.click()
+        sidebarRow("links.ipynb").click()
         waitForNotebookOpen(timeout: 20)
         waitForTextInWebView("jupyter.display", timeout: 20)
         element("run-button").click()
@@ -154,22 +147,23 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         // Also test SSH-only remote + menu bar later, or close Settings cleanly first.
         settingsWin.buttons[XCUIIdentifierCloseWindow].firstMatch.click()
 
-        // Reopen a fresh machine window via PlaceMenu so usesDevice applies (#877):
-        // close the existing machine window first so PlaceMenu opens a brand-new
-        // WebView configured with `usesDevice = true`.
+        // Reopen a fresh machine tab/window via PlaceMenu so usesDevice applies (#877):
+        // close the existing machine tab (or detached window) first so PlaceMenu opens
+        // a brand-new WebView configured with `usesDevice = true`.
         if app.windows.count > 1 {
-            app.windows.firstMatch.click()
             app.typeKey("w", modifierFlags: [.command, .shift])
+        } else if elements("workspace-tab").count > 1 {
+            app.typeKey("w", modifierFlags: .command)
         }
-        element("place-menu").click()
+        let placeMenuAfterClose = element("place-menu")
+        waitFor(placeMenuAfterClose, timeout: 10)
+        placeMenuAfterClose.click()
         let newPlaceWin = app.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
         waitFor(newPlaceWin, timeout: 5)
         newPlaceWin.click()
 
-        // Ensure we open device-check.ipynb in a fresh machine window (close old machine window or use File > New Window).
-        let devRow = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == 'device-check.ipynb' OR value == 'device-check.ipynb' OR title == 'device-check.ipynb'"))
-            .firstMatch
+        // Ensure we open device-check.ipynb in the fresh machine tab/window.
+        let devRow = sidebarRow("device-check.ipynb")
         waitFor(devRow, timeout: 15)
         devRow.click()
         waitForNotebookOpen(timeout: 20)

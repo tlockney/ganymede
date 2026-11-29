@@ -80,6 +80,7 @@ struct RemotesView<Extra: View>: View {
                 Image(systemName: "minus.circle")
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("Remove \(remote.title)")
             .help("Remove \(remote.title)")
             #endif
         }

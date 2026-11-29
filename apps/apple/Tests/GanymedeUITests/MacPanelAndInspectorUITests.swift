@@ -118,7 +118,10 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
 
         let tabPicker = element("inspector-tab-picker")
         waitFor(tabPicker, timeout: 5)
-        tabPicker.buttons["Variables"].firstMatch.click()
+        tabPicker.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == 'Variables' OR title == 'Variables'"))
+            .firstMatch
+            .click()
         waitUntil(timeout: 10) {
             inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'answer'")).firstMatch.exists
         }

@@ -436,6 +436,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 SpotlightSettings.shared.syncIfStale()
             }
         }
+        if UITestHarness.isActive {
+            Task { @MainActor in
+                // Under `-ApplePersistenceIgnoreState YES` (set by XCUITest), SwiftUI
+                // does not open a default window for a typed `WindowGroup`. Wait
+                // briefly for `NewCommands` to register `openByID`, then open one.
+                for _ in 0..<200 {
+                    if WorkspaceTabs.anyOpen || !AppModel.shared.openRequests.pending.isEmpty {
+                        return
+                    }
+                    if let openByID = WorkspaceTabs.openByID {
+                        NSApp.activate()
+                        openByID(WorkspaceTabs.sceneID)
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 10_000_000)
+                }
+            }
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(didBecomeActive(_:)),

@@ -454,6 +454,10 @@ struct ContentView: View {
         } else if let size = UITestHarness.takeInitialWindowSize() {
             window.setContentSize(size)
             window.center()
+            DispatchQueue.main.async {
+                window.setContentSize(size)
+                window.center()
+            }
         }
         noteWindow(window)
         // A page already running when the window arrives gets its dot.
