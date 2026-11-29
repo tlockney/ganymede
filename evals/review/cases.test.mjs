@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { assemblePrompt, lensLine, loadCases, selectCases, validateCase } from "./cases.mjs";
+import { assemblePrompt, caseIssues, lensLine, loadCases, selectCases, validateCase } from "./cases.mjs";
 import { parseArgs } from "./run.mjs";
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "cases");
@@ -36,6 +36,48 @@ test("validation names each problem", () => {
   assert.match(validateCase({ ...good(), findings: [] }).join(), /at least one finding/);
   assert.match(validateCase({ ...good(), kind: "clean" }).join(), /no findings/);
   assert.deepEqual(validateCase({ ...good(), kind: "clean", findings: [] }), []);
+  // extraIssues and prBody validation
+  assert.deepEqual(validateCase({ ...good(), extraIssues: [], prBody: "Closes #2" }), []);
+  assert.deepEqual(validateCase({ ...good(), extraIssues: [{ repo: "tlockney/ganymede-ui", number: 399 }], prBody: "Closes #2\n\n## Verification" }), []);
+  assert.match(validateCase({ ...good(), prBody: "   \n" }).join("\n"), /prBody, when given/);
+  assert.match(validateCase({ ...good(), prBody: 42 }).join("\n"), /prBody, when given/);
+  assert.match(validateCase({ ...good(), extraIssues: "nope" }).join("\n"), /extraIssues, when given, must be an array/);
+  const badExtra = validateCase({
+    ...good(),
+    extraIssues: [
+      null,
+      { repo: "other/repo", number: 0 },
+      { repo: "tlockney/ganymede", number: 2 },
+      { repo: "tlockney/ganymede-ui", number: 399 },
+      { repo: "tlockney/ganymede-ui", number: 399 },
+    ],
+  }).join("\n");
+  assert.match(badExtra, /extraIssues\[0\] must be an object/);
+  assert.match(badExtra, /extraIssues\[1\]\.repo must be tlockney/);
+  assert.match(badExtra, /extraIssues\[1\]\.number must be a positive integer/);
+  assert.match(badExtra, /extraIssues\[2\] duplicates tlockney\/ganymede#2/);
+  assert.match(badExtra, /extraIssues\[4\] duplicates tlockney\/ganymede-ui#399/);
+});
+
+test("caseIssues returns the main issue plus deduplicated extraIssues", () => {
+  assert.deepEqual(caseIssues({ repo: "tlockney/ganymede", issue: 2 }), [{ repo: "tlockney/ganymede", number: 2 }]);
+  assert.deepEqual(
+    caseIssues({
+      repo: "tlockney/ganymede-ui",
+      issue: 666,
+      extraIssues: [
+        { repo: "tlockney/ganymede-ui", number: 666 },
+        { repo: "tlockney/ganymede-ui", number: 399 },
+        { repo: "tlockney/ganymede-ui", number: 399 },
+        { repo: "tlockney/ganymede", number: 821 },
+      ],
+    }),
+    [
+      { repo: "tlockney/ganymede-ui", number: 666 },
+      { repo: "tlockney/ganymede-ui", number: 399 },
+      { repo: "tlockney/ganymede", number: 821 },
+    ],
+  );
 });
 
 test("selecting cases by id and wildcard", () => {
@@ -52,6 +94,10 @@ test("the prompt is the file word for word, then only the trailer", () => {
   const got = assemblePrompt(file, t);
   assert.ok(got.startsWith(file), "the prompt text comes first, unchanged");
   assert.equal(got.slice(file.length), "\nREPO: tlockney/ganymede (local clone: /w/x)\nBRANCH: b/1\nISSUE: 7\nDIFF (git diff origin/main...HEAD):\ndiff --git a/f b/f\n+x\n");
+  const withBody = assemblePrompt(file, { ...t, prBody: "Closes #7\n\nTracked on #399." });
+  assert.equal(withBody.slice(file.length), "\nREPO: tlockney/ganymede (local clone: /w/x)\nBRANCH: b/1\nISSUE: 7\nPR_BODY:\nCloses #7\n\nTracked on #399.\nDIFF (git diff origin/main...HEAD):\ndiff --git a/f b/f\n+x\n");
+  const withTrailingNl = assemblePrompt(file, { ...t, prBody: "Closes #7\n\nTracked on #399.\n\n" });
+  assert.equal(withTrailingNl, withBody);
   const lens = assemblePrompt(file, { ...t, lens: "security" });
   assert.equal(lens.slice(file.length), `\n${lensLine("security")}\n` + got.slice(file.length));
   assert.equal(lensLine("concurrency"), "Lens for this run: look hardest at concurrency and lifecycle.");

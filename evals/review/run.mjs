@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assemblePrompt, branchOf, loadCases, selectCases, LENSES } from "./cases.mjs";
+import { assemblePrompt, branchOf, caseIssues, loadCases, selectCases, LENSES } from "./cases.mjs";
 import { evalTimeoutMs, runClaude } from "./claude.mjs";
 import { mcpConfig } from "./issue-mcp.mjs";
 import { judgeReview } from "./judge.mjs";
@@ -103,14 +103,16 @@ export function clearStaleWork(work) {
   }
 }
 
-/** Throws unless `gh` can read each case's issue over REST (the reviews read it through it). */
-export function checkIssues(cases, read = (c) => execFileSync("gh", ["api", `repos/${c.repo}/issues/${c.issue}`], { stdio: "pipe" })) {
+/** Throws unless `gh` can read every allowed issue on each case over REST (the reviews read them through it). */
+export function checkIssues(cases, read = (_c, { repo, number }) => execFileSync("gh", ["api", `repos/${repo}/issues/${number}`], { stdio: "pipe" })) {
   const bad = [];
   for (const c of cases) {
-    try {
-      read(c);
-    } catch (e) {
-      bad.push(`${c.id}: gh api repos/${c.repo}/issues/${c.issue} failed (${String(e.stderr ?? e.message).trim().split("\n")[0]})`);
+    for (const target of caseIssues(c)) {
+      try {
+        read(c, target);
+      } catch (e) {
+        bad.push(`${c.id}: gh api repos/${target.repo}/issues/${target.number} failed (${String(e.stderr ?? e.message).trim().split("\n")[0]})`);
+      }
     }
   }
   if (bad.length) throw new Error(`reviews read the case's issue with gh, which is not working:\n${bad.join("\n")}\nRun gh auth login (or set GH_TOKEN).`);
@@ -204,7 +206,7 @@ export async function runEval(o, { run: runModel, judge, casesDir = path.join(he
               const diff = git(bare, "diff", `${c.base}...${c.head}`);
               const headDate = git(bare, "log", "-1", "--format=%cI", c.head).trim();
               if (!diff.trim()) throw new Error("empty diff");
-              const input = assemblePrompt(promptText, { lens: o.lens, repo: c.repo, clone: dest, branch: branchOf(c), issue: c.issue, diff });
+              const input = assemblePrompt(promptText, { lens: o.lens, repo: c.repo, clone: dest, branch: branchOf(c), issue: c.issue, prBody: c.prBody, diff });
               const args = ["--model", o.model, "--permission-mode", "dontAsk", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcpConfig(c, headDate), "--allowedTools", allowedTools(c).join(","), "--disallowedTools", disallowedTools(deny).join(",")];
               let r;
               for (let attempt = 0; attempt < 2; attempt++) {

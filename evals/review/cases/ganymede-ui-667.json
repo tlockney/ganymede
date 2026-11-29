@@ -1,0 +1,26 @@
+{
+  "id": "ganymede-ui-667",
+  "repo": "tlockney/ganymede-ui",
+  "pr": 667,
+  "issue": 666,
+  "extraIssues": [
+    {
+      "repo": "tlockney/ganymede-ui",
+      "number": 399
+    }
+  ],
+  "base": "2c4f3403d2b209f3940ecdeb86971bf9d9b5d9a9",
+  "head": "94b0b1de8d1395986a6965e682370681238ab9ae",
+  "branch": "claude/project-thread-67h4j3",
+  "kind": "missed",
+  "prBody": "Closes #666\n\n## What changes\n\nSparkle 2 keeps an update it found for the rest of the process. Later checks, scheduled or by hand, show that update again without reading the feed (`SPUUpdater.checkForUpdatesWithDriver` resumes `_resumableUpdate`; a gentle-reminder session stays open behind the toolbar button). An app left running across 0.12.0 and 0.12.1 therefore installed 0.12.0.\n\n- `AppUpdater.checkForUpdates` (menu, Settings › Check Now, toolbar button) now starts a new `SPUStandardUpdaterController` before checking in two cases: when no session is open, and when the open session holds only the toolbar's update, not yet downloaded. A running check, a download, a downloaded update, or a window the person has seen carries on as before. The old updater's KVO observations are invalidated first.\n- The decision is `UpdateCheck.startsFresh`, in UpdateFeed.swift, so the test target builds it without Sparkle.\n- Not fixed (Sparkle has no API for it): with automatic downloads on, an installer already staged for quit still installs the older release. The next check finds the newer one. Details are in the dev log.\n\nNo new dependencies, network surface, or API change. This uses the existing feed, and the public Sparkle API `sessionInProgress`.\n\n## Verification\n\n- [x] Tests: `UpdateCheckTests` (decision table). Without the change, `UpdateCheck` doesn't exist.\n- [ ] By hand: run an older release while two newer ones exist, click Update Available, and check that the newest is offered. This needs a Mac with a release build, so it's tracked on #399.\n- [x] ~~Docs updated~~: docs/apps.md still describes the behavior correctly (a fix to a released feature)\n- [x] New dependencies, advisory ignores, or license exceptions: none\n- [x] Dev-log note: docs/notes/2026-11-17-update-newest-release.md\n- [x] Kind: production\n\nAn independent review ran before the push. It found that the test didn't compile in the test target (AppUpdater.swift isn't in it); this is fixed by moving the decision into UpdateFeed.swift. The dev-log wording findings are also fixed.",
+  "findings": [
+    {
+      "summary": "Issue #666's acceptance item 4 requires a by-hand check that `AppUpdater.checkForUpdates` replaces a held update with a live Sparkle updater (running an older release past two newer ones, clicking Update Available, and seeing the newest), which `UpdateCheckTests` cannot cover. Both PR #667's Verification checklist (`tracked on #399`) and its dev log (`docs/notes/2026-11-17-update-newest-release.md:33`, `checked by hand (ui#399)`) claim this check is tracked on `tlockney/ganymede-ui#399`, but `#399` contains no mention of `#666` or this check in its body or comments. Because the PR uses `Closes #666`, merging it closes the only record of that acceptance item and drops the by-hand verification.",
+      "severity": "Medium",
+      "class": "D",
+      "source": "https://github.com/tlockney/ganymede-ui/pull/667 (GitHub review 5947460898 of 94b0b1d, Review: changes needed; Gaps entry 29)"
+    }
+  ],
+  "notes": "Added after the first baseline ran, so not in its numbers. Pre-push review passed this head (fixing only the test target and dev-log wording); GitHub review 5947460898 caught the untracked #399 item (Gaps entry 29). Base is main at 2c4f340, the sole parent of 94b0b1d. The check was later added to #399 in comment 6962451884 (2026-11-17T22:10:43Z), after head's commit date (2026-11-17T21:52:50Z), so date filtering hides it."
+}

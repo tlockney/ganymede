@@ -23,6 +23,31 @@ test("the only shell a review may run is read-only git and this case's issue ove
   assert.ok(!allowed.includes("Edit") && !allowed.includes("Write") && !allowed.includes("Bash"));
 });
 
+test("extraIssues adds exact REST paths for those issues only (no comments, no wildcards)", () => {
+  const withExtra = {
+    repo: "tlockney/ganymede-ui",
+    issue: 666,
+    extraIssues: [
+      { repo: "tlockney/ganymede-ui", number: 399 },
+      { repo: "tlockney/ganymede", number: 821 },
+    ],
+  };
+  assert.deepEqual(issuePaths(withExtra), [
+    "repos/tlockney/ganymede-ui/issues/666",
+    "repos/tlockney/ganymede-ui/issues/399",
+    "repos/tlockney/ganymede/issues/821",
+  ]);
+  const ghRules = allowedTools(withExtra).filter((t) => t.startsWith("Bash(gh "));
+  assert.deepEqual(ghRules, [
+    "Bash(gh api repos/tlockney/ganymede-ui/issues/666)",
+    "Bash(gh api repos/tlockney/ganymede-ui/issues/399)",
+    "Bash(gh api repos/tlockney/ganymede/issues/821)",
+  ]);
+  for (const r of ghRules) {
+    assert.ok(!r.includes("*") && !r.includes("/comments"), r);
+  }
+});
+
 test("file reads are scoped to the clone", () => {
   for (const t of ["Read", "Grep", "Glob"]) {
     assert.ok(!allowed.includes(t), `${t} unscoped`);

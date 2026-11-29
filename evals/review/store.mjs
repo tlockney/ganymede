@@ -55,7 +55,11 @@ export function lock(out) {
   for (let i = 0; i < 4; i++) {
     try {
       fs.writeFileSync(file, String(process.pid), { flag: "wx" });
+      let released = false;
       const release = () => {
+        if (released) return;
+        released = true;
+        process.off("exit", release);
         try {
           if (fs.readFileSync(file, "utf8") === String(process.pid)) fs.unlinkSync(file);
         } catch {}

@@ -35,17 +35,19 @@ findings and the review's text and scores each `caught`, `partly` or
 | --- | --- |
 | `id` | The file name without `.json` |
 | `repo`, `pr`, `issue` | `tlockney/<repo>`, the PR, the issue it resolves (passed as `ISSUE`) |
+| `extraIssues` | Optional array of `{repo, number}` for other issues the diff or PR references (e.g. a tracking issue) |
 | `base`, `head` | Full shas. `base` is what the reviewer diffed against (the merge base; for a stacked PR the base branch's tip) |
 | `branch` | The PR's head branch name, passed as `BRANCH` (`eval/<id>` when absent) |
+| `prBody` | Optional PR description (included in the trailer as `PR_BODY:` when a finding depends on PR text such as the Verification checklist) |
 | `kind` | `known`: a posted review's first round found it. `missed`: a passing review lacked it and a later run found it. `clean`: passed with nothing to fix |
 | `findings` | `{summary, severity (Medium or High), class (A to I), source}`; empty for `clean` |
 | `notes` | Anything that explains the choice of head or base |
 
-The set today: 10 `known`, 11 `missed`, 5 `clean`. The five `ganymede-827*`
-cases (Gaps entries 17 to 21) were added after the baseline ran and are not
-in its numbers. For a `missed` case the
-head is the one the passing review was posted on, except where the code
-carrying the finding came in a later commit (the notes say so).
+The set today: 10 `known`, 12 `missed`, 5 `clean` (27 cases, 26 findings). The
+five `ganymede-827*` cases (Gaps entries 17 to 21) and `ganymede-ui-667` (Gaps
+entry 29) were added after the baseline ran and are not in its numbers. For a
+`missed` case the head is the one the passing review was posted on, except
+where the code carrying the finding came in a later commit (the notes say so).
 
 ### Adding a case
 
@@ -75,8 +77,8 @@ findings file in `reviews/pr-reviewer/`. Keep them small to medium.
 
 Needs `claude` and `git` on PATH, network access to GitHub for the first
 clone, a Claude Code login, and `gh` authenticated (`gh auth login` or
-`GH_TOKEN`): the reviews read each case's issue through it. Before any review
-the runner calls `gh api repos/<repo>/issues/<n>` once per case with work to
+`GH_TOKEN`): the reviews read each case's issue (and any `extraIssues`) through it. Before any review
+the runner calls `gh api repos/<repo>/issues/<n>` for each issue on every case with work to
 do and stops if one fails.
 
 ```sh
@@ -115,14 +117,16 @@ What a run does:
   only the history of `base` and `head` (fetched by sha, no shared
   objects), the branch is at `head` and `origin/main` at `base`, so
   `git diff origin/main...HEAD` is the case's diff and a later commit cannot
-  be read by sha. The trailer is `REPO` (and clone path), `BRANCH`, `ISSUE`
-  and `DIFF`, and nothing more, no steering.
+  be read by sha. The trailer is `REPO` (and clone path), `BRANCH`, `ISSUE`,
+  optional `PR_BODY` (only on cases that set `prBody`), and `DIFF`, and nothing
+  more, no steering.
 - Tools ([`tools.mjs`](tools.mjs)): `Read`, `Grep` and `Glob` scoped to the
   clone (`./**`), `Skill`, subagents, read-only `git` subcommands, and
   the `issue_read` tool the prompt names, from a small local MCP server named
   `github` ([`issue-mcp.mjs`](issue-mcp.mjs)) that serves only this case's
-  issue and its comments written before the case's head commit (the issue
-  body is read live, as GitHub keeps no earlier version), and `gh api` for exactly the issue's REST path
+  issue (plus any `extraIssues`) and their comments written before the case's
+  head commit (the issue body is read live, as GitHub keeps no earlier
+  version), and `gh api` for exactly each allowed issue's REST path
   (`gh issue view` needs GraphQL, which Claude Code sessions can't reach; with
   only the `gh` rule the reviews did not think to use it, and 55 of 62 in the
   first baseline said they couldn't read the issue).
@@ -146,11 +150,12 @@ What a run does:
 
 The reviews cannot build or run tests, which the prompt allows in life, so
 the measure is the review's reading of the diff. Class E findings (tests
-that don't prove the claim) lose the most. The reviewer reads the issue
-through a stand-in `issue_read` tool, scoped to the case's issue. The judge
+that don't prove the claim) lose the most. The reviewer reads the issue (and
+any `extraIssues`) through a stand-in `issue_read` tool, scoped to those issues
+only. The judge
 is a model: read a few reviews and verdicts by hand after each prompt
 change (`reviews/<case>-<run>.md`, `results.json`) before trusting a
-small difference. With 25 findings and two runs, a swing of a few
+small difference. With 26 findings and two runs, a swing of a few
 points is noise.
 
 ## Measures
@@ -178,6 +183,6 @@ each review's text, `out/results.json` each run's judge output, cost and tokens.
 ## Cost
 
 About $0.6 to $1.6 of Opus per review, 2 to 8 minutes each, plus a few cents for each judge call. The
-whole set at 2 runs (42 reviews) cost about $38 and the 20 lens runs about
+21-case baseline at 2 runs (42 reviews) cost about $38 and the 20 lens runs about
 $17 more. The baseline is in
 [`baseline-2026-11-14.md`](baseline-2026-11-14.md), with its actual cost.

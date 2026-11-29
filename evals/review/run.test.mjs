@@ -201,8 +201,47 @@ test("stale scratch checkouts are cleared, live ones kept", () => {
   clearStaleWork(path.join(work, "missing"));
 });
 
-test("the issue check names every case gh can't read", () => {
-  const cases = [{ id: "a", repo: "tlockney/x", issue: 1 }, { id: "b", repo: "tlockney/x", issue: 2 }];
-  assert.doesNotThrow(() => checkIssues(cases, () => {}));
-  assert.throws(() => checkIssues(cases, (c) => { if (c.id === "b") throw Object.assign(new Error("x"), { stderr: "HTTP 401" }); }), (e) => /b: gh api repos\/tlockney\/x\/issues\/2/.test(e.message) && /HTTP 401/.test(e.message) && !/a: gh/.test(e.message));
+test("the issue check names every case gh can't read (including extraIssues)", () => {
+  const cases = [
+    { id: "a", repo: "tlockney/x", issue: 1 },
+    { id: "b", repo: "tlockney/x", issue: 2, extraIssues: [{ repo: "tlockney/y", number: 399 }] },
+  ];
+  const seen = [];
+  assert.doesNotThrow(() => checkIssues(cases, (c, target) => seen.push(`${c.id}:${target.repo}#${target.number}`)));
+  assert.deepEqual(seen, ["a:tlockney/x#1", "b:tlockney/x#2", "b:tlockney/y#399"]);
+  assert.throws(
+    () => checkIssues(cases, (c) => { if (c.id === "b") throw Object.assign(new Error("x"), { stderr: "HTTP 401" }); }),
+    (e) => /b: gh api repos\/tlockney\/x\/issues\/2/.test(e.message) && /HTTP 401/.test(e.message) && !/a: gh/.test(e.message),
+  );
+  assert.throws(
+    () => checkIssues(cases, (_c, target) => { if (target.number === 399) throw Object.assign(new Error("x"), { stderr: "HTTP 404" }); }),
+    (e) => /b: gh api repos\/tlockney\/y\/issues\/399/.test(e.message) && /HTTP 404/.test(e.message) && !/issues\/2/.test(e.message),
+  );
+});
+
+test("runEval wires optional prBody into the prompt and extraIssues into mcp-config and allowedTools", async () => {
+  const { casesDir, o } = setup((shas) => [
+    {
+      ...kase(shas),
+      prBody: "Closes #2\n\nTracked on #399.",
+      extraIssues: [{ repo: "tlockney/rtest", number: 399 }],
+    },
+  ]);
+  let captured = null;
+  const run = async (a) => {
+    captured = a;
+    return { code: 0, isError: false, text: "Review: pass\n", cost: 0, usage: {}, durationMs: 1, denials: [] };
+  };
+  await quiet(() => runEval(o, { run, judge: okJudge, casesDir, check: none }));
+  assert.ok(captured.input.includes("ISSUE: 2\nPR_BODY:\nCloses #2\n\nTracked on #399.\nDIFF (git diff origin/main...HEAD):\n"));
+  const mcpIdx = captured.args.indexOf("--mcp-config");
+  const mcp = JSON.parse(captured.args[mcpIdx + 1]);
+  assert.deepEqual(
+    JSON.parse(mcp.mcpServers.github.env.CASE_EXTRA_ISSUES),
+    [{ repo: "tlockney/rtest", number: 399 }],
+  );
+  const toolsIdx = captured.args.indexOf("--allowedTools");
+  const allowed = captured.args[toolsIdx + 1].split(",");
+  assert.ok(allowed.includes("Bash(gh api repos/tlockney/rtest/issues/2)"));
+  assert.ok(allowed.includes("Bash(gh api repos/tlockney/rtest/issues/399)"));
 });

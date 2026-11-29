@@ -24,13 +24,18 @@ test("a missing results file is empty; a damaged one is an error, not a fresh st
 
 test("one invocation at a time per out directory; a dead holder's lock is taken over", () => {
   const d = tmp();
+  const before = process.listenerCount("exit");
   const release = lock(d);
   assert.throws(() => lock(d), /in use by process/);
   release();
+  assert.equal(process.listenerCount("exit"), before, "release removes the exit listener");
   const again = lock(d);
+  release();
+  assert.throws(() => lock(d), /in use by process/, "calling an old release closure again does not unlink the newer lock");
   again();
   fs.writeFileSync(path.join(d, ".lock"), "999999999");
   lock(d)();
+  assert.equal(process.listenerCount("exit"), before);
 });
 
 test("entries from another prompt or model are mismatched", () => {
