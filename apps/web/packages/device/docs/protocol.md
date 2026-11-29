@@ -149,6 +149,11 @@ standard base64 string with padding: `{ "base64": "iVBORw0KGgo=" }`.
 | `reminders.add` | `{ reminder }`: `{ title, notes?, due?, priority?, calendar? }` | the new reminder's id |
 | `reminders.complete`, `reminders.uncomplete` | `{ id }` | `true`, or `false` when there was none |
 | `reminders.delete` | `{ id }` | `true`, or `false` when there was none |
+| `calendar.calendars` | `{}` | `[{ id, title, color?, readOnly, source?, isDefault }]`, the event calendars. Needs the calendar permission (full access) |
+| `calendar.events` | `{ start, end, calendar?, limit? }`: `start` and `end` as ISO 8601 date-times with timezone (`end >= start`), `limit` 1 to 1,000 (200 by default) | events (below) overlapping the range, sorted by start time, capped at `limit` |
+| `calendar.add` | `{ event }`: `{ title, start, end, allDay?, calendar?, location?, notes?, url? }` | the saved event record |
+| `calendar.update` | `{ id, patch }`: `patch` has any of `{ title, start, end, allDay, calendar, location, notes, url }`; `null` clears `location`, `notes` or `url` | the updated event record |
+| `calendar.delete` | `{ id }` | `true`, or `false` when there was none |
 
 `hello` is called once per Worker start, before the first cell. A method
 missing from `capabilities` is never sent: the TypeScript side rejects it
@@ -234,6 +239,24 @@ recurrence, alarms, subtasks, and making or renaming lists. A bad call
 fails `failed` before any prompt. The app turns the namespace on with
 `DeviceBridge.addReminders()`, and needs
 `NSRemindersFullAccessUsageDescription` and, on a sandboxed Mac, the
+`com.apple.security.personal-information.calendars` entitlement.
+
+A calendar event is a plain record: `{ id, title, start, end, allDay,
+calendar, location?, notes?, url? }`. `calendar` is the event calendar's
+id; `start` and `end` are ISO 8601 date-times with timezone (Gregorian,
+years 0001–9999); read events carry whatever `url` EventKit stored, while
+`calendar.add` and `calendar.update` require an `http` or `https` URL.
+Missing optional fields are left out.
+`calendar.events` queries EventKit's `predicateForEvents` (which returns
+at most four years per query), sorts by `(start, end, id)`, and caps the
+result at `limit` (default 200, max 1,000). With write-only access
+(`writeOnly`), only `calendar.add` goes through; the other methods reject
+`denied`. Not wrapped: recurrence, alarms, attendees, and making or
+renaming calendars. A bad call fails `failed` before any prompt. EventKit
+queries and saves run off the main thread on a serial queue. The app
+turns the namespace on with `DeviceBridge.addCalendar()`, and needs
+`NSCalendarsFullAccessUsageDescription` and, on a Mac with the hardened
+runtime or sandbox, the
 `com.apple.security.personal-information.calendars` entitlement.
 
 ## Streams

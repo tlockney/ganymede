@@ -931,6 +931,188 @@ export interface Reminders extends Authorization {
   delete(id: string, options?: CallOptions): Promise<boolean>;
 }
 
+/** A calendar, from `device.calendar.calendars()`. */
+export interface EventCalendar {
+  /** The calendar's id, for `events({ calendar })`, `add({ calendar })` and `update(id, { calendar })`. */
+  id: string;
+  /** The calendar's name, as the Calendar app shows it. */
+  title: string;
+  /** The calendar's colour as `#RRGGBB`, when the store exposes one. */
+  color?: string;
+  /** `true` when events can't be added, edited or deleted in this calendar. */
+  readOnly: boolean;
+  /** The account or source name (such as `"iCloud"`), when known. */
+  source?: string;
+  /** Whether `add` puts events here when it isn't given a calendar. */
+  isDefault: boolean;
+}
+
+/** A calendar event as `device.calendar` reads and returns it: a plain record. */
+export interface CalendarEvent {
+  /** The store's identifier, for `update` and `delete`. */
+  id: string;
+  /** The event's title. */
+  title: string;
+  /** When the event starts, as an ISO 8601 date and time. */
+  start: string;
+  /** When the event ends, as an ISO 8601 date and time. */
+  end: string;
+  /** Whether the event lasts all day. */
+  allDay: boolean;
+  /** The id of the calendar it is in. */
+  calendar: string;
+  /** Location, when it has one. */
+  location?: string;
+  /** Notes, when it has any. */
+  notes?: string;
+  /** Associated URL as stored on the event, when it has one (`add` and `update` require `http` or `https`). */
+  url?: string;
+}
+
+/** Options for `device.calendar.events`. */
+export interface ListEventsOptions extends CallOptions {
+  /** Range start: an ISO 8601 date and time string (with timezone), or a `Date`. */
+  start: string | Date;
+  /** Range end: an ISO 8601 date and time string (with timezone), or a `Date`; must not be before `start`. */
+  end: string | Date;
+  /** A calendar's id from `calendars()`; every calendar when left out. */
+  calendar?: string;
+  /** Maximum number of events to return, from 1 to 1,000; 200 by default. */
+  limit?: number;
+}
+
+/** An event for `device.calendar.add`: title, start and end, and the rest optional. */
+export interface CalendarEventInput {
+  /** The event's title (non-empty). */
+  title: string;
+  /** When the event starts: an ISO 8601 date and time string (with timezone), or a `Date`. */
+  start: string | Date;
+  /** When the event ends: an ISO 8601 date and time string (with timezone), or a `Date`; must not be before `start`. */
+  end: string | Date;
+  /** Whether the event lasts all day; `false` by default. */
+  allDay?: boolean;
+  /** The id of the calendar to add it to; the default calendar when left out. */
+  calendar?: string;
+  /** Location. */
+  location?: string;
+  /** Notes. */
+  notes?: string;
+  /** Associated `http` or `https` URL. */
+  url?: string;
+}
+
+/** Fields to change in `device.calendar.update`; pass `null` to clear `location`, `notes` or `url`. */
+export interface CalendarEventPatch {
+  /** New title (non-empty). */
+  title?: string;
+  /** New start: an ISO 8601 date and time string (with timezone), or a `Date`. */
+  start?: string | Date;
+  /** New end: an ISO 8601 date and time string (with timezone), or a `Date`. */
+  end?: string | Date;
+  /** Whether the event lasts all day. */
+  allDay?: boolean;
+  /** The id of a writable calendar to move the event to. */
+  calendar?: string;
+  /** New location, or `null` to clear it. */
+  location?: string | null;
+  /** New notes, or `null` to clear them. */
+  notes?: string | null;
+  /** New `http` or `https` URL, or `null` to clear it. */
+  url?: string | null;
+}
+
+/**
+ * The person's calendars and events, over EventKit. Every method needs the
+ * calendar permission: the first call asks (the app's prompt for this
+ * notebook, then the system's), and a refusal rejects `denied`. No
+ * recurrence, alarms or attendees.
+ */
+export interface Calendar extends Authorization {
+  /**
+   * The event calendars.
+   *
+   * @param options The call's `signal`. Cancel rejects `cancelled`.
+   * @returns The calendars, the default one marked `isDefault`.
+   * @throws {DeviceError} `denied` when the notebook or the system may not read calendars.
+   * @example
+   * ```ts
+   * for (const cal of await device.calendar.calendars()) console.log(cal.title, cal.readOnly, cal.isDefault);
+   * ```
+   */
+  calendars(options?: CallOptions): Promise<EventCalendar[]>;
+  /**
+   * Events in a date range, from one calendar or all of them, sorted by start time.
+   *
+   * @param options `start` and `end` (ISO 8601 date and time or `Date`), optional `calendar` id, `limit` (1 to 1,000, default 200), and the call's `signal`.
+   * @returns The events in the range, or `[]`.
+   * @throws {DeviceError} `denied` when the notebook or the system may not read calendars; `failed` when `start` or `end` isn't a valid ISO 8601 date, `end` is before `start`, `limit` isn't 1 to 1,000, or `calendar` isn't an event calendar.
+   * @example
+   * ```ts
+   * const start = new Date();
+   * const end = new Date(start.getTime() + 7 * 86_400_000);
+   * for (const e of await device.calendar.events({ start, end })) console.log(e.start, e.title);
+   * ```
+   */
+  events(options: ListEventsOptions): Promise<CalendarEvent[]>;
+  /**
+   * Adds an event to a calendar.
+   *
+   * @param event A `title`, `start` and `end`, and optional `allDay`, `calendar`, `location`, `notes` and `url`.
+   * @param options The call's `signal`. Cancel rejects `cancelled`; an event already saved stays.
+   * @returns The saved event, with its `id` and `calendar`.
+   * @throws {DeviceError} `denied` when the notebook or the system may not add calendar events; `failed` when `title` is empty, `start` or `end` isn't a valid ISO 8601 date, `end` is before `start`, `url` isn't a valid `http` or `https` URL, or `calendar` isn't a writable calendar.
+   * @example
+   * ```ts
+   * const event = await device.calendar.add({
+   *   title: "Team standup",
+   *   start: "2026-12-01T17:00:00Z",
+   *   end: "2026-12-01T17:30:00Z",
+   *   location: "Conference room",
+   * });
+   * console.log(event.id);
+   * ```
+   */
+  add(event: CalendarEventInput, options?: CallOptions): Promise<CalendarEvent>;
+  /**
+   * Updates fields on an existing event.
+   *
+   * @param id The event's id.
+   * @param patch The fields to change; pass `null` to clear `location`, `notes` or `url`.
+   * @param options The call's `signal`. Cancel rejects `cancelled`; a saved update stays.
+   * @returns The updated event.
+   * @throws {DeviceError} `denied` when the notebook or the system may not edit calendar events; `failed` when `id` is empty, no event has that id, any field is invalid, the resulting `end` is before `start`, or the calendar is read-only.
+   * @example
+   * ```ts
+   * const event = await device.calendar.add({
+   *   title: "Sync",
+   *   start: "2026-12-01T18:00:00Z",
+   *   end: "2026-12-01T18:30:00Z",
+   * });
+   * const updated = await device.calendar.update(event.id, { title: "Weekly sync", location: null });
+   * console.log(updated.title);
+   * ```
+   */
+  update(id: string, patch: CalendarEventPatch, options?: CallOptions): Promise<CalendarEvent>;
+  /**
+   * Deletes an event.
+   *
+   * @param id The event's id.
+   * @param options The call's `signal`. Cancel rejects `cancelled`; an event already deleted stays deleted.
+   * @returns `true`, or `false` when there is no event with that id.
+   * @throws {DeviceError} `denied` when the notebook or the system may not edit calendar events; `failed` when `id` is empty or the store refuses.
+   * @example
+   * ```ts
+   * const event = await device.calendar.add({
+   *   title: "Scratch",
+   *   start: "2026-12-01T19:00:00Z",
+   *   end: "2026-12-01T19:30:00Z",
+   * });
+   * console.log(await device.calendar.delete(event.id)); // true
+   * ```
+   */
+  delete(id: string, options?: CallOptions): Promise<boolean>;
+}
+
 /** Options for `device.sound.play`. */
 export interface PlaySoundOptions extends CallOptions {
   /** From 0 to 1; 1 by default. */
@@ -1867,6 +2049,8 @@ export interface Device {
   readonly camera: Camera;
   /** The person's reminders: see `Reminders`. */
   readonly reminders: Reminders;
+  /** The person's calendars and events: see `Calendar`. */
+  readonly calendar: Calendar;
   /** Bluetooth LE peripherals: see `Bluetooth`. */
   readonly bluetooth: Bluetooth;
   /** Folders the person picked for this notebook: see `Folders`. */
@@ -2513,6 +2697,43 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
         return booleanReply("reminders.delete", await call("reminders.delete", { id }, options));
       },
     },
+    calendar: {
+      ...permission("calendar"),
+      async calendars(options = {}) {
+        const lists = await call("calendar.calendars", {}, options);
+        if (!Array.isArray(lists)) throw new DeviceError("failed", "the host's calendar.calendars reply is malformed");
+        return lists.map((list) => eventCalendarRecord("calendar.calendars", list));
+      },
+      async events(options) {
+        if (!isRecord(options)) throw new DeviceError("failed", "calendar.events needs { start, end }");
+        const { signal, start, end, calendar, limit } = options as ListEventsOptions;
+        const from = calendarDate("calendar.events", "start", start);
+        const to = calendarDate("calendar.events", "end", end);
+        if (to.ms < from.ms) throw new DeviceError("failed", "calendar.events: end must not be before start");
+        if (calendar !== undefined && (typeof calendar !== "string" || calendar === "")) {
+          throw new DeviceError("failed", "calendar.events: calendar must be a calendar id from calendars()");
+        }
+        if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > CALENDAR_MAX_LIMIT)) {
+          throw new DeviceError("failed", `calendar.events: limit must be a whole number from 1 to ${CALENDAR_MAX_LIMIT}`);
+        }
+        const found = await call("calendar.events", defined({ start: from.iso, end: to.iso, calendar, limit }), { signal });
+        if (!Array.isArray(found)) throw new DeviceError("failed", "the host's calendar.events reply is malformed");
+        return found.map((item) => calendarEventRecord("calendar.events", item));
+      },
+      async add(event, options = {}) {
+        const wire = calendarEventInput("calendar.add", event);
+        return calendarEventRecord("calendar.add", await call("calendar.add", { event: wire }, options));
+      },
+      async update(id, patch, options = {}) {
+        checkCalendarEventID("calendar.update", id);
+        const wire = calendarEventPatch("calendar.update", patch);
+        return calendarEventRecord("calendar.update", await call("calendar.update", { id, patch: wire }, options));
+      },
+      async delete(id, options = {}) {
+        checkCalendarEventID("calendar.delete", id);
+        return booleanReply("calendar.delete", await call("calendar.delete", { id }, options));
+      },
+    },
     bluetooth: {
       ...permission("bluetooth"),
       scan(options = {}) {
@@ -2694,6 +2915,170 @@ function bluetoothServices(value: unknown): BluetoothService[] {
 
 function checkReminderID(method: string, id: unknown): void {
   if (typeof id !== "string" || id === "") throw new DeviceError("failed", `${method} needs a reminder id`);
+}
+
+const CALENDAR_MAX_LIMIT = 1000;
+
+function checkCalendarEventID(method: string, id: unknown): void {
+  if (typeof id !== "string" || id === "") throw new DeviceError("failed", `${method} needs an event id`);
+}
+
+const ISO_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+
+/** Parses a `Date` or strict ISO 8601 date-time string (with timezone), checking that the Gregorian calendar date (years 0001–9999) is real. */
+function calendarDate(method: string, field: string, value: unknown): { iso: string; ms: number } {
+  const fail = () => new DeviceError("failed", `${method}: ${field} must be an ISO 8601 date and time string (with timezone) or a valid Date`);
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    if (!Number.isFinite(ms)) throw fail();
+    const year = value.getUTCFullYear();
+    if (year < 1 || year > 9999) throw fail();
+    return { iso: value.toISOString(), ms };
+  }
+  if (typeof value !== "string") throw fail();
+  const m = ISO_DATETIME_RE.exec(value);
+  if (!m) throw fail();
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) throw fail();
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) throw fail();
+  if (m[8] !== undefined) {
+    const tzHour = Number(m[9]);
+    const tzMinute = Number(m[10]);
+    if (tzHour > 23 || tzMinute > 59) throw fail();
+  }
+  const normalized = value.replace(/[tz]/g, (c) => c.toUpperCase());
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms)) throw fail();
+  return { iso: normalized, ms };
+}
+
+/** Validates an `http` or `https` URL string (no whitespace or control characters, explicit authority host) and returns its canonical `href`. */
+function calendarURL(method: string, value: unknown): string {
+  const fail = () => new DeviceError("failed", `${method}: url must be a valid http or https URL`);
+  if (typeof value !== "string" || value === "" || /[\s\u0000-\u001F\u007F]/.test(value) || !/^https?:\/\/[^/?#]/i.test(value)) {
+    throw fail();
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw fail();
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw fail();
+  return parsed.href;
+}
+
+/** Validates a `CalendarEventInput` and returns the wire object. */
+function calendarEventInput(method: string, event: unknown): Record<string, unknown> {
+  const fail = (why: string) => new DeviceError("failed", `${method}: ${why}`);
+  if (!isRecord(event)) throw fail("event must be an object");
+  if (typeof event.title !== "string" || event.title.trim() === "") throw fail("an event needs a non-empty title");
+  const start = calendarDate(method, "start", event.start);
+  const end = calendarDate(method, "end", event.end);
+  if (end.ms < start.ms) throw fail("end must not be before start");
+  if (event.allDay !== undefined && typeof event.allDay !== "boolean") throw fail("allDay must be true or false");
+  if (event.calendar !== undefined && (typeof event.calendar !== "string" || event.calendar === "")) {
+    throw fail("calendar must be a calendar id from calendars()");
+  }
+  for (const key of ["location", "notes"] as const) {
+    if (event[key] !== undefined && typeof event[key] !== "string") throw fail(`${key} must be a string`);
+  }
+  const url = event.url !== undefined ? calendarURL(method, event.url) : undefined;
+  return defined({
+    title: event.title,
+    start: start.iso,
+    end: end.iso,
+    allDay: event.allDay,
+    calendar: event.calendar,
+    location: event.location,
+    notes: event.notes,
+    url,
+  });
+}
+
+/** Validates a `CalendarEventPatch` and returns the wire object (preserving `null` for clearable fields). */
+function calendarEventPatch(method: string, patch: unknown): Record<string, unknown> {
+  const fail = (why: string) => new DeviceError("failed", `${method}: ${why}`);
+  if (!isRecord(patch)) throw fail("patch must be an object");
+  const out: Record<string, unknown> = {};
+  if (patch.title !== undefined) {
+    if (typeof patch.title !== "string" || patch.title.trim() === "") throw fail("title must be a non-empty string");
+    out.title = patch.title;
+  }
+  let start: { iso: string; ms: number } | undefined;
+  if (patch.start !== undefined) {
+    start = calendarDate(method, "start", patch.start);
+    out.start = start.iso;
+  }
+  let end: { iso: string; ms: number } | undefined;
+  if (patch.end !== undefined) {
+    end = calendarDate(method, "end", patch.end);
+    out.end = end.iso;
+  }
+  if (start && end && end.ms < start.ms) throw fail("end must not be before start");
+  if (patch.allDay !== undefined) {
+    if (typeof patch.allDay !== "boolean") throw fail("allDay must be true or false");
+    out.allDay = patch.allDay;
+  }
+  if (patch.calendar !== undefined) {
+    if (typeof patch.calendar !== "string" || patch.calendar === "") throw fail("calendar must be a calendar id from calendars()");
+    out.calendar = patch.calendar;
+  }
+  for (const key of ["location", "notes"] as const) {
+    if (patch[key] !== undefined) {
+      if (patch[key] !== null && typeof patch[key] !== "string") throw fail(`${key} must be a string or null`);
+      out[key] = patch[key];
+    }
+  }
+  if (patch.url !== undefined) {
+    out.url = patch.url === null ? null : calendarURL(method, patch.url);
+  }
+  return out;
+}
+
+/** A host's event calendar, checked. */
+function eventCalendarRecord(method: string, value: unknown): EventCalendar {
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.title !== "string" || typeof value.readOnly !== "boolean") {
+    throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  }
+  const calendar: EventCalendar = { id: value.id, title: value.title, readOnly: value.readOnly, isDefault: value.isDefault === true };
+  if (typeof value.color === "string" && value.color !== "") calendar.color = value.color;
+  if (typeof value.source === "string" && value.source !== "") calendar.source = value.source;
+  return calendar;
+}
+
+/** A host's calendar event, checked. */
+function calendarEventRecord(method: string, value: unknown): CalendarEvent {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    typeof value.title !== "string" ||
+    typeof value.start !== "string" ||
+    typeof value.end !== "string" ||
+    typeof value.allDay !== "boolean" ||
+    typeof value.calendar !== "string"
+  ) {
+    throw new DeviceError("failed", `the host's ${method} reply is malformed`);
+  }
+  const event: CalendarEvent = {
+    id: value.id,
+    title: value.title,
+    start: value.start,
+    end: value.end,
+    allDay: value.allDay,
+    calendar: value.calendar,
+  };
+  for (const key of ["location", "notes", "url"] as const) {
+    if (typeof value[key] === "string" && value[key] !== "") event[key] = value[key];
+  }
+  return event;
 }
 
 function booleanReply(method: string, value: unknown): boolean {

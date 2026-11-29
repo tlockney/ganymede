@@ -172,6 +172,7 @@ targets:
         NSPhotoLibraryAddUsageDescription: A notebook asked to save an image to your photo library.
         NSContactsUsageDescription: A notebook asked to use your contacts.
         NSRemindersFullAccessUsageDescription: A notebook asked to use your reminders.
+        NSCalendarsFullAccessUsageDescription: A notebook asked to use your calendars.
         NSBluetoothAlwaysUsageDescription: A notebook asked to use Bluetooth.
         # The web view loads the server on 127.0.0.1 over plain HTTP.
         NSAppTransportSecurity:
@@ -368,6 +369,7 @@ targets:
         NSLocationWhenInUseUsageDescription: A notebook asked for your location.
         NSContactsUsageDescription: A notebook asked to use your contacts.
         NSRemindersFullAccessUsageDescription: A notebook asked to use your reminders.
+        NSCalendarsFullAccessUsageDescription: A notebook asked to use your calendars.
     entitlements:
       path: build/GanymedeShare.entitlements
       properties:
@@ -408,6 +410,7 @@ targets:
         NSLocationWhenInUseUsageDescription: A notebook asked for your location.
         NSContactsUsageDescription: A notebook asked to use your contacts.
         NSRemindersFullAccessUsageDescription: A notebook asked to use your reminders.
+        NSCalendarsFullAccessUsageDescription: A notebook asked to use your calendars.
     entitlements:
       path: build/GanymedeShare-iOS.entitlements
       properties:
@@ -569,6 +572,7 @@ targets:
         NSPhotoLibraryAddUsageDescription: A notebook asked to save an image to your photo library.
         NSContactsUsageDescription: A notebook asked to use your contacts.
         NSRemindersFullAccessUsageDescription: A notebook asked to use your reminders.
+        NSCalendarsFullAccessUsageDescription: A notebook asked to use your calendars.
         NSBluetoothAlwaysUsageDescription: A notebook asked to use Bluetooth.
         NSCameraUsageDescription: A notebook asked to take a photo.
         NSAppTransportSecurity:
@@ -700,6 +704,7 @@ targets:
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
       - path: build/runner
@@ -812,6 +817,7 @@ targets:
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
       - path: build/runner

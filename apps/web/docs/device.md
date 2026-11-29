@@ -16,7 +16,7 @@ the TypeScript package, the app's Swift side, the
 Today it covers device details, the clipboard (text and images), haptics,
 opening URLs, dialogs, share, Quick Look, file and photo pickers, saving
 files and photos, sounds, notifications, location, motion, contacts,
-camera, reminders, Bluetooth LE, persistent folders, widgets, Shortcuts,
+camera, reminders, calendar, Bluetooth LE, persistent folders, widgets, Shortcuts,
 and host events (`device.on`).
 
 > [!IMPORTANT]
@@ -212,6 +212,11 @@ and interrupting the cell closes it with `cancelled`.
 | [`device.reminders.complete(id)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-complete-id-options)                                                       | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
 | [`device.reminders.uncomplete(id)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-uncomplete-id-options)                                                   | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
 | [`device.reminders.delete(id)`](https://ganymede-server.com/docs/cell-api/device#device-reminders-delete-id-options)                                                           | `true`, or `false` when there was none                     | yes          | reminders     | no            | no            |
+| [`device.calendar.calendars()`](https://ganymede-server.com/docs/cell-api/device#device-calendar-calendars-options)                                                            | `EventCalendar[]`                                          | yes          | calendar      | no            | no            |
+| [`device.calendar.events({ start, end, calendar, limit })`](https://ganymede-server.com/docs/cell-api/device#device-calendar-events-options)                                   | `CalendarEvent[]`                                          | yes          | calendar      | no            | no            |
+| [`device.calendar.add(event)`](https://ganymede-server.com/docs/cell-api/device#device-calendar-add-event-options)                                                             | the new `CalendarEvent`                                    | yes          | calendar      | no            | no            |
+| [`device.calendar.update(id, patch)`](https://ganymede-server.com/docs/cell-api/device#device-calendar-update-id-patch-options)                                                | the updated `CalendarEvent`                                | yes          | calendar      | no            | no            |
+| [`device.calendar.delete(id)`](https://ganymede-server.com/docs/cell-api/device#device-calendar-delete-id-options)                                                             | `true`, or `false` when there was none                     | yes          | calendar      | no            | no            |
 | [`device.bluetooth.scan({ services, allowDuplicates })`](https://ganymede-server.com/docs/cell-api/device#device-bluetooth-scan-options)                                       | a stream of `Advertisement`s                               | yes          | bluetooth     | no            | no            |
 | [`device.bluetooth.known(ids)`](https://ganymede-server.com/docs/cell-api/device#device-bluetooth-known-ids-options)                                                           | `KnownPeripheral[]`                                        | yes          | bluetooth     | no            | no            |
 | [`device.bluetooth.connect(id, { timeout })`](https://ganymede-server.com/docs/cell-api/device#device-bluetooth-connect-id-options)                                            | a `Peripheral`                                             | yes          | bluetooth     | no            | no            |
@@ -258,6 +263,8 @@ and interrupting the cell closes it with `cancelled`.
 - `device.contacts.add(contact)`: To the default account; groups and accounts aren't wrapped.
 - `device.camera.capture()`: The system camera screen. A Mac has none in the app; a browser would need its own camera view.
 - `device.reminders.add(reminder)`: No recurrence or alarms.
+- `device.calendar.events({ start, end, calendar, limit })`: ISO 8601 date range; EventKit returns at most four years per query. At most 1,000 events (200 by default).
+- `device.calendar.add(event)`: No recurrence, alarms or attendees.
 - `device.bluetooth.scan({ services, allowDuplicates })`: Bluetooth LE only. A browser would need Web Bluetooth, which Safari doesn't have.
 - `device.bluetooth.connect(id, { timeout })`: Services, read, write, notify and RSSI; close it, or hold it with `await using`. At most 8 per kernel.
 - `device.folders.pick({ write })`: The system folder picker, which is the consent; the folder stays the notebook's until revoked in Settings. A browser would need the File System Access API, which Safari doesn't have.
@@ -342,6 +349,10 @@ list what comes next.
 
 ### Methods behind a permission
 
+> [!NOTE]
+> **Unreleased.** `device.calendar` is available only from a build of
+> `main` (HEAD), not in the latest release.
+
 These need your permission ("Permissions and the ledger" below), and
 work only in kernels in the app:
 
@@ -358,6 +369,8 @@ work only in kernels in the app:
 - `device.contacts`: search, read, add and delete contacts.
 - `device.reminders`: your reminder lists; list, add, complete and
   delete reminders.
+- `device.calendar`: your calendars; list events in a date range, add,
+  update and delete events.
 - `device.bluetooth`: scan for Bluetooth LE peripherals, connect to
   one, and read, write and subscribe to its characteristics.
 

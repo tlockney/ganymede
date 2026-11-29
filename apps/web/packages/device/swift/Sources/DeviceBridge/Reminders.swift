@@ -81,7 +81,7 @@ public final class SystemReminderStore: ReminderStore {
         Self.status(EKEventStore.authorizationStatus(for: .reminder))
     }
 
-    static func status(_ status: EKAuthorizationStatus) -> PermissionStatus {
+    nonisolated static func status(_ status: EKAuthorizationStatus) -> PermissionStatus {
         switch status {
         case .notDetermined: .notDetermined
         case .restricted: .restricted

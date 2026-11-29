@@ -1097,8 +1097,12 @@ Terminals and text files cover the screen.
   It runs a copy taken when the notebook was added; add it again to
   update it. As with Run Script on Device, it can't show a prompt, so a
   permissioned call works only if the notebook was allowed with Always;
-  location, motion, contacts and reminders are the namespaces it has. The
+  location, motion, contacts, reminders and calendar are the namespaces it has. The
   time limit is 20 seconds.
+
+  > [!NOTE]
+  > **Unreleased.** `device.calendar` in the share sheet is available only
+  > from a build of `main` (HEAD), not in the latest release.
 
 - **Notebook widgets** (home screen and desktop, Mac too;
   experimental, off until Settings › Device › Notebook Widgets): a cell

@@ -223,5 +223,65 @@ final class DeviceLedgerTests: XCTestCase {
         let unknown = FolderGrant(id: "F2", notebook: "/b/Trip.ipynb", name: "Gone", writable: true, bookmark: Data([1, 2, 3]))
         XCTAssertEqual(DeviceGrants.detail(unknown), "Folder, read and write")
     }
+
+    func testCalendarInfoPlistsDeclareFullAccessUsageDescription() throws {
+        let build = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // GanymedeTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // apple
+            .appendingPathComponent("build")
+        for file in ["Info.plist", "Info-iOS.plist", "Info-Share.plist", "Info-Share-iOS.plist"] {
+            let data = try Data(contentsOf: build.appendingPathComponent(file))
+            let plist = try XCTUnwrap(
+                PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any], file
+            )
+            let description = try XCTUnwrap(plist["NSCalendarsFullAccessUsageDescription"] as? String, file)
+            XCTAssertFalse(description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, file)
+        }
+    }
     #endif
+
+    func testSystemBridgeExposesCalendarOnDeviceOnlyAndFormatsCapability() throws {
+        let bridge = KernelHost.systemBridge(folders: FolderGrants(store: MemoryFolderStore()))
+        let expected = [
+            "calendar.authorizationStatus",
+            "calendar.requestAuthorization",
+            "calendar.calendars",
+            "calendar.events",
+            "calendar.add",
+            "calendar.update",
+            "calendar.delete",
+        ]
+        for method in expected {
+            XCTAssertTrue(bridge.capabilities.contains(method), method)
+            XCTAssertFalse(DeviceBridge.remoteMethods.contains(method), method)
+        }
+        var remoteHello: [String: Any]?
+        bridge.respondRemote(to: ["owner": 1, "method": "hello", "params": [:]]) { remoteHello = $0 }
+        let remoteCaps = try XCTUnwrap((remoteHello?["result"] as? [String: Any])?["capabilities"] as? [String])
+        XCTAssertFalse(remoteCaps.contains { $0.hasPrefix("calendar.") })
+
+        var remoteCall: [String: Any]?
+        bridge.respondRemote(to: ["id": 1, "owner": 1, "method": "calendar.calendars", "params": [:]]) { remoteCall = $0 }
+        XCTAssertEqual((remoteCall?["error"] as? [String: Any])?["code"] as? String, "unavailable")
+
+        XCTAssertEqual(AppLedgerPrompter.title("calendar", notebook: "/n/Plan.ipynb"), "“Plan.ipynb” wants to use your calendars")
+        XCTAssertEqual(DeviceGrants.name("calendar"), "Calendars")
+    }
+
+    func testShareBridgeExposesCalendar() {
+        let bridge = ShareBridge.make(ledgerStore: MemoryLedgerStore())
+        for method in [
+            "calendar.authorizationStatus",
+            "calendar.requestAuthorization",
+            "calendar.calendars",
+            "calendar.events",
+            "calendar.add",
+            "calendar.update",
+            "calendar.delete",
+        ] {
+            XCTAssertTrue(bridge.capabilities.contains(method), method)
+            XCTAssertFalse(DeviceBridge.remoteMethods.contains(method), method)
+        }
+    }
 }
