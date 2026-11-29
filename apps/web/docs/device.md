@@ -124,18 +124,29 @@ device, and a machine's paths aren't this device's.
 
 ### In a browser
 
+> [!NOTE]
+> **Unreleased.** Browser `device.ui.*` dialogs (`alert`, `confirm`,
+> `prompt`, `actionSheet`, `pickDate`) are available only from a build of
+> `main` (HEAD), not in the latest release.
+
 In a browser, the notebook page answers `connectDevice` itself, with web
-APIs, and only for the methods marked "yes" under "Browser" below. A
-browser lets a page use the clipboard, open a tab, share, pick or save
-a file only right after a click, so the page shows a prompt above the
-notebook, such as "Copy to clipboard", and runs the call when you click
-it. The prompt names the notebook and kernel asking, such as "A cell in
-Io.ipynb (Python 3) asks to use this device.", and for a clipboard copy
-or a share it shows the text (or the shared URL) on one line, shortened
-to 80 characters. Dismiss turns it down: the call answers as a cancel does in the app
-(`[]` for a picker, `false` for share and export) or fails `cancelled`.
-One prompt shows at a time. The `ui` dialogs aren't answered in a
-browser yet.
+APIs, and only for the methods marked "yes" or "after a click" under
+"Browser" below. A browser lets a page use the clipboard, open a tab,
+share, pick or save a file only right after a click, so the page shows a
+prompt above the notebook, such as "Copy to clipboard", and runs the call
+when you click it. The prompt names the notebook and kernel asking, such
+as "A cell in Io.ipynb (Python 3) asks to use this device.", and for a
+clipboard copy or a share it shows the text (or the shared URL) on one
+line, shortened to 80 characters. Dismiss turns it down: the call answers
+as a cancel does in the app (`[]` for a picker, `false` for share and
+export) or fails `cancelled`.
+
+The `ui` dialogs (`alert`, `confirm`, `prompt`, `actionSheet`,
+`pickDate`) show as modal dialogs over the notebook — never the browser's
+`window.alert` or `window.prompt` — naming the asking notebook and kernel
+and taking turns in the same one-at-a-time queue as click prompts. Escape
+or Cancel dismisses a dialog (`false` for `confirm`, `null` for the rest)
+and interrupting the cell closes it with `cancelled`.
 
 ## Methods
 
@@ -166,11 +177,11 @@ browser yet.
 | [`device.haptics.notification(type)`](https://ganymede-server.com/docs/cell-api/device#device-haptics-notification-type-options)                                               | nothing                                                    | iPhone       | none          | yes           | no            |
 | [`device.haptics.selection()`](https://ganymede-server.com/docs/cell-api/device#device-haptics-selection-options)                                                              | nothing                                                    | iPhone       | none          | yes           | no            |
 | [`device.openURL(url, { inApp })`](https://ganymede-server.com/docs/cell-api/device#device-openurl-url-options)                                                                | nothing                                                    | yes          | none          | yes           | after a click |
-| [`device.ui.alert(message, { title })`](https://ganymede-server.com/docs/cell-api/device#device-ui-alert-message-options)                                                      | nothing, once closed                                       | yes          | none          | yes           | planned       |
-| [`device.ui.confirm(message, { title, destructive, okLabel })`](https://ganymede-server.com/docs/cell-api/device#device-ui-confirm-message-options)                            | `boolean`                                                  | yes          | none          | yes           | planned       |
-| [`device.ui.prompt(message, { title, placeholder, defaultValue, secure })`](https://ganymede-server.com/docs/cell-api/device#device-ui-prompt-message-options)                 | `string`, or `null`                                        | yes          | none          | yes           | planned       |
-| [`device.ui.actionSheet(title, options, { message, cancel, destructive })`](https://ganymede-server.com/docs/cell-api/device#device-ui-actionsheet-title-options-sheetoptions) | the option's index, or `null`                              | yes          | none          | yes           | planned       |
-| [`device.ui.pickDate({ mode, title, value, min, max })`](https://ganymede-server.com/docs/cell-api/device#device-ui-pickdate-options)                                          | `Date`, or `null`                                          | yes          | none          | yes           | planned       |
+| [`device.ui.alert(message, { title })`](https://ganymede-server.com/docs/cell-api/device#device-ui-alert-message-options)                                                      | nothing, once closed                                       | yes          | none          | yes           | yes           |
+| [`device.ui.confirm(message, { title, destructive, okLabel })`](https://ganymede-server.com/docs/cell-api/device#device-ui-confirm-message-options)                            | `boolean`                                                  | yes          | none          | yes           | yes           |
+| [`device.ui.prompt(message, { title, placeholder, defaultValue, secure })`](https://ganymede-server.com/docs/cell-api/device#device-ui-prompt-message-options)                 | `string`, or `null`                                        | yes          | none          | yes           | yes           |
+| [`device.ui.actionSheet(title, options, { message, cancel, destructive })`](https://ganymede-server.com/docs/cell-api/device#device-ui-actionsheet-title-options-sheetoptions) | the option's index, or `null`                              | yes          | none          | yes           | yes           |
+| [`device.ui.pickDate({ mode, title, value, min, max })`](https://ganymede-server.com/docs/cell-api/device#device-ui-pickdate-options)                                          | `Date`, or `null`                                          | yes          | none          | yes           | yes           |
 | [`device.share({ text, url, files })`](https://ganymede-server.com/docs/cell-api/device#device-share-options)                                                                  | `true` when sent, `false` when dismissed                   | yes          | none          | yes           | after a click |
 | [`device.preview(files)`](https://ganymede-server.com/docs/cell-api/device#device-preview-files-options)                                                                       | nothing, once closed                                       | yes          | none          | yes           | no            |
 | [`device.files.pick({ types, multiple })`](https://ganymede-server.com/docs/cell-api/device#device-files-pick-options)                                                         | `File[]`, `[]` when cancelled                              | yes          | none          | yes           | after a click |
@@ -224,7 +235,7 @@ browser yet.
 - `device.haptics.notification(type)`: iPhone only: iPads and Macs have no Taptic Engine.
 - `device.haptics.selection()`: iPhone only: iPads and Macs have no Taptic Engine.
 - `device.openURL(url, { inApp })`: http, https and mailto only. `inApp` works on iPhone and iPad, not the Mac; a browser opens a tab after a click, and ignores `inApp`.
-- `device.ui.alert(message, { title })`: A sheet on the Mac, an alert on iPhone and iPad; a browser will show it in the cell's output.
+- `device.ui.alert(message, { title })`: A sheet on the Mac, an alert on iPhone and iPad; a browser shows a modal dialog over the notebook.
 - `device.share({ text, url, files })`: The share sheet; `NSSharingServicePicker` on the Mac. A browser uses the Web Share API, after a click, and shares files only where it can.
 - `device.preview(files)`: Quick Look, which picks the viewer from each file name's extension. A browser has no Quick Look.
 - `device.files.pick({ types, multiple })`: The open panel on the Mac, the document picker on iPad and iPhone. Files are copied in; no access to where they came from is kept. A browser can't filter by a type identifier such as `public.json`, so with one it allows any file.
@@ -292,10 +303,11 @@ unknown, and `charging`; absent on a Mac without one), `darkMode` and
 `locale` (such as `"en-US"`).
 
 The `ui` dialogs (alert, confirm, prompt, action sheet, date picker)
-show as a sheet over the notebook on the Mac and as an alert on iPhone
-and iPad. One shows at a time; a second call waits for the first to
-close. Dismissing one is not an error: it returns `null` or `false`.
-Interrupting the kernel closes it and rejects `cancelled`.
+show as a sheet over the notebook on the Mac, as an alert on iPhone and
+iPad, and as a modal dialog over the notebook in a browser. One shows at
+a time; a second call waits for the first to close. Dismissing one is not
+an error: it returns `null` or `false`. Interrupting the kernel closes it
+and rejects `cancelled`.
 
 ```ts
 if (await device?.ui.confirm('Delete the scratch files?', { destructive: true })) {

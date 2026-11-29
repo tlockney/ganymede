@@ -4,16 +4,19 @@
 //
 //   import { answerDevice } from "@tlockney/ganymede-device/frontend";
 //   import { browserForward } from "@tlockney/ganymede-device/browser";
-//   answerDevice(kernel, { forward: browserForward({ click }) });
+//   answerDevice(kernel, { forward: browserForward({ click, dialog }) });
 //
 // Most of these APIs need a recent click (user activation), and a message
 // from the kernel is not one. So the page gives a `click` function that
 // shows a prompt ("Copy to clipboard", "Choose file") and runs the call from
 // inside that click's handler. Without one, those methods aren't offered.
+// Likewise, `ui.*` dialogs are rendered by the page through `dialog`, never
+// `window.alert`/`confirm`/`prompt`; without `dialog`, `ui.*` aren't offered.
 
 import { decodeBase64, encodeBase64, MAX_BINARY_BYTES } from "./binary.ts";
-import type { Forward } from "./frontend.ts";
 import { REMOTE_METHODS } from "./comm.ts";
+import type { DateMode } from "./device.ts";
+import type { Forward } from "./frontend.ts";
 import { SUPPORT, type SupportRow } from "./support.ts";
 
 /** What the page is asked to show: a prompt with one button. */
@@ -40,9 +43,76 @@ export interface ClickRequest {
  */
 export type Click = (request: ClickRequest, run: () => Promise<unknown>) => Promise<unknown>;
 
+/** A `device.ui.*` dialog the page is asked to render (never `window.alert`/`confirm`/`prompt`). */
+export type DialogRequest =
+  | {
+      kind: "alert";
+      title?: string;
+      message: string;
+      /** Aborted when the kernel cancels the call: take the dialog down. */
+      signal: AbortSignal;
+    }
+  | {
+      kind: "confirm";
+      title?: string;
+      message: string;
+      destructive: boolean;
+      okLabel?: string;
+      /** Aborted when the kernel cancels the call: take the dialog down. */
+      signal: AbortSignal;
+    }
+  | {
+      kind: "prompt";
+      title?: string;
+      message: string;
+      placeholder?: string;
+      defaultValue?: string;
+      secure: boolean;
+      /** Aborted when the kernel cancels the call: take the dialog down. */
+      signal: AbortSignal;
+    }
+  | {
+      kind: "actionSheet";
+      title: string;
+      message?: string;
+      options: readonly string[];
+      cancel?: string;
+      destructive?: number;
+      /** Aborted when the kernel cancels the call: take the dialog down. */
+      signal: AbortSignal;
+    }
+  | {
+      kind: "pickDate";
+      title?: string;
+      mode: DateMode;
+      value?: Date;
+      min?: Date;
+      max?: Date;
+      /** Aborted when the kernel cancels the call: take the dialog down. */
+      signal: AbortSignal;
+    };
+
+/**
+ * The person's answer to a `DialogRequest`: `null`/`void` for `alert`,
+ * `boolean` for `confirm`, `string | null` for `prompt`, the chosen option's
+ * 0-based index or `null` for `actionSheet`, and a `Date`, ISO 8601 string,
+ * or `null` for `pickDate`.
+ */
+export type DialogResult = void | null | boolean | string | number | Date;
+
+/**
+ * Shows a modal dialog for `request` and resolves with the person's answer.
+ * Dismissing the dialog is not an error: resolve with `null` (or `false` for
+ * `confirm`). When `request.signal` aborts, take the dialog down; the call
+ * fails `cancelled`.
+ */
+export type DialogHandler = (request: DialogRequest) => Promise<DialogResult>;
+
 export interface BrowserForwardOptions {
   /** Shows click-through prompts; methods that need a click are left out without it. */
   click?: Click;
+  /** Shows `ui.*` modal dialogs; `ui.*` methods are left out without it. */
+  dialog?: DialogHandler;
   /** The browser globals used; `globalThis` by default. Tests pass fakes. */
   env?: BrowserEnv;
 }
@@ -91,13 +161,15 @@ class Dismissed extends Failure {
 /**
  * A Forward that answers with web APIs. `hello` lists what this browser
  * has; calls the browser lets a page make only after a click go through
- * `options.click`. A `{ id, cancel: true }` aborts that call's prompt.
+ * `options.click`, and `ui.*` dialogs go through `options.dialog`.
+ * A `{ id, cancel: true }` aborts that call's prompt or dialog.
  */
 export function browserForward(options: BrowserForwardOptions = {}): Forward {
   const env: BrowserEnv = options.env ?? (globalThis as unknown as BrowserEnv);
   const click = options.click;
+  const dialog = options.dialog;
   const inFlight = new Map<number, AbortController>();
-  const capabilities = browserCapabilities(env, click !== undefined);
+  const capabilities = browserCapabilities(env, click !== undefined, dialog !== undefined);
   // Sounds each owner started, until they end: a release (or the owner's
   // next hello, a restarted kernel) stops them, as on the device.
   const sounds = new Map<number, Set<() => void>>();
@@ -106,18 +178,11 @@ export function browserForward(options: BrowserForwardOptions = {}): Forward {
     sounds.delete(owner);
   };
 
-  // One prompt at a time, in the order the calls came, as the app's
-  // dialog queue shows one dialog at a time.
+  // One prompt or dialog at a time, in the order the calls came, as the
+  // app's dialog queue shows one dialog at a time.
   let prompts: Promise<unknown> = Promise.resolve();
 
-  const needClick = async (
-    method: string,
-    label: string,
-    signal: AbortSignal,
-    run: () => Promise<unknown>,
-    detail?: string,
-  ): Promise<unknown> => {
-    if (!click) throw new Failure("unavailable", `${method} needs a click, and this page can't ask for one`);
+  const enqueuePrompt = async <T>(method: string, signal: AbortSignal, show: () => Promise<T>): Promise<T> => {
     const cancelled = () => new Failure("cancelled", `${method} was cancelled`);
     // Cancelled while an earlier step was pending: no prompt at all.
     if (signal.aborted) throw cancelled();
@@ -135,6 +200,24 @@ export function browserForward(options: BrowserForwardOptions = {}): Forward {
         });
       });
       if (signal.aborted) throw cancelled();
+      return await show();
+    } finally {
+      // In order: a call cancelled while it waits lets the next one show
+      // only after the prompt ahead of it closes.
+      void before.then(finished);
+    }
+  };
+
+  const needClick = (
+    method: string,
+    label: string,
+    signal: AbortSignal,
+    run: () => Promise<unknown>,
+    detail?: string,
+  ): Promise<unknown> => {
+    if (!click) return Promise.reject(new Failure("unavailable", `${method} needs a click, and this page can't ask for one`));
+    const cancelled = () => new Failure("cancelled", `${method} was cancelled`);
+    return enqueuePrompt(method, signal, async () => {
       let ran = false;
       const request: ClickRequest = { method, label, signal, ...(detail !== undefined && { detail }) };
       return await click(request, () => {
@@ -146,11 +229,44 @@ export function browserForward(options: BrowserForwardOptions = {}): Forward {
         if (ran) throw err;
         throw signal.aborted ? cancelled() : new Dismissed(`${method}: the prompt was dismissed`);
       });
-    } finally {
-      // In order: a call cancelled while it waits lets the next one show
-      // only after the prompt ahead of it closes.
-      void before.then(finished);
-    }
+    });
+  };
+
+  const needDialog = (method: string, request: DialogRequest): Promise<DialogResult> => {
+    if (!dialog) return Promise.reject(new Failure("unavailable", `${method} needs a dialog handler, and this page can't show dialogs`));
+    const signal = request.signal;
+    const cancelled = () => new Failure("cancelled", `${method} was cancelled`);
+    return enqueuePrompt(method, signal, async () => {
+      // Invoke the handler synchronously so its own abort listener runs before
+      // ours closes the wait, and swallow any late rejection after an abort.
+      let pending: Promise<DialogResult>;
+      try {
+        pending = Promise.resolve(dialog(request));
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      pending.catch(() => {});
+      const result = await new Promise<DialogResult>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(cancelled());
+          return;
+        }
+        const onAbort = () => reject(cancelled());
+        signal.addEventListener("abort", onAbort, { once: true });
+        pending.then(
+          (value) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(value);
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+      if (signal.aborted) throw cancelled();
+      return result;
+    });
   };
 
   const call = async (method: string, params: Params, signal: AbortSignal, owner: number): Promise<unknown> => {
@@ -192,6 +308,96 @@ export function browserForward(options: BrowserForwardOptions = {}): Forward {
         const url = need(params, "url");
         if (!/^(https?|mailto):/i.test(url)) throw new Failure("failed", "only http, https and mailto URLs open");
         await needClick(method, `Open ${url}`, signal, async () => void env.open!(url, "_blank", "noopener"));
+        return null;
+      }
+      case "ui.alert": {
+        const message = need(params, "message");
+        const title = optionalString(params, "title");
+        await needDialog(method, { kind: "alert", message, ...(title !== undefined && { title }), signal });
+        return null;
+      }
+      case "ui.confirm": {
+        const message = need(params, "message");
+        const title = optionalString(params, "title");
+        const destructive = optionalBoolean(params, "destructive") ?? false;
+        const okLabel = optionalString(params, "okLabel");
+        const answer = await needDialog(method, {
+          kind: "confirm",
+          message,
+          destructive,
+          ...(title !== undefined && { title }),
+          ...(okLabel !== undefined && { okLabel }),
+          signal,
+        });
+        return answer === true;
+      }
+      case "ui.prompt": {
+        const message = need(params, "message");
+        const title = optionalString(params, "title");
+        const placeholder = optionalString(params, "placeholder");
+        const defaultValue = optionalString(params, "defaultValue");
+        const secure = optionalBoolean(params, "secure") ?? false;
+        const answer = await needDialog(method, {
+          kind: "prompt",
+          message,
+          secure,
+          ...(title !== undefined && { title }),
+          ...(placeholder !== undefined && { placeholder }),
+          ...(defaultValue !== undefined && { defaultValue }),
+          signal,
+        });
+        return typeof answer === "string" ? answer : null;
+      }
+      case "ui.actionSheet": {
+        const title = need(params, "title");
+        const rawOptions = params.options;
+        if (!Array.isArray(rawOptions) || rawOptions.length === 0 || !rawOptions.every((o): o is string => typeof o === "string")) {
+          throw new Failure("failed", "ui.actionSheet needs a non-empty options array of strings");
+        }
+        const options = [...rawOptions];
+        const message = optionalString(params, "message");
+        const cancel = optionalString(params, "cancel");
+        const destructive = optionalInteger(params, "destructive");
+        const answer = await needDialog(method, {
+          kind: "actionSheet",
+          title,
+          options,
+          ...(message !== undefined && { message }),
+          ...(cancel !== undefined && { cancel }),
+          ...(destructive !== undefined && { destructive }),
+          signal,
+        });
+        return typeof answer === "number" && Number.isInteger(answer) && answer >= 0 && answer < options.length ? answer : null;
+      }
+      case "ui.pickDate": {
+        const rawMode = params.mode;
+        const mode: DateMode = rawMode === undefined || rawMode === null ? "datetime" : (rawMode as DateMode);
+        if (mode !== "date" && mode !== "time" && mode !== "datetime") {
+          throw new Failure("failed", "ui.pickDate takes a mode of date, time or datetime");
+        }
+        const title = optionalString(params, "title");
+        const value = optionalIsoDate(params, "value");
+        const min = optionalIsoDate(params, "min");
+        const max = optionalIsoDate(params, "max");
+        const answer = await needDialog(method, {
+          kind: "pickDate",
+          mode,
+          ...(title !== undefined && { title }),
+          ...(value !== undefined && { value }),
+          ...(min !== undefined && { min }),
+          ...(max !== undefined && { max }),
+          signal,
+        });
+        if (answer === null || answer === undefined) return null;
+        if (answer instanceof Date) {
+          if (Number.isNaN(answer.getTime())) throw new Failure("failed", "ui.pickDate answered an invalid date");
+          return answer.toISOString();
+        }
+        if (typeof answer === "string") {
+          const parsed = parseIsoDate(answer);
+          if (!parsed) throw new Failure("failed", "ui.pickDate answered an invalid date");
+          return parsed.toISOString();
+        }
         return null;
       }
       case "share": {
@@ -336,8 +542,15 @@ export function browserForward(options: BrowserForwardOptions = {}): Forward {
   };
 }
 
-/** The remote subset this browser can answer: what its APIs have, and with `canClick`, those that need a click. */
-export function browserCapabilities(env: BrowserEnv = globalThis as unknown as BrowserEnv, canClick = true): string[] {
+/**
+ * The remote subset this browser can answer: what its APIs have, with
+ * `canClick` those that need a click, and with `canDialog` the `ui.*` dialogs.
+ */
+export function browserCapabilities(
+  env: BrowserEnv = globalThis as unknown as BrowserEnv,
+  canClick = true,
+  canDialog = false,
+): string[] {
   const clip = env.navigator?.clipboard;
   const doc = env.document !== undefined;
   // Whether the browser has each method; which need a click is
@@ -349,6 +562,11 @@ export function browserCapabilities(env: BrowserEnv = globalThis as unknown as B
     "clipboard.readImage": typeof clip?.read === "function",
     "clipboard.writeImage": typeof clip?.write === "function" && typeof env.ClipboardItem === "function",
     openURL: typeof env.open === "function",
+    "ui.alert": canDialog,
+    "ui.confirm": canDialog,
+    "ui.prompt": canDialog,
+    "ui.actionSheet": canDialog,
+    "ui.pickDate": canDialog,
     share: typeof env.navigator?.share === "function",
     "files.pick": doc,
     "photos.pick": doc,
@@ -434,6 +652,52 @@ function need(params: Params, key: string): string {
   const value = params[key];
   if (typeof value !== "string") throw new Failure("failed", `${key} must be a string`);
   return value;
+}
+
+function optionalString(params: Params, key: string): string | undefined {
+  const value = params[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new Failure("failed", `${key} must be a string`);
+  return value;
+}
+
+function optionalBoolean(params: Params, key: string): boolean | undefined {
+  const value = params[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "boolean") throw new Failure("failed", `${key} must be a boolean`);
+  return value;
+}
+
+function optionalInteger(params: Params, key: string): number | undefined {
+  const value = params[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value)) throw new Failure("failed", `${key} must be an integer`);
+  return value;
+}
+
+/** RFC 3339 / ISO 8601 date-time with timezone, matching Swift's `ISO8601DateFormatter`. */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
+
+function parseIsoDate(text: string): Date | undefined {
+  if (!ISO_DATE.test(text)) return undefined;
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return undefined;
+  const [y, m, d] = text.slice(0, 10).split("-").map(Number);
+  const [hh, mm, ss] = text.slice(11, 19).split(":").map(Number);
+  const check = new Date(0);
+  check.setUTCFullYear(y, m - 1, d);
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d || hh > 23 || mm > 59 || ss > 59) {
+    return undefined;
+  }
+  return parsed;
+}
+
+function optionalIsoDate(params: Params, key: string): Date | undefined {
+  const value = params[key];
+  if (value === undefined || value === null) return undefined;
+  const parsed = typeof value === "string" ? parseIsoDate(value) : undefined;
+  if (!parsed) throw new Failure("failed", `ui.pickDate: ${key} must be an ISO 8601 date`);
+  return parsed;
 }
 
 function error(code: string, message: string): { error: { code: string; message: string } } {

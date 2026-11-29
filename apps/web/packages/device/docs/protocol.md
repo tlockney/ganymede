@@ -876,7 +876,7 @@ own, which changes nothing:
 
 A notebook page in a browser has no Swift bridge, so it passes
 `answerDevice` a `forward` that answers with web APIs:
-`browserForward({ click })` from `src/browser.ts`
+`browserForward({ click, dialog })` from `src/browser.ts`
 (`@tlockney/ganymede-device/browser`). Its `hello` says
 `platform: "browser"` and lists what the browser has, within the remote
 subset (the browser column of `src/support.ts`; a test checks the two
@@ -891,15 +891,24 @@ resolves to. `detail`, when set, is what the call carries, for the
 prompt to preview: the text `clipboard.writeText` copies, or the text
 (else the URL) `share` shares. It comes whole; the page truncates it.
 
-- One prompt shows at a time, in the order the calls came, as the
-  app's dialog queue does; a call cancelled while it waits shows none.
+For `ui.*` (`ui.alert`, `ui.confirm`, `ui.prompt`, `ui.actionSheet`,
+`ui.pickDate`), the forward calls the page's `dialog(request)`, which
+renders an accessible modal dialog over the notebook (never
+`window.alert`, `window.confirm`, or `window.prompt`) and resolves with
+the person's answer (`null` for a dismissed alert, prompt, action sheet
+or date picker; `false` for a dismissed confirm).
+
+- One prompt or dialog shows at a time, in the order the calls came, as
+  the app's dialog queue does; a call cancelled while it waits shows none.
 - A prompt the person dismisses answers as a cancel does on the device:
   `[]` for the pickers, `false` for `share` and `files.export`, and
-  `cancelled` for the rest. A prompt taken down because the kernel sent
-  a cancel (`signal` aborts) fails the call `cancelled`. The browser
-  refusing after the click (`NotAllowedError`) fails it `denied`.
+  `cancelled` for the rest. A prompt or dialog taken down because the
+  kernel sent a cancel (`signal` aborts) fails the call `cancelled`. The
+  browser refusing after the click (`NotAllowedError`) fails it `denied`.
 - Without `click`, the methods that need one (`browserClick` in
-  `src/support.ts`) are left out of `hello`.
+  `src/support.ts`) are left out of `hello`. Without `dialog`, the `ui.*`
+  methods are left out of `hello` (and `browserCapabilities()` omits them
+  unless `canDialog` is `true`).
 - `info` has the screen, appearance and locale; no model, battery or
   `isPad` (a browser on an iPad can't tell).
 - Clipboard reads and writes, `openURL` (a new tab, `noopener`; `inApp`
@@ -918,8 +927,9 @@ prompt to preview: the text `clipboard.writeText` copies, or the text
   started. At most 32 play at once per owner.
 - `sound.play` plays at once when the page may autoplay, and otherwise
   asks for a click.
-- The `ui.*` dialogs aren't answered yet: the page would draw them, and
-  no page does so far.
+- `ui.*` dialogs validate their parameters before entering the queue and
+  return the same wire shapes as Swift (`ui.pickDate` serializes dates as
+  ISO 8601 strings via `toISOString()`).
 
 
 ## In an embedded engine

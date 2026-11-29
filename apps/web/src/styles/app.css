@@ -1057,6 +1057,14 @@ button {
     inset 0 0.5px 0 rgba(255, 255, 255, 0.25);
 }
 
+.push-button.destructive {
+  background: #c9241b;
+  color: #ffffff;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.15),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.2);
+}
+
 .push-button:disabled {
   opacity: 0.5;
 }
@@ -1571,6 +1579,96 @@ button {
    shortened, but a long word still mustn't widen the pane. */
 .device-prompt-preview {
   overflow-wrap: anywhere;
+}
+
+/* Modal dialog for browser device.ui.* calls (#568). */
+.device-dialog {
+  width: min(400px, calc(100vw - 32px));
+}
+
+.device-dialog-asker {
+  margin: 0 0 8px;
+  font-size: 11px;
+  color: var(--meta-color);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.device-dialog-heading {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.device-dialog-message {
+  margin: 0;
+  color: var(--text);
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.device-dialog-field {
+  margin-top: 14px;
+}
+
+.device-dialog-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0.5px solid var(--separator);
+  border-radius: 7px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: 13px var(--font-ui);
+  outline: none;
+  user-select: text;
+}
+
+.device-dialog-input:focus {
+  box-shadow: 0 0 0 3.5px var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.device-dialog-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.device-dialog-option {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: 13px/1.3 var(--font-ui);
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.device-dialog-option:hover,
+.device-dialog-option:focus-visible {
+  background: var(--control-bg-hover);
+  outline: none;
+}
+
+.device-dialog-option:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.device-dialog-option.destructive {
+  color: #b91c12;
+}
+
+@media (prefers-color-scheme: dark) {
+  .device-dialog-option.destructive {
+    color: #ff948c;
+  }
 }
 
 .pane-notice-actions {

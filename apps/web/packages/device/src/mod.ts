@@ -75,3 +75,4 @@ export { type DeviceStream, openStream, type StreamOptions } from "./stream.ts";
 export { type Bytes, MAX_BINARY_BYTES } from "./binary.ts";
 export { DeviceError, type DeviceErrorCode } from "./errors.ts";
 export { type Method, SUPPORT, type Support, type SupportRow, supportTable, type SupportTableOptions } from "./support.ts";
+export { type DialogHandler, type DialogRequest, type DialogResult } from "./browser.ts";

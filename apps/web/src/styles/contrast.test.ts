@@ -539,3 +539,54 @@ describe('secondary metadata text (#814)', () => {
     });
   }
 });
+
+describe('device dialogs (#568)', () => {
+  for (const theme of themes) {
+    it(`destructive button, destructive action-sheet option, and asker text read at ${AA}:1 in ${theme}`, () => {
+      const vars = variables(theme);
+      const page = color(resolve('var(--window-bg)', vars));
+      const sheet = over(color(resolve('var(--sheet-bg)', vars)), page);
+
+      // Destructive primary push button (.push-button.destructive).
+      const btnBg = color(
+        resolve(decl(app, '.push-button.destructive', 'background', theme)!, vars),
+      );
+      const btnFg = color(resolve(decl(app, '.push-button.destructive', 'color', theme)!, vars));
+      expect(btnBg[3]).toBe(1);
+      const btnRatio = contrast(over(btnFg, btnBg), btnBg);
+      expect(btnRatio, `.push-button.destructive ${btnRatio.toFixed(2)}`).toBeGreaterThanOrEqual(
+        AA,
+      );
+
+      // Destructive actionSheet option on resting and hover backgrounds.
+      const optionRest = over(
+        color(resolve(decl(app, '.device-dialog-option', 'background', theme)!, vars)),
+        sheet,
+      );
+      const optionHover = over(
+        color(resolve(decl(app, '.device-dialog-option:hover', 'background', theme)!, vars)),
+        sheet,
+      );
+      const optionFg = color(
+        resolve(decl(app, '.device-dialog-option.destructive', 'color', theme)!, vars),
+      );
+      for (const [label, bg] of [
+        ['resting', optionRest],
+        ['hover', optionHover],
+      ] as const) {
+        const ratio = contrast(over(optionFg, bg), bg);
+        expect(
+          ratio,
+          `.device-dialog-option.destructive (${label}) ${ratio.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(AA);
+      }
+
+      // Asker attribution text on the dialog sheet.
+      const askerFg = color(resolve(decl(app, '.device-dialog-asker', 'color', theme)!, vars));
+      const askerRatio = contrast(over(askerFg, sheet), sheet);
+      expect(askerRatio, `.device-dialog-asker ${askerRatio.toFixed(2)}`).toBeGreaterThanOrEqual(
+        AA,
+      );
+    });
+  }
+});

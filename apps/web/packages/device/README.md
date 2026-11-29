@@ -35,7 +35,7 @@ and the Swift side's contract in [docs/protocol.md](docs/protocol.md).
 
 Phases 0, 1, 2 and 3 (except shared `device.secrets`, redesigned in
 [docs/secrets.md](docs/secrets.md)), Phase R (remote comm + browser
-fallback, with `ui.*` dialogs in a browser still planned), and the
+fallback, including modal `ui.*` dialogs), and the
 Phase 4 bridge (`hostFunctionTransport`, headless runs, `device.input` /
 `device.output`, `device.widget.update`) are built on both sides. The
 TypeScript side runs in cdp-kernel's browser Worker through its `preload`
@@ -54,10 +54,9 @@ gets the remote subset (the methods that need no permission) with
 `connectDevice(jupyter.comm)`, answered by the notebook page in the app
 (docs/protocol.md, "Over a Jupyter comm"; ganymede-ui#378, and opt-in for
 connected-machine windows in ganymede-ui#880). A notebook page in a
-browser can answer the same calls with web APIs (`/browser`), as
-ganymede-ui's does outside the app (ganymede-ui#384); the dialogs
-(`ui.*`) there are still planned. Publishing the package separately is
-deferred (ganymede-ui#567).
+browser can answer the same calls with web APIs and modal dialogs
+(`/browser`), as ganymede-ui's does outside the app (ganymede-ui#384,
+`#568`). Publishing the package separately is deferred (ganymede-ui#567).
 
 ## Layout
 
@@ -72,10 +71,10 @@ deferred (ganymede-ui#567).
 - `src/frontend.ts` (`/frontend`): `answerDevice(kernel)`, the app's
   side of that transport, which the notebook page runs for each kernel
   connection and which forwards to the bridge's `deviceRemote` handler.
-- `src/browser.ts` (`/browser`): `browserForward({ click })`, the
+- `src/browser.ts` (`/browser`): `browserForward({ click, dialog })`, the
   browser fallback: answers those calls with web APIs, running each that
   needs user activation, or would save a file, from a click on a prompt
-  the page shows.
+  the page shows, and rendering `ui.*` dialogs through `dialog`.
 - `src/support.ts`: which methods work on-device, remotely and in a
   browser, today and planned; the source for docs and tests.
   `npm run support-table` prints it as the Markdown that the repository's

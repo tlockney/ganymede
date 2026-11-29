@@ -1,13 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ISessionContext } from '@jupyterlab/apputils';
 import { Signal } from '@lumino/signaling';
+import type { Forward } from '@tlockney/ganymede-device/frontend';
 import {
   askMessage,
   attachDevice,
+  clampDate,
+  type DeviceDialogState,
   type DevicePromptState,
+  formatDateInput,
+  parseDateInput,
   PREVIEW_LENGTH,
   previewText,
   promptClick,
+  promptDialog,
 } from './device-remote';
 
 // The wiring only: one answerer per kernel the session has, none outside
@@ -62,17 +68,46 @@ describe('attachDevice', () => {
     expect(answered).toHaveLength(2);
   });
 
-  it('outside the app, answers with the browser fallback', () => {
+  it('outside the app, answers with the browser fallback and exposes ui.* only with dialog', async () => {
     const { session, setKernel } = fakeSession();
-    const answer = vi.fn((_kernel: unknown, _forward?: unknown) => ({
+    const answer = vi.fn((_kernel: unknown, _forward?: Forward) => ({
       dispose: vi.fn(),
       pending: 0,
     }));
     attachDevice(session, { available: () => false, answer });
     setKernel({ id: 1 });
     expect(answer).toHaveBeenCalledOnce();
-    expect(typeof answer.mock.calls[0][1]).toBe('function');
-    const inApp = vi.fn((_kernel: unknown, _forward?: unknown) => ({
+    const withoutDialog = answer.mock.calls[0][1]!;
+    expect(typeof withoutDialog).toBe('function');
+    const helloWithout = (await withoutDialog({ owner: 1, method: 'hello', params: {} })) as {
+      result: { capabilities: string[] };
+    };
+    expect(helloWithout.result.capabilities).not.toContain('ui.alert');
+
+    const answerWithDialog = vi.fn((_kernel: unknown, _forward?: Forward) => ({
+      dispose: vi.fn(),
+      pending: 0,
+    }));
+    attachDevice(session, {
+      available: () => false,
+      dialog: async () => null,
+      answer: answerWithDialog,
+    });
+    const withDialog = answerWithDialog.mock.calls[0][1]!;
+    const helloWith = (await withDialog({ owner: 1, method: 'hello', params: {} })) as {
+      result: { capabilities: string[] };
+    };
+    expect(helloWith.result.capabilities).toEqual(
+      expect.arrayContaining([
+        'ui.alert',
+        'ui.confirm',
+        'ui.prompt',
+        'ui.actionSheet',
+        'ui.pickDate',
+      ]),
+    );
+
+    const inApp = vi.fn((_kernel: unknown, _forward?: Forward) => ({
       dispose: vi.fn(),
       pending: 0,
     }));
@@ -188,5 +223,173 @@ describe('promptClick', () => {
     controller.abort();
     await expect(cancelled).rejects.toThrow();
     expect(shown).toBeUndefined();
+  });
+});
+
+describe('promptDialog', () => {
+  it('shows a dialog with asker attribution and unique ids, resolves, and clears state', async () => {
+    let shown: DeviceDialogState | undefined;
+    let askerName = 'Io.ipynb (Python 3)';
+    const dialog = promptDialog(
+      update => {
+        shown = update(shown);
+      },
+      () => askerName,
+    );
+    const signal = new AbortController().signal;
+    const first = dialog({ kind: 'confirm', message: 'Continue?', destructive: false, signal });
+    expect(shown?.request.kind).toBe('confirm');
+    expect(shown?.asker).toBe('Io.ipynb (Python 3)');
+    const firstId = shown!.id;
+    // Double resolve is a no-op.
+    shown!.resolve(true);
+    expect(shown).toBeUndefined();
+    await expect(first).resolves.toBe(true);
+
+    askerName = 'Europa.ipynb (Deno)';
+    const second = dialog({ kind: 'prompt', message: 'Name?', secure: false, signal });
+    expect(shown?.asker).toBe('Europa.ipynb (Deno)');
+    expect(shown!.id).toBeGreaterThan(firstId);
+    const secondDialog = shown!;
+    secondDialog.resolve('Ada');
+    secondDialog.resolve('ignored');
+    expect(shown).toBeUndefined();
+    await expect(second).resolves.toBe('Ada');
+  });
+
+  it('rejects immediately and closes when signal aborts or is already aborted', async () => {
+    let shown: DeviceDialogState | undefined;
+    const dialog = promptDialog(update => {
+      shown = update(shown);
+    });
+
+    const already = new AbortController();
+    already.abort();
+    await expect(
+      dialog({ kind: 'alert', message: 'Never shown', signal: already.signal }),
+    ).rejects.toThrow('cancelled');
+    expect(shown).toBeUndefined();
+
+    const controller = new AbortController();
+    const pending = dialog({
+      kind: 'actionSheet',
+      title: 'Pick',
+      options: ['A', 'B'],
+      signal: controller.signal,
+    });
+    expect(shown?.request.kind).toBe('actionSheet');
+    const captured = shown!;
+    controller.abort();
+    await expect(pending).rejects.toThrow('cancelled');
+    expect(shown).toBeUndefined();
+    // Late resolve after abort does not clobber a newer dialog.
+    const next = dialog({
+      kind: 'alert',
+      message: 'Fresh',
+      signal: new AbortController().signal,
+    });
+    captured.resolve(0);
+    expect(shown?.request.kind).toBe('alert');
+    shown!.resolve(null);
+    await expect(next).resolves.toBeNull();
+  });
+
+  it('cancels an open browser dialog immediately when attachDevice disposes or the kernel changes', async () => {
+    const { session, setKernel } = fakeSession();
+    let shown: DeviceDialogState | undefined;
+    let forward!: Forward;
+    let cancelId = 0;
+    const attached = attachDevice(session, {
+      available: () => false,
+      dialog: promptDialog(update => {
+        shown = update(shown);
+      }),
+      answer: (_kernel, fwd) => {
+        forward = fwd!;
+        return {
+          pending: 1,
+          dispose() {
+            if (cancelId) void forward({ id: cancelId, cancel: true });
+          },
+        };
+      },
+    });
+    setKernel({ id: 1 });
+
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+    // Trigger a dialog through the real browserForward, then switch kernels.
+    cancelId = 1;
+    const first = forward({
+      id: 1,
+      owner: 1,
+      method: 'ui.confirm',
+      params: { message: 'Switch?' },
+    });
+    await tick();
+    expect(shown?.request.kind).toBe('confirm');
+    setKernel({ id: 2 });
+    await expect(first).resolves.toEqual({
+      error: { code: 'cancelled', message: 'ui.confirm was cancelled' },
+    });
+    expect(shown).toBeUndefined();
+
+    // Trigger another dialog on the new kernel, then dispose attachDevice.
+    cancelId = 2;
+    const second = forward({ id: 2, owner: 1, method: 'ui.prompt', params: { message: 'Leave?' } });
+    await tick();
+    expect(shown?.request.kind).toBe('prompt');
+    attached.dispose();
+    await expect(second).resolves.toEqual({
+      error: { code: 'cancelled', message: 'ui.prompt was cancelled' },
+    });
+    expect(shown).toBeUndefined();
+  });
+});
+
+describe('pickDate input helpers', () => {
+  it('formats and parses date, time, and datetime-local values in local time', () => {
+    const base = new Date(2026, 10, 4, 14, 30, 0, 0);
+    expect(formatDateInput(base, 'date')).toBe('2026-11-04');
+    expect(formatDateInput(base, 'time')).toBe('14:30');
+    expect(formatDateInput(base, 'datetime')).toBe('2026-11-04T14:30');
+
+    const parsedDate = parseDateInput('2026-11-04', 'date', base)!;
+    expect(parsedDate.getFullYear()).toBe(2026);
+    expect(parsedDate.getMonth()).toBe(10);
+    expect(parsedDate.getDate()).toBe(4);
+    expect(parsedDate.getHours()).toBe(0);
+
+    const parsedTime = parseDateInput('08:45', 'time', base)!;
+    expect(parsedTime.getFullYear()).toBe(2026);
+    expect(parsedTime.getMonth()).toBe(10);
+    expect(parsedTime.getDate()).toBe(4);
+    expect(parsedTime.getHours()).toBe(8);
+    expect(parsedTime.getMinutes()).toBe(45);
+
+    const parsedDateTime = parseDateInput('2026-12-25T09:15:30', 'datetime', base)!;
+    expect(parsedDateTime.getFullYear()).toBe(2026);
+    expect(parsedDateTime.getMonth()).toBe(11);
+    expect(parsedDateTime.getDate()).toBe(25);
+    expect(parsedDateTime.getHours()).toBe(9);
+    expect(parsedDateTime.getMinutes()).toBe(15);
+    expect(parsedDateTime.getSeconds()).toBe(30);
+
+    expect(parseDateInput('', 'date', base)).toBeNull();
+    expect(parseDateInput('2026-02-30', 'date', base)).toBeNull();
+    expect(parseDateInput('25:00', 'time', base)).toBeNull();
+    expect(parseDateInput('2026-02-30T10:00', 'datetime', base)).toBeNull();
+  });
+
+  it('clamps initial dates into ordered min/max bounds and leaves inverted bounds alone', () => {
+    const min = new Date(2026, 0, 10);
+    const max = new Date(2026, 0, 20);
+    expect(clampDate(new Date(2026, 0, 1), min, max).getTime()).toBe(min.getTime());
+    expect(clampDate(new Date(2026, 0, 30), min, max).getTime()).toBe(max.getTime());
+    expect(clampDate(new Date(2026, 0, 15), min, max).getTime()).toBe(
+      new Date(2026, 0, 15).getTime(),
+    );
+    const inverted = new Date(2026, 0, 15);
+    expect(clampDate(inverted, max, min).getTime()).toBe(inverted.getTime());
   });
 });

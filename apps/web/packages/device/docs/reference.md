@@ -606,9 +606,9 @@ Shows a message with an OK button.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
-A sheet on the Mac, an alert on iPhone and iPad; a browser will show it in the cell's output.
+A sheet on the Mac, an alert on iPhone and iPad; a browser shows a modal dialog over the notebook.
 
 ```ts
 await device.ui.alert("The import finished: 1,204 rows.", { title: "Done" });
@@ -633,7 +633,7 @@ Asks a yes-or-no question.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
 ```ts
 if (await device.ui.confirm("Delete the scratch files?", { destructive: true, okLabel: "Delete" })) {
@@ -660,7 +660,7 @@ Asks for a line of text.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
 ```ts
 const name = await device.ui.prompt("Name the run", { defaultValue: "baseline" });
@@ -689,7 +689,7 @@ Asks the person to choose one of several options.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
 ```ts
 const formats = ["CSV", "JSON", "Parquet"];
@@ -717,7 +717,7 @@ Asks for a date, a time, or both.
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
-| yes | none | yes | planned |
+| yes | none | yes | yes |
 
 ```ts
 const start = await device.ui.pickDate({ mode: "date", title: "Report from", max: new Date() });

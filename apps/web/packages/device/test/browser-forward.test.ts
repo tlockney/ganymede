@@ -3,8 +3,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { encodeBase64 } from "../src/binary.ts";
-import { type BrowserEnv, browserCapabilities, browserForward, type Click, type ClickRequest } from "../src/browser.ts";
+import {
+  type BrowserEnv,
+  browserCapabilities,
+  browserForward,
+  type Click,
+  type ClickRequest,
+  type DialogHandler,
+  type DialogRequest,
+  type DialogResult,
+} from "../src/browser.ts";
 import { REMOTE_METHODS } from "../src/comm.ts";
+import { createDevice } from "../src/device.ts";
 import { SUPPORT } from "../src/support.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -331,7 +341,7 @@ test("the support table's browser column matches what the fallback answers", () 
     .filter(([, row]) => row.browser === "yes")
     .map(([method]) => method)
     .sort();
-  assert.deepEqual(browserCapabilities(env).sort(), yes);
+  assert.deepEqual(browserCapabilities(env, true, true).sort(), yes);
   for (const [method, row] of Object.entries(SUPPORT)) {
     if (row.browser !== "no") assert.ok(REMOTE_METHODS.has(method), `${method}: a browser reaches only the remote subset`);
   }
@@ -382,7 +392,9 @@ test("which methods need a click comes from the support table", () => {
     .filter(([, row]) => row.browser === "yes" && !("browserClick" in row && row.browserClick))
     .map(([method]) => method)
     .sort();
-  assert.deepEqual(browserCapabilities(env, false).sort(), noClick);
+  assert.deepEqual(browserCapabilities(env, false, true).sort(), noClick);
+  // Existing callers that don't pass `canDialog` still omit ui.*.
+  assert.deepEqual(browserCapabilities(env, false), ["info"]);
 });
 
 test("a dismissed picker or share prompt answers as a cancel does on the device", async () => {
@@ -454,4 +466,306 @@ test("an export name of only spaces is refused, as on the device", async () => {
     error: { code: string };
   };
   assert.equal(reply.error.code, "failed");
+});
+
+const UI_METHODS = ["ui.alert", "ui.confirm", "ui.prompt", "ui.actionSheet", "ui.pickDate"];
+
+test("ui.* capabilities depend on a dialog handler, without requiring click", async () => {
+  const { env } = fakeBrowser();
+  const noDialog = browserForward({ env, click: clicker().click });
+  const helloNoDialog = (await noDialog({ owner: 1, method: "hello", params: {} })) as { result: { capabilities: string[] } };
+  for (const m of UI_METHODS) assert.ok(!helloNoDialog.result.capabilities.includes(m), `${m} omitted without dialog`);
+  const unavailable = (await noDialog({ id: 1, owner: 1, method: "ui.alert", params: { message: "hi" } })) as { error: { code: string } };
+  assert.equal(unavailable.error.code, "unavailable");
+
+  const dialogOnly = browserForward({ env, dialog: async () => null });
+  const helloDialogOnly = (await dialogOnly({ owner: 1, method: "hello", params: {} })) as { result: { capabilities: string[] } };
+  assert.deepEqual(helloDialogOnly.result.capabilities, ["info", ...UI_METHODS]);
+
+  const both = browserForward({ env, click: clicker().click, dialog: async () => null });
+  const helloBoth = (await both({ owner: 1, method: "hello", params: {} })) as { result: { capabilities: string[] } };
+  for (const m of UI_METHODS) assert.ok(helloBoth.result.capabilities.includes(m), `${m} included with dialog`);
+  assert.ok(helloBoth.result.capabilities.every((m) => REMOTE_METHODS.has(m)));
+});
+
+test("ui.alert, confirm, prompt, actionSheet and pickDate forward requests and format answers", async () => {
+  const { env } = fakeBrowser();
+  const seen: DialogRequest[] = [];
+  const answers: DialogResult[] = [
+    null,
+    true,
+    false,
+    "Io",
+    "",
+    null,
+    1,
+    null,
+    new Date("2026-11-04T20:30:00.250Z"),
+    "2026-11-05T10:15:00+02:00",
+    null,
+  ];
+  const dialog: DialogHandler = async (req) => {
+    seen.push(req);
+    return answers.shift();
+  };
+  const forward = browserForward({ env, dialog });
+
+  assert.deepEqual(await forward({ id: 1, owner: 1, method: "ui.alert", params: { message: "Done", title: "Export" } }), { result: null });
+  assert.deepEqual(
+    await forward({ id: 2, owner: 1, method: "ui.confirm", params: { message: "Delete?", title: "Warning", destructive: true, okLabel: "Delete" } }),
+    { result: true },
+  );
+  assert.deepEqual(await forward({ id: 3, owner: 1, method: "ui.confirm", params: { message: "Continue?" } }), { result: false });
+  assert.deepEqual(
+    await forward({ id: 4, owner: 1, method: "ui.prompt", params: { message: "Token?", title: "Auth", placeholder: "secret", defaultValue: "abc", secure: true } }),
+    { result: "Io" },
+  );
+  assert.deepEqual(await forward({ id: 5, owner: 1, method: "ui.prompt", params: { message: "Empty ok?" } }), { result: "" });
+  assert.deepEqual(await forward({ id: 6, owner: 1, method: "ui.prompt", params: { message: "Cancel me" } }), { result: null });
+  assert.deepEqual(
+    await forward({
+      id: 7,
+      owner: 1,
+      method: "ui.actionSheet",
+      params: { title: "Export as", message: "Choose format", options: ["CSV", "Delete", "JSON"], cancel: "Never mind", destructive: 1 },
+    }),
+    { result: 1 },
+  );
+  assert.deepEqual(await forward({ id: 8, owner: 1, method: "ui.actionSheet", params: { title: "Pick", options: ["A"] } }), { result: null });
+  assert.deepEqual(
+    await forward({
+      id: 9,
+      owner: 1,
+      method: "ui.pickDate",
+      params: {
+        mode: "date",
+        title: "Report from",
+        value: "2026-11-01T00:00:00.000Z",
+        min: "2026-01-01T00:00:00.000Z",
+        max: "2026-12-31T23:59:59.000Z",
+      },
+    }),
+    { result: "2026-11-04T20:30:00.250Z" },
+  );
+  assert.deepEqual(await forward({ id: 10, owner: 1, method: "ui.pickDate", params: { mode: "time" } }), {
+    result: "2026-11-05T08:15:00.000Z",
+  });
+  assert.deepEqual(await forward({ id: 11, owner: 1, method: "ui.pickDate", params: {} }), { result: null });
+
+  assert.equal(seen[0].kind, "alert");
+  assert.deepEqual({ title: seen[0].title, message: seen[0].message }, { title: "Export", message: "Done" });
+  assert.equal(seen[1].kind, "confirm");
+  assert.deepEqual(
+    { title: seen[1].title, message: seen[1].message, destructive: seen[1].destructive, okLabel: seen[1].okLabel },
+    { title: "Warning", message: "Delete?", destructive: true, okLabel: "Delete" },
+  );
+  assert.equal(seen[2].kind, "confirm");
+  assert.equal(seen[2].destructive, false);
+  assert.equal(seen[3].kind, "prompt");
+  assert.deepEqual(
+    { title: seen[3].title, message: seen[3].message, placeholder: seen[3].placeholder, defaultValue: seen[3].defaultValue, secure: seen[3].secure },
+    { title: "Auth", message: "Token?", placeholder: "secret", defaultValue: "abc", secure: true },
+  );
+  assert.equal(seen[4].kind, "prompt");
+  assert.equal(seen[4].secure, false);
+  assert.equal(seen[6].kind, "actionSheet");
+  assert.deepEqual(
+    { title: seen[6].title, message: seen[6].message, options: seen[6].options, cancel: seen[6].cancel, destructive: seen[6].destructive },
+    { title: "Export as", message: "Choose format", options: ["CSV", "Delete", "JSON"], cancel: "Never mind", destructive: 1 },
+  );
+  assert.equal(seen[8].kind, "pickDate");
+  assert.equal(seen[8].mode, "date");
+  assert.equal(seen[8].title, "Report from");
+  assert.equal(seen[8].value?.toISOString(), "2026-11-01T00:00:00.000Z");
+  assert.equal(seen[8].min?.toISOString(), "2026-01-01T00:00:00.000Z");
+  assert.equal(seen[8].max?.toISOString(), "2026-12-31T23:59:59.000Z");
+  assert.equal(seen[10].kind, "pickDate");
+  assert.equal(seen[10].mode, "datetime");
+});
+
+test("ui.* validates parameters before showing a dialog, and checks odd answers", async () => {
+  const { env } = fakeBrowser();
+  let calls = 0;
+  let answer: DialogResult = null;
+  const forward = browserForward({
+    env,
+    dialog: async () => {
+      calls++;
+      return answer;
+    },
+  });
+
+  const badCalls: [string, Record<string, unknown>][] = [
+    ["ui.alert", {}],
+    ["ui.alert", { message: 123 }],
+    ["ui.alert", { message: "ok", title: 42 }],
+    ["ui.confirm", {}],
+    ["ui.confirm", { message: "ok", destructive: "yes" }],
+    ["ui.prompt", {}],
+    ["ui.prompt", { message: "ok", secure: 1 }],
+    ["ui.actionSheet", { title: "t", options: [] }],
+    ["ui.actionSheet", { title: "t", options: ["ok", 2] }],
+    ["ui.actionSheet", { options: ["a"] }],
+    ["ui.actionSheet", { title: "t", options: ["a"], destructive: 1.5 }],
+    ["ui.pickDate", { mode: "year" }],
+    ["ui.pickDate", { value: "not-a-date" }],
+    ["ui.pickDate", { min: "2026-11-04" }],
+    ["ui.pickDate", { max: "2026-02-30T00:00:00Z" }],
+  ];
+  for (const [method, params] of badCalls) {
+    const reply = (await forward({ id: 1, owner: 1, method, params })) as { error?: { code: string } };
+    assert.equal(reply.error?.code, "failed", `${method} ${JSON.stringify(params)}`);
+  }
+  assert.equal(calls, 0, "malformed calls never invoke the dialog handler");
+
+  // Out-of-range actionSheet index becomes null, matching Swift.
+  answer = 5;
+  assert.deepEqual(await forward({ id: 2, owner: 1, method: "ui.actionSheet", params: { title: "t", options: ["a", "b"] } }), { result: null });
+  answer = -1;
+  assert.deepEqual(await forward({ id: 3, owner: 1, method: "ui.actionSheet", params: { title: "t", options: ["a", "b"] } }), { result: null });
+  // Invalid date returned by handler fails.
+  answer = new Date("invalid");
+  const badDate = (await forward({ id: 4, owner: 1, method: "ui.pickDate", params: {} })) as { error?: { code: string } };
+  assert.equal(badDate.error?.code, "failed");
+  answer = "not-iso";
+  const badStr = (await forward({ id: 5, owner: 1, method: "ui.pickDate", params: {} })) as { error?: { code: string } };
+  assert.equal(badStr.error?.code, "failed");
+
+  // Years 0..99 are valid ISO 8601 dates and must not map to 1900..1999.
+  answer = "0050-06-15T12:00:00.000Z";
+  assert.deepEqual(
+    await forward({ id: 6, owner: 1, method: "ui.pickDate", params: { mode: "date", value: "0050-06-15T12:00:00.000Z" } }),
+    { result: "0050-06-15T12:00:00.000Z" },
+  );
+});
+
+test("ui.* dialogs serialize in one queue with click prompts, and honor cancel while waiting or open", async () => {
+  const { env } = fakeBrowser();
+  const shown: { kind: string; finish: (value?: DialogResult) => void; signal: AbortSignal }[] = [];
+  const click: Click = (request, run) =>
+    new Promise((resolve, reject) => {
+      shown.push({ kind: `click:${request.method}`, finish: () => void run().then(resolve, reject), signal: request.signal });
+      request.signal.addEventListener("abort", () => reject(new Error("taken down")));
+    });
+  const dialog: DialogHandler = (request) =>
+    new Promise((resolve) => {
+      // Intentionally resolves null on abort (instead of rejecting) to verify
+      // browserForward still answers cancelled when request.signal aborts.
+      shown.push({ kind: `ui.${request.kind}`, finish: (v = null) => resolve(v), signal: request.signal });
+      request.signal.addEventListener("abort", () => resolve(null), { once: true });
+    });
+  const forward = browserForward({ env, click, dialog });
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const first = forward({ id: 1, owner: 1, method: "ui.prompt", params: { message: "First" } });
+  const second = forward({ id: 2, owner: 1, method: "ui.confirm", params: { message: "Cancelled in queue" } });
+  const third = forward({ id: 3, owner: 1, method: "clipboard.writeText", params: { text: "queued" } });
+  const fourth = forward({ id: 4, owner: 1, method: "ui.alert", params: { message: "Cancelled mid-dialog" } });
+  await tick();
+  assert.deepEqual(
+    shown.map((s) => s.kind),
+    ["ui.prompt"],
+    "only the first dialog shows",
+  );
+
+  // Cancel the queued confirm before it ever shows.
+  await forward({ id: 2, cancel: true });
+  assert.equal(((await second) as { error: { code: string } }).error.code, "cancelled");
+  await tick();
+  assert.deepEqual(
+    shown.map((s) => s.kind),
+    ["ui.prompt"],
+    "the click prompt still waits for the first dialog to close",
+  );
+
+  shown[0].finish("hello");
+  assert.deepEqual(await first, { result: "hello" });
+  await tick();
+  assert.deepEqual(
+    shown.map((s) => s.kind),
+    ["ui.prompt", "click:clipboard.writeText"],
+    "click prompt follows in order; cancelled confirm never showed",
+  );
+
+  shown[1].finish();
+  assert.deepEqual(await third, { result: null });
+  await tick();
+  assert.deepEqual(
+    shown.map((s) => s.kind),
+    ["ui.prompt", "click:clipboard.writeText", "ui.alert"],
+  );
+
+  // Cancel the open alert mid-dialog.
+  assert.equal(shown[2].signal.aborted, false);
+  await forward({ id: 4, cancel: true });
+  assert.equal(shown[2].signal.aborted, true);
+  assert.equal(((await fourth) as { error: { code: string } }).error.code, "cancelled");
+});
+
+test("mid-dialog cancel unblocks the queue even if a handler never settles", async () => {
+  const { env } = fakeBrowser();
+  const seen: DialogRequest[] = [];
+  let finishSecond!: (value: DialogResult) => void;
+  const dialog: DialogHandler = (request) => {
+    seen.push(request);
+    if (seen.length === 1) return new Promise(() => {});
+    return new Promise((resolve) => {
+      finishSecond = resolve;
+    });
+  };
+  const forward = browserForward({ env, dialog });
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const stuck = forward({ id: 1, owner: 1, method: "ui.alert", params: { message: "Stuck" } });
+  const next = forward({ id: 2, owner: 1, method: "ui.confirm", params: { message: "Next" } });
+  await tick();
+  await forward({ id: 1, cancel: true });
+  assert.equal(((await stuck) as { error: { code: string } }).error.code, "cancelled");
+  await tick();
+  assert.equal(seen.length, 2, "the next dialog shows once the stuck one is cancelled");
+  finishSecond(true);
+  assert.deepEqual(await next, { result: true });
+});
+
+test("createDevice ui.* calls round-trip through browserForward", async () => {
+  const { env } = fakeBrowser();
+  const picked = new Date("2026-11-29T12:34:56.000Z");
+  const forward = browserForward({
+    env,
+    dialog: async (req) => {
+      switch (req.kind) {
+        case "alert":
+          return null;
+        case "confirm":
+          return true;
+        case "prompt":
+          return `${req.defaultValue ?? ""}!`;
+        case "actionSheet":
+          return 0;
+        case "pickDate":
+          return picked;
+      }
+    },
+  });
+  let id = 0;
+  const hello = (await forward({ owner: 1, method: "hello", params: {} })) as { result: { platform: string; appVersion: string; capabilities: string[] } };
+  const device = createDevice(
+    {
+      async call(method, params) {
+        const reply = (await forward({ id: ++id, owner: 1, method, params })) as { result?: unknown; error?: { code: string; message: string } };
+        if (reply.error) throw reply.error;
+        return reply.result;
+      },
+    },
+    hello.result,
+  );
+  assert.equal(device.has("ui.alert"), true);
+  assert.equal(device.has("ui.pickDate"), true);
+  assert.equal(await device.ui.alert("Hello"), undefined);
+  assert.equal(await device.ui.confirm("Proceed?", { okLabel: "Go" }), true);
+  assert.equal(await device.ui.prompt("Name?", { defaultValue: "Ada" }), "Ada!");
+  assert.equal(await device.ui.actionSheet("Pick", ["One", "Two"]), 0);
+  const date = await device.ui.pickDate({ mode: "datetime", value: new Date("2026-11-01T00:00:00Z") });
+  assert.ok(date instanceof Date);
+  assert.equal(date.toISOString(), picked.toISOString());
 });

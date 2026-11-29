@@ -118,11 +118,18 @@ import { handOff, handedOff, notFound, renameFile, renamedPath, shownHandoff } f
 import type { NotebookWidgets } from '../lib/widgets';
 import { type OutlineItem, outlineOf } from '../lib/outline';
 import { type NotebookFind, findInNotebook } from '../lib/notebook-find';
-import { attachDevice, type DevicePromptState, promptClick } from '../lib/device-remote';
+import {
+  attachDevice,
+  type DeviceDialogState,
+  type DevicePromptState,
+  promptClick,
+  promptDialog,
+} from '../lib/device-remote';
 import { attachSqlFiles } from '../lib/sql-files';
 import { canAnswer } from '@tlockney/ganymede-device/frontend';
 import { declareDevice } from '../lib/kernel-relay';
 import { guardReload, reloadPage } from '../lib/reload';
+import { DeviceDialog } from './DeviceDialog';
 import { DevicePrompt } from './DevicePrompt';
 import { kernelVersionLine } from '../lib/kernel-version';
 import { type LastReading, diedOutOfMemory, useLastKernelReading } from '../lib/kernel-usage';
@@ -400,6 +407,8 @@ type Open = {
   track<T>(p: Promise<T>): Promise<T>;
   /** The tracked calls still under way. */
   busy: Set<Promise<unknown>>;
+  /** Remote `device` comm answerer: disposed immediately on switch/unmount so open dialogs close. */
+  device: IDisposable;
   disposables: IDisposable[];
 };
 
@@ -602,6 +611,8 @@ export function NotebookPane({
   const [notice, setNoticeState] = useState<Notice>();
   /** A server kernel's `device` call waiting on a click, in a browser. */
   const [devicePrompt, setDevicePrompt] = useState<DevicePromptState>();
+  /** A server kernel's `device.ui.*` modal dialog, in a browser (#568). */
+  const [deviceDialog, setDeviceDialog] = useState<DeviceDialogState>();
   const setNotice = (problem: Problem | undefined, retry?: () => void) =>
     setNoticeState(problem && { problem, retry });
   /**
@@ -1041,6 +1052,22 @@ export function NotebookPane({
       // (Shift+Enter) wins over the editor's own binding for the key.
       document.addEventListener('keydown', onKey, true);
 
+      const deviceAsker = () => {
+        const kernel = session.kernelDisplayName;
+        const file = basename(saver.path);
+        return kernel ? `${file} (${kernel})` : file;
+      };
+      // `device` for cells on server kernels (#568): the app's bridge,
+      // or in a browser web APIs behind a click and modal `ui.*` dialogs.
+      const device = attachDevice(session, {
+        // A machine's kernels get no `device` of this device's (#701),
+        // unless the machine's setting lets them and this window
+        // registered the remote handler (#877).
+        disabled: onMachine && !canAnswer(),
+        click: promptClick(setDevicePrompt, deviceAsker),
+        dialog: promptDialog(setDeviceDialog, deviceAsker),
+      });
+
       current = {
         notebook,
         model,
@@ -1058,6 +1085,7 @@ export function NotebookPane({
         joining,
         track,
         busy,
+        device,
         disposables: [
           editing,
           cellControls,
@@ -1073,19 +1101,7 @@ export function NotebookPane({
             isDisposed: false,
           },
           notebookWidgets,
-          // `device` for cells on server kernels (#568): the
-          // app's bridge, or in a browser web APIs behind a click.
-          attachDevice(session, {
-            // A machine's kernels get no `device` of this device's (#701),
-            // unless the machine's setting lets them and this window
-            // registered the remote handler (#877).
-            disabled: onMachine && !canAnswer(),
-            click: promptClick(setDevicePrompt, () => {
-              const kernel = session.kernelDisplayName;
-              const file = basename(saver.path);
-              return kernel ? `${file} (${kernel})` : file;
-            }),
-          }),
+          device,
           // Register local data files with DuckDB wasm for browser / in-app kernels (#678).
           attachSqlFiles(
             session,
@@ -1131,6 +1147,9 @@ export function NotebookPane({
         joinedRoom?.dispose();
         return;
       }
+      // Cancel any open browser device dialog or click prompt right away,
+      // even when an async save defers full teardown (#568).
+      done.device.dispose();
       const teardown = () => {
         done.disposables.forEach(d => d.dispose());
         // After React's commit: JupyterLab's React-based widgets unmount
@@ -2882,6 +2901,7 @@ export function NotebookPane({
       )}
       {expanded && <ExpandedView target={expanded.target} onClose={() => setExpanded(undefined)} />}
       {devicePrompt && <DevicePrompt prompt={devicePrompt} />}
+      {deviceDialog && <DeviceDialog key={deviceDialog.id} dialog={deviceDialog} />}
       {notice && (
         <ProblemNotice
           problem={

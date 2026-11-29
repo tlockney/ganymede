@@ -129,8 +129,8 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
-    note: "A sheet on the Mac, an alert on iPhone and iPad; a browser will show it in the cell's output.",
+    browser: "yes",
+    note: "A sheet on the Mac, an alert on iPhone and iPad; a browser shows a modal dialog over the notebook.",
   },
   "ui.confirm": {
     call: "ui.confirm(message, { title, destructive, okLabel })",
@@ -138,7 +138,7 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
+    browser: "yes",
   },
   "ui.prompt": {
     call: "ui.prompt(message, { title, placeholder, defaultValue, secure })",
@@ -146,7 +146,7 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
+    browser: "yes",
   },
   "ui.actionSheet": {
     call: "ui.actionSheet(title, options, { message, cancel, destructive })",
@@ -154,7 +154,7 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
+    browser: "yes",
   },
   "ui.pickDate": {
     call: "ui.pickDate({ mode, title, value, min, max })",
@@ -162,7 +162,7 @@ export const SUPPORT = {
     onDevice: "yes",
     headless: "no",
     remote: "yes",
-    browser: "planned",
+    browser: "yes",
   },
   share: {
     call: "share({ text, url, files })",

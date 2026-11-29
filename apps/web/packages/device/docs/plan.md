@@ -203,7 +203,7 @@ column of `src/support.ts` says what is built.
 | files pick | yes, via click | `<input type=file>`; File System Access where present |
 | files export | yes, via click | Blob download link |
 | openURL | yes, via click | `window.open`; `inApp` ignored |
-| `ui.alert`, `confirm`, `prompt`, `actionSheet`, `pickDate` | planned | rendered inline in the output, not `window.alert` |
+| `ui.alert`, `confirm`, `prompt`, `actionSheet`, `pickDate` | yes | accessible modal dialog rendered by the page, not `window.alert` |
 | `sound.play` | yes, via click on first use | `HTMLAudioElement` |
 | preview | no | a browser has no Quick Look; an inline `jupyter.display` of the file is an option |
 | photos pick | yes, via click | `<input type=file accept="image/*">` |
@@ -567,13 +567,14 @@ Done:
    0.8.0 reads comm messages while a cell runs (kernel subshells,
    cdp-kernel#417). ganymede-ui answers for its server kernels in the
    app (ganymede-ui#378).
-6. **The browser fallback's web side**: `browserForward({ click })` in
-   `/browser` answers the remote subset with web APIs, through a
-   click-through prompt the page draws (docs/protocol.md, "In a
-   browser"). ganymede-ui's notebook page uses it outside the app
-   (ganymede-ui#384): its prompt names the asking notebook
-   (ganymede-ui#400) and previews what a copy or share sends
-   (ganymede-ui#406, #75). Not yet: the `ui.*` dialogs.
+6. **The browser fallback's web side**: `browserForward({ click, dialog })`
+   in `/browser` answers the remote subset with web APIs, through a
+   click-through prompt and accessible modal dialogs the page draws
+   (docs/protocol.md, "In a browser"). ganymede-ui's notebook page uses
+   it outside the app (ganymede-ui#384, `#568`): its prompts and `ui.*`
+   dialogs (`alert`, `confirm`, `prompt`, `actionSheet`, `pickDate`)
+   name the asking notebook (ganymede-ui#400), preview what a copy or
+   share sends (ganymede-ui#406, #75), and serialize in one queue.
 7. **Phase 0's exit** (#19): tried on a Mac and an iPad, including
    that an HTML output can't reach the bridge.
 8. **Phase 2's bounded streams** (#58): `openStream` over `call`, and
@@ -637,8 +638,7 @@ Next:
 
 1. Shared named `device.secrets` implementation ([secrets.md](secrets.md),
    tracked under `ganymede-ui#570`).
-2. Browser `ui.*` dialogs (`#26`).
-3. Remaining Phase 4 polish for experimental Share Sheet, Shortcuts
+2. Remaining Phase 4 polish for experimental Share Sheet, Shortcuts
    script runner and Widgets (`ganymede-ui#571`, `#437`, `#446`, `#476`,
    `#494`).
-4. Separate npm/SwiftPM publishing remains deferred (`ganymede-ui#567`).
+3. Separate npm/SwiftPM publishing remains deferred (`ganymede-ui#567`).

@@ -3443,6 +3443,127 @@ describe('NotebookPane on a connected machine that is away (#701)', () => {
     await inRoom(true, LOCAL);
     expect(vi.mocked(attachDevice).mock.lastCall![1]?.disabled).toBeFalsy();
   });
+
+  it('wires browser device.ui dialogs into NotebookPane and cancels an open dialog immediately on dirty unmount (#568)', async () => {
+    vi.mocked(attachDevice).mockClear();
+    const { fake, unmount, latest } = setup();
+    await waitFor(() => expect(latest()).toBeDefined());
+    const dialogHandler = vi.mocked(attachDevice).mock.lastCall![1]?.dialog;
+    expect(typeof dialogHandler).toBe('function');
+
+    // Happy path: prompt dialog renders and resolves with user input.
+    const promptSignal = new AbortController().signal;
+    let promptPending!: Promise<unknown>;
+    act(() => {
+      promptPending = dialogHandler!({
+        kind: 'prompt',
+        title: 'Kernel asks',
+        message: 'Enter a name',
+        defaultValue: 'Io',
+        secure: false,
+        signal: promptSignal,
+      });
+    });
+    expect(screen.getByRole('dialog', { name: 'Kernel asks' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'OK' }));
+    await expect(promptPending).resolves.toBe('Io');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Wire a real fake kernel through the session so attachDevice -> answerDevice
+    // -> browserForward owns the open dialog's lifecycle.
+    const targets = new Map<
+      string,
+      (
+        comm: unknown,
+        msg: { parent_header: { session: string }; content: { data: unknown } },
+      ) => void
+    >();
+    let callsComm!: {
+      isDisposed: boolean;
+      onMsg?: (msg: { content: { data: unknown } }) => void;
+      onClose?: (msg: { content: { data: unknown } }) => void;
+      open: ReturnType<typeof vi.fn>;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    };
+    const fakeKernel = {
+      id: 'kernel-1',
+      name: 'python3',
+      clientId: 'client-1',
+      status: 'idle',
+      info: Promise.resolve({ language_info: { name: 'python' } }),
+      statusChanged: { connect: vi.fn(), disconnect: vi.fn() },
+      registerCommTarget: vi.fn(
+        (
+          target: string,
+          cb: (
+            comm: unknown,
+            msg: { parent_header: { session: string }; content: { data: unknown } },
+          ) => void,
+        ) => {
+          targets.set(target, cb);
+        },
+      ),
+      removeCommTarget: vi.fn((target: string) => targets.delete(target)),
+      createComm: vi.fn(() => {
+        callsComm = {
+          isDisposed: false,
+          open: vi.fn(),
+          send: vi.fn(),
+          close: vi.fn(() => {
+            callsComm.isDisposed = true;
+          }),
+        };
+        return callsComm;
+      }),
+    };
+    const session = fakes.sessions[0] as {
+      session: { kernel: unknown } | null;
+      kernelChanged: { emit(v: unknown): void };
+    };
+    act(() => {
+      session.session = { kernel: fakeKernel };
+      session.kernelChanged.emit(null);
+    });
+    const announce = targets.get('ganymede.device.v1');
+    expect(announce).toBeDefined();
+    announce!({}, { parent_header: { session: 'client-1' }, content: { data: { protocol: 1 } } });
+    await waitFor(() => expect(callsComm?.open).toHaveBeenCalledOnce());
+
+    // Open a dialog through the real comm -> answerDevice -> browserForward path.
+    act(() => {
+      callsComm.onMsg?.({
+        content: { data: { id: 1, method: 'ui.confirm', params: { message: 'Still open?' } } },
+      });
+    });
+    await screen.findByRole('dialog', { name: 'Still open?' });
+
+    // Dirty the notebook and block contents.save so unmount defers full teardown().
+    act(() => modelOf().cells.get(0).sharedModel.setSource('print(2)'));
+    let finishSave!: () => void;
+    const savePromise = new Promise<ReturnType<typeof entry>>(resolve => {
+      finishSave = () =>
+        resolve(entry({ name: 'moons/Io.ipynb', path: 'moons/Io.ipynb', type: 'notebook' }));
+    });
+    fake.contents.save.mockImplementationOnce(() => savePromise);
+
+    const attached = vi.mocked(attachDevice).mock.results.at(-1)!.value as { isDisposed: boolean };
+    expect(attached.isDisposed).toBe(false);
+    try {
+      unmount();
+
+      // Even before contents.save finishes (so deferred teardown has NOT run yet),
+      // attachDevice MUST already be disposed and the calls comm closed so the dialog cancels.
+      expect(attached.isDisposed).toBe(true);
+      expect(callsComm.close).toHaveBeenCalledOnce();
+      await waitFor(() => expect(fake.contents.save).toHaveBeenCalledOnce());
+      expect(fakes.editing[0].dispose).not.toHaveBeenCalled();
+    } finally {
+      // Finish the deferred save so teardown completes cleanly and never blocks later tests.
+      await act(async () => finishSave());
+    }
+    await waitFor(() => expect(fakes.editing[0].dispose).toHaveBeenCalledOnce());
+  });
 });
 
 describe('NotebookPane progress reporting (#913)', () => {
