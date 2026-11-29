@@ -301,8 +301,10 @@ struct ClientState {
     /// while it lasts so cell ids stay the same: a notebook without ids
     /// (nbformat 4.4 and older) gets new ones each time its room opens.
     holds: Mutex<HashMap<String, Hold>>,
-    /// This connection's read mark token for each notebook it read.
-    tokens: Mutex<HashMap<String, String>>,
+    /// This connection's read mark token for each notebook it read. Held
+    /// in its own `Arc` so late-run callbacks can read the latest token
+    /// even after `ClientState` (and its room `holds`) has been dropped.
+    tokens: Arc<Mutex<HashMap<String, String>>>,
     /// The name the MCP client gave when it connected or in request `_meta`,
     /// for crediting its edits in the room and recognising requests to it.
     client: Mutex<String>,
@@ -317,7 +319,7 @@ impl Default for ClientState {
         ClientState {
             current: Mutex::default(),
             holds: Mutex::default(),
-            tokens: Mutex::default(),
+            tokens: Arc::default(),
             client: Mutex::new("agent".into()),
             dir: Mutex::default(),
         }
@@ -3297,20 +3299,20 @@ impl Notebooks {
     /// and after a timeout, so a timed-out batch adopts each cell as it
     /// finishes instead of waiting for the whole batch (#763).
     ///
-    /// Captures only `marks`, a weak reference to the client state (so
-    /// held rooms close when the connection ends), the token snapshot (so
-    /// hooks polling after disconnect still see adopted runs), and `path`.
+    /// Captures only `marks`, `self.conn.tokens` (detached from
+    /// `ClientState.holds`, so held rooms close when the connection ends
+    /// while late completions still adopt into any mark created or switched
+    /// after the run started), and `path`. Ignores completions if the room
+    /// has moved away from `path`.
     fn on_own_cell_done(&self, path: &str) -> crate::execute::OnCellDone {
-        let initial_token = self.conn.tokens.lock().expect("tokens").get(path).cloned();
-        let conn = Arc::downgrade(&self.conn);
+        let tokens = self.conn.tokens.clone();
         let marks = self.marks.clone();
         let path = path.to_string();
-        Arc::new(move |cell_id, count| {
-            let token = conn
-                .upgrade()
-                .and_then(|c| c.tokens.lock().expect("tokens").get(&path).cloned())
-                .or_else(|| initial_token.clone());
-            let Some(token) = token else {
+        Arc::new(move |notebook, cell_id, count| {
+            if notebook != Some(path.as_str()) {
+                return;
+            }
+            let Some(token) = tokens.lock().expect("tokens").get(&path).cloned() else {
                 return;
             };
             if let Some(m) = marks.lock().expect("marks").get(&token) {
