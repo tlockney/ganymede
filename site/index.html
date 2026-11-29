@@ -13,7 +13,7 @@
 <meta property="og:description" content="A notebook runtime with a Rust core and its own Mac, iPad and iPhone apps. Notebooks run as programs, agents keep journals in them, and JupyterLab and VS Code connect unchanged.">
 <meta property="og:url" content="https://ganymede-server.com/">
 <meta property="og:image" content="https://ganymede-server.com/images/apps/mac-light.png">
-<meta property="og:image:alt" content="The Ganymede Mac app running a TypeScript notebook.">
+<meta property="og:image:alt" content="The Ganymede Mac app showing a TypeScript journal on Seattle's Fremont Bridge bike commutes.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="style.css">
 <script>
@@ -72,10 +72,10 @@
   </div>
   <figure class="shot app-mac">
     <img class="only-light" src="images/apps/mac-light.png" width="1280" height="820" loading="lazy"
-      alt="The Ganymede Mac app: a sidebar listing notebooks, a toolbar with run and kernel controls, and a TypeScript notebook on Jupiter's moons with printed orbital periods, computed ratios, and an HTML result.">
+      alt="The Ganymede Mac app in light mode: a warm cream sidebar with Files, Find, Running, Recents, and Journals tabs, a toolbar with the notebook title, TypeScript kernel button, Notebook and Journal switch, and orange Run capsule, a custom tab strip, a bottom status bar, and the Fremont Bridge bike-commute journal open.">
     <img class="only-dark" src="images/apps/mac-dark.png" width="1280" height="820" loading="lazy"
-      alt="The Ganymede Mac app: a sidebar listing notebooks, a toolbar with run and kernel controls, and a TypeScript notebook on Jupiter's moons with printed orbital periods, computed ratios, and an HTML result.">
-    <figcaption>The Mac app, running a TypeScript notebook.</figcaption>
+      alt="The Ganymede Mac app in dark mode: a navy glass sidebar with Files, Find, Running, Recents, and Journals tabs, a toolbar with the notebook title, TypeScript kernel button, Notebook and Journal switch, and orange Run capsule, a custom tab strip, a bottom status bar, and the Fremont Bridge bike-commute journal open.">
+    <figcaption>The Mac app, showing a TypeScript journal on Fremont Bridge bike commutes.</figcaption>
   </figure>
   </div>
 </section>
@@ -85,20 +85,20 @@
     <h2>Mac, iPad, and iPhone apps</h2>
     <p class="sub">The apps are the main way to use Ganymede. Each one runs the server
       inside the app, so there is nothing else to install or start, and each can also use
-      kernels on another server.</p>
+      kernels on another server or connect to another machine running Ganymede.</p>
     <div class="app-ios">
       <figure class="shot app-ipad">
         <img class="only-light" src="images/apps/ipad-light.png" width="1376" height="1032" loading="lazy"
-          alt="The Ganymede iPad app in landscape: the Files sidebar beside a TypeScript notebook on Jupiter's moons, run by cdp-kernel inside the app.">
+          alt="The Ganymede iPad app in landscape, light mode: a warm cream sidebar with Files and a pinned In This Journal outline beside a touch tab strip, a toolbar with the TypeScript kernel chip and orange Run capsule, and the Fremont Bridge bike-commute journal on cdp-kernel inside the app.">
         <img class="only-dark" src="images/apps/ipad-dark.png" width="1376" height="1032" loading="lazy"
-          alt="The Ganymede iPad app in landscape: the Files sidebar beside a TypeScript notebook on Jupiter's moons, run by cdp-kernel inside the app.">
+          alt="The Ganymede iPad app in landscape, dark mode: a navy sidebar with Files and a pinned In This Journal outline beside a touch tab strip, a toolbar with the TypeScript kernel chip and orange Run capsule, and the Fremont Bridge bike-commute journal on cdp-kernel inside the app.">
         <figcaption>iPad.</figcaption>
       </figure>
       <figure class="shot app-iphone">
         <img class="only-light" src="images/apps/iphone-light.png" width="402" height="874" loading="lazy"
-          alt="The Ganymede iPhone app: that notebook in a single column, with run controls at the bottom.">
+          alt="The Ganymede iPhone app in light mode: the Fremont Bridge bike-commute journal in a single column, with a header strip holding the TypeScript kernel chip and Notebook/Journal switch, composer buttons, and a floating glass section bar at the bottom.">
         <img class="only-dark" src="images/apps/iphone-dark.png" width="402" height="874" loading="lazy"
-          alt="The Ganymede iPhone app: that notebook in a single column, with run controls at the bottom.">
+          alt="The Ganymede iPhone app in dark mode: the Fremont Bridge bike-commute journal in a single column, with a navy header strip holding the TypeScript kernel chip and Notebook/Journal switch, composer buttons, and a floating glass section bar at the bottom.">
         <figcaption>iPhone.</figcaption>
       </figure>
     </div>
@@ -106,8 +106,10 @@
       <article>
         <h3>Mac</h3>
         <p>macOS 26 or later, Apple silicon. Signed and notarized: unzip it and move
-          <code>Ganymede.app</code> to Applications. It updates itself, opens
-          <code>ganymede://</code> links, and gives Shortcuts actions to run notebooks.</p>
+          <code>Ganymede.app</code> to Applications. Custom tabs for notebooks, machines,
+          terminals and DuckDB consoles, a glass sidebar with unified Find, a status bar,
+          an optional background server sharing <code>ganymede.toml</code>, self-updates
+          (Releases or Bleeding edge), <code>ganymede://</code> links, and Shortcuts actions.</p>
         <div class="cta">
           <a class="btn primary mac-download" href="https://github.com/tlockney/ganymede-ui/releases/latest">Download for Mac</a>
           <a class="btn" href="https://github.com/tlockney/ganymede-ui/releases/latest">Release notes</a>
@@ -115,15 +117,19 @@
       </article>
       <article>
         <h3>iPad and iPhone</h3>
-        <p>iPadOS and iOS 26 or later. In testing on TestFlight with a small internal group,
-          and not in the App Store yet. To try it now, build it with Xcode from
+        <p>iPadOS and iOS 26 or later, with an in-app TypeScript kernel, a touch tab strip
+          and pinned section outline on iPad, and a floating glass bar with an Outline sheet
+          on iPhone. In testing on TestFlight with a small internal group, and not in the
+          App Store yet. To try it now, build it with Xcode from
           <a href="https://github.com/tlockney/ganymede-ui/tree/main/apple#build">ganymede-ui's
           <code>apple/</code> folder</a>.</p>
       </article>
       <article>
         <h3>How it works</h3>
-        <p>A native shell around ganymede-ui, the same notebook page that runs in a browser,
-          with the Rust core linked in. <a href="docs/app">The app guide</a></p>
+        <p>A native shell in Ganymede's palette around ganymede-ui, the same notebook page
+          that runs in a browser, with the Rust core linked in. Data views and SQL queries
+          work on local files on the in-app and browser kernels too.
+          <a href="docs/app">The app guide</a></p>
       </article>
     </div>
   </div>
