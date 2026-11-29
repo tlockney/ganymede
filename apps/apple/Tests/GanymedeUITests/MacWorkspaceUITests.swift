@@ -134,7 +134,9 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
 
         // Switch to Running navigator tab & inspect status bar (#241, #882).
         setSidebarVisible(true)
-        element("sidebar-tab-running").click()
+        let runningTab = element("sidebar-tab-running")
+        waitFor(runningTab, timeout: 5)
+        runningTab.click()
         waitFor(element("running-list"), timeout: 5)
         waitFor(element("status-bar"), timeout: 5)
         XCTAssertTrue(element("status-bar-version").waitForExistence(timeout: 10))

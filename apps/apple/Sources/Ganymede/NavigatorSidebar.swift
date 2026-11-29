@@ -232,6 +232,7 @@ struct NavigatorSidebar: View {
                 .background(Capsule().fill(Color("AccentFill")))
                 .foregroundStyle(Color("OnAccent"))
                 .offset(x: 2, y: -2)
+                .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }

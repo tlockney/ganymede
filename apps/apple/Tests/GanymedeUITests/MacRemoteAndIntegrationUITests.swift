@@ -10,6 +10,26 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
     private var externalRemote: RemoteTestConfig?
     private var uploadedPaths: [String] = []
 
+    /// Waits until the window title or web view label reflects `substring`.
+    private func waitForActiveNotebook(_ substring: String, timeout: TimeInterval = 15) {
+        waitUntil(timeout: timeout) {
+            let title = self.element("notebook-title")
+            let titleValue = String(describing: title.value ?? "")
+            return title.label.contains(substring) || titleValue.contains(substring)
+                || self.app.webViews.firstMatch.label.contains(substring)
+        }
+    }
+
+    /// Sends ⌘W / ⇧⌘W, clicks "Don’t Save" if prompted, and waits for `condition`.
+    private func closeDismissingPrompt(modifiers: XCUIElement.KeyModifierFlags, until condition: () -> Bool) {
+        app.typeKey("w", modifierFlags: modifiers)
+        let dontSave = app.sheets.buttons["Don’t Save"].firstMatch
+        if waitUntil(timeout: 3, condition: { condition() || dontSave.exists }), dontSave.exists {
+            dontSave.click()
+        }
+        waitUntil(timeout: 5, condition: condition)
+    }
+
     private var remoteURLString: String {
         externalRemote?.url ?? server!.urlString
     }
@@ -199,15 +219,28 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         newTermItem.click()
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
-        // Open Notebook Access sheet on the machine (#868).
+        // Open Notebook Access dialog on the machine (#868).
         let accessItem = app.menuBars.menuBarItems["Kernel"].menuItems["Notebook Access…"]
         if waitUntil(timeout: 10, condition: { accessItem.exists && accessItem.isEnabled }) {
             app.menuBars.menuBarItems["Kernel"].click()
             waitFor(accessItem, timeout: 5)
             accessItem.click()
-            let doneBtn = app.sheets.buttons.matching(NSPredicate(format: "title IN {'Done', 'Save', 'Cancel', 'OK'}")).firstMatch
-            if doneBtn.waitForExistence(timeout: 5) {
-                doneBtn.click()
+            let accessDialog = app.webViews.groups.matching(
+                NSPredicate(format: "title BEGINSWITH 'Access for'")
+            ).firstMatch
+            let dialogBtn = accessDialog.buttons.matching(
+                NSPredicate(format: "title IN {'Cancel', 'Done', 'Save', 'OK'}")
+            ).firstMatch
+            let sheetBtn = app.sheets.buttons.matching(
+                NSPredicate(format: "title IN {'Done', 'Save', 'Cancel', 'OK'}")
+            ).firstMatch
+            if waitUntil(timeout: 5, condition: { dialogBtn.exists || sheetBtn.exists }) {
+                if dialogBtn.exists {
+                    dialogBtn.click()
+                    waitForDisappear(accessDialog, timeout: 5)
+                } else {
+                    sheetBtn.click()
+                }
             }
         }
 
@@ -216,6 +249,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let linksRow = sidebarRow("links.ipynb")
         waitFor(linksRow, timeout: 10)
         linksRow.click()
+        waitForActiveNotebook("links")
         setSidebarVisible(false)
         waitForNotebookOpen(timeout: 20)
         waitForTextInWebView("jupyter.display", timeout: 20)
@@ -261,12 +295,22 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         waitForDisappear(settingsWin, timeout: 5)
 
         // Reopen a fresh machine tab/window via PlaceMenu so usesDevice applies (#877):
-        // close the existing machine tab (or detached window) first so PlaceMenu opens
-        // a brand-new WebView configured with `usesDevice = true`.
+        // close the existing machine tab/window (opening a fresh blank tab first if the
+        // machine replaced the lone tab) so PlaceMenu builds a brand-new WebView with `usesDevice = true`.
         if app.windows.count > 1 {
-            app.typeKey("w", modifierFlags: [.command, .shift])
-        } else if elements("workspace-tab").count > 1 {
-            app.typeKey("w", modifierFlags: .command)
+            closeDismissingPrompt(modifiers: [.command, .shift]) { self.app.windows.count == 1 }
+        } else {
+            if elements("workspace-tab").count == 1 {
+                app.typeKey("t", modifierFlags: .command)
+                waitUntil(timeout: 5) { self.elements("workspace-tab").count >= 2 }
+                app.menuBars.menuBarItems["Window"].click()
+                let prevTab = app.menuBars.menuBarItems["Window"].menuItems["Select Previous Tab"].firstMatch
+                waitFor(prevTab, timeout: 5)
+                prevTab.click()
+            }
+            if elements("workspace-tab").count > 1 {
+                closeDismissingPrompt(modifiers: .command) { self.elements("workspace-tab").count == 1 }
+            }
         }
         setSidebarVisible(true)
         let placeMenuAfterClose = element("place-menu")
@@ -275,13 +319,18 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let newPlaceWin = placeMenuAfterClose.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
         waitFor(newPlaceWin, timeout: 5)
         newPlaceWin.click()
+        waitUntil(timeout: 15) {
+            placeMenuAfterClose.label.contains("Lab Server") || self.elements("workspace-tab").count >= 2
+        }
 
         // Ensure we open device-check.ipynb in the fresh machine tab/window.
         let devRow = sidebarRow("device-check.ipynb")
         waitFor(devRow, timeout: 15)
         devRow.click()
+        waitForActiveNotebook("device-check")
         setSidebarVisible(false)
         waitForNotebookOpen(timeout: 20)
+        waitForTextInWebView("invokeRemoteDevice", timeout: 20)
         element("run-button").click()
 
         let deviceAlertText = app.descendants(matching: .any).containing(
@@ -297,7 +346,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             NSPredicate(format: "label CONTAINS 'asks to read your clipboard' OR value CONTAINS 'asks to read your clipboard'")
         ).firstMatch
         waitFor(clipPrompt, timeout: 20)
-        app.buttons["Don’t Allow"].firstMatch.click()
+        app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "Don't Allow", "Don’t Allow")).firstMatch.click()
         waitForTextInWebView("CLIP_ERR:denied", timeout: 15)
     }
 

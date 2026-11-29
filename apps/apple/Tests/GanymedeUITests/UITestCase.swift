@@ -194,6 +194,9 @@ class GanymedeUITestCase: XCTestCase {
         }
         if visible {
             waitFor(sidebar, timeout: 5)
+            // Let NavigationSplitView finish sliding the sidebar column into place
+            // before subsequent clicks compute hit coordinates (#919).
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         } else {
             waitForDisappear(sidebar, timeout: 5)
         }
