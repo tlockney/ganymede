@@ -9,6 +9,11 @@ import {
   DEFAULT_SETTINGS,
 } from '@ganymede-ui/agent/settings';
 import { SettingsSheet, type AgentModels } from './SettingsSheet';
+import {
+  PYODIDE_INSTALL_PACKAGES_LABEL,
+  loadPyodideSettings,
+  savePyodideSettings,
+} from '../lib/pyodide-settings';
 
 function fakeModels() {
   return {
@@ -23,8 +28,10 @@ function renderSheet() {
   const models = fakeModels();
   const loadModels = vi.fn(async () => models);
   const onClose = vi.fn();
-  render(<SettingsSheet onClose={onClose} store={store} loadModels={loadModels} />);
-  return { store, models, loadModels, onClose };
+  const { unmount } = render(
+    <SettingsSheet onClose={onClose} store={store} loadModels={loadModels} />,
+  );
+  return { store, models, loadModels, onClose, unmount };
 }
 
 const toggle = () => screen.getByRole('checkbox', { name: 'Turn on the agent' });
@@ -318,5 +325,55 @@ describe('SettingsSheet code font', () => {
       />,
     );
     expect(screen.queryByRole('combobox', { name: 'Font' })).not.toBeInTheDocument();
+  });
+});
+
+describe('SettingsSheet Python (Pyodide)', () => {
+  const pkgToggle = () => screen.getByRole('checkbox', { name: PYODIDE_INSTALL_PACKAGES_LABEL });
+
+  it('defaults to enabled, explains what it does, and persists OFF then ON', async () => {
+    const { onClose, unmount } = renderSheet();
+    expect(pkgToggle()).toBeChecked();
+    expect(
+      screen.getByText(/fetch packages from PyPI and the Pyodide package index/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/always work offline/i)).toBeInTheDocument();
+
+    await userEvent.click(pkgToggle());
+    expect(pkgToggle()).not.toBeChecked();
+    await userEvent.click(save());
+    expect(onClose).toHaveBeenCalled();
+    expect(loadPyodideSettings()).toEqual({ allowPackageInstalls: false });
+    unmount();
+
+    // Reopening shows the saved OFF state, and toggling back ON persists ON.
+    renderSheet();
+    expect(pkgToggle()).not.toBeChecked();
+    await userEvent.click(pkgToggle());
+    await userEvent.click(save());
+    expect(loadPyodideSettings()).toEqual({ allowPackageInstalls: true });
+  });
+
+  it('discards an unsaved toggle on Cancel', async () => {
+    savePyodideSettings({ allowPackageInstalls: true });
+    renderSheet();
+    await userEvent.click(pkgToggle());
+    expect(pkgToggle()).not.toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(loadPyodideSettings()).toEqual({ allowPackageInstalls: true });
+  });
+
+  it('leaves the Pyodide package setting to the native app when owned by the app', () => {
+    render(
+      <SettingsSheet
+        onClose={vi.fn()}
+        store={new BrowserCredentialStore(sessionStorage, localStorage)}
+        loadModels={vi.fn()}
+        pyodide={{ settings: { allowPackageInstalls: false }, owner: 'app' }}
+      />,
+    );
+    expect(
+      screen.queryByRole('checkbox', { name: PYODIDE_INSTALL_PACKAGES_LABEL }),
+    ).not.toBeInTheDocument();
   });
 });

@@ -236,11 +236,20 @@ Three kernels are registered:
   and SHA-256-verified wheels for kernel startup (`micropip`, `jedi`,
   `ipython`, `comm`) plus `numpy`, `pandas`, `matplotlib`, and `ipywidgets`
   into `pyodide/` alongside a trimmed `pyodide-lock.json` listing only the
-  bundled packages. `lite.ts` waits briefly for the service worker before
-  starting the Worker and passes `contentsManager` and `browsingContextId`
-  from `ServiceWorkerBridge` so `input()` and DriveFS `open()` work against
-  the contents drive. No request goes to jsDelivr or PyPI during startup or
-  when importing bundled packages.
+  bundled packages and a matching Pyodide CDN package index (`cdn/all.json`)
+  listing unbundled Pyodide wheels with pinned SHA-256 digests. `lite.ts` waits
+  briefly for the service worker before starting the Worker, passes
+  `contentsManager` and `browsingContextId` from `ServiceWorkerBridge` so
+  `input()` and DriveFS `open()` work against the contents drive, and reads
+  [`src/lib/pyodide-settings.ts`](../src/lib/pyodide-settings.ts)
+  (`ganymede-ui:pyodide`, toggled in `SettingsSheet`) on each start and
+  restart. No request goes to jsDelivr or PyPI during startup or when importing
+  bundled packages: when **Install Python packages from the internet** is on
+  (default), `%pip install` and `micropip.install` resolve bundled packages
+  locally and other packages from the matching Pyodide CDN index and PyPI; when
+  off, `disablePyPIFallback` is set, the CDN index is omitted, and
+  `GanymedePyodideKernel` hooks `piplite` and `micropip` so unbundled installs
+  fail with an error naming the setting without making external requests.
 
 ## Service-worker relay
 

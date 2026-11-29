@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildPyodideCdnIndex,
   buildPyodidePlan,
   ensureCachedWheel,
   normalizePackageName,
@@ -152,6 +153,85 @@ describe('pyodide-assets', () => {
     ).toThrow(/Unsafe Pyodide asset filename/);
   });
 
+  it('builds a Pyodide CDN index for unbundled wheels only, excluding bundled, shared libs, and test zips', () => {
+    const full = makeLock({
+      numpy: {
+        name: 'numpy',
+        version: '2.4.6',
+        file_name: 'numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl',
+        install_dir: 'site',
+        sha256: HASH_A,
+        imports: ['numpy'],
+        depends: [],
+        package_type: 'package',
+      },
+      scikit_learn: {
+        name: 'scikit-learn',
+        version: '1.8.0',
+        file_name: 'scikit_learn-1.8.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl',
+        install_dir: 'site',
+        sha256: HASH_B.toUpperCase(),
+        imports: ['sklearn'],
+        depends: ['numpy'],
+        package_type: 'package',
+      },
+      'scipy-tests': {
+        name: 'scipy-tests',
+        version: '1.18.0',
+        file_name: 'scipy-tests.zip',
+        install_dir: 'site',
+        sha256: HASH_C,
+        imports: [],
+        depends: [],
+        package_type: 'package',
+      },
+      libopenblas: {
+        name: 'libopenblas',
+        version: '0.3.31',
+        file_name: 'libopenblas-0.3.31.zip',
+        install_dir: 'dynlib',
+        sha256: HASH_D,
+        imports: [],
+        depends: [],
+        package_type: 'shared_library',
+      },
+    });
+    const bundled = makeLock({ numpy: full.packages.numpy });
+
+    const cdn = buildPyodideCdnIndex(full, bundled, '314.0.6');
+    expect(Object.keys(cdn)).toEqual(['scikit-learn']);
+    expect(cdn['scikit-learn']).toEqual({
+      releases: {
+        '1.8.0': [
+          {
+            digests: { sha256: HASH_B },
+            filename: 'scikit_learn-1.8.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl',
+            url: 'https://cdn.jsdelivr.net/pyodide/v314.0.6/full/scikit_learn-1.8.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl',
+            yanked: false,
+          },
+        ],
+      },
+    });
+
+    expect(() =>
+      buildPyodideCdnIndex(
+        makeLock({
+          evil: {
+            name: 'evil',
+            version: '1.0',
+            file_name: '../evil.whl',
+            install_dir: 'site',
+            sha256: HASH_A,
+            imports: [],
+            depends: [],
+          },
+        }),
+        makeLock({}),
+        '314.0.6',
+      ),
+    ).toThrow(/Unsafe Pyodide asset filename/);
+  });
+
   it('verifies SHA-256 digests strictly', () => {
     const data = Buffer.from('wheel-bytes');
     const digest = sha256Hex(data);
@@ -270,6 +350,18 @@ describe('pyodide-assets', () => {
     expect(lock.packages.scipy).toBeUndefined();
     expect(lock.packages['scikit-learn']).toBeUndefined();
 
+    const cdnIndex = JSON.parse(plan.cdnIndexJson);
+    expect(cdnIndex.scipy).toBeDefined();
+    expect(cdnIndex['scikit-learn']).toBeDefined();
+    expect(cdnIndex.numpy).toBeUndefined();
+    expect(cdnIndex.pandas).toBeUndefined();
+    expect(cdnIndex.matplotlib).toBeUndefined();
+    expect(cdnIndex.scipy.releases[Object.keys(cdnIndex.scipy.releases)[0]][0].url).toBe(
+      `https://cdn.jsdelivr.net/pyodide/v${plan.pyodideVersion}/full/${
+        cdnIndex.scipy.releases[Object.keys(cdnIndex.scipy.releases)[0]][0].filename
+      }`,
+    );
+
     const pypiFiles = [...plan.pypiDiskFiles.keys()];
     expect(pypiFiles).toContain(`${plan.pypiSubdir}/all.json`);
     expect(pypiFiles.some(f => /\/piplite-.*\.whl$/.test(f))).toBe(true);
@@ -298,6 +390,9 @@ describe('pyodide-assets', () => {
     );
     expect(urls.pipliteAllJsonUrl).toMatch(
       /^\/app\/pyodide\/pypi-0\.8\.\d+\/all\.json\?v=[0-9a-f]{8}$/,
+    );
+    expect(urls.pyodideCdnAllJsonUrl).toMatch(
+      /^\/app\/pyodide\/pyodide-314\.0\.\d+\/cdn\/all\.json\?v=[0-9a-f]{8}$/,
     );
 
     const shimId = plugin.resolveId(
@@ -360,6 +455,11 @@ describe('pyodide-assets', () => {
     expect(lock.nextCalled).toBe(false);
     expect(lock.headers.get('content-type')).toBe('application/json');
     expect(lock.body).toBe(plan.lockJson);
+
+    const cdnAllJson = invoke(`/app/pyodide/${plan.pyodideSubdir}/cdn/all.json?v=12345678`);
+    expect(cdnAllJson.nextCalled).toBe(false);
+    expect(cdnAllJson.headers.get('content-type')).toBe('application/json');
+    expect(cdnAllJson.body).toBe(plan.cdnIndexJson);
 
     const allJson = invoke(`/app/pyodide/${plan.pypiSubdir}/all.json?v=deadbeef`);
     expect(allJson.nextCalled).toBe(false);

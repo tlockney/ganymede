@@ -44,7 +44,12 @@ _No server required: notebooks in the browser's storage, and the TypeScript kern
 Python in the browser runs on Pyodide (`@jupyterlite/pyodide-kernel`), served
 from the app's own build with `numpy`, `pandas`, `matplotlib`, and `ipywidgets`
 bundled and cached on first use, so starting a Python notebook or importing
-those packages makes no requests to jsDelivr or PyPI. Compared with
+those packages makes no requests to jsDelivr or PyPI. Cell code can install
+additional packages with `%pip install` or `micropip.install` from the matching
+Pyodide package index and PyPI (`pyemscripten_2026_0` and pure-Python wheels)
+when **Settings > Install Python packages from the internet** is on (the
+default); turning it off keeps Python strictly offline (`ganymede-ui:pyodide`
+in local storage). Compared with
 JupyterLab, the web app is the notebook alone (a file list, the running
 kernels, no terminals, consoles or extensions; the Mac, iPad and iPhone apps
 add terminals and a text editor); compared with JupyterLite, it also runs

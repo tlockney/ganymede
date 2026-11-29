@@ -17,12 +17,13 @@ declare module 'virtual:sql-preload' {
 }
 
 declare module 'virtual:pyodide-assets' {
-  /** Where the app serves Pyodide core, the trimmed lockfile, and pyodide-kernel wheels (#291). */
+  /** Where the app serves Pyodide core, the trimmed lockfile, pyodide-kernel wheels, and the Pyodide CDN index (#291, #294). */
   const urls: {
     pyodideUrl: string;
     lockFileUrl: string;
     pipliteWheelUrl: string;
     pipliteAllJsonUrl: string;
+    pyodideCdnAllJsonUrl: string;
   };
   export default urls;
 }

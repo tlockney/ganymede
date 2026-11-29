@@ -72,6 +72,36 @@ Ganymede v0.16.0 ganymede-ffi has none, and #765 removed the engine
 benchmark that used it from Settings > Developer, with the extended
 virtual addressing entitlement it needed on iOS.
 
+## Pyodide package installs and App Review 2.5.2
+
+> [!NOTE]
+> **Unreleased.** The in-app Python (Pyodide) kernel and its package-install
+> setting are available only from a build of `main` (HEAD), not in the latest
+> release.
+
+App Store Review Guideline 2.5.2 restricts apps from downloading executable
+code that changes the app's features or functionality. Ganymede's Pyodide
+package installs stay within 2.5.2 for the App Store submission:
+
+- **User-started only:** Pyodide's core runtime and the bundled scientific
+  stack (`numpy`, `pandas`, `matplotlib`, `ipywidgets`) ship inside the app
+  bundle. Starting a Python kernel or importing bundled packages fetches
+  nothing from the internet. Additional packages are fetched from PyPI or the
+  matching Pyodide package index only when user-authored notebook cell code
+  explicitly runs `%pip install` or `micropip.install`.
+- **Standard WebKit interpreter:** Python bytecode and WebAssembly wheels run
+  inside Apple's built-in WebKit engine (`WKWebView` / Web Worker), with no
+  downloaded native binaries and no change to the app's native capabilities or
+  interface.
+- **Explicit user control:** Package installs from the internet are controlled
+  by the **Install Python packages from the internet** setting (on by default,
+  with a one-line explanation); turning it off disables PyPI fallback and the
+  CDN index so unbundled installs fail locally with no network traffic.
+- **App Store precedent:** Interactive Python and Pyodide notebook apps that
+  let users install pure-Python and WebAssembly packages inside WebKit ship on
+  the App Store under this model, notably Pyodios (Pyodide in WebKit),
+  Pythonista, and Juno.
+
 ## TestFlight
 
 Each ganymede-ui release uploads the iPad and iPhone app to TestFlight for

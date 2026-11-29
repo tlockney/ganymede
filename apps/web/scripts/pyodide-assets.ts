@@ -71,6 +71,19 @@ export interface PyodideLock {
   packages: Record<string, PyodideLockPackage>;
 }
 
+export interface PyodideCdnArtifact {
+  digests: { sha256: string };
+  filename: string;
+  url: string;
+  yanked: false;
+}
+
+export interface PyodideCdnIndexEntry {
+  releases: Record<string, PyodideCdnArtifact[]>;
+}
+
+export type PyodideCdnIndex = Record<string, PyodideCdnIndexEntry>;
+
 export interface ExtraWheelSpec {
   /** Normalized package key in `pyodide-lock.json`. */
   key: string;
@@ -270,6 +283,51 @@ export function trimPyodideLock(
   };
 }
 
+/**
+ * Builds a Warehouse-like `all.json` package index for every unbundled `.whl`
+ * package in `fullLock` pointing to the matching Pyodide CDN version
+ * (`https://cdn.jsdelivr.net/pyodide/v<version>/full/<file_name>`) with pinned
+ * SHA-256 digests (#294). Bundled packages stay out of this index so they
+ * always load from the app itself; shared libraries and test zips are excluded.
+ */
+export function buildPyodideCdnIndex(
+  fullLock: PyodideLock,
+  bundledLock: PyodideLock,
+  pyodideVersion: string,
+): PyodideCdnIndex {
+  const bundled = new Set(Object.keys(bundledLock.packages).map(normalizePackageName));
+  const entries = new Map<string, PyodideCdnIndexEntry>();
+
+  for (const [key, pkg] of Object.entries(fullLock.packages)) {
+    const norm = normalizePackageName(key);
+    if (bundled.has(norm)) continue;
+    if ((pkg.package_type ?? 'package') !== 'package') continue;
+    if (!pkg.file_name.endsWith('.whl')) continue;
+    assertSafeFileName(pkg.file_name);
+    if (!SHA256_RE.test(pkg.sha256)) {
+      throw new Error(`Missing or invalid sha256 for lockfile package ${key}`);
+    }
+    entries.set(norm, {
+      releases: {
+        [pkg.version]: [
+          {
+            digests: { sha256: pkg.sha256.toLowerCase() },
+            filename: pkg.file_name,
+            url: `https://cdn.jsdelivr.net/pyodide/v${pyodideVersion}/full/${pkg.file_name}`,
+            yanked: false,
+          },
+        ],
+      },
+    });
+  }
+
+  const sorted: PyodideCdnIndex = {};
+  for (const key of [...entries.keys()].sort()) {
+    sorted[key] = entries.get(key)!;
+  }
+  return sorted;
+}
+
 export function pyodideCacheDir(pyodideVersion: string): string {
   const root = process.env.PYODIDE_CACHE_DIR
     ? process.env.PYODIDE_CACHE_DIR
@@ -371,6 +429,8 @@ interface PyodidePlan {
   pypiSubdir: string;
   lockJson: string;
   lockHash: string;
+  cdnIndexJson: string;
+  cdnIndexHash: string;
   allJsonHash: string;
   pipliteWheelFile: string;
   coreDiskFiles: Map<string, string>;
@@ -398,6 +458,8 @@ export function buildPyodidePlan(): PyodidePlan {
   const { lock, wheels } = trimPyodideLock(rawLock, pyodideVersion);
   const lockJson = JSON.stringify(lock);
   const lockHash = sha256Hex(Buffer.from(lockJson)).slice(0, 8);
+  const cdnIndexJson = JSON.stringify(buildPyodideCdnIndex(rawLock, lock, pyodideVersion));
+  const cdnIndexHash = sha256Hex(Buffer.from(cdnIndexJson)).slice(0, 8);
 
   const coreDiskFiles = new Map<string, string>();
   for (const file of CORE_FILES) {
@@ -445,6 +507,8 @@ export function buildPyodidePlan(): PyodidePlan {
     pypiSubdir,
     lockJson,
     lockHash,
+    cdnIndexJson,
+    cdnIndexHash,
     allJsonHash,
     pipliteWheelFile,
     coreDiskFiles,
@@ -507,6 +571,7 @@ export function pyodideAssets(): Plugin {
           lockFileUrl: at(`${p.pyodideSubdir}/pyodide-lock.json?v=${p.lockHash}`),
           pipliteWheelUrl: at(`${p.pypiSubdir}/${p.pipliteWheelFile}`),
           pipliteAllJsonUrl: at(`${p.pypiSubdir}/all.json?v=${p.allJsonHash}`),
+          pyodideCdnAllJsonUrl: at(`${p.pyodideSubdir}/cdn/all.json?v=${p.cdnIndexHash}`),
         };
         return `export default ${JSON.stringify(urls)};`;
       }
@@ -546,6 +611,11 @@ export function pyodideAssets(): Plugin {
           res.end(p.lockJson);
           return;
         }
+        if (rel === `${p.pyodideSubdir}/cdn/all.json`) {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(p.cdnIndexJson);
+          return;
+        }
         const disk = p.coreDiskFiles.get(rel) ?? p.pypiDiskFiles.get(rel);
         if (disk) {
           res.setHeader('Content-Type', contentTypeFor(rel));
@@ -577,6 +647,11 @@ export function pyodideAssets(): Plugin {
         type: 'asset',
         fileName: `${DIR}/${p.pyodideSubdir}/pyodide-lock.json`,
         source: p.lockJson,
+      });
+      this.emitFile({
+        type: 'asset',
+        fileName: `${DIR}/${p.pyodideSubdir}/cdn/all.json`,
+        source: p.cdnIndexJson,
       });
       for (const [rel, disk] of p.pypiDiskFiles) {
         this.emitFile({ type: 'asset', fileName: `${DIR}/${rel}`, source: readFileSync(disk) });

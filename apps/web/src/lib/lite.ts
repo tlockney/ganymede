@@ -22,6 +22,7 @@ import { WebSocket } from 'mock-socket';
 import { CDP_KERNEL_SPEC, CdpBrowserKernel } from './cdp-kernel';
 import { ServiceWorkerBridge } from './lite-sw';
 import { createPyodideKernel, PYODIDE_KERNEL_SPEC } from './pyodide-kernel';
+import { loadPyodideSettings } from './pyodide-settings';
 
 /**
  * JupyterLite's in-page server, assembled by hand.
@@ -151,6 +152,7 @@ export async function createLiteParts(
         contentsManager: contents,
         browsingContextId: bridge.browsingContextId,
         mountDrive,
+        allowPackageInstalls: loadPyodideSettings().allowPackageInstalls,
       });
     },
   });

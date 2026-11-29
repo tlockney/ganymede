@@ -33,6 +33,11 @@ export type ToKernel =
        * as a JSON object's text: what cells read as `jupyter.params`.
        */
       params?: string;
+      /**
+       * Whether a Pyodide kernel started from this host may install packages
+       * from PyPI and the Pyodide package index (#294); defaults to `true`.
+       */
+      allowPackageInstalls?: boolean;
     }
   | { kernel: string; op: 'send'; channel: string; json: string }
   | { kernel: string; op: 'stop' };
