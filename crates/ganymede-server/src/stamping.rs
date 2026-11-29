@@ -31,6 +31,11 @@ pub(crate) struct Stamps {
     /// stamp, so a look finds every file missing and nothing is stamped.
     /// Saves still take turns and are marked in flight.
     root: Option<PathBuf>,
+    /// Virtual mount name prefix in multi-root mode (`None` in single-root),
+    /// prepended to [`Observed::path`] so [`crate::write_observer::WriteEvent`]
+    /// carries virtual `"<mount>/<rel>"` paths while native callbacks keep
+    /// canonical OS paths.
+    mount_prefix: Option<String>,
     saving: Mutex<Saving>,
     turns: Turns,
     /// The paths the server's writes are registered under, and the
@@ -281,11 +286,19 @@ impl Stamps {
     pub(crate) fn new(root: Option<PathBuf>) -> Self {
         Stamps {
             root,
+            mount_prefix: None,
             saving: Mutex::default(),
             turns: Mutex::default(),
             writes: Arc::default(),
             observer: None,
         }
+    }
+
+    /// Sets the virtual mount prefix for [`crate::write_observer::WriteEvent`]
+    /// paths emitted by this mount's [`Stamps`].
+    pub(crate) fn with_mount_prefix(mut self, prefix: Option<String>) -> Self {
+        self.mount_prefix = prefix.filter(|p| !p.is_empty());
+        self
     }
 
     /// Reports the server's writes to `observer` ([`Stamps::observe`]).
@@ -294,19 +307,25 @@ impl Stamps {
         self
     }
 
-    /// Starts watching the write of the file at `path`, inside its turn
-    /// and before it is written: takes its stamp as it is. `None` when
-    /// nothing is listening (no function is set and no events socket is
-    /// subscribed), or the contents are not a local directory, and then
-    /// the write is not reported and no stamp is read.
+    /// Starts watching the write of the file at `path` (relative to `root`),
+    /// inside its turn and before it is written: takes its stamp as it is.
+    /// `None` when nothing is listening (no function is set and no events
+    /// socket is subscribed), or the contents are not a local directory, and
+    /// then the write is not reported and no stamp is read.
     pub(crate) fn observe(&self, path: &str) -> Option<Observed> {
         let observer = self.observer.as_ref().filter(|o| o.is_set())?;
         let root = self.root.as_deref()?;
-        let file = ganymede_contents::api_file_path(root, path)?;
+        let rel = normalize_api_path(path);
+        let file = ganymede_contents::api_file_path(root, &rel)?;
+        let virtual_path = match &self.mount_prefix {
+            Some(m) if rel.is_empty() => m.clone(),
+            Some(m) => format!("{m}/{rel}"),
+            None => rel,
+        };
         Some(Observed {
             before: ganymede_contents::file_stamp(&file),
             after: None,
-            path: normalize_api_path(path),
+            path: virtual_path,
             to_function: observer.has_function(),
             file,
             observer: observer.clone(),
@@ -478,18 +497,45 @@ struct Stamping {
 }
 
 impl Stamping {
+    /// Acquire write guards across `targets`, grouping same-mount paths into a
+    /// single `begin_write` call and locking distinct mounts in deterministic
+    /// mount-name order so concurrent cross-mount copies cannot deadlock.
+    async fn begin_writes(
+        targets: Vec<(Arc<crate::collab::MountCollab>, String)>,
+    ) -> Vec<WriteGuard> {
+        let mut by_mount: std::collections::BTreeMap<
+            String,
+            (Arc<crate::collab::MountCollab>, Vec<String>),
+        > = std::collections::BTreeMap::new();
+        for (mount, rel) in targets {
+            by_mount
+                .entry(mount.name.clone())
+                .or_insert_with(|| (mount, Vec::new()))
+                .1
+                .push(rel);
+        }
+        let mut guards = Vec::with_capacity(by_mount.len());
+        for (_, (mount, paths)) in by_mount {
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            guards.push(mount.stamps.begin_write(&refs).await);
+        }
+        guards
+    }
+
     /// Runs `write` inside `path`'s already-acquired write/turn guards,
     /// firing `pending` right before disk mutation, restamping grants on
     /// success, and reporting `wrote` (or `cancelled` on failure).
     async fn run_observed<T: Send + 'static>(
         collab: &Arc<Collab>,
-        path: &str,
+        mount: &Arc<crate::collab::MountCollab>,
+        virtual_path: &str,
+        rel_path: &str,
         seen: &Option<Option<String>>,
         others: Vec<ganymede_contents::Held>,
         write: impl std::future::Future<Output = Result<T>> + Send + 'static,
     ) -> Result<T> {
-        let mut watched = collab.stamps.observe(path);
-        let _saving = collab.stamps.begin(path);
+        let mut watched = mount.stamps.observe(rel_path);
+        let _saving = mount.stamps.begin(rel_path);
         let hook = watched.as_ref().and_then(Observed::write_hook);
         // A write that fails isn't restamped: whether it wrote the file
         // can't be known, and an If-Match failure over an outside
@@ -511,7 +557,7 @@ impl Stamping {
         if let Some(w) = watched.as_mut() {
             w.wrote();
         }
-        if let Err(e) = collab.restamp(path, seen).await {
+        if let Err(e) = collab.restamp(virtual_path, seen).await {
             tracing::warn!("{e}");
         }
         collab.restamp_others(others).await;
@@ -534,15 +580,18 @@ impl Stamping {
         let collab = self.collab.clone();
         let path = path.to_string();
         detached(async move {
-            let _writing = collab.stamps.begin_write(&[&path]).await;
+            let Some((mount, rel)) = collab.resolve_mount(&path) else {
+                return write.await;
+            };
+            let _writing = mount.stamps.begin_write(&[&rel]).await;
             // One save of a path at a time, so the stamp the check saw is
             // the one this save's restamp compares with.
-            let _turn = collab.stamps.turn(&path).await;
+            let _turn = mount.stamps.turn(&rel).await;
             let seen = collab.check_for_write(&path).await;
             // The same file's grants under other roots in the shared
             // database get the same check and restamp.
             let others = collab.check_others(&path).await;
-            Self::run_observed(&collab, &path, &seen, others, write).await
+            Self::run_observed(&collab, &mount, &path, &rel, &seen, others, write).await
         })
         .await
     }
@@ -584,6 +633,9 @@ impl Contents for Stamping {
         let (collab, inner) = (self.collab.clone(), self.inner.clone());
         let (parent_dir, ext) = (parent_dir.to_string(), ext.map(str::to_string));
         detached(async move {
+            let Some((mount, rel)) = collab.resolve_mount(&parent_dir) else {
+                return inner.new_untitled(&parent_dir, kind, ext.as_deref()).await;
+            };
             // The move lock for reading and the directory claimed, so the
             // ids at the new path go with the file made, no rename or
             // delete lands, and nothing looks at a path under the
@@ -595,7 +647,7 @@ impl Contents for Stamping {
                 _ => Scope::Children,
             };
             let _creating = collab.begin_create(&parent_dir, scope).await;
-            let _writing = collab.stamps.begin_write(&[&parent_dir]).await;
+            let _writing = mount.stamps.begin_write(&[&rel]).await;
             let model = inner
                 .new_untitled(&parent_dir, kind, ext.as_deref())
                 .await?;
@@ -629,14 +681,27 @@ impl Contents for Stamping {
                 None => None,
             };
             if let Some(dest) = target {
+                let Some((dst_mount, dst_rel)) = collab.resolve_mount(&dest) else {
+                    return inner.copy(&from_path, to_dir.as_deref()).await;
+                };
                 // The source too, so a rename of it waits for the copy.
-                let _writing = collab.stamps.begin_write(&[&from_path, &dest]).await;
-                let _turn = collab.stamps.turn(&dest).await;
+                let mut targets = vec![(dst_mount.clone(), dst_rel.clone())];
+                if let Some(src) = collab.resolve_mount(&from_path) {
+                    targets.push(src);
+                }
+                let _writing = Self::begin_writes(targets).await;
+                let _turn = dst_mount.stamps.turn(&dst_rel).await;
                 let seen = collab.check_for_write(&dest).await;
                 let others = collab.check_others(&dest).await;
-                return Self::run_observed(&collab, &dest, &seen, others, async move {
-                    inner.copy(&from_path, to_dir.as_deref()).await
-                })
+                return Self::run_observed(
+                    &collab,
+                    &dst_mount,
+                    &dest,
+                    &dst_rel,
+                    &seen,
+                    others,
+                    async move { inner.copy(&from_path, to_dir.as_deref()).await },
+                )
                 .await;
             }
             // A new file is made in the directory: the move lock for
@@ -654,9 +719,14 @@ impl Contents for Stamping {
             // registered on its directory. With none given, the copy goes
             // beside its source, and the source's registration covers
             // every rename that covers that directory.
-            let mut paths = vec![from_path.as_str()];
-            paths.extend(to_dir.as_deref());
-            let _writing = collab.stamps.begin_write(&paths).await;
+            let mut targets = Vec::new();
+            if let Some(src) = collab.resolve_mount(&from_path) {
+                targets.push(src);
+            }
+            if let Some(dst) = to_dir.as_deref().and_then(|d| collab.resolve_mount(d)) {
+                targets.push(dst);
+            }
+            let _writing = Self::begin_writes(targets).await;
             let model = inner.copy(&from_path, to_dir.as_deref()).await?;
             // Whatever grant is
             // stored at its path is from a file that was deleted outside.
@@ -778,7 +848,7 @@ mod tests {
         assert!(collab.grant("a.ipynb").await.is_some());
 
         let seen = collab.check_for_write("a.ipynb").await;
-        let saving = collab.stamps.begin("a.ipynb");
+        let saving = collab.single_stamps().begin("a.ipynb");
         std::fs::write(root.join("a.ipynb"), "{ \"written\": 1 }").unwrap();
         assert!(collab.grant("a.ipynb").await.is_some(), "mid-save");
         collab.restamp("a.ipynb", &seen).await.unwrap();
@@ -821,7 +891,12 @@ mod tests {
         let bad = SaveRequest::text("x")
             .with_if_match(ganymede_contents::IfMatch::Hashes(vec!["nope".into()]));
         assert!(contents.save("a.ipynb", bad).await.is_err());
-        assert!(!collab.stamps.lock().paths.values().any(|p| p.in_flight > 0));
+        assert!(!collab
+            .single_stamps()
+            .lock()
+            .paths
+            .values()
+            .any(|p| p.in_flight > 0));
         assert!(collab.grant("a.ipynb").await.is_some());
     }
 
@@ -969,7 +1044,7 @@ mod tests {
         let contents = collab.stamping(Arc::new(
             ganymede_contents::FsContents::new(&root, Default::default()).unwrap(),
         ));
-        let turn = collab.stamps.begin_write(&["a.ipynb"]).await;
+        let turn = collab.single_stamps().begin_write(&["a.ipynb"]).await;
         let (c, k) = (collab.clone(), contents.clone());
         let rename = tokio::spawn(async move { c.rename(&k, "a.ipynb", "b.ipynb").await });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -995,8 +1070,8 @@ mod tests {
             ganymede_contents::FsContents::new(&root, Default::default()).unwrap(),
         ));
         // A save of d/a.ipynb in flight: it holds its turn and a write.
-        let writing = collab.stamps.begin_write(&["d/a.ipynb"]).await;
-        let turn = collab.stamps.turn("d/a.ipynb").await;
+        let writing = collab.single_stamps().begin_write(&["d/a.ipynb"]).await;
+        let turn = collab.single_stamps().turn("d/a.ipynb").await;
         let (c, k) = (collab.clone(), contents.clone());
         let rename = tokio::spawn(async move { c.rename(&k, "d", "e").await });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1052,7 +1127,7 @@ mod tests {
     /// after a second, and the caller's assertions then fail.
     async fn until_a_write_begins(collab: &Collab) {
         for _ in 0..500 {
-            if collab.stamps.any_write() {
+            if collab.single_stamps().any_write() {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
@@ -1183,7 +1258,7 @@ mod tests {
     async fn a_rename_waits_for_a_real_save_of_its_new_path() {
         let (dir, collab, contents) = granted_in_d("a.ipynb").await;
         let root = dir.path().canonicalize().unwrap();
-        let turn = collab.stamps.turn("b.ipynb").await;
+        let turn = collab.single_stamps().turn("b.ipynb").await;
         let k = contents.clone();
         let save = tokio::spawn(async move {
             k.save("b.ipynb", SaveRequest::text("{\"saved\": \"b\"}"))
@@ -1209,7 +1284,7 @@ mod tests {
     async fn a_rename_waits_for_a_real_save() {
         let (dir, collab, contents) = granted_in_d("a.ipynb").await;
         let root = dir.path().canonicalize().unwrap();
-        let turn = collab.stamps.turn("d/a.ipynb").await;
+        let turn = collab.single_stamps().turn("d/a.ipynb").await;
         let k = contents.clone();
         let save = tokio::spawn(async move {
             k.save("d/a.ipynb", SaveRequest::text("{\"saved\": \"it\"}"))
@@ -1238,7 +1313,7 @@ mod tests {
         let (dir, collab, contents) = granted_in_d("b.ipynb").await;
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("d/a.ipynb"), "{\"a\": 1}").unwrap();
-        let turn = collab.stamps.turn("d/b.ipynb").await;
+        let turn = collab.single_stamps().turn("d/b.ipynb").await;
         let k = contents.clone();
         let copy = tokio::spawn(async move { k.copy("d/a.ipynb", Some("d/b.ipynb")).await });
         until_a_write_begins(&collab).await;
@@ -1264,7 +1339,7 @@ mod tests {
         let (dir, collab, contents) = granted_in_d("b.ipynb").await;
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("a.ipynb"), "{\"a\": 1}").unwrap();
-        let turn = collab.stamps.turn("d/b.ipynb").await;
+        let turn = collab.single_stamps().turn("d/b.ipynb").await;
         let k = contents.clone();
         let copy = tokio::spawn(async move { k.copy("a.ipynb", Some("d/b.ipynb")).await });
         until_a_write_begins(&collab).await;
@@ -1286,7 +1361,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         std::fs::create_dir(root.join("x")).unwrap();
         std::fs::write(root.join("x/b.ipynb"), "{}").unwrap();
-        let turn = collab.stamps.turn("x/b.ipynb").await;
+        let turn = collab.single_stamps().turn("x/b.ipynb").await;
         let k = contents.clone();
         let copy = tokio::spawn(async move { k.copy("d/a.ipynb", Some("x/b.ipynb")).await });
         until_a_write_begins(&collab).await;
@@ -1313,14 +1388,14 @@ mod tests {
             let copy = tokio::spawn(async move { contents.copy("d/a.ipynb", to_dir).await });
             wrote.notified().await;
             assert!(
-                tokio::time::timeout(SHORT, collab.stamps.begin_rename("d", "e"))
+                tokio::time::timeout(SHORT, collab.single_stamps().begin_rename("d", "e"))
                     .await
                     .is_err(),
                 "a rename of d waits for the copy ({to_dir:?})"
             );
             if let Some(dir) = to_dir {
                 assert!(
-                    tokio::time::timeout(SHORT, collab.stamps.begin_rename(dir, "y"))
+                    tokio::time::timeout(SHORT, collab.single_stamps().begin_rename(dir, "y"))
                         .await
                         .is_err(),
                     "a rename of the directory copied into waits too"
@@ -1328,7 +1403,7 @@ mod tests {
             }
             release.notify_one();
             copy.await.unwrap().unwrap();
-            tokio::time::timeout(LONG, collab.stamps.begin_rename("d", "e"))
+            tokio::time::timeout(LONG, collab.single_stamps().begin_rename("d", "e"))
                 .await
                 .expect("free once the copy is done");
         }
@@ -1507,7 +1582,7 @@ mod tests {
             Some(root.clone()),
         ));
         let (id, _) = collab.index("a.ipynb").await;
-        let saving = collab.stamps.begin("a.ipynb");
+        let saving = collab.single_stamps().begin("a.ipynb");
         collab.set_grant(id, Some(GRANT.into())).await.unwrap();
         std::fs::write(root.join("a.ipynb"), "{ \"written\": 1 }").unwrap();
         drop(saving);
@@ -1536,7 +1611,7 @@ mod tests {
     async fn a_save_beside_another_write_does_not_bless_an_outside_change() {
         let (dir, collab, contents) = granted_in_d("a.ipynb").await;
         std::fs::write(dir.path().join("d/a.ipynb"), "{\"outside\": \"change\"}").unwrap();
-        let mark = collab.stamps.begin("d/a.ipynb");
+        let mark = collab.single_stamps().begin("d/a.ipynb");
         contents
             .save("d/a.ipynb", SaveRequest::text("{\"saved\": \"it\"}"))
             .await
@@ -1549,7 +1624,7 @@ mod tests {
     #[tokio::test]
     async fn new_untitled_waits_for_a_rename() {
         let (_dir, collab, contents) = granted_in_d("a.ipynb").await;
-        let renaming = collab.stamps.begin_rename("d", "e").await;
+        let renaming = collab.single_stamps().begin_rename("d", "e").await;
         let k = contents.clone();
         let made = tokio::spawn(async move {
             k.new_untitled("d", ContentType::Notebook, Some(".ipynb"))
@@ -1726,7 +1801,7 @@ mod tests {
                 "the move lock is held ({copy})"
             );
             assert!(
-                tokio::time::timeout(SHORT, c.stamps.begin_rename("sub", "sub2"))
+                tokio::time::timeout(SHORT, c.single_stamps().begin_rename("sub", "sub2"))
                     .await
                     .is_err(),
                 "the write is registered on the directory ({copy})"
@@ -2175,7 +2250,7 @@ mod tests {
         ));
         let (id, _) = collab.index("a.ipynb").await;
         // Set during a save, so it has no stamp.
-        let saving = collab.stamps.begin("a.ipynb");
+        let saving = collab.single_stamps().begin("a.ipynb");
         collab.set_grant(id, Some(GRANT.into())).await.unwrap();
         drop(saving);
         std::fs::remove_file(root.join("a.ipynb")).unwrap();
@@ -2232,7 +2307,7 @@ mod tests {
         std::fs::write(proj.join("a.ipynb"), "{}").unwrap();
         let (id, _) = at_proj.index("a.ipynb").await;
         // Set during a save, so it has no stamp.
-        let saving = at_proj.stamps.begin("a.ipynb");
+        let saving = at_proj.single_stamps().begin("a.ipynb");
         at_proj.set_grant(id, Some(GRANT.into())).await.unwrap();
         drop(saving);
         std::fs::remove_file(proj.join("a.ipynb")).unwrap();
@@ -2268,7 +2343,7 @@ mod tests {
         std::fs::write(proj.join("x.ipynb"), "{}").unwrap();
         let (id, _) = at_proj.index("x.ipynb").await;
         // Set during a save, so it has no stamp.
-        let saving = at_proj.stamps.begin("x.ipynb");
+        let saving = at_proj.single_stamps().begin("x.ipynb");
         at_proj.set_grant(id, Some(GRANT.into())).await.unwrap();
         drop(saving);
         std::fs::remove_file(proj.join("x.ipynb")).unwrap();
@@ -2290,7 +2365,7 @@ mod tests {
         for (c, p) in [(&at_top, "proj/b.ipynb"), (&at_proj, "b.ipynb")] {
             let (id, _) = c.index(p).await;
             // Set during a save, so it has no stamp.
-            let saving = c.stamps.begin(p);
+            let saving = c.single_stamps().begin(p);
             c.set_grant(id, Some(GRANT.into())).await.unwrap();
             drop(saving);
         }

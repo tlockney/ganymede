@@ -197,6 +197,21 @@ async fn run_notebook_as(
     let mut nb = crate::mcp::notebook_for_search(state, path)
         .await
         .ok_or_else(not_found)?;
+    // In multi-root mode, fail fast before starting a kernel when `save: "copy"`
+    // targets a read-only mount (which cannot accept `<mount>/runs/...`).
+    if request.save_copy {
+        if let Some(mount) = state.collab.mount_of(path) {
+            match state.contents.get(&mount, GetOptions::default()).await {
+                Ok(model) if !model.writable => {
+                    return Err(RunError {
+                        status: 403,
+                        message: format!("mount {mount:?} is read-only; cannot save run copy"),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
     // Only a notebook that exists gets a file id (#574), so a bad path
     // leaves no id behind.
     let options = GetOptions {
@@ -410,6 +425,22 @@ fn copy_path(path: &str, started: jiff::Timestamp, n: u32) -> String {
     }
 }
 
+/// The API path of `path`'s copy for a run started at `started`, `n`
+/// for the nth of that second. In multi-root mode (`mount = Some(m)`),
+/// writes inside the notebook's own mount (`<mount>/runs/<rel_stem>/<stamp>.ipynb`)
+/// because the virtual root `""` is read-only.
+fn copy_path_in_mount(path: &str, started: jiff::Timestamp, n: u32, mount: Option<&str>) -> String {
+    match mount {
+        Some(m) => {
+            let rel = ganymede_contents::path_under(path, m)
+                .map(ganymede_contents::normalize_api_path)
+                .unwrap_or_else(|| path.to_string());
+            format!("{m}/{}", copy_path(&rel, started, n))
+        }
+        None => copy_path(path, started, n),
+    }
+}
+
 /// Write the executed notebook as `path`'s copy for this run, and return
 /// the copy's API path. The source notebook and its room are untouched.
 async fn save_copy(
@@ -419,10 +450,22 @@ async fn save_copy(
     started: jiff::Timestamp,
 ) -> Result<String, String> {
     use ganymede_contents::{ContentType, Format, GetOptions, SaveRequest};
-    let first = copy_path(path, started, 0);
+    let mount = state.collab.mount_of(path);
+    let first = copy_path_in_mount(path, started, 0, mount.as_deref());
     let dir = first.rsplit_once('/').map(|(d, _)| d).unwrap_or_default();
-    let mut at = String::new();
-    for part in dir.split('/') {
+    let (mut at, sub_dir) = match mount.as_deref() {
+        Some(m) => {
+            // Do not PUT on the mount root itself (`403 Forbidden`); start
+            // creating directories at `<mount>/runs`.
+            let rest = dir
+                .strip_prefix(m)
+                .and_then(|s| s.strip_prefix('/'))
+                .unwrap_or_default();
+            (m.to_string(), rest)
+        }
+        None => (String::new(), dir),
+    };
+    for part in sub_dir.split('/').filter(|p| !p.is_empty()) {
         if !at.is_empty() {
             at.push('/');
         }
@@ -447,7 +490,7 @@ async fn save_copy(
     static PICKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _picking = PICKING.lock().await;
     for n in 1..=100 {
-        let copy = copy_path(path, started, n);
+        let copy = copy_path_in_mount(path, started, n, mount.as_deref());
         let exists = state
             .contents
             .get(
@@ -482,7 +525,7 @@ async fn save_copy(
 
 #[cfg(test)]
 mod tests {
-    use super::copy_path;
+    use super::{copy_path, copy_path_in_mount};
 
     #[test]
     fn copies_are_named_for_the_notebook_and_the_start() {
@@ -506,6 +549,23 @@ mod tests {
         assert_eq!(
             copy_path(".private/.nb.ipynb", at, 1),
             "runs/_private/_nb/2026-11-11T193005Z.ipynb"
+        );
+    }
+
+    #[test]
+    fn multi_root_copies_live_inside_the_notebooks_mount() {
+        let at: jiff::Timestamp = "2026-11-11T19:30:05.250Z".parse().unwrap();
+        assert_eq!(
+            copy_path_in_mount("Work/reports/daily.ipynb", at, 1, Some("Work")),
+            "Work/runs/reports/daily/2026-11-11T193005Z.ipynb"
+        );
+        assert_eq!(
+            copy_path_in_mount("Work/index.ipynb", at, 2, Some("Work")),
+            "Work/runs/index/2026-11-11T193005Z-2.ipynb"
+        );
+        assert_eq!(
+            copy_path_in_mount("reports/daily.ipynb", at, 1, None),
+            "runs/reports/daily/2026-11-11T193005Z.ipynb"
         );
     }
 }

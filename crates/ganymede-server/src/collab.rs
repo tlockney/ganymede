@@ -105,44 +105,168 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The slowest link, in bytes a second, a large frame is given time for.
 const MIN_WRITE_RATE: u64 = 64 * 1024;
 
+/// Configuration for one named mount in [`Collab::new_multi`].
+pub struct CollabMount {
+    /// Mount name (single path segment, matching `MultiRootContents`).
+    pub name: String,
+    /// File IDs scoped to this mount's canonical disk directory.
+    pub ids: FileIds,
+    /// Canonical disk directory for this mount, when local.
+    pub root: Option<PathBuf>,
+    /// Configured (un-canonicalized) path for redactions, if distinct.
+    pub configured_root: Option<PathBuf>,
+}
+
+/// Collaboration state for one contents root (either the sole root in
+/// single-root mode, or one named mount in multi-root mode).
+pub(crate) struct MountCollab {
+    /// Mount name (`""` in single-root mode, `"<mount>"` in multi-root mode).
+    pub(crate) name: String,
+    /// Canonical disk root, when local (`None` for non-filesystem contents).
+    pub(crate) root: Option<PathBuf>,
+    /// Configured (un-canonicalized) disk root, if given, for redactions.
+    pub(crate) configured_root: Option<PathBuf>,
+    /// In an `Arc` so its calls, SQLite queries with a database, run on a
+    /// blocking thread ([`MountCollab::with_ids`]).
+    pub(crate) ids: Arc<FileIds>,
+    /// Stamps of files for host grants, and the saves in flight
+    /// ([`crate::stamping`]).
+    pub(crate) stamps: Arc<crate::stamping::Stamps>,
+    /// Held for writing by a rename or delete through the contents API,
+    /// and by [`file_gone`], from the disk change until the ids follow
+    /// ([`Collab::begin_move_for`]). Held for reading by a room opening across
+    /// its path lookup, by [`Collab::index_existing`], by a grant read, and
+    /// by a copy into a directory or a new untitled file for the whole
+    /// create ([`Collab::begin_create`]). Per-mount so moves in one mount
+    /// never block room opens in another.
+    pub(crate) move_lock: Arc<tokio::sync::RwLock<()>>,
+    /// What keeps a lookup from a path a create is about to make.
+    pub(crate) lookups: Arc<crate::path_locks::PathLocks>,
+    /// Where a room keeps a copy of edits it would otherwise lose
+    /// (`recovery.rs`); `None` in tests and embedding apps that set none.
+    pub(crate) recovery: Option<recovery::Store>,
+}
+
+impl MountCollab {
+    fn new(
+        name: String,
+        ids: FileIds,
+        root: Option<PathBuf>,
+        configured_root: Option<PathBuf>,
+        observer: Option<Arc<crate::write_observer::WriteObserver>>,
+        recovery_dir: Option<&std::path::Path>,
+    ) -> Self {
+        let prefix = (!name.is_empty()).then(|| name.clone());
+        let mut stamps = crate::stamping::Stamps::new(root.clone()).with_mount_prefix(prefix);
+        if let Some(observer) = observer {
+            stamps = stamps.with_observer(observer);
+        }
+        let recovery = recovery_dir.map(|dir| recovery::Store::new(dir, root.as_deref()));
+        MountCollab {
+            name,
+            root,
+            configured_root,
+            ids: Arc::new(ids),
+            stamps: Arc::new(stamps),
+            move_lock: Arc::new(tokio::sync::RwLock::new(())),
+            lookups: Arc::default(),
+            recovery,
+        }
+    }
+
+    fn with_observer(&self, observer: Arc<crate::write_observer::WriteObserver>) -> Self {
+        let prefix = (!self.name.is_empty()).then(|| self.name.clone());
+        let stamps = crate::stamping::Stamps::new(self.root.clone())
+            .with_mount_prefix(prefix)
+            .with_observer(observer);
+        MountCollab {
+            name: self.name.clone(),
+            root: self.root.clone(),
+            configured_root: self.configured_root.clone(),
+            ids: self.ids.clone(),
+            stamps: Arc::new(stamps),
+            move_lock: self.move_lock.clone(),
+            lookups: self.lookups.clone(),
+            recovery: self.recovery.clone(),
+        }
+    }
+
+    fn with_recovery(&self, dir: &std::path::Path) -> Self {
+        MountCollab {
+            name: self.name.clone(),
+            root: self.root.clone(),
+            configured_root: self.configured_root.clone(),
+            ids: self.ids.clone(),
+            stamps: self.stamps.clone(),
+            move_lock: self.move_lock.clone(),
+            lookups: self.lookups.clone(),
+            recovery: Some(recovery::Store::new(dir, self.root.as_deref())),
+        }
+    }
+
+    fn with_configured_root(&self, configured: PathBuf) -> Self {
+        MountCollab {
+            name: self.name.clone(),
+            root: self.root.clone(),
+            configured_root: Some(configured),
+            ids: self.ids.clone(),
+            stamps: self.stamps.clone(),
+            move_lock: self.move_lock.clone(),
+            lookups: self.lookups.clone(),
+            recovery: self.recovery.clone(),
+        }
+    }
+
+    /// Re-prefix a mount-relative API path back to virtual API path space.
+    pub(crate) fn to_virtual(&self, rel: &str) -> String {
+        if self.name.is_empty() {
+            rel.to_string()
+        } else if rel.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}/{rel}", self.name)
+        }
+    }
+
+    /// Run `f` on this mount's file ids off the async workers.
+    async fn with_ids<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&FileIds) -> T + Send + 'static,
+    ) -> T {
+        let ids = self.ids.clone();
+        tokio::task::spawn_blocking(move || f(&ids))
+            .await
+            .expect("file ids task")
+    }
+
+    /// The absolute path of mount-relative API path `rel`, with its directory
+    /// resolved, as the file ids database names files.
+    fn abs_path(&self, rel: &str) -> Option<PathBuf> {
+        let file = self.root.as_ref()?.join(normalize_api_path(rel));
+        Some(file.parent()?.canonicalize().ok()?.join(file.file_name()?))
+    }
+}
+
+enum Roots {
+    Single(Arc<MountCollab>),
+    Multi {
+        mounts: std::sync::RwLock<HashMap<String, Arc<MountCollab>>>,
+        /// Cache from `file_id` -> owning mount name for fast UUID routing.
+        id_index: Mutex<HashMap<String, String>>,
+    },
+}
+
 /// Rooms and file ids for one server.
 pub struct Collab {
     /// Changes every server run; clients holding another one are asked to
     /// reload, as `jupyter-collaboration` does after a restart.
     session_id: String,
-    /// In an `Arc` so its calls, SQLite queries with a database, run on a
-    /// blocking thread ([`Collab::with_ids`]).
-    ids: Arc<FileIds>,
-    /// The contents root on disk, for watching files; `None` when the
-    /// contents are not a local directory, and rooms poll.
-    root: Option<PathBuf>,
+    roots: Roots,
     watcher: Arc<Watcher>,
     rooms: Mutex<HashMap<String, mpsc::UnboundedSender<Cmd>>>,
     /// Bumped, under the rooms lock, by every rename or delete, so a path
     /// looked up without the lock can be checked before a room opens on it.
     moves: AtomicU64,
-    /// Held for writing by a rename or delete through the contents API,
-    /// and by [`file_gone`], from the disk change until the ids follow
-    /// ([`Collab::begin_move`]). Held for reading by a room opening across
-    /// its path lookup, by [`Collab::index_existing`], by a grant read, and
-    /// by a copy into a directory or a new untitled file for the whole
-    /// create ([`Collab::begin_create`]). So no room opens and no id is
-    /// made for a path that is moving away or going (#522, #574), and no
-    /// rename or delete lands during a create, which waits for them in
-    /// turn. Readers don't wait for each other, but the lock is fair: a
-    /// reader arriving while a writer waits queues behind it.
-    move_lock: tokio::sync::RwLock<()>,
-    /// What keeps a lookup from a path a create is about to make. A
-    /// create claims the direct children of its directory here (a new
-    /// folder: its directory's whole subtree), from before the file is
-    /// made until [`Collab::forget_new_file`] is done;
-    /// a grant read, an [`Collab::index_existing`] and a room opening
-    /// register the path they read, which waits while a create claims its
-    /// directory, and a create waits for the lookups registered directly in
-    /// its directory. A lookup of any other path, the root's included, is
-    /// never held up. Taken after `move_lock`, and
-    /// nothing takes `move_lock` while holding it.
-    lookups: Arc<crate::path_locks::PathLocks>,
     next_conn: AtomicU64,
     /// How long a room with no clients is kept: [`CLEANUP_DELAY`].
     cleanup_delay: Duration,
@@ -151,15 +275,12 @@ pub struct Collab {
     heartbeat: (Duration, Duration),
     /// Which rooms own their files on this machine (#272).
     locks: crate::room_lock::Locks,
-    /// Where a room keeps a copy of edits it would otherwise lose
-    /// (`recovery.rs`); `None` in tests and embedding apps that set
-    /// none, where such edits are only logged.
-    recovery: Option<recovery::Store>,
+    /// Base recovery directory shared across roots (`None` when disabled).
+    recovery_dir: Option<PathBuf>,
+    /// Shared write observer installed on every mount's [`crate::stamping::Stamps`].
+    write_observer: Option<Arc<crate::write_observer::WriteObserver>>,
     /// Request ids the execute endpoint has queued.
     pub(crate) requests: crate::execute::Requests,
-    /// Stamps of files for host grants, and the saves in flight
-    /// ([`crate::stamping`]).
-    pub(crate) stamps: Arc<crate::stamping::Stamps>,
 }
 
 impl Default for Collab {
@@ -172,23 +293,71 @@ impl Collab {
     /// Rooms whose file ids come from `ids`, for contents rooted at `root`
     /// on disk (watched for changes) when given.
     pub fn new(ids: FileIds, root: Option<PathBuf>) -> Self {
+        let mount = Arc::new(MountCollab::new(String::new(), ids, root, None, None, None));
         Collab {
             session_id: uuid::Uuid::new_v4().to_string(),
-            ids: Arc::new(ids),
-            stamps: Arc::new(crate::stamping::Stamps::new(root.clone())),
-            root,
+            roots: Roots::Single(mount),
             watcher: Watcher::new(),
             rooms: Mutex::default(),
             moves: AtomicU64::new(0),
-            move_lock: tokio::sync::RwLock::new(()),
-            lookups: Arc::default(),
             next_conn: AtomicU64::new(1),
             cleanup_delay: CLEANUP_DELAY,
             heartbeat: (PING_INTERVAL, IDLE_TIMEOUT),
             locks: Default::default(),
-            recovery: None,
+            recovery_dir: None,
+            write_observer: None,
             requests: Default::default(),
         }
+    }
+
+    /// Multi-root collaboration coordinator holding independent per-mount
+    /// `FileIds`, `Stamps`, `move_lock`, and recovery views under one shared
+    /// room registry and file watcher.
+    pub fn new_multi(mounts: impl IntoIterator<Item = CollabMount>) -> Self {
+        let mut map = HashMap::new();
+        for m in mounts {
+            let name = m.name.clone();
+            let entry = Arc::new(MountCollab::new(
+                m.name,
+                m.ids,
+                m.root,
+                m.configured_root,
+                None,
+                None,
+            ));
+            map.insert(name, entry);
+        }
+        Collab {
+            session_id: uuid::Uuid::new_v4().to_string(),
+            roots: Roots::Multi {
+                mounts: std::sync::RwLock::new(map),
+                id_index: Mutex::default(),
+            },
+            watcher: Watcher::new(),
+            rooms: Mutex::default(),
+            moves: AtomicU64::new(0),
+            next_conn: AtomicU64::new(1),
+            cleanup_delay: CLEANUP_DELAY,
+            heartbeat: (PING_INTERVAL, IDLE_TIMEOUT),
+            locks: Default::default(),
+            recovery_dir: None,
+            write_observer: None,
+            requests: Default::default(),
+        }
+    }
+
+    /// Records the un-canonicalized root path in single-root mode so
+    /// `server_redactions` redacts both configured and canonical spellings.
+    pub fn with_configured_root(mut self, root: PathBuf) -> Self {
+        if let Roots::Single(ref mut m) = self.roots {
+            *m = Arc::new(m.with_configured_root(root));
+        }
+        self
+    }
+
+    /// Whether this server is running in multi-root mode.
+    pub fn is_multi_root(&self) -> bool {
+        matches!(self.roots, Roots::Multi { .. })
     }
 
     /// Rooms take a lock in `dir` (a directory in the Jupyter runtime dir)
@@ -200,7 +369,7 @@ impl Collab {
         self
     }
 
-    /// Rooms keep a copy of the edits they would lose in this root's part
+    /// Rooms keep a copy of the edits they would lose in each root's part
     /// of `dir` (see `recovery.rs`), and never retire holding edits they
     /// couldn't keep a copy of. Without this they are only logged, and so
     /// they are, after a warning, where `dir` can't be made: rooms would
@@ -208,7 +377,18 @@ impl Collab {
     pub fn with_recovery_dir(mut self, dir: PathBuf) -> Self {
         match recovery::make_dir(&dir) {
             Ok(()) => {
-                self.recovery = Some(recovery::Store::new(&dir, self.root.as_deref()));
+                match &mut self.roots {
+                    Roots::Single(m) => {
+                        *m = Arc::new(m.with_recovery(&dir));
+                    }
+                    Roots::Multi { mounts, .. } => {
+                        let mut guard = mounts.write().expect("mounts");
+                        for m in guard.values_mut() {
+                            *m = Arc::new(m.with_recovery(&dir));
+                        }
+                    }
+                }
+                self.recovery_dir = Some(dir);
             }
             Err(e) => tracing::warn!(
                 dir = %dir.display(),
@@ -218,22 +398,192 @@ impl Collab {
         self
     }
 
-    /// Reports each write the server makes of a file under the root to
+    /// Reports each write the server makes of a file under any root to
     /// `observer` ([`crate::write_observer`]). Call before the contents
     /// are wrapped by [`Collab::stamping`].
     pub fn with_write_observer(
         mut self,
         observer: Arc<crate::write_observer::WriteObserver>,
     ) -> Self {
-        self.stamps =
-            Arc::new(crate::stamping::Stamps::new(self.root.clone()).with_observer(observer));
+        match &mut self.roots {
+            Roots::Single(m) => {
+                *m = Arc::new(m.with_observer(observer.clone()));
+            }
+            Roots::Multi { mounts, .. } => {
+                let mut guard = mounts.write().expect("mounts");
+                for m in guard.values_mut() {
+                    *m = Arc::new(m.with_observer(observer.clone()));
+                }
+            }
+        }
+        self.write_observer = Some(observer);
         self
     }
 
-    /// Try to own the notebook at `path` (relative to the root).
+    /// Resolve a virtual API path to `(owning_mount, mount_relative_path)`.
+    /// In single-root mode, returns the sole mount and the normalized path.
+    /// In multi-root mode, strips the leading `<mount>` segment; returns
+    /// `None` for `""` or an unknown mount name.
+    pub(crate) fn resolve_mount(&self, path: &str) -> Option<(Arc<MountCollab>, String)> {
+        let norm = normalize_api_path(path);
+        match &self.roots {
+            Roots::Single(m) => Some((m.clone(), norm)),
+            Roots::Multi { mounts, .. } => {
+                if norm.is_empty() {
+                    return None;
+                }
+                let (first, rest) = norm.split_once('/').unwrap_or((&norm, ""));
+                let guard = mounts.read().expect("mounts");
+                guard.get(first).map(|m| (m.clone(), rest.to_string()))
+            }
+        }
+    }
+
+    /// The owning mount name for `path` in multi-root mode (`None` in
+    /// single-root mode, or when `path` is `""` / not under an active mount).
+    pub(crate) fn mount_of(&self, path: &str) -> Option<String> {
+        match &self.roots {
+            Roots::Single(_) => None,
+            Roots::Multi { .. } => self.resolve_mount(path).map(|(m, _)| m.name.clone()),
+        }
+    }
+
+    /// Snapshot of all active mounts sorted by mount name.
+    fn all_mounts(&self) -> Vec<Arc<MountCollab>> {
+        match &self.roots {
+            Roots::Single(m) => vec![m.clone()],
+            Roots::Multi { mounts, .. } => {
+                let mut list: Vec<_> = mounts.read().expect("mounts").values().cloned().collect();
+                list.sort_by(|a, b| a.name.cmp(&b.name));
+                list
+            }
+        }
+    }
+
+    /// All disk roots (configured and canonical) across active mounts, for
+    /// publish redactions.
+    pub(crate) fn all_roots(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for m in self.all_mounts() {
+            if let Some(cfg) = &m.configured_root {
+                out.push(cfg.clone());
+            }
+            if let Some(root) = &m.root {
+                if m.configured_root.as_ref() != Some(root) {
+                    out.push(root.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// The default kernel set by `.ganymede.toml` for API directory `dir`,
+    /// stopping at the owning mount's disk root so parent host directories
+    /// are never read.
+    pub(crate) fn folder_kernel(
+        &self,
+        dir: &str,
+    ) -> Result<Option<crate::folder::FolderKernel>, crate::folder::FolderError> {
+        let Some((mount, rel)) = self.resolve_mount(dir) else {
+            return Ok(None);
+        };
+        let Some(root) = mount.root.as_deref() else {
+            return Ok(None);
+        };
+        match crate::folder::default_kernel(root, &rel) {
+            Ok(Some(mut fk)) => {
+                fk.file = mount.to_virtual(&fk.file);
+                Ok(Some(fk))
+            }
+            Ok(None) => Ok(None),
+            Err(mut e) => {
+                e.file = mount.to_virtual(&e.file);
+                Err(e)
+            }
+        }
+    }
+
+    fn remember_id(&self, id: &str, mount_name: &str) {
+        if let Roots::Multi { id_index, .. } = &self.roots {
+            id_index
+                .lock()
+                .expect("id_index")
+                .insert(id.to_string(), mount_name.to_string());
+        }
+    }
+
+    /// Find the mount that owns `file_id`, checking the `id_index` cache
+    /// first and falling back to scanning active mounts' `FileIds` so IDs
+    /// created by standalone runs or `ganymede grant` resolve too.
+    async fn find_mount_by_file_id(&self, id: &str) -> Option<Arc<MountCollab>> {
+        match &self.roots {
+            Roots::Single(m) => Some(m.clone()),
+            Roots::Multi { mounts, id_index } => {
+                let cached = id_index.lock().expect("id_index").get(id).cloned();
+                if let Some(name) = cached {
+                    let mount = mounts.read().expect("mounts").get(&name).cloned();
+                    if let Some(m) = mount {
+                        let id_owned = id.to_string();
+                        if m.with_ids(move |ids| ids.path(&id_owned).is_some()).await {
+                            return Some(m);
+                        }
+                    }
+                    id_index.lock().expect("id_index").remove(id);
+                }
+                let snapshot = self.all_mounts();
+                let id_owned = id.to_string();
+                let found = tokio::task::spawn_blocking(move || {
+                    snapshot
+                        .into_iter()
+                        .find(|m| m.ids.path(&id_owned).is_some())
+                })
+                .await
+                .expect("file ids scan");
+                if let Some(ref m) = found {
+                    self.remember_id(id, &m.name);
+                }
+                found
+            }
+        }
+    }
+
+    fn recovery_enabled(&self) -> bool {
+        self.recovery_dir.is_some()
+    }
+
+    fn recovery_stores(&self) -> Vec<(String, recovery::Store)> {
+        self.all_mounts()
+            .into_iter()
+            .filter_map(|m| Some((m.name.clone(), m.recovery.clone()?)))
+            .collect()
+    }
+
+    fn recovery_store_for(&self, path: &str) -> Option<(String, recovery::Store, String)> {
+        let (mount, rel) = self.resolve_mount(path)?;
+        let store = mount.recovery.clone()?;
+        Some((mount.name.clone(), store, rel))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn single_mount(&self) -> &Arc<MountCollab> {
+        match &self.roots {
+            Roots::Single(m) => m,
+            Roots::Multi { .. } => panic!("single_mount called on multi-root Collab"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn single_stamps(&self) -> &Arc<crate::stamping::Stamps> {
+        &self.single_mount().stamps
+    }
+
+    /// Try to own the notebook at virtual `path`.
     fn acquire(&self, path: &str) -> crate::room_lock::Acquire {
-        match &self.root {
-            Some(root) => self.locks.acquire(&root.join(path)),
+        match self.resolve_mount(path) {
+            Some((mount, rel)) => match &mount.root {
+                Some(root) => self.locks.acquire(&root.join(rel)),
+                None => crate::room_lock::Acquire::Unavailable,
+            },
             None => crate::room_lock::Acquire::Unavailable,
         }
     }
@@ -241,9 +591,12 @@ impl Collab {
     /// Whether a room in another server owns `path`, so this server can
     /// only read it.
     pub(crate) fn owned_elsewhere(&self, path: &str) -> bool {
-        self.root
-            .as_ref()
-            .is_some_and(|root| self.locks.owned_elsewhere(&root.join(path)))
+        self.resolve_mount(path).is_some_and(|(mount, rel)| {
+            mount
+                .root
+                .as_ref()
+                .is_some_and(|root| self.locks.owned_elsewhere(&root.join(rel)))
+        })
     }
 
     /// The ids of the notebook rooms open now.
@@ -311,18 +664,18 @@ impl Collab {
     /// left, or none. With no `path` (its meta couldn't be read) they name
     /// none.
     async fn forget_recovery(&self, id: &str, path: Option<&str>) {
-        let left = match (&self.recovery, path) {
-            (Some(store), Some(path)) => {
-                let (store, p) = (store.clone(), path.to_string());
+        let left = match path.and_then(|p| self.recovery_store_for(p)) {
+            Some((_, store, rel)) => {
+                let p = rel.clone();
                 match blocking(move || recovery::list(&store, &p)).await {
                     Ok(copies) => copies.first().map(recovery::Meta::summary),
                     Err(e) => {
-                        tracing::warn!(id, path, "cannot list the recovery copies left: {e}");
+                        tracing::warn!(id, path = ?path, "cannot list the recovery copies left: {e}");
                         None
                     }
                 }
             }
-            _ => None,
+            None => None,
         };
         let rooms: Vec<mpsc::UnboundedSender<Cmd>> = self
             .rooms
@@ -412,34 +765,30 @@ impl Collab {
         self
     }
 
-    /// Run `f` on the file ids off the async workers: with a database,
-    /// each call is a SQLite query, which can wait on another server's
-    /// lock.
-    async fn with_ids<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&FileIds) -> T + Send + 'static,
-    ) -> T {
-        let ids = self.ids.clone();
-        tokio::task::spawn_blocking(move || f(&ids))
-            .await
-            .expect("file ids task")
+    /// The file id already assigned to `path`, if any.
+    pub(crate) async fn file_id_of(&self, path: &str) -> Option<String> {
+        let (mount, rel) = self.resolve_mount(path)?;
+        let id = mount.with_ids(move |ids| ids.get(&rel)).await?;
+        self.remember_id(&id, &mount.name);
+        Some(id)
     }
 
     /// The host API grant stored for the notebook at `path`, if any and
     /// its file is still the one it was granted to: one whose file was
     /// changed outside the server is dropped (#767).
     pub async fn grant(&self, path: &str) -> Option<String> {
-        let _no_move = self.move_lock.read().await;
-        let path = normalize_api_path(path);
+        let (mount, rel) = self.resolve_mount(path)?;
+        let _no_move = mount.move_lock.read().await;
         // Not while a copy or a new file is being made in the directory
         // and its path forgotten: a grant stored there is stale.
-        let _lookup = self.lookups.register(&[&path]).await;
-        let stamps = self.stamps.clone();
-        self.with_ids(move |ids| {
-            let id = ids.get(&path)?;
-            checked_grant(ids, &stamps, &id, &path)
-        })
-        .await
+        let _lookup = mount.lookups.register(&[&rel]).await;
+        let stamps = mount.stamps.clone();
+        mount
+            .with_ids(move |ids| {
+                let id = ids.get(&rel)?;
+                checked_grant(ids, &stamps, &id, &rel)
+            })
+            .await
     }
 
     /// The path the file with id `id` has now and its host API grant,
@@ -448,24 +797,26 @@ impl Collab {
     /// as a grant read does, once known, and read again under it; a path
     /// that changed meanwhile starts over.
     pub async fn path_and_grant(&self, id: &str) -> Option<(String, Option<String>)> {
-        let _no_move = self.move_lock.read().await;
+        let mount = self.find_mount_by_file_id(id).await?;
+        let _no_move = mount.move_lock.read().await;
         loop {
-            let path = self.path_of(id).await?;
-            let _lookup = self.lookups.register(&[&path]).await;
-            let (id, stamps) = (id.to_string(), self.stamps.clone());
-            let found = self
+            let id_lookup = id.to_string();
+            let rel = mount.with_ids(move |ids| ids.path(&id_lookup)).await?;
+            let _lookup = mount.lookups.register(&[&rel]).await;
+            let (id_check, stamps) = (id.to_string(), mount.stamps.clone());
+            let found = mount
                 .with_ids(move |ids| {
-                    let path = ids.path(&id)?;
-                    let grant = checked_grant(ids, &stamps, &id, &path);
-                    Some((path, grant))
+                    let rel = ids.path(&id_check)?;
+                    let grant = checked_grant(ids, &stamps, &id_check, &rel);
+                    Some((rel, grant))
                 })
                 .await?;
             // Under the read lock and the registration, the path can't
             // change in this process: only another process sharing the
             // file-id database could move it. Kept for that, and no
             // test holds it.
-            if found.0 == path {
-                return Some(found);
+            if found.0 == rel {
+                return Some((mount.to_virtual(&found.0), found.1));
             }
         }
     }
@@ -475,31 +826,32 @@ impl Collab {
     /// [`Collab::restamp`] after the write: `None`, no grant stands, so
     /// none is stamped; `Some(stamp)`, the stamp it is stored under.
     pub(crate) async fn check_for_write(&self, path: &str) -> Option<Option<String>> {
-        let path = normalize_api_path(path);
-        let stamps = self.stamps.clone();
-        self.with_ids(move |ids| {
-            let id = ids.get(&path)?;
-            let mut missing = false;
-            // A file that can't be seen for certain (a save of it is in
-            // flight, or it is gone) says nothing about the grant, and
-            // the check returns no stamp, so the write after it stamps
-            // nothing.
-            let seen = ids.check_for_write_with(&id, || match stamps.look(&path) {
-                crate::stamping::Look::Stamp(s) => Some(s),
-                crate::stamping::Look::Missing => {
-                    missing = true;
-                    None
+        let (mount, rel) = self.resolve_mount(path)?;
+        let stamps = mount.stamps.clone();
+        mount
+            .with_ids(move |ids| {
+                let id = ids.get(&rel)?;
+                let mut missing = false;
+                // A file that can't be seen for certain (a save of it is in
+                // flight, or it is gone) says nothing about the grant, and
+                // the check returns no stamp, so the write after it stamps
+                // nothing.
+                let seen = ids.check_for_write_with(&id, || match stamps.look(&rel) {
+                    crate::stamping::Look::Stamp(s) => Some(s),
+                    crate::stamping::Look::Missing => {
+                        missing = true;
+                        None
+                    }
+                    crate::stamping::Look::Unstable => None,
+                });
+                // A file that is gone is about to be made anew: a grant that
+                // never had a stamp would take it.
+                if missing {
+                    ids.drop_unstamped(&id);
                 }
-                crate::stamping::Look::Unstable => None,
-            });
-            // A file that is gone is about to be made anew: a grant that
-            // never had a stamp would take it.
-            if missing {
-                ids.drop_unstamped(&id);
-            }
-            seen
-        })
-        .await
+                seen
+            })
+            .await
     }
 
     /// The server wrote the file at `path`: its grant keeps matching,
@@ -510,18 +862,22 @@ impl Collab {
         path: &str,
         seen: &Option<Option<String>>,
     ) -> Result<(), String> {
+        let Some((mount, rel)) = self.resolve_mount(path) else {
+            return Ok(());
+        };
         let seen = seen.clone();
-        let path = normalize_api_path(path);
-        let stamps = self.stamps.clone();
-        self.with_ids(move |ids| {
-            let Some(id) = ids.get(&path) else {
-                return Ok(());
-            };
-            // The stamp is taken with the store held, so it is the latest.
-            ids.restamp_if(&id, &seen, |_| stamps.own(&path))
-                .map_err(|e| format!("restamping the host grant for {path}: {e}"))
-        })
-        .await
+        let stamps = mount.stamps.clone();
+        let virtual_path = mount.to_virtual(&rel);
+        mount
+            .with_ids(move |ids| {
+                let Some(id) = ids.get(&rel) else {
+                    return Ok(());
+                };
+                // The stamp is taken with the store held, so it is the latest.
+                ids.restamp_if(&id, &seen, |_| stamps.own(&rel))
+                    .map_err(|e| format!("restamping the host grant for {virtual_path}: {e}"))
+            })
+            .await
     }
 
     /// The grants other contents roots hold on the file at `path` (a
@@ -534,28 +890,35 @@ impl Collab {
     /// another process reading one of these grants between the write and
     /// [`Collab::restamp_others`] drops it, which fails safe.
     pub(crate) async fn check_others(&self, path: &str) -> Vec<ganymede_contents::Held> {
-        let Some(root) = self.root.clone() else {
+        let Some((mount, rel)) = self.resolve_mount(path) else {
             return Vec::new();
         };
-        let file = root.join(normalize_api_path(path));
-        self.with_ids(move |ids| {
-            let mut found = ganymede_contents::held_with(ids, &file, Some(&root));
-            found.iter_mut().for_each(|h| h.check());
-            found
-        })
-        .await
+        let Some(root) = mount.root.clone() else {
+            return Vec::new();
+        };
+        let file = root.join(rel);
+        mount
+            .with_ids(move |ids| {
+                let mut found = ganymede_contents::held_with(ids, &file, Some(&root));
+                found.iter_mut().for_each(|h| h.check());
+                found
+            })
+            .await
     }
 
     /// After the write: the grants [`Collab::check_others`] found keep
     /// matching the file.
     pub(crate) async fn restamp_others(&self, held: Vec<ganymede_contents::Held>) {
-        let failures = self
-            .with_ids(move |_| {
-                held.iter()
-                    .filter_map(|h| h.restamp().err())
-                    .collect::<Vec<_>>()
-            })
-            .await;
+        if held.is_empty() {
+            return;
+        }
+        let failures = tokio::task::spawn_blocking(move || {
+            held.iter()
+                .filter_map(|h| h.restamp().err())
+                .collect::<Vec<_>>()
+        })
+        .await
+        .expect("restamp_others task");
         for e in failures {
             tracing::warn!("{e}");
         }
@@ -565,11 +928,6 @@ impl Collab {
     /// [`Collab::begin_create`]'s guard: it has no grant, whatever is
     /// stored at the path under this root or another, left by a file
     /// deleted outside, so those go, and rooms open on the path close.
-    /// The guard holds the move lock for reading, so no rename, delete or
-    /// [`file_gone`] lands meanwhile, and claims the directory's
-    /// children (a new folder: its directory's whole subtree), so no
-    /// grant read, index or room open at a path directly in it looks at
-    /// the path before this is done.
     pub(crate) async fn forget_new_file(&self, path: &str) {
         self.removed(path).await;
         self.removed_in_other_roots(path).await;
@@ -579,25 +937,50 @@ impl Collab {
     /// removes it, stamped with its file as it is now, or not stamped if
     /// a save of the file is in flight (the first use stamps it then).
     pub async fn set_grant(&self, id: String, grant: Option<String>) -> Result<(), String> {
-        let stamps = self.stamps.clone();
-        self.with_ids(move |ids| ids.set_grant_with(&id, grant.as_deref(), |p| stamps.current(p)))
+        let Some(mount) = self.find_mount_by_file_id(&id).await else {
+            return Err(format!("unknown file id {id}"));
+        };
+        let stamps = mount.stamps.clone();
+        mount
+            .with_ids(move |ids| ids.set_grant_with(&id, grant.as_deref(), |p| stamps.current(p)))
             .await
     }
 
     /// Whether the file ids, and so grants, outlive the server.
     pub async fn is_persistent(&self) -> bool {
-        self.with_ids(|ids| ids.is_persistent()).await
+        let Some(mount) = self.all_mounts().into_iter().next() else {
+            return false;
+        };
+        mount.with_ids(|ids| ids.is_persistent()).await
+    }
+
+    /// Whether the file ids for the mount owning `path` are persistent.
+    /// In multi-root mode, returns `true` when `path` does not name an
+    /// active mount so callers proceed to normal 404 path validation.
+    pub(crate) async fn is_persistent_for(&self, path: &str) -> bool {
+        match &self.roots {
+            Roots::Single(m) => m.with_ids(|ids| ids.is_persistent()).await,
+            Roots::Multi { .. } => match self.resolve_mount(path) {
+                Some((m, _)) => m.with_ids(|ids| ids.is_persistent()).await,
+                None => true,
+            },
+        }
     }
 
     /// The id for `path`, made the first time; and whether it was new.
+    #[cfg(test)]
     pub(crate) async fn index(&self, path: &str) -> (String, bool) {
-        let path = path.to_string();
-        self.with_ids(move |ids| ids.index(&path)).await
+        let (mount, rel) = self
+            .resolve_mount(path)
+            .expect("index called with a path outside any mount");
+        let (id, new) = mount.with_ids(move |ids| ids.index(&rel)).await;
+        self.remember_id(&id, &mount.name);
+        (id, new)
     }
 
     /// The id for the file at `path`, as [`Collab::index`], if `contents`
     /// has one matching `options` (a notebook, say), or the contents
-    /// error. Under [`Collab::begin_move`]'s lock for reading, so no
+    /// error. Under [`Collab::begin_move_for`]'s lock for reading, so no
     /// rename or delete through the contents API lands between the check
     /// and the id: a path that is gone never gets one. The path is
     /// registered as a grant read does, so a file being made at it
@@ -608,18 +991,28 @@ impl Collab {
         path: &str,
         options: GetOptions,
     ) -> ganymede_contents::Result<(String, bool)> {
+        let Some((mount, rel)) = self.resolve_mount(path) else {
+            // Let `contents.get` produce the proper NotFound / InvalidPath
+            // error, or reject indexing the virtual multi-root directory "".
+            contents.get(path, options).await?;
+            return Err(ganymede_contents::Error::BadRequest(
+                "cannot assign a file id to the virtual root".into(),
+            ));
+        };
         // The SQLite insert runs under the guard too, so a busy shared
         // file-id database (up to its 5 s `busy_timeout`) holds back a
         // queued rename or delete, and rooms behind that. Releasing the
         // guard before the insert would let a gone path get an id again.
-        let _no_move = self.move_lock.read().await;
-        let _lookup = self.lookups.register(&[path]).await;
+        let _no_move = mount.move_lock.read().await;
+        let _lookup = mount.lookups.register(&[&rel]).await;
         contents.get(path, options).await?;
-        Ok(self.index(path).await)
+        let (id, new) = mount.with_ids(move |ids| ids.index(&rel)).await;
+        self.remember_id(&id, &mount.name);
+        Ok((id, new))
     }
 
     /// Deletes `path` through `contents` and drops its ids, under
-    /// [`Collab::begin_move`]'s lock, so no id is made for the path
+    /// [`Collab::begin_move_for`]'s lock, so no id is made for the path
     /// between the delete and [`Collab::removed`] (#574). Runs to the end
     /// even if the caller is dropped, as a request is when its client
     /// disconnects, so the ids never keep a deleted path (#586).
@@ -636,8 +1029,7 @@ impl Collab {
     /// save, which may hold unsaved edits) counts as in use. No room, or
     /// one that stopped, is not.
     async fn room_in_use(&self, path: &str) -> bool {
-        let path = normalize_api_path(path);
-        let Some(file_id) = self.with_ids(move |ids| ids.get(&path)).await else {
+        let Some(file_id) = self.file_id_of(path).await else {
             return false;
         };
         let tx = self
@@ -666,12 +1058,6 @@ impl Collab {
     /// and no room on it has a client (which may hold edits not saved
     /// yet, and a delete closes the room without saving). Otherwise the
     /// file stays; see [`DeleteIf`].
-    ///
-    /// The checks and the delete are under the move lock, so no rename,
-    /// delete or new room lands between them. What the lock doesn't keep
-    /// out is a write to the file that doesn't go through a room (another
-    /// program, or a REST save), which is deleted with the file if it
-    /// lands after the stamp is read.
     pub(crate) async fn delete_if_unchanged(
         self: &Arc<Self>,
         contents: &Arc<dyn Contents>,
@@ -690,14 +1076,14 @@ impl Collab {
     ) -> ganymede_contents::Result<DeleteIf> {
         let (collab, contents, path) = (self.clone(), contents.clone(), path.to_string());
         detached(async move {
-            let _deleting = collab.begin_move().await;
+            let _deleting = collab.begin_move_for(&path).await;
             if let Some(stamp) = only_if {
                 if collab.room_in_use(&path).await {
                     return Ok(DeleteIf::InUse);
                 }
-                let now = collab
-                    .root()
-                    .and_then(|r| ganymede_contents::fileid::api_file_stamp(r, &path));
+                let now = collab.resolve_mount(&path).and_then(|(mount, rel)| {
+                    ganymede_contents::fileid::api_file_stamp(mount.root.as_deref()?, &rel)
+                });
                 if now.as_deref() != Some(stamp.as_str()) {
                     return Ok(DeleteIf::Changed);
                 }
@@ -711,7 +1097,7 @@ impl Collab {
     }
 
     /// Renames `old` to `new` through `contents`, and the ids and open
-    /// rooms follow, under [`Collab::begin_move`]'s lock so no room opens
+    /// rooms follow, under [`Collab::begin_move_for`]'s lock so no room opens
     /// on the old path in between (#522). Runs to the end even if the
     /// caller is dropped, as [`Collab::delete`] does (#586).
     pub(crate) async fn rename(
@@ -727,12 +1113,24 @@ impl Collab {
             if normalize_api_path(&old) == normalize_api_path(&new) {
                 return contents.rename(&old, &new).await;
             }
-            let _moving = collab.begin_move().await;
+            let Some((old_mount, old_rel)) = collab.resolve_mount(&old) else {
+                return contents.rename(&old, &new).await;
+            };
+            let Some((new_mount, new_rel)) = collab.resolve_mount(&new) else {
+                return contents.rename(&old, &new).await;
+            };
+            // Cross-mount renames and mount-root renames are refused by
+            // `MultiRootContents` (400 / 403); delegate directly without
+            // mutating any mount's FileIds.
+            if !Arc::ptr_eq(&old_mount, &new_mount) || old_rel.is_empty() || new_rel.is_empty() {
+                return contents.rename(&old, &new).await;
+            }
+            let _moving = old_mount.move_lock.write().await;
             // Writes under either path, so under a directory renamed
             // too, finish first and new ones wait; writes elsewhere go
             // on. Taken after the move lock, which nothing holds while
             // it waits for a write.
-            let _no_saves = collab.stamps.begin_rename(&old, &new).await;
+            let _no_saves = old_mount.stamps.begin_rename(&old_rel, &new_rel).await;
             // A file replaced outside loses its grant before the rename,
             // which would otherwise stamp the new file as the old one.
             let seen = collab.check_for_write(&old).await;
@@ -740,12 +1138,7 @@ impl Collab {
             // restamps are only visible on a filesystem where a rename
             // changes the stamp, so no test can see them on Linux.
             let others = collab.check_others(&old).await;
-            // A grant check mustn't look between the rename and the new
-            // stamp, on a filesystem where a rename changes the stamp.
-            // No test holds this mark: it is open only across the
-            // rename on disk, which only a hook in the contents could
-            // hold, and no contents has one.
-            let _saving = collab.stamps.begin(&new);
+            let _saving = old_mount.stamps.begin(&new_rel);
             let model = contents.rename(&old, &new).await?;
             collab.moved(&old, &model.path).await;
             collab.moved_in_other_roots(&old, &model.path).await;
@@ -758,50 +1151,59 @@ impl Collab {
         .await
     }
 
-    /// The path a file id names now.
+    /// The virtual API path a file id names now.
     pub(crate) async fn path_of(&self, id: &str) -> Option<String> {
+        let mount = self.find_mount_by_file_id(id).await?;
         let id = id.to_string();
-        self.with_ids(move |ids| ids.path(&id)).await
+        let rel = mount.with_ids(move |ids| ids.path(&id)).await?;
+        Some(mount.to_virtual(&rel))
     }
 
-    /// A rename through the contents API is about to change the disk:
-    /// until the returned guard drops, after [`Collab::moved`], no room
-    /// opens, so none opens on the old path between the disk rename and
-    /// the ids following it (#522). Dropping it without `moved`, when the
-    /// rename failed, is fine: the path hasn't changed. A delete holds it
-    /// the same way, until [`Collab::removed`] (#574).
-    pub(crate) async fn begin_move(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
-        self.move_lock.write().await
+    /// A rename or delete through the contents API is about to change the
+    /// disk under the mount owning `path`: until the returned guard drops,
+    /// no room opens on that mount.
+    pub(crate) async fn begin_move_for(
+        &self,
+        path: &str,
+    ) -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
+        let (mount, _) = self.resolve_mount(path)?;
+        Some(mount.move_lock.clone().write_owned().await)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn begin_move(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        match &self.roots {
+            Roots::Single(m) => m.move_lock.clone().write_owned().await,
+            Roots::Multi { .. } => {
+                panic!("begin_move called on multi-root Collab; use begin_move_for")
+            }
+        }
     }
 
     /// A file is about to be made in the directory `dir` by a copy or
-    /// `new_untitled`, at a path not known until it is. Until the guard
-    /// drops, after [`Collab::forget_new_file`]: no rename, delete or
-    /// [`file_gone`] lands (the move lock, for reading, which a rename
-    /// waits on for writing), and no grant read, index or room open at a
-    /// path directly in `dir` (`""` for the root) looks at it, as it could
-    /// still have the stale id or grant of a file deleted outside. A new
-    /// file is one of these; a new folder's contents are deeper, so
-    /// those creates claim the whole subtree. Looks elsewhere go on.
-    ///
-    /// `scope` is [`Scope::Children`] for a file, which is a direct child
-    /// of `dir`, and [`Scope::Subtree`] when the new path may be a folder,
-    /// whose ids and grants [`Collab::forget_new_file`] drops under the
-    /// whole prefix, so a lookup inside it must wait too.
-    pub(crate) async fn begin_create(&self, dir: &str, scope: Scope) -> Creating<'_> {
-        let moves = self.move_lock.read().await;
-        let claim = self.lookups.claim_scoped(&[dir], scope).await;
-        Creating {
+    /// `new_untitled`, at a path not known until it is.
+    pub(crate) async fn begin_create(&self, dir: &str, scope: Scope) -> Option<Creating> {
+        let (mount, rel) = self.resolve_mount(dir)?;
+        let moves = mount.move_lock.clone().read_owned().await;
+        let claim = mount.lookups.claim_scoped(&[&rel], scope).await;
+        Some(Creating {
             _claim: claim,
             _moves: moves,
-        }
+        })
     }
 
     /// `old` (a file or directory) was renamed to `new` through the
     /// contents API: ids follow, and open rooms take the new path.
     pub async fn moved(&self, old: &str, new: &str) {
-        let (o, n) = (old.to_string(), new.to_string());
-        self.with_ids(move |ids| ids.moved(&o, &n)).await;
+        if let (Some((old_mount, old_rel)), Some((new_mount, new_rel))) =
+            (self.resolve_mount(old), self.resolve_mount(new))
+        {
+            if Arc::ptr_eq(&old_mount, &new_mount) {
+                old_mount
+                    .with_ids(move |ids| ids.moved(&old_rel, &new_rel))
+                    .await;
+            }
+        }
         let rooms = self.rooms.lock().expect("rooms");
         self.moves.fetch_add(1, Ordering::SeqCst);
         for room in rooms.values() {
@@ -814,10 +1216,21 @@ impl Collab {
     /// with their grants. The stamp of a file doesn't change with its
     /// path, so they need no restamp.
     async fn moved_in_other_roots(&self, old: &str, new: &str) {
-        let (Some(old), Some(new)) = (self.abs_path(old), self.abs_path(new)) else {
+        let (Some((old_mount, old_rel)), Some((new_mount, new_rel))) =
+            (self.resolve_mount(old), self.resolve_mount(new))
+        else {
             return;
         };
-        self.with_ids(move |ids| ids.moved_in_other_roots(&old, &new))
+        if !Arc::ptr_eq(&old_mount, &new_mount) {
+            return;
+        }
+        let (Some(old_abs), Some(new_abs)) =
+            (old_mount.abs_path(&old_rel), new_mount.abs_path(&new_rel))
+        else {
+            return;
+        };
+        old_mount
+            .with_ids(move |ids| ids.moved_in_other_roots(&old_abs, &new_abs))
             .await;
     }
 
@@ -825,26 +1238,22 @@ impl Collab {
     /// that other roots above it hold under it go too, as
     /// [`Collab::moved_in_other_roots`] moves them.
     async fn removed_in_other_roots(&self, path: &str) {
-        let Some(path) = self.abs_path(path) else {
+        let Some((mount, rel)) = self.resolve_mount(path) else {
             return;
         };
-        self.with_ids(move |ids| ids.removed_in_other_roots(&path))
+        let Some(abs) = mount.abs_path(&rel) else {
+            return;
+        };
+        mount
+            .with_ids(move |ids| ids.removed_in_other_roots(&abs))
             .await;
-    }
-
-    /// The absolute path of the API path `api`, with its directory
-    /// resolved, as the file ids database names files.
-    fn abs_path(&self, api: &str) -> Option<std::path::PathBuf> {
-        let file = self.root.as_ref()?.join(normalize_api_path(api));
-        Some(file.parent()?.canonicalize().ok()?.join(file.file_name()?))
     }
 
     /// The notebook at `path` as its room has it, with cell ids, when a
     /// room is open on it; `None` otherwise. Opens no room and makes no
     /// file id, so a search can read many notebooks cheaply.
     pub(crate) async fn open_notebook(&self, path: &str) -> Option<Notebook> {
-        let p = path.to_string();
-        let id = self.with_ids(move |ids| ids.get(&p)).await?;
+        let id = self.file_id_of(path).await?;
         let room = self
             .rooms
             .lock()
@@ -860,16 +1269,21 @@ impl Collab {
         rx.await.ok()??.ok()
     }
 
-    /// The contents root on disk, when the contents are a local directory.
+    /// The contents root on disk in single-root mode, when the contents are
+    /// a local directory. Returns `None` in multi-root mode.
     pub(crate) fn root(&self) -> Option<&std::path::Path> {
-        self.root.as_deref()
+        match &self.roots {
+            Roots::Single(m) => m.root.as_deref(),
+            Roots::Multi { .. } => None,
+        }
     }
 
     /// `path` (a file or directory) was deleted through the contents
     /// API: its ids go, and rooms on it close their clients.
     pub async fn removed(&self, path: &str) {
-        let p = path.to_string();
-        self.with_ids(move |ids| ids.removed(&p)).await;
+        if let Some((mount, rel)) = self.resolve_mount(path) {
+            mount.with_ids(move |ids| ids.removed(&rel)).await;
+        }
         let rooms = self.rooms.lock().expect("rooms");
         self.moves.fetch_add(1, Ordering::SeqCst);
         for room in rooms.values() {
@@ -896,7 +1310,8 @@ impl Collab {
     }
 
     fn watch(&self, path: &str) -> Option<(Watch, mpsc::UnboundedReceiver<()>)> {
-        let file = self.root.as_ref()?.join(path);
+        let (mount, rel) = self.resolve_mount(path)?;
+        let file = mount.root.as_ref()?.join(rel);
         self.watcher.watch(&file)
     }
 }
@@ -1160,12 +1575,10 @@ pub async fn fileid_id(
         )
     })?;
     let path = ganymede_contents::normalize_api_path(&path);
-    let p = path.clone();
-    let id = state
-        .collab
-        .with_ids(move |ids| ids.get(&p))
-        .await
-        .ok_or_else(|| HttpError(404, format!("The ID for file, {path}, could not be found.")))?;
+    let id =
+        state.collab.file_id_of(&path).await.ok_or_else(|| {
+            HttpError(404, format!("The ID for file, {path}, could not be found."))
+        })?;
     Ok(Json(json!({"id": id, "path": path})))
 }
 
@@ -1228,15 +1641,26 @@ pub(crate) struct RecoveryQuery {
     path: Option<String>,
 }
 
-/// This server's recovery copies: the store its root sees. None of the
-/// routes run without one, so a server that keeps no copies answers
-/// `404` before it names any file.
-fn recovery_store(state: &AppState) -> Result<recovery::Store, HttpError> {
-    state
-        .collab
-        .recovery
-        .clone()
-        .ok_or_else(|| HttpError(404, "this server keeps no recovery copies".into()))
+/// Ensure this server keeps recovery copies before naming any file.
+fn require_recovery(state: &AppState) -> Result<(), HttpError> {
+    if state.collab.recovery_enabled() {
+        Ok(())
+    } else {
+        Err(HttpError(
+            404,
+            "this server keeps no recovery copies".into(),
+        ))
+    }
+}
+
+fn prefix_recovery_path(mount_name: &str, rel: &str) -> String {
+    if mount_name.is_empty() {
+        rel.to_string()
+    } else if rel.is_empty() {
+        mount_name.to_string()
+    } else {
+        format!("{mount_name}/{rel}")
+    }
 }
 
 /// `id` as a recovery copy's id; it becomes a file name.
@@ -1253,17 +1677,60 @@ fn recovery_io(e: std::io::Error) -> HttpError {
 }
 
 /// `GET /api/collaboration/recovery?path=`: the recovery copies kept for
-/// the notebook at `path`, newest first, without their content.
+/// the notebook at `path`, newest first, without their content. In
+/// multi-root mode, omitting `path` aggregates copies across all active
+/// mounts, newest first, skipping unmounted stores.
 pub(crate) async fn recovery_list(
     State(state): State<AppState>,
     Query(q): Query<RecoveryQuery>,
 ) -> Result<Json<Value>, HttpError> {
-    let store = recovery_store(&state)?;
+    require_recovery(&state)?;
+    if state.collab.is_multi_root() {
+        let copies = match q.path {
+            Some(raw) => {
+                let path = normalize_api_path(&raw);
+                match state.collab.recovery_store_for(&path) {
+                    Some((mount_name, store, rel)) => {
+                        let mut found = blocking(move || recovery::list(&store, &rel))
+                            .await
+                            .map_err(recovery_io)?;
+                        for m in &mut found {
+                            m.path = prefix_recovery_path(&mount_name, &m.path);
+                        }
+                        found
+                    }
+                    None => Vec::new(),
+                }
+            }
+            None => {
+                let stores = state.collab.recovery_stores();
+                blocking(move || {
+                    let mut all = Vec::new();
+                    for (mount_name, store) in stores {
+                        for mut m in recovery::list_all(&store) {
+                            m.path = prefix_recovery_path(&mount_name, &m.path);
+                            all.push(m);
+                        }
+                    }
+                    all.sort_by(|a, b| b.id.cmp(&a.id));
+                    Ok(all)
+                })
+                .await
+                .map_err(recovery_io)?
+            }
+        };
+        let copies: Vec<Value> = copies.iter().map(recovery::Meta::public).collect();
+        return Ok(Json(json!({ "copies": copies })));
+    }
     let path = q
         .path
         .map(|p| normalize_api_path(&p))
         .ok_or_else(|| HttpError(400, "'path' parameter was not provided.".into()))?;
-    let copies = blocking(move || recovery::list(&store, &path))
+    let (_, store, rel) = state
+        .collab
+        .recovery_store_for(&path)
+        .ok_or_else(|| HttpError(404, "this server keeps no recovery copies".into()))?;
+    let copies = blocking(move || recovery::list(&store, &rel))
         .await
         .map_err(recovery_io)?;
     let copies: Vec<Value> = copies.iter().map(recovery::Meta::public).collect();
@@ -1278,11 +1745,20 @@ pub(crate) async fn recovery_get(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpError> {
     recovery_id(&id)?;
-    let store = recovery_store(&state)?;
+    require_recovery(&state)?;
+    let stores = state.collab.recovery_stores();
     let wanted = id.clone();
-    let found = blocking(move || recovery::read(&store, &wanted))
-        .await
-        .map_err(recovery_io)?;
+    let found = blocking(move || {
+        for (mount_name, store) in stores {
+            if let Some((mut meta, content)) = recovery::read(&store, &wanted)? {
+                meta.path = prefix_recovery_path(&mount_name, &meta.path);
+                return Ok(Some((meta, content)));
+            }
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(recovery_io)?;
     let (meta, content) = match found {
         Some(found) => found,
         None => {
@@ -1306,18 +1782,28 @@ pub(crate) async fn recovery_discard(
     Path(id): Path<String>,
 ) -> Result<StatusCode, HttpError> {
     recovery_id(&id)?;
-    let store = recovery_store(&state)?;
+    require_recovery(&state)?;
+    let stores = state.collab.recovery_stores();
     let named = id.clone();
     let (existed, path) = blocking(move || {
-        let path = match recovery::read_meta(&store, &named) {
-            Ok(meta) => meta.map(|m| m.path),
-            Err(e) => {
-                // Discardable all the same; only its path isn't known.
-                tracing::warn!(id = %named, "unreadable recovery copy: {e}");
-                None
+        for (mount_name, store) in stores {
+            match recovery::read_meta(&store, &named) {
+                Ok(Some(meta)) => {
+                    let vpath = prefix_recovery_path(&mount_name, &meta.path);
+                    let removed = recovery::discard(&store, &named)?;
+                    return Ok((removed, Some(vpath)));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // Discardable all the same; only its path isn't known.
+                    tracing::warn!(id = %named, "unreadable recovery copy: {e}");
+                    if recovery::discard(&store, &named)? {
+                        return Ok((true, None));
+                    }
+                }
             }
-        };
-        Ok((recovery::discard(&store, &named)?, path))
+        }
+        Ok((false, None))
     })
     .await
     .map_err(recovery_io)?;
@@ -1446,17 +1932,17 @@ async fn serve_socket(
 
 /// A file being made in a directory, until dropped: see
 /// [`Collab::begin_create`].
-pub(crate) struct Creating<'a> {
+pub(crate) struct Creating {
     _claim: crate::path_locks::Claimed,
-    _moves: tokio::sync::RwLockReadGuard<'a, ()>,
+    _moves: tokio::sync::OwnedRwLockReadGuard<()>,
 }
 
 /// Send `cmd` to `room_id`, opening the room if needed, and return its
 /// sender: the one way into a room, for websocket clients and for the
 /// server's own callers. An open room takes `cmd` with no path lookup;
 /// an entry whose task has stopped is replaced by a fresh room. Opening a
-/// notebook room (`file_id` given) looks its path up holding
-/// [`Collab::begin_move`]'s lock for reading, so no rename is between its
+/// notebook room (`file_id` given) looks its path up holding its mount's
+/// [`Collab::begin_move_for`] lock for reading, so no rename is between its
 /// disk change and the ids, and the path registered in `lookups`, so no
 /// file is being made at it, until the room is open; a rename or delete
 /// finished meanwhile changes `moves`, and the path is looked up again.
@@ -1489,17 +1975,20 @@ async fn send_to_room(
             }
         }
         let id = file_id?;
-        let _no_rename = collab.move_lock.read().await;
+        let mount = collab.find_mount_by_file_id(id).await?;
+        let _no_rename = mount.move_lock.read().await;
         // The path is only known once looked up: register it, which waits
         // while a create claims a directory above it, and look again. A
         // path that is the same under the registration can't be one a
         // create is about to make.
         let (path, _lookup, read) = loop {
-            let path = collab.path_of(id).await?;
-            let lookup = collab.lookups.register(&[&path]).await;
+            let id_first = id.to_string();
+            let rel = mount.with_ids(move |ids| ids.path(&id_first)).await?;
+            let lookup = mount.lookups.register(&[&rel]).await;
             let read = collab.moves.load(Ordering::SeqCst);
-            if collab.path_of(id).await? == path {
-                break (path, lookup, read);
+            let id_second = id.to_string();
+            if mount.with_ids(move |ids| ids.path(&id_second)).await? == rel {
+                break (mount.to_virtual(&rel), lookup, read);
             }
         };
         let mut rooms = collab.rooms.lock().expect("rooms");
@@ -1978,12 +2467,11 @@ async fn run_room(
                 let mut room = Room::notebook_room(&nb, path);
                 room.saved(0, &disk.hash);
                 disk.track(None);
-                disk.recovery = collab.recovery.is_some().then(|| collab.clone());
+                disk.recovery = collab.recovery_enabled().then(|| collab.clone());
                 // A copy kept before, by this run or an earlier one, stays
                 // on offer until it is restored or discarded.
-                if let Some(store) = &collab.recovery {
-                    let (store, p) = (store.clone(), path.clone());
-                    match blocking(move || recovery::list(&store, &p)).await {
+                if let Some((_, store, rel)) = collab.recovery_store_for(path) {
+                    match blocking(move || recovery::list(&store, &rel)).await {
                         Ok(copies) => {
                             room.set_recovery(copies.first().map(recovery::Meta::summary).as_ref());
                         }
@@ -2677,12 +3165,12 @@ async fn poll(
 
 /// The room's file was found gone from disk, deleted by another program
 /// rather than through the contents API (#719). Under
-/// [`Collab::begin_move`]'s lock, as [`Collab::delete`], and only if it is
+/// [`Collab::begin_move_for`]'s lock, as [`Collab::delete`], and only if it is
 /// still gone, drop its ids and close the rooms on it, so a file made
 /// later at the path gets a new id and room instead of joining this one.
 /// True when it did; the room's own [`Cmd::Removed`] is then queued.
 async fn file_gone(collab: &Collab, contents: &dyn Contents, path: &str) -> bool {
-    let _deleting = collab.begin_move().await;
+    let _deleting = collab.begin_move_for(path).await;
     let gone = matches!(
         contents.get(path, GetOptions::default()).await,
         Err(ganymede_contents::Error::NotFound(_) | ganymede_contents::Error::Hidden(_))
@@ -2718,15 +3206,15 @@ async fn keep_copy(
     let Some(collab) = disk.recovery.clone() else {
         return Ok(None);
     };
-    let Some(store) = collab.recovery.clone() else {
+    let Some((mount_name, store, rel)) = collab.recovery_store_for(&disk.path) else {
         return Ok(None);
     };
-    let path = disk.path.clone();
-    let (meta, pruned) =
-        blocking(move || recovery::write(&store, &path, &notebook, reason, &detail, &cells))
-            .await?;
+    let (mut meta, pruned) =
+        blocking(move || recovery::write(&store, &rel, &notebook, reason, &detail, &cells)).await?;
+    meta.path = prefix_recovery_path(&mount_name, &meta.path);
     for gone in pruned {
-        collab.forget_recovery(&gone.id, Some(&gone.path)).await;
+        let vpath = prefix_recovery_path(&mount_name, &gone.path);
+        collab.forget_recovery(&gone.id, Some(&vpath)).await;
     }
     Ok(Some(meta))
 }
@@ -3751,7 +4239,7 @@ mod join_tests {
         let (dir, contents) = notebook_dir();
         let collab = Arc::new(Collab::new(FileIds::in_memory(), None));
         collab.index("a.ipynb").await;
-        let indexing = collab.move_lock.read().await;
+        let indexing = collab.single_mount().move_lock.read().await;
         let delete = {
             let (collab, contents) = (collab.clone(), contents.clone());
             tokio::spawn(async move { collab.delete(&contents, "a.ipynb").await })
@@ -3773,7 +4261,7 @@ mod join_tests {
             let (dir, contents) = notebook_dir();
             let collab = Arc::new(Collab::new(FileIds::in_memory(), None));
             let (id, _) = collab.index("a.ipynb").await;
-            let indexing = collab.move_lock.read().await;
+            let indexing = collab.single_mount().move_lock.read().await;
             let caller = {
                 let (collab, contents) = (collab.clone(), contents.clone());
                 tokio::spawn(async move {
@@ -3794,7 +4282,7 @@ mod join_tests {
             // The detached task takes the lock for writing once it's free;
             // this read waits for it to finish.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            drop(collab.move_lock.read().await);
+            drop(collab.single_mount().move_lock.read().await);
             assert!(!dir.path().join("a.ipynb").exists(), "rename {rename}");
             if rename {
                 assert_eq!(collab.path_of(&id).await.as_deref(), Some("b.ipynb"));
@@ -3878,7 +4366,7 @@ mod join_tests {
         rx.await.unwrap();
 
         // The id goes, as a delete makes it go.
-        collab.ids.removed("a.ipynb");
+        collab.single_mount().ids.removed("a.ipynb");
         assert_eq!(collab.path_of(&id).await, None);
 
         let (cmd, rx) = report_loaded();
@@ -5491,7 +5979,7 @@ mod recovery_tests {
                 .with_recovery_dir(data.path().join("recovery"));
             servers.push((dir, contents, Arc::new(collab)));
         }
-        let store = servers[0].2.recovery.clone().unwrap();
+        let store = servers[0].2.single_mount().recovery.clone().unwrap();
         let (copy, _) =
             recovery::write(&store, "a.ipynb", &nb, Reason::SaveFailed, "", &[]).unwrap();
         let mut named = Vec::new();
@@ -5526,7 +6014,7 @@ mod recovery_tests {
             collab(far.path().to_path_buf()),
         );
         let nb = Notebook::from_value(serde_json::from_str(NB).unwrap()).unwrap();
-        let inner_store = inner.recovery.clone().unwrap();
+        let inner_store = inner.single_mount().recovery.clone().unwrap();
         let mine = recovery::write(
             &inner_store,
             "a.ipynb",
@@ -5537,10 +6025,10 @@ mod recovery_tests {
         )
         .unwrap()
         .0;
-        let far_store = elsewhere.recovery.clone().unwrap();
+        let far_store = elsewhere.single_mount().recovery.clone().unwrap();
         recovery::write(&far_store, "a.ipynb", &nb, Reason::SaveFailed, "", &[]).unwrap();
         // The outer server sees the inner one's copy at proj/a.ipynb.
-        let outer_store = outer.recovery.clone().unwrap();
+        let outer_store = outer.single_mount().recovery.clone().unwrap();
         let listed = recovery::list(&outer_store, "proj/a.ipynb").unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, mine.id);
@@ -5570,7 +6058,7 @@ mod recovery_tests {
                 .with_recovery_dir(blocked.join("recovery"))
                 .with_cleanup_delay(Duration::from_secs(1)),
         );
-        assert!(fx.collab.recovery.is_none());
+        assert!(fx.collab.single_mount().recovery.is_none());
         fx.room_id = notebook_room_id(&fx.collab, &fx.contents, "a.ipynb")
             .await
             .unwrap();
@@ -5580,5 +6068,279 @@ mod recovery_tests {
         tx.send(Cmd::Leave(1)).unwrap();
         fx.until(2000, "the room retired", |fx| fx.collab.open_rooms() == 0)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod multi_root_tests {
+    use super::*;
+    use ganymede_contents::{FsOptions, MountSpec, MultiRootContents};
+
+    const NB_A: &str = r#"{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"cell_type":"code","id":"cell-a","source":"alpha","metadata":{},"outputs":[],"execution_count":null}]}"#;
+    const NB_B: &str = r#"{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"cell_type":"code","id":"cell-b","source":"beta","metadata":{},"outputs":[],"execution_count":null}]}"#;
+
+    fn multi_fixture(
+        a: &std::path::Path,
+        b: &std::path::Path,
+        db: Option<&std::path::Path>,
+    ) -> (Arc<Collab>, Arc<dyn Contents>) {
+        let a_canon = a.canonicalize().unwrap();
+        let b_canon = b.canonicalize().unwrap();
+        let make_ids = |root: &std::path::Path| match db {
+            Some(p) => FileIds::open(p, root),
+            None => FileIds::in_memory(),
+        };
+        let collab = Arc::new(Collab::new_multi([
+            CollabMount {
+                name: "MountA".into(),
+                ids: make_ids(&a_canon),
+                root: Some(a_canon),
+                configured_root: Some(a.to_path_buf()),
+            },
+            CollabMount {
+                name: "MountB".into(),
+                ids: make_ids(&b_canon),
+                root: Some(b_canon),
+                configured_root: Some(b.to_path_buf()),
+            },
+        ]));
+        let multi = Arc::new(
+            MultiRootContents::new(
+                &[
+                    MountSpec {
+                        name: "MountA".into(),
+                        path: a.to_path_buf(),
+                        read_only: false,
+                    },
+                    MountSpec {
+                        name: "MountB".into(),
+                        path: b.to_path_buf(),
+                        read_only: false,
+                    },
+                ],
+                FsOptions::default(),
+            )
+            .unwrap(),
+        );
+        let contents = collab.stamping(multi);
+        (collab, contents)
+    }
+
+    #[tokio::test]
+    async fn rooms_renames_open_notebook_delete_if_unchanged_and_lock_isolation() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let db_dir = tempfile::tempdir().unwrap();
+        let db = db_dir.path().join("ids.db");
+        std::fs::write(a.path().join("a.ipynb"), NB_A).unwrap();
+        std::fs::write(b.path().join("b.ipynb"), NB_B).unwrap();
+
+        // Pre-populate a standalone FileIds row for MountA/a.ipynb so we verify
+        // continuity with standalone `ganymede serve <folder>` / `ganymede grant`.
+        let standalone_id = {
+            let ids = FileIds::open(&db, &a.path().canonicalize().unwrap());
+            let (id, _) = ids.index("a.ipynb");
+            id
+        };
+
+        let (collab, contents) = multi_fixture(a.path(), b.path(), Some(&db));
+        assert!(collab.is_multi_root());
+        assert!(collab.root().is_none());
+
+        // Pre-existing standalone UUID resolves to virtual MountA/a.ipynb.
+        assert_eq!(
+            collab.path_of(&standalone_id).await.as_deref(),
+            Some("MountA/a.ipynb")
+        );
+        assert_eq!(
+            collab.file_id_of("MountA/a.ipynb").await.as_deref(),
+            Some(standalone_id.as_str())
+        );
+
+        // Open rooms in both mounts and verify list_rooms returns sorted virtual paths.
+        let room_a = notebook_room_id(&collab, &contents, "MountA/a.ipynb")
+            .await
+            .unwrap();
+        let room_b = notebook_room_id(&collab, &contents, "MountB/b.ipynb")
+            .await
+            .unwrap();
+        assert_eq!(room_a, format!("json:notebook:{standalone_id}"));
+        let _hold_a = hold_notebook(&collab, &contents, &room_a, Listing::Person)
+            .await
+            .unwrap();
+        let _hold_b = hold_notebook(&collab, &contents, &room_b, Listing::Person)
+            .await
+            .unwrap();
+
+        let listed = collab.list_rooms().await;
+        let paths: Vec<&str> = listed.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, vec!["MountA/a.ipynb", "MountB/b.ipynb"]);
+
+        // open_notebook reads from the open room in virtual path space.
+        let open_a = collab.open_notebook("MountA/a.ipynb").await.unwrap();
+        assert_eq!(open_a.cells.len(), 1);
+        assert_eq!(open_a.cells[0].id(), Some("cell-a"));
+
+        // Per-mount move_lock isolation: holding MountB's move lock does not
+        // block index_existing or grant lookups on MountA.
+        let _lock_b = collab.begin_move_for("MountB/b.ipynb").await.unwrap();
+        let indexed = tokio::time::timeout(
+            Duration::from_millis(200),
+            collab.index_existing(&contents, "MountA/a.ipynb", GetOptions::default()),
+        )
+        .await
+        .expect("MountA must not be blocked by MountB's move_lock")
+        .unwrap();
+        assert_eq!(indexed.0, standalone_id);
+        drop(_lock_b);
+
+        // Same-mount rename updates FileIds and open room virtual path, leaving MountB untouched.
+        let renamed = collab
+            .rename(&contents, "MountA/a.ipynb", "MountA/renamed.ipynb")
+            .await
+            .unwrap();
+        assert_eq!(renamed.path, "MountA/renamed.ipynb");
+        assert_eq!(
+            collab.path_of(&standalone_id).await.as_deref(),
+            Some("MountA/renamed.ipynb")
+        );
+        let listed = collab.list_rooms().await;
+        let paths: Vec<&str> = listed.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, vec!["MountA/renamed.ipynb", "MountB/b.ipynb"]);
+
+        // delete_if_unchanged detects in-use rooms and deletes once idle with matching stamp.
+        let stamp_a = ganymede_contents::fileid::api_file_stamp(
+            &a.path().canonicalize().unwrap(),
+            "renamed.ipynb",
+        )
+        .unwrap();
+        assert_eq!(
+            collab
+                .delete_if_unchanged(&contents, "MountA/renamed.ipynb", &stamp_a)
+                .await
+                .unwrap(),
+            DeleteIf::InUse
+        );
+        drop(_hold_a);
+        // Wait briefly for Leave to process in room A.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            collab
+                .delete_if_unchanged(&contents, "MountA/renamed.ipynb", "wrong-stamp")
+                .await
+                .unwrap(),
+            DeleteIf::Changed
+        );
+        assert_eq!(
+            collab
+                .delete_if_unchanged(&contents, "MountA/renamed.ipynb", &stamp_a)
+                .await
+                .unwrap(),
+            DeleteIf::Deleted
+        );
+        assert!(!a.path().join("renamed.ipynb").exists());
+        assert!(b.path().join("b.ipynb").exists());
+    }
+
+    #[test]
+    fn folder_kernel_stops_at_mount_root_and_prefixes_virtual_file() {
+        let parent = tempfile::tempdir().unwrap();
+        // A .ganymede.toml above both mounts must never leak into either mount.
+        std::fs::write(
+            parent.path().join(".ganymede.toml"),
+            "kernel = \"parent-leak\"\n",
+        )
+        .unwrap();
+        let mount_a = parent.path().join("mount_a");
+        let mount_b = parent.path().join("mount_b");
+        std::fs::create_dir_all(mount_a.join("sub")).unwrap();
+        std::fs::create_dir_all(mount_b.join("sub")).unwrap();
+        std::fs::write(mount_b.join(".ganymede.toml"), "kernel = \"deno\"\n").unwrap();
+
+        let (collab, _) = multi_fixture(&mount_a, &mount_b, None);
+
+        assert_eq!(collab.folder_kernel("MountA/sub").unwrap(), None);
+        assert_eq!(collab.folder_kernel("MountA").unwrap(), None);
+        assert_eq!(collab.folder_kernel("").unwrap(), None);
+        assert_eq!(
+            collab.folder_kernel("MountB/sub").unwrap(),
+            Some(crate::folder::FolderKernel {
+                kernel: "deno".into(),
+                file: "MountB/.ganymede.toml".into(),
+            })
+        );
+        // Lexically escaping a mount via `..` must not read parent or sibling mounts.
+        assert_eq!(collab.folder_kernel("MountA/../mount_b/sub").unwrap(), None);
+    }
+
+    #[test]
+    fn all_roots_includes_every_mount_configured_and_canonical() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let (collab, _) = multi_fixture(a.path(), b.path(), None);
+        let roots = collab.all_roots();
+        assert!(roots.contains(&a.path().canonicalize().unwrap()));
+        assert!(roots.contains(&b.path().canonicalize().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn external_disk_edit_reloads_only_its_mount_room() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        std::fs::write(a.path().join("a.ipynb"), NB_A).unwrap();
+        std::fs::write(b.path().join("b.ipynb"), NB_B).unwrap();
+
+        let (collab, contents) = multi_fixture(a.path(), b.path(), None);
+        let room_a = notebook_room_id(&collab, &contents, "MountA/a.ipynb")
+            .await
+            .unwrap();
+        let room_b = notebook_room_id(&collab, &contents, "MountB/b.ipynb")
+            .await
+            .unwrap();
+        let _hold_a = hold_notebook(&collab, &contents, &room_a, Listing::Person)
+            .await
+            .unwrap();
+        let _hold_b = hold_notebook(&collab, &contents, &room_b, Listing::Person)
+            .await
+            .unwrap();
+
+        // Wait until both rooms have finished loading and registered their file watchers.
+        assert_eq!(
+            collab.open_notebook("MountA/a.ipynb").await.unwrap().cells[0]
+                .source()
+                .map(|s| s.as_str()),
+            Some("alpha")
+        );
+        assert_eq!(
+            collab.open_notebook("MountB/b.ipynb").await.unwrap().cells[0]
+                .source()
+                .map(|s| s.as_str()),
+            Some("beta")
+        );
+
+        // Rewrite MountA/a.ipynb externally on disk; Watcher + debounce reloads room A.
+        let updated = NB_A.replace("alpha", "alpha-from-disk");
+        std::fs::write(a.path().join("a.ipynb"), &updated).unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let nb = collab.open_notebook("MountA/a.ipynb").await.unwrap();
+            let src = nb.cells[0]
+                .source()
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_default();
+            if src == "alpha-from-disk" {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "MountA room did not reload external edit; saw {src:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // MountB's room stays untouched.
+        let nb_b = collab.open_notebook("MountB/b.ipynb").await.unwrap();
+        assert_eq!(nb_b.cells[0].source().map(|s| s.as_str()), Some("beta"));
     }
 }

@@ -2630,11 +2630,10 @@ impl Notebooks {
     /// The default kernel a `.ganymede.toml` sets for API directory
     /// `dir`, when the contents are a local directory.
     fn folder_kernel(&self, dir: &str) -> Result<Option<folder::FolderKernel>, McpError> {
-        match self.state.collab.root() {
-            Some(root) => folder::default_kernel(root, dir)
-                .map_err(|e| err(format!("{}: {}", self.show(&e.file), e.why))),
-            None => Ok(None),
-        }
+        self.state
+            .collab
+            .folder_kernel(dir)
+            .map_err(|e| err(format!("{}: {}", self.show(&e.file), e.why)))
     }
 
     /// [`Self::folder_kernel`], with an error naming the file when the
