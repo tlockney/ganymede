@@ -433,6 +433,12 @@ struct ContentView: View {
     }
 
     private func attachHostWindow(_ window: NSWindow) {
+        if let contentView = window.contentView,
+           !contentView.subviews.contains(where: { $0 is PopoverAXBridgeView }) {
+            let bridge = PopoverAXBridgeView(frame: contentView.bounds)
+            bridge.autoresizingMask = [.width, .height]
+            contentView.addSubview(bridge)
+        }
         tabController.attach(to: window)
         WorkspaceTabs.registerController(tabController, for: window)
         // So a terminal tab can move into this panel (#248).
@@ -473,16 +479,31 @@ struct ContentView: View {
     private var macPanelSync: some View {
         macWindow
         .onAppear {
-            panel.resize(to: panelHeight, available: .infinity)
+            let savedHeight = UITestHarness.isActive
+                ? UITestHarness.defaults.double(forKey: "uitest.panel.height")
+                : 0
+            let initialHeight = savedHeight > 0 ? savedHeight : panelHeight
+            let initialShown = UITestHarness.isActive
+                ? (UITestHarness.defaults.object(forKey: "uitest.panel.shown") as? Bool ?? panelShown)
+                : panelShown
+            panel.resize(to: initialHeight, available: .infinity)
             // Shells don't outlive the app: a panel that was showing comes
             // back with a new one, as ⌃` would start.
-            if panelShown { panel.show(startingOn: activeWindowTerminal) }
+            if initialShown { panel.show(startingOn: activeWindowTerminal) }
         }
         .onChange(of: panel.isShown) { _, shown in
             panelShown = shown
+            if UITestHarness.isActive {
+                UITestHarness.defaults.set(shown, forKey: "uitest.panel.shown")
+            }
             layout.noteChange(of: .panel, shown: shown)
         }
-        .onChange(of: panel.height) { _, new in panelHeight = new }
+        .onChange(of: panel.height) { _, new in
+            panelHeight = new
+            if UITestHarness.isActive {
+                UITestHarness.defaults.set(new, forKey: "uitest.panel.height")
+            }
+        }
         // The keyboard follows the fill: the notebook under a filled panel
         // or inspector is out of sight, so it mustn't keep the keys
         // (command mode would edit cells unseen). A panel terminal that
@@ -2142,5 +2163,17 @@ private struct NotebookSurface: ViewModifier {
 @MainActor
 private enum NotebookSurfaces {
     static let shared = NSHashTable<NSWindow>.weakObjects()
+}
+
+/// Exposes open toolbar/window `_NSPopoverWindow`s in the host window's
+/// accessibility tree on macOS versions where `NSToolbar` omits them from its
+/// own AX children (#919).
+private final class PopoverAXBridgeView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityChildren() -> [Any]? {
+        (window?.childWindows ?? []).filter { $0.isVisible && $0.className.contains("Popover") }
+    }
 }
 #endif

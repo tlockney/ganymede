@@ -119,6 +119,7 @@ struct NavigatorSidebar: View {
                 showsInFinder: place.isThisDevice,
                 panel: panel)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigator-sidebar")
         .background {
             // ⌥⌘4 and ⌘⇧F, and the capsule's own keys (#879, #905): a key shows

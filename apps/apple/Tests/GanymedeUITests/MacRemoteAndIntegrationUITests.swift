@@ -6,29 +6,126 @@ import XCTest
 /// and remote device prompts (#877).
 @MainActor
 final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
-    private var server: TestGanymedeServer!
+    private var server: TestGanymedeServer?
+    private var externalRemote: RemoteTestConfig?
+    private var uploadedPaths: [String] = []
+
+    private var remoteURLString: String {
+        externalRemote?.url ?? server!.urlString
+    }
+
+    private var remoteToken: String {
+        externalRemote?.token ?? server!.token
+    }
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        server = try TestGanymedeServer()
-        try server.start()
+        uploadedPaths = []
+        if let remote = RemoteTestConfig.fromEnvironmentIfPresent() {
+            externalRemote = remote
+        } else {
+            let localServer = try TestGanymedeServer()
+            try localServer.start()
+            server = localServer
+        }
     }
 
     override func tearDownWithError() throws {
+        // Delete uploaded fixtures in reverse creation order (leaf files before
+        // directories) so an external server stays clean across test methods.
+        if let remote = externalRemote {
+            for path in uploadedPaths.reversed() {
+                _ = try? contentsRequest(method: "DELETE", relativePath: path, remote: remote, body: nil)
+            }
+        }
+        uploadedPaths = []
+        externalRemote = nil
         server?.stop()
         server = nil
         try super.tearDownWithError()
     }
 
+    private func writeRemoteNotebook(relativePath: String, cells: [[String: Any]]) throws {
+        if let remote = externalRemote {
+            let parts = relativePath.split(separator: "/").map(String.init)
+            if parts.count > 1 {
+                for i in 0..<(parts.count - 1) {
+                    let dir = parts[0...i].joined(separator: "/")
+                    if !uploadedPaths.contains(dir) {
+                        let status = try contentsRequest(
+                            method: "PUT",
+                            relativePath: dir,
+                            remote: remote,
+                            body: ["type": "directory"],
+                            allowedStatuses: [200, 201, 409]
+                        )
+                        if status == 200 || status == 201 {
+                            uploadedPaths.append(dir)
+                        }
+                    }
+                }
+            }
+            let payload: [String: Any] = [
+                "type": "notebook",
+                "format": "json",
+                "content": notebookJSON(cells: cells),
+            ]
+            try contentsRequest(method: "PUT", relativePath: relativePath, remote: remote, body: payload)
+            uploadedPaths.append(relativePath)
+        } else {
+            try writeNotebook(relativePath: relativePath, in: server!.serveRoot, cells: cells)
+        }
+    }
+
+    @discardableResult
+    private func contentsRequest(
+        method: String,
+        relativePath: String,
+        remote: RemoteTestConfig,
+        body: [String: Any]?,
+        allowedStatuses: Set<Int> = [200, 201, 204]
+    ) throws -> Int {
+        let base = remote.url.hasSuffix("/") ? String(remote.url.dropLast()) : remote.url
+        let encodedPath = relativePath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? relativePath
+        guard let url = URL(string: "\(base)/api/contents/\(encodedPath)") else {
+            throw NSError(domain: "MacRemoteAndIntegrationUITests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid contents URL for \(relativePath)"])
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("token \(remote.token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let sem = DispatchSemaphore(value: 0)
+        var resultStatus = 0
+        var resultError: Error?
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            resultError = error
+            resultStatus = (response as? HTTPURLResponse)?.statusCode ?? 0
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 10)
+        if let resultError {
+            throw resultError
+        }
+        guard allowedStatuses.contains(resultStatus) else {
+            throw NSError(
+                domain: "MacRemoteAndIntegrationUITests",
+                code: resultStatus,
+                userInfo: [NSLocalizedDescriptionKey: "\(method) \(url) returned HTTP \(resultStatus)"]
+            )
+        }
+        return resultStatus
+    }
+
     func testConnectedMachineNotebookAccessLinksAndDevicePrompts() throws {
-        try writeNotebook(
+        try writeRemoteNotebook(
             relativePath: "sub/target.ipynb",
-            in: server.serveRoot,
             cells: [codeCell("console.log('machine-target-opened');")]
         )
-        try writeNotebook(
+        try writeRemoteNotebook(
             relativePath: "links.ipynb",
-            in: server.serveRoot,
             cells: [
                 codeCell("""
                 await jupyter.display(
@@ -53,15 +150,14 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
           console.log("CLIP_ERR:" + (err?.message || String(err)));
         }
         """
-        try writeNotebook(
+        try writeRemoteNotebook(
             relativePath: "device-check.ipynb",
-            in: server.serveRoot,
             cells: [codeCell(alertNotebookSource), codeCell(clipboardNotebookSource)]
         )
 
         launchApp(
-            remoteURL: server.urlString,
-            remoteToken: server.token,
+            remoteURL: remoteURLString,
+            remoteToken: remoteToken,
             remoteName: "Lab Server",
             windowSize: "1200x820"
         )
@@ -188,8 +284,8 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
 
     func testRemovedRemoteMachineTerminalPlusMenuDisablesNewTerminal() throws {
         launchApp(
-            remoteURL: server.urlString,
-            remoteToken: server.token,
+            remoteURL: remoteURLString,
+            remoteToken: remoteToken,
             remoteName: "Lab Server",
             windowSize: "1200x820"
         )

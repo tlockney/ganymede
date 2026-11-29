@@ -49,6 +49,7 @@ struct Inspector: View {
         .frame(width: fills ? nil : CGFloat(min(inspector.width, max(InspectorController.minWidth, available - InspectorController.notebookRoom))))
         .frame(maxWidth: fills ? .infinity : nil)
         .background(.background)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inspector-panel")
     }
 
@@ -198,6 +199,7 @@ struct FoldedStrip: View {
             }
             Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("folded-strip")
         .padding(4)
         .frame(width: axis == .vertical ? Self.thickness : nil, height: axis == .horizontal ? Self.thickness : nil)

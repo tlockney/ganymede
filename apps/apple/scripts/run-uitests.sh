@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Runs Ganymede XCUITests on macOS and iPad/iPhone Simulators (#919).
 #
-# Starts an isolated `ganymede serve` instance for iOS Simulator connected-machine
-# tests (`TEST_RUNNER_UITEST_REMOTE_*`), while macOS UI tests spawn their own
-# isolated test server instances per test.
+# Starts an isolated `ganymede serve` instance outside the test runner's
+# sandbox for connected-machine tests (`TEST_RUNNER_UITEST_REMOTE_*`) on macOS
+# and iOS Simulators.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -158,12 +158,13 @@ run_sim() {
     ARCHS=arm64
 }
 
+start_remote_server
+
 if [ "$platform" = "all" ] || [ "$platform" = "macos" ]; then
   run_macos
 fi
 
 if [ "$platform" = "all" ] || [ "$platform" = "ios" ] || [ "$platform" = "ipad" ] || [ "$platform" = "iphone" ]; then
-  start_remote_server
   if [ "$platform" != "iphone" ]; then
     ipad_udid=${IPAD_UDID:-$(pick_device '^iPad Pro 13')}
     run_sim "ipad" "$ipad_udid"

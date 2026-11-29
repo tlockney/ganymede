@@ -11,11 +11,11 @@ class GanymedeUITestCase: XCTestCase {
     var app: XCUIApplication!
 
     #if os(macOS)
-    static let defaultKernelName = "cdp-node"
-    static let defaultKernelDisplay = "TypeScript (cdp-kernel, node)"
+    nonisolated static let defaultKernelName = "cdp-node"
+    nonisolated static let defaultKernelDisplay = "TypeScript (cdp-kernel, node)"
     #else
-    static let defaultKernelName = "cdp-browser"
-    static let defaultKernelDisplay = "TypeScript (cdp-kernel)"
+    nonisolated static let defaultKernelName = "cdp-browser"
+    nonisolated static let defaultKernelDisplay = "TypeScript (cdp-kernel)"
     #endif
 
     override func setUpWithError() throws {
@@ -198,19 +198,12 @@ class GanymedeUITestCase: XCTestCase {
         ]
     }
 
-    @discardableResult
-    func writeNotebook(
-        relativePath: String,
-        in baseDirectory: URL? = nil,
+    func notebookJSON(
         cells: [[String: Any]],
         kernelName: String = defaultKernelName,
         kernelDisplayName: String = defaultKernelDisplay,
         metadataExtra: [String: Any] = [:]
-    ) throws -> URL {
-        let targetDir = baseDirectory ?? rootDir!
-        let url = targetDir.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-
+    ) -> [String: Any] {
         var metadata: [String: Any] = [
             "kernelspec": [
                 "name": kernelName,
@@ -226,12 +219,33 @@ class GanymedeUITestCase: XCTestCase {
             metadata[k] = v
         }
 
-        let notebook: [String: Any] = [
+        return [
             "cells": cells,
             "metadata": metadata,
             "nbformat": 4,
             "nbformat_minor": 5,
         ]
+    }
+
+    @discardableResult
+    func writeNotebook(
+        relativePath: String,
+        in baseDirectory: URL? = nil,
+        cells: [[String: Any]],
+        kernelName: String = defaultKernelName,
+        kernelDisplayName: String = defaultKernelDisplay,
+        metadataExtra: [String: Any] = [:]
+    ) throws -> URL {
+        let targetDir = baseDirectory ?? rootDir!
+        let url = targetDir.appendingPathComponent(relativePath, isDirectory: false)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let notebook = notebookJSON(
+            cells: cells,
+            kernelName: kernelName,
+            kernelDisplayName: kernelDisplayName,
+            metadataExtra: metadataExtra
+        )
         let data = try JSONSerialization.data(withJSONObject: notebook, options: [.prettyPrinted])
         try data.write(to: url)
         return url
@@ -378,8 +392,9 @@ final class TestGanymedeServer {
         env["GANYMEDE_DATA_DIR"] = dataDir.path
         env["GANYMEDE_CONFIG_DIR"] = configDir.path
         proc.environment = env
+        let errPipe = Pipe()
         proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+        proc.standardError = errPipe
         proc.standardInput = FileHandle.nullDevice
         try proc.run()
         self.process = proc
@@ -395,10 +410,13 @@ final class TestGanymedeServer {
                 if waitForStatus(port: resolvedPort) { return }
             }
             if !proc.isRunning {
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let suffix = errText.isEmpty ? "" : ": \(errText)"
                 throw NSError(
                     domain: "TestGanymedeServer",
                     code: Int(proc.terminationStatus),
-                    userInfo: [NSLocalizedDescriptionKey: "ganymede serve exited early with status \(proc.terminationStatus)"]
+                    userInfo: [NSLocalizedDescriptionKey: "ganymede serve exited early with status \(proc.terminationStatus)\(suffix)"]
                 )
             }
             Thread.sleep(forTimeInterval: 0.05)
@@ -454,20 +472,25 @@ final class TestGanymedeServer {
 }
 #endif
 
-#if os(iOS)
 struct RemoteTestConfig {
     let url: String
     let token: String
     let rootDir: URL?
 
-    static func fromEnvironment() throws -> RemoteTestConfig {
+    static func fromEnvironmentIfPresent() -> RemoteTestConfig? {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["UITEST_REMOTE_URL"], !url.isEmpty,
               let token = env["UITEST_REMOTE_TOKEN"], !token.isEmpty else {
-            throw XCTSkip("Set UITEST_REMOTE_URL/TOKEN (via apple/scripts/run-uitests.sh) to run connected-machine iOS tests")
+            return nil
         }
         let root = env["UITEST_REMOTE_ROOT"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
         return RemoteTestConfig(url: url, token: token, rootDir: root)
     }
+
+    static func fromEnvironment() throws -> RemoteTestConfig {
+        guard let config = fromEnvironmentIfPresent() else {
+            throw XCTSkip("Set UITEST_REMOTE_URL/TOKEN (via apple/scripts/run-uitests.sh) to run connected-machine UI tests")
+        }
+        return config
+    }
 }
-#endif

@@ -45,21 +45,23 @@ struct BottomPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ResizeEdge()
-                .allowsHitTesting(!fills)
-                .gesture(
-                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { drag in
-                            // From the height drawn, which a shorter window may clamp.
-                            let start = dragStart ?? PanelController.clamp(panel.height, available: available)
-                            dragStart = start
-                            panel.resize(to: start - drag.translation.height, available: available)
-                            NSCursor.resizeUpDown.set()
-                        }
-                        .onEnded { _ in dragStart = nil }
-                )
-            header
-            Divider()
+            if shown {
+                ResizeEdge()
+                    .allowsHitTesting(!fills)
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { drag in
+                                // From the height drawn, which a shorter window may clamp.
+                                let start = dragStart ?? PanelController.clamp(panel.height, available: available)
+                                dragStart = start
+                                panel.resize(to: start - drag.translation.height, available: available)
+                                NSCursor.resizeUpDown.set()
+                            }
+                            .onEnded { _ in dragStart = nil }
+                    )
+                header
+                Divider()
+            }
             ZStack {
                 if kernelLog {
                     KernelLogView(
@@ -105,11 +107,15 @@ struct BottomPanel: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         // Kept within the window as it gets shorter; the stored height
-        // comes back when it grows.
-        .frame(height: fills ? nil : CGFloat(PanelController.clamp(panel.height, available: available)))
-        .frame(maxHeight: fills ? .infinity : nil)
+        // comes back when it grows. Collapse to 0 when hidden so the header
+        // and controls don't protrude into the status bar (#919).
+        .frame(height: shown ? (fills ? nil : CGFloat(PanelController.clamp(panel.height, available: available))) : 0)
+        .frame(maxHeight: shown && fills ? .infinity : nil)
+        .clipped()
         .background(Color(nsColor: .windowBackgroundColor))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bottom-panel")
+        .accessibilityHidden(!shown)
     }
 
     private var header: some View {
@@ -456,6 +462,8 @@ private struct ResizeEdge: View {
                 // hides under the pointer, which would leave the stack off.
                 if inside { NSCursor.resizeUpDown.set() } else { NSCursor.arrow.set() }
             }
+            .accessibilityElement()
+            .accessibilityLabel("Resize the panel")
             .accessibilityIdentifier("bottom-panel-resize-edge")
     }
 }

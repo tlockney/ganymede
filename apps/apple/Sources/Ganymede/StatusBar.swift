@@ -50,6 +50,7 @@ struct StatusBar: View {
         }
         .frame(height: Self.height)
         .background(Color("WindowBackground"))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("status-bar")
         .accessibilityHidden(!active)
         .onAppear { watcher.update(page: page, visible: active) }
