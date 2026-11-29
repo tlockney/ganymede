@@ -975,6 +975,117 @@ pub fn check_tailscale(cfg: &Config) -> Result<Option<std::net::IpAddr>> {
     }
 }
 
+/// Dynamic root resolver backed by [`MultiRootContents`] for kernels
+/// ([`ganymede_api::KernelRootResolver`]) and terminals
+/// ([`ganymede_terminals::TerminalRootResolver`]).
+pub struct MultiRootResolver {
+    multi: Arc<MultiRootContents>,
+}
+
+impl MultiRootResolver {
+    pub fn new(multi: Arc<MultiRootContents>) -> Self {
+        Self { multi }
+    }
+
+    fn first_mount_root(&self) -> Option<PathBuf> {
+        self.multi.mounts().first().map(|m| m.root().to_path_buf())
+    }
+}
+
+impl ganymede_api::KernelRootResolver for MultiRootResolver {
+    fn resolve_cwd(&self, path: Option<&str>) -> ganymede_api::Result<PathBuf> {
+        if let Some(raw) = path {
+            let norm = ganymede_contents::normalize_api_path(raw);
+            if !norm.is_empty() {
+                let (first, rel) = norm.split_once('/').unwrap_or((&norm, ""));
+                if let Some(mount) = self.multi.mounts().iter().find(|m| m.name() == first) {
+                    return Ok(ganymede_contents::kernel_cwd(mount.root(), rel));
+                }
+            }
+        }
+        self.first_mount_root()
+            .ok_or_else(|| ganymede_api::ApiError::bad_request("no mounts are registered"))
+    }
+}
+
+impl ganymede_terminals::TerminalRootResolver for MultiRootResolver {
+    fn resolve(
+        &self,
+        cwd: Option<&str>,
+    ) -> ganymede_terminals::Result<ganymede_terminals::ResolvedTerminalRoot> {
+        let Some(raw) = cwd.filter(|c| !c.is_empty()) else {
+            let root = self.first_mount_root().ok_or_else(|| {
+                ganymede_terminals::Error::BadRequest("no mounts are registered".into())
+            })?;
+            return Ok(ganymede_terminals::ResolvedTerminalRoot {
+                cwd: root.clone(),
+                server_root: root,
+            });
+        };
+
+        let norm = ganymede_contents::normalize_api_path(raw);
+        if norm.is_empty() {
+            let root = self.first_mount_root().ok_or_else(|| {
+                ganymede_terminals::Error::BadRequest("no mounts are registered".into())
+            })?;
+            return Ok(ganymede_terminals::ResolvedTerminalRoot {
+                cwd: root.clone(),
+                server_root: root,
+            });
+        }
+
+        let raw_path = Path::new(raw);
+        if raw_path.is_absolute() {
+            // 1. Existing OS directory: accept only when its canonical target lies
+            //    inside an active mount; reject paths outside active mounts.
+            if let Ok(real) = std::fs::canonicalize(raw_path) {
+                if real.is_dir() {
+                    if let Some(mount) = self
+                        .multi
+                        .mounts()
+                        .iter()
+                        .find(|m| real.starts_with(m.root()))
+                    {
+                        return Ok(ganymede_terminals::ResolvedTerminalRoot {
+                            cwd: real,
+                            server_root: mount.root().to_path_buf(),
+                        });
+                    }
+                    return Err(ganymede_terminals::Error::BadRequest(format!(
+                        "cwd {raw:?} is outside active mounts"
+                    )));
+                }
+            }
+        }
+
+        // 2. Virtual mount path (`"<mount>"` or `"<mount>/<rel>"`, with optional leading `/`).
+        let (first, rel) = norm.split_once('/').unwrap_or((&norm, ""));
+        if let Some(mount) = self.multi.mounts().iter().find(|m| m.name() == first) {
+            let resolved = ganymede_contents::kernel_cwd(mount.root(), rel);
+            return Ok(ganymede_terminals::ResolvedTerminalRoot {
+                cwd: resolved,
+                server_root: mount.root().to_path_buf(),
+            });
+        }
+
+        // 3. Explicit absolute OS path that did not match any active mount -> 400.
+        if raw_path.is_absolute() {
+            return Err(ganymede_terminals::Error::BadRequest(format!(
+                "cwd {raw:?} is outside active mounts"
+            )));
+        }
+
+        // 4. Unrecognized relative path falls back to the first active mount (or 400 if empty).
+        let root = self.first_mount_root().ok_or_else(|| {
+            ganymede_terminals::Error::BadRequest("no mounts are registered".into())
+        })?;
+        Ok(ganymede_terminals::ResolvedTerminalRoot {
+            cwd: root.clone(),
+            server_root: root,
+        })
+    }
+}
+
 /// [`run`], adjusted by `startup`.
 pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
     if cfg.root_dir_explicit && cfg.mounts.is_some() {
@@ -1013,14 +1124,6 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
             RootMode::Multi { multi }
         }
     };
-    let effective_root_dir = match &root_mode {
-        RootMode::Single { root_dir } => root_dir.clone(),
-        RootMode::Multi { multi } => multi
-            .mounts()
-            .first()
-            .map(|m| m.root().to_path_buf())
-            .unwrap_or_default(),
-    };
 
     let base = normalize_base_url(&cfg.base_url);
     let base_url = format!("{base}/");
@@ -1042,7 +1145,14 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
                 .into_iter()
                 .map(|d| d.join("labextensions")),
         );
-        crate::lab::Lab::detect(dir, &ext_dirs, &config_dir, &effective_root_dir)
+        match &root_mode {
+            RootMode::Single { root_dir } => {
+                crate::lab::Lab::detect(dir, &ext_dirs, &config_dir, root_dir)
+            }
+            RootMode::Multi { .. } => {
+                crate::lab::Lab::detect_multi_root(dir, &ext_dirs, &config_dir)
+            }
+        }
     });
     match (&static_dir, &lab) {
         (_, Some(_)) => {}
@@ -1121,6 +1231,14 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         registered.clone() as Arc<dyn Provisioner>,
         registered.clone() as Arc<dyn TransportFactory>,
     );
+    let multi_resolver = match &root_mode {
+        RootMode::Single { .. } => None,
+        RootMode::Multi { multi } => Some(Arc::new(MultiRootResolver::new(multi.clone()))),
+    };
+    let single_root_dir = match &root_mode {
+        RootMode::Single { root_dir } => root_dir.clone(),
+        RootMode::Multi { .. } => PathBuf::new(),
+    };
     let kernels = Arc::new(KernelManager::new(
         specs,
         provisioner,
@@ -1131,7 +1249,10 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
             quiet: cfg.quiet,
             cull_idle: (cfg.cull_idle_secs > 0).then(|| Duration::from_secs(cfg.cull_idle_secs)),
             restart_limit: cfg.kernel_restart_limit,
-            root_dir: effective_root_dir.clone(),
+            root_dir: single_root_dir.clone(),
+            root_resolver: multi_resolver
+                .clone()
+                .map(|r| r as Arc<dyn ganymede_api::KernelRootResolver>),
             base_url: base_url.clone(),
             ..Default::default()
         },
@@ -1146,7 +1267,9 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
     let terminals = (cfg.terminals_enabled && TerminalManager::supported()).then(|| {
         Arc::new(TerminalManager::new(TerminalConfig {
             shell: cfg.terminal_shell.clone(),
-            root_dir: effective_root_dir.clone(),
+            root_dir: single_root_dir,
+            root_resolver: multi_resolver
+                .map(|r| r as Arc<dyn ganymede_terminals::TerminalRootResolver>),
         }))
     });
     let lsp = match &root_mode {

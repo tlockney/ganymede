@@ -943,11 +943,7 @@ impl Notebooks {
             // that. Read after `create` returns, so a save landing between
             // its write and this read is taken for the call's own.
             created = Some(Created {
-                stamp: self
-                    .state
-                    .collab
-                    .root()
-                    .and_then(|r| ganymede_contents::fileid::api_file_stamp(r, &path)),
+                stamp: self.state.collab.file_stamp(&path),
                 made_dirs,
             });
         }
@@ -980,14 +976,27 @@ impl Notebooks {
         };
         *self.conn.current.lock().expect("current") = Some(path.clone());
         let dir = self.conn.dir.lock().expect("dir").clone();
-        let root = match (self.state.collab.root(), dir) {
-            (Some(r), Some(d)) => format!(
-                " (paths start in {}; a leading / is the server root, {})",
-                r.join(&d).display(),
-                r.display()
-            ),
-            (Some(r), None) => format!(" (server root {})", r.display()),
-            (None, _) => String::new(),
+        let root = if self.state.collab.is_multi_root() {
+            match dir.as_deref() {
+                Some(d) => match self.state.collab.disk_path(d) {
+                    Some(on_disk) => format!(
+                        " (paths start in {} [/{d}]; a leading / reaches all mounts)",
+                        on_disk.display()
+                    ),
+                    None => format!(" (paths start in /{d}; a leading / reaches all mounts)"),
+                },
+                None => " (multi-root server; paths start with <mount>/)".to_string(),
+            }
+        } else {
+            match (self.state.collab.root(), dir) {
+                (Some(r), Some(d)) => format!(
+                    " (paths start in {}; a leading / is the server root, {})",
+                    r.join(&d).display(),
+                    r.display()
+                ),
+                (Some(r), None) => format!(" (server root {})", r.display()),
+                (None, _) => String::new(),
+            }
         };
         let from = |f: &folder::FolderKernel| {
             format!(" (the folder default, from {})", self.show(&f.file))
@@ -1593,7 +1602,6 @@ impl Notebooks {
         if let (Some(dir), true) = (&dir, any_image) {
             self.mkdirs(dir).await?;
         }
-        let root = self.state.collab.root();
         let mut out = String::new();
         let mut blocks = Vec::new();
         for (id, cell_parts) in parts {
@@ -1618,8 +1626,8 @@ impl Notebooks {
                                     .save(&file, SaveRequest::base64(image.data.clone()))
                                     .await
                                     .map_err(|e| err(format!("cannot save {file}: {e}")))?;
-                                match &root {
-                                    Some(r) => r.join(&file).to_string_lossy().into_owned(),
+                                match self.state.collab.disk_path(&file) {
+                                    Some(p) => p.to_string_lossy().into_owned(),
                                     None => file,
                                 }
                             }
@@ -1746,8 +1754,8 @@ impl Notebooks {
             self.show(&out),
             size.div_ceil(1024)
         );
-        if let Some(root) = self.state.collab.root() {
-            msg.push_str(&format!(" On disk: {}", root.join(&out).display()));
+        if let Some(on_disk) = self.state.collab.disk_path(&out) {
+            msg.push_str(&format!(" On disk: {}", on_disk.display()));
         }
         if !export.skipped.is_empty() {
             msg.push_str(&format!(
@@ -3828,7 +3836,19 @@ pub(crate) async fn notebook_paths(
     let mut visited = std::collections::HashSet::new();
     let mut listed = 0;
     while let Some(d) = dirs.pop() {
-        if let Some(root) = state.collab.root() {
+        if state.collab.is_multi_root() {
+            if !d.is_empty() {
+                match state.collab.canonical_disk_path(&d) {
+                    Some(real) => {
+                        if !visited.insert(real) {
+                            continue;
+                        }
+                    }
+                    None if d != dir => continue,
+                    None => {}
+                }
+            }
+        } else if let Some(root) = state.collab.root() {
             // Canonical paths, so every way into a directory is one.
             match std::fs::canonicalize(root.join(&d)) {
                 Ok(real) => {

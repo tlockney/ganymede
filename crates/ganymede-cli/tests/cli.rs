@@ -3016,3 +3016,89 @@ exit 1"#,
         );
     }
 }
+
+/// `ganymede mcp call` run from inside a mounted subfolder discovers a running
+/// multi-root `ganymede serve --mount ... --mcp` server via `ServerInfo.mounts`
+/// and scopes relative paths via `ganymede/dir` while `/` reaches sibling mounts.
+#[cfg(unix)]
+#[test]
+fn mcp_call_discovers_multi_root_server_and_scopes_dir_meta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = tmp.path().join("runtime");
+    let work = tmp.path().join("work");
+    let work_sub = work.join("sub");
+    let docs = tmp.path().join("docs");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::create_dir_all(&work_sub).unwrap();
+    std::fs::create_dir_all(&docs).unwrap();
+
+    let nb = serde_json::json!({
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [{
+            "cell_type": "code",
+            "id": "c1",
+            "source": "multi_root_cli_marker",
+            "metadata": {},
+            "outputs": [],
+            "execution_count": null
+        }]
+    });
+    std::fs::write(work_sub.join("local.ipynb"), nb.to_string()).unwrap();
+    std::fs::write(docs.join("guide.ipynb"), nb.to_string()).unwrap();
+
+    let mut server = ganymede(&["serve", "--port", "0", "--token", "secret", "--mcp"])
+        .arg("--mount")
+        .arg(format!("Work={}", work.display()))
+        .arg("--mount")
+        .arg(format!("Docs={}", docs.display()))
+        .env("JUPYTER_RUNTIME_DIR", &runtime)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let mut line = String::new();
+    std::io::BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.contains("http://"), "server did not start: {line}");
+
+    // Relative list from inside Work/sub sees only Work/sub's notebooks.
+    let list_out = ganymede(&["mcp", "--root-dir"])
+        .arg(&work_sub)
+        .args(["call", "notebooks_list", "{}"])
+        .env("JUPYTER_RUNTIME_DIR", &runtime)
+        .output()
+        .unwrap();
+    assert!(
+        list_out.status.success(),
+        "mcp call notebooks_list failed: stderr={}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&list_out.stdout), "local.ipynb\n");
+
+    // Leading `/` reaches across to sibling mount Docs.
+    let read_out = ganymede(&["mcp", "--root-dir"])
+        .arg(&work_sub)
+        .args(["call", "notebook_read", r#"{"path":"/Docs/guide.ipynb"}"#])
+        .env("JUPYTER_RUNTIME_DIR", &runtime)
+        .output()
+        .unwrap();
+    assert!(
+        read_out.status.success(),
+        "mcp call notebook_read failed: stderr={}",
+        String::from_utf8_lossy(&read_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&read_out.stdout).contains("multi_root_cli_marker"),
+        "stdout={}",
+        String::from_utf8_lossy(&read_out.stdout)
+    );
+
+    unsafe {
+        kill(server.id() as i32, 15);
+    }
+    server.wait().unwrap();
+}

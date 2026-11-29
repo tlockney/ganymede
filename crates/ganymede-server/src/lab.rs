@@ -78,8 +78,9 @@ pub struct Lab {
     /// `labconfig/page_config.json` under the Jupyter config dir, read on
     /// each page load for `disabledExtensions`.
     pub page_config_file: PathBuf,
-    /// Absolute contents root, reported as `serverRoot`.
-    pub server_root: PathBuf,
+    /// Absolute contents root, reported as `serverRoot` (`None` in
+    /// multi-root mode, where `/` is a virtual directory with no single path).
+    pub server_root: Option<PathBuf>,
 }
 
 impl Lab {
@@ -91,6 +92,26 @@ impl Lab {
         labextension_dirs: &[PathBuf],
         config_dir: &FsPath,
         server_root: &FsPath,
+    ) -> Option<Lab> {
+        Self::detect_with_root(static_dir, labextension_dirs, config_dir, Some(server_root))
+    }
+
+    /// Like [`Lab::detect`], for multi-root mode where `/` has no single
+    /// filesystem path (`serverRoot` is `""`, and LSP `rootUri` /
+    /// `virtualDocumentsUri` are omitted).
+    pub fn detect_multi_root(
+        static_dir: &FsPath,
+        labextension_dirs: &[PathBuf],
+        config_dir: &FsPath,
+    ) -> Option<Lab> {
+        Self::detect_with_root(static_dir, labextension_dirs, config_dir, None)
+    }
+
+    fn detect_with_root(
+        static_dir: &FsPath,
+        labextension_dirs: &[PathBuf],
+        config_dir: &FsPath,
+        server_root: Option<&FsPath>,
     ) -> Option<Lab> {
         let template = std::fs::read_to_string(static_dir.join("index.html")).ok()?;
         if !template.contains("jupyter-config-data") {
@@ -119,7 +140,7 @@ impl Lab {
             user_settings_dir: config_dir.join("lab").join("user-settings"),
             workspaces_dir: config_dir.join("lab").join("workspaces"),
             page_config_file: page_config_file(config_dir),
-            server_root: server_root.to_path_buf(),
+            server_root: server_root.map(FsPath::to_path_buf),
         })
     }
 
@@ -149,8 +170,12 @@ impl Lab {
                 Value::Object(m)
             })
             .collect();
-        let root = self.server_root.to_string_lossy();
-        json!({
+        let root = self
+            .server_root
+            .as_deref()
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut config = json!({
             "allow_hidden_files": false,
             "appName": self.app_name,
             "appNamespace": "lab",
@@ -188,8 +213,6 @@ impl Lab {
             "notebookStartsKernel": true,
             "preferredPath": "/",
             "quitButton": false,
-            "rootUri": ganymede_lsp::file_uri(&self.server_root),
-            "virtualDocumentsUri": ganymede_lsp::virtual_documents_uri(&self.server_root),
             "serverRoot": root,
             "settingsUrl": "/lab/api/settings",
             "store_id": 0,
@@ -203,7 +226,15 @@ impl Lab {
             "workspace": workspace,
             "workspacesApiUrl": "/lab/api/workspaces",
             "wsUrl": "",
-        })
+        });
+        if let (Some(root_dir), Some(obj)) = (&self.server_root, config.as_object_mut()) {
+            obj.insert("rootUri".into(), ganymede_lsp::file_uri(root_dir).into());
+            obj.insert(
+                "virtualDocumentsUri".into(),
+                ganymede_lsp::virtual_documents_uri(root_dir).into(),
+            );
+        }
+        config
     }
 
     fn render_page(
@@ -1418,5 +1449,41 @@ mod tests {
         assert!(safe_segments("@jupyterlab/apputils-extension"));
         assert!(!safe_segments("@jupyterlab/../../etc"));
         assert!(!safe_segments("a//b"));
+    }
+
+    #[test]
+    fn multi_root_page_config_omits_single_root_lsp_uris() {
+        let tmp = tempfile::tempdir().unwrap();
+        let static_dir = tmp.path().join("static");
+        let cfg_dir = tmp.path().join("cfg");
+        let root_dir = tmp.path().join("root");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::write(
+            static_dir.join("index.html"),
+            r#"<script id="jupyter-config-data">{{ page_config_full | tojson }}</script>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            static_dir.join("package.json"),
+            r#"{"name":"lab","version":"4.4.0","jupyterlab":{"name":"JupyterLab"}}"#,
+        )
+        .unwrap();
+
+        let single = Lab::detect(&static_dir, &[], &cfg_dir, &root_dir).unwrap();
+        let single_cfg = single.page_config("/", None, "", "default", true);
+        assert_eq!(
+            single_cfg["serverRoot"],
+            root_dir.to_string_lossy().as_ref()
+        );
+        assert!(single_cfg.get("rootUri").is_some());
+        assert!(single_cfg.get("virtualDocumentsUri").is_some());
+
+        let multi = Lab::detect_multi_root(&static_dir, &[], &cfg_dir).unwrap();
+        let multi_cfg = multi.page_config("/", None, "", "default", true);
+        assert_eq!(multi_cfg["serverRoot"], "");
+        assert!(multi_cfg.get("rootUri").is_none());
+        assert!(multi_cfg.get("virtualDocumentsUri").is_none());
     }
 }
