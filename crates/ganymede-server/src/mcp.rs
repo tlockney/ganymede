@@ -56,13 +56,14 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::*;
 use rmcp::service::RequestContext;
 use rmcp::{prompt, prompt_handler, prompt_router, schemars, tool, tool_handler, tool_router};
-use rmcp::{ErrorData as McpError, Peer, RoleServer, ServerHandler};
+use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Digest;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -87,10 +88,13 @@ pub struct McpOptions {
     pub outputs_dir: Option<PathBuf>,
 }
 
-/// A server's `/mcp`: its options, and its connections' read marks.
+/// A server's `/mcp`: its options, read marks, and per-client state for
+/// sessionless (`2026-07-28`) HTTP clients.
 pub struct McpState {
     opts: Arc<McpOptions>,
     marks: Arc<Mutex<marks::Marks>>,
+    clients: Arc<Mutex<Clients>>,
+    reaper: AtomicBool,
     /// `mcp_token`: accepted here and by no other route.
     token: Option<Arc<str>>,
 }
@@ -100,6 +104,8 @@ impl McpState {
         McpState {
             opts: Arc::new(opts),
             marks: Arc::default(),
+            clients: Arc::new(Mutex::new(Clients::new(CLIENTS_LIMIT, SESSION_IDLE))),
+            reaper: AtomicBool::new(false),
             token: None,
         }
     }
@@ -111,15 +117,29 @@ impl McpState {
         self
     }
 
+    /// Override the capacity and idle lifetime of sessionless (`2026-07-28`)
+    /// client state; for tests.
+    #[doc(hidden)]
+    pub fn with_client_limits(self, limit: usize, idle: Duration) -> Self {
+        *self.clients.lock().expect("clients") = Clients::new(limit, idle);
+        self
+    }
+
     /// `mcp_token`, for published pages to replace.
     pub(crate) fn token(&self) -> Option<&str> {
         self.token.as_deref()
     }
 }
 
-/// How long an MCP session may go without a request before it ends.
-/// `ganymede mcp` starts a new one when the server has ended its own.
+/// How long an MCP session or sessionless HTTP client may go without a
+/// request before its state (and room holds) is dropped. `ganymede mcp`
+/// starts a new session when the server has ended its own.
 const SESSION_IDLE: Duration = Duration::from_secs(60 * 60);
+
+/// How many sessionless (`2026-07-28`) HTTP clients a server keeps state
+/// for at once; expired and inactive entries go first, then the least
+/// recently used.
+const CLIENTS_LIMIT: usize = 256;
 
 /// `/mcp`, streamable HTTP, behind the API's auth or `mcp_token`
 /// (`auth` below). The `Host` check is the server's own
@@ -128,8 +148,10 @@ pub fn router(state: AppState, mcp: &McpState) -> axum::Router {
     use rmcp::transport::streamable_http_server::{
         session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
     };
+    ensure_reaper(mcp);
     let opts = mcp.opts.clone();
     let marks = mcp.marks.clone();
+    let clients = mcp.clients.clone();
     let app_state = state.clone();
     // rmcp ends a session after 5 idle minutes; an agent often waits
     // longer on its user. A session holds its notebooks' rooms open, so
@@ -137,13 +159,13 @@ pub fn router(state: AppState, mcp: &McpState) -> axum::Router {
     let mut sessions = LocalSessionManager::default();
     sessions.session_config.keep_alive = Some(SESSION_IDLE);
     let config = StreamableHttpServerConfig::default().disable_allowed_hosts();
-    let max_body = config.max_request_body_bytes;
     let service: StreamableHttpService<Notebooks, LocalSessionManager> = StreamableHttpService::new(
         move || {
-            Ok(Notebooks::new(
+            Ok(Notebooks::with_clients(
                 app_state.clone(),
                 opts.clone(),
                 marks.clone(),
+                clients.clone(),
             ))
         },
         Arc::new(sessions),
@@ -152,61 +174,53 @@ pub fn router(state: AppState, mcp: &McpState) -> axum::Router {
     axum::Router::new()
         .route_service("/mcp", service)
         .route_layer(axum::middleware::from_fn_with_state(
-            max_body,
-            refuse_discover,
-        ))
-        .route_layer(axum::middleware::from_fn_with_state(
             (state, mcp.token.clone()),
             auth,
         ))
 }
 
-/// Direct `/mcp` HTTP clients aren't offered MCP protocol revision
-/// `2026-07-28` (#937): rmcp serves `2026-07-28` requests statelessly with
-/// a fresh handler per call, which drops the open notebook, read marks and
-/// client name. Refusing `server/discover` with `-32601` (Method not found)
-/// makes 2026-07-28 HTTP clients fall back to `initialize` and get stateful
-/// sessions (`ganymede mcp` over stdio bridges `server/discover` to
-/// `initialize` itself, so it keeps 2026-07-28 and MCP skills).
-async fn refuse_discover(
-    axum::extract::State(max_body): axum::extract::State<usize>,
-    req: axum::http::Request<axum::body::Body>,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    use axum::response::IntoResponse as _;
-    if req.method() != axum::http::Method::POST {
-        return next.run(req).await;
+/// Spawns at most one background reaper per [`McpState`] to drop idle
+/// sessionless (`2026-07-28`) client states and release their room holds
+/// even when no further `/mcp` requests arrive. Holds only a `Weak`
+/// reference so the task exits once the server stops.
+fn ensure_reaper(mcp: &McpState) {
+    if mcp.reaper.swap(true, Ordering::AcqRel) {
+        return;
     }
-    let (parts, body) = req.into_parts();
-    let bytes = match axum::body::to_bytes(body, max_body).await {
-        Ok(b) => b,
-        Err(_) => {
-            return (
-                axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-                "Payload Too Large",
-            )
-                .into_response();
-        }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        mcp.reaper.store(false, Ordering::Release);
+        return;
     };
-    if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
-        if v["method"] == "server/discover" {
-            if let Some(id) = v.get("id") {
-                let err = json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {"code": -32601, "message": "Method not found"},
-                });
-                return (
-                    axum::http::StatusCode::OK,
-                    [(axum::http::header::CONTENT_TYPE, "application/json")],
-                    err.to_string(),
-                )
-                    .into_response();
-            }
+    let idle_ttl = mcp.clients.lock().expect("clients").idle_ttl;
+    let period = idle_ttl.clamp(Duration::from_millis(25), Duration::from_secs(60));
+    let weak = Arc::downgrade(&mcp.clients);
+    handle.spawn(async move {
+        let mut tick = tokio::time::interval(period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let Some(clients) = weak.upgrade() else {
+                break;
+            };
+            let expired = clients
+                .lock()
+                .expect("clients")
+                .sweep_expired(tokio::time::Instant::now());
+            drop(expired);
         }
-    }
-    let req = axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
-    next.run(req).await
+    });
+}
+
+/// Which authentication principal `/mcp`'s `auth` middleware admitted,
+/// carried in HTTP request extensions so sessionless `2026-07-28` clients
+/// using different credentials never share state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AuthPrincipal {
+    McpToken,
+    ServerToken,
+    Cookie([u8; 32]),
+    Anonymous,
 }
 
 /// `/mcp`'s auth: `mcp_token` passes here, with no login cookie set, so
@@ -214,52 +228,262 @@ async fn refuse_discover(
 /// except a tailnet login (`[tailscale] allow`), which `/mcp` refuses.
 async fn auth(
     axum::extract::State((state, token)): axum::extract::State<(AppState, Option<Arc<str>>)>,
-    req: axum::http::Request<axum::body::Body>,
+    mut req: axum::http::Request<axum::body::Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     if state.token.is_some()
-        && token.is_some_and(|t| crate::auth::sends_token(&t, req.headers(), req.uri().query()))
+        && token
+            .as_deref()
+            .is_some_and(|t| crate::auth::sends_token(t, req.headers(), req.uri().query()))
     {
+        req.extensions_mut().insert(AuthPrincipal::McpToken);
         return next.run(req).await;
     }
+    let principal = if state.token.is_none() {
+        AuthPrincipal::Anonymous
+    } else if crate::auth::identify(&state, req.headers(), req.uri().query(), None)
+        == Some(crate::auth::Via::Token)
+    {
+        AuthPrincipal::ServerToken
+    } else {
+        let name = crate::auth::login_cookie_name(req.headers());
+        let cookie = crate::auth::request_cookie(req.headers(), &name).unwrap_or_default();
+        AuthPrincipal::Cookie(sha2::Sha256::digest(cookie.as_bytes()).into())
+    };
+    req.extensions_mut().insert(principal);
     crate::auth::api_with(state, req, next, false).await
 }
 
-/// The MCP server: one per connection (MCP session).
+/// Opaque fixed-size key for a sessionless (`2026-07-28`) HTTP client's
+/// state, derived by hashing its auth principal and client identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ClientKey([u8; 32]);
+
+impl ClientKey {
+    fn derive(
+        principal: &AuthPrincipal,
+        explicit_id: Option<&str>,
+        client_info: Option<&Implementation>,
+    ) -> Self {
+        let mut h = sha2::Sha256::new();
+        let feed = |h: &mut sha2::Sha256, tag: &[u8], bytes: &[u8]| {
+            h.update((tag.len() as u64).to_le_bytes());
+            h.update(tag);
+            h.update((bytes.len() as u64).to_le_bytes());
+            h.update(bytes);
+        };
+        match principal {
+            AuthPrincipal::McpToken => feed(&mut h, b"auth", b"mcp-token"),
+            AuthPrincipal::ServerToken => feed(&mut h, b"auth", b"server-token"),
+            AuthPrincipal::Cookie(hash) => feed(&mut h, b"auth-cookie", hash),
+            AuthPrincipal::Anonymous => feed(&mut h, b"auth", b"anonymous"),
+        }
+        if let Some(id) = explicit_id {
+            feed(&mut h, b"explicit", id.as_bytes());
+        } else if let Some(info) = client_info.filter(|i| !i.name.trim().is_empty()) {
+            feed(&mut h, b"client-name", info.name.as_bytes());
+            feed(&mut h, b"client-version", info.version.as_bytes());
+        } else {
+            feed(&mut h, b"default", b"");
+        }
+        ClientKey(h.finalize().into())
+    }
+}
+
+/// Per-client MCP state: owned by a legacy session for its lifetime, or
+/// stored in [`Clients`] for a sessionless (`2026-07-28`) HTTP client.
+struct ClientState {
+    /// The notebook this connection last opened, for tools called
+    /// without `path`. Per client, so agents sharing a server don't
+    /// redirect each other.
+    current: Mutex<Option<String>>,
+    /// The rooms of notebooks this connection used, by room id, kept open
+    /// while it lasts so cell ids stay the same: a notebook without ids
+    /// (nbformat 4.4 and older) gets new ones each time its room opens.
+    holds: Mutex<HashMap<String, Hold>>,
+    /// This connection's read mark token for each notebook it read.
+    tokens: Mutex<HashMap<String, String>>,
+    /// The name the MCP client gave when it connected or in request `_meta`,
+    /// for crediting its edits in the room and recognising requests to it.
+    client: Mutex<String>,
+    /// The directory, under the root, that this connection's relative
+    /// paths start from: the agent's own folder (`DIR_META` / `DIR_HEADER`).
+    /// `None` resolves paths against the root, as before.
+    dir: Mutex<Option<String>>,
+}
+
+impl Default for ClientState {
+    fn default() -> Self {
+        ClientState {
+            current: Mutex::default(),
+            holds: Mutex::default(),
+            tokens: Mutex::default(),
+            client: Mutex::new("agent".into()),
+            dir: Mutex::default(),
+        }
+    }
+}
+
+impl ClientState {
+    /// Whether this client holds no open notebook, room hold, or read mark.
+    fn is_idle_empty(&self) -> bool {
+        self.current.lock().expect("current").is_none()
+            && self.holds.lock().expect("holds").is_empty()
+            && self.tokens.lock().expect("tokens").is_empty()
+    }
+}
+
+struct ClientEntry {
+    state: Arc<ClientState>,
+    last_used: tokio::time::Instant,
+    used: u64,
+}
+
+/// Bounded, TTL-expiring per-client state store for sessionless
+/// (`2026-07-28`) HTTP clients on `/mcp`.
+struct Clients {
+    entries: HashMap<ClientKey, ClientEntry>,
+    clock: u64,
+    limit: usize,
+    idle_ttl: Duration,
+}
+
+impl Clients {
+    fn new(limit: usize, idle_ttl: Duration) -> Self {
+        Clients {
+            entries: HashMap::new(),
+            clock: 0,
+            limit: limit.max(1),
+            idle_ttl,
+        }
+    }
+
+    /// Removes entries idle for at least `idle_ttl` and returns them so the
+    /// caller can drop them (and release their room holds) outside the lock.
+    fn sweep_expired(&mut self, now: tokio::time::Instant) -> Vec<Arc<ClientState>> {
+        let ttl = self.idle_ttl;
+        let expired: Vec<ClientKey> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| now.saturating_duration_since(e.last_used) >= ttl)
+            .map(|(k, _)| *k)
+            .collect();
+        expired
+            .into_iter()
+            .filter_map(|k| self.entries.remove(&k).map(|e| e.state))
+            .collect()
+    }
+
+    /// Returns the live state for `key` (creating a fresh one when absent
+    /// or expired) along with any evicted entries to drop outside the lock.
+    fn get_or_create(
+        &mut self,
+        key: ClientKey,
+        now: tokio::time::Instant,
+    ) -> (Arc<ClientState>, Vec<Arc<ClientState>>) {
+        let mut evicted = Vec::new();
+        self.clock += 1;
+        let clock = self.clock;
+        if let Some(entry) = self.entries.get_mut(&key) {
+            if now.saturating_duration_since(entry.last_used) < self.idle_ttl {
+                entry.last_used = now;
+                entry.used = clock;
+                return (entry.state.clone(), evicted);
+            }
+            if let Some(old) = self.entries.remove(&key) {
+                evicted.push(old.state);
+            }
+        }
+        if self.entries.len() >= self.limit {
+            evicted.extend(self.sweep_expired(now));
+        }
+        while self.entries.len() >= self.limit {
+            // Prefer evicting an entry without active notebook state before
+            // evicting one holding open notebooks, room holds, or read marks.
+            let victim = self
+                .entries
+                .iter()
+                .filter(|(_, e)| e.state.is_idle_empty())
+                .min_by_key(|(_, e)| e.used)
+                .or_else(|| self.entries.iter().min_by_key(|(_, e)| e.used))
+                .map(|(k, _)| *k);
+            let Some(victim) = victim else {
+                break;
+            };
+            if let Some(old) = self.entries.remove(&victim) {
+                evicted.push(old.state);
+            }
+        }
+        let state = Arc::new(ClientState::default());
+        self.entries.insert(
+            key,
+            ClientEntry {
+                state: state.clone(),
+                last_used: now,
+                used: clock,
+            },
+        );
+        (state, evicted)
+    }
+
+    /// Refreshes `last_used` if `key` exists and is not expired, returning
+    /// its live state and any expired entry to drop outside the lock.
+    fn touch_existing(
+        &mut self,
+        key: ClientKey,
+        now: tokio::time::Instant,
+    ) -> (Option<Arc<ClientState>>, Option<Arc<ClientState>>) {
+        self.clock += 1;
+        let clock = self.clock;
+        if let Some(entry) = self.entries.get_mut(&key) {
+            if now.saturating_duration_since(entry.last_used) < self.idle_ttl {
+                entry.last_used = now;
+                entry.used = clock;
+                return (Some(entry.state.clone()), None);
+            }
+            return (None, self.entries.remove(&key).map(|e| e.state));
+        }
+        (None, None)
+    }
+}
+
+/// The MCP server: one per legacy MCP session, or one per HTTP request on
+/// protocol `2026-07-28` (binding its `conn` to the client's shared entry
+/// in `clients`).
 #[derive(Clone)]
 pub struct Notebooks {
     state: AppState,
     opts: Arc<McpOptions>,
-    /// The notebook this connection last opened, for tools called
-    /// without `path`. Per connection, so agents sharing a server don't
-    /// redirect each other.
-    current: Arc<Mutex<Option<String>>>,
-    /// The rooms of notebooks this connection used, by room id, kept open
-    /// while it lasts so cell ids stay the same: a notebook without ids
-    /// (nbformat 4.4 and older) gets new ones each time its room opens.
-    holds: Arc<Mutex<HashMap<String, Hold>>>,
+    /// Per-client state: owned by a legacy session, or bound per request
+    /// from `clients` on sessionless `2026-07-28` HTTP requests.
+    conn: Arc<ClientState>,
+    /// Shared per-client state table for sessionless (`2026-07-28`) HTTP
+    /// clients on `/mcp`.
+    clients: Option<Arc<Mutex<Clients>>>,
     /// Every connection's read marks, shared across the server.
     marks: Arc<Mutex<marks::Marks>>,
-    /// This connection's read mark token for each notebook it read.
-    tokens: Arc<Mutex<HashMap<String, String>>>,
-    /// The name the MCP client gave when it connected, for crediting its
-    /// edits in the room and recognising requests to it.
-    client: Arc<Mutex<String>>,
-    /// The directory, under the root, that this connection's relative
-    /// paths start from: the agent's own folder, which `ganymede mcp`
-    /// sends as [`DIR_META`] when it forwards to a server rooted above
-    /// it. `None` resolves paths against the root, as before.
-    dir: Arc<Mutex<Option<String>>>,
+    /// True once `initialize` has run on this handler (legacy session).
+    session: Arc<AtomicBool>,
     tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
 }
 
-/// The `_meta` key on `initialize` that sets a connection's directory:
-/// the agent's folder relative to the server root, such as
-/// `Users/me/analysis` on a server rooted at `/`. Paths without a
-/// leading `/` then start from it, and paths in answers are shown from
-/// it, so an agent's `a.ipynb` is the file in its own folder.
+/// The `_meta` key on `initialize` (or `2026-07-28` requests) that sets a
+/// connection's directory: the agent's folder relative to the server root,
+/// such as `Users/me/analysis` on a server rooted at `/`. Paths without a
+/// leading `/` then start from it, and paths in answers are shown from it,
+/// so an agent's `a.ipynb` is the file in its own folder.
 pub const DIR_META: &str = "ganymede/dir";
+
+/// The HTTP header equivalent of [`DIR_META`] for direct HTTP clients.
+pub const DIR_HEADER: &str = "x-ganymede-dir";
+
+/// The `_meta` key that distinguishes multiple `2026-07-28` HTTP clients
+/// sharing the same credential and `clientInfo`.
+pub const CLIENT_META: &str = "ganymede/client";
+
+/// The HTTP header equivalent of [`CLIENT_META`] for direct HTTP clients.
+pub const CLIENT_HEADER: &str = "x-ganymede-client";
 
 /// The local date for a byline: the day without padding and the full
 /// English month, as in `2 January 2026`.
@@ -594,15 +818,31 @@ const SEARCH_MAX_DIRS: usize = 10_000;
 #[tool_router]
 impl Notebooks {
     pub fn new(state: AppState, opts: Arc<McpOptions>, marks: Arc<Mutex<marks::Marks>>) -> Self {
+        Self::new_inner(state, opts, marks, None)
+    }
+
+    fn with_clients(
+        state: AppState,
+        opts: Arc<McpOptions>,
+        marks: Arc<Mutex<marks::Marks>>,
+        clients: Arc<Mutex<Clients>>,
+    ) -> Self {
+        Self::new_inner(state, opts, marks, Some(clients))
+    }
+
+    fn new_inner(
+        state: AppState,
+        opts: Arc<McpOptions>,
+        marks: Arc<Mutex<marks::Marks>>,
+        clients: Option<Arc<Mutex<Clients>>>,
+    ) -> Self {
         Notebooks {
             state,
             opts,
-            current: Arc::default(),
-            holds: Arc::default(),
+            conn: Arc::default(),
+            clients,
             marks,
-            tokens: Arc::default(),
-            client: Arc::new(Mutex::new("agent".into())),
-            dir: Arc::default(),
+            session: Arc::new(AtomicBool::new(false)),
             tool_router: Self::tool_router(),
             prompt_router: Self::prompt_router(),
         }
@@ -620,7 +860,7 @@ impl Notebooks {
         if opened.is_err() {
             // A failed open leaves no notebook current, not the one
             // before it: the agent's next path-less call would land there.
-            *self.current.lock().expect("current") = None;
+            *self.conn.current.lock().expect("current") = None;
         }
         opened
     }
@@ -738,8 +978,8 @@ impl Notebooks {
                 return Err(self.failed_open(&path, created, session, had_hold, e).await);
             }
         };
-        *self.current.lock().expect("current") = Some(path.clone());
-        let dir = self.dir.lock().expect("dir").clone();
+        *self.conn.current.lock().expect("current") = Some(path.clone());
+        let dir = self.conn.dir.lock().expect("dir").clone();
         let root = match (self.state.collab.root(), dir) {
             (Some(r), Some(d)) => format!(
                 " (paths start in {}; a leading / is the server root, {})",
@@ -798,7 +1038,8 @@ impl Notebooks {
             Some((nb, changes)) => {
                 // The mark is this connection's now, so its own edits
                 // move it (as after `ganymede mcp` starts a new session).
-                self.tokens
+                self.conn
+                    .tokens
                     .lock()
                     .expect("tokens")
                     .insert(path.clone(), since.clone());
@@ -821,7 +1062,6 @@ impl Notebooks {
     async fn cell_run(
         &self,
         Parameters(a): Parameters<RunArgs>,
-        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         self.can_execute()?;
         let path = self.path(a.path)?;
@@ -833,7 +1073,7 @@ impl Notebooks {
         self.can_edit()?;
         let id = new_id();
         let drop = a.keep_outputs == Some(false);
-        let mut metadata = provenance(&context.peer, "executed");
+        let mut metadata = self.provenance("executed");
         if drop {
             // Marked before it runs, so a failed run leaves it marked.
             metadata["ganymede"]["outputs"] = json!("dropped");
@@ -853,7 +1093,6 @@ impl Notebooks {
     async fn cell_add(
         &self,
         Parameters(a): Parameters<AddArgs>,
-        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         self.can_edit()?;
         let path = self.path(a.path)?;
@@ -862,7 +1101,7 @@ impl Notebooks {
             Some(AddMode::Recorded) => "recorded",
             _ => "note",
         };
-        let mut metadata = provenance(&context.peer, mode);
+        let mut metadata = self.provenance(mode);
         let cell_type = match a.cell_type.unwrap_or(CellKind::Markdown) {
             CellKind::Code => "code",
             CellKind::Markdown => "markdown",
@@ -917,7 +1156,13 @@ impl Notebooks {
             }
             None => {
                 // Only notebooks in this connection's folder.
-                let dir = self.dir.lock().expect("dir").clone().unwrap_or_default();
+                let dir = self
+                    .conn
+                    .dir
+                    .lock()
+                    .expect("dir")
+                    .clone()
+                    .unwrap_or_default();
                 let mut rooms = Vec::new();
                 for id in self.state.collab.notebook_rooms() {
                     let file = id.trim_start_matches("json:notebook:").to_string();
@@ -1026,7 +1271,6 @@ impl Notebooks {
     async fn cell_edit(
         &self,
         Parameters(a): Parameters<EditArgs>,
-        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         self.can_edit()?;
         let run = a.run.unwrap_or(false);
@@ -1034,7 +1278,7 @@ impl Notebooks {
             self.can_execute()?;
         }
         let path = self.path(a.path)?;
-        let by = client_name(&context.peer);
+        let by = self.client_name();
         let id = a.id.clone();
         let source = a.source;
         let found = self
@@ -1556,7 +1800,7 @@ impl Notebooks {
             found.total,
             found.matched,
             found.searched,
-            if self.dir.lock().expect("dir").is_some() {
+            if self.conn.dir.lock().expect("dir").is_some() {
                 self.show(&dir)
             } else if dir.is_empty() {
                 "the root".to_string()
@@ -1694,16 +1938,20 @@ impl ServerHandler for Notebooks {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let (bound, key) = self.bind_client(&context, true)?;
         let reads = matches!(request.name.as_ref(), "notebook_read" | "notebook_open");
-        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        let mut r = self.tool_router.call(tcc).await?;
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(&bound, request, context);
+        let mut r = bound.tool_router.call(tcc).await?;
         if !reads {
             if let CallToolResponse::Complete(res) = &mut r {
-                let lines = self.changed_lines().await;
+                let lines = bound.changed_lines().await;
                 if !lines.is_empty() {
                     res.content.push(ContentBlock::text(lines));
                 }
             }
+        }
+        if let Some(key) = key {
+            bound.touch_key(key);
         }
         Ok(r)
     }
@@ -1731,22 +1979,26 @@ impl ServerHandler for Notebooks {
         let dir = raw
             .map(ganymede_contents::normalize_api_path)
             .filter(|d| !d.is_empty());
-        *self.dir.lock().expect("dir") = dir;
+        self.session.store(true, Ordering::Release);
+        *self.conn.dir.lock().expect("dir") = dir;
         context.peer.set_peer_info(request.clone());
         let name = ganymede_documents::clean_name(&request.client_info.name);
         if !name.is_empty() {
-            *self.client.lock().expect("client") = name;
+            *self.conn.client.lock().expect("client") = name;
         }
         self.negotiate_initialize(&request)
     }
 
-    /// Direct HTTP `/mcp` supports revisions with an `initialize` handshake
-    /// (`<= 2025-11-25`) so every connection keeps session state (#937).
-    /// Direct `2026-07-28` requests that skip `server/discover` are rejected
-    /// with `UNSUPPORTED_PROTOCOL_VERSION` rather than served statelessly.
-    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
-        Cow::Borrowed(ProtocolVersion::known_up_to(
-            &ProtocolVersion::LATEST_WITH_INITIALIZE,
+    async fn discover(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<DiscoverResult, McpError> {
+        // Validate any client id / folder metadata and record it when
+        // supplied, without allocating empty state for plain probes.
+        let _bound = self.bind_client_for_discover(&context)?;
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
         ))
     }
 
@@ -1771,16 +2023,18 @@ impl ServerHandler for Notebooks {
     async fn list_skills(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, McpError> {
+        let _ = self.bind_client(&context, false);
         Ok(ListSkillsResult::with_all_items(skills::list()))
     }
 
     async fn get_skill(
         &self,
         request: GetSkillRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<GetSkillResult, McpError> {
+        let _ = self.bind_client(&context, false);
         skills::get(&request.uri)
             .map(GetSkillResult::new)
             .ok_or_else(|| McpError::invalid_params(format!("no skill at {}", request.uri), None))
@@ -1789,14 +2043,15 @@ impl ServerHandler for Notebooks {
     async fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        let current = self.current.lock().expect("current").clone();
+        let (bound, _) = self.bind_client(&context, false)?;
+        let current = bound.conn.current.lock().expect("current").clone();
         let resources = current
             .into_iter()
             .map(|p| {
                 // Named as this connection's tools name the notebook.
-                let shown = self.show(&p);
+                let shown = bound.show(&p);
                 Resource::new(format!("notebook://{shown}"), shown).with_mime_type("text/markdown")
             })
             .collect();
@@ -1806,9 +2061,10 @@ impl ServerHandler for Notebooks {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         if request.uri.starts_with(skills::SCHEME) {
+            let _ = self.bind_client(&context, false);
             let (mime, text) = skills::file(&request.uri).ok_or_else(|| {
                 McpError::resource_not_found(format!("no such skill file: {}", request.uri), None)
             })?;
@@ -1819,6 +2075,7 @@ impl ServerHandler for Notebooks {
             .with_mime_type(mime)])
             .into());
         }
+        let (bound, key) = self.bind_client(&context, true)?;
         let Some(path) = request.uri.strip_prefix("notebook://") else {
             return Err(McpError::resource_not_found(
                 format!("not a notebook:// or skill:// URI: {}", request.uri),
@@ -1827,16 +2084,19 @@ impl ServerHandler for Notebooks {
         };
         // From this connection's directory, as the tools' paths; they are
         // normalized, so one file is one room.
-        let path = self.resolve(path);
+        let path = bound.resolve(path);
         if !path.ends_with(".ipynb") {
             return Err(McpError::resource_not_found(
-                format!("not a notebook: {}", self.show(&path)),
+                format!("not a notebook: {}", bound.show(&path)),
                 None,
             ));
         }
-        let nb = self.notebook(&path).await?;
+        let nb = bound.notebook(&path).await?;
+        if let Some(key) = key {
+            bound.touch_key(key);
+        }
         Ok(ReadResourceResult::new(vec![ResourceContents::text(
-            self.render(&nb, true),
+            bound.render(&nb, true),
             request.uri.clone(),
         )])
         .into())
@@ -1905,14 +2165,6 @@ fn ran_clean(nb: &Notebook) -> bool {
         last += 1;
     }
     true
-}
-
-/// Client name for provenance.
-fn client_name(peer: &Peer<RoleServer>) -> String {
-    peer.peer_info()
-        .map(|i| ganymede_documents::clean_name(&i.client_info.name))
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "agent".into())
 }
 
 /// Move read mark `token` past the runs of cells `ids` in notebook
@@ -1989,10 +2241,6 @@ fn recorded_markdown<T: ReadTxn>(txn: &T, cell: &MapRef) -> bool {
     field("cell_type") == "markdown" && field("metadata")["ganymede"]["agent"]["mode"] == "recorded"
 }
 
-fn provenance(peer: &Peer<RoleServer>, mode: &str) -> Value {
-    json!({"ganymede": {"agent": {"by": client_name(peer), "mode": mode, "at": now()}}})
-}
-
 /// Mark a new cell's code collapsed, where JupyterLab keeps it
 /// (`metadata.jupyter.source_hidden`), so JupyterLab, VS Code and the
 /// apps show it folded.
@@ -2053,7 +2301,183 @@ fn with_note(mut result: CallToolResult, note: &str) -> CallToolResult {
 
 pub use crate::room_ops::HISTORY_LIMIT;
 
+/// Parsed client identity and connection-directory metadata from a
+/// sessionless (`2026-07-28`) HTTP request.
+struct RequestClientMeta {
+    explicit_id: Option<String>,
+    dir_update: Option<Option<String>>,
+    client_info: Option<Implementation>,
+}
+
+fn parse_request_client_meta(
+    context: &RequestContext<RoleServer>,
+    parts: &axum::http::request::Parts,
+) -> Result<RequestClientMeta, McpError> {
+    let explicit_id = if let Some(v) = context.meta.get(CLIENT_META) {
+        let s = v
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| err(format!("{CLIENT_META} must be a non-empty string")))?;
+        Some(s.to_string())
+    } else if let Some(hv) = parts.headers.get(CLIENT_HEADER) {
+        let s = hv
+            .to_str()
+            .map_err(|_| err(format!("{CLIENT_HEADER} must be valid UTF-8")))?
+            .trim();
+        if s.is_empty() {
+            return Err(err(format!("{CLIENT_HEADER} must not be empty")));
+        }
+        Some(s.to_string())
+    } else {
+        None
+    };
+
+    let dir_update = if let Some(v) = context.meta.get(DIR_META) {
+        let raw = v
+            .as_str()
+            .ok_or_else(|| err(format!("{DIR_META} must be a string")))?;
+        if !valid_dir(raw) {
+            return Err(err(format!(
+                "{DIR_META} must be a folder under the server root, without `..` or `\\`: {raw:?}"
+            )));
+        }
+        Some(Some(ganymede_contents::normalize_api_path(raw)).filter(|d| !d.is_empty()))
+    } else if let Some(hv) = parts.headers.get(DIR_HEADER) {
+        let raw = hv
+            .to_str()
+            .map_err(|_| err(format!("{DIR_HEADER} must be valid UTF-8")))?;
+        if !valid_dir(raw) {
+            return Err(err(format!(
+                "{DIR_HEADER} must be a folder under the server root, without `..` or `\\`: {raw:?}"
+            )));
+        }
+        Some(Some(ganymede_contents::normalize_api_path(raw)).filter(|d| !d.is_empty()))
+    } else {
+        None
+    };
+
+    Ok(RequestClientMeta {
+        explicit_id,
+        dir_update,
+        client_info: context.meta.client_info(),
+    })
+}
+
 impl Notebooks {
+    /// For sessionless (`2026-07-28`) HTTP requests, resolves the caller's
+    /// shared [`ClientState`] from `clients`, updates `client` / `dir` from
+    /// request metadata, and returns a cheap clone bound to that state.
+    /// Legacy sessions (`initialize` + `Mcp-Session-Id`) and non-HTTP
+    /// handlers keep their own `self.conn`.
+    fn bind_client(
+        &self,
+        context: &RequestContext<RoleServer>,
+        create: bool,
+    ) -> Result<(Self, Option<ClientKey>), McpError> {
+        if self.session.load(Ordering::Acquire) {
+            return Ok((self.clone(), None));
+        }
+        let Some(clients) = &self.clients else {
+            return Ok((self.clone(), None));
+        };
+        let Some(parts) = context.extensions.get::<axum::http::request::Parts>() else {
+            return Ok((self.clone(), None));
+        };
+        let parsed = parse_request_client_meta(context, parts)?;
+        let principal = parts
+            .extensions
+            .get::<AuthPrincipal>()
+            .unwrap_or(&AuthPrincipal::Anonymous);
+        let key = ClientKey::derive(
+            principal,
+            parsed.explicit_id.as_deref(),
+            parsed.client_info.as_ref(),
+        );
+        self.bind_key(clients, key, parsed, create)
+    }
+
+    /// Variant of [`Self::bind_client`] for `server/discover`: validates
+    /// metadata and only allocates a new entry when the request carries a
+    /// connection folder (`ganymede/dir` / `X-Ganymede-Dir`) or an explicit
+    /// client id (`ganymede/client` / `X-Ganymede-Client`).
+    fn bind_client_for_discover(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(Self, Option<ClientKey>), McpError> {
+        if self.session.load(Ordering::Acquire) {
+            return Ok((self.clone(), None));
+        }
+        let Some(clients) = &self.clients else {
+            return Ok((self.clone(), None));
+        };
+        let Some(parts) = context.extensions.get::<axum::http::request::Parts>() else {
+            return Ok((self.clone(), None));
+        };
+        let parsed = parse_request_client_meta(context, parts)?;
+        let create = parsed.dir_update.is_some() || parsed.explicit_id.is_some();
+        let principal = parts
+            .extensions
+            .get::<AuthPrincipal>()
+            .unwrap_or(&AuthPrincipal::Anonymous);
+        let key = ClientKey::derive(
+            principal,
+            parsed.explicit_id.as_deref(),
+            parsed.client_info.as_ref(),
+        );
+        self.bind_key(clients, key, parsed, create)
+    }
+
+    fn bind_key(
+        &self,
+        clients: &Arc<Mutex<Clients>>,
+        key: ClientKey,
+        parsed: RequestClientMeta,
+        create: bool,
+    ) -> Result<(Self, Option<ClientKey>), McpError> {
+        let now = tokio::time::Instant::now();
+        let conn = if create {
+            let (conn, evicted) = clients.lock().expect("clients").get_or_create(key, now);
+            drop(evicted);
+            conn
+        } else {
+            let (existing, expired) = clients.lock().expect("clients").touch_existing(key, now);
+            drop(expired);
+            let Some(conn) = existing else {
+                return Ok((self.clone(), None));
+            };
+            conn
+        };
+        if let Some(info) = parsed.client_info {
+            let name = ganymede_documents::clean_name(&info.name);
+            if !name.is_empty() {
+                *conn.client.lock().expect("client") = name;
+            }
+        }
+        if let Some(dir) = parsed.dir_update {
+            *conn.dir.lock().expect("dir") = dir;
+        }
+        let mut bound = self.clone();
+        bound.conn = conn;
+        Ok((bound, Some(key)))
+    }
+
+    /// Refreshes `last_used` for `key` after a request finishes so long-running
+    /// tools (e.g. `cell_run`) start their idle clock at completion.
+    fn touch_key(&self, key: ClientKey) {
+        if let Some(clients) = &self.clients {
+            let (_, expired) = clients
+                .lock()
+                .expect("clients")
+                .touch_existing(key, tokio::time::Instant::now());
+            drop(expired);
+        }
+    }
+
+    fn provenance(&self, mode: &str) -> Value {
+        json!({"ganymede": {"agent": {"by": self.client_name(), "mode": mode, "at": now()}}})
+    }
+
     fn can_edit(&self) -> Result<(), McpError> {
         if self.opts.read_only {
             return Err(err("this server is read-only"));
@@ -2070,18 +2494,19 @@ impl Notebooks {
 
     /// `path` from this connection, as an API path from the root.
     fn resolve(&self, path: &str) -> String {
-        resolve_from(self.dir.lock().expect("dir").as_deref(), path)
+        resolve_from(self.conn.dir.lock().expect("dir").as_deref(), path)
     }
 
     /// API path `path` as this connection sees it.
     fn show(&self, path: &str) -> String {
-        show_from(self.dir.lock().expect("dir").as_deref(), path)
+        show_from(self.conn.dir.lock().expect("dir").as_deref(), path)
     }
 
     fn path(&self, path: Option<String>) -> Result<String, McpError> {
         match path {
             Some(p) => Ok(self.resolve(&p)),
             None => self
+                .conn
                 .current
                 .lock()
                 .expect("current")
@@ -2101,6 +2526,7 @@ impl Notebooks {
             .await
             .map_err(|e| err(format!("cannot open {path}: {e}", path = self.show(path))))?;
         let held = self
+            .conn
             .holds
             .lock()
             .expect("holds")
@@ -2113,7 +2539,9 @@ impl Notebooks {
             {
                 // A hold made meanwhile by another call is replaced; it
                 // leaves the room as this one joins it.
-                self.holds.lock().expect("holds").insert(room_id.clone(), h);
+                let mut holds = self.conn.holds.lock().expect("holds");
+                holds.retain(|_, h| h.is_live());
+                holds.insert(room_id.clone(), h);
             }
         }
         // The same room as the hold, even if the file moves meanwhile:
@@ -2125,7 +2553,7 @@ impl Notebooks {
 
     /// The name this connection's client gave.
     fn client_name(&self) -> String {
-        self.client.lock().expect("client").clone()
+        self.conn.client.lock().expect("client").clone()
     }
 
     /// `f` in the notebook's room if this connection holds it open now;
@@ -2139,6 +2567,7 @@ impl Notebooks {
             .await
             .ok()?;
         let held = self
+            .conn
             .holds
             .lock()
             .expect("holds")
@@ -2160,6 +2589,7 @@ impl Notebooks {
     /// The notebook, and this connection's read mark moved to it.
     async fn read_marked(&self, path: &str) -> Result<(Notebook, String), McpError> {
         let token = self
+            .conn
             .tokens
             .lock()
             .expect("tokens")
@@ -2190,6 +2620,7 @@ impl Notebooks {
     /// that takes it in. The marks don't move.
     async fn changed_lines(&self) -> String {
         let tokens: Vec<(String, String)> = self
+            .conn
             .tokens
             .lock()
             .expect("tokens")
@@ -2357,7 +2788,7 @@ impl Notebooks {
         also: Option<String>,
         f: impl FnOnce(&mut Room) -> (R, Effects) + Send + 'static,
     ) -> Result<R, McpError> {
-        let own = self.tokens.lock().expect("tokens").get(path).cloned();
+        let own = self.conn.tokens.lock().expect("tokens").get(path).cloned();
         let mut tokens: Vec<String> = own.iter().cloned().collect();
         tokens.extend(also.filter(|t| !tokens.contains(t)));
         let (marks, p) = (self.marks.clone(), path.to_string());
@@ -2492,7 +2923,8 @@ impl Notebooks {
         let Ok(id) = notebook_room_id(&self.state.collab, &self.state.contents, path).await else {
             return false;
         };
-        self.holds
+        self.conn
+            .holds
             .lock()
             .expect("holds")
             .get(&id)
@@ -2503,7 +2935,7 @@ impl Notebooks {
     /// room as the hold drops).
     async fn release_hold(&self, path: &str) {
         if let Ok(id) = notebook_room_id(&self.state.collab, &self.state.contents, path).await {
-            self.holds.lock().expect("holds").remove(&id);
+            self.conn.holds.lock().expect("holds").remove(&id);
         }
     }
 
@@ -2889,7 +3321,7 @@ impl Notebooks {
         path: &str,
         ids: Vec<String>,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let token = self.tokens.lock().expect("tokens").get(path).cloned();
+        let token = self.conn.tokens.lock().expect("tokens").get(path).cloned();
         let (state, marks, path) = (self.state.clone(), self.marks.clone(), path.to_string());
         async move {
             if let Some(token) = token {
@@ -2903,7 +3335,7 @@ impl Notebooks {
     /// as someone else's. Cells still queued when a run timed out are
     /// taken in when they finish ([`Notebooks::own_runs_late`]).
     async fn own_runs(&self, path: &str, ids: Vec<String>) {
-        let Some(token) = self.tokens.lock().expect("tokens").get(path).cloned() else {
+        let Some(token) = self.conn.tokens.lock().expect("tokens").get(path).cloned() else {
             return;
         };
         adopt_own_runs(
@@ -3790,6 +4222,112 @@ mod tests {
         for bad in ["..", "../x", "Users/../..", "a/..", "a\\b", "C:\\Users"] {
             assert!(!valid_dir(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn client_key_isolates_principal_explicit_id_and_client_info() {
+        let a1 = Implementation::new("alpha", "1.0");
+        let a2 = Implementation::new("alpha", "2.0");
+        let b1 = Implementation::new("beta", "1.0");
+        let blank = Implementation::new("   ", "1.0");
+
+        // Same principal + clientInfo -> same key.
+        assert_eq!(
+            ClientKey::derive(&AuthPrincipal::ServerToken, None, Some(&a1)),
+            ClientKey::derive(&AuthPrincipal::ServerToken, None, Some(&a1)),
+        );
+        // Different principals -> distinct keys even with identical explicit id or clientInfo.
+        let principals = [
+            AuthPrincipal::McpToken,
+            AuthPrincipal::ServerToken,
+            AuthPrincipal::Cookie([1u8; 32]),
+            AuthPrincipal::Cookie([2u8; 32]),
+            AuthPrincipal::Anonymous,
+        ];
+        for (i, p1) in principals.iter().enumerate() {
+            for p2 in &principals[i + 1..] {
+                assert_ne!(
+                    ClientKey::derive(p1, Some("shared"), Some(&a1)),
+                    ClientKey::derive(p2, Some("shared"), Some(&a1)),
+                );
+                assert_ne!(
+                    ClientKey::derive(p1, None, Some(&a1)),
+                    ClientKey::derive(p2, None, Some(&a1)),
+                );
+            }
+        }
+        // Distinct clientInfo name or version -> distinct keys.
+        assert_ne!(
+            ClientKey::derive(&AuthPrincipal::ServerToken, None, Some(&a1)),
+            ClientKey::derive(&AuthPrincipal::ServerToken, None, Some(&b1)),
+        );
+        assert_ne!(
+            ClientKey::derive(&AuthPrincipal::ServerToken, None, Some(&a1)),
+            ClientKey::derive(&AuthPrincipal::ServerToken, None, Some(&a2)),
+        );
+        // Distinct explicit ids -> distinct keys even with identical clientInfo.
+        assert_ne!(
+            ClientKey::derive(&AuthPrincipal::ServerToken, Some("w1"), Some(&a1)),
+            ClientKey::derive(&AuthPrincipal::ServerToken, Some("w2"), Some(&a1)),
+        );
+        // Explicit id stays stable whether or not clientInfo is repeated.
+        assert_eq!(
+            ClientKey::derive(&AuthPrincipal::ServerToken, Some("w1"), Some(&a1)),
+            ClientKey::derive(&AuthPrincipal::ServerToken, Some("w1"), None),
+        );
+        // Blank clientInfo name falls back to the default key.
+        assert_eq!(
+            ClientKey::derive(&AuthPrincipal::ServerToken, None, Some(&blank)),
+            ClientKey::derive(&AuthPrincipal::ServerToken, None, None),
+        );
+    }
+
+    #[test]
+    fn clients_store_evicts_expired_and_lru_preferring_empty() {
+        let ttl = Duration::from_secs(60);
+        let mut store = Clients::new(2, ttl);
+        let t0 = tokio::time::Instant::now();
+        let k1 = ClientKey::derive(&AuthPrincipal::ServerToken, Some("c1"), None);
+        let k2 = ClientKey::derive(&AuthPrincipal::ServerToken, Some("c2"), None);
+        let k3 = ClientKey::derive(&AuthPrincipal::ServerToken, Some("c3"), None);
+
+        // c1 holds an active open notebook; c2 is empty (e.g. a probe).
+        let (s1, evicted) = store.get_or_create(k1, t0);
+        assert!(evicted.is_empty());
+        *s1.current.lock().unwrap() = Some("a.ipynb".into());
+
+        let (s2, evicted) = store.get_or_create(k2, t0 + Duration::from_secs(1));
+        assert!(evicted.is_empty());
+        assert!(s2.is_idle_empty());
+
+        // Even though c1 is older than c2, c3 prefers evicting empty c2 over active c1.
+        let (s3, evicted) = store.get_or_create(k3, t0 + Duration::from_secs(2));
+        assert_eq!(evicted.len(), 1);
+        assert!(Arc::ptr_eq(&evicted[0], &s2));
+        *s3.current.lock().unwrap() = Some("c.ipynb".into());
+
+        // c1 is still alive; touching it refreshes its recency.
+        let (touched, expired) = store.touch_existing(k1, t0 + Duration::from_secs(3));
+        assert!(expired.is_none());
+        assert!(Arc::ptr_eq(&touched.unwrap(), &s1));
+
+        // Now both c1 and c3 are active; inserting c2 again evicts LRU (c3).
+        let (s2_new, evicted) = store.get_or_create(k2, t0 + Duration::from_secs(4));
+        assert_eq!(evicted.len(), 1);
+        assert!(Arc::ptr_eq(&evicted[0], &s3));
+        assert!(!Arc::ptr_eq(&s2_new, &s2));
+
+        // Advancing past TTL expires remaining entries on sweep or lookup.
+        let (s1_fresh, evicted) = store.get_or_create(k1, t0 + Duration::from_secs(100));
+        assert!(!Arc::ptr_eq(&s1_fresh, &s1));
+        assert!(evicted.iter().any(|e| Arc::ptr_eq(e, &s1)));
+        assert!(s1_fresh.current.lock().unwrap().is_none());
+
+        let swept = store.sweep_expired(t0 + Duration::from_secs(200));
+        assert_eq!(swept.len(), 2);
+        assert!(swept.iter().any(|e| Arc::ptr_eq(e, &s1_fresh)));
+        assert!(swept.iter().any(|e| Arc::ptr_eq(e, &s2_new)));
+        assert!(store.entries.is_empty());
     }
 
     #[test]

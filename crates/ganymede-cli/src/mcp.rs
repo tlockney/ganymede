@@ -1086,12 +1086,13 @@ fn post(
         session.lock().expect("session").init = Some(msg.clone());
     } else if inline {
         // A client that skips `initialize` (Claude Code on 2026-07-28)
-        // gets the session its messages need from one made up of what
-        // they say about it. It is kept as the client's `initialize`, so
-        // a session the server ends is replaced the same way. The server
-        // only serves revisions with an `initialize` handshake on `/mcp`,
-        // so the message goes on in the session without the inline keys,
-        // in the session's version.
+        // gets a stateful `initialize` session on `/mcp` from one made up
+        // of what its messages say about it, so each stdio process gets
+        // its own session id and ends it cleanly on `DELETE /mcp` when
+        // stdin closes. It is kept as the client's `initialize`, so a
+        // session the server ends is replaced the same way, and the
+        // message goes on in the session without the inline keys, in the
+        // session's version.
         let has_session = {
             let mut s = session.lock().expect("session");
             if s.id.is_none() {
@@ -1169,9 +1170,9 @@ const DISCOVER_VERSIONS: &[&str] = &[
 
 /// Answers `server/discover` on stdio by starting (or reusing) a stateful
 /// `initialize` session on `/mcp` and shaping its `InitializeResult` as a
-/// `2026-07-28` `DiscoverResult` (#937). Direct `/mcp` HTTP endpoints don't
-/// offer `2026-07-28`, so the proxy bridges the handshake here while
-/// keeping stateful sessions and MCP skills over stdio.
+/// `2026-07-28` `DiscoverResult` (#937). Bridging to a session here gives
+/// each stdio process its own `Mcp-Session-Id` (and clean teardown on
+/// `DELETE /mcp`) while keeping `2026-07-28` and MCP skills over stdio.
 fn discover(
     agent: &ureq::Agent,
     ep: &Endpoint,

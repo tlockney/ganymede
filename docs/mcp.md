@@ -196,15 +196,32 @@ the conventions load as `ganymede:journal` and the page style as
 `ganymede:page-style`, with no plugin installed. They are the plugin's own
 files, built into `ganymede`, so the two never differ.
 
+> [!NOTE]
+> **Unreleased.** Direct HTTP `2026-07-28` state and MCP skills on `/mcp`
+> are available only from a build of `main` (HEAD), not in the latest
+> release.
+
 Claude Code opens a server with `server/discover` (protocol `2026-07-28`)
 and no `initialize`, and asks for skills only on such a connection.
 `ganymede mcp` answers `server/discover` by starting a stateful
-`initialize` session on the server for the messages that follow, so the
-notebook the agent opened stays open, and relative paths and the agent's
-name work as for any client. On `ganymede serve --mcp`, `/mcp` itself
-refuses `server/discover` and does not offer `2026-07-28`, so direct HTTP
-clients fall back to `initialize` and get stateful sessions rather than
-stateless per-request answers (and do not load skills over `server/discover`).
+`initialize` session on the server for the messages that follow, so each
+stdio process gets its own session and ends it when closed.
+
+`ganymede serve --mcp` serves `server/discover` (protocol `2026-07-28`)
+and the skills on `/mcp` directly as well. Because `2026-07-28` has no
+`Mcp-Session-Id` sessions, the server keeps per-client state (the open
+notebook, room holds, read marks, client name and connection folder)
+scoped to the authenticated credential (`mcp_token`, the server token, or
+the login cookie) and keyed by `X-Ganymede-Client` (or
+`_meta["ganymede/client"]`), else the client's
+`io.modelcontextprotocol/clientInfo` name and version. Two instances of
+the same direct HTTP client sharing a server and token can pass distinct
+`X-Ganymede-Client` headers (and optionally `X-Ganymede-Dir` or
+`_meta["ganymede/dir"]` for their working folder) to keep their open
+notebooks and read marks separate. Idle `2026-07-28` client state
+expires after an hour, releasing its room holds, matching legacy
+sessions. Legacy clients that use `initialize` and `Mcp-Session-Id`
+continue to work unchanged.
 
 The plugin turns the skills off with `GANYMEDE_MCP_SKILLS=off` (`off`,
 `0`, `false` or `no`) in its server's settings, because it ships them
