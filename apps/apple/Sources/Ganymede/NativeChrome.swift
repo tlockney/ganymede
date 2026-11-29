@@ -1006,6 +1006,8 @@ struct KernelPicker: View {
     var place: Place = .thisDevice
     var header: HeaderStatus?
     @State private var shown = false
+    @State private var popover = KernelPopoverPresenter()
+    @State private var model = KernelPopoverModel()
 
     /// The widest state word, whose width the state part holds: a chip
     /// that grows with "Running" and shrinks to "Idle" would shift every
@@ -1015,9 +1017,16 @@ struct KernelPicker: View {
 
     var body: some View {
         Button {
-            shown.toggle()
+            if shown {
+                popover.close()
+            } else {
+                syncModel()
+                popover.show(model: model) { shown = false }
+                shown = true
+            }
         } label: {
             chip
+                .background(KernelPopoverAnchorReader { popover.anchorView = $0 })
         }
         .help(header?.full ?? page.state.kernelVersionLine ?? "The notebook's kernel")
         .accessibilityLabel(chipText)
@@ -1029,9 +1038,20 @@ struct KernelPicker: View {
         .accessibilityValue(dotLabel ?? "")
         .accessibilityIdentifier("kernel-chip")
         .disabled(!page.state.hasNotebook)
-        .popover(isPresented: $shown, arrowEdge: .bottom) {
-            KernelPopover(page: page, panel: panel, place: place, header: header) { shown = false }
+        .onChange(of: page.state.hasNotebook) { _, hasNotebook in
+            if !hasNotebook { popover.close() }
         }
+        .onChange(of: header) { _, _ in syncModel() }
+        .onChange(of: place) { _, _ in syncModel() }
+        .onChange(of: ObjectIdentifier(page)) { _, _ in syncModel() }
+        .onDisappear { popover.close() }
+    }
+
+    private func syncModel() {
+        model.page = page
+        model.panel = panel
+        model.place = place
+        model.header = header
     }
 
     /// The mark, the words, then a chevron that says the button opens the
@@ -1101,6 +1121,171 @@ struct KernelPicker: View {
     private var markKind: HeaderStatus.ChipKind {
         if page.state.kernelMissing { return .missing }
         return header?.chipKind ?? .stopped
+    }
+}
+
+@MainActor
+@Observable
+private final class KernelPopoverModel {
+    var page: PageModel?
+    var panel: PanelController?
+    var place: Place = .thisDevice
+    var header: HeaderStatus?
+}
+
+private final class KeyablePopoverPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+/// Hosts `KernelPopover` in a borderless child `NSPanel` so it stays open
+/// across toolbar status changes and appears in `NSApp.accessibilityWindows()`
+/// across all macOS releases (#892, #919).
+@MainActor
+private final class KernelPopoverPresenter {
+    weak var anchorView: NSView?
+    private var panel: KeyablePopoverPanel?
+    private var monitor: Any?
+    private var closeObserver: NSObjectProtocol?
+    private var onClose: (() -> Void)?
+
+    func show(model: KernelPopoverModel, onClose: @escaping () -> Void) {
+        close()
+        guard let anchor = anchorView, let parent = anchor.window else { return }
+        self.onClose = onClose
+
+        let root = KernelPopoverHost(model: model) { [weak self] in
+            self?.close()
+        }
+        .uitestEnvironment()
+
+        let hostingController = NSHostingController(rootView: root)
+        hostingController.sizingOptions = .preferredContentSize
+        let size = hostingController.view.fittingSize
+        let width = max(260, size.width)
+        let height = max(120, size.height)
+
+        let anchorRect = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let visible = (parent.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
+        let originX = min(max(anchorRect.midX - width / 2, visible.minX + 8), visible.maxX - width - 8)
+        let originY = max(anchorRect.minY - height - 6, visible.minY + 8)
+
+        let panel = KeyablePopoverPanel(
+            contentRect: NSRect(x: originX, y: originY, width: width, height: height),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isMovable = false
+        panel.isReleasedWhenClosed = false
+        panel.contentViewController = hostingController
+        self.panel = panel
+
+        parent.addChildWindow(panel, ordered: .above)
+        panel.makeKeyAndOrderFront(nil)
+
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: parent,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.close() }
+        }
+
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel else { return event }
+                if event.type == .keyDown, event.keyCode == 53 {
+                    self.close()
+                    return nil
+                }
+                if event.type == .leftMouseDown || event.type == .rightMouseDown {
+                    if event.window === panel {
+                        return event
+                    }
+                    if let anchor = self.anchorView, event.window === anchor.window {
+                        let pt = anchor.convert(event.locationInWindow, from: nil)
+                        if anchor.bounds.contains(pt) {
+                            return event
+                        }
+                    }
+                    self.close()
+                }
+                return event
+            }
+        }
+    }
+
+    func close() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        if let closeObserver {
+            NotificationCenter.default.removeObserver(closeObserver)
+            self.closeObserver = nil
+        }
+        if let panel {
+            panel.parent?.removeChildWindow(panel)
+            panel.contentViewController = nil
+            panel.orderOut(nil)
+            panel.close()
+            self.panel = nil
+        }
+        let callback = onClose
+        onClose = nil
+        callback?()
+    }
+}
+
+private struct KernelPopoverAnchorReader: NSViewRepresentable {
+    let onView: (NSView) -> Void
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.onView = onView
+        return view
+    }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.onView = onView
+        onView(nsView)
+    }
+
+    final class AnchorView: NSView {
+        var onView: ((NSView) -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onView?(self)
+        }
+    }
+}
+
+private struct KernelPopoverHost: View {
+    var model: KernelPopoverModel
+    let dismiss: () -> Void
+
+    var body: some View {
+        Group {
+            if let page = model.page {
+                KernelPopover(
+                    page: page,
+                    panel: model.panel,
+                    place: model.place,
+                    header: model.header,
+                    dismiss: dismiss
+                )
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.primary.opacity(0.12))
+        )
     }
 }
 

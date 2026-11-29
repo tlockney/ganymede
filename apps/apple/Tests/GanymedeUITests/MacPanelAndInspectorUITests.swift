@@ -24,7 +24,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
             ]
         )
 
-        launchApp(openPath: "log-test.ipynb", windowSize: "1200x820")
+        launchApp(openPath: "log-test.ipynb", windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
 
         let panel = element("bottom-panel")
@@ -47,12 +47,12 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
 
         // ⌃` hides it, relaunching with --uitest-keep-state remembers the resized height (#248).
         app.typeKey("`", modifierFlags: .control)
-        waitUntil(timeout: 5) { !panel.isHittable }
+        waitUntil(timeout: 5) { !panel.exists || !panel.isHittable }
         app.typeKey("`", modifierFlags: .control)
         waitFor(panel, timeout: 5)
 
         app.terminate()
-        launchApp(openPath: "log-test.ipynb", windowSize: "1200x820", keepState: true)
+        launchApp(openPath: "log-test.ipynb", windowSize: "1000x700", keepState: true)
         waitForNotebookOpen(timeout: 30)
         waitFor(panel, timeout: 10)
         XCTAssertLessThan(abs(panel.frame.height - resizedHeight), 25)
@@ -97,7 +97,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
             ]
         )
 
-        launchApp(openPath: "inspect.ipynb", windowSize: "1200x820")
+        launchApp(openPath: "inspect.ipynb", windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
 
         let inspectorToggle = element("inspector-toggle")

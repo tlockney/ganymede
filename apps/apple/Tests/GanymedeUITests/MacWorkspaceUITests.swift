@@ -11,7 +11,7 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         try writeNotebook(relativePath: "beta.ipynb", cells: [codeCell("console.log('beta-ready');")])
         try writeTextFile(relativePath: "notes.txt", contents: "hello from text editor")
 
-        launchApp(openPath: "alpha.ipynb", windowSize: "1200x800")
+        launchApp(openPath: "alpha.ipynb", windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
         waitFor(element("workspace-tab-strip"), timeout: 10)
         XCTAssertEqual(elements("workspace-tab").count, 1)
@@ -79,7 +79,7 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
             cells: [codeCell("await new Promise(r => setTimeout(r, 15000));\nconsole.log('done-wait');")]
         )
 
-        launchApp(openPath: "slow.ipynb", windowSize: "1200x800")
+        launchApp(openPath: "slow.ipynb", windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
 
         let runButton = element("run-button")
@@ -140,7 +140,7 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         let first = try writeNotebook(relativePath: "first.ipynb", cells: [codeCell("console.log('first-doc');")])
         let second = try writeNotebook(relativePath: "second.ipynb", cells: [codeCell("console.log('second-doc');")])
 
-        launchApp(openPath: first.lastPathComponent, windowSize: "1200x800")
+        launchApp(openPath: first.lastPathComponent, windowSize: "1000x700")
         waitForNotebookOpen(timeout: 30)
         waitForTextInWebView("first-doc", timeout: 25)
 

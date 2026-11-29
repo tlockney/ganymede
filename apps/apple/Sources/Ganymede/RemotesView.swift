@@ -301,6 +301,7 @@ struct RemoteEditor: View {
                         Toggle("Run kernels on this remote", isOn: $runsKernels)
                         Toggle("Show my name in this machine's notebooks", isOn: $sharesName)
                         Toggle("Let this machine's notebooks use this device", isOn: $usesDevice)
+                            .accessibilityIdentifier("remote-use-device-toggle")
                         Text(deviceFooter)
                             .font(.caption).foregroundStyle(.secondary)
                     }

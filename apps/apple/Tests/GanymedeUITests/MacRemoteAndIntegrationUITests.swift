@@ -159,7 +159,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             remoteURL: remoteURLString,
             remoteToken: remoteToken,
             remoteName: "Lab Server",
-            windowSize: "1200x820"
+            windowSize: "1000x700"
         )
         waitFor(element("folder-sidebar"), timeout: 25)
 
@@ -167,7 +167,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let placeMenu = element("place-menu")
         waitFor(placeMenu, timeout: 15)
         placeMenu.click()
-        let machineChoice = app.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
+        let machineChoice = placeMenu.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
         waitFor(machineChoice, timeout: 10)
         machineChoice.click()
 
@@ -187,9 +187,15 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         waitFor(element("bottom-panel"), timeout: 10)
         let newTermMenu = element("bottom-panel-new-terminal")
         waitFor(newTermMenu, timeout: 5)
-        newTermMenu.click()
-        XCTAssertTrue(app.menuItems["New Terminal"].waitForExistence(timeout: 5))
-        app.menuItems["New Terminal"].click()
+        let chevron = newTermMenu.menuButtons.firstMatch
+        if chevron.exists {
+            chevron.click()
+        } else {
+            newTermMenu.click()
+        }
+        let newTermItem = newTermMenu.menuItems["New Terminal"].firstMatch
+        XCTAssertTrue(newTermItem.waitForExistence(timeout: 5))
+        newTermItem.click()
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
         // Open Notebook Access sheet on the machine (#868).
@@ -229,19 +235,23 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         // Enable "Let this machine's notebooks use this device" in Settings > Remotes (#877),
         // open a NEW window on the machine, and verify alert + clipboard prompts.
         app.typeKey(",", modifierFlags: .command)
-        let settingsWin = app.windows["Settings"].firstMatch
+        let settingsWin = app.windows.matching(
+            NSPredicate(format: "identifier == 'com_apple_SwiftUI_Settings_window' OR title IN {'Settings', 'General', 'Remotes'}")
+        ).firstMatch
         waitFor(settingsWin, timeout: 10)
         settingsWin.toolbars.buttons["Remotes"].firstMatch.click()
         settingsWin.buttons["Edit"].firstMatch.click()
         let sheet = settingsWin.sheets.firstMatch
         waitFor(sheet, timeout: 5)
-        let deviceToggle = sheet.checkBoxes.containing(NSPredicate(format: "title CONTAINS 'use this device'")).firstMatch
+        let deviceToggle = sheet.descendants(matching: .any).matching(identifier: "remote-use-device-toggle").firstMatch
         waitFor(deviceToggle, timeout: 5)
         deviceToggle.click()
         sheet.buttons["Save"].firstMatch.click()
+        waitForDisappear(sheet, timeout: 5)
 
         // Also test SSH-only remote + menu bar later, or close Settings cleanly first.
         settingsWin.buttons[XCUIIdentifierCloseWindow].firstMatch.click()
+        waitForDisappear(settingsWin, timeout: 5)
 
         // Reopen a fresh machine tab/window via PlaceMenu so usesDevice applies (#877):
         // close the existing machine tab (or detached window) first so PlaceMenu opens
@@ -254,7 +264,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let placeMenuAfterClose = element("place-menu")
         waitFor(placeMenuAfterClose, timeout: 10)
         placeMenuAfterClose.click()
-        let newPlaceWin = app.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
+        let newPlaceWin = placeMenuAfterClose.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
         waitFor(newPlaceWin, timeout: 5)
         newPlaceWin.click()
 
@@ -266,7 +276,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         element("run-button").click()
 
         let deviceAlertText = app.descendants(matching: .any).containing(
-            NSPredicate(format: "label CONTAINS 'A cell on Lab Server asks to use this device'")
+            NSPredicate(format: "label CONTAINS 'A cell on Lab Server asks to use this device' OR value CONTAINS 'A cell on Lab Server asks to use this device'")
         ).firstMatch
         waitFor(deviceAlertText, timeout: 20)
         app.buttons["OK"].firstMatch.click()
@@ -275,7 +285,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         // Run second cell (clipboard.readText) and test Don't Allow prompt (#877).
         element("run-button").click()
         let clipPrompt = app.descendants(matching: .any).containing(
-            NSPredicate(format: "label CONTAINS 'asks to read your clipboard'")
+            NSPredicate(format: "label CONTAINS 'asks to read your clipboard' OR value CONTAINS 'asks to read your clipboard'")
         ).firstMatch
         waitFor(clipPrompt, timeout: 20)
         app.buttons["Don’t Allow"].firstMatch.click()
@@ -287,7 +297,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             remoteURL: remoteURLString,
             remoteToken: remoteToken,
             remoteName: "Lab Server",
-            windowSize: "1200x820"
+            windowSize: "1000x700"
         )
         waitFor(element("folder-sidebar"), timeout: 25)
 
@@ -295,12 +305,18 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let placeMenu = element("place-menu")
         waitFor(placeMenu, timeout: 15)
         placeMenu.click()
-        app.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch.click()
-        RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+        let machineChoice = placeMenu.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
+        waitFor(machineChoice, timeout: 10)
+        machineChoice.click()
+        waitUntil(timeout: 15) {
+            placeMenu.label.contains("Lab Server") || self.elements("workspace-tab").count >= 2
+        }
 
         // Remove the remote from Settings > Remotes so the open machine window has no active remote (#860).
         app.typeKey(",", modifierFlags: .command)
-        let settingsWin = app.windows["Settings"].firstMatch
+        let settingsWin = app.windows.matching(
+            NSPredicate(format: "identifier == 'com_apple_SwiftUI_Settings_window' OR title IN {'Settings', 'General', 'Remotes'}")
+        ).firstMatch
         waitFor(settingsWin, timeout: 10)
         settingsWin.toolbars.buttons["Remotes"].firstMatch.click()
         let removeBtn = settingsWin.buttons["Remove Lab Server"].firstMatch
@@ -313,12 +329,15 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             settingsWin.sheets.buttons["Remove"].firstMatch.click()
         }
         settingsWin.buttons[XCUIIdentifierCloseWindow].firstMatch.click()
+        waitForDisappear(settingsWin, timeout: 5)
 
         // Open panel in machine window and click +: New Terminal should be disabled (#860).
         app.menuBars.menuBarItems["View"].menuItems["Show Terminal Panel"].click()
         waitFor(element("bottom-panel"), timeout: 10)
-        element("bottom-panel-new-terminal").click()
-        let item = app.menuItems["New Terminal"].firstMatch
+        let newTermMenu = element("bottom-panel-new-terminal")
+        waitFor(newTermMenu, timeout: 5)
+        newTermMenu.click()
+        let item = newTermMenu.menuItems["New Terminal"].firstMatch
         waitFor(item, timeout: 5)
         XCTAssertFalse(item.isEnabled, "New Terminal should be dimmed after remote is removed")
     }

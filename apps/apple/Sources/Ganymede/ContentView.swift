@@ -433,12 +433,6 @@ struct ContentView: View {
     }
 
     private func attachHostWindow(_ window: NSWindow) {
-        if let contentView = window.contentView,
-           !contentView.subviews.contains(where: { $0 is PopoverAXBridgeView }) {
-            let bridge = PopoverAXBridgeView(frame: contentView.bounds)
-            bridge.autoresizingMask = [.width, .height]
-            contentView.addSubview(bridge)
-        }
         tabController.attach(to: window)
         WorkspaceTabs.registerController(tabController, for: window)
         // So a terminal tab can move into this panel (#248).
@@ -2163,17 +2157,5 @@ private struct NotebookSurface: ViewModifier {
 @MainActor
 private enum NotebookSurfaces {
     static let shared = NSHashTable<NSWindow>.weakObjects()
-}
-
-/// Exposes open toolbar/window `_NSPopoverWindow`s in the host window's
-/// accessibility tree on macOS versions where `NSToolbar` omits them from its
-/// own AX children (#919).
-private final class PopoverAXBridgeView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func isAccessibilityElement() -> Bool { false }
-    override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    override func accessibilityChildren() -> [Any]? {
-        (window?.childWindows ?? []).filter { $0.isVisible && $0.className.contains("Popover") }
-    }
 }
 #endif

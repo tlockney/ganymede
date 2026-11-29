@@ -94,7 +94,7 @@ struct BottomPanel: View {
                         .allowsHitTesting(selected)
                         .accessibilityHidden(!selected)
                 }
-                if panel.terminals.isEmpty && !showsLog {
+                if shown && panel.terminals.isEmpty && !showsLog {
                     VStack(spacing: 8) {
                         Text("No terminals").foregroundStyle(.secondary)
                         Button("New Terminal") {
@@ -104,16 +104,16 @@ struct BottomPanel: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: shown ? .infinity : 0)
         }
         // Kept within the window as it gets shorter; the stored height
         // comes back when it grows. Collapse to 0 when hidden so the header
-        // and controls don't protrude into the status bar (#919).
+        // and placeholder don't protrude into the status bar (#919).
         .frame(height: shown ? (fills ? nil : CGFloat(PanelController.clamp(panel.height, available: available))) : 0)
-        .frame(maxHeight: shown && fills ? .infinity : nil)
+        .frame(maxHeight: shown ? (fills ? .infinity : nil) : 0)
         .clipped()
         .background(Color(nsColor: .windowBackgroundColor))
-        .accessibilityElement(children: .contain)
+        .accessibilityElement(children: shown ? .contain : .ignore)
         .accessibilityIdentifier("bottom-panel")
         .accessibilityHidden(!shown)
     }
