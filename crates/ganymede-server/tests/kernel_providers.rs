@@ -1476,7 +1476,7 @@ async fn a_full_queue_closes_the_connection() {
         .await;
     let log = Frames::default();
     let mute = Arc::new(AtomicBool::new(false));
-    let _serving = tokio::spawn(serve(fake, log, mute.clone()));
+    let _serving = tokio::spawn(serve(fake, log.clone(), mute.clone()));
 
     let spec = spec("cdp-node");
     let launched = registered
@@ -1496,16 +1496,41 @@ async fn a_full_queue_closes_the_connection() {
         Some(&launched),
     );
 
-    // Mute, then past the four-frame queue with messages too big for the
-    // socket's buffers. The stall is a minute, so only the queue can close
-    // this in the time the test waits.
+    // Mute, send one small frame so `serve` observes `mute` and drops its
+    // reader before large frames begin, then overflow the four-frame queue
+    // against a stalled socket. Yielding lets `write_frames` block on the
+    // socket and the connection task end the kernel as soon as `enqueue`
+    // trips, instead of spending >10 s synchronously serializing every
+    // frame on the current-thread runtime.
+    let mute_probe = Message::new("execute_request", "s", "u", &json!({"code": "mute"}));
+    let mut big = Message::new("execute_request", "s", "u", &json!({"code": "x"}));
+    big.buffers = vec![vec![0u8; 4 * 1024 * 1024].into()];
+    let sends_before = log.ops().iter().filter(|op| *op == "send").count();
     mute.store(true, Ordering::SeqCst);
+    let _ = session.send(Channel::Shell, mute_probe).await;
+    let probe_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while log.ops().iter().filter(|op| *op == "send").count() <= sends_before {
+        assert!(
+            std::time::Instant::now() < probe_deadline,
+            "provider never saw mute probe"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
     let started = std::time::Instant::now();
-    for _ in 0..10 {
-        let mut big = Message::new("execute_request", "s", "u", &json!({"code": "x"}));
-        big.buffers = vec![vec![0u8; 16 * 1024 * 1024].into()];
-        let _ =
-            tokio::time::timeout(Duration::from_secs(2), session.send(Channel::Shell, big)).await;
+    for i in 0..16 {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            session.send(Channel::Shell, big.clone()),
+        )
+        .await;
+        if i == 0 {
+            // Give `write_frames` a turn to start writing the first large
+            // frame and fill the socket buffers before queueing the rest.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        } else {
+            tokio::task::yield_now().await;
+        }
         if !launched.process.is_alive() {
             break;
         }
