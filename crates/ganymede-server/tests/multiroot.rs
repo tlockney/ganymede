@@ -1818,3 +1818,312 @@ async fn multi_root_mcp_lists_searches_publishes_and_scopes_dir_meta() {
     .await;
     assert!(cross_read.contains("shared_needle_token_b"), "{cross_read}");
 }
+
+#[tokio::test]
+async fn multi_root_mcp_snapshot_rollback_and_folder_kernel() {
+    struct FailingProvisioner;
+    #[async_trait]
+    impl Provisioner for FailingProvisioner {
+        async fn launch(
+            &self,
+            _: &Kernelspec,
+            _: LaunchOptions,
+        ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+            Err(ganymede_kernel_host::Error::Io(std::io::Error::other(
+                "boom",
+            )))
+        }
+    }
+
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let a_canon = a.path().canonicalize().unwrap();
+    std::fs::create_dir_all(a.path().join("sub")).unwrap();
+    std::fs::write(a.path().join("sub/.ganymede.toml"), "kernel = \"fake\"\n").unwrap();
+
+    // 1x1 transparent PNG (base64).
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    let img_nb = json!({
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [{
+            "cell_type": "code",
+            "id": "img1",
+            "source": "plot()",
+            "metadata": {},
+            "execution_count": 1,
+            "outputs": [{
+                "output_type": "display_data",
+                "data": { "image/png": png_b64 },
+                "metadata": {}
+            }]
+        }]
+    });
+    std::fs::write(a.path().join("chart.ipynb"), img_nb.to_string()).unwrap();
+
+    let app = build_router(multi_state(
+        &[
+            spec("MountA", a.path(), false),
+            spec("MountB", b.path(), false),
+        ],
+        MultiOptions {
+            enable_mcp: true,
+            ..Default::default()
+        },
+    ));
+
+    // 1. cell_snapshot with `dir` saves inside MountA and reports the resolved disk path.
+    let sid_root = mcp_init(&app, None).await;
+    let snap = mcp_tool(
+        &app,
+        &sid_root,
+        2,
+        "cell_snapshot",
+        json!({"path": "MountA/chart.ipynb", "ids": ["img1"], "dir": "MountA/snaps"}),
+    )
+    .await;
+    let expected_snaps = a_canon.join("snaps");
+    assert!(
+        snap.contains(&expected_snaps.display().to_string()),
+        "expected resolved disk snapshot path in {snap}"
+    );
+    let saved_files: Vec<_> = std::fs::read_dir(&expected_snaps)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(saved_files.len(), 1, "expected 1 PNG in {expected_snaps:?}");
+
+    // 2. kernelspecs_list reads `.ganymede.toml` folder default inside MountA/sub (both root and scoped).
+    let root_specs = mcp_tool(
+        &app,
+        &sid_root,
+        3,
+        "kernelspecs_list",
+        json!({"dir": "MountA/sub"}),
+    )
+    .await;
+    assert!(
+        root_specs.contains("folder default for MountA/sub: fake (from MountA/sub/.ganymede.toml)"),
+        "unexpected root kernelspecs_list: {root_specs}"
+    );
+    let sid_scoped = mcp_init(&app, Some("MountA/sub")).await;
+    let scoped_specs = mcp_tool(&app, &sid_scoped, 4, "kernelspecs_list", json!({})).await;
+    assert!(
+        scoped_specs.contains("folder default for /MountA/sub: fake (from .ganymede.toml)"),
+        "unexpected scoped kernelspecs_list: {scoped_specs}"
+    );
+
+    // 3. open_checked create-rollback removes a newly created multi-root notebook when kernel launch fails.
+    let failing_app = build_router(multi_state(
+        &[
+            spec("MountA", a.path(), false),
+            spec("MountB", b.path(), false),
+        ],
+        MultiOptions {
+            enable_mcp: true,
+            provisioner: Some(Arc::new(FailingProvisioner)),
+            ..Default::default()
+        },
+    ));
+    let sid_fail = mcp_init(&failing_app, None).await;
+    let (status, _, val) = mcp_post(
+        &failing_app,
+        Some(&sid_fail),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "notebook_open",
+                "arguments": {"path": "MountA/rollback/fresh.ipynb", "create": true}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let err_msg = val["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        err_msg.contains("the notebook was removed"),
+        "expected rollback error message: {val}"
+    );
+    assert!(
+        !a.path().join("rollback/fresh.ipynb").exists(),
+        "newly created notebook should have been rolled back on failed kernel start"
+    );
+}
+
+#[tokio::test]
+async fn serve_run_with_wires_multi_root_lab_kernels_and_terminals() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    struct CaptureProvisioner(Arc<Mutex<Vec<Option<PathBuf>>>>);
+    #[async_trait]
+    impl Provisioner for CaptureProvisioner {
+        async fn launch(
+            &self,
+            _: &Kernelspec,
+            opts: LaunchOptions,
+        ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+            self.0.lock().unwrap().push(opts.cwd);
+            Ok(attach(ConnectionInfo::new_tcp(
+                "127.0.0.1",
+                [1, 2, 3, 4, 5],
+            )))
+        }
+    }
+
+    async fn http_call(addr: &str, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+        let body = body.map(|b| b.to_string()).unwrap_or_default();
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: token {TOKEN}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        let (head, rest) = out.split_once("\r\n\r\n").unwrap();
+        let code = head[9..12].parse().unwrap();
+        (code, rest.to_owned())
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("mount_a");
+    let b = tmp.path().join("mount_b");
+    let b_sub = b.join("sub");
+    let outside = tmp.path().join("outside");
+    let lab_dir = tmp.path().join("lab_static");
+    for d in [&a, &b_sub, &outside, &lab_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    write_notebook(&b_sub.join("nb.ipynb"), Some("fake"), "1");
+    std::fs::write(
+        lab_dir.join("index.html"),
+        r#"<!doctype html><script id="jupyter-config-data" type="application/json">{{ page_config_full | tojson }}</script>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        lab_dir.join("package.json"),
+        r#"{"name":"lab","version":"4.4.0","jupyterlab":{"name":"JupyterLab"}}"#,
+    )
+    .unwrap();
+
+    let b_sub_canon = b_sub.canonicalize().unwrap();
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let fake_spec = Kernelspec {
+        name: "fake".into(),
+        resource_dir: tmp.path().to_path_buf(),
+        gateway: false,
+        argv: vec!["fake".into()],
+        display_name: "Fake".into(),
+        language: "fake".into(),
+        interrupt_mode: ganymede_kernel_host::InterruptMode::Message,
+        env: Default::default(),
+        metadata: Default::default(),
+        extra: Default::default(),
+    };
+
+    let (url_tx, url_rx) = tokio::sync::oneshot::channel();
+    let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(1);
+    let cfg = Config {
+        port: 0,
+        token: Some(TOKEN.into()),
+        mounts: Some(vec![spec("MountA", &a, false), spec("MountB", &b, false)]),
+        static_dir: Some(lab_dir),
+        terminals_enabled: true,
+        terminal_shell: if cfg!(unix) {
+            vec!["/bin/sh".into()]
+        } else {
+            vec![]
+        },
+        cookie_secret_file: Some(tmp.path().join("cookie_secret")),
+        notary_dir: Some(tmp.path().join("notary")),
+        config_dir: Some(tmp.path().join("cfg")),
+        ..Config::default()
+    };
+    let startup = Startup {
+        stop: Some(stop_rx),
+        room_locks: RoomLocks::Off,
+        kernelspecs: Some(Arc::new(StaticKernelspecs(vec![fake_spec]))),
+        provisioner: Some(Arc::new(CaptureProvisioner(recorded.clone()))),
+        transports: Some(Arc::new(FakeTransports)),
+        on_listening: Some(Box::new(move |url| {
+            let _ = url_tx.send(url.to_owned());
+        })),
+        ..Default::default()
+    };
+
+    let handle = tokio::spawn(run_with(cfg, startup));
+    let url = tokio::time::timeout(Duration::from_secs(5), url_rx)
+        .await
+        .expect("server listened")
+        .expect("url sent");
+    let addr = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap();
+
+    // 1. Lab::detect_multi_root wired: /lab embeds empty serverRoot and no rootUri.
+    let (code, html) = http_call(addr, "GET", "/lab", None).await;
+    assert_eq!(code, 200, "lab page: {html}");
+    assert!(
+        html.contains("\"serverRoot\":\"\"") || html.contains("\"serverRoot\": \"\""),
+        "expected empty serverRoot in multi-root /lab page: {html}"
+    );
+    assert!(
+        !html.contains("\"rootUri\""),
+        "multi-root /lab should omit rootUri: {html}"
+    );
+
+    // 2. KernelManagerConfig::root_resolver wired: session in MountB/sub launches in b_sub_canon.
+    let (code, body) = http_call(
+        addr,
+        "POST",
+        "/api/sessions",
+        Some(json!({
+            "path": "MountB/sub/nb.ipynb",
+            "type": "notebook",
+            "kernel": {"name": "fake"}
+        })),
+    )
+    .await;
+    assert_eq!(code, 201, "session create: {body}");
+    assert_eq!(
+        recorded.lock().unwrap().as_slice(),
+        &[Some(b_sub_canon)],
+        "run_with should wire KernelRootResolver to mount subdirectory"
+    );
+
+    // 3. TerminalConfig::root_resolver wired: outside rejected (400), MountB/sub allowed (200).
+    if TerminalManager::supported() {
+        let (code, body) = http_call(
+            addr,
+            "POST",
+            "/api/terminals",
+            Some(json!({"cwd": outside.to_string_lossy()})),
+        )
+        .await;
+        assert_eq!(code, 400, "outside terminal cwd should be rejected: {body}");
+
+        let (code, body) = http_call(
+            addr,
+            "POST",
+            "/api/terminals",
+            Some(json!({"cwd": "MountB/sub"})),
+        )
+        .await;
+        assert_eq!(code, 200, "mount terminal create: {body}");
+        let term: Value = serde_json::from_str(&body).unwrap();
+        let name = term["name"].as_str().unwrap();
+        let (code, _) = http_call(addr, "DELETE", &format!("/api/terminals/{name}"), None).await;
+        assert_eq!(code, 204);
+    }
+
+    stop_tx.send(()).await.unwrap();
+    handle.await.unwrap().unwrap();
+}

@@ -900,6 +900,54 @@ mod tests {
             assert!(matches!(m.create(None, None), Err(Error::Spawn(_))));
             assert!(m.list().is_empty());
         }
+
+        #[tokio::test]
+        async fn root_resolver_sets_cwd_and_jupyter_server_root() {
+            struct StaticResolver {
+                cwd: PathBuf,
+                server_root: PathBuf,
+            }
+            impl TerminalRootResolver for StaticResolver {
+                fn resolve(&self, _: Option<&str>) -> Result<ResolvedTerminalRoot> {
+                    Ok(ResolvedTerminalRoot {
+                        cwd: self.cwd.clone(),
+                        server_root: self.server_root.clone(),
+                    })
+                }
+            }
+
+            let fallback = tempfile::tempdir().unwrap();
+            let mount = tempfile::tempdir().unwrap();
+            let sub = mount.path().join("sub");
+            std::fs::create_dir(&sub).unwrap();
+            let fallback_canon = fallback.path().canonicalize().unwrap();
+            let mount_canon = mount.path().canonicalize().unwrap();
+            let sub_canon = sub.canonicalize().unwrap();
+
+            let m = TerminalManager::new(TerminalConfig {
+                shell: vec!["/bin/sh".into()],
+                root_dir: fallback_canon.clone(),
+                root_resolver: Some(Arc::new(StaticResolver {
+                    cwd: sub_canon.clone(),
+                    server_root: mount_canon.clone(),
+                })),
+            });
+            let model = m.create(None, Some("MountB/sub")).unwrap();
+            let mut c = m.connect(&model.name).unwrap();
+            c.write(
+                "printf 'CWD=%s\\nSR=%s\\n' \"$(pwd -P)\" \"$JUPYTER_SERVER_ROOT\"; echo DONE-$((1+0))\n",
+            );
+            let out = read_until(&mut c, "DONE-1").await;
+            let want_cwd = format!("CWD={}", sub_canon.display());
+            let want_sr = format!("SR={}", mount_canon.display());
+            assert!(out.contains(&want_cwd), "expected {want_cwd:?} in {out:?}");
+            assert!(out.contains(&want_sr), "expected {want_sr:?} in {out:?}");
+            assert!(
+                !out.contains(&format!("SR={}", fallback_canon.display())),
+                "JUPYTER_SERVER_ROOT leaked fallback root: {out:?}"
+            );
+            m.delete(&model.name).unwrap();
+        }
     }
 }
 
