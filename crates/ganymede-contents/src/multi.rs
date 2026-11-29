@@ -42,7 +42,7 @@ pub struct ValidatedMount {
 
 /// Validate a single mount name.
 ///
-/// A mount name must be a single path segment accepted by [`ApiPath::parse`]
+/// A mount name must be a single path segment accepted by `ApiPath::parse`
 /// across all platforms (non-empty, not `.` or `..`, no `/`, `\`, `\0`, or
 /// `:`), and must not start with `.` so it never collides with hidden-file
 /// filtering or `.ipynb_checkpoints` / `.virtual_documents`.
