@@ -7,6 +7,7 @@ import sqlPreloadUrl from 'virtual:sql-preload';
 import { noteKernelRequest } from './duckdb-files';
 import { kernelModules } from './kernel-modules';
 import { kernelTypescript } from './kernel-typescript';
+import { createWorkerTracker } from './kernel-workers';
 import { CDP_KERNEL_NAME } from './kernel-device';
 
 export { CDP_KERNEL_NAME };
@@ -38,15 +39,17 @@ export class CdpBrowserKernel implements IKernel {
   private _isDisposed = false;
   private _lastSession = '';
 
+  private readonly _workers = createWorkerTracker();
+
   constructor(options: IKernel.IOptions) {
     this.id = options.id;
     this.name = options.name;
     this.location = options.location;
     this._kernel = startBrowserKernel({
-      createWorker: () => new Worker(workerUrl, { type: 'module' }),
+      createWorker: this._workers.wrap(() => new Worker(workerUrl, { type: 'module' })),
       modules: kernelModules(),
       // Typed help from TypeScript 6, loaded on the first request (#668).
-      typescript: kernelTypescript(),
+      typescript: this._workers.wrapTypescript(kernelTypescript()),
       // Register files in the notebook's folder with DuckDB wasm (#678).
       preload: [
         typeof location !== 'undefined'
@@ -64,11 +67,15 @@ export class CdpBrowserKernel implements IKernel {
       const header = { ...msg.header, session };
       options.sendMessage({ ...msg, header, channel } as unknown as KernelMessage.IMessage);
     });
+    void this._kernel.closed.then(() => this._workers.terminateAll());
   }
 
   async handleMessage(msg: KernelMessage.IMessage): Promise<void> {
-    if (msg.channel === 'iopub') return;
+    if (this._isDisposed || msg.channel === 'iopub') return;
     this._lastSession = msg.header.session;
+    if (msg.header.msg_type === 'shutdown_request') {
+      this._workers.stop();
+    }
     // A cell that may run SQL fetches DuckDB's files for later kernels (#794).
     noteKernelRequest(msg as Parameters<typeof noteKernelRequest>[0]);
     this._kernel.send(msg.channel, msg as unknown as Parameters<BrowserKernel['send']>[1]);
@@ -87,7 +94,9 @@ export class CdpBrowserKernel implements IKernel {
     if (this._isDisposed) return;
     this._isDisposed = true;
     this._stop();
-    // Ends the kernel and terminates its Worker.
+    // Terminate tracked Workers and block post-dispose relaunches before
+    // KernelCore handles shutdown_request asynchronously (#945).
+    this._workers.terminateAll();
     this._kernel.send('control', controlRequest('shutdown_request', { restart: false }));
     this.disposed.emit();
     Signal.clearData(this);

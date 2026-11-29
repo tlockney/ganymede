@@ -58,11 +58,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
   });
 }
 
-test('switching backends ends the kernels in this page', async ({ page, browserName }) => {
-  test.skip(
-    browserName === 'webkit',
-    'WebKit keeps the browser kernel Web Worker alive on backend switch (#945)',
-  );
+test('switching backends ends the kernels in this page', async ({ page }) => {
   await page.goto('/');
   await useThisBrowser(page);
   const backendButton = page.getByRole('button', { name: /This browser/ });

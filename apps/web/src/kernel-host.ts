@@ -25,9 +25,10 @@ import {
 import { noteKernelRequest } from './lib/duckdb-files';
 import { kernelModules } from './lib/kernel-modules';
 import { kernelTypescript } from './lib/kernel-typescript';
+import { createWorkerTracker, type WorkerTracker } from './lib/kernel-workers';
 
 /** The running kernels, by id, each with the run Swift gave its start. */
-const kernels = new Map<string, { kernel: BrowserKernel; run: number }>();
+const kernels = new Map<string, { kernel: BrowserKernel; run: number; workers: WorkerTracker }>();
 /**
  * Kernels the server asked to shut down. It knows they end, and stops
  * them, so their end isn't news (#394).
@@ -74,11 +75,12 @@ function start(id: string, run: number, params?: string): void {
   // a start without one replaces it all the same.
   stop(id);
   const device = deviceOptions();
+  const workers = createWorkerTracker();
   const kernel = startBrowserKernel({
-    createWorker: () => new Worker(workerUrl, { type: 'module' }),
+    createWorker: workers.wrap(() => new Worker(workerUrl, { type: 'module' })),
     modules: kernelModules(),
     // Typed help from TypeScript 6, loaded on the first request (#668).
-    typescript: kernelTypescript(),
+    typescript: workers.wrapTypescript(kernelTypescript()),
     // `ganymede://run` with parameters and Run Notebook with Parameters
     // start a kernel with them (ganymede-ui#303).
     params: parseParams(params),
@@ -86,7 +88,7 @@ function start(id: string, run: number, params?: string): void {
     // Register files in the notebook's folder with DuckDB wasm (#678).
     preload: [new URL(sqlPreloadUrl, location.href).href, ...(device.preload ?? [])],
   });
-  kernels.set(id, { kernel, run });
+  kernels.set(id, { kernel, run, workers });
   // Which `device` owner is this kernel, so Swift can tell the permission
   // ledger which notebook its calls come from (#383).
   if (device.host) post({ kernel: id, op: 'owner', owner: device.host.owner });
@@ -95,6 +97,7 @@ function start(id: string, run: number, params?: string): void {
     post({ kernel: id, run, op: 'message', channel, json: JSON.stringify(encodeMessage(msg)) });
   });
   void kernel.closed.then(() => {
+    workers.terminateAll();
     // Swift stops this kernel's sounds and closes its players. A restart
     // closes the kernel too, so this runs then as well, before the new
     // Worker's hello would do it (ganymede-device#37).
@@ -118,6 +121,7 @@ function stop(id: string): void {
   const running = kernels.get(id);
   if (!running) return;
   kernels.delete(id);
+  running.workers.terminateAll();
   running.kernel.send('control', {
     header: {
       msg_id: crypto.randomUUID(),
@@ -145,7 +149,10 @@ export function deliver(m: ToKernel): void {
     const msg = decodeMessage(JSON.parse(m.json)) as { header?: { msg_type?: string } };
     // On either channel: the kernel ends once it answers, which is asked
     // for, not a crash.
-    if (msg.header?.msg_type === 'shutdown_request') shutDown.add(running.kernel);
+    if (msg.header?.msg_type === 'shutdown_request') {
+      shutDown.add(running.kernel);
+      running.workers.stop();
+    }
     // A cell that may run SQL fetches DuckDB's files for later kernels (#794).
     noteKernelRequest(msg);
     running.kernel.send(m.channel as Parameters<BrowserKernel['send']>[0], msg as never);

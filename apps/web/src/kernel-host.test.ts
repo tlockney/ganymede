@@ -246,4 +246,43 @@ describe('kernel host page', () => {
     deliver({ kernel: 's1', op: 'send', channel: 'iopub', json: json(execute) });
     expect(vi.mocked(noteKernelRequest).mock.calls).toEqual([[execute]]);
   });
+
+  it('terminates spawned workers on stop and rejects late worker relaunches (#945)', async () => {
+    const terminated: Worker[] = [];
+    vi.stubGlobal(
+      'Worker',
+      class {
+        terminate = vi.fn(() => {
+          terminated.push(this as unknown as Worker);
+        });
+      },
+    );
+    deliver({ kernel: 'w1', op: 'start', run: 12 });
+    const opts = mocks.options.at(-1) as {
+      createWorker: () => Worker;
+      typescript: { createWorker: () => Worker };
+    };
+    const runtimeWorker = opts.createWorker();
+    const tsWorker = opts.typescript.createWorker();
+
+    deliver({ kernel: 'w1', op: 'stop' });
+    expect(terminated).toEqual([runtimeWorker, tsWorker]);
+    expect(() => opts.createWorker()).toThrow(/stopped/i);
+    expect(() => opts.typescript.createWorker()).toThrow(/stopped/i);
+
+    deliver({ kernel: 'w2', op: 'start', run: 13 });
+    const opts2 = mocks.options.at(-1) as { createWorker: () => Worker };
+    const kernel2 = mocks.kernels.at(-1)!;
+    const w2 = opts2.createWorker();
+    deliver({
+      kernel: 'w2',
+      op: 'send',
+      channel: 'shell',
+      json: json({ header: { msg_type: 'shutdown_request' }, content: { restart: false } }),
+    });
+    expect(() => opts2.createWorker()).toThrow(/stopped/i);
+    kernel2.close();
+    await Promise.resolve();
+    expect(terminated).toEqual([runtimeWorker, tsWorker, w2]);
+  });
 });
