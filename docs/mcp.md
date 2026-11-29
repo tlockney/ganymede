@@ -196,11 +196,6 @@ the conventions load as `ganymede:journal` and the page style as
 `ganymede:page-style`, with no plugin installed. They are the plugin's own
 files, built into `ganymede`, so the two never differ.
 
-> [!NOTE]
-> **Unreleased.** Direct HTTP `2026-07-28` state and MCP skills on `/mcp`
-> are available only from a build of `main` (HEAD), not in the latest
-> release.
-
 Claude Code opens a server with `server/discover` (protocol `2026-07-28`)
 and no `initialize`, and asks for skills only on such a connection.
 `ganymede mcp` answers `server/discover` by starting a stateful

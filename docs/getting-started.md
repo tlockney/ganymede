@@ -175,11 +175,6 @@ the command ends.
 Pass the directory with your notebooks as `--root-dir`; without it, the
 server serves your home directory.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release serves the current directory, as
-> `jupyter lab` does, and `--root-dir .` does the same on both.
-
 ```sh
 ganymede lab install     # once: JupyterLab's frontend, from PyPI, no Python
 ganymede lab --root-dir ~/notebooks     # JupyterLab, opened in the browser

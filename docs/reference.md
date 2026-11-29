@@ -83,13 +83,6 @@ same name in snake case, except where the last column says otherwise.
 | `--config <file>` | The config file to read. Default: `ganymede.toml` in Ganymede's config dir, if it exists; see [Config file](#config-file). | |
 | `--log-level`, `--log-file` | See [Logging](#logging). | `log_file` |
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release serves the current directory by
-> default, has no `--mount`, `--multi-root`, `--check-for-updates`, or
-> `--path-from-login-shell`, and does not attach `serve` or `ui` to a
-> running server or accept `--own-server` on them.
-
 `serve` prints the URL, with its token, as the only line on stdout.
 [Security](security.md) covers what `--ip 0.0.0.0` and `--token ""`
 expose.
@@ -442,12 +435,6 @@ frame_ancestors = "'self'"       # who may frame the server's pages
 # mime_types = ["text/x-python"]
 ```
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. Without `root_dir` (or `--root-dir`) the latest
-> release serves the current directory, and it has no `mounts`,
-> `check_for_updates`, or `path_from_login_shell` key.
-
 These ten keys have no flag. The terminal keys, the MCP keys other
 than `mcp_enabled`, `static_headers` and `language_servers` have none
 either; the sections below and [Agents over MCP](mcp.md#options) cover
@@ -466,16 +453,7 @@ them.
 | `[kernel_providers] reserve` | Kernelspec names reserved for one program, each mapped to a macOS code requirement (`csreq`, as `codesign -r` takes it), e.g. `reserve = { "cdp-browser" = "identifier \"net.lockney.Ganymede\" and anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\"" }`. Only a provider whose code signature meets the requirement may register the name; anyone else gets `kernelspec <name> is reserved for another program`, and off macOS the name is refused to everyone. Names are lowercased. Default `{}`. See [Kernel providers](kernel-provider.md#what-a-provider-may-register). |
 | `frame_ancestors` | The CSP sources allowed to frame the server's pages, added to every response as `frame-ancestors <sources>`. Default `'self'`, as `jupyter_server`; add an origin, such as `'self' https://portal.example.com`, to embed `/lab` in that site. See [Security](security.md#defaults). |
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release doesn't know
-> `[kernel_providers]` and refuses to start with it in its config.
-
 ### Programs that edit the file
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 A program can edit this file through the C ABI's two
 [config functions](embedding.md#the-server-in-an-app-from-c),
@@ -553,11 +531,6 @@ server's. `grant` uses the current directory; `--root-dir` names another.
 A server started without `--root-dir` serves your home directory, so a
 grant made in a project directory doesn't reach it: use
 `ganymede grant --root-dir ~ …`, or start the server with `--root-dir .`.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release's default server root is the
-> current directory, the same as `grant`'s.
 
 Clients such as the apps set the same grants over HTTP, with the
 server's token:
@@ -730,7 +703,7 @@ given them.
 ```json
 {
   "base_url": "/",
-  "ganymede_version": "0.18.0",
+  "ganymede_version": "0.19.0",
   "hostname": "127.0.0.1",
   "password": false,
   "pid": 41237,
@@ -767,10 +740,6 @@ access-denied page; `--no-redirect-file` opens the URL itself instead, as
 `jupyter_server`'s `use_redirect_file = False` does.
 
 ### Attaching to a running server
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 Before starting a new server, `ganymede serve`, `ganymede ui`, and
 `ganymede mcp` scan the Jupyter runtime dir's `jpserver-<pid>.json` files
@@ -924,12 +893,6 @@ and log to stderr. A leading `~/` expands to the user's home directory,
 missing parent directories are created (`0700` on Unix), and a new log
 file is created owner-only (`0600` on Unix). Kernels' own output lines
 start with `[kernel <first 8 of its id>]`.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release has `--log-file`, but not the
-> `log_file` config key, leading `~/` expansion, parent directory
-> creation, or `0600` file permissions.
 
 ## Exit status
 

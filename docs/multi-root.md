@@ -1,12 +1,11 @@
 # Multi-root named mounts
 
-> [!NOTE]
-> **Unreleased.** Concrete design note for
-> [#1008](https://github.com/tlockney/ganymede/issues/1008) (building on
-> [#845](https://github.com/tlockney/ganymede/issues/845)), unblocking
-> [ganymede-ui#465](https://github.com/tlockney/ganymede-ui/issues/465). See
-> the [roadmap](roadmap.md) and [known gaps](known-gaps.md) for current
-> status.
+**Status: implemented (#1010, #1011, #1012, #1013).** Design note for
+[#1008](https://github.com/tlockney/ganymede/issues/1008) (building on
+[#845](https://github.com/tlockney/ganymede/issues/845)), unblocking
+[ganymede-ui#465](https://github.com/tlockney/ganymede-ui/issues/465). See
+the [roadmap](roadmap.md) and [known gaps](known-gaps.md) for current
+status.
 
 A single Ganymede server can serve several filesystem folders as named
 mounts under one virtual root instead of running one embedded server per

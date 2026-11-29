@@ -43,10 +43,6 @@ covers problems with the install itself.
   `rootUri` / `virtualDocumentsUri` when `mounts` is configured. Single-root
   servers keep full LSP support.
 
-> [!NOTE]
-> **Unreleased.** Multi-root named mounts (`--mount`, `--multi-root`,
-> `[[mounts]]`) are only on `main`; see [Multi-root named mounts](multi-root.md).
-
 ## Kernels
 
 - Kernels are found only in the platform Jupyter directories and

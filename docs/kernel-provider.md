@@ -9,11 +9,6 @@ on the server, so this note comes before any code.
 **Status: implemented (#983), the reservation of a name for one program
 (#986) included.**
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release doesn't know
-> `[kernel_providers]` and refuses to start with it in its config.
-
 ## The problem
 
 The Mac app runs a TypeScript kernel in a web view. Since ganymede-ui

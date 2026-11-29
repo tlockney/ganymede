@@ -28,11 +28,6 @@ from PyPI's `jupyterlab` wheel (no Python involved) and checks its SHA-256;
 `ganymede lab` then serves the newest installed version, with your home
 directory as the root unless you pass `--root-dir`:
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release serves the current directory, like
-> `jupyter lab`.
-
 ```sh
 ganymede lab install                    # JupyterLab 4.6.6; --version picks another
 ganymede lab                            # JupyterLab at /lab, opened in the browser
