@@ -512,8 +512,8 @@ impl McpSession {
         }
         let is_sse = is_event_stream(resp.headers());
         let reader = resp.body_mut().as_reader();
+        let want = json!(req_id);
         let answer = if is_sse {
-            let want = json!(req_id);
             let mut answer = None;
             relay_events(reader, Some(&want), |v| {
                 if v.get("id") == Some(&want) && v.get("method").is_none() {
@@ -531,10 +531,17 @@ impl McpSession {
             let v = serde_json::from_str::<Value>(&body)
                 .with_context(|| format!("{status}: {}", body.trim()))
                 .map_err(CallError::CloseSession)?;
-            if v.get("jsonrpc").is_none() {
+            if v.get("jsonrpc").is_none() || v.get("method").is_some() {
                 return Err(CallError::CloseSession(anyhow::anyhow!(
                     "{status}: {}",
                     body.trim()
+                )));
+            }
+            let id_matches = v.get("id") == Some(&want)
+                || (v.get("error").is_some() && v.get("id") == Some(&Value::Null));
+            if !id_matches {
+                return Err(CallError::CloseSession(anyhow::anyhow!(
+                    "malformed JSON-RPC response: unexpected id"
                 )));
             }
             v
@@ -564,17 +571,31 @@ impl McpSession {
 
     /// Best-effort `DELETE` to end the session on the server.
     fn close(self, agent: &ureq::Agent) {
-        let mut req = agent
-            .delete(&self.ep.url)
-            .header("Mcp-Session-Id", &self.id);
-        if let Some(t) = &self.ep.token {
-            req = req.header("Authorization", &format!("token {t}"));
-        }
-        if let Some(v) = &self.version {
-            req = req.header("MCP-Protocol-Version", v);
-        }
-        let _ = req.call();
+        delete_session(agent, &self.ep, &self.id, self.version.as_deref());
     }
+}
+
+/// Best-effort `DELETE` to end an MCP session on the server.
+fn delete_session(agent: &ureq::Agent, ep: &Endpoint, id: &str, version: Option<&str>) {
+    let mut req = agent.delete(&ep.url).header("Mcp-Session-Id", id);
+    if let Some(t) = &ep.token {
+        req = req.header("Authorization", &format!("token {t}"));
+    }
+    if let Some(v) = version {
+        req = req.header("MCP-Protocol-Version", v);
+    }
+    let _ = req.call();
+}
+
+/// Short-timeout HTTP agent for best-effort `DELETE` teardown so shutdown
+/// and error cleanup never hang if the server is wedged or gone.
+fn close_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(std::time::Duration::from_secs(2)))
+        .build()
+        .into()
 }
 
 /// Calls `tool` in a session of its own: its text, and whether the tool
@@ -707,12 +728,7 @@ fn watch(
         .into();
     // Best-effort `DELETE` teardown uses a short timeout so shutdown does not
     // hang if the server has already gone away or wedged.
-    let close_agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .proxy(None)
-        .timeout_global(Some(std::time::Duration::from_secs(2)))
-        .build()
-        .into();
+    let close_agent = close_agent();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     watch_loop(
@@ -1713,15 +1729,13 @@ fn start(
         .as_ref()
         .and_then(|r| r["protocolVersion"].as_str())
         .map(String::from);
+    let proto = version.or(negotiated.as_deref());
     let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-    let resp = send_with(
-        agent,
-        ep,
-        &initialized,
-        Some(&id),
-        version.or(negotiated.as_deref()),
-    )?;
+    let resp = send_with(agent, ep, &initialized, Some(&id), proto)?;
     if !resp.status().is_success() {
+        if !matches!(resp.status().as_u16(), 401 | 403 | 404) {
+            delete_session(&close_agent(), ep, &id, proto);
+        }
         bail!("starting a new session: {}", resp.status());
     }
     Ok((id, init_result))
@@ -2220,6 +2234,7 @@ mod tests {
         sessions: BTreeSet<String>,
         next_session: usize,
         always_404_calls: bool,
+        initialized_status: Option<u16>,
         tool_error: Option<String>,
         raw_200_body: Option<String>,
         init_dirs: Vec<Option<String>>,
@@ -2240,6 +2255,7 @@ mod tests {
                 sessions: BTreeSet::new(),
                 next_session: 0,
                 always_404_calls: false,
+                initialized_status: None,
                 tool_error: None,
                 raw_200_body: None,
                 init_dirs: Vec::new(),
@@ -2449,7 +2465,9 @@ mod tests {
                                 .as_ref()
                                 .is_some_and(|id| s.sessions.contains(id));
                             s.initialized.push((session_id, protocol_version));
-                            if valid {
+                            if let Some(code) = s.initialized_status {
+                                (code, "text/plain", String::new(), String::new(), false)
+                            } else if valid {
                                 (202, "text/plain", String::new(), String::new(), false)
                             } else {
                                 (
@@ -3203,6 +3221,135 @@ mod tests {
                 s.close(&close_agent);
             }
             assert_eq!(server2.state.lock().unwrap().deletes.len(), 1);
+        }
+    }
+
+    /// When `initialize` succeeds and `notifications/initialized` fails with an
+    /// authenticated non-404 status (e.g. 500 or 400), `start()` cleans up the
+    /// newly created session with a best-effort `DELETE`; on 404/401/403 it
+    /// does not send `DELETE`.
+    #[test]
+    fn start_deletes_session_when_initialized_notification_fails() {
+        let (poll_agent, _) = test_agents();
+
+        // 500 on notifications/initialized -> must DELETE the created session.
+        {
+            let server = TestWatchServer::start(WatchServerState {
+                expected_token: Some("tok-init".into()),
+                initialized_status: Some(500),
+                ..Default::default()
+            });
+            let ep = Endpoint {
+                url: server.url.clone(),
+                token: Some("tok-init".into()),
+                dir: None,
+            };
+            let err = McpSession::start(&poll_agent, ep, "claude-code")
+                .err()
+                .expect("start must fail on 500");
+            assert!(err.to_string().contains("500"), "{err:#}");
+            let s = server.state.lock().unwrap();
+            assert_eq!(s.inits, 1);
+            assert_eq!(s.deletes.len(), 1, "must DELETE session on 500");
+            assert_eq!(s.deletes[0].session_id.as_deref(), Some("s1"));
+            assert_eq!(s.deletes[0].protocol_version.as_deref(), Some("2025-06-18"));
+            assert_eq!(s.deletes[0].auth.as_deref(), Some("token tok-init"));
+        }
+
+        // 404 on notifications/initialized -> session already gone, no DELETE.
+        {
+            let server = TestWatchServer::start(WatchServerState {
+                initialized_status: Some(404),
+                ..Default::default()
+            });
+            let ep = Endpoint {
+                url: server.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let err = McpSession::start(&poll_agent, ep, "claude-code")
+                .err()
+                .expect("start must fail on 404");
+            assert!(err.to_string().contains("404"), "{err:#}");
+            let s = server.state.lock().unwrap();
+            assert_eq!(s.inits, 1);
+            assert!(s.deletes.is_empty(), "must not DELETE after 404");
+        }
+    }
+
+    /// Plain `application/json` responses validate `method` absence and `id`
+    /// matching like SSE, while still permitting `"id": null` on JSON-RPC
+    /// error objects.
+    #[test]
+    fn json_response_validates_method_and_id() {
+        let (poll_agent, close_agent) = test_agents();
+
+        // Rejected bodies: server request (`method` present), mismatched `id`,
+        // and `"id": null` on a `result` object.
+        for body in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":999,"result":{"content":[{"type":"text","text":"wrong"}]}}"#,
+            r#"{"jsonrpc":"2.0","id":null,"result":{"content":[{"type":"text","text":"null"}]}}"#,
+        ] {
+            let server = TestWatchServer::start(WatchServerState {
+                use_sse: false,
+                raw_200_body: Some(body.to_string()),
+                ..Default::default()
+            });
+            let ep = Endpoint {
+                url: server.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let mut session = None;
+            let res = poll_with_session(
+                &poll_agent,
+                &close_agent,
+                &ep,
+                &mut session,
+                "claude-code",
+                "notebook_requests",
+                &json!({}),
+            );
+            assert!(res.is_err(), "expected error for body {body}");
+            assert!(session.is_none());
+            assert_eq!(
+                server.state.lock().unwrap().deletes.len(),
+                1,
+                "must DELETE session after rejecting {body}"
+            );
+        }
+
+        // Accepted: JSON-RPC error object with `"id": null`.
+        {
+            let server = TestWatchServer::start(WatchServerState {
+                use_sse: false,
+                raw_200_body: Some(
+                    r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#
+                        .to_string(),
+                ),
+                ..Default::default()
+            });
+            let ep = Endpoint {
+                url: server.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let mut session = None;
+            let (text, is_err) = poll_with_session(
+                &poll_agent,
+                &close_agent,
+                &ep,
+                &mut session,
+                "claude-code",
+                "notebook_requests",
+                &json!({}),
+            )
+            .unwrap();
+            assert!(is_err);
+            assert_eq!(text, "parse error");
+            assert!(session.is_none());
+            assert_eq!(server.state.lock().unwrap().deletes.len(), 1);
         }
     }
 }

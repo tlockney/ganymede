@@ -2649,12 +2649,23 @@ fn mcp_on_stdio_finishes_requests_and_saves_on_sigterm() {
 fn mcp_watch_reuses_session_and_deletes_on_sigterm() {
     let fake = std::sync::Arc::new(std::sync::Mutex::new(FakeMcp::default()));
     let url = FakeMcp::serve(fake.clone());
-    let child = ganymede(&["mcp", "watch", "--every", "1", "--settle", "0", "--server"])
-        .arg(&url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    struct KillOnDrop(Option<std::process::Child>);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+    let mut child = KillOnDrop(Some(
+        ganymede(&["mcp", "watch", "--every", "1", "--settle", "0", "--server"])
+            .arg(&url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while fake.lock().unwrap().calls.len() < 2 {
         assert!(
@@ -2663,10 +2674,11 @@ fn mcp_watch_reuses_session_and_deletes_on_sigterm() {
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    let pid = child.0.as_ref().unwrap().id();
     unsafe {
-        kill(child.id() as i32, 15);
+        kill(pid as i32, 15);
     }
-    let out = child.wait_with_output().unwrap();
+    let out = child.0.take().unwrap().wait_with_output().unwrap();
     assert_eq!(
         out.status.code(),
         Some(143),
