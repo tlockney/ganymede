@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 export type MenuItem =
   | {
@@ -35,6 +36,10 @@ const MARGIN = 8;
  * A menu at a point or under a button, kept inside the window, sized for
  * touch where the pointer is coarse. Escape, a pick or a tap outside closes it;
  * the arrow keys, Home and End move between its items.
+ *
+ * Portaled to `document.body` so ancestor `backdrop-filter`, `transform`, or
+ * `contain` rules (such as `.toolbar` and `.sidebar` in WebKit) never act as
+ * the `position: fixed` containing block or clip the menu (#927).
  */
 export function ContextMenu({ at, label, items, onClose }: Props) {
   const menu = useRef<HTMLDivElement>(null);
@@ -100,7 +105,7 @@ export function ContextMenu({ at, label, items, onClose }: Props) {
   // Items line up past the check marks' column, when there is one.
   const checks = items.some(i => typeof i === 'object' && 'label' in i && i.checked !== undefined);
 
-  return (
+  return createPortal(
     <div
       className="popup-menu-backdrop"
       onPointerDown={dismiss}
@@ -167,6 +172,7 @@ export function ContextMenu({ at, label, items, onClose }: Props) {
           ),
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

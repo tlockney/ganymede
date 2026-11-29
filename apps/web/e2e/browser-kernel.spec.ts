@@ -14,14 +14,7 @@ import {
 test.use({ deviceScaleFactor: 2 });
 
 for (const colorScheme of ['light', 'dark'] as const) {
-  test(`runs JavaScript in a Web Worker (${colorScheme})`, async ({
-    page,
-    browserName,
-  }, testInfo) => {
-    test.skip(
-      browserName === 'webkit',
-      'Blocked by .toolbar backdrop-filter clipping ContextMenu in WebKit (#927)',
-    );
+  test(`runs JavaScript in a Web Worker (${colorScheme})`, async ({ page }, testInfo) => {
     await page.emulateMedia({ colorScheme });
     // A fresh context has no saved connection: the start screen, and the
     // sheet behind Connect to a Server….

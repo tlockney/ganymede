@@ -704,4 +704,15 @@ describe('Toolbar', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     expect(named('Share')).toHaveAttribute('aria-expanded', 'false');
   });
+
+  it('portals toolbar menus to document.body outside .toolbar (#927)', async () => {
+    const { container } = render(bar());
+    await userEvent.click(named('More'));
+    const menu = screen.getByRole('menu', { name: 'More' });
+    const header = container.querySelector('header.toolbar')!;
+    expect(header.contains(menu)).toBe(false);
+    expect(menu.closest('.toolbar')).toBeNull();
+    expect(menu.parentElement).toHaveClass('popup-menu-backdrop');
+    expect(menu.parentElement?.parentElement).toBe(document.body);
+  });
 });

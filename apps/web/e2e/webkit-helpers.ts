@@ -61,8 +61,7 @@ export async function readServerContents(
 }
 
 /**
- * Invokes a Command Palette entry via `ControlOrMeta+Shift+P` so WebKit specs
- * stay independent of `.toolbar` ContextMenu positioning (#927).
+ * Invokes a Command Palette entry via `ControlOrMeta+Shift+P` (#918).
  */
 export async function runPaletteCommand(
   page: Page,

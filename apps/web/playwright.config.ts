@@ -21,17 +21,8 @@ const WEBKIT_DESKTOP_IGNORE = [
   // blocking sw.js drops non-persistent Cache Storage across page.goto('/') reloads;
   // offline DuckDB Cache Storage on WebKit is covered in webkit-data-views & webkit-duckdb-console.
   '**/offline-sql.spec.ts',
-  // Touches test-results/screenshots and uses toolbarMenu (#927):
+  // Generates README screenshots in the Chromium CI job:
   '**/screenshots.spec.ts',
-  // Blocked on WebKit by `.toolbar` backdrop-filter clipping ContextMenu (#927):
-  '**/clear-outputs.spec.ts',
-  '**/download.spec.ts',
-  '**/duckdb-console.spec.ts',
-  '**/export.spec.ts',
-  '**/publish.spec.ts',
-  '**/run-params.spec.ts',
-  '**/shortcuts.spec.ts',
-  '**/variables.spec.ts',
   // Routed across the 4 responsive touch WebKit projects instead:
   '**/webkit-eyebrow.spec.ts',
 ];
