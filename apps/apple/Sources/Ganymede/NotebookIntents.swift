@@ -1,12 +1,16 @@
-#if os(macOS)
 import AppIntents
-import AppKit
+import Foundation
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
-// Shortcuts and Siri actions for notebooks (#302), on `NotebookActions`
-// against the app's in-process server. Mac only for now: on iOS the
-// kernel dies about 30 seconds after the app is suspended, so run actions
-// there need their own design (#301).
+// Shortcuts and Siri actions for notebooks (#301, #302, #1002), on
+// `NotebookActions` against the app's in-process server on Mac, iPad and
+// iPhone. On iOS an in-app kernel dies ~30 seconds after suspension, so run
+// and kernel-control intents transition to the foreground when running on
+// this device and stay in the background when a remote kernel server runs
+// the notebook's kernel.
 
 // MARK: Entities
 
@@ -36,11 +40,15 @@ struct NotebookEntity: AppEntity {
     }
 }
 
-/// Recent notebooks, and those in the notebook folder (the last folder
-/// opened) and its subfolders.
+/// Recent notebooks, and those in the app's notebook folder(s) and subfolders.
 struct NotebookQuery: EntityStringQuery {
+    @MainActor
     func entities(for identifiers: [String]) async throws -> [NotebookEntity] {
-        identifiers.filter { FileManager.default.fileExists(atPath: $0) }.map(NotebookEntity.init(id:))
+        let (_, scope) = IntentServer.environment.acquireSearchRoots()
+        defer { scope.end() }
+        return identifiers
+            .filter { IntentServer.isAvailableFile(URL(fileURLWithPath: $0)) }
+            .map(NotebookEntity.init(id:))
     }
 
     func suggestedEntities() async throws -> [NotebookEntity] {
@@ -52,27 +60,91 @@ struct NotebookQuery: EntityStringQuery {
     }
 }
 
+/// Persists recent local notebook file URLs in `UserDefaults` on iPad and
+/// iPhone so Shortcuts (`NotebookFinder`) can offer recently opened notebooks
+/// even on a cold launch before any WebView loads (#1002).
+@MainActor
+final class RecentNotebookStore {
+    static let shared = RecentNotebookStore()
+    static let defaultsKey = "iosRecentNotebookPaths"
+    static let maxEntries = 50
+
+    private let defaults: UserDefaults
+    private(set) var urls: [URL]
+
+    init(defaults: UserDefaults = UITestHarness.defaults) {
+        self.defaults = defaults
+        let stored = defaults.stringArray(forKey: Self.defaultsKey) ?? []
+        urls = Self.normalize(stored.map { URL(fileURLWithPath: $0) })
+    }
+
+    /// Replaces the stored recents list with `urls` (most recent first),
+    /// keeping only `.ipynb` file URLs, deduplicated and capped at `maxEntries`.
+    func replace(with urls: [URL]) {
+        let cleaned = Self.normalize(urls)
+        guard cleaned != self.urls else { return }
+        self.urls = cleaned
+        defaults.set(cleaned.map(\.path), forKey: Self.defaultsKey)
+    }
+
+    /// Inserts `url` at the front of the recent notebooks list.
+    func note(_ url: URL) {
+        guard url.isFileURL, url.pathExtension.lowercased() == "ipynb" else { return }
+        replace(with: [url] + urls)
+    }
+
+    func clear() {
+        replace(with: [])
+    }
+
+    static func normalize(_ urls: [URL]) -> [URL] {
+        var seen = Set<String>()
+        var result: [URL] = []
+        for url in urls where url.isFileURL && url.pathExtension.lowercased() == "ipynb" {
+            let standardized = url.standardizedFileURL
+            let key = AppURL.resolvedURL(standardized).path
+            guard seen.insert(key).inserted else { continue }
+            result.append(standardized)
+            if result.count >= maxEntries { break }
+        }
+        return result
+    }
+}
+
 enum NotebookFinder {
-    /// How many folder entries to look at under the notebook folder.
+    /// How many folder entries to look at across the searched folders.
     static let limit = 5000
 
     /// The last walk, reused for a few seconds: Shortcuts asks again on
     /// every keystroke of a search.
-    @MainActor private static var cached: (at: ContinuousClock.Instant, root: URL, found: [URL])?
+    @MainActor private static var cached: (at: ContinuousClock.Instant, roots: [String], found: [URL])?
+
+    /// Deduplicates `folders` in priority order by resolved path.
+    static func uniqueRoots(_ folders: [URL]) -> [URL] {
+        var seen = Set<String>()
+        return folders.filter { seen.insert(AppURL.resolvedURL($0).path).inserted }
+    }
 
     @MainActor
     static func all() async -> [NotebookEntity] {
-        let recents = IntentServer.environment.recentNotebooks().filter { $0.pathExtension == "ipynb" }
-        let root = IntentServer.environment.searchRoot()
+        let (rawRoots, scope) = IntentServer.environment.acquireSearchRoots()
+        defer { scope.end() }
+        let roots = uniqueRoots(rawRoots)
+        let rootKeys = roots.map { AppURL.resolvedURL($0).path }
+        let recents = IntentServer.environment.recentNotebooks()
+            .filter { $0.pathExtension.lowercased() == "ipynb" && IntentServer.isAvailableFile($0) }
+        let walk = IntentServer.environment.walkNotebooks
         let found: [URL]
-        if let cached, cached.root == root, ContinuousClock.now - cached.at < .seconds(10) {
+        if let cached, cached.roots == rootKeys, ContinuousClock.now - cached.at < .seconds(10) {
             found = cached.found
         } else {
-            found = await Task.detached(priority: .userInitiated) { notebooks(under: root) }.value
-            cached = (ContinuousClock.now, root, found)
+            found = await Task.detached(priority: .userInitiated) { walk(roots) }.value
+            cached = (ContinuousClock.now, rootKeys, found)
         }
         var seen = Set<String>()
-        return (recents + found).map(NotebookEntity.init(url:)).filter { seen.insert($0.id).inserted }
+        return (recents + found)
+            .map(NotebookEntity.init(url:))
+            .filter { seen.insert(AppURL.resolvedURL($0.url).path).inserted }
     }
 
     @MainActor
@@ -82,15 +154,28 @@ enum NotebookFinder {
 
     /// Notebooks under `folder`, skipping hidden files and packages.
     static func notebooks(under folder: URL) -> [URL] {
-        guard let walk = FileManager.default.enumerator(
-            at: folder, includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else { return [] }
+        notebooks(under: [folder])
+    }
+
+    /// Notebooks under `folders`, skipping hidden files and packages, bounded
+    /// by `limit` total directory entries and deduplicated by resolved path.
+    static func notebooks(under folders: [URL]) -> [URL] {
         var found: [URL] = []
+        var seen = Set<String>()
         var looked = 0
-        while let url = walk.nextObject() as? URL, looked < limit {
-            looked += 1
-            if url.pathExtension == "ipynb" { found.append(url) }
+        for folder in uniqueRoots(folders) {
+            if looked >= limit { break }
+            guard let walk = FileManager.default.enumerator(
+                at: folder, includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { continue }
+            while let url = walk.nextObject() as? URL, looked < limit {
+                looked += 1
+                if url.pathExtension.lowercased() == "ipynb",
+                   seen.insert(AppURL.resolvedURL(url).path).inserted {
+                    found.append(url)
+                }
+            }
         }
         return found.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
@@ -155,18 +240,129 @@ extension NotebookActionError: CustomLocalizedStringResourceConvertible {
     }
 }
 
+extension AppURLError: CustomLocalizedStringResourceConvertible {
+    var localizedStringResource: LocalizedStringResource {
+        "\(errorDescription ?? "The action was cancelled.")"
+    }
+}
+
+// MARK: Platform execution & confirmation policies
+
+/// Decides when a Shortcuts run or kernel-control intent must bring Ganymede
+/// to the foreground (#1002, #301).
+enum IntentExecutionPolicy {
+    /// On macOS, intents always run in the background (with an offscreen host
+    /// window for the in-app kernel). On iOS, an in-app kernel dies ~30s after
+    /// suspension, so running on-device requires the foreground; when a remote
+    /// kernel server is configured, remote kernels can run in the background
+    /// while notebooks explicitly targeting the in-app kernel (`cdp-browser`)
+    /// still require the foreground.
+    static func requiresForeground(
+        isIOS: Bool,
+        hasRemoteKernelServer: Bool,
+        kernelName: String? = nil
+    ) -> Bool {
+        guard isIOS else { return false }
+        if !hasRemoteKernelServer { return true }
+        return kernelName == AppKernels.inAppKernelName
+    }
+
+    /// Reads `metadata.kernelspec.name` from a local notebook file, if readable.
+    static func kernelName(in url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let metadata = json["metadata"] as? [String: Any],
+              let kernelspec = metadata["kernelspec"] as? [String: Any],
+              let name = kernelspec["name"] as? String, !name.isEmpty
+        else { return nil }
+        return name
+    }
+}
+
+/// Prompt details shown before a Shortcuts action runs a notebook on iOS (#1002).
+struct RunConfirmationPrompt: Equatable, Sendable {
+    var title: String
+    var dialogText: String
+
+    init(url: URL, cell: String?, params: String?) {
+        let name = url.lastPathComponent
+        let what = cell.map { "the cell “\($0)” of" } ?? "every code cell of"
+        title = "Run “\(name)” from a Shortcut?"
+        var parts = ["Run “\(name)” from a Shortcut? A Shortcut asked Ganymede to run \(what) this notebook."]
+        if let params {
+            parts.append("With parameters \(params), in a new kernel.")
+        }
+        parts.append("The Shortcut gets its output. Run it only if you trust the Shortcut.")
+        dialogText = parts.joined(separator: " ")
+    }
+}
+
+/// The person's answer to `IntentRunConfirmation`.
+enum RunConfirmationChoice: Equatable, Sendable {
+    case runOnce
+    case alwaysAllow
+    case cancel
+}
+
+/// First-run confirmation and `URLRunPermissions` storage for Shortcuts run
+/// intents on iPad and iPhone (#1002, matching Mac's `#584` and `#586` rules).
+@MainActor
+enum IntentRunConfirmation {
+    static func confirm(
+        _ url: URL,
+        cell: String?,
+        params: String?,
+        permissions: URLRunPermissions? = nil,
+        ask: @MainActor (RunConfirmationPrompt) async throws -> RunConfirmationChoice
+    ) async throws {
+        let permissions = permissions ?? .shared
+        let withParameters = params != nil
+        if permissions.allows(url, sendingTo: AppURL.shortcutsDestination, withParameters: withParameters) {
+            return
+        }
+        // Snapshot the file stamp before prompting so a file swapped while
+        // the confirmation is shown never keeps "Always Allow" (#584).
+        let seen = permissions.currentStamp(url)
+        let prompt = RunConfirmationPrompt(url: url, cell: cell, params: params)
+        switch try await ask(prompt) {
+        case .runOnce:
+            return
+        case .alwaysAllow:
+            // Never persist an unstamped "Always Allow" for a missing or
+            // unreadable file: a later edit would be accepted as TOFU (#584).
+            if let seen {
+                permissions.allowUnlessChanged(
+                    url, sendingTo: AppURL.shortcutsDestination, withParameters: withParameters, since: seen
+                )
+            }
+        case .cancel:
+            throw AppURLError.cancelled
+        }
+    }
+}
+
+// MARK: IntentServer
+
 /// The app's server, ready, and API paths on it.
 @MainActor
 enum IntentServer {
+    typealias AskConfirmation = @MainActor (RunConfirmationPrompt) async throws -> RunConfirmationChoice
+    typealias ForegroundTransition = @MainActor () async throws -> Bool
+
     /// Dependencies supplied by the running app (`Environment.live`), or
     /// replaced in unit tests so intents can execute `.perform()` directly.
     struct Environment {
         var actions: @MainActor () async throws -> NotebookActions
         var serverRootFolder: @MainActor () -> URL
-        var searchRoot: @MainActor () -> URL
+        var acquireSearchRoots: @MainActor () -> (roots: [URL], scope: ScopedAccess)
         var recentNotebooks: @MainActor () -> [URL]
         var open: @MainActor (URL) -> Void
-        var confirmRun: @MainActor (URL, String?, String?) throws -> Void
+        var confirmRun: @MainActor (URL, String?, String?, AskConfirmation) async throws -> Void
+        var isIOS: Bool
+        var hasRemoteKernelServer: @MainActor () -> Bool
+        var continueInForeground: @MainActor (IntentDialog, Bool, ForegroundTransition) async throws -> Void
+        var isUbiquitous: @Sendable (URL) -> Bool = { LinkFolders.isUbiquitousItem($0) }
+        var walkNotebooks: @Sendable ([URL]) -> [URL] = { NotebookFinder.notebooks(under: $0) }
     }
 
     #if !GANYMEDE_TESTS
@@ -196,43 +392,176 @@ enum IntentServer {
         return url
     }
 
+    /// Starts security-scoped access on `url` if the system gave us a scoped
+    /// bookmark URL (e.g. from Shortcuts' folder picker on iOS); always pair
+    /// with `defer { scope.end() }`.
+    static func acquireFileScope(_ url: URL) -> ScopedAccess {
+        url.startAccessingSecurityScopedResource() ? ScopedAccess([url]) : .empty
+    }
+
+    /// Whether `url` exists on disk, or on iOS is an evicted iCloud Drive
+    /// placeholder (`.<name>.icloud`) that `LinkOpener` can start downloading.
+    static func isAvailableFile(_ url: URL) -> Bool {
+        if FileManager.default.fileExists(atPath: url.path) { return true }
+        guard environment.isIOS else { return false }
+        return LinkFolders.isICloudPlaceholder(of: url, isUbiquitous: environment.isUbiquitous)
+    }
+
+    /// Checks that `url` exists on disk (or is an iCloud Drive placeholder on
+    /// iOS so `LinkOpener` can start downloading it), holding security-scoped
+    /// access to granted folders across the check.
+    static func ensureReadableFileExists(at url: URL) throws {
+        let (_, scope) = environment.acquireSearchRoots()
+        defer { scope.end() }
+        guard isAvailableFile(url) else {
+            throw NotebookActionError.notFound(url.path)
+        }
+    }
+
     /// Opens `url` in a window and brings the app forward.
     static func open(_ url: URL) {
         environment.open(url)
     }
 
-    static func confirmRun(_ url: URL, cell: String?, params: String?) throws {
-        try environment.confirmRun(url, cell, params)
+    static func confirmRun<I: AppIntent>(
+        _ url: URL, cell: String?, params: String?, using intent: I
+    ) async throws {
+        try await environment.confirmRun(url, cell, params) { prompt in
+            let runOnce = IntentChoiceOption(title: "Run Once")
+            let alwaysAllow = IntentChoiceOption(title: "Always Allow")
+            do {
+                let choice = try await intent.requestChoice(
+                    between: [runOnce, alwaysAllow, .cancel],
+                    dialog: IntentDialog("\(prompt.dialogText)")
+                )
+                if choice == alwaysAllow { return .alwaysAllow }
+                if choice == runOnce { return .runOnce }
+                return .cancel
+            } catch {
+                return .cancel
+            }
+        }
+    }
+
+    /// Transitions the app to the foreground if needed (on iOS) before an
+    /// on-device kernel run or kernel-control action (#1002).
+    static func prepareRunExecution<I: AppIntent>(
+        for url: URL,
+        action: NotebookActions.KernelAction? = nil,
+        using intent: I
+    ) async throws {
+        let hasRemote = environment.hasRemoteKernelServer()
+        let kernelName = hasRemote ? IntentExecutionPolicy.kernelName(in: url) : nil
+        guard IntentExecutionPolicy.requiresForeground(
+            isIOS: environment.isIOS,
+            hasRemoteKernelServer: hasRemote,
+            kernelName: kernelName
+        ) else {
+            return
+        }
+        let dialog: IntentDialog = switch action {
+        case .start:
+            "Opening Ganymede to start the kernel of “\(url.lastPathComponent)”…"
+        case .interrupt:
+            "Opening Ganymede to interrupt the kernel of “\(url.lastPathComponent)”…"
+        case .restart:
+            "Opening Ganymede to restart the kernel of “\(url.lastPathComponent)”…"
+        case .shutdown:
+            "Opening Ganymede to shut down the kernel of “\(url.lastPathComponent)”…"
+        case nil:
+            "Opening Ganymede to run “\(url.lastPathComponent)”…"
+        }
+        try await continueInForeground(
+            using: intent,
+            dialog: dialog,
+            required: true
+        )
+    }
+
+    static func continueInForeground<I: AppIntent>(
+        using intent: I, dialog: IntentDialog, required: Bool
+    ) async throws {
+        try await environment.continueInForeground(dialog, required) {
+            let mode = intent.systemContext.currentMode
+            guard mode == .background else { return true }
+            guard mode.canContinueInForeground else { return false }
+            try await intent.continueInForeground(dialog, alwaysConfirm: false)
+            return true
+        }
     }
 }
 
 extension IntentServer.Environment {
     #if !GANYMEDE_TESTS
+    #if os(macOS)
     @MainActor
     static let live = Self(
         actions: { NotebookActions(server: try await AppModel.shared.readyServer()) },
         serverRootFolder: { AppModel.shared.serverRootFolder },
-        searchRoot: { AppModel.shared.root },
-        recentNotebooks: { Recents.shared.urls.filter { $0.pathExtension == "ipynb" } },
+        acquireSearchRoots: { ([AppModel.shared.root], .empty) },
+        recentNotebooks: { Recents.shared.urls.filter { $0.pathExtension.lowercased() == "ipynb" } },
         open: { url in
             NSApp.activate()
             AppModel.shared.openRequests.add([url])
         },
-        confirmRun: { url, cell, params in
+        confirmRun: { url, cell, params, _ in
             try AppURLHandler.confirmRun(
                 url, cell: cell, params: params, sendingTo: AppURL.shortcutsDestination, from: .shortcut
             )
-        }
+        },
+        isIOS: false,
+        hasRemoteKernelServer: { AppModel.shared.kernelRemote != nil },
+        continueInForeground: { _, _, _ in }
     )
     #else
+    @MainActor
+    static let live = Self(
+        actions: { NotebookActions(server: try await AppModel.shared.readyServer()) },
+        serverRootFolder: { AppModel.shared.serverRootFolder },
+        acquireSearchRoots: {
+            let (granted, scope) = LinkFolderStore.shared.acquireAccess()
+            let roots = NotebookFinder.uniqueRoots(
+                [AppModel.shared.serverRootFolder, AppModel.documentsDirectory] + granted
+            )
+            return (roots, scope)
+        },
+        recentNotebooks: { RecentNotebookStore.shared.urls },
+        open: { url in
+            AppModel.shared.enqueueIntentOpen(url)
+        },
+        confirmRun: { url, cell, params, ask in
+            try await IntentRunConfirmation.confirm(
+                url, cell: cell, params: params, permissions: .shared, ask: ask
+            )
+        },
+        isIOS: true,
+        hasRemoteKernelServer: { AppModel.shared.kernelRemote != nil },
+        continueInForeground: { _, required, transition in
+            let transitioned = try await transition()
+            if !transitioned && required {
+                throw NotebookActionError.foregroundRequired
+            }
+        }
+    )
+    #endif
+    #else
+    #if os(iOS)
+    private static let defaultIsIOS = true
+    #else
+    private static let defaultIsIOS = false
+    #endif
+
     @MainActor
     static let unconfigured = Self(
         actions: { throw NotebookActionError.badResponse("IntentServer.environment is not configured") },
         serverRootFolder: { URL(fileURLWithPath: "/", isDirectory: true) },
-        searchRoot: { FileManager.default.temporaryDirectory },
+        acquireSearchRoots: { ([FileManager.default.temporaryDirectory], .empty) },
         recentNotebooks: { [] },
         open: { _ in },
-        confirmRun: { _, _, _ in throw AppURLError.cancelled }
+        confirmRun: { _, _, _, _ in throw AppURLError.cancelled },
+        isIOS: defaultIsIOS,
+        hasRemoteKernelServer: { false },
+        continueInForeground: { _, _, _ in }
     )
     #endif
 }
@@ -242,7 +571,7 @@ extension IntentServer.Environment {
 struct OpenNotebookIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Notebook"
     static let description = IntentDescription("Opens a notebook in a Ganymede window.")
-    static let openAppWhenRun = true
+    static let supportedModes: IntentModes = .foreground
 
     @Parameter(title: "Notebook")
     var notebook: NotebookEntity
@@ -253,9 +582,7 @@ struct OpenNotebookIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard FileManager.default.fileExists(atPath: notebook.id) else {
-            throw NotebookActionError.notFound(notebook.id)
-        }
+        try IntentServer.ensureReadableFileExists(at: notebook.url)
         IntentServer.open(notebook.url)
         return .result()
     }
@@ -266,6 +593,7 @@ struct NewNotebookIntent: AppIntent {
     static let description = IntentDescription(
         "Creates a notebook in a folder, empty or as a copy of a template notebook, and returns it."
     )
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 
     @Parameter(title: "Folder", supportedContentTypes: [.folder])
     var folder: IntentFile
@@ -286,12 +614,27 @@ struct NewNotebookIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<NotebookEntity> {
-        let actions = try await IntentServer.actions()
-        let dir = try IntentServer.path(IntentServer.folder(folder))
+        let folderURL = try IntentServer.folder(folder)
+        let folderScope = IntentServer.acquireFileScope(folderURL)
+        defer { folderScope.end() }
+        let (_, rootsScope) = IntentServer.environment.acquireSearchRoots()
+        defer { rootsScope.end() }
+
+        let dir = try IntentServer.path(folderURL)
         let templatePath = try template.map { try IntentServer.path($0.url) }
+        let actions = try await IntentServer.actions()
         let path = try await actions.notebookNew(dir: dir, name: name, template: templatePath)
         let url = IntentServer.url(path)
-        if open { IntentServer.open(url) }
+        if open {
+            IntentServer.open(url)
+            if IntentServer.environment.isIOS {
+                try await IntentServer.continueInForeground(
+                    using: self,
+                    dialog: "Opening “\(url.lastPathComponent)” in Ganymede…",
+                    required: false
+                )
+            }
+        }
         return .result(value: NotebookEntity(url: url))
     }
 }
@@ -301,6 +644,11 @@ struct RunNotebookIntent: AppIntent {
     static let description = IntentDescription(
         "Runs every code cell of a notebook in order and returns their outputs. The outputs are saved with the notebook."
     )
+    #if os(iOS)
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    #else
+    static let supportedModes: IntentModes = .background
+    #endif
 
     @Parameter(title: "Notebook")
     var notebook: NotebookEntity
@@ -318,9 +666,10 @@ struct RunNotebookIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<[CellOutputEntity]> {
-        try IntentServer.confirmRun(notebook.url, cell: nil, params: nil)
-        let actions = try await IntentServer.actions()
         let path = try IntentServer.path(notebook.url)
+        try await IntentServer.confirmRun(notebook.url, cell: nil, params: nil, using: self)
+        try await IntentServer.prepareRunExecution(for: notebook.url, using: self)
+        let actions = try await IntentServer.actions()
         let cells = try await actions.notebookRunAll(path: path, restart: restart, timeout: timeout)
         return .result(value: CellOutputEntity.of(cells))
     }
@@ -331,6 +680,11 @@ struct RunNotebookWithParametersIntent: AppIntent {
     static let description = IntentDescription(
         "Runs a notebook in a new kernel with parameters and returns its named results as JSON. The notebook and its window are left as they are."
     )
+    #if os(iOS)
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    #else
+    static let supportedModes: IntentModes = .background
+    #endif
 
     @Parameter(title: "Notebook")
     var notebook: NotebookEntity
@@ -347,9 +701,10 @@ struct RunNotebookWithParametersIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        try IntentServer.confirmRun(notebook.url, cell: nil, params: params)
-        let actions = try await IntentServer.actions()
         let path = try IntentServer.path(notebook.url)
+        try await IntentServer.confirmRun(notebook.url, cell: nil, params: params, using: self)
+        try await IntentServer.prepareRunExecution(for: notebook.url, using: self)
+        let actions = try await IntentServer.actions()
         let result = try await actions.notebookRunWithParams(path: path, params: params, timeout: timeout)
         if result.status != "ok" { throw NotebookActionError.runFailed(result.error ?? "no message") }
         return .result(value: result.results)
@@ -361,6 +716,11 @@ struct RunCellIntent: AppIntent {
     static let description = IntentDescription(
         "Runs one cell of a notebook by its id, or every cell with a tag, and returns the outputs."
     )
+    #if os(iOS)
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    #else
+    static let supportedModes: IntentModes = .background
+    #endif
 
     @Parameter(title: "Notebook")
     var notebook: NotebookEntity
@@ -377,9 +737,10 @@ struct RunCellIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<[CellOutputEntity]> {
-        try IntentServer.confirmRun(notebook.url, cell: cell, params: nil)
-        let actions = try await IntentServer.actions()
         let path = try IntentServer.path(notebook.url)
+        try await IntentServer.confirmRun(notebook.url, cell: cell, params: nil, using: self)
+        try await IntentServer.prepareRunExecution(for: notebook.url, using: self)
+        let actions = try await IntentServer.actions()
         let cells = try await actions.cellRun(path: path, cell: cell, timeout: timeout)
         return .result(value: CellOutputEntity.of(cells))
     }
@@ -390,6 +751,7 @@ struct ReadOutputsIntent: AppIntent {
     static let description = IntentDescription(
         "Returns the saved outputs of a notebook, or of one cell by id or tag, without running anything."
     )
+    static let supportedModes: IntentModes = .background
 
     @Parameter(title: "Notebook")
     var notebook: NotebookEntity
@@ -404,8 +766,9 @@ struct ReadOutputsIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<[CellOutputEntity]> {
+        let path = try IntentServer.path(notebook.url)
         let actions = try await IntentServer.actions()
-        let read = try await actions.notebookRead(path: IntentServer.path(notebook.url))
+        let read = try await actions.notebookRead(path: path)
         var cells = read.cells
         if let cell, !cell.isEmpty {
             cells = read.cells(matching: cell)
@@ -418,6 +781,11 @@ struct ReadOutputsIntent: AppIntent {
 struct KernelControlIntent: AppIntent {
     static let title: LocalizedStringResource = "Control Notebook Kernel"
     static let description = IntentDescription("Starts, interrupts, restarts or shuts down a notebook's kernel.")
+    #if os(iOS)
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    #else
+    static let supportedModes: IntentModes = .background
+    #endif
 
     @Parameter(title: "Action", default: .restart)
     var action: NotebookActions.KernelAction
@@ -430,8 +798,10 @@ struct KernelControlIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let path = try IntentServer.path(notebook.url)
+        try await IntentServer.prepareRunExecution(for: notebook.url, action: action, using: self)
         let actions = try await IntentServer.actions()
-        let done = try await actions.kernelControl(path: IntentServer.path(notebook.url), action: action)
+        let done = try await actions.kernelControl(path: path, action: action)
         return .result(value: done)
     }
 }
@@ -439,6 +809,7 @@ struct KernelControlIntent: AppIntent {
 struct ListNotebooksIntent: AppIntent {
     static let title: LocalizedStringResource = "List Notebooks"
     static let description = IntentDescription("Returns the notebooks in a folder (not its subfolders).")
+    static let supportedModes: IntentModes = .background
 
     @Parameter(title: "Folder", supportedContentTypes: [.folder])
     var folder: IntentFile
@@ -449,8 +820,12 @@ struct ListNotebooksIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<[NotebookEntity]> {
+        let folderURL = try IntentServer.folder(folder)
+        let folderScope = IntentServer.acquireFileScope(folderURL)
+        defer { folderScope.end() }
+        let dir = try IntentServer.path(folderURL)
         let actions = try await IntentServer.actions()
-        let items = try await actions.notebooksList(dir: IntentServer.path(IntentServer.folder(folder)))
+        let items = try await actions.notebooksList(dir: dir)
         let notebooks = items.filter { !$0.isDirectory }.map { NotebookEntity(url: IntentServer.url($0.path)) }
         return .result(value: notebooks)
     }
@@ -472,4 +847,3 @@ struct GanymedeShortcuts: AppShortcutsProvider {
         )
     }
 }
-#endif

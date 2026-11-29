@@ -346,3 +346,35 @@ final class RegisteredKernels: KernelSink, @unchecked Sendable {
         }
     }
 }
+
+/// Coalesces concurrent server-liveness probes on iOS (`AppModel.resume()` from
+/// `scenePhase == .active` and `AppModel.readyServer()`, #1002) and skips
+/// restarting if a server start was already requested or queued while a probe
+/// was awaiting.
+@MainActor
+final class ServerResumeGate {
+    private var inFlight: Task<Void, Never>?
+
+    func resumeIfNeeded(
+        serverURL: @MainActor () -> URL?,
+        startsRequested: @escaping @MainActor () -> Int,
+        isIdle: @escaping @MainActor () -> Bool,
+        probe: @escaping @Sendable (URL) async -> Bool,
+        restart: @escaping @MainActor () -> Void
+    ) async {
+        if let existing = inFlight {
+            await existing.value
+            return
+        }
+        guard isIdle(), let url = serverURL() else { return }
+        let generation = startsRequested()
+        let task = Task { @MainActor in
+            let alive = await probe(url)
+            guard !alive, isIdle(), startsRequested() == generation else { return }
+            restart()
+        }
+        inFlight = task
+        await task.value
+        if inFlight == task { inFlight = nil }
+    }
+}

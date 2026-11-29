@@ -152,6 +152,38 @@ struct LinkFolder: Identifiable, Equatable {
     var isAvailable: Bool { url != nil }
 }
 
+/// Active security-scoped access to one or more URLs, kept alive across
+/// async work (such as folder enumeration or a server call) and released
+/// once via `end()` (or automatically on `deinit`).
+final class ScopedAccess: @unchecked Sendable {
+    static let empty = ScopedAccess([])
+
+    private let urls: [URL]
+    private let lock = NSLock()
+    private var active = true
+    private let onEnd: (@Sendable () -> Void)?
+
+    init(_ urls: [URL], onEnd: (@Sendable () -> Void)? = nil) {
+        self.urls = urls
+        self.onEnd = onEnd
+    }
+
+    func end() {
+        let shouldStop: Bool = lock.withLock {
+            guard active else { return false }
+            active = false
+            return true
+        }
+        guard shouldStop else { return }
+        for url in urls { url.stopAccessingSecurityScopedResource() }
+        onEnd?()
+    }
+
+    deinit {
+        end()
+    }
+}
+
 /// The folders the person granted to `ganymede://open` links on iPad and
 /// iPhone (#640), as bookmarks: iOS bookmarks are security-scoped by
 /// themselves. Settings › Link Folders lists them with Revoke. Used on iOS; it
@@ -222,28 +254,10 @@ final class LinkFolderStore {
         save()
     }
 
-    /// Runs `body` with the granted folders' URLs, each opened for access,
-    /// and ends that access after. Stale bookmarks are renewed on the way;
-    /// ones that no longer resolve are left out (and stay listed).
-    func withAccess<T>(_ body: ([URL]) throws -> T) rethrows -> T {
-        let (urls, started) = acquireAccess()
-        defer {
-            for url in started { url.stopAccessingSecurityScopedResource() }
-        }
-        return try body(urls)
-    }
-
-    /// Async counterpart to `withAccess(_:)`, holding security-scoped access
-    /// across suspension points until `body` finishes or throws.
-    func withAccess<T>(_ body: ([URL]) async throws -> T) async rethrows -> T {
-        let (urls, started) = acquireAccess()
-        defer {
-            for url in started { url.stopAccessingSecurityScopedResource() }
-        }
-        return try await body(urls)
-    }
-
-    private func acquireAccess() -> (urls: [URL], started: [URL]) {
+    /// Resolves the granted folders and starts security-scoped access on each,
+    /// renewing stale bookmarks. Call `end()` on the returned scope (e.g. in
+    /// `defer`) when done; safe to hold across `await` boundaries.
+    func acquireAccess() -> (urls: [URL], scope: ScopedAccess) {
         var urls: [URL] = []
         var started: [URL] = []
         var renewed = false
@@ -262,7 +276,24 @@ final class LinkFolderStore {
             }
         }
         if renewed { save() }
-        return (urls, started)
+        return (urls, ScopedAccess(started))
+    }
+
+    /// Runs `body` with the granted folders' URLs, each opened for access,
+    /// and ends that access after. Stale bookmarks are renewed on the way;
+    /// ones that no longer resolve are left out (and stay listed).
+    func withAccess<T>(_ body: ([URL]) throws -> T) rethrows -> T {
+        let (urls, scope) = acquireAccess()
+        defer { scope.end() }
+        return try body(urls)
+    }
+
+    /// Async counterpart to `withAccess(_:)`, holding security-scoped access
+    /// across suspension points until `body` finishes or throws.
+    func withAccess<T>(_ body: ([URL]) async throws -> T) async rethrows -> T {
+        let (urls, scope) = acquireAccess()
+        defer { scope.end() }
+        return try await body(urls)
     }
 
     private func save() {

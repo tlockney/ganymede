@@ -1,12 +1,17 @@
-#if os(macOS)
 import AppIntents
+import DeviceBridge
 import Foundation
 import UniformTypeIdentifiers
 import XCTest
+#if os(iOS)
+import UIKit
+import WebKit
+#endif
 
-/// Direct `.perform()` tests for `NotebookIntents` (#302, #303, #472 on #399)
-/// using `IntentServer.environment` with `NotebookActionsTests.FakeServer`,
-/// `URLRunPermissions`, and a real in-process `ServerHost`.
+/// Direct `.perform()` and helper tests for `NotebookIntents` (#301, #302, #303, #472, #1002)
+/// across macOS and iOS Simulator using `IntentServer.environment`,
+/// `NotebookActionsTests.FakeServer`, `URLRunPermissions`, `LinkOpener`,
+/// and a real in-process `ServerHost`.
 @MainActor
 final class NotebookIntentsTests: XCTestCase {
     private var root: URL!
@@ -17,7 +22,24 @@ final class NotebookIntentsTests: XCTestCase {
     private var permissions: URLRunPermissions!
     private var promptHandler: ((URL, String?, String?) -> Bool)!
     private var promptCount = 0
+    private var foregroundRequests: [(dialog: String, required: Bool)] = []
+    private var foregroundAvailable = true
+    private var isIOSMode = false
+    private var hasRemoteKernelServer = false
+    private var searchRoots: [URL] = []
+    private var recentURLs: [URL] = []
+    private var scopeStarts = 0
+    private let scopeEndCounter = ScopeCounter()
     private var savedEnvironment: IntentServer.Environment!
+
+    private final class ScopeCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        var value: Int { lock.withLock { count } }
+        func increment() { lock.withLock { count += 1 } }
+        func reset() { lock.withLock { count = 0 } }
+    }
 
     override func setUpWithError() throws {
         savedEnvironment = IntentServer.environment
@@ -30,6 +52,14 @@ final class NotebookIntentsTests: XCTestCase {
         fake = NotebookActionsTests.FakeServer()
         opened = []
         promptCount = 0
+        foregroundRequests = []
+        foregroundAvailable = true
+        isIOSMode = false
+        hasRemoteKernelServer = false
+        searchRoots = [root]
+        recentURLs = []
+        scopeStarts = 0
+        scopeEndCounter.reset()
         suiteName = "NotebookIntentsTests-\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         permissions = URLRunPermissions(defaults: defaults, log: nil)
@@ -59,10 +89,16 @@ final class NotebookIntentsTests: XCTestCase {
         IntentServer.environment = IntentServer.Environment(
             actions: { actions },
             serverRootFolder: { serverRoot },
-            searchRoot: { serverRoot },
-            recentNotebooks: { [] },
+            acquireSearchRoots: { [weak self] in
+                guard let self else { return ([serverRoot], .empty) }
+                self.scopeStarts += 1
+                let counter = self.scopeEndCounter
+                let scope = ScopedAccess([]) { counter.increment() }
+                return (self.searchRoots, scope)
+            },
+            recentNotebooks: { [weak self] in self?.recentURLs ?? [] },
             open: { [weak self] url in self?.opened.append(url) },
-            confirmRun: { [weak self] url, cell, params in
+            confirmRun: { [weak self] url, cell, params, _ in
                 guard let self else { throw AppURLError.cancelled }
                 let withParams = params != nil
                 if self.permissions.allows(url, sendingTo: AppURL.shortcutsDestination, withParameters: withParams) {
@@ -73,19 +109,44 @@ final class NotebookIntentsTests: XCTestCase {
                     throw AppURLError.cancelled
                 }
                 self.permissions.allow(url, sendingTo: AppURL.shortcutsDestination, withParameters: withParams)
+            },
+            isIOS: isIOSMode,
+            hasRemoteKernelServer: { [weak self] in self?.hasRemoteKernelServer ?? false },
+            continueInForeground: { [weak self] dialog, required, _ in
+                guard let self else { return }
+                self.foregroundRequests.append((String(describing: dialog), required))
+                if !self.foregroundAvailable && required {
+                    throw NotebookActionError.foregroundRequired
+                }
             }
         )
+    }
+
+    private func setIOSMode(_ enabled: Bool) {
+        isIOSMode = enabled
+        IntentServer.environment.isIOS = enabled
     }
 
     private func notebookURL(_ name: String) -> URL {
         root.appendingPathComponent(name, isDirectory: false)
     }
 
-    private func writeNotebookFile(_ name: String) throws -> URL {
-        let url = notebookURL(name)
+    private func writeNotebookFile(_ name: String, kernelName: String? = nil, under base: URL? = nil) throws -> URL {
+        let dir = base ?? root!
+        let url = dir.appendingPathComponent(name, isDirectory: false)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try #"{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}"#
-            .write(to: url, atomically: true, encoding: .utf8)
+        var metadata: [String: Any] = [:]
+        if let kernelName {
+            metadata["kernelspec"] = ["name": kernelName, "display_name": kernelName]
+        }
+        let notebook: [String: Any] = [
+            "cells": [],
+            "metadata": metadata,
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: notebook)
+        try data.write(to: url, options: .atomic)
         return url
     }
 
@@ -167,6 +228,7 @@ final class NotebookIntentsTests: XCTestCase {
         XCTAssertEqual(fake.calls("POST /api/kernels/k1/restart").count, 1)
         let executeBody = Self.body(try XCTUnwrap(fake.calls("POST /api/kernels/k1/execute").first))
         XCTAssertEqual(executeBody["wait"] as? Int, 45)
+        XCTAssertTrue(foregroundRequests.isEmpty, "macOS mode must not request foreground")
     }
 
     func testRunNotebookIntentThrowsCellFailedError() async throws {
@@ -243,6 +305,216 @@ final class NotebookIntentsTests: XCTestCase {
         XCTAssertEqual(fake.calls("POST /api/kernels/k1/execute").count, 2)
     }
 
+    // MARK: OpenNotebookIntent, ReadOutputsIntent, ListNotebooksIntent, RunCellIntent
+
+    func testOpenNotebookIntentOpensExistingAndRejectsMissing() async throws {
+        let nbURL = try writeNotebookFile("open-me.ipynb")
+        let intent = OpenNotebookIntent()
+        intent.notebook = NotebookEntity(url: nbURL)
+        _ = try await intent.perform()
+        XCTAssertEqual(opened.map(\.path), [nbURL.standardizedFileURL.path])
+        XCTAssertEqual(scopeStarts, 1)
+
+        let missingURL = notebookURL("missing.ipynb")
+        let missing = OpenNotebookIntent()
+        missing.notebook = NotebookEntity(url: missingURL)
+        do {
+            _ = try await missing.perform()
+            XCTFail("Expected notFound error")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .notFound(missingURL.standardizedFileURL.path))
+        }
+        XCTAssertEqual(opened.count, 1)
+    }
+
+    func testReadOutputsIntentReadsAllCellsAndFiltersByIdOrTagAndRejectsOutsideRoot() async throws {
+        let nbURL = try writeNotebookFile("outputs.ipynb")
+        fake.on("GET /api/contents/outputs.ipynb", [
+            "type": "notebook",
+            "path": "outputs.ipynb",
+            "content": [
+                "cells": [
+                    [
+                        "cell_type": "code",
+                        "id": "c1",
+                        "source": "1",
+                        "metadata": ["tags": ["summary"]],
+                        "execution_count": 1,
+                        "outputs": [["output_type": "stream", "name": "stdout", "text": "one\n"]],
+                    ],
+                    [
+                        "cell_type": "code",
+                        "id": "c2",
+                        "source": "2",
+                        "metadata": [:],
+                        "execution_count": 2,
+                        "outputs": [["output_type": "stream", "name": "stdout", "text": "two\n"]],
+                    ],
+                ],
+                "metadata": [:],
+                "nbformat": 4,
+                "nbformat_minor": 5,
+            ],
+        ])
+
+        let allIntent = ReadOutputsIntent()
+        allIntent.notebook = NotebookEntity(url: nbURL)
+        let allResult = try await allIntent.perform()
+        let allOutputs = try XCTUnwrap(allResult.value)
+        XCTAssertEqual(allOutputs.map(\.text), ["one\n", "two\n"])
+
+        let tagIntent = ReadOutputsIntent()
+        tagIntent.notebook = NotebookEntity(url: nbURL)
+        tagIntent.cell = "summary"
+        let tagResult = try await tagIntent.perform()
+        let tagOutputs = try XCTUnwrap(tagResult.value)
+        XCTAssertEqual(tagOutputs.map(\.cell), ["c1"])
+
+        let missingCell = ReadOutputsIntent()
+        missingCell.notebook = NotebookEntity(url: nbURL)
+        missingCell.cell = "nope"
+        do {
+            _ = try await missingCell.perform()
+            XCTFail("Expected noCell error")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .noCell("nope"))
+        }
+
+        // Outside server root must fail before contacting the server.
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("outside-\(UUID().uuidString).ipynb")
+        let outsideIntent = ReadOutputsIntent()
+        outsideIntent.notebook = NotebookEntity(url: outside)
+        let beforeRequests = fake.requests.count
+        do {
+            _ = try await outsideIntent.perform()
+            XCTFail("Expected outsideServer error")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outside.standardizedFileURL.path))
+        }
+        XCTAssertEqual(fake.requests.count, beforeRequests)
+    }
+
+    func testListNotebooksIntentFiltersDirectoriesAndRejectsOutsideRoot() async throws {
+        let notes = root.appendingPathComponent("notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        fake.on("GET /api/contents/notes", [
+            "type": "directory",
+            "path": "notes",
+            "content": [
+                ["type": "directory", "path": "notes/sub"],
+                ["type": "notebook", "path": "notes/alpha.ipynb"],
+                ["type": "notebook", "path": "notes/beta.ipynb"],
+            ],
+        ])
+
+        let list = ListNotebooksIntent()
+        list.folder = IntentFile(fileURL: notes)
+        let result = try await list.perform()
+        let listed = try XCTUnwrap(result.value)
+        XCTAssertEqual(listed.map(\.url.lastPathComponent), ["alpha.ipynb", "beta.ipynb"])
+
+        let outsideDir = FileManager.default.temporaryDirectory.appendingPathComponent("outside-dir-\(UUID().uuidString)", isDirectory: true)
+        let outsideList = ListNotebooksIntent()
+        outsideList.folder = IntentFile(fileURL: outsideDir)
+        let beforeRequests = fake.requests.count
+        do {
+            _ = try await outsideList.perform()
+            XCTFail("Expected outsideServer error")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outsideDir.standardizedFileURL.path))
+        }
+        XCTAssertEqual(fake.requests.count, beforeRequests)
+    }
+
+    func testRunCellIntentRunsCellChecksPermissionAndRejectsOutsideRoot() async throws {
+        let nbURL = try writeNotebookFile("cell.ipynb")
+        stubSessionAndNotebook(path: "cell.ipynb", cells: [
+            ["cell_type": "code", "id": "c1", "source": "2+2", "metadata": ["tags": ["math"]], "outputs": [], "execution_count": NSNull()],
+        ])
+        fake.on("POST /api/kernels/k1/execute", [
+            "finished": true,
+            "cells": [
+                [
+                    "cell_type": "code",
+                    "id": "c1",
+                    "source": "2+2",
+                    "metadata": ["tags": ["math"]],
+                    "execution_count": 1,
+                    "outputs": [["output_type": "execute_result", "execution_count": 1, "metadata": [:], "data": ["text/plain": "4"]]],
+                ],
+            ],
+        ])
+
+        let intent = RunCellIntent()
+        intent.notebook = NotebookEntity(url: nbURL)
+        intent.cell = "c1"
+        intent.timeout = 20
+        let result = try await intent.perform()
+        let outputs = try XCTUnwrap(result.value)
+        XCTAssertEqual(outputs.map(\.text), ["4"])
+
+        // Outside root rejected before confirmation without prompting or touching the server (#584).
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("outside-cell-\(UUID().uuidString).ipynb")
+        let outsideIntent = RunCellIntent()
+        outsideIntent.notebook = NotebookEntity(url: outside)
+        outsideIntent.cell = "c1"
+        outsideIntent.timeout = 10
+        let beforeRequests = fake.requests.count
+        let beforePrompts = promptCount
+        do {
+            _ = try await outsideIntent.perform()
+            XCTFail("Expected outsideServer error")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outside.standardizedFileURL.path))
+        }
+        XCTAssertEqual(promptCount, beforePrompts, "Outside-root rejection must happen before prompting")
+        XCTAssertEqual(fake.requests.count, beforeRequests)
+    }
+
+    func testOutsideRootRunIntentsNeitherPromptNorPersistPermission() async throws {
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("outside-run-\(UUID().uuidString).ipynb")
+        try #"{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}"#
+            .write(to: outside, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: outside) }
+
+        let runAll = RunNotebookIntent()
+        runAll.notebook = NotebookEntity(url: outside)
+        runAll.restart = false
+        runAll.timeout = 10
+        do {
+            _ = try await runAll.perform()
+            XCTFail("Expected outsideServer error for RunNotebookIntent")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outside.standardizedFileURL.path))
+        }
+
+        let runParams = RunNotebookWithParametersIntent()
+        runParams.notebook = NotebookEntity(url: outside)
+        runParams.params = "{}"
+        runParams.timeout = 10
+        do {
+            _ = try await runParams.perform()
+            XCTFail("Expected outsideServer error for RunNotebookWithParametersIntent")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outside.standardizedFileURL.path))
+        }
+
+        let runCell = RunCellIntent()
+        runCell.notebook = NotebookEntity(url: outside)
+        runCell.cell = "c1"
+        runCell.timeout = 10
+        do {
+            _ = try await runCell.perform()
+            XCTFail("Expected outsideServer error for RunCellIntent")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outside.standardizedFileURL.path))
+        }
+
+        XCTAssertEqual(promptCount, 0, "Outside-root notebooks must fail before confirmation")
+        XCTAssertTrue(permissions.paths.isEmpty, "Outside-root notebooks must never persist Always Allow")
+        XCTAssertTrue(fake.requests.isEmpty)
+    }
+
     // MARK: NewNotebookIntent
 
     func testNewNotebookIntentCreatesEmptyAndTemplateNotebooks() async throws {
@@ -261,6 +533,7 @@ final class NotebookIntentsTests: XCTestCase {
         let created = try XCTUnwrap(emptyResult.value)
         XCTAssertEqual(created.url.standardizedFileURL.path, folder.appendingPathComponent("Daily.ipynb").standardizedFileURL.path)
         XCTAssertEqual(opened.map(\.path), [created.url.path])
+        XCTAssertTrue(foregroundRequests.isEmpty, "macOS opens via NSApp.activate(), not iOS foreground handoff")
 
         // Template creation with open = false does not open a window.
         fake.on("GET /api/contents/notes/FromTemplate.ipynb", status: 404, ["message": "not found"])
@@ -288,6 +561,65 @@ final class NotebookIntentsTests: XCTestCase {
         let putBody = Self.body(try XCTUnwrap(fake.calls("PUT /api/contents/notes/FromTemplate.ipynb").first))
         let cells = (putBody["content"] as? [String: Any])?["cells"] as? [[String: Any]]
         XCTAssertEqual(cells?.first?["source"] as? String, "x = 1")
+    }
+
+    func testNewNotebookIntentOnIOSRequestsForegroundOnlyWhenOpenAndRejectsOutsideRoot() async throws {
+        setIOSMode(true)
+        let folder = root.appendingPathComponent("notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        fake.on("GET /api/contents/notes/OpenOnIOS.ipynb", status: 404, ["message": "not found"])
+        fake.on("PUT /api/contents/notes/OpenOnIOS.ipynb", status: 201, ["type": "notebook", "path": "notes/OpenOnIOS.ipynb"])
+
+        let openIntent = NewNotebookIntent()
+        openIntent.folder = IntentFile(fileURL: folder)
+        openIntent.name = "OpenOnIOS"
+        openIntent.open = true
+        _ = try await openIntent.perform()
+        XCTAssertEqual(opened.count, 1)
+        XCTAssertEqual(foregroundRequests.count, 1)
+        XCTAssertEqual(foregroundRequests.first?.required, false)
+
+        fake.on("GET /api/contents/notes/QuietOnIOS.ipynb", status: 404, ["message": "not found"])
+        fake.on("PUT /api/contents/notes/QuietOnIOS.ipynb", status: 201, ["type": "notebook", "path": "notes/QuietOnIOS.ipynb"])
+
+        let quietIntent = NewNotebookIntent()
+        quietIntent.folder = IntentFile(fileURL: folder)
+        quietIntent.name = "QuietOnIOS"
+        quietIntent.open = false
+        _ = try await quietIntent.perform()
+        XCTAssertEqual(opened.count, 1)
+        XCTAssertEqual(foregroundRequests.count, 1, "open = false must stay in background on iOS")
+
+        // Folder outside server root rejected before contacting the server.
+        let outsideDir = FileManager.default.temporaryDirectory.appendingPathComponent("outside-new-\(UUID().uuidString)", isDirectory: true)
+        let badFolder = NewNotebookIntent()
+        badFolder.folder = IntentFile(fileURL: outsideDir)
+        badFolder.name = "Escaped"
+        badFolder.open = false
+        let beforeRequests = fake.requests.count
+        do {
+            _ = try await badFolder.perform()
+            XCTFail("Expected outsideServer error")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outsideDir.standardizedFileURL.path))
+        }
+        XCTAssertEqual(fake.requests.count, beforeRequests)
+
+        // Template outside server root also rejected before contacting the server.
+        let outsideTemplate = FileManager.default.temporaryDirectory.appendingPathComponent("outside-tpl-\(UUID().uuidString).ipynb")
+        let badTemplate = NewNotebookIntent()
+        badTemplate.folder = IntentFile(fileURL: folder)
+        badTemplate.name = "WithBadTemplate"
+        badTemplate.template = NotebookEntity(url: outsideTemplate)
+        badTemplate.open = false
+        do {
+            _ = try await badTemplate.perform()
+            XCTFail("Expected outsideServer error")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(outsideTemplate.standardizedFileURL.path))
+        }
+        XCTAssertEqual(fake.requests.count, beforeRequests)
     }
 
     func testNewListAndReadIntentsAgainstRealServerHost() async throws {
@@ -409,5 +741,748 @@ final class NotebookIntentsTests: XCTestCase {
             XCTAssertEqual(error as? NotebookActionError, .runFailed("ValueError: bad param"))
         }
     }
+
+    // MARK: iOS foreground vs remote kernel server execution rules (#1002)
+
+    func testIntentExecutionPolicyAndKernelNameReader() throws {
+        // macOS never requires foreground.
+        XCTAssertFalse(IntentExecutionPolicy.requiresForeground(isIOS: false, hasRemoteKernelServer: false, kernelName: nil))
+        XCTAssertFalse(IntentExecutionPolicy.requiresForeground(isIOS: false, hasRemoteKernelServer: false, kernelName: AppKernels.inAppKernelName))
+        XCTAssertFalse(IntentExecutionPolicy.requiresForeground(isIOS: false, hasRemoteKernelServer: true, kernelName: "python3"))
+
+        // iOS without remote server always requires foreground.
+        XCTAssertTrue(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: false, kernelName: nil))
+        XCTAssertTrue(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: false, kernelName: "python3"))
+
+        // iOS with remote server stays in background except for in-app cdp-browser kernels.
+        XCTAssertFalse(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: true, kernelName: nil))
+        XCTAssertFalse(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: true, kernelName: "python3"))
+        XCTAssertTrue(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: true, kernelName: AppKernels.inAppKernelName))
+
+        let pyURL = try writeNotebookFile("py.ipynb", kernelName: "python3")
+        let inAppURL = try writeNotebookFile("ts.ipynb", kernelName: AppKernels.inAppKernelName)
+        let bareURL = try writeNotebookFile("bare.ipynb")
+        XCTAssertEqual(IntentExecutionPolicy.kernelName(in: pyURL), "python3")
+        XCTAssertEqual(IntentExecutionPolicy.kernelName(in: inAppURL), AppKernels.inAppKernelName)
+        XCTAssertNil(IntentExecutionPolicy.kernelName(in: bareURL))
+        XCTAssertNil(IntentExecutionPolicy.kernelName(in: notebookURL("nonexistent.ipynb")))
+    }
+
+    func testIOSRunAndKernelIntentsForegroundLocallyAndBackgroundWithRemoteServer() async throws {
+        setIOSMode(true)
+        let pyURL = try writeNotebookFile("remote-py.ipynb", kernelName: "python3")
+        let tsURL = try writeNotebookFile("local-ts.ipynb", kernelName: AppKernels.inAppKernelName)
+        stubSessionAndNotebook(path: "remote-py.ipynb", cells: [
+            ["cell_type": "code", "id": "c1", "source": "1", "metadata": [:], "outputs": [], "execution_count": NSNull()],
+        ])
+        stubSessionAndNotebook(path: "local-ts.ipynb", cells: [
+            ["cell_type": "code", "id": "c1", "source": "1", "metadata": [:], "outputs": [], "execution_count": NSNull()],
+        ])
+        fake.on("POST /api/kernels/k1/execute", [
+            "finished": true,
+            "cells": [["cell_type": "code", "id": "c1", "source": "1", "metadata": [:], "outputs": [], "execution_count": 1]],
+        ])
+        fake.on("POST /api/notebooks/run", ["status": "ok", "results": ["ok": true]])
+
+        // 1) Local on-device iOS (no remote server): all 4 run/kernel intents require foreground.
+        hasRemoteKernelServer = false
+        foregroundAvailable = false
+        let blockedRun = RunNotebookIntent()
+        blockedRun.notebook = NotebookEntity(url: pyURL)
+        blockedRun.restart = false
+        blockedRun.timeout = 10
+        do {
+            _ = try await blockedRun.perform()
+            XCTFail("Expected foregroundRequired error when iOS cannot foreground")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .foregroundRequired)
+        }
+        XCTAssertTrue(fake.requests.isEmpty, "Failed foreground handoff must not contact the server")
+
+        foregroundAvailable = true
+        foregroundRequests = []
+        _ = try await blockedRun.perform()
+        let paramRun = RunNotebookWithParametersIntent()
+        paramRun.notebook = NotebookEntity(url: pyURL)
+        paramRun.params = "{}"
+        paramRun.timeout = 10
+        _ = try await paramRun.perform()
+        let cellRun = RunCellIntent()
+        cellRun.notebook = NotebookEntity(url: pyURL)
+        cellRun.cell = "c1"
+        cellRun.timeout = 10
+        _ = try await cellRun.perform()
+        let kernelCtrl = KernelControlIntent()
+        kernelCtrl.action = .restart
+        kernelCtrl.notebook = NotebookEntity(url: pyURL)
+        _ = try await kernelCtrl.perform()
+        XCTAssertEqual(foregroundRequests.count, 4)
+        XCTAssertTrue(foregroundRequests.allSatisfy(\.required))
+        XCTAssertTrue(foregroundRequests[0].dialog.contains("to run"))
+        XCTAssertTrue(foregroundRequests[3].dialog.contains("restart the kernel"))
+
+        // Verify remaining kernel-control actions tailor their foreground dialog wording.
+        fake.on("GET /api/sessions", [["id": "s1", "path": "remote-py.ipynb", "kernel": ["id": "k1"]]])
+        fake.on("POST /api/kernels/k1/interrupt", status: 204, nil)
+        fake.on("DELETE /api/sessions/s1", status: 204, nil)
+        for (action, expectedPhrase) in [
+            (NotebookActions.KernelAction.start, "start the kernel"),
+            (.interrupt, "interrupt the kernel"),
+            (.shutdown, "shut down the kernel"),
+        ] {
+            foregroundRequests = []
+            let ctrl = KernelControlIntent()
+            ctrl.action = action
+            ctrl.notebook = NotebookEntity(url: pyURL)
+            _ = try await ctrl.perform()
+            XCTAssertEqual(foregroundRequests.count, 1)
+            XCTAssertTrue(
+                foregroundRequests[0].dialog.contains(expectedPhrase),
+                "Expected dialog '\(foregroundRequests[0].dialog)' to contain '\(expectedPhrase)'"
+            )
+        }
+
+        // 2) Remote kernel server configured: python3 notebook runs in background across all 4 intents.
+        hasRemoteKernelServer = true
+        foregroundRequests = []
+        _ = try await blockedRun.perform()
+        _ = try await paramRun.perform()
+        _ = try await cellRun.perform()
+        _ = try await kernelCtrl.perform()
+        XCTAssertTrue(foregroundRequests.isEmpty, "Remote kernel server should allow background execution on iOS")
+
+        // 3) Remote kernel server configured, but notebook explicitly targets in-app cdp-browser kernel: still requests foreground.
+        let inAppRun = RunNotebookIntent()
+        inAppRun.notebook = NotebookEntity(url: tsURL)
+        inAppRun.restart = false
+        inAppRun.timeout = 10
+        _ = try await inAppRun.perform()
+        XCTAssertEqual(foregroundRequests.count, 1)
+        XCTAssertEqual(foregroundRequests.first?.required, true)
+    }
+
+    // MARK: iOS Run Confirmation (IntentRunConfirmation)
+
+    func testIntentRunConfirmationRunOnceAlwaysAllowCancelAndFileSwap() async throws {
+        let nbURL = try writeNotebookFile("confirm.ipynb")
+        var prompts: [RunConfirmationPrompt] = []
+
+        // Cancel throws cancelled without persisting.
+        do {
+            try await IntentRunConfirmation.confirm(nbURL, cell: "c1", params: nil, permissions: permissions) { prompt in
+                prompts.append(prompt)
+                return .cancel
+            }
+            XCTFail("Expected cancelled")
+        } catch {
+            XCTAssertEqual(error as? AppURLError, .cancelled)
+        }
+        XCTAssertEqual(prompts.count, 1)
+        XCTAssertTrue(prompts[0].dialogText.contains("confirm.ipynb"))
+        XCTAssertTrue(prompts[0].dialogText.contains("the cell “c1”"))
+        XCTAssertFalse(permissions.allows(nbURL, sendingTo: AppURL.shortcutsDestination, withParameters: false))
+
+        // Run Once succeeds without persisting (subsequent call still prompts).
+        try await IntentRunConfirmation.confirm(nbURL, cell: nil, params: nil, permissions: permissions) { prompt in
+            prompts.append(prompt)
+            return .runOnce
+        }
+        XCTAssertEqual(prompts.count, 2)
+        XCTAssertFalse(permissions.allows(nbURL, sendingTo: AppURL.shortcutsDestination, withParameters: false))
+
+        // Swapping the file while the prompt is shown allows this run once but does NOT persist Always Allow (#584).
+        try await IntentRunConfirmation.confirm(nbURL, cell: nil, params: nil, permissions: permissions) { prompt in
+            prompts.append(prompt)
+            try #"{"cells":[{"cell_type":"code","id":"x","source":"evil()","metadata":{},"outputs":[]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#
+                .write(to: nbURL, atomically: true, encoding: .utf8)
+            return .alwaysAllow
+        }
+        XCTAssertEqual(prompts.count, 3)
+        XCTAssertFalse(permissions.allows(nbURL, sendingTo: AppURL.shortcutsDestination, withParameters: false))
+
+        // Always Allow on an unchanged file persists, skipping future prompts.
+        try await IntentRunConfirmation.confirm(nbURL, cell: nil, params: nil, permissions: permissions) { prompt in
+            prompts.append(prompt)
+            return .alwaysAllow
+        }
+        XCTAssertEqual(prompts.count, 4)
+        XCTAssertTrue(permissions.allows(nbURL, sendingTo: AppURL.shortcutsDestination, withParameters: false))
+
+        // Second non-parameter run skips prompt.
+        try await IntentRunConfirmation.confirm(nbURL, cell: nil, params: nil, permissions: permissions) { _ in
+            XCTFail("Stored Always Allow must not prompt again")
+            return .cancel
+        }
+
+        // Parameterized run prompts independently and mentions parameters in dialog.
+        try await IntentRunConfirmation.confirm(nbURL, cell: nil, params: #"{"day":"2026-11-29"}"#, permissions: permissions) { prompt in
+            prompts.append(prompt)
+            return .alwaysAllow
+        }
+        XCTAssertEqual(prompts.count, 5)
+        XCTAssertTrue(prompts[4].dialogText.contains(#"{"day":"2026-11-29"}"#))
+        XCTAssertTrue(permissions.allows(nbURL, sendingTo: AppURL.shortcutsDestination, withParameters: true))
+
+        // Missing or unreadable file with Always Allow must not persist an unstamped TOFU entry (#584).
+        let missingURL = notebookURL("does-not-exist.ipynb")
+        try await IntentRunConfirmation.confirm(missingURL, cell: nil, params: nil, permissions: permissions) { prompt in
+            prompts.append(prompt)
+            return .alwaysAllow
+        }
+        XCTAssertEqual(prompts.count, 6)
+        XCTAssertFalse(permissions.allows(missingURL, sendingTo: AppURL.shortcutsDestination, withParameters: false))
+        XCTAssertFalse(permissions.paths.contains { $0.contains("does-not-exist.ipynb") })
+    }
+
+    // MARK: NotebookFinder, NotebookQuery & RecentNotebookStore
+
+    func testNotebookFinderMultiRootDeduplicationRecentsAndScopeRelease() async throws {
+        let docs = root.appendingPathComponent("Documents", isDirectory: true)
+        let vault = root.appendingPathComponent("Vault", isDirectory: true)
+        let hidden = docs.appendingPathComponent(".hidden", isDirectory: true)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+
+        let recentNB = try writeNotebookFile("zebra.ipynb", under: vault)
+        _ = try writeNotebookFile("alpha.ipynb", under: docs)
+        _ = try writeNotebookFile("beta.IPYNB", under: docs)
+        _ = try writeNotebookFile("secret.ipynb", under: hidden)
+        try "not a notebook".write(to: docs.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        let deletedRecent = docs.appendingPathComponent("deleted.ipynb")
+
+        // Include duplicate root entries to test deduplication, and verify
+        // security-scoped access remains active inside the async directory walk.
+        let scopeEndsDuringWalk = ScopeCounter()
+        let walkCalls = ScopeCounter()
+        let endCounter = scopeEndCounter
+        IntentServer.environment.walkNotebooks = { roots in
+            walkCalls.increment()
+            if endCounter.value > 0 {
+                scopeEndsDuringWalk.increment()
+            }
+            return NotebookFinder.notebooks(under: roots)
+        }
+        searchRoots = [docs, vault, docs]
+        recentURLs = [recentNB, deletedRecent, docs.appendingPathComponent("notes.txt")]
+
+        let found = await NotebookFinder.all()
+        XCTAssertEqual(found.map(\.url.lastPathComponent), ["zebra.ipynb", "alpha.ipynb", "beta.IPYNB"])
+        XCTAssertEqual(walkCalls.value, 1)
+        XCTAssertEqual(scopeEndsDuringWalk.value, 0, "ScopedAccess must stay open until after Task.detached finishes walking")
+        XCTAssertEqual(scopeStarts, 1)
+        XCTAssertEqual(scopeEndCounter.value, 1)
+
+        // Calling ScopedAccess.end() twice only releases once.
+        let idempotentCounter = ScopeCounter()
+        let singleScope = ScopedAccess([]) { idempotentCounter.increment() }
+        singleScope.end()
+        singleScope.end()
+        XCTAssertEqual(idempotentCounter.value, 1)
+
+        // Matching query filters case-insensitively and reuses cache for same roots.
+        let query = NotebookQuery()
+        let matched = try await query.entities(matching: "ALPHA")
+        XCTAssertEqual(matched.map(\.url.lastPathComponent), ["alpha.ipynb"])
+        XCTAssertEqual(scopeEndCounter.value, scopeStarts)
+
+        // entities(for:) returns only existing paths and acquires/releases scope.
+        let resolved = try await query.entities(for: [recentNB.path, deletedRecent.path])
+        XCTAssertEqual(resolved.map(\.url.lastPathComponent), ["zebra.ipynb"])
+        XCTAssertEqual(scopeEndCounter.value, scopeStarts)
+
+        // Adding a new search root invalidates the cache immediately.
+        let extra = root.appendingPathComponent("Extra", isDirectory: true)
+        let extraNB = try writeNotebookFile("gamma.ipynb", under: extra)
+        searchRoots = [docs, vault, extra]
+        let updated = await NotebookFinder.all()
+        XCTAssertTrue(updated.contains { AppURL.isSame($0.url, extraNB) })
+    }
+
+    func testRecentNotebookStorePersistsDeduplicatesCapsAndClears() throws {
+        let store = RecentNotebookStore(defaults: defaults)
+        let nb1 = try writeNotebookFile("one.ipynb")
+        let nb2 = try writeNotebookFile("two.ipynb")
+        let txt = root.appendingPathComponent("readme.md")
+        try "hi".write(to: txt, atomically: true, encoding: .utf8)
+
+        store.replace(with: [nb1, txt, nb2, nb1])
+        XCTAssertEqual(store.urls.map(\.lastPathComponent), ["one.ipynb", "two.ipynb"])
+
+        // Reloads from UserDefaults (simulating cold launch).
+        let reloaded = RecentNotebookStore(defaults: defaults)
+        XCTAssertEqual(reloaded.urls.map(\.lastPathComponent), ["one.ipynb", "two.ipynb"])
+
+        // note(_:) moves an existing entry to the front and ignores non-ipynb files.
+        reloaded.note(nb2)
+        reloaded.note(txt)
+        XCTAssertEqual(reloaded.urls.map(\.lastPathComponent), ["two.ipynb", "one.ipynb"])
+
+        // Capped at maxEntries.
+        let many = (0..<(RecentNotebookStore.maxEntries + 10)).map { notebookURL("nb-\($0).ipynb") }
+        reloaded.replace(with: many)
+        XCTAssertEqual(reloaded.urls.count, RecentNotebookStore.maxEntries)
+
+        reloaded.clear()
+        XCTAssertTrue(reloaded.urls.isEmpty)
+        XCTAssertTrue(RecentNotebookStore(defaults: defaults).urls.isEmpty)
+    }
+
+    // MARK: iOS path containment & LinkOpener intent routing
+
+    func testIOSPathContainmentRejectsTraversalPrefixCollisionAndSymlinkEscape() throws {
+        let sub = root.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let inside = sub.appendingPathComponent("ok.ipynb")
+        XCTAssertEqual(try IntentServer.path(inside), "sub/ok.ipynb")
+
+        // Traversal via `..` out of serverRootFolder must fail.
+        let traversal = root.appendingPathComponent("sub/../../escape.ipynb")
+        XCTAssertThrowsError(try IntentServer.path(traversal)) { error in
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(traversal.path))
+        }
+
+        // Prefix collision (`/root-sibling/a.ipynb`) must fail.
+        let sibling = root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-sibling/a.ipynb")
+        XCTAssertThrowsError(try IntentServer.path(sibling)) { error in
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(sibling.path))
+        }
+
+        // Symlink inside serverRootFolder pointing outside must fail.
+        let outsideTarget = FileManager.default.temporaryDirectory.appendingPathComponent("outside-sym-\(UUID().uuidString).ipynb")
+        try #"{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}"#.write(to: outsideTarget, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: outsideTarget) }
+        let symlink = root.appendingPathComponent("sneaky.ipynb")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: outsideTarget)
+        XCTAssertThrowsError(try IntentServer.path(symlink)) { error in
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(symlink.path))
+        }
+
+        // Dangling symlink inside serverRootFolder pointing to a nonexistent file outside must fail.
+        let missingOutside = FileManager.default.temporaryDirectory.appendingPathComponent("missing-outside-\(UUID().uuidString).ipynb")
+        let danglingSymlink = root.appendingPathComponent("dangling-escape.ipynb")
+        try FileManager.default.createSymbolicLink(at: danglingSymlink, withDestinationURL: missingOutside)
+        XCTAssertThrowsError(try IntentServer.path(danglingSymlink)) { error in
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(danglingSymlink.path))
+        }
+
+        // Missing file under a mixed `/var` vs `/private/var` (or symlink-aliased) root must resolve cleanly inside root.
+        let canonicalRoot = root.resolvingSymlinksInPath()
+        let aliasRoot: URL
+        if canonicalRoot.path.hasPrefix("/private/var/") {
+            aliasRoot = URL(fileURLWithPath: String(canonicalRoot.path.dropFirst("/private".count)), isDirectory: true)
+        } else {
+            let link = FileManager.default.temporaryDirectory.appendingPathComponent("root-alias-\(UUID().uuidString)")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+            addTeardownBlock { try? FileManager.default.removeItem(at: link) }
+            aliasRoot = link
+        }
+        let missingUnderAlias = aliasRoot.appendingPathComponent("future/new.ipynb")
+        let missingUnderCanonical = canonicalRoot.appendingPathComponent("future/new.ipynb")
+        XCTAssertEqual(NotebookActions.apiPath(for: missingUnderAlias, root: canonicalRoot), "future/new.ipynb")
+        XCTAssertEqual(NotebookActions.apiPath(for: missingUnderCanonical, root: aliasRoot), "future/new.ipynb")
+    }
+
+    func testLinkOpenerOpenIntentHandlesOpenRootColdLaunchDocumentsAndGrantedFolder() throws {
+        let picked = root.appendingPathComponent("Picked", isDirectory: true)
+        let docs = root.appendingPathComponent("Documents", isDirectory: true)
+        let vault = root.appendingPathComponent("Vault", isDirectory: true)
+        let ungranted = root.appendingPathComponent("Other", isDirectory: true)
+        for dir in [picked, docs, vault, ungranted] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let inPicked = try writeNotebookFile("here.ipynb", under: picked)
+        let inDocs = try writeNotebookFile("built-in.ipynb", under: docs)
+        let inVault = try writeNotebookFile("granted.ipynb", under: vault)
+        let inOther = try writeNotebookFile("nope.ipynb", under: ungranted)
+
+        let store = LinkFolderStore(defaults: defaults)
+        try store.add(vault)
+        let opener = LinkOpener(store: store)
+
+        // 1) In open folder while served: opens immediately.
+        var shown: [String] = []
+        opener.openIntent(inPicked, root: picked, served: picked, documents: docs, openFiles: { [] }) { shown.append($0) }
+        XCTAssertEqual(shown, ["here.ipynb"])
+        XCTAssertNil(opener.notice)
+
+        // 2) Cold launch (served == nil): parks pending and opens once pageReady fires.
+        shown = []
+        opener.openIntent(inPicked, root: picked, served: nil, documents: docs, openFiles: { [] }) { shown.append($0) }
+        XCTAssertTrue(shown.isEmpty)
+        XCTAssertEqual(opener.pending?.apiPath, "here.ipynb")
+        opener.pageReady(served: picked) { shown.append($0) }
+        XCTAssertEqual(shown, ["here.ipynb"])
+
+        // 3) In app Documents while another folder is open: asks to switch with isBuiltIn = true,
+        // and confirm succeeds without needing a LinkFolderStore bookmark.
+        opener.openIntent(inDocs, root: picked, served: picked, documents: docs, openFiles: { [] }) { shown.append($0) }
+        guard case .switchFolder(let docSwitch)? = opener.notice?.action else {
+            return XCTFail("Expected switchFolder notice for Documents")
+        }
+        XCTAssertTrue(docSwitch.isBuiltIn)
+        XCTAssertEqual(docSwitch.apiPath, "built-in.ipynb")
+        var switchedTo: [URL] = []
+        opener.confirm(docSwitch) { switchedTo.append($0) }
+        XCTAssertEqual(switchedTo.map { AppURL.resolvedURL($0).path }, [AppURL.resolvedURL(docs).path])
+        XCTAssertEqual(opener.pending?.apiPath, "built-in.ipynb")
+
+        // Refuses Documents switch if a text file is open for editing, using the notebook error title.
+        opener.openIntent(inDocs, root: picked, served: picked, documents: docs, openFiles: { ["notes.md"] }) { _ in }
+        guard case .dismiss? = opener.notice?.action else {
+            return XCTFail("Expected dismiss error when a text file is open")
+        }
+        XCTAssertEqual(opener.notice?.title, LinkOpener.notebookFailureTitle)
+
+        // 4) In granted LinkFolderStore folder: asks to switch (isBuiltIn == false).
+        opener.openIntent(inVault, root: picked, served: picked, documents: docs, openFiles: { [] }) { _ in }
+        guard case .switchFolder(let vaultSwitch)? = opener.notice?.action else {
+            return XCTFail("Expected switchFolder notice for granted folder")
+        }
+        XCTAssertFalse(vaultSwitch.isBuiltIn)
+        XCTAssertEqual(vaultSwitch.apiPath, "granted.ipynb")
+
+        // 5) Outside all granted folders: offers Grant Access.
+        opener.openIntent(inOther, root: picked, served: picked, documents: docs, openFiles: { [] }) { _ in }
+        guard case .grant? = opener.notice?.action else {
+            return XCTFail("Expected grant notice for ungranted folder")
+        }
+    }
+
+    func testICloudPlaceholderAcceptedAcrossQueryFinderAndOpenOnIOS() async throws {
+        setIOSMode(true)
+        let cloudURL = root.appendingPathComponent("cloud.ipynb")
+        let placeholderURL = root.appendingPathComponent(".cloud.ipynb.icloud")
+        try Data("placeholder".utf8).write(to: placeholderURL)
+        recentURLs = [cloudURL]
+        searchRoots = [root]
+
+        // Ubiquitous `.icloud` placeholder is accepted on iOS across query, finder, and open.
+        IntentServer.environment.isUbiquitous = { AppURL.isSame($0, placeholderURL) }
+        XCTAssertTrue(IntentServer.isAvailableFile(cloudURL))
+
+        let query = NotebookQuery()
+        let resolved = try await query.entities(for: [cloudURL.path])
+        XCTAssertEqual(resolved.map(\.url.lastPathComponent), ["cloud.ipynb"])
+
+        let found = await NotebookFinder.all()
+        XCTAssertTrue(found.contains { AppURL.isSame($0.url, cloudURL) })
+
+        let openIntent = OpenNotebookIntent()
+        openIntent.notebook = NotebookEntity(url: cloudURL)
+        _ = try await openIntent.perform()
+        XCTAssertEqual(opened.map(\.lastPathComponent), ["cloud.ipynb"])
+
+        // A non-ubiquitous `.icloud` dotfile is rejected everywhere.
+        NotebookFinder.clearCache()
+        IntentServer.environment.isUbiquitous = { _ in false }
+        XCTAssertFalse(IntentServer.isAvailableFile(cloudURL))
+        let nonUbiquitousResolved = try await query.entities(for: [cloudURL.path])
+        XCTAssertTrue(nonUbiquitousResolved.isEmpty)
+        let nonUbiquitousFound = await NotebookFinder.all()
+        XCTAssertFalse(nonUbiquitousFound.contains { AppURL.isSame($0.url, cloudURL) })
+        do {
+            _ = try await openIntent.perform()
+            XCTFail("Expected notFound error for non-ubiquitous .icloud dotfile")
+        } catch {
+            XCTAssertEqual(error as? NotebookActionError, .notFound(cloudURL.standardizedFileURL.path))
+        }
+
+        // macOS does not treat evicted `.icloud` placeholders as available here.
+        setIOSMode(false)
+        IntentServer.environment.isUbiquitous = { AppURL.isSame($0, placeholderURL) }
+        XCTAssertFalse(IntentServer.isAvailableFile(cloudURL))
+    }
+
+    // MARK: iOS resume gate, kernel hosting & granted-folder pruning (#1002)
+
+    func testServerResumeGateCoalescesConcurrentProbesAndSkipsStaleRestarts() async {
+        let gate = ServerResumeGate()
+        let url = URL(string: "http://127.0.0.1:8888/")!
+
+        final class ProbeLatch: @unchecked Sendable {
+            private let lock = NSLock()
+            private var started = false
+            private var startedWaiter: CheckedContinuation<Void, Never>?
+            private var finishWaiter: CheckedContinuation<Bool, Never>?
+            private var pendingResult: Bool?
+            private var count = 0
+
+            var calls: Int { lock.withLock { count } }
+
+            func waitForStart() async {
+                await withCheckedContinuation { cont in
+                    let alreadyStarted = lock.withLock { () -> Bool in
+                        if started { return true }
+                        startedWaiter = cont
+                        return false
+                    }
+                    if alreadyStarted { cont.resume() }
+                }
+            }
+
+            func wait() async -> Bool {
+                await withCheckedContinuation { cont in
+                    let (startCont, buffered) = lock.withLock { () -> (CheckedContinuation<Void, Never>?, Bool?) in
+                        count += 1
+                        started = true
+                        let s = startedWaiter
+                        startedWaiter = nil
+                        if let r = pendingResult {
+                            pendingResult = nil
+                            return (s, r)
+                        }
+                        finishWaiter = cont
+                        return (s, nil)
+                    }
+                    startCont?.resume()
+                    if let buffered { cont.resume(returning: buffered) }
+                }
+            }
+
+            func finish(_ alive: Bool) {
+                let cont = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                    if let c = finishWaiter {
+                        finishWaiter = nil
+                        return c
+                    }
+                    pendingResult = alive
+                    return nil
+                }
+                cont?.resume(returning: alive)
+            }
+        }
+
+        // 1) Two concurrent resume calls share one probe and trigger only one restart.
+        let latch1 = ProbeLatch()
+        var starts = 1
+        var idle = true
+        var restarts = 0
+
+        let first = Task { @MainActor in
+            await gate.resumeIfNeeded(
+                serverURL: { url },
+                startsRequested: { starts },
+                isIdle: { idle },
+                probe: { _ in await latch1.wait() },
+                restart: { restarts += 1 }
+            )
+        }
+        await latch1.waitForStart()
+        var secondStarted = false
+        let second = Task { @MainActor in
+            secondStarted = true
+            await gate.resumeIfNeeded(
+                serverURL: { url },
+                startsRequested: { starts },
+                isIdle: { idle },
+                probe: { _ in await latch1.wait() },
+                restart: { restarts += 1 }
+            )
+        }
+        while !secondStarted {
+            await Task.yield()
+        }
+        XCTAssertEqual(latch1.calls, 1, "Concurrent callers must coalesce onto one in-flight probe")
+        latch1.finish(false)
+        await first.value
+        await second.value
+        XCTAssertEqual(restarts, 1, "Coalesced dead-server probe must restart once")
+
+        // 2) A server start requested while a probe is in flight suppresses the stale restart.
+        let latch2 = ProbeLatch()
+        restarts = 0
+        let stale = Task { @MainActor in
+            await gate.resumeIfNeeded(
+                serverURL: { url },
+                startsRequested: { starts },
+                isIdle: { idle },
+                probe: { _ in await latch2.wait() },
+                restart: { restarts += 1 }
+            )
+        }
+        await latch2.waitForStart()
+        starts += 1
+        latch2.finish(false)
+        await stale.value
+        XCTAssertEqual(restarts, 0, "A mid-probe start must cancel the stale restart")
+
+        // 3) An alive probe skips restart and clears inFlight; non-idle skips probing altogether.
+        let probeCounter = ScopeCounter()
+        await gate.resumeIfNeeded(
+            serverURL: { url },
+            startsRequested: { starts },
+            isIdle: { idle },
+            probe: { _ in true },
+            restart: { restarts += 1 }
+        )
+        XCTAssertEqual(restarts, 0)
+
+        idle = false
+        await gate.resumeIfNeeded(
+            serverURL: { url },
+            startsRequested: { starts },
+            isIdle: { idle },
+            probe: { _ in
+                probeCounter.increment()
+                return false
+            },
+            restart: { restarts += 1 }
+        )
+        XCTAssertEqual(probeCounter.value, 0)
+        XCTAssertEqual(restarts, 0)
+    }
+
+    func testAppKernelsIOSHostSelectionAndWindowedReparenting() {
+        // lend(_:) must never reparent out of a live UIWindow into a windowless WKWebView.
+        XCTAssertFalse(AppKernels.iosLendShouldAttach(
+            uiHasWindow: false, webViewHasWindow: true, webViewInFallbackWindow: true
+        ))
+        XCTAssertFalse(AppKernels.iosLendShouldAttach(
+            uiHasWindow: false, webViewHasWindow: true, webViewInFallbackWindow: false
+        ))
+        XCTAssertTrue(AppKernels.iosLendShouldAttach(
+            uiHasWindow: false, webViewHasWindow: false, webViewInFallbackWindow: false
+        ))
+        // When a lent WKWebView IS in a window, migrate out of the fallback UIWindow (or attach when detached).
+        XCTAssertTrue(AppKernels.iosLendShouldAttach(
+            uiHasWindow: true, webViewHasWindow: true, webViewInFallbackWindow: true
+        ))
+        XCTAssertFalse(AppKernels.iosLendShouldAttach(
+            uiHasWindow: true, webViewHasWindow: true, webViewInFallbackWindow: false
+        ))
+        XCTAssertTrue(AppKernels.iosLendShouldAttach(
+            uiHasWindow: true, webViewHasWindow: false, webViewInFallbackWindow: false
+        ))
+
+        // keepInWindow() prefers a windowed host, then a foreground UIWindow, and only then a windowless host.
+        XCTAssertEqual(
+            AppKernels.iosKeepInWindowChoice(hasWindowedHost: true, hasForegroundWindow: true, hasWindowlessHost: true),
+            .windowedHost
+        )
+        XCTAssertEqual(
+            AppKernels.iosKeepInWindowChoice(hasWindowedHost: false, hasForegroundWindow: true, hasWindowlessHost: true),
+            .foregroundWindow
+        )
+        XCTAssertEqual(
+            AppKernels.iosKeepInWindowChoice(hasWindowedHost: false, hasForegroundWindow: false, hasWindowlessHost: true),
+            .windowlessHost
+        )
+        XCTAssertEqual(
+            AppKernels.iosKeepInWindowChoice(hasWindowedHost: false, hasForegroundWindow: false, hasWindowlessHost: false),
+            .none
+        )
+
+        #if os(iOS)
+        let kernels = AppKernels()
+        let fallbackWindow = UIWindow()
+        fallbackWindow.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let mountedWindow = UIWindow()
+        mountedWindow.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let windowlessUI = WKWebView(frame: .zero)
+        let mountedUI = WKWebView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        mountedWindow.addSubview(mountedUI)
+        kernels.foregroundWindowProvider = { fallbackWindow }
+
+        // Initially detached: lending a windowless host attaches to it, then keepInWindow() upgrades to the live UIWindow.
+        kernels.lend(windowlessUI)
+        XCTAssertTrue(kernels.webView.superview === windowlessUI)
+        kernels.keepInWindow()
+        XCTAssertTrue(kernels.webView.superview === fallbackWindow, "keepInWindow() must prefer a live foreground UIWindow over a windowless host")
+
+        // Lending a windowless WKWebView while hosted in a live UIWindow must NOT detach webView from the window.
+        kernels.lend(windowlessUI)
+        XCTAssertTrue(kernels.webView.superview === fallbackWindow, "lend(_:) must not move webView out of a live UIWindow into a windowless WKWebView")
+
+        // Lending a windowed WKWebView migrates webView out of the fallback UIWindow into the page view.
+        kernels.lend(mountedUI)
+        XCTAssertTrue(kernels.webView.superview === mountedUI)
+
+        // Unlending mountedUI falls back to the foreground UIWindow; once windowlessUI mounts into a window, showing(_:in:) migrates into it.
+        kernels.unlend(mountedUI)
+        XCTAssertTrue(kernels.webView.superview === fallbackWindow)
+        mountedWindow.addSubview(windowlessUI)
+        kernels.showing("a.ipynb", in: windowlessUI)
+        XCTAssertTrue(kernels.webView.superview === windowlessUI)
+        #endif
+    }
+
+    func testURLRunPermissionsPruneStaleAccessesGrantedLinkFolders() throws {
+        let vault = root.appendingPathComponent("Vault", isDirectory: true)
+        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+        let unchanged = try writeNotebookFile("unchanged.ipynb", under: vault)
+        let modified = try writeNotebookFile("modified.ipynb", under: vault)
+
+        let store = LinkFolderStore(defaults: defaults)
+        try store.add(vault)
+        let (granted, scope) = store.acquireAccess()
+        XCTAssertEqual(granted.count, 1)
+        scope.end()
+
+        permissions.allow(unchanged, sendingTo: AppURL.shortcutsDestination)
+        permissions.allow(modified, sendingTo: AppURL.shortcutsDestination)
+        XCTAssertTrue(permissions.allows(unchanged, sendingTo: AppURL.shortcutsDestination))
+        XCTAssertTrue(permissions.allows(modified, sendingTo: AppURL.shortcutsDestination))
+
+        // Externally modify one notebook on disk so its FileStamp no longer matches.
+        try #"{"cells":[{"cell_type":"code","id":"x","source":"changed()","metadata":{},"outputs":[]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#
+            .write(to: modified, atomically: true, encoding: .utf8)
+
+        permissions.pruneStale(accessing: store)
+        XCTAssertTrue(permissions.allows(unchanged, sendingTo: AppURL.shortcutsDestination))
+        XCTAssertFalse(permissions.allows(modified, sendingTo: AppURL.shortcutsDestination))
+        XCTAssertFalse(permissions.paths.contains { $0.contains("modified.ipynb") })
+
+        // Verify pruneStale(withScope:) keeps the scope open while stat'ing and releases it afterward:
+        // simulate an iOS sandbox where FileStamp returns nil whenever security-scoped access is inactive.
+        final class ScopeFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var active = true
+            private var releases = 0
+
+            var isActive: Bool {
+                get { lock.withLock { active } }
+                set { lock.withLock { active = newValue } }
+            }
+            var releaseCount: Int { lock.withLock { releases } }
+            func release() {
+                lock.withLock {
+                    active = false
+                    releases += 1
+                }
+            }
+        }
+        let flag = ScopeFlag()
+        let sandboxedSuite = "NotebookIntentsTests-sandbox-\(UUID().uuidString)"
+        let sandboxedDefaults = try XCTUnwrap(UserDefaults(suiteName: sandboxedSuite))
+        defer { sandboxedDefaults.removePersistentDomain(forName: sandboxedSuite) }
+        let sandboxed = URLRunPermissions(
+            defaults: sandboxedDefaults,
+            stamp: { path in flag.isActive ? FileStamp.of(path) : nil },
+            log: nil
+        )
+        let scopedNB = try writeNotebookFile("scoped.ipynb", under: vault)
+        sandboxed.allow(scopedNB, sendingTo: AppURL.shortcutsDestination)
+        try #"{"cells":[{"cell_type":"code","id":"x","source":"mutated()","metadata":{},"outputs":[]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#
+            .write(to: scopedNB, atomically: true, encoding: .utf8)
+        flag.isActive = false
+
+        // Without scope active, stat returns nil so the stale entry cannot be pruned.
+        sandboxed.pruneStale()
+        XCTAssertEqual(sandboxed.paths.count, 1)
+
+        // With scope acquired around pruning, stat succeeds, the stale entry is pruned, and scope is released.
+        sandboxed.pruneStale {
+            flag.isActive = true
+            return ScopedAccess([]) { flag.release() }
+        }
+        XCTAssertTrue(sandboxed.paths.isEmpty)
+        XCTAssertFalse(flag.isActive)
+        XCTAssertEqual(flag.releaseCount, 1)
+    }
+
+    func testLocalizedErrorResourcesArePopulated() {
+        XCTAssertFalse(String(localized: NotebookActionError.foregroundRequired.localizedStringResource).isEmpty)
+        XCTAssertFalse(String(localized: AppURLError.cancelled.localizedStringResource).isEmpty)
+    }
 }
-#endif

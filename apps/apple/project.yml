@@ -813,6 +813,7 @@ targets:
       - path: Sources/Ganymede/LinkFolders.swift
       - path: Sources/Ganymede/LinkOpener.swift
       - path: Sources/Ganymede/AppMCP.swift
+      - path: Sources/Ganymede/NotebookIntents.swift
       - path: Sources/Ganymede/AppTailnet.swift
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift
@@ -835,6 +836,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GANYMEDE_TESTS
   GanymedeUITests:
     type: bundle.ui-testing
     platform: macOS

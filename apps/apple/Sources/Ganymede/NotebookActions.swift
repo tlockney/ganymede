@@ -460,10 +460,7 @@ struct NotebookActions: Sendable {
     /// action and a window share the file's room and kernel.
     static func apiPath(for url: URL, root: URL) -> String? {
         if root.standardizedFileURL.path == "/" { return FolderEntry.serverPath(url) }
-        let file = url.standardizedFileURL.resolvingSymlinksInPath().path
-        let base = root.standardizedFileURL.resolvingSymlinksInPath().path
-        guard file == base || file.hasPrefix(base.hasSuffix("/") ? base : base + "/") else { return nil }
-        return FolderEntry.serverPath(url, root: root)
+        return LinkFolders.relativePath(of: url, in: root)
     }
 
     /// ASCII letters, digits and `-._~/`; the rest percent-encoded as UTF-8.
@@ -520,6 +517,7 @@ enum NotebookActionError: LocalizedError, Equatable {
     case oldServer
     case badParams(String)
     case runFailed(String)
+    case foregroundRequired
     case server(status: Int, message: String)
     case badResponse(String)
 
@@ -544,6 +542,8 @@ enum NotebookActionError: LocalizedError, Equatable {
         case .badResponse(let what): "The server sent an unexpected answer for \(what)."
         case .badParams(let text): "The parameters must be a JSON object, like {\"day\": \"2026-11-10\"}; got \(text)."
         case .runFailed(let message): "The notebook failed: \(message)"
+        case .foregroundRequired:
+            "Running notebooks on this device requires opening Ganymede. Run this Shortcut when the device is unlocked, or configure a remote kernel server in Settings › Remotes."
         }
     }
 }

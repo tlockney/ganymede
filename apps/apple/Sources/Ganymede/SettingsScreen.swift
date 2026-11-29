@@ -36,15 +36,21 @@ struct SettingsScreen: View {
             }
             CrashReportsSettings()
             SpotlightSettingsSection()
-            // The folders `ganymede://open` links may read (#640).
+            // The folders `ganymede://open` links may read (#640), and the
+            // notebooks Shortcuts may run without asking (#1002).
             Section {
                 NavigationLink {
                     LinkFoldersSettings()
                 } label: {
                     Label("Link Folders", systemImage: "link")
                 }
+                NavigationLink {
+                    ShortcutRunPermissionsSettings()
+                } label: {
+                    Label("Shortcuts Permissions", systemImage: "play.rectangle")
+                }
             } footer: {
-                Text("The folders links from other apps may open notebooks in.")
+                Text("The folders links from other apps may open notebooks in, and the notebooks Shortcuts may run without asking.")
             }
             if hardwareKeyboard {
                 Section {
@@ -110,6 +116,65 @@ struct SettingsScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
             hardwareKeyboard = GCKeyboard.coalesced != nil
+        }
+    }
+}
+
+/// Settings › Shortcuts Permissions: the notebooks Shortcuts actions were
+/// allowed to run with "Always Allow" (#1002), each revocable by swipe or Edit.
+private struct ShortcutRunPermissionsSettings: View {
+    private let permissions = URLRunPermissions.shared
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        List {
+            Section {
+                if permissions.paths.isEmpty {
+                    Text("No notebook may be run from a Shortcut without asking.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(permissions.paths, id: \.self) { key in
+                        let entry = URLRunPermissions.parts(key)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text((entry.path as NSString).lastPathComponent)
+                            Text(
+                                [
+                                    (entry.path as NSString).abbreviatingWithTildeInPath,
+                                    entry.withParameters ? "With any parameters" : nil,
+                                ]
+                                .compactMap { $0 }
+                                .joined(separator: " · ")
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .onDelete { offsets in
+                        let keys = offsets.map { permissions.paths[$0] }
+                        for key in keys { permissions.revoke(key) }
+                    }
+                }
+            } footer: {
+                Text("A Shortcuts action that runs a notebook asks before it first runs one. Swipe a notebook to revoke Always Allow; a notebook changed outside Ganymede asks again automatically.")
+            }
+            if !permissions.paths.isEmpty {
+                Section {
+                    Button("Revoke All", role: .destructive) {
+                        permissions.revokeAll()
+                    }
+                }
+            }
+        }
+        .navigationTitle("Shortcuts Permissions")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !permissions.paths.isEmpty {
+                EditButton()
+            }
+        }
+        .onAppear { permissions.pruneStale(accessing: .shared) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { permissions.pruneStale(accessing: .shared) }
         }
     }
 }

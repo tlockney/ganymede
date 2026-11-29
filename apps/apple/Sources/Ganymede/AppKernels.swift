@@ -222,7 +222,13 @@ final class AppKernels: NSObject {
             ui.addSubview(webView)
         }
         #else
-        if webView.window == nil { ui.addSubview(webView) }
+        if Self.iosLendShouldAttach(
+            uiHasWindow: ui.window != nil,
+            webViewHasWindow: webView.window != nil,
+            webViewInFallbackWindow: webView.superview is UIWindow
+        ) {
+            ui.addSubview(webView)
+        }
         #endif
     }
 
@@ -245,6 +251,10 @@ final class AppKernels: NSObject {
         #if os(macOS)
         if ui.window != nil, webView.window == nil || webView.window === hostWindow {
             keepInWindow()
+        }
+        #else
+        if ui.window != nil, webView.window == nil || webView.superview is UIWindow {
+            ui.addSubview(webView)
         }
         #endif
     }
@@ -347,13 +357,86 @@ final class AppKernels: NSObject {
         }
     }
     #else
-    private func keepInWindow() {
-        guard webView.window == nil, let host = frontHost() ?? liveHost(), host !== webView.superview else { return }
-        host.addSubview(webView)
+    /// Returns the active foreground `UIWindow` when hosting an in-app kernel
+    /// without a windowed lent `WKWebView`; overridable in unit tests (#1002).
+    var foregroundWindowProvider: @MainActor () -> UIWindow? = AppKernels.defaultForegroundWindow
+
+    func keepInWindow() {
+        guard webView.window == nil else { return }
+        hosts.removeAll { $0.view == nil }
+        let windowedHosts = Array(hosts.compactMap(\.view).reversed().filter { $0.window != nil })
+        let windowedHost = frontmost(in: windowedHosts, matchTabSelection: true, windowOf: { $0.window })
+        let window = foregroundWindowProvider()
+        let windowlessHost = hosts.last?.view
+        switch Self.iosKeepInWindowChoice(
+            hasWindowedHost: windowedHost != nil,
+            hasForegroundWindow: window != nil,
+            hasWindowlessHost: windowlessHost != nil
+        ) {
+        case .windowedHost:
+            if let windowedHost, windowedHost !== webView.superview {
+                windowedHost.addSubview(webView)
+            }
+        case .foregroundWindow:
+            if let window, window !== webView.superview {
+                window.addSubview(webView)
+            }
+        case .windowlessHost:
+            if let windowlessHost, windowlessHost !== webView.superview {
+                windowlessHost.addSubview(webView)
+            }
+        case .none:
+            break
+        }
+    }
+
+    private static func defaultForegroundWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+        return scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: { !$0.isHidden })
+            ?? scenes.flatMap(\.windows).first
     }
 
     private func updateActivity() {}
     #endif
+
+    /// Decision helper for iOS `lend(_:)` so unit tests on both platforms can
+    /// verify `webView` is never reparented out of a live `UIWindow` into a
+    /// windowless `WKWebView` (#1002).
+    nonisolated static func iosLendShouldAttach(
+        uiHasWindow: Bool,
+        webViewHasWindow: Bool,
+        webViewInFallbackWindow: Bool
+    ) -> Bool {
+        if uiHasWindow {
+            return !webViewHasWindow || webViewInFallbackWindow
+        }
+        return !webViewHasWindow
+    }
+
+    /// Which container iOS `keepInWindow()` attaches `webView` to (#1002):
+    /// prefer a lent `WKWebView` that is already in a `UIWindow`, then a live
+    /// foreground `UIWindow`, and only fall back to a windowless host if no
+    /// foreground window exists.
+    enum IOSKeepInWindowChoice: Equatable {
+        case windowedHost
+        case foregroundWindow
+        case windowlessHost
+        case none
+    }
+
+    nonisolated static func iosKeepInWindowChoice(
+        hasWindowedHost: Bool,
+        hasForegroundWindow: Bool,
+        hasWindowlessHost: Bool
+    ) -> IOSKeepInWindowChoice {
+        if hasWindowedHost { return .windowedHost }
+        if hasForegroundWindow { return .foregroundWindow }
+        if hasWindowlessHost { return .windowlessHost }
+        return .none
+    }
 
     /// Resolves the UI web view whose window runs the kernel for `owner`, or
     /// `nil` when no matching notebook page is open (so dialogs fall back to

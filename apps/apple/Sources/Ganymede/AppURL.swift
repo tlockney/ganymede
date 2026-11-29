@@ -471,6 +471,21 @@ final class URLRunPermissions {
         for key in paths { _ = holds(key) }
     }
 
+    /// Prunes stale entries while holding security-scoped access to granted
+    /// `LinkFolderStore` folders so externally modified notebooks in non-open
+    /// granted folders can be stat'd and pruned (#1002).
+    func pruneStale(accessing store: LinkFolderStore) {
+        pruneStale(withScope: { store.acquireAccess().scope })
+    }
+
+    /// Prunes stale entries while holding the scope returned by `acquire` and
+    /// releases it on return.
+    func pruneStale(withScope acquire: () -> ScopedAccess) {
+        let scope = acquire()
+        defer { scope.end() }
+        pruneStale()
+    }
+
     /// Whether `key` is kept and its file is the one it was kept for:
     /// - a stamp that differs from the file's now: the key is revoked,
     ///   unless the server's reported writes lead from it to the file's
