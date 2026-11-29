@@ -1,4 +1,5 @@
 import CoreGraphics
+import SwiftUI
 import XCTest
 
 /// Unit tests for the iPad visual redesign (#914): Split View `< 600pt`
@@ -290,5 +291,403 @@ final class IPadChromeTests: XCTestCase {
             IPadPalette.currentOutlineDark.contrastRatio(against: darkSurface),
             Self.minimumAAContrast
         )
+    }
+
+    // MARK: - iPad Inspector Presentation Mode (#276)
+
+    func testInspectorModeChoosesColumnInWideLandscapeAndSheetInPortraitOrNarrow() {
+        XCTAssertEqual(
+            IPadInspectorLayout.minimumColumnWidth,
+            CGFloat(InspectorController.notebookRoom + InspectorController.minWidth)
+        )
+        XCTAssertEqual(IPadInspectorLayout.minimumColumnWidth, 580)
+
+        // Landscape wide iPads -> trailing column.
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 1180, height: 820),
+                availableWidth: 860,
+                horizontalWidthClass: .regular
+            ),
+            .column
+        )
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 1366, height: 1024),
+                availableWidth: 1046,
+                horizontalWidthClass: .regular
+            ),
+            .column
+        )
+
+        // Portrait iPads -> sheet.
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 820, height: 1180),
+                availableWidth: 820,
+                horizontalWidthClass: .regular
+            ),
+            .sheet
+        )
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 1024, height: 1366),
+                availableWidth: 1024,
+                horizontalWidthClass: .regular
+            ),
+            .sheet
+        )
+
+        // Square window -> sheet (not landscape).
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 800, height: 800),
+                availableWidth: 800,
+                horizontalWidthClass: .regular
+            ),
+            .sheet
+        )
+
+        // Compact Split View / Slide Over -> sheet even when width > height.
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 700, height: 500),
+                availableWidth: 700,
+                horizontalWidthClass: .compact
+            ),
+            .sheet
+        )
+
+        // Unknown / nil horizontal width class -> sheet.
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 1180, height: 820),
+                availableWidth: 860,
+                horizontalWidthClass: nil
+            ),
+            .sheet
+        )
+
+        // Exact boundary around minimumColumnWidth (580 = 360 notebookRoom + 220 minWidth).
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 900, height: 700),
+                availableWidth: 579,
+                horizontalWidthClass: .regular
+            ),
+            .sheet
+        )
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 900, height: 700),
+                availableWidth: 580,
+                horizontalWidthClass: .regular
+            ),
+            .column
+        )
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 900, height: 700),
+                availableWidth: 581,
+                horizontalWidthClass: .regular
+            ),
+            .column
+        )
+
+        // Unmeasured and half-measured geometry stays off column and fails hasMeasuredSize.
+        XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: .zero, detailWidth: 800))
+        XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 1180, height: 0), detailWidth: 860))
+        XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 0, height: 820), detailWidth: 860))
+        XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 1180, height: -1), detailWidth: 860))
+        XCTAssertFalse(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 1180, height: 820), detailWidth: 0))
+        XCTAssertTrue(IPadInspectorLayout.hasMeasuredSize(windowSize: CGSize(width: 1180, height: 820), detailWidth: 860))
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(size: .zero, availableWidth: 0, horizontalWidthClass: .regular),
+            .sheet
+        )
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 1180, height: 0),
+                availableWidth: 860,
+                horizontalWidthClass: .regular
+            ),
+            .sheet
+        )
+
+        #if os(iOS)
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 1180, height: 820),
+                availableWidth: 860,
+                horizontalSizeClass: .regular
+            ),
+            .column
+        )
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 1180, height: 820),
+                availableWidth: 860,
+                horizontalSizeClass: .compact
+            ),
+            .sheet
+        )
+        XCTAssertEqual(
+            IPadInspectorLayout.mode(
+                size: CGSize(width: 1180, height: 820),
+                availableWidth: 860,
+                horizontalSizeClass: nil
+            ),
+            .sheet
+        )
+        #endif
+    }
+
+    func testInspectorNotebookWidthSubtractsClampedColumnOnlyWhenSideBySide() {
+        XCTAssertEqual(
+            IPadInspectorLayout.notebookWidth(detailWidth: 900, inspectorWidth: 280, columnShown: false, fills: false),
+            900
+        )
+        XCTAssertEqual(
+            IPadInspectorLayout.notebookWidth(detailWidth: 900, inspectorWidth: 280, columnShown: true, fills: false),
+            620
+        )
+        // Inspector width clamped to available - notebookRoom (620 - 360 = 260) leaves 360pt.
+        XCTAssertEqual(
+            IPadInspectorLayout.notebookWidth(detailWidth: 620, inspectorWidth: 400, columnShown: true, fills: false),
+            360
+        )
+        // When inspector fills the screen, notebook width stays at full detailWidth behind it.
+        XCTAssertEqual(
+            IPadInspectorLayout.notebookWidth(detailWidth: 900, inspectorWidth: 280, columnShown: true, fills: true),
+            900
+        )
+    }
+
+    func testInspectorSheetDismissOnlyHidesUserDismissedActiveSheet() {
+        XCTAssertTrue(IPadInspectorLayout.shouldHideOnSheetDismiss(mode: .sheet, available: true, filled: nil))
+        XCTAssertFalse(
+            IPadInspectorLayout.shouldHideOnSheetDismiss(mode: .column, available: true, filled: nil),
+            "Rotating from portrait to landscape must keep the inspector open"
+        )
+        XCTAssertFalse(
+            IPadInspectorLayout.shouldHideOnSheetDismiss(mode: .sheet, available: false, filled: nil),
+            "Closing a notebook must preserve the user's inspector visibility choice"
+        )
+        XCTAssertFalse(
+            IPadInspectorLayout.shouldHideOnSheetDismiss(mode: .sheet, available: true, filled: .notebook)
+        )
+        XCTAssertFalse(
+            IPadInspectorLayout.shouldHideOnSheetDismiss(mode: .sheet, available: true, filled: .panel)
+        )
+    }
+
+    // MARK: - iPad Workspace Fill-Screen & Inspector Transitions (#276)
+
+    func testInspectorNeverDoublePresentsColumnAndSheetAcrossAllStates() {
+        let areas: [WindowArea?] = [nil, .notebook, .panel, .inspector]
+        let modes: [IPadInspectorMode] = [.column, .sheet]
+
+        for area in areas {
+            var layout = IPadWorkspaceLayout()
+            switch area {
+            case .notebook: layout.toggleMainFill()
+            case .panel: layout.setPanelFills(true)
+            case .inspector: layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+            case nil: break
+            }
+            for visible in [false, true] {
+                for mode in modes {
+                    for measured in [false, true] {
+                        let column = layout.showsInspectorColumn(inspectorVisible: visible, mode: mode, measured: measured)
+                        let sheet = layout.showsInspectorSheet(inspectorVisible: visible, mode: mode, measured: measured)
+                        XCTAssertFalse(column && sheet, "Column and sheet must never present simultaneously")
+                        if !measured || !visible {
+                            XCTAssertFalse(column)
+                            XCTAssertFalse(sheet)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testInspectorFillScreenHidesNotebookPanelAndSidebarAndRestoresCleanly() {
+        var layout = IPadWorkspaceLayout()
+        XCTAssertNil(layout.filled)
+        XCTAssertFalse(layout.hidesSidebar)
+        XCTAssertTrue(layout.showsPanel(panelShown: true))
+        XCTAssertFalse(layout.hidesNotebook(panelShown: true, inspectorVisible: true, inspectorMode: .column))
+        XCTAssertTrue(layout.showsInspectorColumn(inspectorVisible: true, mode: .column))
+
+        // Fill screen with inspector in column mode.
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        XCTAssertEqual(layout.filled, .inspector)
+        XCTAssertTrue(layout.inspectorFills)
+        XCTAssertTrue(layout.hidesSidebar)
+        XCTAssertFalse(layout.showsPanel(panelShown: true))
+        XCTAssertTrue(layout.hidesNotebook(panelShown: true, inspectorVisible: true, inspectorMode: .column))
+        XCTAssertTrue(layout.showsInspectorColumn(inspectorVisible: true, mode: .column))
+        XCTAssertFalse(layout.showsInspectorSheet(inspectorVisible: true, mode: .column))
+
+        // Restoring brings notebook, panel, and sidebar back.
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        XCTAssertNil(layout.filled)
+        XCTAssertFalse(layout.inspectorFills)
+        XCTAssertFalse(layout.hidesSidebar)
+        XCTAssertTrue(layout.showsPanel(panelShown: true))
+        XCTAssertFalse(layout.hidesNotebook(panelShown: true, inspectorVisible: true, inspectorMode: .column))
+        XCTAssertTrue(layout.showsInspectorColumn(inspectorVisible: true, mode: .column))
+
+        // Cannot enter column fill in sheet mode or while invisible.
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .sheet)
+        XCTAssertNil(layout.filled)
+        layout.toggleInspectorFill(inspectorVisible: false, mode: .column)
+        XCTAssertNil(layout.filled)
+    }
+
+    func testInspectorFillClearsOnModeSwitchCloseNotebookCloseAndContentOpen() {
+        // Switching from column to sheet clears inspector fill and shows sheet.
+        var layout = IPadWorkspaceLayout()
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        XCTAssertEqual(layout.filled, .inspector)
+        layout.noteInspectorModeChange(to: .sheet)
+        XCTAssertNil(layout.filled)
+        XCTAssertFalse(layout.hidesSidebar)
+        XCTAssertFalse(layout.hidesNotebook(panelShown: false, inspectorVisible: true, inspectorMode: .sheet))
+        XCTAssertFalse(layout.showsInspectorColumn(inspectorVisible: true, mode: .sheet))
+        XCTAssertTrue(layout.showsInspectorSheet(inspectorVisible: true, mode: .sheet))
+
+        // Closing the inspector clears inspector fill.
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        layout.noteInspectorToggle(nowShown: false)
+        XCTAssertNil(layout.filled)
+
+        // Closing the notebook (inspector becomes unavailable / invisible) clears inspector fill.
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        layout.noteInspectorVisibilityChange(visible: false)
+        XCTAssertNil(layout.filled)
+
+        // Opening a notebook or file from sidebar restores from inspector fill.
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        layout.noteContentOpened()
+        XCTAssertNil(layout.filled)
+
+        // Showing the bottom panel restores from inspector fill.
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        layout.notePanelVisibilityChange(shown: true)
+        XCTAssertNil(layout.filled)
+        XCTAssertTrue(layout.showsPanel(panelShown: true))
+    }
+
+    func testNotebookAndPanelFillCoordinateCleanlyWithInspector() {
+        var layout = IPadWorkspaceLayout()
+
+        // Notebook fill hides sidebar, panel, and inspector in both modes.
+        layout.toggleMainFill()
+        XCTAssertTrue(layout.mainFills)
+        XCTAssertTrue(layout.hidesSidebar)
+        XCTAssertFalse(layout.showsPanel(panelShown: true))
+        XCTAssertFalse(layout.showsInspectorColumn(inspectorVisible: true, mode: .column))
+        XCTAssertFalse(layout.showsInspectorSheet(inspectorVisible: true, mode: .sheet))
+        XCTAssertFalse(layout.isInspectorOnScreen(inspectorVisible: true, mode: .column))
+
+        // Showing the inspector clears notebook fill so the inspector appears.
+        layout.noteInspectorToggle(nowShown: true)
+        XCTAssertNil(layout.filled)
+        XCTAssertTrue(layout.isInspectorOnScreen(inspectorVisible: true, mode: .column))
+
+        // Panel fill hides notebook and inspector column; restoring brings both back.
+        layout.setPanelFills(true)
+        XCTAssertTrue(layout.panelFills)
+        XCTAssertFalse(layout.hidesSidebar)
+        XCTAssertTrue(layout.showsPanel(panelShown: true))
+        XCTAssertTrue(layout.hidesNotebook(panelShown: true, inspectorVisible: true, inspectorMode: .column))
+        XCTAssertFalse(layout.showsInspectorColumn(inspectorVisible: true, mode: .column))
+
+        layout.setPanelFills(false)
+        XCTAssertNil(layout.filled)
+        XCTAssertFalse(layout.hidesNotebook(panelShown: true, inspectorVisible: true, inspectorMode: .column))
+        XCTAssertTrue(layout.showsInspectorColumn(inspectorVisible: true, mode: .column))
+
+        // Showing inspector while panel fills restores layout.
+        layout.setPanelFills(true)
+        layout.noteInspectorToggle(nowShown: true)
+        XCTAssertNil(layout.filled)
+    }
+
+    func testWorkspaceLayoutToggleMainFillRestorePanelVisibilityAndContentOpen() {
+        var layout = IPadWorkspaceLayout()
+
+        // toggleMainFill() toggles both into and out of `.notebook`.
+        layout.toggleMainFill()
+        XCTAssertEqual(layout.filled, .notebook)
+        layout.toggleMainFill()
+        XCTAssertNil(layout.filled)
+
+        // restore() clears every fill state.
+        layout.toggleMainFill()
+        layout.restore()
+        XCTAssertNil(layout.filled)
+
+        layout.setPanelFills(true)
+        layout.restore()
+        XCTAssertNil(layout.filled)
+
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        layout.restore()
+        XCTAssertNil(layout.filled)
+
+        // Showing the panel restores from `.notebook` fill and preserves `.panel` fill.
+        layout.toggleMainFill()
+        layout.notePanelVisibilityChange(shown: true)
+        XCTAssertNil(layout.filled)
+        XCTAssertTrue(layout.showsPanel(panelShown: true))
+
+        layout.setPanelFills(true)
+        layout.notePanelVisibilityChange(shown: true)
+        XCTAssertEqual(layout.filled, .panel)
+
+        // Hiding the panel clears `.panel` fill without disturbing `.notebook` fill.
+        layout.notePanelVisibilityChange(shown: false)
+        XCTAssertNil(layout.filled)
+
+        layout.toggleMainFill()
+        layout.notePanelVisibilityChange(shown: false)
+        XCTAssertEqual(layout.filled, .notebook)
+
+        // Opening content clears `.panel` fill while keeping `.notebook` fill intact.
+        layout.setPanelFills(true)
+        layout.noteContentOpened()
+        XCTAssertNil(layout.filled)
+
+        layout.toggleMainFill()
+        layout.noteContentOpened()
+        XCTAssertEqual(layout.filled, .notebook)
+    }
+
+    func testInspectorFillingColumnPredicatePreventsTransientBlankFrame() {
+        var layout = IPadWorkspaceLayout()
+
+        // Panel-fill predicate only hides notebook when panel is both filled and shown.
+        XCTAssertFalse(layout.hidesNotebookForPanel(panelShown: true))
+        layout.setPanelFills(true)
+        XCTAssertTrue(layout.hidesNotebookForPanel(panelShown: true))
+        XCTAssertFalse(layout.hidesNotebookForPanel(panelShown: false))
+        layout.restore()
+
+        // Inspector-fill predicate gates both hiding the workspace stack and
+        // rendering the full-screen column on one condition.
+        layout.toggleInspectorFill(inspectorVisible: true, mode: .column)
+        XCTAssertTrue(layout.isInspectorFillingColumn(inspectorVisible: true, mode: .column, measured: true))
+        XCTAssertTrue(layout.hidesNotebook(panelShown: false, inspectorVisible: true, inspectorMode: .column, measured: true))
+
+        // On the transient frame where mode switches to `.sheet` or visibility
+        // drops before `.onChange` clears `filled`, the notebook is never blanked.
+        XCTAssertFalse(layout.isInspectorFillingColumn(inspectorVisible: true, mode: .sheet, measured: true))
+        XCTAssertFalse(layout.hidesNotebook(panelShown: false, inspectorVisible: true, inspectorMode: .sheet, measured: true))
+        XCTAssertFalse(layout.isInspectorFillingColumn(inspectorVisible: false, mode: .column, measured: true))
+        XCTAssertFalse(layout.hidesNotebook(panelShown: false, inspectorVisible: false, inspectorMode: .column, measured: true))
+        XCTAssertFalse(layout.isInspectorFillingColumn(inspectorVisible: true, mode: .column, measured: false))
+        XCTAssertFalse(layout.hidesNotebook(panelShown: false, inspectorVisible: true, inspectorMode: .column, measured: false))
     }
 }

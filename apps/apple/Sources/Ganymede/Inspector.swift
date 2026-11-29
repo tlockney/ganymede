@@ -1,6 +1,6 @@
+import SwiftUI
 #if os(macOS)
 import AppKit
-import SwiftUI
 
 /// A notebook window's right inspector (#249): the notebook's Outline and
 /// its kernel's Variables, picked with a segmented control, resized from
@@ -46,7 +46,7 @@ struct Inspector: View {
         }
         // Kept within the window as it gets narrower; the stored width
         // comes back when it is wide again.
-        .frame(width: fills ? nil : CGFloat(min(inspector.width, max(InspectorController.minWidth, available - InspectorController.notebookRoom))))
+        .frame(width: fills ? nil : CGFloat(InspectorController.clamp(inspector.width, available: available)))
         .frame(maxWidth: fills ? .infinity : nil)
         .background(.background)
         .accessibilityElement(children: .contain)
@@ -73,93 +73,6 @@ struct Inspector: View {
                     }
                     .onEnded { _ in dragStart = nil }
             )
-    }
-}
-
-/// The kernel's variables (#242), as the page reads them for the
-/// inspector: name, type and a short value, objects expanding a level at
-/// a time.
-private struct VariablesInspector: View {
-    var page: PageModel
-
-    var body: some View {
-        let variables = page.state.variables
-        Group {
-            if !page.state.hasNotebook {
-                note("No notebook open")
-            } else if let variables, variables.state == "ready", !variables.rows.isEmpty {
-                List(variables.rows) { row in
-                    VariableRow(row: row) {
-                        page.run("toggle-variable", arg: PageState.variablePath(row))
-                    }
-                }
-                .listStyle(.inset)
-            } else {
-                note(Self.message(for: variables))
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    /// What shows instead of rows, as the page's own view words it.
-    static func message(for variables: PageState.Variables?) -> String {
-        switch variables?.state {
-        case "no-kernel": "Run a cell to see its variables."
-        case "unsupported": "This kernel can’t list variables."
-        case "error": "Couldn’t read the variables: \(variables?.message ?? "")"
-        case "ready": "No variables yet."
-        default: "Reading variables…"
-        }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .padding()
-    }
-}
-
-private struct VariableRow: View {
-    let row: PageState.Variables.Row
-    let toggle: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Group {
-                if row.expandable {
-                    Button(action: toggle) {
-                        Image(systemName: row.expanded ? "chevron.down" : "chevron.right")
-                            .font(.caption)
-                            .frame(width: 12)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(row.expanded ? "Collapse" : "Expand") \(row.name)")
-                } else {
-                    Color.clear.frame(width: 12, height: 1)
-                }
-            }
-            .padding(.leading, CGFloat(row.depth) * 12)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(row.name)
-                        .font(.system(.body, design: .monospaced))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(row.type)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Text(row.value)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .textSelection(.enabled)
-            }
-        }
-        .help("\(row.name): \(row.type) = \(row.value)")
     }
 }
 
@@ -251,3 +164,115 @@ struct InspectorCommands: View {
     }
 }
 #endif
+
+/// The kernel's variables (#242, #249, #276), shared across the Mac and iPad
+/// inspectors: name, type and a short value, objects expanding a level at a
+/// time.
+struct VariablesInspector: View {
+    var page: PageModel
+
+    var body: some View {
+        let variables = page.state.variables
+        Group {
+            if !page.state.hasNotebook {
+                note("No notebook open")
+            } else if let variables, variables.state == "ready", !variables.rows.isEmpty {
+                let list = List(variables.rows) { row in
+                    VariableRow(row: row) {
+                        page.run("toggle-variable", arg: PageState.variablePath(row))
+                    }
+                }
+                #if os(iOS)
+                list
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .accessibilityIdentifier("variables-inspector")
+                #else
+                list
+                    .listStyle(.inset)
+                    .accessibilityIdentifier("variables-inspector")
+                #endif
+            } else {
+                note(Self.message(for: variables))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// What shows instead of rows, as the page's own view words it.
+    static func message(for variables: PageState.Variables?) -> String {
+        InspectorController.variablesMessage(for: variables)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding()
+            .accessibilityIdentifier("variables-inspector")
+    }
+}
+
+private struct VariableRow: View {
+    let row: PageState.Variables.Row
+    let toggle: () -> Void
+
+    private var chevronWidth: CGFloat {
+        #if os(iOS)
+        IPadLayout.minimumTouchTarget
+        #else
+        12
+        #endif
+    }
+
+    private var rowAlignment: VerticalAlignment {
+        #if os(iOS)
+        .center
+        #else
+        .firstTextBaseline
+        #endif
+    }
+
+    var body: some View {
+        HStack(alignment: rowAlignment, spacing: 4) {
+            Group {
+                if row.expandable {
+                    Button(action: toggle) {
+                        Image(systemName: row.expanded ? "chevron.down" : "chevron.right")
+                            .font(.caption)
+                            #if os(iOS)
+                            .frame(width: chevronWidth, height: IPadLayout.minimumTouchTarget)
+                            .contentShape(Rectangle())
+                            #else
+                            .frame(width: chevronWidth)
+                            #endif
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(row.expanded ? "Collapse" : "Expand") \(row.name)")
+                } else {
+                    Color.clear.frame(width: chevronWidth, height: 1)
+                }
+            }
+            .padding(.leading, CGFloat(row.depth) * 12)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(row.name)
+                        .font(.system(.body, design: .monospaced))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(row.type)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(row.value)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .textSelection(.enabled)
+            }
+        }
+        .help("\(row.name): \(row.type) = \(row.value)")
+    }
+}

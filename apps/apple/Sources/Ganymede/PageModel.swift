@@ -49,6 +49,8 @@ final class PageModel {
     @ObservationIgnored private var pending: [String] = []
     /// How many commands wait for the page (for tests).
     var pendingCount: Int { pending.count }
+    /// The queued command scripts waiting for the page (for tests).
+    var pendingCommands: [String] { pending }
 
     /// Views that want the kernels' memory (#241).
     @ObservationIgnored private var memoryWatch = MemoryWatch()

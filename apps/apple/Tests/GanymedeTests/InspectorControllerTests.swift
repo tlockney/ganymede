@@ -110,4 +110,211 @@ final class InspectorControllerTests: XCTestCase {
         XCTAssertFalse(shows(.folder(URL(fileURLWithPath: "/tmp", isDirectory: true))))
         XCTAssertFalse(shows(.console(folder: URL(fileURLWithPath: "/tmp", isDirectory: true), id: UUID())))
     }
+
+    // MARK: Width clamping, messages, and variables sync (#276)
+
+    func testClampEnforcesMinMaxAndNotebookRoom() {
+        XCTAssertEqual(InspectorController.clamp(100, available: 1200), InspectorController.minWidth)
+        XCTAssertEqual(InspectorController.clamp(900, available: 1200), InspectorController.maxWidth)
+        XCTAssertEqual(InspectorController.clamp(400, available: 700), 700 - InspectorController.notebookRoom)
+        XCTAssertEqual(
+            InspectorController.clamp(300, available: InspectorController.notebookRoom + InspectorController.minWidth),
+            InspectorController.minWidth
+        )
+        XCTAssertEqual(InspectorController.clamp(400, available: 300), InspectorController.minWidth)
+        XCTAssertEqual(InspectorController.clamp(340, available: .infinity), 340)
+    }
+
+    func testVariablesMessagesCoverEveryState() {
+        XCTAssertEqual(InspectorController.variablesMessage(for: nil), "Reading variables…")
+        XCTAssertEqual(
+            InspectorController.variablesMessage(for: PageState.Variables(state: "loading", message: nil, rows: [])),
+            "Reading variables…"
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(for: PageState.Variables(state: "no-kernel", message: nil, rows: [])),
+            "Run a cell to see its variables."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(for: PageState.Variables(state: "unsupported", message: nil, rows: [])),
+            "This kernel can’t list variables."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(for: PageState.Variables(state: "error", message: "timeout", rows: [])),
+            "Couldn’t read the variables: timeout"
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(for: PageState.Variables(state: "error", message: nil, rows: [])),
+            "Couldn’t read the variables: "
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(for: PageState.Variables(state: "ready", message: nil, rows: [])),
+            "No variables yet."
+        )
+    }
+
+    func testVariablesInspectionSyncTracksInspectorLifecycleAndReloads() {
+        let inspector = InspectorController()
+        let page = PageModel()
+        var sync = VariablesInspectionSync()
+
+        let onScript = PageCommand.script("inspect-variables", arg: "on")
+        let offScript = PageCommand.script("inspect-variables", arg: "off")
+
+        // Hidden or on Outline: no commands sent.
+        XCTAssertNil(sync.sync(wantsVariables: inspector.wantsVariables, page: page))
+        inspector.toggle()
+        XCTAssertNil(sync.sync(wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertEqual(page.pendingCommands, [])
+
+        // Switching to Variables sends `inspect-variables on` once.
+        inspector.tab = .variables
+        XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "on")
+        XCTAssertNil(sync.sync(wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertEqual(page.pendingCommands, [onScript])
+
+        // Switching back to Outline sends `inspect-variables off`.
+        inspector.tab = .outline
+        XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "off")
+        XCTAssertEqual(page.pendingCommands, [onScript, offScript])
+
+        // Back to Variables, then notebook closes (`available = false`): sends `off`
+        // while keeping the tab and shown choice; reopening sends `on`.
+        inspector.tab = .variables
+        XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "on")
+        inspector.available = false
+        XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "off")
+        inspector.available = true
+        XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "on")
+        XCTAssertEqual(page.pendingCommands, [onScript, offScript, onScript, offScript, onScript])
+
+        // Page reload (`ready: true -> false -> true`) while active re-asks once,
+        // without double-sending when variables are also seen as cleared.
+        XCTAssertFalse(sync.noteVariablesPresence(hasVariables: true, wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertFalse(sync.notePageReady(false, wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertTrue(sync.notePageReady(true, wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertFalse(sync.noteVariablesPresence(hasVariables: false, wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertEqual(page.pendingCommands.count, 6)
+        XCTAssertEqual(page.pendingCommands.last, onScript)
+
+        // Silent reload clearing variables without a readiness flip still re-asks once.
+        XCTAssertFalse(sync.noteVariablesPresence(hasVariables: true, wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertTrue(sync.noteVariablesPresence(hasVariables: false, wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertFalse(sync.noteVariablesPresence(hasVariables: false, wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertEqual(page.pendingCommands.count, 7)
+        XCTAssertEqual(page.pendingCommands.last, onScript)
+
+        // Place switch (`forgetPage` + `reset`): drops pending without queuing stale `off`,
+        // then sends `on` cleanly on the new page.
+        page.forgetPage()
+        sync.reset()
+        XCTAssertFalse(sync.active)
+        XCTAssertEqual(page.pendingCommands, [])
+        XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "on")
+        XCTAssertEqual(page.pendingCommands, [onScript])
+
+        // Reload while inactive sends nothing.
+        inspector.toggle()
+        XCTAssertEqual(sync.sync(wantsVariables: inspector.wantsVariables, page: page), "off")
+        XCTAssertFalse(sync.notePageReady(false, wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertFalse(sync.notePageReady(true, wantsVariables: inspector.wantsVariables, page: page))
+        XCTAssertEqual(page.pendingCommands, [onScript, offScript])
+    }
+
+    func testVariablesInspectionSyncClearsReloadFlagsOnSyncAndReset() {
+        let onScript = PageCommand.script("inspect-variables", arg: "on")
+        let offScript = PageCommand.script("inspect-variables", arg: "off")
+
+        // 1. Turning off and back on clears `reloadedWhileActive` so a late
+        // `notePageReady(true)` never sends a duplicate `inspect-variables on`.
+        do {
+            let page = PageModel()
+            var sync = VariablesInspectionSync()
+            XCTAssertEqual(sync.sync(wantsVariables: true, page: page), "on")
+            XCTAssertFalse(sync.notePageReady(false, wantsVariables: true, page: page))
+            XCTAssertEqual(sync.sync(wantsVariables: false, page: page), "off")
+            XCTAssertEqual(sync.sync(wantsVariables: true, page: page), "on")
+            XCTAssertFalse(sync.notePageReady(true, wantsVariables: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [onScript, offScript, onScript])
+        }
+
+        // 2. Switching away and back clears `sawVariables` so the delayed nil
+        // variables update from the previous `off` doesn't emit a duplicate `on`.
+        do {
+            let page = PageModel()
+            var sync = VariablesInspectionSync()
+            XCTAssertEqual(sync.sync(wantsVariables: true, page: page), "on")
+            XCTAssertFalse(sync.noteVariablesPresence(hasVariables: true, wantsVariables: true, page: page))
+            XCTAssertEqual(sync.sync(wantsVariables: false, page: page), "off")
+            XCTAssertEqual(sync.sync(wantsVariables: true, page: page), "on")
+            XCTAssertFalse(sync.noteVariablesPresence(hasVariables: false, wantsVariables: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [onScript, offScript, onScript])
+        }
+
+        // 3. `reset()` while both `sawVariables` and `reloadedWhileActive` are true
+        // clears all tracked state without leaking into the next page.
+        do {
+            let page = PageModel()
+            var sync = VariablesInspectionSync()
+            XCTAssertEqual(sync.sync(wantsVariables: true, page: page), "on")
+            XCTAssertFalse(sync.noteVariablesPresence(hasVariables: true, wantsVariables: true, page: page))
+            XCTAssertFalse(sync.notePageReady(false, wantsVariables: true, page: page))
+
+            page.forgetPage()
+            sync.reset()
+            XCTAssertFalse(sync.active)
+            XCTAssertFalse(sync.notePageReady(true, wantsVariables: true, page: page))
+            XCTAssertFalse(sync.noteVariablesPresence(hasVariables: false, wantsVariables: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [])
+
+            XCTAssertEqual(sync.sync(wantsVariables: true, page: page), "on")
+            XCTAssertFalse(sync.notePageReady(true, wantsVariables: true, page: page))
+            XCTAssertFalse(sync.noteVariablesPresence(hasVariables: false, wantsVariables: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [onScript])
+        }
+    }
+
+    func testVariablesInspectionSyncGuardsNonNilVariablesAndReverseReloadOrder() {
+        let onScript = PageCommand.script("inspect-variables", arg: "on")
+
+        // 1. `notePageReady(true)` skips re-sending when `page.state.variables` is
+        // already populated (non-nil).
+        do {
+            let page = PageModel()
+            var state = PageState()
+            state.variables = PageState.Variables(state: "ready", message: nil, rows: [])
+            page.update(state)
+
+            var sync = VariablesInspectionSync()
+            XCTAssertEqual(sync.sync(wantsVariables: true, page: page), "on")
+            XCTAssertFalse(sync.notePageReady(false, wantsVariables: true, page: page))
+            XCTAssertFalse(sync.notePageReady(true, wantsVariables: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [onScript])
+        }
+
+        // 2. `noteVariablesPresence(hasVariables: true)` clears `reloadedWhileActive`
+        // so a subsequent `notePageReady(true)` does not re-ask.
+        do {
+            let page = PageModel()
+            var sync = VariablesInspectionSync()
+            XCTAssertEqual(sync.sync(wantsVariables: true, page: page), "on")
+            XCTAssertFalse(sync.notePageReady(false, wantsVariables: true, page: page))
+            XCTAssertFalse(sync.noteVariablesPresence(hasVariables: true, wantsVariables: true, page: page))
+            XCTAssertFalse(sync.notePageReady(true, wantsVariables: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [onScript])
+        }
+
+        // 3. Reverse `.onChange` delivery order on reload: `noteVariablesPresence(false)`
+        // arrives before `notePageReady(true)` — re-sends `on` once, not twice.
+        do {
+            let page = PageModel()
+            var sync = VariablesInspectionSync()
+            XCTAssertEqual(sync.sync(wantsVariables: true, page: page), "on")
+            XCTAssertFalse(sync.noteVariablesPresence(hasVariables: true, wantsVariables: true, page: page))
+            XCTAssertFalse(sync.notePageReady(false, wantsVariables: true, page: page))
+            XCTAssertTrue(sync.noteVariablesPresence(hasVariables: false, wantsVariables: true, page: page))
+            XCTAssertFalse(sync.notePageReady(true, wantsVariables: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [onScript, onScript])
+        }
+    }
 }

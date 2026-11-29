@@ -27,11 +27,11 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class InspectorController {
-    static let minWidth: Double = 220
-    static let defaultWidth: Double = 280
-    static let maxWidth: Double = 520
+    nonisolated static let minWidth: Double = 220
+    nonisolated static let defaultWidth: Double = 280
+    nonisolated static let maxWidth: Double = 520
     /// Room the notebook keeps beside the inspector.
-    static let notebookRoom: Double = 360
+    nonisolated static let notebookRoom: Double = 360
 
     /// What the person chose: kept across launches, and left alone while
     /// the tab has no notebook (`available`), so it comes back with one.
@@ -74,11 +74,91 @@ final class InspectorController {
     /// Sets the width, kept between `minWidth` and `maxWidth` and leaving
     /// the notebook `notebookRoom` of a window `available` wide.
     func resize(to width: Double, available: Double) {
-        let most = max(Self.minWidth, min(Self.maxWidth, available - Self.notebookRoom))
-        self.width = min(max(width, Self.minWidth), most)
+        self.width = Self.clamp(width, available: available)
+    }
+
+    /// Clamps a proposed inspector width between `minWidth` and `maxWidth`
+    /// while leaving at least `notebookRoom` inside an area `available` wide.
+    nonisolated static func clamp(_ width: Double, available: Double) -> Double {
+        let most = max(minWidth, min(maxWidth, available - notebookRoom))
+        return min(max(width, minWidth), most)
     }
 
     /// Whether the page should read the variables for it: on screen, on
     /// Variables.
     var wantsVariables: Bool { isVisible && tab == .variables }
+
+    /// Empty/status copy shown in `VariablesInspector` when no rows are ready.
+    nonisolated static func variablesMessage(for variables: PageState.Variables?) -> String {
+        switch variables?.state {
+        case "no-kernel": "Run a cell to see its variables."
+        case "unsupported": "This kernel can’t list variables."
+        case "error": "Couldn’t read the variables: \(variables?.message ?? "")"
+        case "ready": "No variables yet."
+        default: "Reading variables…"
+        }
+    }
+}
+
+/// Synchronizes a single-page scene (iPad) with `inspect-variables on`/`off`
+/// commands (#276), avoiding duplicate sends and re-requesting variables after
+/// a page reload drops its state.
+@MainActor
+struct VariablesInspectionSync {
+    private(set) var active = false
+    private var reloadedWhileActive = false
+    private var sawVariables = false
+
+    /// Sends `inspect-variables on` or `off` when `wantsVariables` changes.
+    /// Returns the argument sent, or `nil` when already in sync.
+    @discardableResult
+    mutating func sync(wantsVariables: Bool, page: PageModel) -> String? {
+        guard wantsVariables != active else { return nil }
+        active = wantsVariables
+        reloadedWhileActive = false
+        sawVariables = false
+        let arg = wantsVariables ? "on" : "off"
+        page.run("inspect-variables", arg: arg)
+        return arg
+    }
+
+    /// Tracks page readiness transitions so a reload while active re-asks once
+    /// the new page becomes ready. Returns `true` when `inspect-variables on`
+    /// was re-sent.
+    @discardableResult
+    mutating func notePageReady(_ ready: Bool, wantsVariables: Bool, page: PageModel) -> Bool {
+        if !ready {
+            reloadedWhileActive = active
+            return false
+        }
+        guard reloadedWhileActive else { return false }
+        reloadedWhileActive = false
+        guard wantsVariables, active, page.state.variables == nil else { return false }
+        sawVariables = false
+        page.run("inspect-variables", arg: "on")
+        return true
+    }
+
+    /// Tracks `page.state.variables` presence so a reload that cleared
+    /// variables without flipping readiness still re-asks once. Returns `true`
+    /// when `inspect-variables on` was re-sent.
+    @discardableResult
+    mutating func noteVariablesPresence(hasVariables: Bool, wantsVariables: Bool, page: PageModel) -> Bool {
+        if hasVariables {
+            sawVariables = true
+            reloadedWhileActive = false
+            return false
+        }
+        guard sawVariables else { return false }
+        sawVariables = false
+        guard wantsVariables, active else { return false }
+        reloadedWhileActive = false
+        page.run("inspect-variables", arg: "on")
+        return true
+    }
+
+    /// Resets tracked state when the scene drops its page (e.g. place switch).
+    mutating func reset() {
+        self = VariablesInspectionSync()
+    }
 }

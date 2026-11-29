@@ -932,15 +932,16 @@ keys are kept in the keychain too.
   path, kernel version, kernel switcher and Where Kernels Run. At full
   width the trailing controls stay in a fixed order: Trust and Notebook
   Access while they apply, **Notebook | Journal**, the orange **Run**
-  capsule (Run, Run menu and Interrupt), Share, and **⋯** (journal toggle,
+  capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
   cell insertion and type, Save, Rename…, Shut Down Other Kernels,
   Terminals, Terminal Panel, Fill the Screen, Open Folder, Keyboard
-  Shortcuts and Settings). In narrow Split View under 600 points wide,
+  Shortcuts and Settings), and the inspector button while a notebook is
+  open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
   full status) with Run inside its menu, while **Notebook | Journal**
   stays visible and Share moves into **⋯**. With a keyboard, hold ⌘ to see
   the commands: New Notebook ⌘N, Save ⌘S, Run All ⇧⌘↩, Interrupt ⌘.,
-  Find ⌘F, Settings ⌘,.
+  Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
 
 - A text file opens over the notebook, one at a time; Close (which asks to
   save) or opening a notebook from the sidebar goes back to it, saving
@@ -949,12 +950,37 @@ keys are kept in the keychain too.
   handle to resize it, use its arrows to have it fill the screen and
   back, and hide it with its chevron, the toolbar's panel button or
   `` ⌃` ``; hidden, its shells keep running. The toolbar's Fill the
-  Screen hides the sidebar and panel until it is tapped again.
+  Screen hides the sidebar, panel and inspector until it is tapped again.
 - Outline lists the open notebook's headings, indented by level; tap one
   to go to its cell. In portrait the sidebar then gets out of the way.
 
-- The Mac's inspector (Outline and Variables) isn't on the iPad yet
-  ([#249](https://github.com/tlockney/ganymede-ui/issues/249)).
+#### Inspector
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+The iPad inspector, toggled from the trailing toolbar button or View ›
+Show/Hide Inspector (`⌥⌘0`), shows **Outline** (the open notebook's
+headings, highlighting the current section and jumping to its cell on tap)
+and **Variables** (name, type and value from a kernel that speaks the
+debugger protocol, expanding objects a level at a time). The built-in
+agent tab joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
+
+- **Landscape (wide):** opens as a trailing column beside the notebook
+  whenever the scene is regular width, wider than tall, and has room for
+  both the notebook and inspector (`>= 580` points in the detail area).
+  Drag its leading handle to resize it, or tap its arrows button to fill
+  the screen (hiding the sidebar, notebook and bottom panel) and back.
+- **Portrait or narrow Split View:** opens as a resizable sheet
+  (half-height or full-height, with an expand button and Done) so the
+  notebook is never squeezed. Rotating between landscape and portrait
+  moves the inspector between column and sheet while keeping its open
+  state and selected tab, and clears column fill cleanly.
+- Like the Mac, the inspector only appears while a notebook is open (not
+  on the start screen, a data file, a DuckDB console or a text editor);
+  your choice to show it, its tab and its column width are kept per
+  scene.
 
 ### iPhone
 

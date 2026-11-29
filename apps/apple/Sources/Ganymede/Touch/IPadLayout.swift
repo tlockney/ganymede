@@ -113,6 +113,272 @@ enum IPadLayout {
     }
 }
 
+// MARK: - iPad Inspector Presentation & Fill Layout (#276)
+
+/// Cross-platform mirror of SwiftUI's `UserInterfaceSizeClass` so iPad
+/// inspector layout rules compile and run in both `GanymedeTests` (macOS) and
+/// `GanymedeTests-iOS` (iOS Simulator).
+enum IPadHorizontalWidthClass: Equatable {
+    case regular
+    case compact
+
+    #if os(iOS)
+    init?(_ sizeClass: UserInterfaceSizeClass?) {
+        switch sizeClass {
+        case .regular: self = .regular
+        case .compact: self = .compact
+        case nil: return nil
+        @unknown default: self = .regular
+        }
+    }
+    #endif
+}
+
+/// How the iPad right inspector presents itself (#276): a resizable trailing
+/// column in wide landscape, or a sheet in portrait and compact Split View.
+enum IPadInspectorMode: Equatable {
+    case column
+    case sheet
+}
+
+/// Pure presentation and geometry decisions for the iPad right inspector (#276).
+enum IPadInspectorLayout {
+    /// Minimum detail width to place the inspector column beside the notebook
+    /// without squeezing the notebook below `InspectorController.notebookRoom`.
+    static let minimumColumnWidth: CGFloat = CGFloat(
+        InspectorController.notebookRoom + InspectorController.minWidth
+    )
+
+    /// Whether both the scene window and the detail area have non-zero measured
+    /// geometry, so presentation never flashes a sheet or column before layout.
+    static func hasMeasuredSize(windowSize: CGSize, detailWidth: CGFloat) -> Bool {
+        windowSize.width > 0 && windowSize.height > 0 && detailWidth > 0
+    }
+
+    /// Chooses trailing column vs sheet for the iPad inspector:
+    /// - `.column`: regular horizontal width class, landscape
+    ///   (`size.width > size.height`), and `availableWidth >= minimumColumnWidth`
+    ///   (`notebookRoom + minWidth`, 580pt).
+    /// - `.sheet`: portrait (`size.width <= size.height`), compact Split View /
+    ///   Slide Over, unknown size class, or detail area narrower than
+    ///   `minimumColumnWidth`.
+    static func mode(
+        size windowSize: CGSize,
+        availableWidth: CGFloat? = nil,
+        horizontalWidthClass: IPadHorizontalWidthClass?
+    ) -> IPadInspectorMode {
+        let detailWidth = availableWidth ?? windowSize.width
+        guard hasMeasuredSize(windowSize: windowSize, detailWidth: detailWidth) else {
+            return .sheet
+        }
+        guard horizontalWidthClass == .regular else {
+            return .sheet
+        }
+        guard windowSize.width > windowSize.height else {
+            return .sheet
+        }
+        guard detailWidth >= minimumColumnWidth else {
+            return .sheet
+        }
+        return .column
+    }
+
+    #if os(iOS)
+    static func mode(
+        size windowSize: CGSize,
+        availableWidth: CGFloat? = nil,
+        horizontalSizeClass: UserInterfaceSizeClass?
+    ) -> IPadInspectorMode {
+        mode(
+            size: windowSize,
+            availableWidth: availableWidth,
+            horizontalWidthClass: IPadHorizontalWidthClass(horizontalSizeClass)
+        )
+    }
+    #endif
+
+    /// Width left for the notebook toolbar and tab strip inside the detail area
+    /// when the trailing inspector column sits beside it.
+    static func notebookWidth(
+        detailWidth: CGFloat,
+        inspectorWidth: Double,
+        columnShown: Bool,
+        fills: Bool
+    ) -> CGFloat {
+        guard columnShown, !fills, detailWidth > 0 else { return max(0, detailWidth) }
+        let clamped = CGFloat(InspectorController.clamp(inspectorWidth, available: Double(detailWidth)))
+        return max(0, detailWidth - clamped)
+    }
+
+    /// Whether dismissing the inspector sheet should close the inspector
+    /// (`inspector.isShown = false`). Only true when the user dismissed an
+    /// active sheet — never when rotation switched to `.column`, when the
+    /// notebook closed (`!available`), or while another area fills the screen.
+    static func shouldHideOnSheetDismiss(
+        mode: IPadInspectorMode,
+        available: Bool,
+        filled: WindowArea?
+    ) -> Bool {
+        mode == .sheet && available && filled == nil
+    }
+}
+
+/// Pure fill-screen and area-visibility state for the iPad workspace (#251, #276):
+/// coordinates filling the screen with the notebook, bottom panel, or inspector
+/// column without ever double-presenting column and sheet simultaneously.
+struct IPadWorkspaceLayout: Equatable {
+    private(set) var filled: WindowArea?
+
+    var mainFills: Bool { filled == .notebook }
+    var panelFills: Bool { filled == .panel }
+    var inspectorFills: Bool { filled == .inspector }
+
+    /// Whether fill mode hides the navigation sidebar (notebook or inspector fill).
+    var hidesSidebar: Bool { filled == .notebook || filled == .inspector }
+
+    /// Whether the bottom panel is shown on screen.
+    func showsPanel(panelShown: Bool) -> Bool {
+        switch filled {
+        case .panel, nil: panelShown
+        case .notebook, .inspector: false
+        }
+    }
+
+    /// Whether the notebook stack collapses under a filled bottom panel.
+    func hidesNotebookForPanel(panelShown: Bool) -> Bool {
+        filled == .panel && showsPanel(panelShown: panelShown)
+    }
+
+    /// Whether the inspector column actively fills the screen over the
+    /// underlying notebook and bottom panel — the single predicate gating both
+    /// hiding the notebook+panel stack and presenting the full-screen column,
+    /// avoiding a transient blank frame on mode or visibility transitions.
+    func isInspectorFillingColumn(
+        inspectorVisible: Bool,
+        mode: IPadInspectorMode,
+        measured: Bool = true
+    ) -> Bool {
+        filled == .inspector && showsInspectorColumn(
+            inspectorVisible: inspectorVisible,
+            mode: mode,
+            measured: measured
+        )
+    }
+
+    /// Whether the notebook is hidden from the user under a filled panel or
+    /// filled inspector column.
+    func hidesNotebook(
+        panelShown: Bool,
+        inspectorVisible: Bool,
+        inspectorMode: IPadInspectorMode,
+        measured: Bool = true
+    ) -> Bool {
+        hidesNotebookForPanel(panelShown: panelShown)
+            || isInspectorFillingColumn(
+                inspectorVisible: inspectorVisible,
+                mode: inspectorMode,
+                measured: measured
+            )
+    }
+
+    /// Whether the trailing inspector column is shown on screen.
+    func showsInspectorColumn(
+        inspectorVisible: Bool,
+        mode: IPadInspectorMode,
+        measured: Bool = true
+    ) -> Bool {
+        guard measured, inspectorVisible, mode == .column else { return false }
+        return filled == nil || filled == .inspector
+    }
+
+    /// Whether the inspector sheet is presented on screen.
+    func showsInspectorSheet(
+        inspectorVisible: Bool,
+        mode: IPadInspectorMode,
+        measured: Bool = true
+    ) -> Bool {
+        guard measured, inspectorVisible, mode == .sheet else { return false }
+        return filled == nil
+    }
+
+    /// Whether the inspector is currently visible in either presentation mode.
+    func isInspectorOnScreen(
+        inspectorVisible: Bool,
+        mode: IPadInspectorMode,
+        measured: Bool = true
+    ) -> Bool {
+        showsInspectorColumn(inspectorVisible: inspectorVisible, mode: mode, measured: measured)
+            || showsInspectorSheet(inspectorVisible: inspectorVisible, mode: mode, measured: measured)
+    }
+
+    mutating func toggleMainFill() {
+        filled = filled == .notebook ? nil : .notebook
+    }
+
+    mutating func setPanelFills(_ filling: Bool) {
+        if filling {
+            filled = .panel
+        } else if filled == .panel {
+            filled = nil
+        }
+    }
+
+    mutating func toggleInspectorFill(inspectorVisible: Bool, mode: IPadInspectorMode) {
+        if filled == .inspector {
+            filled = nil
+        } else if inspectorVisible, mode == .column {
+            filled = .inspector
+        }
+    }
+
+    mutating func restore() {
+        filled = nil
+    }
+
+    /// Switching from `.column` to `.sheet` clears `.inspector` fill cleanly.
+    mutating func noteInspectorModeChange(to mode: IPadInspectorMode) {
+        if mode == .sheet, filled == .inspector {
+            filled = nil
+        }
+    }
+
+    /// Closing the inspector or closing its notebook clears `.inspector` fill.
+    mutating func noteInspectorVisibilityChange(visible: Bool) {
+        if !visible, filled == .inspector {
+            filled = nil
+        }
+    }
+
+    /// Toggling the inspector clears conflicting fill states so the action is visible.
+    mutating func noteInspectorToggle(nowShown: Bool) {
+        if nowShown {
+            if filled == .notebook || filled == .panel {
+                filled = nil
+            }
+        } else if filled == .inspector {
+            filled = nil
+        }
+    }
+
+    /// Showing the panel leaves notebook or inspector fill; hiding it clears panel fill.
+    mutating func notePanelVisibilityChange(shown: Bool) {
+        if shown {
+            if filled == .notebook || filled == .inspector {
+                filled = nil
+            }
+        } else if filled == .panel {
+            filled = nil
+        }
+    }
+
+    /// Opening a notebook or file restores from panel or inspector fill.
+    mutating func noteContentOpened() {
+        if filled == .panel || filled == .inspector {
+            filled = nil
+        }
+    }
+}
+
 /// Accessible colour tokens for iPad sidebar and chrome accents (#914, #878).
 /// Paired with `SidebarRGB` so unit tests verify WCAG AA contrast (>= 4.5:1)
 /// in both light and dark appearances.
