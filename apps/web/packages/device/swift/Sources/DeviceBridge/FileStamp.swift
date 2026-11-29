@@ -55,21 +55,30 @@ public enum FileStamp {
         case drop
     }
 
-    /// The one rule every kept answer follows (#584): `was` is the stamp
-    /// the answer holds, `now` the file's (`of`), `path` the notebook.
+    /// The one rule every kept answer follows (#584, #949): `was` is the
+    /// stamp the answer holds, `now` the file's (`of`), `path` the notebook.
     /// - no file (`now` nil): keep, so a move can carry the answer;
-    /// - no stamp: take the file's (trust on first use, for answers kept
-    ///   before stamps or while the file wasn't there);
+    /// - no stamp: keep while a server write is pending for `path` so a
+    ///   mid-write or cancelled stamp isn't frozen; otherwise take the
+    ///   file's (trust on first use, for answers kept before stamps or
+    ///   while the file wasn't there);
     /// - the same stamp: keep;
-    /// - a different one: keep and take it when the server's reported
-    ///   writes (`log`) lead from `was` to `now`, since the server wrote
-    ///   the file and the app hasn't restamped yet; otherwise drop.
+    /// - a different one: when completed server writes (`log`) lead from
+    ///   `was` to `now`, keep and take `now`; when a pending server write
+    ///   explains `now`, keep at `was` without moving the answer before
+    ///   `wrote`; otherwise drop.
     public static func verdict(was: String?, now: String?, path: String, log: ServerWriteLog?) -> Verdict {
         guard let now else { return .keep }
-        guard let was else { return .restamp(now) }
+        guard let was else {
+            if log?.explain(path: canonical(path), from: nil, to: now) == .pending { return .keep }
+            return .restamp(now)
+        }
         if was == now { return .keep }
-        if log?.leads(path: canonical(path), from: was, to: now) == true { return .restamp(now) }
-        return .drop
+        switch log?.explain(path: canonical(path), from: was, to: now) {
+        case .completed: return .restamp(now)
+        case .pending: return .keep
+        case .unexplained, nil: return .drop
+        }
     }
 
     /// The stamp an answer takes when the server wrote its file (the

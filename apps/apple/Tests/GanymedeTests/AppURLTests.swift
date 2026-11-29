@@ -614,6 +614,76 @@ final class AppURLTests: XCTestCase {
         XCTAssertTrue(permissions.allows(a, sendingTo: nil))
     }
 
+    @MainActor
+    func testAlwaysAllowHoldsDuringPendingChunkAndCancelledWritesWithoutPrematureRestamp() throws {
+        let suite = "AppURLTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let files = Files()
+        let log = ServerWriteLog()
+        let a = URL(fileURLWithPath: "/tmp/a.ipynb")
+        let notebook = pathKey(a)
+        files.stamps[notebook] = "10:1:100"
+        let permissions = makePermissions(files, defaults, log: log)
+        permissions.allow(a, sendingTo: nil)
+
+        // Between pending and wrote: allows holds without moving the stored stamp.
+        log.begin(path: serverPath(a), before: "10:1:100", after: "12:2:101")
+        files.stamps[notebook] = "12:2:101"
+        XCTAssertTrue(permissions.allows(a, sendingTo: nil))
+        XCTAssertEqual(defaults.dictionary(forKey: URLRunPermissions.stampsKey) as? [String: String], [notebook: "10:1:100"], "not moved before wrote")
+
+        // Cancelled write clears pending: unchanged file still holds, unexplained disk stamp drops.
+        log.cancel(path: serverPath(a), before: "10:1:100", after: "12:2:101")
+        files.stamps[notebook] = "10:1:100"
+        XCTAssertTrue(permissions.allows(a, sendingTo: nil))
+
+        // In-progress chunk append (after == nil) holds without freezing a mid-write stamp.
+        log.begin(path: serverPath(a), before: "10:1:100", after: nil)
+        files.stamps[notebook] = "11:2:100"
+        XCTAssertTrue(permissions.allows(a, sendingTo: nil))
+        XCTAssertEqual(defaults.dictionary(forKey: URLRunPermissions.stampsKey) as? [String: String], [notebook: "10:1:100"])
+
+        // Completing the chunk write lets serverWrote move the stamp cleanly.
+        files.stamps[notebook] = "13:3:100"
+        log.record(path: serverPath(a), before: "10:1:100", after: "13:3:100")
+        permissions.serverWrote(path: serverPath(a), before: "10:1:100", after: "13:3:100")
+        XCTAssertEqual(defaults.dictionary(forKey: URLRunPermissions.stampsKey) as? [String: String], [notebook: "13:3:100"])
+        XCTAssertTrue(permissions.allows(a, sendingTo: nil))
+
+        // Cancelling a pending write when disk changed forgets the answer.
+        log.begin(path: serverPath(a), before: "13:3:100", after: nil)
+        files.stamps[notebook] = "14:4:100"
+        XCTAssertTrue(permissions.allows(a, sendingTo: nil))
+        log.cancel(path: serverPath(a), before: "13:3:100", after: nil)
+        XCTAssertFalse(permissions.allows(a, sendingTo: nil), "unexplained stamp drops once cancelled")
+    }
+
+    @MainActor
+    func testAlwaysAllowGrantedDuringPendingWriteKeepsSeenStampUntilWrote() throws {
+        let suite = "AppURLTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let files = Files()
+        let log = ServerWriteLog()
+        let a = URL(fileURLWithPath: "/tmp/a.ipynb")
+        let notebook = pathKey(a)
+        files.stamps[notebook] = "10:1:100"
+        let permissions = makePermissions(files, defaults, log: log)
+        let seen = permissions.currentStamp(a)
+
+        log.begin(path: serverPath(a), before: "10:1:100", after: nil)
+        files.stamps[notebook] = "11:2:100"
+        XCTAssertTrue(permissions.allowUnlessChanged(a, sendingTo: nil, since: seen))
+        XCTAssertEqual(defaults.dictionary(forKey: URLRunPermissions.stampsKey) as? [String: String], [notebook: "10:1:100"])
+
+        files.stamps[notebook] = "12:3:100"
+        log.record(path: serverPath(a), before: "10:1:100", after: "12:3:100")
+        permissions.serverWrote(path: serverPath(a), before: "10:1:100", after: "12:3:100")
+        XCTAssertEqual(defaults.dictionary(forKey: URLRunPermissions.stampsKey) as? [String: String], [notebook: "12:3:100"])
+        XCTAssertTrue(permissions.allows(a, sendingTo: nil))
+    }
+
     /// The default `KeptAnswers.serverWrote` reaches the app's real stores.
     /// A throwaway notebook path, and its rows removed afterwards, leave the
     /// test host's stores as they were.

@@ -94,44 +94,79 @@ final class ServerHost: @unchecked Sendable {
         #endif
     }
 
-    /// Calls `handler(path, before, after)` after each write the server
-    /// makes of a file under its root (`ganymede_server_set_write_observer`,
-    /// in the XCFramework from Ganymede v0.16.0): a REST save, a room's
-    /// autosave, a run saving its outputs, MCP, a checkpoint restore. `path`
-    /// is the file's canonical path; `before` and `after` are its stamps
-    /// (`FileStamp`'s format, nil when the file wasn't there or couldn't be
-    /// read). It runs on one of the server's threads, maybe for several
-    /// files at once, and must not block. Replaces the handler set before;
-    /// a server that has stopped takes none.
-    func setWriteObserver(_ handler: @escaping @Sendable (String, String?, String?) -> Void) {
-        let context = Unmanaged.passRetained(WriteObserver(handler))
+    typealias WriteCallback = @Sendable (String, String?, String?) -> Void
+
+    /// Calls `pending`, `wrote` and `cancelled` around each write the server
+    /// makes of a file under its root (`ganymede_server_set_write_callbacks`,
+    /// ganymede#942): a REST save, a room's autosave, a run saving its
+    /// outputs, MCP, a checkpoint restore, a named copy. `path` is the file's
+    /// canonical path; `before` and `after` are its stamps (`FileStamp`'s
+    /// format, nil when the file wasn't there, couldn't be read, or—for
+    /// `pending` on an in-place chunk append—isn't known beforehand).
+    /// Callbacks run on the server's threads, maybe for several files at
+    /// once, and must not block. Passing all three nil removes the observer.
+    /// Replaces the callbacks set before; a server that has stopped takes
+    /// none.
+    func setWriteCallbacks(
+        pending: WriteCallback? = nil,
+        wrote: WriteCallback? = nil,
+        cancelled: WriteCallback? = nil
+    ) {
+        if pending == nil, wrote == nil, cancelled == nil {
+            _ = kernels.withHandle { handle in
+                ganymede_server_set_write_callbacks(handle, nil)
+            }
+            return
+        }
+        let context = Unmanaged.passRetained(
+            WriteCallbacks(pending: pending, wrote: wrote, cancelled: cancelled))
+        var callbacks = GanymedeWriteCallbacks(
+            ctx: context.toOpaque(),
+            pending: pending == nil ? nil : { ctx, path, before, after in
+                guard let ctx, let path else { return }
+                let callbacks = Unmanaged<WriteCallbacks>.fromOpaque(ctx).takeUnretainedValue()
+                callbacks.pending?(
+                    String(cString: path),
+                    before.map { String(cString: $0) },
+                    after.map { String(cString: $0) })
+            },
+            wrote: wrote == nil ? nil : { ctx, path, before, after in
+                guard let ctx, let path else { return }
+                let callbacks = Unmanaged<WriteCallbacks>.fromOpaque(ctx).takeUnretainedValue()
+                callbacks.wrote?(
+                    String(cString: path),
+                    before.map { String(cString: $0) },
+                    after.map { String(cString: $0) })
+            },
+            cancelled: cancelled == nil ? nil : { ctx, path, before, after in
+                guard let ctx, let path else { return }
+                let callbacks = Unmanaged<WriteCallbacks>.fromOpaque(ctx).takeUnretainedValue()
+                callbacks.cancelled?(
+                    String(cString: path),
+                    before.map { String(cString: $0) },
+                    after.map { String(cString: $0) })
+            },
+            release: { ctx in
+                guard let ctx else { return }
+                Unmanaged<WriteCallbacks>.fromOpaque(ctx).release()
+            })
         let set: Void? = kernels.withHandle { handle in
-            ganymede_server_set_write_observer(
-                handle,
-                { ctx, path, before, after in
-                    guard let ctx, let path else { return }
-                    let observer = Unmanaged<WriteObserver>.fromOpaque(ctx).takeUnretainedValue()
-                    observer.handler(
-                        String(cString: path),
-                        before.map { String(cString: $0) },
-                        after.map { String(cString: $0) })
-                },
-                { ctx in
-                    guard let ctx else { return }
-                    Unmanaged<WriteObserver>.fromOpaque(ctx).release()
-                },
-                context.toOpaque())
+            ganymede_server_set_write_callbacks(handle, &callbacks)
         }
         // The server keeps nothing and never calls `release`.
         if set == nil { context.release() }
     }
 
-    /// What the write callback reaches through `ctx`, retained until the
+    /// What the write callbacks reach through `ctx`, retained until the
     /// server's `release`.
-    private final class WriteObserver: @unchecked Sendable {
-        let handler: @Sendable (String, String?, String?) -> Void
-        init(_ handler: @escaping @Sendable (String, String?, String?) -> Void) {
-            self.handler = handler
+    private final class WriteCallbacks: @unchecked Sendable {
+        let pending: WriteCallback?
+        let wrote: WriteCallback?
+        let cancelled: WriteCallback?
+        init(pending: WriteCallback?, wrote: WriteCallback?, cancelled: WriteCallback?) {
+            self.pending = pending
+            self.wrote = wrote
+            self.cancelled = cancelled
         }
     }
 

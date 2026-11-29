@@ -584,11 +584,14 @@ the wire.
   string the Ganymede server makes) as the app last saw it, and a read
   forgets an answer whose file no longer matches, for `always` and `deny`
   alike (a forgotten `deny` only means the next call asks). An app whose
-  server reports its writes (`ganymede_server_set_write_observer`) calls
-  `serverWrote(path:before:after:)` for each, which moves the stamp of
-  the answers that were for `before` (or had none) to `after`; a
-  `ServerWriteLog` given to the ledger lets a read that comes before that
-  call tell the server's write from an outside change. A file that isn't
+  server reports its writes (`ganymede_server_set_write_callbacks`) records
+  pending writes (`begin`), completed writes (`record`), and cancelled
+  writes (`cancel`) in a `ServerWriteLog` on the server's thread, and calls
+  `serverWrote(path:before:after:)` on the main actor after each completed
+  write to move the stamp of the answers that were for `before` (or had
+  none) to `after`; the log lets a read during the rename-to-restamp window
+  keep the answer without moving it before `wrote`, and lets a read before
+  `serverWrote` restamp it. A file that isn't
   there keeps its answers, so `move` can carry them. `FolderGrants` keeps
   the same stamp per grant and applies the same rules.
   `requestAuthorization()` answers `denied` when the ledger refuses, and

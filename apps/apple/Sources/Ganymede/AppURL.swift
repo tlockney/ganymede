@@ -407,15 +407,25 @@ final class URLRunPermissions {
         _ url: URL, sendingTo destination: String?, withParameters: Bool = false, since seen: String?
     ) -> Bool {
         let now = currentStamp(url)
-        guard FileStamp.verdict(was: seen, now: now, path: Self.filePath(url), log: log) != .drop else { return false }
-        allow(url, sendingTo: destination, withParameters: withParameters, stamp: now)
+        let chosen: String?
+        switch FileStamp.verdict(was: seen, now: now, path: Self.filePath(url), log: log) {
+        case .keep: chosen = seen
+        case .restamp(let moved): chosen = moved
+        case .drop: return false
+        }
+        store(url, sendingTo: destination, withParameters: withParameters, stamp: chosen)
         return true
     }
 
     /// `stamp` is the file's stamp the answer is for; nil reads it now.
     func allow(_ url: URL, sendingTo destination: String?, withParameters: Bool = false, stamp known: String? = nil) {
         let key = Self.key(url, destination, withParameters)
-        stamps[key] = known ?? stamp(Self.parts(key).path)
+        store(url, sendingTo: destination, withParameters: withParameters, stamp: known ?? stamp(Self.parts(key).path))
+    }
+
+    private func store(_ url: URL, sendingTo destination: String?, withParameters: Bool, stamp known: String?) {
+        let key = Self.key(url, destination, withParameters)
+        stamps[key] = known
         if !paths.contains(key) {
             paths.append(key)
             paths.sort { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -520,26 +530,35 @@ final class URLRunPermissions {
 /// server forgets them; the server's own writes keep them.
 enum KeptAnswers {
     /// Has `host` report each write it makes. Called for every server
-    /// start, since a new server has no observer. A report goes to
-    /// `ServerWriteLog.shared` at once, on the server's thread, so a check
-    /// of a kept answer that runs before the main-actor hop below can
-    /// still tell the server's write from an outside change; then to the
-    /// stores on the main actor.
-    /// `serverWrote` is what the main actor runs for each report: the
-    /// app's stores by default, tests' own.
+    /// start, since a new server has no observer. `pending` and `cancelled`
+    /// update `log` on the server's thread so a check during the
+    /// rename-to-restamp window sees the in-flight write without moving
+    /// kept answers before `wrote`. `wrote` records the completed write in
+    /// `log` on the server's thread and hops to the main actor to move the
+    /// stores' stamps.
+    /// `serverWrote` is what the main actor runs for each completed write:
+    /// the app's stores by default, tests' own.
     static func watch(
         _ host: ServerHost,
+        log: ServerWriteLog = .shared,
         serverWrote: @escaping @MainActor @Sendable (String, String?, String?) -> Void =
             { KeptAnswers.serverWrote(path: $0, before: $1, after: $2) }
     ) {
-        host.setWriteObserver { path, before, after in
-            ServerWriteLog.shared.record(path: path, before: before, after: after)
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    serverWrote(path, before, after)
+        host.setWriteCallbacks(
+            pending: { path, before, after in
+                log.begin(path: path, before: before, after: after)
+            },
+            wrote: { path, before, after in
+                log.record(path: path, before: before, after: after)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        serverWrote(path, before, after)
+                    }
                 }
-            }
-        }
+            },
+            cancelled: { path, before, after in
+                log.cancel(path: path, before: before, after: after)
+            })
     }
 
     /// The server wrote the file at `path` (canonical): each kept answer

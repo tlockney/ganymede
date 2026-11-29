@@ -534,6 +534,54 @@ final class LedgerTests: XCTestCase {
         XCTAssertNil(ledger.answer(notebook: "/n.ipynb", capability: "location"))
     }
 
+    func testACheckBetweenPendingAndWroteKeepsTheAnswerWithoutMovingItsStamp() {
+        let files = Files()
+        let log = ServerWriteLog()
+        files.stamps["/n.ipynb"] = "1:10:100"
+        let ledger = makeLedger(files, log: log)
+        ledger.record(.always, notebook: "/n.ipynb", capability: "location")
+
+        // Pending atomic write renamed the file, before `wrote` ran.
+        log.begin(path: "/n.ipynb", before: "1:10:100", after: "2:20:101")
+        files.stamps["/n.ipynb"] = "2:20:101"
+        XCTAssertEqual(ledger.answer(notebook: "/n.ipynb", capability: "location"), .always)
+        XCTAssertEqual(store.saved.first?.stamp, "1:10:100", "stamp does not move before wrote")
+
+        // If cancelled and file stays unchanged, the answer holds; if disk changed, it drops.
+        log.cancel(path: "/n.ipynb", before: "1:10:100", after: "2:20:101")
+        files.stamps["/n.ipynb"] = "1:10:100"
+        XCTAssertEqual(ledger.answer(notebook: "/n.ipynb", capability: "location"), .always)
+
+        // In-progress chunk append (`after == nil`) holds at original stamp until `wrote`.
+        log.begin(path: "/n.ipynb", before: "1:10:100", after: nil)
+        files.stamps["/n.ipynb"] = "1:15:100"
+        XCTAssertEqual(ledger.answer(notebook: "/n.ipynb", capability: "location"), .always)
+        XCTAssertEqual(store.saved.first?.stamp, "1:10:100", "not moved to mid-chunk stamp")
+
+        files.stamps["/n.ipynb"] = "1:20:100"
+        log.record(path: "/n.ipynb", before: "1:10:100", after: "1:20:100")
+        ledger.serverWrote(path: "/n.ipynb", before: "1:10:100", after: "1:20:100")
+        XCTAssertEqual(store.saved.first?.stamp, "1:20:100")
+        XCTAssertEqual(ledger.answer(notebook: "/n.ipynb", capability: "location"), .always)
+    }
+
+    func testPromptAnsweredDuringPendingWriteKeepsOriginalStampUntilWrote() {
+        let files = Files()
+        let log = ServerWriteLog()
+        files.stamps["/n.ipynb"] = "1:1:1"
+        let ledger = makeLedger(files, log: log)
+        let seen = ledger.currentStamp(ofNotebook: "/n.ipynb")
+        log.begin(path: "/n.ipynb", before: "1:1:1", after: nil)
+        files.stamps["/n.ipynb"] = "1:2:1"
+        ledger.record(.always, notebook: "/n.ipynb", capability: "location", unlessChangedSince: seen)
+        XCTAssertEqual(store.saved.first?.stamp, "1:1:1", "keeps seen stamp while chunk write is pending")
+        files.stamps["/n.ipynb"] = "1:3:1"
+        log.record(path: "/n.ipynb", before: "1:1:1", after: "1:3:1")
+        ledger.serverWrote(path: "/n.ipynb", before: "1:1:1", after: "1:3:1")
+        XCTAssertEqual(store.saved.first?.stamp, "1:3:1")
+        XCTAssertEqual(ledger.answer(notebook: "/n.ipynb", capability: "location"), .always)
+    }
+
     func testAnAlwaysAnswerSurvivesARunOfServerWritesInARow() {
         let files = Files()
         let log = ServerWriteLog()

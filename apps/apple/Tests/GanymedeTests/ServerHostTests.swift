@@ -257,9 +257,10 @@ final class ServerHostTests: XCTestCase {
                        "a stopped kernel takes nothing more")
     }
 
-    /// The server reports each write it makes (ganymede v0.16.0), with the
-    /// file's canonical path and its stamps in `FileStamp`'s format, which
-    /// is what keeps a kept answer through the app's own saves (#584).
+    /// The server reports `pending` before the rename into place and `wrote`
+    /// after restamping (ganymede#942), with the file's canonical path and
+    /// stamps in `FileStamp`'s format, which closes the stamp race on kept
+    /// answers (#584, #949).
     func testReportsItsWritesWithStampsInFileStampsFormat() throws {
         let notebook = dir.appendingPathComponent("Callisto.ipynb")
         let text = #"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}"#
@@ -269,12 +270,18 @@ final class ServerHostTests: XCTestCase {
         defer { host.stop() }
         final class Reports: @unchecked Sendable {
             private let lock = NSLock()
-            private var items: [(path: String, before: String?, after: String?)] = []
-            var all: [(path: String, before: String?, after: String?)] { lock.withLock { items } }
-            func add(_ path: String, _ before: String?, _ after: String?) { lock.withLock { items.append((path, before, after)) } }
+            private var items: [(kind: String, path: String, before: String?, after: String?, disk: String?)] = []
+            var all: [(kind: String, path: String, before: String?, after: String?, disk: String?)] { lock.withLock { items } }
+            func add(_ kind: String, _ path: String, _ before: String?, _ after: String?) {
+                let disk = FileStamp.of(path)
+                lock.withLock { items.append((kind, path, before, after, disk)) }
+            }
         }
         let reports = Reports()
-        host.setWriteObserver { reports.add($0, $1, $2) }
+        host.setWriteCallbacks(
+            pending: { reports.add("pending", $0, $1, $2) },
+            wrote: { reports.add("wrote", $0, $1, $2) },
+            cancelled: { reports.add("cancelled", $0, $1, $2) })
         let before = try XCTUnwrap(FileStamp.of(path))
         let content = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)))
         let body = String(decoding: try JSONSerialization.data(withJSONObject: [
@@ -282,17 +289,171 @@ final class ServerHostTests: XCTestCase {
         ]), as: UTF8.self)
         let (status, reply) = try request(host, "PUT", "/api/contents" + path, body)
         XCTAssertTrue((200..<300).contains(status), reply)
-        try eventually("the write report") { !reports.all.isEmpty }
-        let report = try XCTUnwrap(reports.all.first)
-        XCTAssertEqual(report.path, FileStamp.canonical(path), "the canonical path")
-        XCTAssertEqual(report.before, before, "the stamp before, as FileStamp makes it")
-        XCTAssertEqual(report.after, FileStamp.of(path), "the stamp after, as FileStamp makes it")
-        XCTAssertNotEqual(report.before, report.after)
+        try eventually("pending and wrote reports") { reports.all.count >= 2 }
+        let events = reports.all
+        XCTAssertEqual(events.map(\.kind), ["pending", "wrote"])
+        let pending = events[0]
+        let wrote = events[1]
+        let after = try XCTUnwrap(FileStamp.of(path))
+        XCTAssertEqual(pending.path, FileStamp.canonical(path), "the canonical path")
+        XCTAssertEqual(pending.before, before, "the stamp before, as FileStamp makes it")
+        XCTAssertEqual(pending.after, after, "temp file stamp matches final stamp after rename")
+        XCTAssertEqual(pending.disk, before, "pending runs before the rename changes disk")
+        XCTAssertEqual(wrote.path, FileStamp.canonical(path))
+        XCTAssertEqual(wrote.before, before)
+        XCTAssertEqual(wrote.after, after)
+        XCTAssertEqual(wrote.disk, after)
+        XCTAssertNotEqual(before, after)
+    }
+
+    /// Chunked uploads report `pending` with the planned stamp on chunk 1
+    /// (atomic write) and `pending` with `after == nil` on later chunks
+    /// (in-place append), each followed by `wrote` with the resulting stamp.
+    func testChunkedWriteReportsNilPendingAfterForInPlaceAppend() throws {
+        let file = dir.appendingPathComponent("Europa.txt")
+        let path = file.resolvingSymlinksInPath().path
+        let host = try ServerHost(config: config(["root_dir": "/"]))
+        defer { host.stop() }
+        final class Reports: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [(kind: String, path: String, before: String?, after: String?)] = []
+            var all: [(kind: String, path: String, before: String?, after: String?)] { lock.withLock { items } }
+            func add(_ kind: String, _ path: String, _ before: String?, _ after: String?) {
+                lock.withLock { items.append((kind, path, before, after)) }
+            }
+        }
+        let reports = Reports()
+        host.setWriteCallbacks(
+            pending: { reports.add("pending", $0, $1, $2) },
+            wrote: { reports.add("wrote", $0, $1, $2) },
+            cancelled: { reports.add("cancelled", $0, $1, $2) })
+
+        let chunk1Body = String(decoding: try JSONSerialization.data(withJSONObject: [
+            "type": "file", "format": "text", "content": "part-1-", "chunk": 1,
+        ]), as: UTF8.self)
+        let (s1, r1) = try request(host, "PUT", "/api/contents" + path, chunk1Body)
+        XCTAssertTrue((200..<300).contains(s1), r1)
+        let afterChunk1 = try XCTUnwrap(FileStamp.of(path))
+
+        let chunk2Body = String(decoding: try JSONSerialization.data(withJSONObject: [
+            "type": "file", "format": "text", "content": "part-2", "chunk": -1,
+        ]), as: UTF8.self)
+        let (s2, r2) = try request(host, "PUT", "/api/contents" + path, chunk2Body)
+        XCTAssertTrue((200..<300).contains(s2), r2)
+        let afterChunk2 = try XCTUnwrap(FileStamp.of(path))
+
+        try eventually("chunk reports") { reports.all.count >= 4 }
+        let events = reports.all
+        XCTAssertEqual(events.map(\.kind), ["pending", "wrote", "pending", "wrote"])
+        XCTAssertEqual(events[0].before, nil)
+        XCTAssertEqual(events[0].after, afterChunk1)
+        XCTAssertEqual(events[1].before, nil)
+        XCTAssertEqual(events[1].after, afterChunk1)
+        XCTAssertEqual(events[2].before, afterChunk1)
+        XCTAssertNil(events[2].after, "in-place chunk append cannot know its stamp before writing")
+        XCTAssertEqual(events[3].before, afterChunk1)
+        XCTAssertEqual(events[3].after, afterChunk2)
+    }
+
+    /// When a write fails after `pending` has already fired (for example,
+    /// rename into place fails with EISDIR), the server calls `cancelled`
+    /// with the same `before` and `after` stamps and never calls `wrote`.
+    func testCancelledWriteCallbackFiresWhenRenameFails() throws {
+        let file = dir.appendingPathComponent("Io.txt")
+        try "seed".write(to: file, atomically: true, encoding: .utf8)
+        let path = file.resolvingSymlinksInPath().path
+        let before = try XCTUnwrap(FileStamp.of(path))
+        let host = try ServerHost(config: config(["root_dir": "/"]))
+        defer { host.stop() }
+        final class Reports: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [(kind: String, path: String, before: String?, after: String?)] = []
+            var all: [(kind: String, path: String, before: String?, after: String?)] { lock.withLock { items } }
+            func add(_ kind: String, _ path: String, _ before: String?, _ after: String?) {
+                lock.withLock { items.append((kind, path, before, after)) }
+            }
+        }
+        let reports = Reports()
+        let log = ServerWriteLog()
+        host.setWriteCallbacks(
+            pending: { p, b, a in
+                log.begin(path: p, before: b, after: a)
+                reports.add("pending", p, b, a)
+                // Swap the target for a directory right before `rename(tmp, path)`
+                // so the rename fails with EISDIR and triggers `cancelled`.
+                try? FileManager.default.removeItem(atPath: p)
+                try? FileManager.default.createDirectory(atPath: p, withIntermediateDirectories: false)
+            },
+            wrote: { p, b, a in
+                log.record(path: p, before: b, after: a)
+                reports.add("wrote", p, b, a)
+            },
+            cancelled: { p, b, a in
+                log.cancel(path: p, before: b, after: a)
+                reports.add("cancelled", p, b, a)
+            })
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: [
+            "type": "file", "format": "text", "content": "replaced",
+        ]), as: UTF8.self)
+        let (status, _) = try request(host, "PUT", "/api/contents" + path, body)
+        XCTAssertFalse((200..<300).contains(status), "rename over a directory must fail")
+        try eventually("pending and cancelled reports") { reports.all.count >= 2 }
+        let events = reports.all
+        XCTAssertEqual(events.map(\.kind), ["pending", "cancelled"])
+        XCTAssertEqual(events[0].before, before)
+        XCTAssertNotNil(events[0].after)
+        XCTAssertEqual(events[1].path, events[0].path)
+        XCTAssertEqual(events[1].before, events[0].before)
+        XCTAssertEqual(events[1].after, events[0].after)
+        let plannedAfter = try XCTUnwrap(events[0].after)
+        XCTAssertEqual(
+            log.explain(path: events[0].path, from: before, to: plannedAfter),
+            .unexplained,
+            "cancelled callback cleared the pending entry from ServerWriteLog")
+    }
+
+    /// Clearing write callbacks with all-nil stops reporting and releases
+    /// the previous callback context; setting callbacks on a stopped server
+    /// releases the context immediately instead of leaking it.
+    func testWriteCallbacksReleaseOnClearReplaceAndStoppedServer() throws {
+        final class Token: @unchecked Sendable {
+            private let onDeinit: @Sendable () -> Void
+            init(_ onDeinit: @escaping @Sendable () -> Void) { self.onDeinit = onDeinit }
+            deinit { onDeinit() }
+        }
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            var count: Int { lock.withLock { value } }
+            func inc() { lock.withLock { value += 1 } }
+        }
+        let freed = Counter()
+        let host = try ServerHost(config: config(["root_dir": "/"]))
+        do {
+            let first = Token { freed.inc() }
+            host.setWriteCallbacks(wrote: { _, _, _ in _ = first })
+        }
+        XCTAssertEqual(freed.count, 0)
+        // Clearing with all-nil releases the first context.
+        host.setWriteCallbacks()
+        XCTAssertEqual(freed.count, 1)
+        do {
+            let second = Token { freed.inc() }
+            host.setWriteCallbacks(pending: { _, _, _ in _ = second })
+        }
+        host.stop()
+        XCTAssertEqual(freed.count, 2, "stopping the server releases the active context")
+        do {
+            let afterStop = Token { freed.inc() }
+            host.setWriteCallbacks(wrote: { _, _, _ in _ = afterStop })
+        }
+        XCTAssertEqual(freed.count, 3, "setting callbacks on a stopped server releases immediately")
     }
 
     /// `KeptAnswers.watch` sets the observer the app uses: a write the
-    /// server makes lands in `ServerWriteLog.shared`, which is what lets a
-    /// kept answer's check follow the stamp.
+    /// server makes lands in `ServerWriteLog.shared` (with `pending` before
+    /// the rename so a concurrent check during the write never drops),
+    /// which is what lets a kept answer's check follow the stamp.
     func testWatchRecordsTheServersWritesInTheSharedLog() throws {
         let notebook = dir.appendingPathComponent("Ganymede.ipynb")
         let text = #"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}"#
@@ -304,13 +465,43 @@ final class ServerHostTests: XCTestCase {
         // leaves the app's real stores alone.
         KeptAnswers.watch(host) { _, _, _ in }
         let before = try XCTUnwrap(FileStamp.of(path))
-        let content = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)))
-        let body = String(decoding: try JSONSerialization.data(withJSONObject: [
-            "type": "notebook", "format": "json", "content": content,
-        ]), as: UTF8.self)
-        let (status, reply) = try request(host, "PUT", "/api/contents" + path, body)
-        XCTAssertTrue((200..<300).contains(status), reply)
         let canonical = FileStamp.canonical(path)
+
+        // Poll `FileStamp.verdict` continuously on a background thread while
+        // the server saves repeatedly: it must never observe `.drop`.
+        final class PollState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _stopped = false
+            private var _dropped = false
+            var stopped: Bool { lock.withLock { _stopped } }
+            var dropped: Bool { lock.withLock { _dropped } }
+            func stop() { lock.withLock { _stopped = true } }
+            func markDropped() { lock.withLock { _dropped = true } }
+        }
+        let poll = PollState()
+        let pollingDone = expectation(description: "polling stopped")
+        DispatchQueue.global(qos: .userInitiated).async {
+            while !poll.stopped {
+                let now = FileStamp.of(path)
+                if FileStamp.verdict(was: before, now: now, path: path, log: ServerWriteLog.shared) == .drop {
+                    poll.markDropped()
+                }
+            }
+            pollingDone.fulfill()
+        }
+        let content = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)))
+        for i in 0..<5 {
+            var updated = content as! [String: Any]
+            updated["metadata"] = ["save": i]
+            let body = String(decoding: try JSONSerialization.data(withJSONObject: [
+                "type": "notebook", "format": "json", "content": updated,
+            ]), as: UTF8.self)
+            let (status, reply) = try request(host, "PUT", "/api/contents" + path, body)
+            XCTAssertTrue((200..<300).contains(status), reply)
+        }
+        poll.stop()
+        wait(for: [pollingDone], timeout: 10)
+        XCTAssertFalse(poll.dropped, "verdict must never drop during the rename-to-wrote window")
         try eventually("the write in the shared log") {
             guard let after = FileStamp.of(path), after != before else { return false }
             return ServerWriteLog.shared.leads(path: canonical, from: before, to: after)

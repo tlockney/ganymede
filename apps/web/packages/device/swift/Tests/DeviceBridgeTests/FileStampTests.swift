@@ -66,6 +66,47 @@ final class FileStampTests: XCTestCase {
         XCTAssertEqual(verdict("1:1:1", "3:3:3", log: log), .drop, "not what the log says")
     }
 
+    func testTheVerdictDuringPendingChunkAndCancelledWrites() {
+        let log = ServerWriteLog()
+        func verdict(_ was: String?, _ now: String?) -> FileStamp.Verdict {
+            FileStamp.verdict(was: was, now: now, path: "/n/a.ipynb", log: log)
+        }
+
+        // Between pending and wrote: keep without restamping prematurely.
+        log.begin(path: "/n/a.ipynb", before: "1:1:1", after: "2:2:2")
+        XCTAssertEqual(verdict("1:1:1", "2:2:2"), .keep, "pending atomic write holds without moving")
+        XCTAssertEqual(verdict("1:1:1", "3:3:3"), .drop, "outside change during pending still drops")
+        XCTAssertEqual(verdict(nil, "2:2:2"), .keep, "unstamped answer waits for wrote")
+
+        // Cancelled atomic write clears pending.
+        log.cancel(path: "/n/a.ipynb", before: "1:1:1", after: "2:2:2")
+        XCTAssertEqual(verdict("1:1:1", "2:2:2"), .drop, "no longer explained after cancel")
+        XCTAssertEqual(verdict("1:1:1", "1:1:1"), .keep, "unchanged file still holds")
+        XCTAssertEqual(verdict(nil, "2:2:2"), .restamp("2:2:2"), "unstamped takes file stamp once clear")
+
+        // Pending -> wrote transitions from keep to restamp.
+        log.begin(path: "/n/a.ipynb", before: "1:1:1", after: "2:2:2")
+        XCTAssertEqual(verdict("1:1:1", "2:2:2"), .keep)
+        log.record(path: "/n/a.ipynb", before: "1:1:1", after: "2:2:2")
+        XCTAssertEqual(verdict("1:1:1", "2:2:2"), .restamp("2:2:2"))
+
+        // In-progress chunk append (after == nil): keeps without freezing a mid-write stamp.
+        log.begin(path: "/n/a.ipynb", before: "2:2:2", after: nil)
+        XCTAssertEqual(verdict("2:2:2", "2:3:2"), .keep)
+        XCTAssertEqual(verdict("1:1:1", "2:3:2"), .keep, "chains completed write into pending chunk append")
+        XCTAssertEqual(verdict(nil, "2:3:2"), .keep, "unstamped answer does not freeze mid-chunk stamp")
+        log.record(path: "/n/a.ipynb", before: "2:2:2", after: "2:4:2")
+        XCTAssertEqual(verdict("2:2:2", "2:4:2"), .restamp("2:4:2"))
+        XCTAssertEqual(verdict("2:2:2", "2:3:2"), .drop, "mid-chunk stamp is no longer valid after wrote")
+
+        // Cancelled chunk append rolls back cleanly.
+        log.begin(path: "/n/a.ipynb", before: "2:4:2", after: nil)
+        XCTAssertEqual(verdict("2:4:2", "2:5:2"), .keep)
+        log.cancel(path: "/n/a.ipynb", before: "2:4:2", after: nil)
+        XCTAssertEqual(verdict("2:4:2", "2:5:2"), .drop)
+        XCTAssertEqual(verdict("2:4:2", "2:4:2"), .keep)
+    }
+
     func testTheStampAServerWriteMovesAnAnswerTo() {
         XCTAssertEqual(FileStamp.moved(was: "1:1:1", before: "1:1:1", after: "2:2:2"), "2:2:2")
         XCTAssertEqual(FileStamp.moved(was: nil, before: "1:1:1", after: "2:2:2"), "2:2:2", "no stamp yet")

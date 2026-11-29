@@ -189,17 +189,23 @@ public final class FolderGrants {
     /// by `FileStamp.verdict`: the server's own writes meanwhile don't
     /// count as a swap. Whether it was kept.
     func keep(_ grant: FolderGrant, unlessChangedSince seen: String?) -> Bool {
-        guard FileStamp.verdict(was: seen, now: stamp(grant.notebook), path: grant.notebook, log: log) != .drop else {
-            return false
+        let chosen: String?
+        switch FileStamp.verdict(was: seen, now: stamp(grant.notebook), path: grant.notebook, log: log) {
+        case .keep: chosen = seen
+        case .restamp(let moved): chosen = moved
+        case .drop: return false
         }
-        keep(grant)
+        save(grant.with(stamp: chosen))
         return true
     }
 
     /// Keeps `grant`, in place of one with its id, with the notebook's
     /// stamp now when it has none.
     func keep(_ grant: FolderGrant) {
-        let grant = grant.stamp == nil ? grant.with(stamp: stamp(grant.notebook)) : grant
+        save(grant.stamp == nil ? grant.with(stamp: stamp(grant.notebook)) : grant)
+    }
+
+    private func save(_ grant: FolderGrant) {
         var rows = grants
         if let index = rows.firstIndex(where: { $0.id == grant.id }) {
             rows[index] = grant

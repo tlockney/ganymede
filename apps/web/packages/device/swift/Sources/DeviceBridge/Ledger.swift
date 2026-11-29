@@ -212,8 +212,13 @@ public final class PermissionLedger {
     /// as a swap.
     public func record(_ answer: LedgerAnswer, notebook: String, capability: String, unlessChangedSince seen: String?) {
         let now = stamp(notebook)
-        guard FileStamp.verdict(was: seen, now: now, path: notebook, log: log) != .drop else { return }
-        record(answer, notebook: notebook, capability: capability, stamp: now)
+        let chosen: String?
+        switch FileStamp.verdict(was: seen, now: now, path: notebook, log: log) {
+        case .keep: chosen = seen
+        case .restamp(let moved): chosen = moved
+        case .drop: return
+        }
+        record(answer, notebook: notebook, capability: capability, stamp: chosen)
     }
 
     /// Forgets the answer for (`notebook`, `capability`), or every

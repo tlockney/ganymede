@@ -124,6 +124,46 @@ final class FolderStampTests: XCTestCase {
         XCTAssertTrue(grants.grants.isEmpty, "not in the log: outside")
     }
 
+    func testACheckDuringPendingChunkAndCancelledWritesKeepsGrantWithoutMovingStamp() {
+        let log = ServerWriteLog()
+        files.stamps["/n.ipynb"] = "1:1:1"
+        let grants = folders(log: log)
+        grants.keep(grant("F1"))
+
+        // Pending atomic write.
+        log.begin(path: "/n.ipynb", before: "1:1:1", after: "2:2:2")
+        files.stamps["/n.ipynb"] = "2:2:2"
+        XCTAssertEqual(grants.grants.map(\.id), ["F1"])
+        XCTAssertEqual(store.saved.first?.stamp, "1:1:1", "does not advance before wrote")
+
+        // Cancelled rollback drops an unexplained on-disk stamp.
+        log.cancel(path: "/n.ipynb", before: "1:1:1", after: "2:2:2")
+        files.stamps["/n.ipynb"] = "1:1:1"
+        XCTAssertEqual(grants.grants.map(\.id), ["F1"])
+
+        // Pending chunk append (`after == nil`) followed by `wrote`.
+        log.begin(path: "/n.ipynb", before: "1:1:1", after: nil)
+        files.stamps["/n.ipynb"] = "1:2:1"
+        XCTAssertEqual(grants.grants.map(\.id), ["F1"])
+        XCTAssertEqual(store.saved.first?.stamp, "1:1:1")
+        files.stamps["/n.ipynb"] = "1:3:1"
+        log.record(path: "/n.ipynb", before: "1:1:1", after: "1:3:1")
+        grants.serverWrote(path: "/n.ipynb", before: "1:1:1", after: "1:3:1")
+        XCTAssertEqual(store.saved.first?.stamp, "1:3:1")
+        XCTAssertEqual(grants.grants.map(\.id), ["F1"])
+
+        // Picker completed while a chunk write is pending keeps `seen` stamp.
+        let seen = grants.currentStamp(ofNotebook: "/n.ipynb")
+        log.begin(path: "/n.ipynb", before: "1:3:1", after: nil)
+        files.stamps["/n.ipynb"] = "1:4:1"
+        XCTAssertTrue(grants.keep(grant("F2"), unlessChangedSince: seen))
+        XCTAssertEqual(store.saved.first { $0.id == "F2" }?.stamp, "1:3:1")
+        files.stamps["/n.ipynb"] = "1:5:1"
+        log.record(path: "/n.ipynb", before: "1:3:1", after: "1:5:1")
+        grants.serverWrote(path: "/n.ipynb", before: "1:3:1", after: "1:5:1")
+        XCTAssertEqual(store.saved.first { $0.id == "F2" }?.stamp, "1:5:1")
+    }
+
     func testAServerWriteAfterAnOutsideChangeOrOfANewFileDoesNotRestamp() {
         let log = ServerWriteLog()
         files.stamps["/n.ipynb"] = "1:1:1"
