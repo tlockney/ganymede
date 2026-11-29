@@ -336,6 +336,7 @@ enum SharedConfig {
         cookieSecretFile: String? = nil,
         gatewayURL: String? = nil,
         gatewayToken: String? = nil,
+        gatewayName: String? = nil,
         mcpMode: MCPMode,
         mcpImages: Bool,
         mcpToken: String?,
@@ -379,6 +380,13 @@ enum SharedConfig {
             config["gateway_url"] = gatewayURL
             if let gatewayToken {
                 config["gateway_token"] = gatewayToken
+            } else {
+                config.removeValue(forKey: "gateway_token")
+            }
+            if let trimmedName = gatewayName?.trimmingCharacters(in: .whitespaces), !trimmedName.isEmpty {
+                config["gateway_name"] = trimmedName
+            } else {
+                config.removeValue(forKey: "gateway_name")
             }
         }
 

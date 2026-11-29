@@ -475,5 +475,70 @@ final class SharedConfigTests: XCTestCase {
         XCTAssertEqual(mergedTailscale["allow"] as? [String], ["alice@example.com"])
         XCTAssertEqual(mergedTailscale["cli"] as? String, "/custom/tailscale")
     }
+
+    func testLaunchConfigIncludesGatewayNameWhenConfiguredAndOmitsWhenAbsent() throws {
+        let configDir = dir.appendingPathComponent("cfg")
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let store = SystemGanymedeConfigStore(directory: configDir.path)
+
+        let withGateway = SharedConfig.launchConfig(
+            store: store,
+            rootDir: "/",
+            staticDir: "/web",
+            gatewayURL: "https://workmbp.tail.ts.net:8888",
+            gatewayToken: "secret",
+            gatewayName: " workmbp ",
+            mcpMode: .off,
+            mcpImages: false,
+            mcpToken: nil,
+            fallbackHostFolders: []
+        )
+        XCTAssertNil(withGateway.error)
+        XCTAssertEqual(withGateway.config["gateway_url"] as? String, "https://workmbp.tail.ts.net:8888")
+        XCTAssertEqual(withGateway.config["gateway_token"] as? String, "secret")
+        XCTAssertEqual(withGateway.config["gateway_name"] as? String, "workmbp")
+
+        let withoutGateway = SharedConfig.launchConfig(
+            store: store,
+            rootDir: "/",
+            staticDir: "/web",
+            gatewayURL: nil,
+            gatewayToken: "ignored",
+            gatewayName: "ignored",
+            mcpMode: .off,
+            mcpImages: false,
+            mcpToken: nil,
+            fallbackHostFolders: []
+        )
+        XCTAssertNil(withoutGateway.error)
+        XCTAssertNil(withoutGateway.config["gateway_url"])
+        XCTAssertNil(withoutGateway.config["gateway_token"])
+        XCTAssertNil(withoutGateway.config["gateway_name"])
+
+        // When ganymede.toml has stale gateway_name/gateway_token, a new gatewayURL
+        // with empty/nil name/token clears them so the server falls back to the URL host.
+        try """
+        gateway_url = "https://stale.example:8888"
+        gateway_name = "stale"
+        gateway_token = "old-token"
+        """.write(to: configDir.appendingPathComponent("ganymede.toml"), atomically: true, encoding: .utf8)
+
+        let cleared = SharedConfig.launchConfig(
+            store: store,
+            rootDir: "/",
+            staticDir: "/web",
+            gatewayURL: "https://fresh.example:8888",
+            gatewayToken: nil,
+            gatewayName: "   ",
+            mcpMode: .off,
+            mcpImages: false,
+            mcpToken: nil,
+            fallbackHostFolders: []
+        )
+        XCTAssertNil(cleared.error)
+        XCTAssertEqual(cleared.config["gateway_url"] as? String, "https://fresh.example:8888")
+        XCTAssertNil(cleared.config["gateway_token"])
+        XCTAssertNil(cleared.config["gateway_name"])
+    }
     #endif
 }

@@ -287,6 +287,7 @@ final class AppModel {
             staticDir: web.path,
             gatewayURL: kernelRemote?.serverURL,
             gatewayToken: kernelRemote.map { token(for: $0.id) },
+            gatewayName: kernelRemote?.title,
             mcpMode: mcpMode,
             mcpImages: mcpImages,
             mcpToken: mcpToken,
@@ -305,8 +306,7 @@ final class AppModel {
             "quiet": true,
         ]
         if let remote = kernelRemote {
-            config["gateway_url"] = remote.serverURL
-            config["gateway_token"] = token(for: remote.id)
+            config.merge(Remote.gatewayServerConfig(for: remote, token: token(for: remote.id))) { $1 }
         }
         if let support = try? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true

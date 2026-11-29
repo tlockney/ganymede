@@ -145,7 +145,8 @@ final class ServerHostTests: XCTestCase {
     }
 
     /// A server whose kernels run on another one (`gateway_url`), here a
-    /// second in-process server.
+    /// second in-process server, accepts `gateway_name` (#851) and reports it
+    /// in `/api/kernelspecs` rather than falling back to the URL's host.
     func testKernelServerConfigIsAccepted() throws {
         let remote = try ServerHost(config: config(["token": "remote"]))
         defer { remote.stop() }
@@ -154,14 +155,16 @@ final class ServerHostTests: XCTestCase {
         let local = try ServerHost(config: config([
             "gateway_url": base.url!.absoluteString,
             "gateway_token": "remote",
+            "gateway_name": "workmbp",
             "cookie_secret_file": dir.appendingPathComponent("local_secret").path,
         ]))
         defer { local.stop() }
-        var specs = local.url
-        specs.appendPathComponent("api/kernelspecs")
-        let (status, body) = try get(specs)
+        var specsURL = local.url
+        specsURL.appendPathComponent("api/kernelspecs")
+        let (status, body) = try get(specsURL)
         XCTAssertEqual(status, 200, body)
-        XCTAssertTrue(body.contains("kernelspecs"), body)
+        let parsed = try XCTUnwrap(KernelSpecs(json: Data(body.utf8)))
+        XCTAssertEqual(parsed.remote?.name, "workmbp")
     }
 
     /// `method path` with `body` and the server's token; the status and body.

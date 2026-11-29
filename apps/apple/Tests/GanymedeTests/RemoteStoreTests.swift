@@ -231,4 +231,26 @@ final class RemoteStoreTests: XCTestCase {
             XCTAssertFalse(locations.hasRemotes)
         }
     }
+
+    // MARK: - Gateway server config (#851)
+
+    func testGatewayServerConfigIncludesTitleAsGatewayName() {
+        let named = Remote(name: " workmbp ", serverURL: "https://workmbp.tail.ts.net:8888")
+        let config = Remote.gatewayServerConfig(for: named, token: "secret")
+        XCTAssertEqual(config["gateway_url"] as? String, "https://workmbp.tail.ts.net:8888")
+        XCTAssertEqual(config["gateway_token"] as? String, "secret")
+        XCTAssertEqual(config["gateway_name"] as? String, "workmbp")
+
+        let unnamed = Remote(name: "   ", serverURL: "https://gpu.example:8888")
+        let unnamedConfig = Remote.gatewayServerConfig(for: unnamed, token: nil)
+        XCTAssertEqual(unnamedConfig["gateway_url"] as? String, "https://gpu.example:8888")
+        XCTAssertNil(unnamedConfig["gateway_token"])
+        XCTAssertEqual(unnamedConfig["gateway_name"] as? String, "gpu.example")
+    }
+
+    func testGatewayServerConfigIsEmptyWhenNoKernelRemoteOrNoServer() {
+        XCTAssertTrue(Remote.gatewayServerConfig(for: nil, token: "secret").isEmpty)
+        let sshOnly = Remote(name: "box", ssh: .init(host: "box"))
+        XCTAssertTrue(Remote.gatewayServerConfig(for: sshOnly, token: "secret").isEmpty)
+    }
 }

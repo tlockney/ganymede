@@ -312,10 +312,9 @@ Settings > Remotes.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release. It needs a Ganymede server with ganymede#969,
-  > which no release includes yet; a `ganymede serve` built from ganymede
-  > `main` has it. The apps embed Ganymede v0.17.0, so nothing shows in
-  > the Mac, iPad and iPhone apps until `GANYMEDE_REF` moves (#851).
+  > the latest release. Needs Ganymede v0.18.0 or later (ganymede#969) on
+  > the server; Mac, iPad and iPhone apps built from `main` embed a newer
+  > Ganymede and pass the remote's title as `gateway_name`.
 
 ### Terminals and the kernel log
 
@@ -1316,12 +1315,10 @@ with only SSH stays in Settings for shells.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release. It needs ganymede#969, which no release includes
-  > yet, on the machine: this device forwards the machine's answer as it
-  > is. A machine running `ganymede serve` built from ganymede `main` has
-  > it, and an app on Ganymede v0.17.0 shows it in that machine's window.
-  > A machine that is itself the Mac app shows it once `GANYMEDE_REF`
-  > moves (#851).
+  > the latest release. Needs Ganymede v0.18.0 or later (ganymede#969) on
+  > the machine: this device forwards the machine's answer as it is. A
+  > machine running `ganymede serve` v0.18.0 or later, or a Mac app built
+  > from `main`, has it and passes the remote's title as `gateway_name`.
 
 - **Notebook Access** works in a machine's window and edits that machine's
   settings: the grant's paths and defaults are the machine's API paths and

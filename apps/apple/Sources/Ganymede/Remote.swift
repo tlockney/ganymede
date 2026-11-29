@@ -82,6 +82,23 @@ struct Remote: Codable, Identifiable, Hashable {
 
     var hasServer: Bool { !serverURL.isEmpty }
 
+    /// Server config keys (`gateway_url`, `gateway_token`, `gateway_name`)
+    /// for proxying kernels to `remote`, or empty when `remote` is nil or has
+    /// no server (#851). `gateway_name` is `remote.title` so `/api/kernelspecs`
+    /// labels remote kernels with the remote's title rather than falling back
+    /// to the URL's host.
+    static func gatewayServerConfig(for remote: Remote?, token: String?) -> [String: any Sendable] {
+        guard let remote, remote.hasServer else { return [:] }
+        var config: [String: any Sendable] = [
+            "gateway_url": remote.serverURL,
+            "gateway_name": remote.title,
+        ]
+        if let token {
+            config["gateway_token"] = token
+        }
+        return config
+    }
+
     /// The line Settings shows while the remote kernels run on isn't
     /// answering (#832), named as the app names it; nil while the running
     /// server isn't the chosen remote's (#854), and whenever
