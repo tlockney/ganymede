@@ -1625,7 +1625,7 @@ above still work.
   notebook; your own edits don't count. It lists the people with
   presence in the room, and the agents working through `ganymede mcp`
   that the server's rooms list names (a server older than 0.14.0
-  can't say). When a cell is running, it adds "<name> is running cell N",
+  can't say). When a cell is running, it adds "`<name>` is running cell N",
   naming whoever started the run (`execution_by`, else "Someone").
 
 > [!NOTE]
