@@ -120,7 +120,7 @@ const sections: Section[] = [
     prefix: "device.secrets.",
     heading: "device.secrets",
     support: "secrets.",
-    intro: "Strings a notebook keeps in the system keychain, on this device only and per notebook. Every method needs the secrets permission, which is the app's prompt alone: there is no system one. The permission methods work where the rest of the namespace does.",
+    intro: "The permission methods (`authorizationStatus`, `isAuthorized`, `requestAuthorization`) reflect the `secrets` ledger namespace and work where the rest of the namespace does: in the app, never from a remote kernel or a browser. Because access is per name, `requestAuthorization()` asks nothing; declare `secrets:<name>` in `metadata.ganymede.device` to ask for read access when the notebook opens.",
   },
   {
     iface: "SoundPlayer",

@@ -505,7 +505,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
-    note: "The keychain, this device only. A notebook sees only its own secrets; the app's prompt is the only consent.",
+    note: "Shared named secrets in the keychain, this device only and never synced. Read access is granted per notebook and per name (`secrets:<name>`); names are 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched case-insensitively. Headless runs answer only with a kept read grant.",
   },
   "secrets.set": {
     call: "secrets.set(name, value)",
@@ -514,7 +514,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
-    note: "Values up to 64 KiB; names 1 to 128 characters.",
+    note: "Replaces an existing secret for every notebook that reads it; never creates a new name (only the person creates names, in Settings or `get`'s prompt). Needs separate per-name change access (`secrets.set:<name>`), which may be kept for unattended token refreshes, including headless runs. Values up to 64 KiB as UTF-8.",
   },
   "secrets.delete": {
     call: "secrets.delete(name)",
@@ -523,6 +523,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
+    note: "Deletes the shared secret for every notebook. Always asks (`secrets.delete:<name>`) and is never kept, so headless runs always fail `denied`.",
   },
   "secrets.list": {
     call: "secrets.list()",
@@ -531,6 +532,7 @@ export const SUPPORT = {
     remote: "no",
     browser: "no",
     permission: "secrets",
+    note: "Sorted names of existing secrets this notebook has a kept read grant for; never prompts and never lists other names. Works the same in headless runs.",
   },
   on: {
     call: "on(event, handler)",

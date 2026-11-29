@@ -128,10 +128,10 @@ such API.
 | [`device.secrets.authorizationStatus(options?)`](#device-secrets-authorizationstatus-options) | Reads the permission's status, without asking. |
 | [`device.secrets.isAuthorized(options?)`](#device-secrets-isauthorized-options) | Whether the permission is granted, without asking. |
 | [`device.secrets.requestAuthorization(options?)`](#device-secrets-requestauthorization-options) | Asks the person when they haven't been asked (the app's prompt for this notebook, then the system's where there is one), and resolves with the status after it; otherwise resolves with the status as it is. |
-| [`device.secrets.get(name, options?)`](#device-secrets-get-name-options) | Reads a secret. |
-| [`device.secrets.set(name, value, options?)`](#device-secrets-set-name-value-options) | Saves a secret, in place of one by the same name. |
-| [`device.secrets.delete(name, options?)`](#device-secrets-delete-name-options) | Deletes a secret. |
-| [`device.secrets.list(options?)`](#device-secrets-list-options) | The names of this notebook's secrets, never their values. |
+| [`device.secrets.get(name, options?)`](#device-secrets-get-name-options) | Reads a shared secret by name. |
+| [`device.secrets.set(name, value, options?)`](#device-secrets-set-name-value-options) | Replaces an existing secret's value for every notebook that reads it. |
+| [`device.secrets.delete(name, options?)`](#device-secrets-delete-name-options) | Deletes a shared secret for every notebook. |
+| [`device.secrets.list(options?)`](#device-secrets-list-options) | The names of existing secrets this notebook has kept read access for, never their values. |
 | [`player.play(options?)`](#player-play-options) | Plays from the current time. |
 | [`player.pause(options?)`](#player-pause-options) | Pauses at the current time. |
 | [`player.stop(options?)`](#player-stop-options) | Pauses and goes back to the start. |
@@ -382,7 +382,7 @@ if (page) await device.output({ text: `Summary of ${page}: ...` });
 | `folders` | `Folders` | Folders the person picked for this notebook: see `Folders`. |
 | `widget` | `Widget` | Widgets that show what a run published: see `Widget`. |
 | `input` | `RunInput \| null` | What this run was given, when the share sheet, Shortcuts or a widget started it; `null` in a notebook. |
-| `secrets` | `Secrets` | Strings this notebook saved in the keychain: see `Secrets`. |
+| `secrets` | `Secrets` | Named secrets in the keychain, granted per notebook and per name: see `Secrets`. |
 | `shortcuts` | `Shortcuts` | The person's Shortcuts, on iPad, iPhone and Mac: see `Shortcuts`. |
 
 ## `device.clipboard`
@@ -2466,13 +2466,17 @@ console.log(reply); // "HI"
 
 ## `device.secrets`
 
-Strings this notebook saved, such as an API token, kept in the
-system keychain on this device and never synced. Each notebook sees
-only its own names; a renamed or moved notebook keeps them. There is
-no system permission: the first call asks the app's prompt for this
-notebook, and Settings lists and deletes each notebook's secrets.
+Shared named secrets, such as API tokens, kept in the system keychain
+on this device and never synced. Each credential is stored once under
+its name (1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched
+without regard to case); only the person creates names, in Settings ›
+Device or in `get`'s prompt when a name isn't saved yet. Access is
+granted per notebook and per name through the app's ledger — read
+(`secrets:<name>`) and replace (`secrets.set:<name>`) separately,
+while `delete` always asks — and drops if the notebook file changes
+outside Ganymede.
 
-Strings a notebook keeps in the system keychain, on this device only and per notebook. Every method needs the secrets permission, which is the app's prompt alone: there is no system one. The permission methods work where the rest of the namespace does.
+The permission methods (`authorizationStatus`, `isAuthorized`, `requestAuthorization`) reflect the `secrets` ledger namespace and work where the rest of the namespace does: in the app, never from a remote kernel or a browser. Because access is per name, `requestAuthorization()` asks nothing; declare `secrets:<name>` in `metadata.ganymede.device` to ask for read access when the notebook opens.
 
 ### `device.secrets.authorizationStatus(options?)`
 
@@ -2540,16 +2544,21 @@ if (status === "denied") console.log("allow it in Settings to go on");
 get(name: string, options?: CallOptions): Promise<string | null>;
 ```
 
-Reads a secret.
+Reads a shared secret by name. Asks for per-name read access
+(`secrets:<name>`) before looking up the keychain, so a notebook
+learns nothing about which names exist without a yes. When the name
+isn't saved yet and the call comes from a window, the prompt lets
+the person enter and save it; in a headless run, answers only with
+a kept read grant (returning `null` when missing).
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `name` | `string` | yes | The secret's name: 1 to 128 characters, no NUL. |
+| `name` | `string` | yes | The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case. |
 | `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`. |
 
-**Returns** `Promise<string | null>`: The value, or `null` when this notebook has no secret by that name.
+**Returns** `Promise<string | null>`: The value, or `null` when no secret has that name.
 
-**Throws** `DeviceError`: `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
+**Throws** `DeviceError`: `denied` when read access for this name (or all secrets) is refused, or in a headless run without a kept read grant; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
 
 **Availability**
 
@@ -2557,11 +2566,11 @@ Reads a secret.
 | --- | --- | --- | --- |
 | yes | secrets | no | no |
 
-The keychain, this device only. A notebook sees only its own secrets; the app's prompt is the only consent.
+Shared named secrets in the keychain, this device only and never synced. Read access is granted per notebook and per name (`secrets:<name>`); names are 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched case-insensitively. Headless runs answer only with a kept read grant.
 
 ```ts
 const token = await device.secrets.get("github");
-if (!token) console.log("set it first: await device.secrets.set('github', '...')");
+if (!token) console.log("add 'github' in Settings > Device, or enter it when prompted");
 ```
 
 ### `device.secrets.set(name, value, options?)`
@@ -2570,15 +2579,20 @@ if (!token) console.log("set it first: await device.secrets.set('github', '...')
 set(name: string, value: string, options?: CallOptions): Promise<void>;
 ```
 
-Saves a secret, in place of one by the same name.
+Replaces an existing secret's value for every notebook that reads
+it. Needs separate per-name change access (`secrets.set:<name>`),
+which may be kept with "Always Allow" so a notebook can rotate a
+token unattended, including in headless runs. Never creates a new
+secret: only the person creates names, in Settings › Device or in
+`get`'s prompt.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `name` | `string` | yes | The secret's name: 1 to 128 characters, no NUL. |
-| `value` | `string` | yes | The value: a string up to 64 KiB as UTF-8. |
+| `name` | `string` | yes | The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case. |
+| `value` | `string` | yes | The new value: a string up to 64 KiB as UTF-8. |
 | `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`; a value already saved stays. |
 
-**Throws** `DeviceError`: `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name or value isn't valid.
+**Throws** `DeviceError`: `failed` when the name or value isn't valid, or when no secret by that name exists (before any prompt); `denied` when change access for this name (or all secrets) is refused, or in a headless run without a kept change grant; `unavailable` before the device's first unlock since it started.
 
 **Availability**
 
@@ -2586,11 +2600,11 @@ Saves a secret, in place of one by the same name.
 | --- | --- | --- | --- |
 | yes | secrets | no | no |
 
-Values up to 64 KiB; names 1 to 128 characters.
+Replaces an existing secret for every notebook that reads it; never creates a new name (only the person creates names, in Settings or `get`'s prompt). Needs separate per-name change access (`secrets.set:<name>`), which may be kept for unattended token refreshes, including headless runs. Values up to 64 KiB as UTF-8.
 
 ```ts
-const token = await device.ui.prompt("GitHub token");
-if (token) await device.secrets.set("github", token);
+// Replace an existing secret's value (for example, a refreshed token).
+await device.secrets.set("github", "refreshed-token");
 ```
 
 ### `device.secrets.delete(name, options?)`
@@ -2599,22 +2613,27 @@ if (token) await device.secrets.set("github", token);
 delete(name: string, options?: CallOptions): Promise<boolean>;
 ```
 
-Deletes a secret.
+Deletes a shared secret for every notebook. Always asks (capability
+`secrets.delete:<name>`) and is never kept, so refusing a delete
+doesn't block later `set` calls and headless runs always fail
+`denied`.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `name` | `string` | yes | The secret's name. |
+| `name` | `string` | yes | The secret's name: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched without regard to case. |
 | `options` | `CallOptions` | no | The call's `signal`. Cancel rejects `cancelled`; a secret already deleted stays deleted. |
 
-**Returns** `Promise<boolean>`: `true`, or `false` when there was no secret by that name.
+**Returns** `Promise<boolean>`: `true`, or `false` when no secret had that name.
 
-**Throws** `DeviceError`: `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
+**Throws** `DeviceError`: `denied` when the delete (or all secrets) is refused, or in any headless run; `unavailable` before the device's first unlock since it started; `failed` when the name isn't valid.
 
 **Availability**
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
 | yes | secrets | no | no |
+
+Deletes the shared secret for every notebook. Always asks (`secrets.delete:<name>`) and is never kept, so headless runs always fail `denied`.
 
 ```ts
 console.log(await device.secrets.delete("github"));
@@ -2626,7 +2645,10 @@ console.log(await device.secrets.delete("github"));
 list(options?: CallOptions): Promise<string[]>;
 ```
 
-The names of this notebook's secrets, never their values.
+The names of existing secrets this notebook has kept read access
+for, never their values. Never prompts and never lists names this
+notebook hasn't been granted read access to; behaves the same in
+headless runs.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -2634,13 +2656,15 @@ The names of this notebook's secrets, never their values.
 
 **Returns** `Promise<string[]>`: The names, sorted, or `[]`.
 
-**Throws** `DeviceError`: `denied` when the notebook may not use secrets; `unavailable` before the device's first unlock since it started.
+**Throws** `DeviceError`: `denied` when the notebook has a kept deny for `secrets` or has no notebook identity; `unavailable` before the device's first unlock since it started.
 
 **Availability**
 
 | In the app | Permission | Remote kernel | Browser |
 | --- | --- | --- | --- |
 | yes | secrets | no | no |
+
+Sorted names of existing secrets this notebook has a kept read grant for; never prompts and never lists other names. Works the same in headless runs.
 
 ```ts
 console.log(await device.secrets.list()); // ["github"]

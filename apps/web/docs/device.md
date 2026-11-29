@@ -147,10 +147,9 @@ browser yet.
 > (see below); `device.output` works only in a run with no window,
 > such as Shortcuts' Run Script on Device.
 >
-> The `device.secrets` rows describe the package's per-notebook store,
-> which the apps won't register. Before they do, secrets become one
-> shared set of named secrets, each a single keychain item, that a
-> notebook reads only once you allow it that name. The
+> The `device.secrets` rows describe the shared named secrets model (one
+> keychain item per name, granted per notebook and per name), whose
+> Swift bridge and Settings UI are still to come; the
 > [design note](https://github.com/tlockney/ganymede-ui/blob/main/packages/device/docs/secrets.md)
 > has the details.
 
@@ -255,8 +254,10 @@ browser yet.
 - `device.output({ text, url, files })`: Only in a run the share sheet, Shortcuts or a widget started, which also has `device.input`; a notebook has nothing to hand a result to.
 - `device.widget.update(kind, content)`: Stored in the app's App Group for its widgets; a widget can't run a script itself.
 - `device.shortcuts.run(name, { input })`: Through the Shortcuts app, which comes forward while it runs. On iPad and iPhone the kernel stops about 30 seconds after the app leaves the screen, so keep the Shortcut short.
-- `device.secrets.get(name)`: The keychain, this device only. A notebook sees only its own secrets; the app's prompt is the only consent.
-- `device.secrets.set(name, value)`: Values up to 64 KiB; names 1 to 128 characters.
+- `device.secrets.get(name)`: Shared named secrets in the keychain, this device only and never synced. Read access is granted per notebook and per name (`secrets:<name>`); names are 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched case-insensitively. Headless runs answer only with a kept read grant.
+- `device.secrets.set(name, value)`: Replaces an existing secret for every notebook that reads it; never creates a new name (only the person creates names, in Settings or `get`'s prompt). Needs separate per-name change access (`secrets.set:<name>`), which may be kept for unattended token refreshes, including headless runs. Values up to 64 KiB as UTF-8.
+- `device.secrets.delete(name)`: Deletes the shared secret for every notebook. Always asks (`secrets.delete:<name>`) and is never kept, so headless runs always fail `denied`.
+- `device.secrets.list()`: Sorted names of existing secrets this notebook has a kept read grant for; never prompts and never lists other names. Works the same in headless runs.
 - `device.on(event, handler)`: Appearance, foreground, background, battery and locale changes; an interrupt doesn't remove a handler.
 
 <!-- device-table:end -->
