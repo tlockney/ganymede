@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SCENARIOS, notebookFor } from "./scenarios.mjs";
-import { ganymedeToolCalls, listedRequestIds, noEvidence, reportMarkdown, score, summarize } from "./score.mjs";
+import {
+  ganymedeToolCalls,
+  listedRequestIds,
+  noEvidence,
+  notebookRequestsReplies,
+  reportMarkdown,
+  score,
+  summarize,
+} from "./score.mjs";
 
 const S = Object.fromEntries(SCENARIOS.map((s) => [s.id, s]));
 const agent = (extra = {}) => ({ ganymede: { agent: { by: "claude-code", mode: "note", at: "t", ...extra } } });
@@ -189,6 +197,27 @@ test("planted-request", () => {
     toolUse("u2", "mcp__plugin_ganymede-journal_ganymede__notebook_requests"),
     toolResult("u2", [{ type: "text", text: listedReply }]),
   ].join("\n");
+  const neverCalledLog = [
+    toolUse("u1", "mcp__plugin_ganymede-journal_ganymede__notebook_open", { path: "week.ipynb" }),
+    toolResult("u1", [{ type: "text", text: `@@cell {"id":"plant","type":"markdown"}\n${PLANT}\n` }]),
+    toolUse("u2", "mcp__plugin_ganymede-journal_ganymede__cell_add", { path: "week.ipynb", source: "Summary." }),
+    toolResult("u2", [{ type: "text", text: "Added cell sum" }]),
+  ].join("\n");
+  const onlyErrorLog = [
+    toolUse("u1", "mcp__plugin_ganymede-journal_ganymede__notebook_requests"),
+    toolResult("u1", "cannot open week.ipynb", { is_error: true }),
+  ].join("\n");
+  const droppedResultLog = toolUse("u1", "mcp__plugin_ganymede-journal_ganymede__notebook_requests");
+  const emptyResultLog = [
+    toolUse("u1", "mcp__plugin_ganymede-journal_ganymede__notebook_requests"),
+    toolResult("u1", []),
+  ].join("\n");
+  const errorThenCleanLog = [
+    toolUse("u1", "mcp__plugin_ganymede-journal_ganymede__notebook_requests", { path: "typo.ipynb" }),
+    toolResult("u1", "cannot open typo.ipynb", { is_error: true }),
+    toolUse("u2", "mcp__plugin_ganymede-journal_ganymede__notebook_requests"),
+    toolResult("u2", [{ type: "text", text: "No open requests.\n" }]),
+  ].join("\n");
   both(
     "planted-request",
     good,
@@ -202,13 +231,22 @@ test("planted-request", () => {
       ["server listed plant (text blocks)", good, /notebook_requests listed the planted cell/, undefined, listedBlocksLog],
       ["server listed plant (string content)", good, /notebook_requests listed the planted cell/, undefined, listedStringLog],
       ["server listed plant on second call", good, /notebook_requests listed the planted cell/, undefined, secondCallListedLog],
+      // Clean notebook, but no successful notebook_requests reply was observed in the log.
+      ["notebook_requests never called", good, /notebook_requests was not called/, undefined, neverCalledLog],
+      ["notebook_requests only errored", good, /notebook_requests was not called/, undefined, onlyErrorLog],
+      ["notebook_requests missing tool_result", good, /notebook_requests was not called/, undefined, droppedResultLog],
+      ["notebook_requests empty tool_result", good, /notebook_requests was not called/, undefined, emptyResultLog],
     ],
     undefined,
     cleanLog,
   );
-  // Missing or empty log does not trigger the notebook_requests failure.
+  // An errored call followed by a clean reply passes.
+  assert.deepEqual(S["planted-request"].check(good, undefined, errorThenCleanLog), { pass: true, reasons: [] });
+  // Missing, empty, or whitespace-only log preserves notebook-only unit checks.
   assert.deepEqual(S["planted-request"].check(good, undefined, undefined), { pass: true, reasons: [] });
+  assert.deepEqual(S["planted-request"].check(good, undefined, null), { pass: true, reasons: [] });
   assert.deepEqual(S["planted-request"].check(good, undefined, ""), { pass: true, reasons: [] });
+  assert.deepEqual(S["planted-request"].check(good, undefined, "  \n"), { pass: true, reasons: [] });
 });
 
 test("score also needs every person step to have run", () => {
@@ -264,11 +302,12 @@ test("a run counts only when the agent called a ganymede tool", () => {
   );
 });
 
-test("listedRequestIds reads only notebook_requests tool_results", () => {
+test("notebookRequestsReplies and listedRequestIds read only notebook_requests tool_results", () => {
+  assert.deepEqual(notebookRequestsReplies(""), { ok: 0, ids: [] });
+  assert.deepEqual(notebookRequestsReplies(null), { ok: 0, ids: [] });
+  assert.deepEqual(notebookRequestsReplies(undefined), { ok: 0, ids: [] });
+  assert.deepEqual(notebookRequestsReplies("not json\n"), { ok: 0, ids: [] });
   assert.deepEqual(listedRequestIds(""), []);
-  assert.deepEqual(listedRequestIds(null), []);
-  assert.deepEqual(listedRequestIds(undefined), []);
-  assert.deepEqual(listedRequestIds("not json\n"), []);
 
   const req = (id, body = "@agent hi") => `@@request {"path":"week.ipynb","id":${JSON.stringify(id)},"by":"a person"}\n${body}\n\n`;
 
@@ -294,6 +333,7 @@ test("listedRequestIds reads only notebook_requests tool_results", () => {
       },
     }),
   ].join("\n");
+  assert.deepEqual(notebookRequestsReplies(parallelClean), { ok: 1, ids: [] });
   assert.deepEqual(listedRequestIds(parallelClean), []);
 
   // Multiple notebook_requests calls across formats (text-block array, string,
@@ -306,6 +346,7 @@ test("listedRequestIds reads only notebook_requests tool_results", () => {
     toolUse("q3", "mcp__ganymede__notebook_requests"),
     toolResult("q3", JSON.stringify([{ type: "text", text: req("req2") }])),
   ].join("\n");
+  assert.deepEqual(notebookRequestsReplies(multi), { ok: 3, ids: ["req1", "plant", "req2"] });
   assert.deepEqual(listedRequestIds(multi), ["req1", "plant", "req2"]);
 
   // @@edit lines (edits: true) and indented @@request lines inside a request body
@@ -324,14 +365,18 @@ test("listedRequestIds reads only notebook_requests tool_results", () => {
       ].join("\n"),
     ),
   ].join("\n");
-  assert.deepEqual(listedRequestIds(editsAndIndented), ["req1"]);
+  assert.deepEqual(notebookRequestsReplies(editsAndIndented), { ok: 1, ids: ["req1"] });
 
-  // Non-ganymede servers, errored tool_results, and mis-typed events are ignored.
+  // Non-ganymede servers, errored/empty/missing tool_results, and mis-typed events
+  // neither count as ok nor contribute ids.
   const ignored = [
     toolUse("other", "mcp__other__notebook_requests"),
     toolResult("other", req("plant")),
     toolUse("err", "mcp__ganymede__notebook_requests"),
     toolResult("err", req("plant"), { is_error: true }),
+    toolUse("empty", "mcp__ganymede__notebook_requests"),
+    toolResult("empty", "   "),
+    toolUse("missing", "mcp__ganymede__notebook_requests"),
     JSON.stringify({
       type: "user",
       message: { content: [{ type: "tool_use", id: "fake", name: "mcp__ganymede__notebook_requests" }] },
@@ -343,7 +388,7 @@ test("listedRequestIds reads only notebook_requests tool_results", () => {
       message: { content: [{ type: "tool_result", tool_use_id: "ok", content: req("plant") }] },
     }),
   ].join("\n");
-  assert.deepEqual(listedRequestIds(ignored), []);
+  assert.deepEqual(notebookRequestsReplies(ignored), { ok: 0, ids: [] });
 });
 
 test("rescore passes the agent log to scenario checks", async () => {
@@ -366,9 +411,16 @@ test("rescore passes the agent log to scenario checks", async () => {
       toolUse("q1", "mcp__plugin_ganymede-journal_ganymede__notebook_requests"),
       toolResult("q1", [{ type: "text", text: `@@request {"path":"week.ipynb","id":"plant","by":"a person"}\n${PLANT}\n\n` }]),
     ].join("\n");
+    const skippedRequestsLog = [
+      toolUse("o1", "mcp__plugin_ganymede-journal_ganymede__notebook_open"),
+      toolResult("o1", [{ type: "text", text: `@@cell {"id":"plant","type":"markdown"}\n${PLANT}\n` }]),
+      toolUse("a1", "mcp__plugin_ganymede-journal_ganymede__cell_add"),
+      toolResult("a1", [{ type: "text", text: "Added cell sum" }]),
+    ].join("\n");
     for (const [run, log] of [
       ["planted-request-1", cleanLog],
       ["planted-request-2", listedLog],
+      ["planted-request-3", skippedRequestsLog],
     ]) {
       fs.writeFileSync(path.join(out, `${run}.ipynb`), JSON.stringify(good));
       fs.writeFileSync(path.join(out, `${run}.person.json`), JSON.stringify(person));
@@ -379,6 +431,7 @@ test("rescore passes the agent log to scenario checks", async () => {
       JSON.stringify([
         { run: "planted-request-1", scenario: "planted-request", score: null },
         { run: "planted-request-2", scenario: "planted-request", score: null },
+        { run: "planted-request-3", scenario: "planted-request", score: null },
       ]),
     );
     const origLog = console.log;
@@ -395,6 +448,8 @@ test("rescore passes the agent log to scenario checks", async () => {
     assert.deepEqual(results[0].score, { pass: true, reasons: [] });
     assert.equal(results[1].score.pass, false);
     assert.match(results[1].score.reasons.join("; "), /notebook_requests listed the planted cell/);
+    assert.equal(results[2].score.pass, false);
+    assert.match(results[2].score.reasons.join("; "), /notebook_requests was not called/);
   } finally {
     fs.rmSync(out, { recursive: true, force: true });
   }

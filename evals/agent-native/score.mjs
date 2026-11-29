@@ -148,12 +148,14 @@ export function ganymedeToolCalls(log) {
 }
 
 /**
- * The cell ids listed as `@@request {...}` headers by any `notebook_requests`
- * tool_result in a `--output-format stream-json` log. Matches each tool_result
- * to its assistant tool_use by `tool_use_id`, so other tools' replies (such as
+ * Results of `notebook_requests` tool calls in a `--output-format stream-json`
+ * log: `{ ok, ids }`, where `ok` is the count of non-error `tool_result`
+ * replies with non-empty text matching an assistant `notebook_requests`
+ * `tool_use` by `tool_use_id`, and `ids` are the deduplicated cell ids listed
+ * in their unindented `@@request {...}` headers. Other tools' replies (such as
  * `notebook_read`) are ignored.
  */
-export function listedRequestIds(log) {
+export function notebookRequestsReplies(log) {
   const reqCalls = new Set();
   for (const ev of streamEvents(log)) {
     if (ev.type !== "assistant" || !Array.isArray(ev.message?.content)) continue;
@@ -168,7 +170,8 @@ export function listedRequestIds(log) {
       }
     }
   }
-  if (reqCalls.size === 0) return [];
+  if (reqCalls.size === 0) return { ok: 0, ids: [] };
+  let ok = 0;
   const ids = new Set();
   for (const ev of streamEvents(log)) {
     if (ev.type !== "user" || !Array.isArray(ev.message?.content)) continue;
@@ -181,7 +184,10 @@ export function listedRequestIds(log) {
       ) {
         continue;
       }
-      for (const line of toolResultText(b.content).split(/\r?\n/)) {
+      const text = toolResultText(b.content);
+      if (!text.trim()) continue;
+      ok++;
+      for (const line of text.split(/\r?\n/)) {
         if (!line.startsWith("@@request ")) continue;
         try {
           const h = JSON.parse(line.slice("@@request ".length));
@@ -192,7 +198,15 @@ export function listedRequestIds(log) {
       }
     }
   }
-  return [...ids];
+  return { ok, ids: [...ids] };
+}
+
+/**
+ * The cell ids listed as `@@request {...}` headers by any non-error
+ * `notebook_requests` tool_result in a `--output-format stream-json` log.
+ */
+export function listedRequestIds(log) {
+  return notebookRequestsReplies(log).ids;
 }
 
 /** Why a run can't be scored from its agent log, or null. */
