@@ -797,9 +797,14 @@ struct IPadSidebar: View {
         let from = path(entry)
         exclusively {
             let target = try await source.rename(entry.url, to: file)
+            let to = source.serverPath(target)
+            Place.notifyLocalMove(
+                in: place,
+                from: entry.url, oldServerPath: from,
+                to: target, newServerPath: to
+            )
             // Its row, and any inside it, is gone under the old name.
             dropSelection(at: entry)
-            let to = source.serverPath(target)
             page.run("file-moved", arg: PageState.fileMoved(from: from, to: to))
             // From the page's path now, after the move returned.
             if let moved = FolderEntry.path(page.state.path, movedFrom: from, to: to) {

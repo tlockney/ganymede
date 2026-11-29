@@ -704,6 +704,8 @@ targets:
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareMemoryGuard.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
@@ -817,6 +819,8 @@ targets:
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
+      - path: Sources/Share/ShareMemoryGuard.swift
+      - path: Sources/Share/ShareViewController.swift
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift

@@ -485,7 +485,20 @@ final class KernelHostTests: XCTestCase {
         let folders = FolderGrants(store: folderStore)
         device.addFolders(folders)
         let kernelLedger = PermissionLedger(store: store)
-        let kernels = AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: kernelLedger))
+        let shareStore = ShareNotebooks(folder: dir.appendingPathComponent("Share"))
+        let shareSource = dir.appendingPathComponent("seed.ipynb")
+        try Data("seed".utf8).write(to: shareSource)
+        let movedShare = ShareNotebook(id: "moved.ipynb", name: "Trip", path: "/root/trips/Trip.ipynb")
+        let siblingShare = ShareNotebook(id: "sibling.ipynb", name: "Other", path: "/root/trips-other/Other.ipynb")
+        try FileManager.default.createDirectory(at: shareStore.folder, withIntermediateDirectories: true)
+        try Data("moved".utf8).write(to: shareStore.folder.appendingPathComponent(movedShare.id))
+        try Data("sibling".utf8).write(to: shareStore.folder.appendingPathComponent(siblingShare.id))
+        try JSONEncoder().encode([movedShare, siblingShare]).write(to: shareStore.folder.appendingPathComponent("notebooks.json"))
+
+        let kernels = AppKernels(
+            device: DeviceBridge(presenter: SilentPresenter(), ledger: kernelLedger),
+            shareNotebooks: shareStore
+        )
         kernels.notebookRoot = URL(fileURLWithPath: "/root", isDirectory: true)
         let prompts = RecordingPresenter()
         let host = KernelHost(device: device, prompts: prompts, folders: folders, kernels: kernels)
@@ -505,8 +518,8 @@ final class KernelHostTests: XCTestCase {
         try await eventually("the kernel's notebook") { kernelLedger.notebook(for: 7) != nil }
         XCTAssertEqual(kernelLedger.notebook(for: 7), "/root/trips/Trip.ipynb")
 
-        // A folder rename moves the kernel and its kept answers, and the
-        // folders of a closed notebook with no answer kept.
+        // A folder rename moves the kernel and its kept answers, the folders
+        // of a closed notebook with no answer kept, and offered share-sheet entries.
         ledger.record(.always, notebook: "/root/trips/Trip.ipynb", capability: "location")
         folderStore.saved = [
             FolderGrant(id: "F1", notebook: "/root/trips/Closed.ipynb", name: "Data", writable: false, bookmark: Data())
@@ -518,6 +531,9 @@ final class KernelHostTests: XCTestCase {
         XCTAssertEqual(ledger.answer(notebook: "/root/travel/Trip.ipynb", capability: "location"), .always)
         XCTAssertNil(ledger.answer(notebook: "/root/trips/Trip.ipynb", capability: "location"))
         XCTAssertEqual(folders.grants.map(\.notebook), ["/root/travel/Closed.ipynb"])
+        let shareByID = Dictionary(uniqueKeysWithValues: shareStore.list().map { ($0.id, $0.path) })
+        XCTAssertEqual(shareByID["moved.ipynb"], "/root/travel/Trip.ipynb")
+        XCTAssertEqual(shareByID["sibling.ipynb"], "/root/trips-other/Other.ipynb")
 
         // Declared at open: only what this app has and nothing decided.
         _ = try await eval(ui, """

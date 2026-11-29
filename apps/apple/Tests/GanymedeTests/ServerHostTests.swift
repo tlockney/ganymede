@@ -533,15 +533,19 @@ final class ServerHostTests: XCTestCase {
         let folderStore = UserDefaultsFolderStore(key: "folders", defaults: defaults)
         folderStore.save([FolderGrant(id: "F1", notebook: path, name: "Data", writable: false, bookmark: Data([1]), stamp: before)])
         let folders = FolderGrants(store: folderStore, log: nil)
+        let shareStore = ShareNotebooks(folder: dir.appendingPathComponent("Share"))
+        let shareEntry = try shareStore.add(notebook)
         XCTAssertEqual(ledgerStore.load().map(\.stamp), [before], "stamped with the file as it is")
 
         let host = try ServerHost(config: config(["root_dir": "/"]))
         defer { host.stop() }
         KeptAnswers.watch(host) { path, before, after in
             KeptAnswers.serverWrote(
-                path: path, before: before, after: after, links: links, ledger: ledger, folders: folders)
+                path: path, before: before, after: after,
+                links: links, ledger: ledger, folders: folders, shareNotebooks: shareStore)
         }
-        let content = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)))
+        var content = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        content["metadata"] = ["refreshed": true]
         let body = String(decoding: try JSONSerialization.data(withJSONObject: [
             "type": "notebook", "format": "json", "content": content,
         ]), as: UTF8.self)
@@ -553,6 +557,7 @@ final class ServerHostTests: XCTestCase {
         let moved = {
             ledgerStore.load().map(\.stamp) == [after] && folderStore.load().map(\.stamp) == [after]
                 && (defaults.dictionary(forKey: URLRunPermissions.stampsKey) as? [String: String])?.values.sorted() == [after]
+                && (try? shareStore.data(for: shareEntry)) == (try? Data(contentsOf: notebook))
         }
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline, !moved() {
@@ -561,6 +566,7 @@ final class ServerHostTests: XCTestCase {
         XCTAssertEqual(ledgerStore.load().map(\.stamp), [after], "the ledger")
         XCTAssertEqual(folderStore.load().map(\.stamp), [after], "the folders")
         XCTAssertEqual((defaults.dictionary(forKey: URLRunPermissions.stampsKey) as? [String: String])?.values.sorted(), [after], "the links")
+        XCTAssertEqual(try shareStore.data(for: shareEntry), try Data(contentsOf: notebook), "the share-sheet copy")
     }
 
     func testFailureThrowsTheServersMessage() {

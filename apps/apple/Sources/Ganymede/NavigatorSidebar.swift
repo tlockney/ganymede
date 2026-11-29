@@ -80,6 +80,7 @@ struct NavigatorSidebar: View {
             case .files:
                 FolderSidebar(
                     folder: folder, source: source, place: place,
+                    thisMacRoot: model.thisMacRoot(for: place),
                     machineName: place.machineID.flatMap(model.machineName(_:)),
                     startFolder: model.startFolder(for: place),
                     notice: startFolderNotice,

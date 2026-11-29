@@ -562,23 +562,27 @@ enum KeptAnswers {
     }
 
     /// The server wrote the file at `path` (canonical): each kept answer
-    /// for it moves to the file's new stamp. Local files only: the server
-    /// reports files under its own root, never a machine's.
+    /// for it moves to the file's new stamp, and any share-sheet copy of it
+    /// is refreshed (#476). Local files only: the server reports files under
+    /// its own root, never a machine's.
     @MainActor
     static func serverWrote(path: String, before: String?, after: String?) {
         serverWrote(
             path: path, before: before, after: after,
-            links: .shared, ledger: PermissionLedger(store: AppGroup.ledgerStore()), folders: FolderGrants())
+            links: .shared, ledger: PermissionLedger(store: AppGroup.ledgerStore()), folders: FolderGrants(),
+            shareNotebooks: ShareNotebooks.shared())
     }
 
     /// As above, on the stores given: tests pass their own.
     @MainActor
     static func serverWrote(
         path: String, before: String?, after: String?,
-        links: URLRunPermissions, ledger: PermissionLedger, folders: FolderGrants
+        links: URLRunPermissions, ledger: PermissionLedger, folders: FolderGrants,
+        shareNotebooks: ShareNotebooks? = nil
     ) {
         links.serverWrote(path: path, before: before, after: after)
         ledger.serverWrote(path: path, before: before, after: after)
         folders.serverWrote(path: path, before: before, after: after)
+        _ = try? shareNotebooks?.refresh(at: URL(fileURLWithPath: path))
     }
 }

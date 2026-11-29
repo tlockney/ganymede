@@ -33,14 +33,31 @@ final class ShareModel: ObservableObject {
     let notebooks: [ShareNotebook]
     private let store: ShareNotebooks?
     private let providers: [NSItemProvider]
+    private let bridge: DeviceBridge
+    private let timeLimit: TimeInterval
+    private let memoryGuard: ShareMemoryGuard
+    private let loadEngine: @MainActor () -> String?
     /// The items to hand back, or nil to cancel.
     private let finish: ([NSExtensionItem]?) -> Void
 
-    init(providers: [NSItemProvider], finish: @escaping ([NSExtensionItem]?) -> Void) {
-        store = ShareNotebooks.shared()
-        enabled = AppGroup.defaults()?.bool(forKey: AppGroup.shareSheetKey) ?? false
-        notebooks = enabled ? store?.list() ?? [] : []
+    init(
+        providers: [NSItemProvider],
+        store: ShareNotebooks? = ShareNotebooks.shared(),
+        enabled: Bool? = nil,
+        bridge: DeviceBridge? = nil,
+        timeLimit: TimeInterval? = nil,
+        memoryGuard: ShareMemoryGuard = ShareMemoryGuard(),
+        loadEngine: @escaping @MainActor () -> String? = { ScriptRunner.bundledEngine() },
+        finish: @escaping ([NSExtensionItem]?) -> Void
+    ) {
+        self.store = store
+        self.enabled = enabled ?? (AppGroup.defaults()?.bool(forKey: AppGroup.shareSheetKey) ?? false)
+        notebooks = self.enabled ? store?.list() ?? [] : []
         self.providers = providers
+        self.bridge = bridge ?? Self.bridge
+        self.timeLimit = timeLimit ?? Self.timeLimit
+        self.memoryGuard = memoryGuard
+        self.loadEngine = loadEngine
         self.finish = finish
     }
 
@@ -48,15 +65,15 @@ final class ShareModel: ObservableObject {
         // A second tap while the first run starts.
         guard enabled, phase == .choosing else { return }
         phase = .running(notebook.name)
-        guard let store, let engine = ScriptRunner.bundledEngine() else {
+        guard let store, let engine = loadEngine() else {
             phase = .done(ScriptResult(error: "the runner isn't in this build"))
             return
         }
         do {
             let source = try ScriptSource.notebook(store.data(for: notebook))
             let input = ShareInput.input(await ShareInput.load(providers))
-            let runner = ScriptRunner(bridge: Self.bridge, notebook: notebook.path, input: input, timeLimit: Self.timeLimit, engine: engine)
-            phase = .done(await runner.run(source))
+            let runner = ScriptRunner(bridge: bridge, notebook: notebook.path, input: input, timeLimit: timeLimit, engine: engine)
+            phase = .done(await memoryGuard.run { await runner.run(source) })
         } catch {
             phase = .done(ScriptResult(error: "\(error)"))
         }

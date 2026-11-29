@@ -73,5 +73,43 @@ final class PageDocumentTests: XCTestCase {
         XCTAssertTrue(recents.isEmpty)
         XCTAssertTrue(spotlight.isEmpty)
     }
+
+    func testNotebookSaveRefreshesOfferedShareCopyLocallyOnly() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("page-doc-share-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let notebook = dir.appendingPathComponent("Local.ipynb")
+        try Data("v1".utf8).write(to: notebook)
+        let shareStore = ShareNotebooks(folder: dir.appendingPathComponent("Share"))
+        let entry = try shareStore.add(notebook)
+
+        let document = PageDocument(
+            noteRecent: { _, _ in },
+            indexSaved: { _ in },
+            shareSaved: { _ = try? shareStore.refresh(at: $0) }
+        )
+        let clean = DocumentMessage(file: notebook, dirty: false)
+        let dirty = DocumentMessage(file: notebook, dirty: true)
+
+        // Open, edit, and save locally: refreshes share copy.
+        document.update(clean, in: .thisDevice)
+        try Data("v2".utf8).write(to: notebook)
+        document.update(dirty, in: .thisDevice)
+        document.update(clean, in: .thisDevice)
+        XCTAssertEqual(try shareStore.data(for: entry), Data("v2".utf8))
+
+        // This Mac's background server also indexes locally and refreshes the copy.
+        try Data("v3".utf8).write(to: notebook)
+        document.update(dirty, in: .thisMac("this-mac"))
+        document.update(clean, in: .thisMac("this-mac"))
+        XCTAssertEqual(try shareStore.data(for: entry), Data("v3".utf8))
+
+        // Remote machine save does not refresh local share copies.
+        try Data("v4".utf8).write(to: notebook)
+        document.update(dirty, in: .machine("remote"))
+        document.update(clean, in: .machine("remote"))
+        XCTAssertEqual(try shareStore.data(for: entry), Data("v3".utf8))
+    }
 }
 #endif

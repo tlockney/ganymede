@@ -103,6 +103,7 @@ struct DeviceSettings: View {
 /// the App Group for the share extension.
 struct ShareSheetSettings: View {
     @AppStorage(AppGroup.shareSheetKey, store: AppGroup.defaults()) private var enabled = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var notebooks = ShareNotebooks.shared()?.list() ?? []
     @State private var picking = false
     @State private var failure: String?
@@ -126,8 +127,24 @@ struct ShareSheetSettings: View {
                 Text(failure).foregroundStyle(.red)
             }
         } footer: {
-            Text("Experimental. Ganymede's Run a Notebook in the share sheet runs one of these notebooks on what you share, with no window. It uses a copy taken when you add the notebook: add it again to update it. It can't ask for permissions: it uses only what each notebook was allowed with Always.")
+            Text("Experimental. Ganymede's Run a Notebook in the share sheet runs one of these notebooks on what you share, with no window. It runs a copy that Ganymede updates when you save or rename the notebook in the app; if you edit it outside the app, add it again to update it. It can't ask for permissions: it uses only what each notebook was allowed with Always.")
         }
+        .onAppear { reload() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { reload() }
+        }
+        .onReceive(
+            NotificationCenter.default
+                .publisher(for: ShareNotebooks.didChangeNotification)
+                .receive(on: DispatchQueue.main)
+        ) { _ in
+            reload()
+        }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            reload()
+        }
+        #endif
         .fileImporter(isPresented: $picking, allowedContentTypes: Self.notebookTypes) { result in
             let url: URL
             switch result {
@@ -142,6 +159,10 @@ struct ShareSheetSettings: View {
                 try store.add(url)
             }
         }
+    }
+
+    private func reload() {
+        notebooks = ShareNotebooks.shared()?.list() ?? []
     }
 
     /// As File › Open… takes (`DefaultApp.notebookType`): where another app

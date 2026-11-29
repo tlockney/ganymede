@@ -28,16 +28,19 @@ final class PageDocument {
     @ObservationIgnored private var closeGuard: CloseGuard?
     @ObservationIgnored private let noteRecent: @MainActor (URL, Place) -> Void
     @ObservationIgnored private let indexSaved: @MainActor (URL) -> Void
+    @ObservationIgnored private let shareSaved: @MainActor (URL) -> Void
 
     /// Every window's document, for the prompt on quit.
     private static let all = NSHashTable<PageDocument>.weakObjects()
 
     init(
         noteRecent: @escaping @MainActor (URL, Place) -> Void,
-        indexSaved: @escaping @MainActor (URL) -> Void
+        indexSaved: @escaping @MainActor (URL) -> Void,
+        shareSaved: @escaping @MainActor (URL) -> Void = { _ = try? ShareNotebooks.shared()?.refresh(at: $0) }
     ) {
         self.noteRecent = noteRecent
         self.indexSaved = indexSaved
+        self.shareSaved = shareSaved
         Self.all.add(self)
     }
 
@@ -50,7 +53,10 @@ final class PageDocument {
     func update(_ message: DocumentMessage, in place: Place = .thisDevice) {
         let effects = DocumentEffects.of(message, previousFile: file, wasDirty: dirty, in: place)
         if let opened = effects.noteRecent { noteRecent(opened, place) }
-        if let saved = effects.indexSaved { indexSaved(saved) }
+        if let saved = effects.indexSaved {
+            indexSaved(saved)
+            shareSaved(saved)
+        }
         self.place = place
         file = message.file
         dirty = message.dirty

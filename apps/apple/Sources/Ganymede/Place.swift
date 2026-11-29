@@ -453,6 +453,38 @@ enum Place: Hashable, Codable {
     func pageRoot(thisMac root: URL?, server: URL) -> PageRoot {
         PageRoot(url: isThisMac ? root ?? server : server)
     }
+
+    /// Resolves a sidebar item's URL and server-relative path to its local
+    /// filesystem path for move/rename notifications (#476), or `nil` for
+    /// remote machines. Handles both `.thisDevice` file URLs and `.thisMac`
+    /// background server `ganymede-machine://` URLs via `thisMacRoot`.
+    func localMovePath(url: URL, serverPath: String, thisMacRoot: URL?) -> String? {
+        guard indexesLocally else { return nil }
+        if url.isFileURL {
+            return url.standardizedFileURL.path
+        }
+        guard isThisMac, let root = thisMacRoot else { return nil }
+        let relative = serverPath.hasPrefix("/") ? String(serverPath.dropFirst()) : serverPath
+        guard !relative.isEmpty else { return nil }
+        return root.appendingPathComponent(relative).standardizedFileURL.path
+    }
+
+    /// Notifies `onMove` (defaulting to `AppKernels.shared.moved`) when a
+    /// sidebar rename moved a local file or folder in `place` (including
+    /// `.thisMac` background servers).
+    @MainActor
+    static func notifyLocalMove(
+        in place: Place,
+        from oldURL: URL, oldServerPath: String,
+        to newURL: URL, newServerPath: String,
+        thisMacRoot: URL? = nil,
+        onMove: @MainActor (String, String) -> Void = { AppKernels.shared.moved(from: $0, to: $1) }
+    ) {
+        guard let oldPath = place.localMovePath(url: oldURL, serverPath: oldServerPath, thisMacRoot: thisMacRoot),
+              let newPath = place.localMovePath(url: newURL, serverPath: newServerPath, thisMacRoot: thisMacRoot)
+        else { return }
+        onMove(oldPath, newPath)
+    }
 }
 
 /// The folder a window's page paths are under (#883). A this-Mac window's

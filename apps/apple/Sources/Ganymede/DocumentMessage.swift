@@ -77,4 +77,17 @@ struct DocumentEffects: Equatable {
         guard place.indexesLocally, let file, file.isFileURL else { return nil }
         return file
     }
+
+    /// Runs `onSaved` with the local file URL when a notebook in a local place
+    /// transitions from dirty to clean (used by the iOS window save observer in
+    /// `ContentView`, #476).
+    @MainActor
+    static func notifyLocalSave(
+        wasDirty: Bool, isDirty: Bool, path: String?,
+        in place: Place, pageRoot: PageRoot,
+        onSaved: (URL) -> Void
+    ) {
+        guard wasDirty, !isDirty, place.indexesLocally, let path, !path.isEmpty else { return }
+        onSaved(pageRoot.file(path))
+    }
 }

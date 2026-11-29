@@ -743,6 +743,42 @@ final class AppURLTests: XCTestCase {
         XCTAssertEqual(folderStore.load().map(\.stamp), ["2:2:2"])
     }
 
+    /// `KeptAnswers.serverWrote` refreshes an offered share-sheet copy when
+    /// the server writes the original, and leaves non-offered notebooks alone (#476).
+    @MainActor
+    func testTheServersWriteRefreshesOfferedShareNotebookCopy() throws {
+        let suite = "AppURLTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AppURLTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let offered = dir.appendingPathComponent("Offered.ipynb")
+        let unoffered = dir.appendingPathComponent("Unoffered.ipynb")
+        try Data("v1".utf8).write(to: offered)
+        try Data("other".utf8).write(to: unoffered)
+
+        let shareStore = ShareNotebooks(folder: dir.appendingPathComponent("Share"))
+        let entry = try shareStore.add(offered)
+
+        let links = URLRunPermissions(defaults: defaults, log: nil)
+        let ledger = PermissionLedger(store: UserDefaultsLedgerStore(key: "ledger", defaults: defaults), log: nil)
+        let folders = FolderGrants(store: UserDefaultsFolderStore(key: "folders", defaults: defaults), log: nil)
+
+        try Data("v2".utf8).write(to: offered)
+        KeptAnswers.serverWrote(
+            path: FileStamp.canonical(offered), before: "1:1:1", after: "2:2:2",
+            links: links, ledger: ledger, folders: folders, shareNotebooks: shareStore)
+        XCTAssertEqual(try shareStore.data(for: entry), Data("v2".utf8))
+
+        // Writing a non-offered notebook does not add it to the share list.
+        KeptAnswers.serverWrote(
+            path: FileStamp.canonical(unoffered), before: "1:1:1", after: "2:2:2",
+            links: links, ledger: ledger, folders: folders, shareNotebooks: shareStore)
+        XCTAssertEqual(shareStore.list(), [entry])
+    }
+
     /// The app's stores are made with the default log, which is the one the
     /// server's observer records into.
     @MainActor

@@ -797,9 +797,14 @@ struct ContentView: View {
             SpotlightSettings.shared.sync(recents: recentFiles)
         }
         .onChange(of: pageModel.state.dirty) { was, now in
-            guard was, !now, place.indexesLocally, let path = pageModel.state.path else { return }
-            // The page's paths are from its own server's root (#883).
-            SpotlightSettings.shared.saved(pageRoot.file(path))
+            DocumentEffects.notifyLocalSave(
+                wasDirty: was, isDirty: now, path: pageModel.state.path,
+                in: place, pageRoot: pageRoot
+            ) { url in
+                // The page's paths are from its own server's root (#883).
+                SpotlightSettings.shared.saved(url)
+                _ = try? ShareNotebooks.shared()?.refresh(at: url)
+            }
         }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             _ = SpotlightSettings.shared.open(activity, with: openFromSpotlight)

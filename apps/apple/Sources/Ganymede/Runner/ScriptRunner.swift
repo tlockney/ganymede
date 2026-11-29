@@ -72,6 +72,10 @@ final class ScriptRunner {
     private let engineSource: String
     private let sessionConfiguration: URLSessionConfiguration
     private let onRuntimeStart: (@Sendable () -> Void)?
+    private var lastState: RunState?
+
+    /// Timers from the current or most recent run that have not been cancelled.
+    var activeTimerCount: Int { lastState?.activeTimerCount ?? 0 }
 
     /// `notebook` is the path that keys the ledger, folders and secrets,
     /// as `setNotebook` does for a kernel; `engine` is the bundle's text.
@@ -109,6 +113,7 @@ final class ScriptRunner {
         // `invalidateAndCancel()` are synchronized under one lock.
         let session = URLSession(configuration: sessionConfiguration)
         let state = RunState(session: session)
+        lastState = state
         // Dedicated serial queue for this run's JSVirtualMachine / JSContext:
         // every JSC call stays serialized off the main thread so a tight loop
         // cannot freeze the app (#446).
@@ -285,6 +290,12 @@ private final class RunState: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return stopped
+    }
+
+    var activeTimerCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return timers.values.filter { !$0.isCancelled }.count
     }
 
     func appendLog(_ line: String) {

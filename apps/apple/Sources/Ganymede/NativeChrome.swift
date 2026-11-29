@@ -18,6 +18,8 @@ struct FolderSidebar: View {
     /// Finder, which lists this Mac's disk, but the text editor opens them
     /// through the app's mount (#740, #855).
     var place: Place = .thisDevice
+    /// Root folder of this Mac's verified background server when `place.isThisMac` (#476).
+    var thisMacRoot: URL? = nil
     /// The machine's name for words about it, when the window is a machine's.
     var machineName: String?
     /// Configured start folder relative to the server's root (#827).
@@ -265,6 +267,12 @@ struct FolderSidebar: View {
         exclusively {
             do {
                 let target = try await source.rename(entry.url, to: name)
+                Place.notifyLocalMove(
+                    in: place,
+                    from: entry.url, oldServerPath: entry.serverPath,
+                    to: target, newServerPath: source.serverPath(target),
+                    thisMacRoot: thisMacRoot
+                )
                 generation += 1
                 // Its row, and any inside it, is gone under the old name.
                 dropSelection(at: entry)
