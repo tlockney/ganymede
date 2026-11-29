@@ -537,6 +537,33 @@ describe('secondary metadata text (#814)', () => {
         }
       }
     });
+
+    it(`the non-live editing notice and its dismiss button read at ${AA}:1 in ${theme}, still and on hover (#706)`, () => {
+      const vars = variables(theme);
+      const page = color(resolve('var(--window-bg)', vars));
+      const surface = over(
+        color(resolve(decl(app, '.nonlive-notice', 'background', theme)!, vars)),
+        page,
+      );
+      const text = color(resolve(decl(app, '.nonlive-notice', 'color', theme)!, vars));
+      expect(contrast(over(text, surface), surface)).toBeGreaterThanOrEqual(AA);
+
+      const codeBg = over(
+        color(resolve(decl(app, '.nonlive-notice code', 'background', theme)!, vars)),
+        surface,
+      );
+      const codeFg = color(resolve(decl(app, '.nonlive-notice code', 'color', theme)!, vars));
+      expect(contrast(over(codeFg, codeBg), codeBg)).toBeGreaterThanOrEqual(AA);
+
+      const dismiss = color(resolve(decl(app, '.nonlive-notice-dismiss', 'color', theme)!, vars));
+      expect(contrast(over(dismiss, surface), surface)).toBeGreaterThanOrEqual(AA);
+
+      const dismissHover = over(
+        color(resolve(decl(app, '.nonlive-notice-dismiss:hover', 'background', theme)!, vars)),
+        surface,
+      );
+      expect(contrast(over(dismiss, dismissHover), dismissHover)).toBeGreaterThanOrEqual(AA);
+    });
   }
 });
 

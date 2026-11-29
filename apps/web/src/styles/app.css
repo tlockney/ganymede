@@ -3435,14 +3435,84 @@ button {
 /* A touch screen: targets of 44px. */
 .touch-ui .storage-notice .push-button,
 .touch-ui .storage-notice-dismiss,
+.touch-ui .nonlive-notice-dismiss,
 .touch-ui .update-notice-dismiss,
 .touch-ui .start-actions .push-button {
   min-height: 44px;
 }
 
 .touch-ui .storage-notice-dismiss,
+.touch-ui .nonlive-notice-dismiss,
 .touch-ui .update-notice-dismiss {
   min-width: 44px;
+}
+
+/* Quiet note when a server has no document rooms (stock jupyter_server
+   without jupyter-collaboration, #706): floats unobtrusively at the foot of
+   the pane until dismissed. */
+.nonlive-notice {
+  position: absolute;
+  bottom: calc(12px + var(--safe-bottom));
+  left: 50%;
+  z-index: 9;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(640px, calc(100% - 32px - var(--safe-left) - var(--safe-right)));
+  padding: 7px 8px 7px 14px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--window-bg);
+  color: var(--text);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  font-size: 13px;
+  line-height: 1.4;
+  transform: translateX(-50%);
+}
+
+@media (prefers-color-scheme: dark) {
+  .nonlive-notice {
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  }
+}
+
+.nonlive-notice-text {
+  min-width: 0;
+}
+
+.nonlive-notice code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.nonlive-notice-dismiss {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--meta-color);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.nonlive-notice-dismiss:hover {
+  background: var(--control-bg-hover);
+}
+
+.nonlive-notice-dismiss:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Server update notice (#826), floating unobtrusively at the foot of the web UI

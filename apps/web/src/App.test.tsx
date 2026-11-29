@@ -3579,3 +3579,55 @@ describe('remote start folder (#827)', () => {
     );
   });
 });
+
+describe('ConnectSheet capabilities gating (#706)', () => {
+  it('hides the previous Jupyter server capability note while connecting to another server or after a failed switch', async () => {
+    history.replaceState(null, '', '/?token=tok');
+    const fake = fakeServices({ '': [] });
+    (fake.services as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () =>
+          new Response(JSON.stringify({ message: 'Not Found', reason: null }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          })) as unknown as typeof fetch,
+      });
+    mocks.connect.mockResolvedValueOnce(
+      fakeBackend(fake.services, { kind: 'ganymede', url: '', token: 'tok' }),
+    );
+    render(<App />);
+
+    // Wait for the stock Jupyter capability probe to label the footer chip.
+    const chip = await screen.findByRole('button', { name: /Jupyter server/ });
+    await userEvent.click(chip);
+    const dialog = screen.getByRole('dialog', { name: 'Where should kernels run?' });
+    expect(within(dialog).getByRole('status')).toHaveTextContent(
+      'Connected to a Jupyter server (live editing isn’t available; edits save directly).',
+    );
+
+    // Try switching to a new server that fails to connect: the old Jupyter
+    // note must not appear while connecting or above the connection error.
+    let rejectNext!: (e: Error) => void;
+    mocks.connect.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectNext = reject;
+        }),
+    );
+    const serverInput = within(dialog).getByPlaceholderText('Same origin (dev proxy)');
+    await userEvent.type(serverInput, 'http://127.0.0.1:9999');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
+
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Connecting…' })).toBeDisabled(),
+    );
+    expect(within(dialog).queryByRole('status')).toBeNull();
+
+    act(() => rejectNext(new Error('The server refused the token.')));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'The server refused the token.',
+    );
+    expect(within(dialog).queryByRole('status')).toBeNull();
+  });
+});

@@ -15,6 +15,7 @@ import { type Mount, type MountEvent, sameMounts, useMounts } from '../lib/mount
 import { RecentList, SearchField, SearchResults } from './SidebarSearch';
 import type { OutlineItem } from '../lib/outline';
 import { formatMemory, useKernelMemory } from '../lib/kernel-usage';
+import type { ServerCapabilities } from '../lib/server-capabilities';
 import {
   BrowserIcon,
   ChevronLeftIcon,
@@ -31,6 +32,8 @@ import {
 
 type Props = {
   backend?: Backend;
+  /** Detected server capabilities (#706). */
+  capabilities?: ServerCapabilities;
   connecting: boolean;
   openPath?: string;
   /** The folder to list on the first connection; later ones start at the root (''). */
@@ -100,11 +103,7 @@ function JournalList({
   const result = useRooms(settings, active);
   if (!result) return <div className="source-empty">Looking for journals…</div>;
   if (result.kind === 'unsupported') {
-    return (
-      <div className="source-empty">
-        This machine’s Ganymede is too old to list journals. Update it to see them here.
-      </div>
-    );
+    return <div className="source-empty">Journals aren’t available on this server.</div>;
   }
   if (result.kind === 'error') return <div className="source-empty">{result.message}</div>;
   const journals: Journal[] = journalsOf(result.rooms);
@@ -131,6 +130,7 @@ const LONG_PRESS_MS = 500;
 
 export function Sidebar({
   backend,
+  capabilities,
   connecting,
   openPath,
   root = '',
@@ -429,9 +429,11 @@ export function Sidebar({
   const minLevel = Math.min(6, ...outline.map(item => item.level));
   // Each kernel's memory, from a server with the metrics endpoint (#241).
   const memory = useKernelMemory(
-    // Not for a backend whose kernels all run in the page: the server
-    // has none of them.
-    backend?.config.kind === 'ganymede' && backend.config.kernels !== 'page'
+    // Not for a backend whose kernels all run in the page, or a server
+    // confirmed to lack jupyter-resource-usage (#706).
+    backend?.config.kind === 'ganymede' &&
+      backend.config.kernels !== 'page' &&
+      capabilities?.resourceUsage !== false
       ? services?.serverSettings
       : undefined,
     running.flatMap(s => (s.kernel ? [s.kernel.id] : [])),
@@ -714,7 +716,8 @@ export function Sidebar({
             <span className="chip-text">
               <span className="chip-title">Saved on {machine}</span>
               <span className="chip-detail">
-                Ganymede · {running.length} {running.length === 1 ? 'kernel' : 'kernels'}
+                {capabilities?.serverKind === 'jupyter' ? 'Jupyter' : 'Ganymede'} · {running.length}{' '}
+                {running.length === 1 ? 'kernel' : 'kernels'}
               </span>
             </span>
             <span className={`status-dot ${reachable ? 's-idle' : 's-dead'}`} />
@@ -724,7 +727,11 @@ export function Sidebar({
             {backend?.config.kind === 'browser' ? <BrowserIcon /> : <ServerIcon />}
             <span className="chip-text">
               <span className="chip-title">
-                {connecting ? 'Connecting…' : (backend?.label ?? 'Not connected')}
+                {connecting
+                  ? 'Connecting…'
+                  : backend?.config.kind === 'ganymede' && capabilities?.serverKind === 'jupyter'
+                    ? 'Jupyter server'
+                    : (backend?.label ?? 'Not connected')}
               </span>
               {backend && !connecting && <span className="chip-detail">{backend.detail}</span>}
             </span>

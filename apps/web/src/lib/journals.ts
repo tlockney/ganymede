@@ -158,12 +158,14 @@ export function journalStatus(j: Journal, now = Date.now()): string {
   return `${Math.round(h / 24)} d ago`;
 }
 
-/** Fetches the place's rooms; 404 means a server older than ganymede#893. */
+/** Fetches the place's rooms; 404/405/501 means a server without the rooms list (stock Jupyter or Ganymede older than ganymede#893). */
 export async function fetchRooms(settings: ServerConnection.ISettings): Promise<RoomsResult> {
   const url = URLExt.join(settings.baseUrl, 'api/collaboration/rooms');
   try {
     const res = await ServerConnection.makeRequest(url, {}, settings);
-    if (res.status === 404) return { kind: 'unsupported' };
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      return { kind: 'unsupported' };
+    }
     if (!res.ok) return { kind: 'error', message: `The server answered ${res.status}.` };
     return { kind: 'rooms', rooms: parseRooms(await res.json()) };
   } catch (e) {

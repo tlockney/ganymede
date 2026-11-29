@@ -8,9 +8,11 @@ import type * as nbformat from '@jupyterlab/nbformat';
 import * as Y from 'yjs';
 import {
   awarenessUser,
+  isRoomUnsupported,
   NotebookRoom,
   pageUserName,
   RoomSaver,
+  RoomUnsupportedError,
   trustFromFile,
   trustHere,
   watchRemoteOutputs,
@@ -37,7 +39,9 @@ function settingsAnswering(status: number, body: unknown) {
 describe('NotebookRoom.join', () => {
   it('asks the server for the file’s room session', async () => {
     const { settings, fetch } = settingsAnswering(404, { message: 'nope' });
-    await NotebookRoom.join({ settings, path: 'moons/Io one.ipynb' });
+    await expect(NotebookRoom.join({ settings, path: 'moons/Io one.ipynb' })).rejects.toThrow(
+      RoomUnsupportedError,
+    );
     const [request] = fetch.mock.calls[0] as unknown as [Request];
     // makeRequest adds a cache-busting query.
     expect(request.url.split('?')[0]).toBe(
@@ -47,9 +51,42 @@ describe('NotebookRoom.join', () => {
     expect(await request.json()).toEqual({ format: 'json', type: 'notebook' });
   });
 
-  it('is undefined when the server has no rooms, so the pane uses the contents API', async () => {
-    const { settings } = settingsAnswering(404, { message: 'Not Found' });
+  it.each([404, 405, 501])(
+    'throws RoomUnsupportedError when the session route answers %i (#706)',
+    async status => {
+      const { settings } = settingsAnswering(status, { message: 'Not Found' });
+      let caught: unknown;
+      try {
+        await NotebookRoom.join({ settings, path: 'Io.ipynb' });
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(RoomUnsupportedError);
+      expect(isRoomUnsupported(caught)).toBe(true);
+      expect((caught as RoomUnsupportedError).status).toBe(status);
+    },
+  );
+
+  it.each([500, 401, 403])(
+    'returns undefined (not RoomUnsupportedError) when the session route answers %i (#706)',
+    async status => {
+      const { settings } = settingsAnswering(status, { message: 'error' });
+      expect(await NotebookRoom.join({ settings, path: 'Io.ipynb' })).toBeUndefined();
+    },
+  );
+
+  it('returns undefined (not RoomUnsupportedError) on a network failure (#706)', async () => {
+    const fetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:1/',
+      wsUrl: 'ws://127.0.0.1:1/',
+      token: 't',
+      fetch: fetch as unknown as typeof globalThis.fetch,
+    });
     expect(await NotebookRoom.join({ settings, path: 'Io.ipynb' })).toBeUndefined();
+    expect(isRoomUnsupported(new Error('other'))).toBe(false);
   });
 
   it('is undefined when the answer has no file id', async () => {
@@ -353,7 +390,10 @@ describe('NotebookRoom connection', () => {
     ws.open();
     const started = Date.now();
     ws.serverClose(4404, 'deleted');
-    await expect(join).rejects.toThrow('closed the notebook’s room');
+    const err = await join.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain('closed the notebook’s room');
+    expect(isRoomUnsupported(err)).toBe(false);
     expect(Date.now() - started).toBeLessThan(1_000);
     expect(onClosed).not.toHaveBeenCalled();
   });

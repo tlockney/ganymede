@@ -140,8 +140,8 @@ describe('fetchRooms', () => {
     expect(urls).toEqual(['http://127.0.0.1:1/machines/m1/api/collaboration/rooms']);
   });
 
-  it('says an older server is unsupported, on a 404', async () => {
-    expect(await fetchRooms(settingsAnswering(404, {}))).toEqual({ kind: 'unsupported' });
+  it.each([404, 405, 501])('says a server without rooms is unsupported, on %i', async status => {
+    expect(await fetchRooms(settingsAnswering(status, {}))).toEqual({ kind: 'unsupported' });
   });
 
   it('reports other failures', async () => {

@@ -4965,3 +4965,210 @@ describe('document save states (#808)', () => {
     await waitFor(() => expect(latest()?.saveUnconfirmed).toBe(false));
   });
 });
+
+describe('standard Jupyter server without jupyter-collaboration (#706)', () => {
+  it('opens via contents API on 404 from /api/collaboration/session, shows dismissible note without console.warn, saves edits, and toggles Journal cleanly', async () => {
+    const requested: string[] = [];
+    serverSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:1/',
+      wsUrl: 'ws://127.0.0.1:1/',
+      token: 't',
+      fetch: (async (r: Request) => {
+        requested.push(`${r.method} ${new URL(r.url).pathname}`);
+        return new Response(JSON.stringify({ message: 'Not Found', reason: null }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as unknown as typeof fetch,
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const user = userEvent.setup();
+    try {
+      const { fake, latest } = setup();
+      await waitFor(() => expect(latest()?.path).toBe('moons/Io.ipynb'));
+
+      expect(fake.contents.get).toHaveBeenCalledWith('moons/Io.ipynb', {
+        type: 'notebook',
+        content: true,
+      });
+      expect(warn.mock.calls.filter(c => String(c[0]).includes('join the room'))).toHaveLength(0);
+
+      const note = screen.getByRole('note', { name: 'Live editing unavailable' });
+      expect(note).toHaveTextContent(
+        'Live editing isn’t available on this server (jupyter-collaboration is not installed); edits save directly to the server.',
+      );
+
+      // Editing and saving goes through NotebookSaver -> contents.save.
+      act(() => {
+        modelOf().cells.get(0).sharedModel.setSource('print(42)');
+      });
+      await waitFor(() => expect(latest()?.dirty).toBe(true));
+      expect(await act(() => latest()!.save())).toBe(true);
+      expect(fake.contents.save).toHaveBeenCalledWith(
+        'moons/Io.ipynb',
+        expect.objectContaining({
+          type: 'notebook',
+          format: 'json',
+        }),
+      );
+      const savedContent = fake.contents.save.mock.calls[0]![1]
+        .content as nbformat.INotebookContent;
+      expect(savedContent.cells[0]!.source).toBe('print(42)');
+
+      // Toggling Journal view works cleanly without polling /api/collaboration/rooms.
+      act(() => latest()!.toggleJournal());
+      await waitFor(() => expect(latest()?.journal).toBe(true));
+      expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+      expect(requested.some(r => r.includes('/api/collaboration/rooms'))).toBe(false);
+
+      act(() => latest()!.toggleJournal());
+      await waitFor(() => expect(latest()?.journal).toBe(false));
+      expect(screen.getByRole('note', { name: 'Live editing unavailable' })).toBeVisible();
+
+      // Dismissing hides the quiet note.
+      await user.click(
+        within(screen.getByRole('note', { name: 'Live editing unavailable' })).getByRole('button', {
+          name: 'Dismiss',
+        }),
+      );
+      expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not show the non-live note on a normal room open, on the browser backend, or on a 500 error', async () => {
+    // 1. Normal room open
+    const { YNotebook } = await import('@jupyter/ydoc');
+    const shared = new YNotebook();
+    shared.fromJSON(structuredClone(NOTEBOOK) as never);
+    const room = {
+      notebook: shared,
+      connected: true,
+      live: true,
+      onConnection: () => () => {},
+      watchLive: () => () => {},
+      save: vi.fn(async () => 'success' as const),
+      dispose: vi.fn(),
+    };
+    const join = vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    serverSettings = ServerConnection.makeSettings({ baseUrl: 'http://127.0.0.1:1/' });
+    const withRoom = setup();
+    await waitFor(() => expect(withRoom.latest()?.path).toBe('moons/Io.ipynb'));
+    expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+    withRoom.unmount();
+    join.mockRestore();
+
+    // 2. Browser backend
+    serverSettings = undefined;
+    const browser = setup(undefined, 'moons/Io.ipynb', { kind: 'browser' });
+    await waitFor(() => expect(browser.latest()?.path).toBe('moons/Io.ipynb'));
+    expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+    browser.unmount();
+
+    // 3. 500 error from collaboration session falls back without showing the non-live note
+    serverSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:1/',
+      wsUrl: 'ws://127.0.0.1:1/',
+      token: 't',
+      fetch: (async () => new Response('Server Error', { status: 500 })) as unknown as typeof fetch,
+    });
+    const err500 = setup();
+    await waitFor(() => expect(err500.latest()?.path).toBe('moons/Io.ipynb'));
+    expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+    err500.unmount();
+
+    // 4. Unexpected join error still warns and does not show the non-live note
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const joinErr = vi
+      .spyOn(NotebookRoom, 'join')
+      .mockRejectedValue(new Error('room sync timed out'));
+    try {
+      const wsFail = setup();
+      await waitFor(() => expect(wsFail.latest()?.path).toBe('moons/Io.ipynb'));
+      expect(warn.mock.calls.filter(c => String(c[0]).includes('join the room'))).toHaveLength(1);
+      expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+      wsFail.unmount();
+    } finally {
+      joinErr.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('uses services.contents.serverSettings when it differs from services.serverSettings (kernels: page, #706)', async () => {
+    const { YNotebook } = await import('@jupyter/ydoc');
+    const shared = new YNotebook();
+    shared.fromJSON(structuredClone(NOTEBOOK) as never);
+    const room = {
+      notebook: shared,
+      connected: true,
+      live: true,
+      onConnection: () => () => {},
+      watchLive: () => () => {},
+      save: vi.fn(async () => 'success' as const),
+      dispose: vi.fn(),
+    };
+    const realUrls: string[] = [];
+    const liteUrls: string[] = [];
+    const realServerSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://real-ganymede:8888/',
+      wsUrl: 'ws://real-ganymede:8888/',
+      token: 'real-tok',
+      fetch: (async (r: Request) => {
+        realUrls.push(new URL(r.url).href);
+        return new Response(JSON.stringify({ rooms: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as unknown as typeof fetch,
+    });
+    const liteServerSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://lite-origin:1/',
+      wsUrl: 'ws://lite-origin:1/',
+      token: '',
+      fetch: (async (r: Request) => {
+        liteUrls.push(new URL(r.url).href);
+        return new Response('Not Found', { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+
+    const join = vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    const fake = fakeServices();
+    Object.assign(fake.services, { serverSettings: liteServerSettings });
+    Object.assign(fake.contents, { serverSettings: realServerSettings });
+    fake.contents.get = vi.fn(async () => ({
+      path: 'moons/Io.ipynb',
+      content: structuredClone(NOTEBOOK),
+      writable: true,
+    })) as never;
+    const backend = fakeBackend(fake.services, {
+      kind: 'ganymede',
+      url: 'http://real-ganymede:8888',
+      token: 'real-tok',
+      kernels: 'page',
+    });
+    const controllers: (NotebookController | undefined)[] = [];
+    const view = render(
+      <NotebookPane
+        backend={backend}
+        path="moons/Io.ipynb"
+        onController={c => controllers.push(c)}
+      />,
+    );
+    try {
+      await waitFor(() => expect(controllers.at(-1)?.path).toBe('moons/Io.ipynb'));
+      expect(join).toHaveBeenCalledWith(expect.objectContaining({ settings: realServerSettings }));
+      expect(screen.queryByRole('note', { name: 'Live editing unavailable' })).toBeNull();
+
+      // JournalView also queries rooms on the real server, not the lite server.
+      act(() => controllers.at(-1)!.toggleJournal());
+      await waitFor(() =>
+        expect(realUrls.some(u => u.includes('/api/collaboration/rooms'))).toBe(true),
+      );
+      expect(liteUrls).toEqual([]);
+    } finally {
+      view.unmount();
+      join.mockRestore();
+    }
+  });
+});

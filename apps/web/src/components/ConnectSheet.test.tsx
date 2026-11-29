@@ -187,6 +187,93 @@ describe('ConnectSheet', () => {
     );
     expect(screen.getByRole('alert')).toHaveTextContent('Keep editing to try again.');
   });
+
+  it('shows a quiet capability note for a connected Jupyter server and hides it on URL change or Ganymede (#706)', async () => {
+    const { rerender } = renderSheet({
+      initial: { kind: 'ganymede', url: 'http://127.0.0.1:8888', token: 't' },
+      capabilities: {
+        serverKind: 'jupyter',
+        roomsList: false,
+        collaboration: false,
+        resourceUsage: false,
+      },
+    });
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Connected to a Jupyter server (live editing isn’t available; edits save directly).',
+    );
+    // Hides the note while connecting or showing an error.
+    rerender(
+      <ConnectSheet
+        initial={{ kind: 'ganymede', url: 'http://127.0.0.1:8888', token: 't' }}
+        capabilities={{
+          serverKind: 'jupyter',
+          roomsList: false,
+          collaboration: false,
+          resourceUsage: false,
+        }}
+        connecting
+        canCancel={false}
+        onCancel={vi.fn()}
+        onConnect={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    rerender(
+      <ConnectSheet
+        initial={{ kind: 'ganymede', url: 'http://127.0.0.1:8888', token: 't' }}
+        capabilities={{
+          serverKind: 'jupyter',
+          roomsList: false,
+          collaboration: false,
+          resourceUsage: false,
+        }}
+        error="The server answered 500."
+        connecting={false}
+        canCancel={false}
+        onCancel={vi.fn()}
+        onConnect={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    // Restore clean connected Jupyter state, then edit URL to another server.
+    rerender(
+      <ConnectSheet
+        initial={{ kind: 'ganymede', url: 'http://127.0.0.1:8888', token: 't' }}
+        capabilities={{
+          serverKind: 'jupyter',
+          roomsList: false,
+          collaboration: false,
+          resourceUsage: false,
+        }}
+        connecting={false}
+        canCancel={false}
+        onCancel={vi.fn()}
+        onConnect={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    // Changing the URL to another server clears the note for the previous one.
+    await userEvent.type(server(), '/other');
+    expect(screen.queryByRole('status')).toBeNull();
+
+    // Normal Ganymede servers add no extra note.
+    rerender(
+      <ConnectSheet
+        initial={{ kind: 'ganymede', url: 'http://127.0.0.1:8888', token: 't' }}
+        capabilities={{
+          serverKind: 'ganymede',
+          roomsList: true,
+          collaboration: true,
+          resourceUsage: true,
+        }}
+        connecting={false}
+        canCancel={false}
+        onCancel={vi.fn()}
+        onConnect={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+  });
 });
 
 const radio = (name: RegExp) => screen.getByRole('radio', { name });

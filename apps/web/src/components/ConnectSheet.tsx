@@ -1,11 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { BackendConfig } from '../lib/backends';
 import { useModalFocus } from '../lib/modal-focus';
+import { describeServerCapabilities, type ServerCapabilities } from '../lib/server-capabilities';
 import { BrowserIcon, ServerIcon } from './Icons';
 import { UnsavedChoice } from './UnsavedSheet';
 
 type Props = {
   initial?: BackendConfig;
+  /** Capabilities detected for the currently connected server (#706). */
+  capabilities?: ServerCapabilities;
   error?: string;
   connecting: boolean;
   /** The open notebook is saving before the switch (#792). */
@@ -53,6 +56,7 @@ function step(key: string, at: number, count: number): number | undefined {
  */
 export function ConnectSheet({
   initial,
+  capabilities,
   error,
   connecting,
   saving = false,
@@ -71,6 +75,14 @@ export function ConnectSheet({
   // and is kept as it is.
   const initialKernels = initial?.kind === 'ganymede' ? initial.kernels : undefined;
   const [pageKernels, setPageKernels] = useState(initialKernels !== undefined);
+  const capabilityNote =
+    capabilities &&
+    !connecting &&
+    !error &&
+    initial?.kind === 'ganymede' &&
+    url.trim() === initial.url
+      ? describeServerCapabilities(capabilities)
+      : undefined;
   const headingId = useId();
   const sheet = useRef<HTMLFormElement>(null);
   const choices = useRef<Partial<Record<BackendConfig['kind'], HTMLButtonElement | null>>>({});
@@ -205,6 +217,11 @@ export function ConnectSheet({
                 For another origin, start the server with{' '}
                 <code>--allow-origin {window.location.origin}</code>.
               </p>
+              {capabilityNote && (
+                <p className="hint" role="status">
+                  {capabilityNote}
+                </p>
+              )}
             </div>
           )}
         </fieldset>

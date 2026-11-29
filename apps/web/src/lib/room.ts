@@ -44,6 +44,31 @@ export const RECONNECT_WAIT_MS = 10_000;
 /** What a room's `save` answers. */
 export type SaveStatus = 'success' | 'failed' | 'skipped';
 
+/**
+ * Thrown by {@link NotebookRoom.join} when `PUT /api/collaboration/session/...`
+ * returns HTTP 404, 405, or 501 — meaning the server does not implement
+ * `jupyter-collaboration` rooms (such as a stock `jupyter_server`, #706).
+ * Distinct from transient errors (500, 401/403, network failure, or a dropped
+ * room socket).
+ */
+export class RoomUnsupportedError extends Error {
+  readonly status: number;
+
+  constructor(
+    status: number,
+    message = `This server does not support document rooms (HTTP ${status})`,
+  ) {
+    super(message);
+    this.name = 'RoomUnsupportedError';
+    this.status = status;
+  }
+}
+
+/** Whether `error` is a {@link RoomUnsupportedError}. */
+export function isRoomUnsupported(error: unknown): error is RoomUnsupportedError {
+  return error instanceof RoomUnsupportedError;
+}
+
 /** Why a room closed for good. */
 export type RoomClosed =
   /** The file was deleted (code 4404). */
@@ -211,9 +236,11 @@ export class NotebookRoom {
 
   /**
    * Join the room for the notebook at `path` and wait for its first sync.
-   * Undefined when the server has no rooms (or no file there): the caller
-   * goes through the contents API instead. Throws if the room joined but
-   * didn't sync in time.
+   * Throws {@link RoomUnsupportedError} when the server answers 404, 405, or
+   * 501 to the collaboration session request (no `jupyter-collaboration`
+   * extension). Returns undefined for other non-ok session responses or
+   * network errors so the caller can fall back to the contents API. Throws
+   * if the room joined but didn't sync in time.
    */
   static async join(o: RoomOptions): Promise<NotebookRoom | undefined> {
     const session = await requestSession(o.settings, o.path);
@@ -379,7 +406,11 @@ export class NotebookRoom {
 
 type Session = { format: string; type: string; fileId: string; sessionId: string };
 
-/** The room's session for `path`, or undefined when the server has no rooms. */
+/**
+ * The room's session for `path`, throwing {@link RoomUnsupportedError} when
+ * the server has no collaboration session route (404, 405, or 501), or
+ * undefined on other HTTP/network errors or a malformed payload.
+ */
 async function requestSession(
   settings: ServerConnection.ISettings,
   path: string,
@@ -394,6 +425,9 @@ async function requestSession(
     );
   } catch {
     return undefined;
+  }
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    throw new RoomUnsupportedError(response.status);
   }
   if (!response.ok) return undefined;
   const body = (await response.json().catch(() => undefined)) as Partial<Session> | undefined;

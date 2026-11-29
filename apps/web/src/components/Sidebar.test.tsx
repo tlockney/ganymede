@@ -227,6 +227,52 @@ describe('Sidebar', () => {
     expect(asked[0]).toMatch(/^http:\/\/server\/api\/metrics\/v1\/kernel_usage\/get_usage\/k1/);
   });
 
+  it('hides kernel memory and skips usage polling when capabilities report resourceUsage false (#706)', async () => {
+    const asked: string[] = [];
+    const fake = fakeServices(structuredClone(TREE));
+    (fake.services as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://server/',
+        fetch: ((input: RequestInfo) => {
+          asked.push(typeof input === 'string' ? input : input.url);
+          return Promise.resolve(new Response('', { status: 404 }));
+        }) as typeof fetch,
+      });
+    render(
+      <Sidebar
+        backend={fakeBackend(fake.services)}
+        capabilities={{
+          serverKind: 'jupyter',
+          roomsList: false,
+          collaboration: false,
+          resourceUsage: false,
+        }}
+        connecting={false}
+        onOpen={vi.fn()}
+        onNew={vi.fn()}
+        onConnect={vi.fn()}
+      />,
+    );
+    await screen.findByText('Saturn');
+    expect(screen.getByText('Jupyter server')).toBeInTheDocument();
+    act(() =>
+      fake.setRunning([
+        {
+          id: 's1',
+          name: 'Io.ipynb',
+          path: 'moons/Io.ipynb',
+          type: 'notebook',
+          kernel: { id: 'k1', name: 'python3' },
+        } as Session.IModel,
+      ]),
+    );
+    expect(screen.getByText('Running')).toBeInTheDocument();
+    expect(screen.queryByTitle('Kernel memory')).toBeNull();
+    // Multi-root discovery (#1015) may issue a one-time GET /api/mounts,
+    // but kernel-usage metrics polling must be skipped completely.
+    expect(asked.filter(url => url.includes('/api/metrics/'))).toEqual([]);
+  });
+
   it('shows the backend, and opens the connect sheet from it', async () => {
     const { onConnect, rerender, fake } = renderSidebar();
     await screen.findByText('Saturn');
@@ -630,10 +676,38 @@ describe('Sidebar on a connected machine (#701)', () => {
     expect(await screen.findByText('Nothing is running on m4mini.')).toBeInTheDocument();
   });
 
-  it('says so when the machine’s Ganymede can’t list rooms', async () => {
+  it('uses server-neutral copy when the server cannot list journals (#706)', async () => {
     renderMachine({}, 404);
     await userEvent.click(await screen.findByRole('tab', { name: 'Journals' }));
-    expect(await screen.findByText(/too old to list journals/)).toBeInTheDocument();
+    expect(
+      await screen.findByText('Journals aren’t available on this server.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/too old/)).toBeNull();
+  });
+
+  it('labels a connected stock Jupyter machine as Jupyter in the footer (#706)', async () => {
+    const fake = fakeServices(structuredClone(TREE));
+    (fake.services as unknown as { serverSettings: unknown }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:1/machines/mini-1/',
+        fetch: (async () => new Response('{}', { status: 404 })) as unknown as typeof fetch,
+      });
+    render(
+      <Sidebar
+        backend={fakeBackend(fake.services, config)}
+        capabilities={{
+          serverKind: 'jupyter',
+          roomsList: false,
+          collaboration: false,
+          resourceUsage: null,
+        }}
+        connecting={false}
+        onOpen={vi.fn()}
+        onNew={vi.fn()}
+        onConnect={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText('Jupyter · 0 kernels')).toBeInTheDocument();
   });
 
   it('shows the folder again on Files after a search on Search', async () => {
