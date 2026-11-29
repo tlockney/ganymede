@@ -78,8 +78,11 @@ fi
 
 bootstrap() {
   local ref origin
-  if [ -z "${GANYMEDE_DIR:-}" ] && [ -z "${GANYMEDE_REF:-}" ] && [ -z "${GANYMEDE_XCFRAMEWORK:-}" ]; then
-    ref=$(sed -n 's/^ *GANYMEDE_REF: *//p' "$ui/.github/workflows/ci.yml" | head -1)
+  if [ -z "${GANYMEDE_DIR:-}" ] && [ -z "${GANYMEDE_XCFRAMEWORK:-}" ]; then
+    ref=${GANYMEDE_REF:-}
+    if [ -z "$ref" ]; then
+      ref=$(sed -n 's/^ *GANYMEDE_REF: *//p' "$ui/.github/workflows/ci.yml" | head -1 | tr -d "\"'" | awk '{print $1}')
+    fi
     if [ -z "$ref" ]; then
       echo "error: could not read GANYMEDE_REF from $ui/.github/workflows/ci.yml; set GANYMEDE_REF, GANYMEDE_DIR, or GANYMEDE_XCFRAMEWORK" >&2
       exit 1
@@ -93,7 +96,9 @@ bootstrap() {
         git clone --quiet "$origin" "$work/ganymede"
       fi
       git -C "$work/ganymede" fetch --quiet --tags origin
+      git -C "$work/ganymede" fetch --quiet origin "$ref" 2>/dev/null || true
       git -C "$work/ganymede" checkout --quiet --detach "$ref"
+      unset GANYMEDE_REF
       export GANYMEDE_DIR="$work/ganymede"
       echo "== ganymede commit $ref"
     fi
