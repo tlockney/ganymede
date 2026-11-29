@@ -31,7 +31,7 @@ final class SSHTerminalTransport: TerminalTransport {
     private var ended = false
     /// Why the connection was refused, set from the event loop, so the
     /// close can say more than the channel error does.
-    private let problem = Problem()
+    private let problem = SSHConnectionProblem()
 
     init(target: Target, key: Curve25519.Signing.PrivateKey, hostKeys: HostKeyStore) {
         self.target = target
@@ -58,8 +58,8 @@ final class SSHTerminalTransport: TerminalTransport {
                     // swift-nio-ssh doesn't close the connection when the
                     // sign-in or host key is refused, so these do.
                     let refuse = { channel.close(promise: nil) }
-                    let auth = SignInOffers(user: user, key: sshKey, problem: problem, refuse: refuse)
-                    let hosts = HostKeyCheck(remote: remote, store: hostKeys, problem: problem, refuse: refuse)
+                    let auth = SSHSignInOffers(user: user, key: sshKey, problem: problem, refuse: refuse)
+                    let hosts = SSHHostKeyCheck(remote: remote, store: hostKeys, problem: problem, refuse: refuse)
                     let ssh = NIOSSHHandler(
                         role: .client(.init(userAuthDelegate: auth, serverAuthDelegate: hosts)),
                         allocator: channel.allocator,
@@ -67,7 +67,7 @@ final class SSHTerminalTransport: TerminalTransport {
                     )
                     try channel.pipeline.syncOperations.addHandler(ssh)
                     try channel.pipeline.syncOperations.addHandler(ShowBanners(relay: relay, timer: timer))
-                    try channel.pipeline.syncOperations.addHandler(CloseOnError(problem: problem))
+                    try channel.pipeline.syncOperations.addHandler(SSHCloseOnError(problem: problem))
                 }
             }
         let host = target.host
@@ -98,7 +98,7 @@ final class SSHTerminalTransport: TerminalTransport {
     /// connection closes first (a refused host key or sign-in), or if the
     /// server doesn't get that far in time.
     private nonisolated static func openSession(
-        on channel: Channel, size: (cols: Int, rows: Int), relay: SessionRelay, problem: Problem, timer: SignInTimer
+        on channel: Channel, size: (cols: Int, rows: Int), relay: SessionRelay, problem: SSHConnectionProblem, timer: SignInTimer
     ) async throws -> Channel {
         try await channel.eventLoop.flatSubmit {
             let result = channel.eventLoop.makePromise(of: Channel.self)
@@ -212,8 +212,9 @@ struct SSHFailure: Error {
     init(_ message: String) { self.message = message }
 }
 
-/// The first reason given for refusing the connection.
-private final class Problem: @unchecked Sendable {
+/// The first reason given for refusing an in-process NIOSSH connection.
+/// Shared by `SSHTerminalTransport` and `IOSSSHTunnelConnector`.
+final class SSHConnectionProblem: @unchecked Sendable {
     private let lock = NSLock()
     private var reason: String?
 
@@ -294,15 +295,15 @@ private final class SignInTimer: @unchecked Sendable {
 }
 
 /// Offers none, then the app's key once (`SSHSignIn.next`); the server
-/// may refuse both.
-private final class SignInOffers: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
+/// may refuse both. Shared by `SSHTerminalTransport` and `IOSSSHTunnelConnector`.
+final class SSHSignInOffers: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
     private let user: String
-    private let key: NIOSSHPrivateKey
-    private let problem: Problem
+    private let key: NIOSSHPrivateKey?
+    private let problem: SSHConnectionProblem
     private let refuse: () -> Void
     private var offered: [SSHSignIn.Offer] = []
 
-    init(user: String, key: NIOSSHPrivateKey, problem: Problem, refuse: @escaping () -> Void) {
+    init(user: String, key: NIOSSHPrivateKey?, problem: SSHConnectionProblem, refuse: @escaping () -> Void) {
         self.user = user
         self.key = key
         self.problem = problem
@@ -321,24 +322,40 @@ private final class SignInOffers: NIOSSHClientUserAuthenticationDelegate, @unche
             refuse()
             return
         }
+        if next == .key, key == nil {
+            problem.set(
+                "No SSH key is configured for \(user). Generate or import one in Settings › Remotes, "
+                    + "or check that Tailscale SSH allows \(user)."
+            )
+            nextChallengePromise.succeed(nil)
+            refuse()
+            return
+        }
         offered.append(next)
         let offer: NIOSSHUserAuthenticationOffer.Offer
         switch next {
         case .none: offer = .none
-        case .key: offer = .privateKey(.init(privateKey: key))
+        case .key:
+            guard let key else {
+                nextChallengePromise.succeed(nil)
+                refuse()
+                return
+            }
+            offer = .privateKey(.init(privateKey: key))
         }
         nextChallengePromise.succeed(NIOSSHUserAuthenticationOffer(username: user, serviceName: "", offer: offer))
     }
 }
 
 /// Trust on first use, against the keys stored per remote.
-private final class HostKeyCheck: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
+/// Shared by `SSHTerminalTransport` and `IOSSSHTunnelConnector`.
+final class SSHHostKeyCheck: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     private let remote: UUID
     private let store: HostKeyStore
-    private let problem: Problem
+    private let problem: SSHConnectionProblem
     private let refuse: () -> Void
 
-    init(remote: UUID, store: HostKeyStore, problem: Problem, refuse: @escaping () -> Void) {
+    init(remote: UUID, store: HostKeyStore, problem: SSHConnectionProblem, refuse: @escaping () -> Void) {
         self.remote = remote
         self.store = store
         self.problem = problem
@@ -385,12 +402,13 @@ private final class ShowBanners: ChannelInboundHandler {
 }
 
 /// Closes the connection on an error, which NIOSSHHandler only passes on.
-private final class CloseOnError: ChannelInboundHandler {
+/// Shared by `SSHTerminalTransport` and `IOSSSHTunnelConnector`.
+final class SSHCloseOnError: ChannelInboundHandler {
     typealias InboundIn = Any
 
-    private let problem: Problem
+    private let problem: SSHConnectionProblem
 
-    init(problem: Problem) {
+    init(problem: SSHConnectionProblem) {
         self.problem = problem
     }
 
@@ -409,11 +427,11 @@ private final class ShellHandler: ChannelDuplexHandler {
 
     private let size: (cols: Int, rows: Int)
     private let relay: SessionRelay
-    private let problem: Problem
+    private let problem: SSHConnectionProblem
     /// Replies still due, in the order the requests were sent.
     private var pending = ["The server refused a terminal (pty) for this session.", "The server refused to start a shell."]
 
-    init(size: (cols: Int, rows: Int), relay: SessionRelay, problem: Problem) {
+    init(size: (cols: Int, rows: Int), relay: SessionRelay, problem: SSHConnectionProblem) {
         self.size = size
         self.relay = relay
         self.problem = problem

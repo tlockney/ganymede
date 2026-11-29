@@ -22,6 +22,12 @@ struct Remote: Codable, Identifiable, Hashable {
     /// relative to the server's root (contents API path). Nil means the
     /// server's root; an older saved remote has no key and decodes as nil.
     var startFolder: String?
+    /// Connecting this remote's Ganymede server over an SSH tunnel (#707):
+    /// opens a local `127.0.0.1` port forward to the remote's loopback
+    /// `ganymede serve`, reads its port and token over the same SSH session,
+    /// and mounts it under `/machines/{id}/`. Nil when off, so remotes saved
+    /// by older builds decode unchanged.
+    var sshTunnel: SSHTunnel?
 
     /// Whether the name goes to this machine's rooms: on unless the
     /// setting says off.
@@ -68,10 +74,10 @@ struct Remote: Codable, Identifiable, Hashable {
     }
 
     /// The configured start folder of `place` in `remotes` (#827), or nil
-    /// when unset or the place isn't a remote with a server.
+    /// when unset or the place isn't a remote with a machine server.
     static func startFolder(for place: Place, in remotes: [Remote]) -> String? {
         guard let id = place.machineID else { return nil }
-        return remotes.first { $0.id.uuidString == id && $0.hasServer }?.resolvedStartFolder
+        return remotes.first { $0.id.uuidString == id && $0.hasMachine }?.resolvedStartFolder
     }
 
     /// Whether a window of `place` gets the person's name (#842): this
@@ -79,7 +85,7 @@ struct Remote: Codable, Identifiable, Hashable {
     /// says so; an unknown or removed machine never.
     static func sharesName(for place: Place, in remotes: [Remote]) -> Bool {
         guard let id = place.machineID else { return true }
-        return remotes.first { $0.id.uuidString == id && $0.hasServer }?.shares ?? false
+        return remotes.first { $0.id.uuidString == id && $0.hasMachine }?.shares ?? false
     }
 
     /// Whether a notebook of `place` may use this device's `device` API
@@ -88,16 +94,62 @@ struct Remote: Codable, Identifiable, Hashable {
     /// which its place decides; `true` here says the same.
     static func usesDevice(for place: Place, in remotes: [Remote]) -> Bool {
         guard let id = place.machineID else { return true }
-        return remotes.first { $0.id.uuidString == id && $0.hasServer }?.letsNotebooksUseDevice ?? false
+        return remotes.first { $0.id.uuidString == id && $0.hasMachine }?.letsNotebooksUseDevice ?? false
     }
 
-    struct SSH: Codable, Hashable {
+    /// Settings for reaching a machine's Ganymede server over an SSH tunnel
+    /// (#707): opt-in on a remote with SSH configured.
+    struct SSHTunnel: Codable, Hashable, Sendable {
+        /// Start `ganymede serve` detached on the remote over SSH when no
+        /// running server is found.
+        var autoStartServer = false
+    }
+
+    struct SSH: Codable, Hashable, Sendable {
         /// A host name, or an alias from ~/.ssh/config on the Mac.
         var host: String
         /// Empty for the default (ssh-config, or the local user name).
         var user = ""
         /// Nil for the default (ssh-config, or 22).
         var port: Int?
+
+        /// Whether `raw` is a safe SSH host name, IP literal, or `~/.ssh/config`
+        /// alias: non-empty, no leading `-`, no whitespace, control characters,
+        /// or shell metacharacters.
+        static func isValidHost(_ raw: String) -> Bool {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("-") else { return false }
+            return trimmed.unicodeScalars.allSatisfy { scalar in
+                let v = scalar.value
+                return (v >= 0x30 && v <= 0x39) // 0-9
+                    || (v >= 0x41 && v <= 0x5A) // A-Z
+                    || (v >= 0x61 && v <= 0x7A) // a-z
+                    || v == 0x2E || v == 0x2D || v == 0x5F || v == 0x3A // . - _ :
+                    || v == 0x5B || v == 0x5D // [ ]
+            }
+        }
+
+        /// Whether `raw` is a safe SSH username: empty (use default) or no
+        /// leading `-`, no whitespace, control characters, or shell
+        /// metacharacters.
+        static func isValidUser(_ raw: String) -> Bool {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return true }
+            guard !trimmed.hasPrefix("-") else { return false }
+            return trimmed.unicodeScalars.allSatisfy { scalar in
+                let v = scalar.value
+                return (v >= 0x30 && v <= 0x39) // 0-9
+                    || (v >= 0x41 && v <= 0x5A) // A-Z
+                    || (v >= 0x61 && v <= 0x7A) // a-z
+                    || v == 0x2E || v == 0x2D || v == 0x5F || v == 0x40 || v == 0x2B // . - _ @ +
+            }
+        }
+
+        var isValid: Bool {
+            guard Self.isValidHost(host), Self.isValidUser(user) else { return false }
+            if let port, !(1...65535).contains(port) { return false }
+            return true
+        }
 
         /// Arguments for OpenSSH's `ssh`, which reads the rest from
         /// ~/.ssh/config. `--` keeps a host from being read as an option.
@@ -118,7 +170,16 @@ struct Remote: Codable, Identifiable, Hashable {
         return "Remote"
     }
 
+    /// Whether this remote has a direct HTTP(S) server URL (used for kernel
+    /// gateway proxying and direct machine mounts).
     var hasServer: Bool { !serverURL.isEmpty }
+
+    /// Whether this remote connects its Ganymede server over an SSH tunnel (#707).
+    var usesSSHTunnel: Bool { ssh != nil && sshTunnel != nil }
+
+    /// Whether this remote can be opened as a connected machine: either by a
+    /// direct server URL or over an SSH tunnel (#707).
+    var hasMachine: Bool { hasServer || usesSSHTunnel }
 
     /// Server config keys (`gateway_url`, `gateway_token`, `gateway_name`)
     /// for proxying kernels to `remote`, or empty when `remote` is nil or has
@@ -155,14 +216,18 @@ struct Remote: Codable, Identifiable, Hashable {
     }
 
     /// Whether the remote can be saved: a valid http(s) server URL (with a
-    /// valid start folder, if set), SSH with a host, or both.
+    /// valid start folder, if set), SSH with a valid host/user/port (with
+    /// optional SSH tunnel and start folder), or both.
     var isValid: Bool {
         if let ssh {
-            if ssh.host.trimmingCharacters(in: .whitespaces).isEmpty { return false }
-            if let port = ssh.port, !(1...65535).contains(port) { return false }
+            guard ssh.isValid else { return false }
+        } else if sshTunnel != nil {
+            return false
+        }
+        if hasMachine {
+            guard Self.isValidStartFolder(startFolder ?? "") else { return false }
         }
         if serverURL.trimmingCharacters(in: .whitespaces).isEmpty { return ssh != nil }
-        guard Self.isValidStartFolder(startFolder ?? "") else { return false }
         return ServerEndpoint(string: serverURL, token: "") != nil
     }
 }
@@ -357,6 +422,37 @@ struct ServedKernels: Equatable {
 
 /// What `AppModel.syncMachines` does to the machine mounts.
 enum MachineMounts {
+    /// The machine mounts wanted for the current `remotes`, active SSH tunnels,
+    /// and optional verified background server (#701, #707, #954).
+    ///
+    /// A remote opted into an SSH tunnel is included only while its tunnel has
+    /// an active local `127.0.0.1` endpoint; when the tunnel is connecting,
+    /// dropped, reconnecting, or paused (iOS background), it is omitted so
+    /// `syncMachines` unmounts `/machines/{id}/` and open notebooks go
+    /// read-only with "Reconnecting…".
+    static func wanted(
+        remotes: [Remote],
+        directToken: (UUID) -> String,
+        tunnelEndpoint: (UUID) -> SSHTunnelEndpoint?,
+        backgroundServer: (id: String, url: String, token: String)? = nil
+    ) -> [String: (url: String, token: String)] {
+        var result: [String: (url: String, token: String)] = [:]
+        for remote in remotes {
+            guard let id = Place(remote: remote)?.machineID else { continue }
+            if remote.usesSSHTunnel {
+                if let endpoint = tunnelEndpoint(remote.id) {
+                    result[id] = (endpoint.localURL, endpoint.token)
+                }
+            } else if remote.hasServer {
+                result[id] = (remote.serverURL, directToken(remote.id))
+            }
+        }
+        if let backgroundServer {
+            result[backgroundServer.id] = (backgroundServer.url, backgroundServer.token)
+        }
+        return result
+    }
+
     /// The ids whose remote is gone or has no server any more, whose mount
     /// goes, and the ids that are new or saved with another address or
     /// token, which are mounted again. `mounted` is each mount's

@@ -430,7 +430,7 @@ private struct NewTerminalMenu: View {
     }
 
     @ViewBuilder private var items: some View {
-        let remotes = model.remotes.filter { $0.hasServer || $0.ssh != nil }
+        let remotes = model.remotes.filter { $0.hasMachine || $0.ssh != nil }
         Button("New Terminal") {
             if let newTerminal { add(newTerminal) }
         }
@@ -441,7 +441,7 @@ private struct NewTerminalMenu: View {
                 if remote.ssh != nil {
                     Button("\(remote.title) (SSH)") { add(.ssh(remote.id)) }
                 }
-                if remote.hasServer {
+                if remote.hasMachine {
                     Button("\(remote.title) (Server)") { add(.server(remote.id)) }
                 }
             }

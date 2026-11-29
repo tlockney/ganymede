@@ -6,6 +6,8 @@ import AppKit
 import Darwin
 import ServiceManagement
 import UniformTypeIdentifiers
+#else
+import UIKit
 #endif
 
 /// Owns the app's server. On macOS one server, rooted at `/`, serves
@@ -129,6 +131,8 @@ final class AppModel {
     private let sshKeys = SSHKeyStore(secrets: UITestHarness.secretStore(fallback: KeychainStore()))
     /// Host keys trusted on first use, per remote.
     let hostKeys = HostKeyStore(defaults: UITestHarness.defaults)
+    /// Manages local `127.0.0.1` SSH tunnels for remotes with `Remote.SSHTunnel` (#707).
+    let sshTunnels: SSHTunnelManager
     #if os(macOS)
     /// Backing store for `ganymede.toml` (`ganymede_config_read` / `set`, #902).
     @ObservationIgnored private let configStore: any GanymedeConfigStore = SystemGanymedeConfigStore(
@@ -238,6 +242,7 @@ final class AppModel {
         } else {
             root = FileManager.default.homeDirectoryForCurrentUser
         }
+        sshTunnels = SSHTunnelManager(connector: MacSSHTunnelConnector())
         #else
         if let uitestRoot = UITestHarness.active?.root {
             root = uitestRoot
@@ -255,6 +260,17 @@ final class AppModel {
                 root = Self.documentsDirectory
             }
         }
+        final class WeakModelBox: @unchecked Sendable {
+            weak var model: AppModel?
+        }
+        let modelBox = WeakModelBox()
+        let hostKeysStore = HostKeyStore(defaults: defaults)
+        sshTunnels = SSHTunnelManager(
+            connector: IOSSSHTunnelConnector(
+                keyProvider: { modelBox.model?.sshKey },
+                hostKeys: hostKeysStore
+            )
+        )
         #endif
         #if os(macOS)
         if mcpMode != .off { mcpToken = mcpKeychainToken() }
@@ -275,7 +291,18 @@ final class AppModel {
         thisMacChecks.onServersChanged = { [weak self] in
             self?.syncMachines(refreshTrust: false)
         }
+        #else
+        modelBox.model = self
         #endif
+        sshTunnels.onEndpointsChanged = { [weak self] in
+            self?.syncMachines(refreshTrust: false, syncTunnels: false)
+        }
+        sshTunnels.onTunnelConnected = { id in
+            PlaceReachability.shared.recheck(id.uuidString)
+        }
+        sshTunnels.onTunnelDropped = { id in
+            PlaceReachability.shared.recorded(false, for: id.uuidString)
+        }
     }
 
     #if os(macOS)
@@ -461,6 +488,7 @@ final class AppModel {
                 }
                 #endif
             case .failure(let failure):
+                sshTunnels.stopAll()
                 #if os(macOS)
                 removeServerInfo()
                 #endif
@@ -704,7 +732,7 @@ final class AppModel {
     /// `"This Mac"` for the routed background server mount #954).
     func machineName(_ id: String) -> String? {
         if id == ThisMacServers.backgroundMountID { return Places.deviceName }
-        return remotes.first { $0.id.uuidString == id && $0.hasServer }?.title
+        return remotes.first { $0.id.uuidString == id && $0.hasMachine }?.title
     }
 
     /// Whether a window of `place` gets the person's name for its rooms
@@ -720,17 +748,22 @@ final class AppModel {
     }
 
     /// The configured start folder (relative to the server's root) for
-    /// `place`, or nil for the root (#827).
+    /// `place`, or nil for the root (#827). For an SSH-tunneled machine whose
+    /// remote server is already rooted at `startFolder`, returns nil so the
+    /// Files tab opens at `/` without double-prefixing (#707).
     func startFolder(for place: Place) -> String? {
-        Remote.startFolder(for: place, in: remotes)
+        guard let id = place.machineID,
+              let remote = remotes.first(where: { $0.id.uuidString == id && $0.hasMachine })
+        else { return nil }
+        return sshTunnels.effectiveStartFolder(for: remote)
     }
 
-    /// Mounts each remote with a server (plus the verified background server
-    /// when enabled, #954) on the running server, and takes away the mounts
-    /// of remotes that were removed or changed. Runs when the server starts
-    /// (a new server has none) and when remotes or the background server
-    /// change.
-    func syncMachines(fromStart: Bool = false, refreshTrust: Bool = true) {
+    /// Mounts each remote with a direct server URL or active SSH tunnel (plus
+    /// the verified background server when enabled, #954) on the running server,
+    /// and takes away the mounts of remotes that were removed, changed, or
+    /// whose SSH tunnel dropped (#707). Runs when the server starts (a new
+    /// server has none) and when remotes, tunnels, or the background server change.
+    func syncMachines(fromStart: Bool = false, refreshTrust: Bool = true, syncTunnels: Bool = true) {
         guard ServerHost.machinesSupported, let server else {
             mounted = [:]
             #if os(macOS)
@@ -744,17 +777,23 @@ final class AppModel {
         // one syncs when it listens. (A start's own sync is one of the
         // queued.)
         if queued > (fromStart ? 1 : 0) { return }
-        var wanted: [String: (url: String, token: String)] = [:]
-        for remote in remotes {
-            if let id = Place(remote: remote)?.machineID {
-                wanted[id] = (remote.serverURL, token(for: remote.id))
-            }
+        if syncTunnels {
+            sshTunnels.sync(remotes: remotes)
         }
         #if os(macOS)
-        if backgroundServerStatus == .enabled, let background = verifiedBackgroundServer {
-            wanted[ThisMacServers.backgroundMountID] = (background.url.absoluteString, background.token)
-        }
+        let backgroundEntry: (id: String, url: String, token: String)? =
+            (backgroundServerStatus == .enabled ? verifiedBackgroundServer : nil).map {
+                (ThisMacServers.backgroundMountID, $0.url.absoluteString, $0.token)
+            }
+        #else
+        let backgroundEntry: (id: String, url: String, token: String)? = nil
         #endif
+        let wanted = MachineMounts.wanted(
+            remotes: remotes,
+            directToken: { self.token(for: $0) },
+            tunnelEndpoint: { self.sshTunnels.endpoint(for: $0) },
+            backgroundServer: backgroundEntry
+        )
         let changes = MachineMounts.changes(mounted: mounted, wanted: wanted)
         for id in changes.removed {
             server.removeMachine(id: id)
@@ -796,6 +835,11 @@ final class AppModel {
         // The mounts (re)connected: check again whether any of their
         // servers is this Mac's own (#883), and whenever one answers again.
         PlaceReachability.shared.onReachable = { [weak self] _ in self?.refreshThisMac() }
+        PlaceReachability.shared.onUnreachable = { [weak self] id in
+            if let uuid = UUID(uuidString: id) {
+                self?.sshTunnels.reportUnhealthy(remoteID: uuid)
+            }
+        }
         if refreshTrust {
             refreshThisMac()
         }
@@ -851,9 +895,15 @@ final class AppModel {
         remotes.first { $0.id == id }
     }
 
-    /// A remote's server, for terminals, if it has one.
+    /// A remote's server, for terminals, if it has one (or an active SSH tunnel).
     func server(of id: UUID) -> ServerEndpoint? {
-        guard let remote = remote(id), remote.hasServer else { return nil }
+        guard let remote = remote(id) else { return nil }
+        if remote.usesSSHTunnel {
+            return sshTunnels.endpoint(for: id).flatMap {
+                ServerEndpoint(string: $0.localURL, token: $0.token)
+            }
+        }
+        guard remote.hasServer else { return nil }
         return ServerEndpoint(string: remote.serverURL, token: token(for: id))
     }
 
@@ -865,6 +915,7 @@ final class AppModel {
     /// the app's own kernels answer the shutdown through the main thread,
     /// which a blocking stop would hold up for the server's shutdown grace.
     func stopServer() async {
+        sshTunnels.stopAll()
         #if os(macOS)
         removeServerInfo()
         kernelProviders.disconnectAll(synchronous: false)
@@ -890,6 +941,7 @@ final class AppModel {
     /// not waited for; its server ends with the process. `stopServer`
     /// usually ran first.
     func stopForQuit() {
+        sshTunnels.stopAll()
         #if os(macOS)
         removeServerInfo()
         kernelProviders.disconnectAll(synchronous: true)
@@ -952,7 +1004,7 @@ final class AppModel {
         var remote = remote
         remote.name = remote.name.trimmingCharacters(in: .whitespaces)
         remote.serverURL = remote.serverURL.trimmingCharacters(in: .whitespaces)
-        remote.startFolder = remote.hasServer ? remote.resolvedStartFolder : nil
+        remote.startFolder = remote.hasMachine ? remote.resolvedStartFolder : nil
         let oldURL = self.remote(remote.id)?.serverURL
         let oldToken = self.token(for: remote.id)
         let newToken = remote.hasServer ? (token ?? oldToken) : ""
@@ -1140,6 +1192,7 @@ final class AppModel {
     func generateSSHKey() {
         do {
             sshKey = try sshKeys.generate()
+            sshTunnels.retryWaiting()
         } catch {
             keychainError = "The SSH key could not be saved in the keychain: " + error.localizedDescription
         }
@@ -1149,12 +1202,14 @@ final class AppModel {
     /// read, for the import sheet to show.
     func importSSHKey(_ text: String) throws {
         sshKey = try sshKeys.importOpenSSH(text)
+        sshTunnels.retryWaiting()
     }
 
     func removeSSHKey() {
         do {
             try sshKeys.remove()
             sshKey = nil
+            sshTunnels.retryWaiting()
         } catch {
             keychainError = "The SSH key could not be removed from the keychain: " + error.localizedDescription
         }
@@ -1324,12 +1379,68 @@ final class AppModel {
     #endif
 
     #if os(iOS)
+    @ObservationIgnored private lazy var backgroundSuspendCoordinator = BackgroundTunnelSuspendCoordinator(
+        hasActiveScene: {
+            UIApplication.shared.connectedScenes.contains {
+                $0.activationState == .foregroundActive
+            }
+        },
+        suspendTunnels: { [weak self] in
+            self?.suspendSSHTunnels()
+        },
+        scheduleDrain: { work in
+            var taskID: UIBackgroundTaskIdentifier = .invalid
+            var completed = false
+            let finish: @MainActor () -> Void = {
+                guard !completed else { return }
+                completed = true
+                work()
+                if taskID != .invalid {
+                    UIApplication.shared.endBackgroundTask(taskID)
+                    taskID = .invalid
+                }
+            }
+            taskID = UIApplication.shared.beginBackgroundTask(withName: "SuspendSSHTunnels") {
+                Task { @MainActor in finish() }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { finish() }
+            }
+        }
+    )
+
+    /// Marks the start of a scene's background save before tearing down shared
+    /// SSH tunnels (#707). Pair with `endBackgroundSave()`.
+    func beginBackgroundSave() {
+        backgroundSuspendCoordinator.beginBackgroundSave()
+    }
+
+    /// Marks completion of a scene's background save; tears down shared SSH
+    /// tunnels once every scene has finished saving and none is active (#707).
+    func endBackgroundSave() {
+        backgroundSuspendCoordinator.endBackgroundSave()
+    }
+
+    /// Cancels any pending background tunnel teardown when a scene becomes active.
+    func sceneBecameActive() {
+        backgroundSuspendCoordinator.sceneBecameActive()
+    }
+
+    /// Tears down active SSH tunnels when the iOS app moves to the background
+    /// so forwards live only while the app is active (#707).
+    func suspendSSHTunnels() {
+        sshTunnels.pauseAll()
+    }
+
     /// iOS may close the server's socket while the app is suspended.
     /// Back in the foreground, restart the server if it no longer answers;
     /// the port stays the same when it is free, so the page reconnects.
+    /// Also resumes any SSH tunnels paused for the background (#707).
     /// Coalesces concurrent calls and ignores stale probes if another start
     /// ran meanwhile (#1002).
     func resume() async {
+        backgroundSuspendCoordinator.sceneBecameActive()
+        sshTunnels.resumeAll()
         await resumeGate.resumeIfNeeded(
             serverURL: { [self] in server?.url },
             startsRequested: { [self] in startsRequested },

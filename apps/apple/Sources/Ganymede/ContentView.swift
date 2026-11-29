@@ -908,11 +908,17 @@ struct ContentView: View {
         .onChange(of: phase) { _, phase in
             // Files with edits but no screen of their own (a save on the
             // way back to the notebook failed): iOS may end the scene.
+            // Tear down SSH tunnels once background saving finishes so local
+            // forwards live only while the app is active (#707).
             if phase == .background {
                 openFiles.saveHidden()
-                saveNotebookOnBackground()
+                model.beginBackgroundSave()
+                saveNotebookOnBackground {
+                    model.endBackgroundSave()
+                }
             }
             if phase == .active {
+                model.sceneBecameActive()
                 (pageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
                 Task { await model.resume() }
                 SpotlightSettings.shared.syncIfStale()
@@ -2246,21 +2252,29 @@ struct ContentView: View {
     }
 
     /// Saves the open notebook before iOS suspends the scene (#808).
-    private func saveNotebookOnBackground() {
-        guard pageModel.ready, pageModel.webView != nil else { return }
+    private func saveNotebookOnBackground(after: @escaping @MainActor () -> Void = {}) {
+        guard pageModel.ready, pageModel.webView != nil else {
+            after()
+            return
+        }
         var taskID: UIBackgroundTaskIdentifier = .invalid
-        let endTask: @MainActor () -> Void = {
+        var didComplete = false
+        let finish: @MainActor () -> Void = {
+            if !didComplete {
+                didComplete = true
+                after()
+            }
             if taskID != .invalid {
                 UIApplication.shared.endBackgroundTask(taskID)
                 taskID = .invalid
             }
         }
         taskID = UIApplication.shared.beginBackgroundTask(withName: "SaveNotebook") {
-            Task { @MainActor in endTask() }
+            Task { @MainActor in finish() }
         }
         Task { @MainActor in
             _ = await pageModel.save(timeout: .seconds(4))
-            endTask()
+            finish()
         }
     }
 

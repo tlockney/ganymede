@@ -287,7 +287,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
 
     @ViewBuilder
     private var workspaceItems: some View {
-        let remotes = model.remotes.filter { $0.hasServer || $0.ssh != nil }
+        let remotes = model.remotes.filter { $0.hasMachine || $0.ssh != nil }
         Menu {
             if let newTerminal {
                 Button("New Terminal") { onOpenTerminal(TerminalRequest(target: newTerminal)) }
@@ -299,7 +299,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
                         onOpenTerminal(TerminalRequest(target: .ssh(remote.id)))
                     }
                 }
-                if remote.hasServer {
+                if remote.hasMachine {
                     Button("\(remote.title) (Server)") {
                         onOpenTerminal(TerminalRequest(target: .server(remote.id)))
                     }

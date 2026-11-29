@@ -101,6 +101,7 @@ struct TerminalWindow: View {
         #endif
         .onAppear(perform: connect)
         .onChange(of: model.url) { connect() }
+        .onChange(of: model.sshTunnels.endpoints) { connect() }
         #if os(macOS)
         .background(WindowReader { newWindow in
             if window.window !== newWindow {
@@ -208,7 +209,13 @@ struct TerminalWindow: View {
             return model.error.map { "Ganymede could not start: \($0)" }
             #endif
         case .server(let id, _):
-            return model.remote(id)?.hasServer != true ? "This remote is gone or has no server. \(settings)" : nil
+            guard let remote = model.remote(id), remote.hasMachine else {
+                return "This remote is gone or has no server. \(settings)"
+            }
+            if remote.usesSSHTunnel && model.server(of: id) == nil {
+                return "The SSH tunnel for \(remote.title) is connecting…"
+            }
+            return nil
         case .ssh(let id):
             guard let ssh = model.remote(id)?.ssh else {
                 return "This remote is gone or has no SSH host. \(settings)"
@@ -361,7 +368,7 @@ struct TerminalMenu: View {
     let open: (TerminalRequest) -> Void
 
     var body: some View {
-        let remotes = model.remotes.filter { $0.hasServer || $0.ssh != nil }
+        let remotes = model.remotes.filter { $0.hasMachine || $0.ssh != nil }
         Menu {
             if let newTerminal {
                 Button("New Terminal") { open(TerminalRequest(target: newTerminal)) }
@@ -371,7 +378,7 @@ struct TerminalMenu: View {
                 if remote.ssh != nil {
                     Button("\(remote.title) (SSH)") { open(TerminalRequest(target: .ssh(remote.id))) }
                 }
-                if remote.hasServer {
+                if remote.hasMachine {
                     Button("\(remote.title) (Server)") { open(TerminalRequest(target: .server(remote.id))) }
                 }
             }
@@ -434,14 +441,14 @@ struct TerminalCommands: View {
                         open(.ssh(remote.id))
                     }
                 }
-                if remote.hasServer {
+                if remote.hasMachine {
                     Button("\(remote.title) (Server)") {
                         open(.server(remote.id))
                     }
                 }
             }
         }
-        .disabled(!model.remotes.contains { $0.hasServer || $0.ssh != nil })
+        .disabled(!model.remotes.contains { $0.hasMachine || $0.ssh != nil })
     }
 
     /// What this window's New Terminal opens (#858): a shell on this Mac, or

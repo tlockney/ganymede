@@ -111,7 +111,7 @@ struct IPadPanel: View {
                     if remote.ssh != nil {
                         Button("\(remote.title) (SSH)") { panel.add(.ssh(remote.id)) }
                     }
-                    if remote.hasServer {
+                    if remote.hasMachine {
                         Button("\(remote.title) (Server)") { panel.add(.server(remote.id)) }
                     }
                 }
@@ -144,7 +144,7 @@ struct IPadPanel: View {
 
     /// Remotes a terminal can start on.
     private var remotes: [Remote] {
-        model.remotes.filter { $0.hasServer || $0.ssh != nil }
+        model.remotes.filter { $0.hasMachine || $0.ssh != nil }
     }
 
     private func close(_ id: PanelTerminal.ID) {

@@ -31,7 +31,7 @@ struct RemotesView<Extra: View>: View {
                 Text("Remotes")
             } footer: {
                 Text("A remote is a Jupyter or Ganymede server, for kernels and terminals, "
-                    + "an SSH host, for terminals, or both.")
+                    + "an SSH host, for terminals or an SSH tunnel to a machine's server, or both.")
             }
             #if os(iOS)
             SSHKeySection()
@@ -69,6 +69,22 @@ struct RemotesView<Extra: View>: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                if remote.usesSSHTunnel {
+                    let status = model.sshTunnels.status(for: remote.id)
+                    HStack(spacing: 6) {
+                        Text(status.summary)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        if case .reconnecting = status {
+                            Button("Retry") {
+                                model.sshTunnels.retryNow(remoteID: remote.id)
+                            }
+                            .font(.caption2)
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
             }
             Spacer()
             Button("Edit") { editing = remote }
@@ -97,7 +113,8 @@ struct RemotesView<Extra: View>: View {
         if let ssh = remote.ssh {
             let user = ssh.user.isEmpty ? "" : "\(ssh.user)@"
             let port = ssh.port.map { ":\($0)" } ?? ""
-            parts.append("ssh \(user)\(ssh.host)\(port)")
+            let tunnelSuffix = remote.usesSSHTunnel ? " (tunnel)" : ""
+            parts.append("ssh \(user)\(ssh.host)\(port)\(tunnelSuffix)")
         }
         return parts.joined(separator: " · ")
     }
@@ -208,6 +225,10 @@ struct RemoteEditor: View {
     @State private var useSSH: Bool
     @State private var ssh: Remote.SSH
     @State private var port = ""
+    /// Connect this machine's Ganymede server over a local SSH tunnel (#707).
+    @State private var viaSSHTunnel: Bool
+    /// Start `ganymede serve` on the remote over SSH when none is running (#707).
+    @State private var autoStartServer: Bool
     /// Run kernels on this remote's server once it is saved (#473).
     @State private var runsKernels: Bool
     /// Whether this machine's rooms get this Mac's account name (#842).
@@ -232,6 +253,8 @@ struct RemoteEditor: View {
         _useSSH = State(initialValue: remote.ssh != nil)
         _ssh = State(initialValue: remote.ssh ?? Remote.SSH(host: ""))
         _port = State(initialValue: remote.ssh?.port.map(String.init) ?? "")
+        _viaSSHTunnel = State(initialValue: remote.usesSSHTunnel)
+        _autoStartServer = State(initialValue: remote.sshTunnel?.autoStartServer ?? false)
         _runsKernels = State(initialValue: AppModel.shared.kernelRemoteID == remote.id)
         _sharesName = State(initialValue: remote.shares)
         _usesDevice = State(initialValue: remote.letsNotebooksUseDevice)
@@ -283,7 +306,7 @@ struct RemoteEditor: View {
                         }
                     }
                     SecureField("Token", text: $token)
-                    if !remote.serverURL.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if hasDirectURL || (useSSH && viaSSHTunnel) {
                         LabeledContent("Start folder") {
                             TextField("Start folder", text: $startFolder, prompt: Text("Server root"))
                                 .labelsHidden()
@@ -298,7 +321,9 @@ struct RemoteEditor: View {
                                 .font(.caption)
                                 .foregroundStyle(.red)
                         }
-                        Toggle("Run kernels on this remote", isOn: $runsKernels)
+                        if hasDirectURL {
+                            Toggle("Run kernels on this remote", isOn: $runsKernels)
+                        }
                         Toggle("Show my name in this machine's notebooks", isOn: $sharesName)
                         Toggle("Let this machine's notebooks use this device", isOn: $usesDevice)
                             .accessibilityIdentifier("remote-use-device-toggle")
@@ -318,21 +343,38 @@ struct RemoteEditor: View {
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
                             #endif
+                        if !ssh.host.trimmingCharacters(in: .whitespaces).isEmpty && !Remote.SSH.isValidHost(ssh.host) {
+                            Text("Host can’t start with “-” or contain spaces or shell characters.")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                         TextField("User", text: $ssh.user, prompt: Text(userPrompt))
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
                             #endif
+                        if !Remote.SSH.isValidUser(ssh.user) {
+                            Text("User can’t start with “-” or contain spaces or shell characters.")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                         TextField("Port", text: $port, prompt: Text("22"))
                             #if os(iOS)
                             .keyboardType(.numberPad)
                             #endif
+                        Toggle("Connect machine over SSH tunnel", isOn: $viaSSHTunnel)
+                            .accessibilityIdentifier("remote-ssh-tunnel-toggle")
+                        if viaSSHTunnel {
+                            Toggle("Start ganymede serve if not running", isOn: $autoStartServer)
+                                .accessibilityIdentifier("remote-ssh-autostart-toggle")
+                        }
                     }
                     #if os(iOS)
                     if useSSH, !isNew, !forgotHostKey, model.hostKeys.key(for: remote.id) != nil {
                         Button("Forget Host Key", role: .destructive) {
                             model.hostKeys.forget(remote.id)
                             forgotHostKey = true
+                            model.sshTunnels.retryNow(remoteID: remote.id)
                         }
                     }
                     #endif
@@ -381,12 +423,12 @@ struct RemoteEditor: View {
     /// saves any open dirty notebooks first if applying requires a restart.
     private func save() async -> Bool {
         let saved = edited
-        let wanted = runsKernels && !saved.serverURL.trimmingCharacters(in: .whitespaces).isEmpty
+        let wanted = runsKernels && saved.hasServer
         let current = model.kernelRemoteID == saved.id
         let apply: @MainActor () -> Void = {
             if current && !wanted { model.useForKernels(nil) }
             model.save(saved, token: token)
-            RecentHosts.record(saved.serverURL)
+            if saved.hasServer { RecentHosts.record(saved.serverURL) }
             if wanted && !current { model.useForKernels(saved.id) }
         }
         let willRestart = (current && !wanted)
@@ -429,7 +471,7 @@ struct RemoteEditor: View {
             + "A Mac shares Ganymede there when Share on my tailnet is on in Settings › General › "
             + "Tailnet and your Tailscale login is listed."
         #endif
-        guard !remote.serverURL.trimmingCharacters(in: .whitespaces).isEmpty else { return words }
+        guard hasDirectURL || (useSSH && viaSSHTunnel) else { return words }
         let startNote = " Start folder is a path relative to the server’s root; leave it empty for the root."
         // The name setting's words, under its toggle (#842).
         #if os(macOS)
@@ -441,6 +483,10 @@ struct RemoteEditor: View {
         return words + startNote + " "
             + "An iPad or iPhone sends no name, so Show my name has no effect here."
         #endif
+    }
+
+    private var hasDirectURL: Bool {
+        !remote.serverURL.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     private var hostPrompt: String {
@@ -470,10 +516,19 @@ struct RemoteEditor: View {
 
     private var sshFooter: String {
         #if os(macOS)
-        "Optional. Used for terminals, with this Mac's ssh, its config and keys."
+        if useSSH && viaSSHTunnel {
+            return "Opens a local 127.0.0.1 SSH port forward to the remote’s loopback ganymede serve, "
+                + "reading its port and token automatically over SSH. Uses this Mac's ssh, its config and keys."
+        }
+        return "Optional. Used for terminals or an SSH tunnel to a machine's Ganymede server, with this Mac's ssh, its config and keys."
         #else
-        "Optional. Used for terminals, signing in with the app's SSH key. The host key is "
-            + "trusted the first time and checked after that."
+        if useSSH && viaSSHTunnel {
+            return "Opens a local 127.0.0.1 SSH port forward to the remote’s loopback ganymede serve while the app is active, "
+                + "reading its port and token automatically over SSH. Signs in with the app's SSH key (or Tailscale SSH); "
+                + "the host key is trusted the first time and checked after that."
+        }
+        return "Optional. Used for terminals or an SSH tunnel to a machine's Ganymede server, signing in with the app's SSH key. "
+            + "The host key is trusted the first time and checked after that."
         #endif
     }
 
@@ -494,15 +549,17 @@ struct RemoteEditor: View {
             value.user = value.user.trimmingCharacters(in: .whitespaces)
             value.port = Int(port.trimmingCharacters(in: .whitespaces))
             result.ssh = value
+            result.sshTunnel = viaSSHTunnel ? Remote.SSHTunnel(autoStartServer: autoStartServer) : nil
         } else {
             result.ssh = nil
+            result.sshTunnel = nil
         }
         // On stays nil, as a remote saved by an older build is (#842).
         result.sharesName = Remote.sharesNameSetting(sharesName)
         // Off stays nil, as a remote saved by an older build is, which means
         // off too (#877).
         result.usesDevice = Remote.usesDeviceSetting(usesDevice)
-        if result.serverURL.trimmingCharacters(in: .whitespaces).isEmpty {
+        if !result.hasMachine {
             result.startFolder = nil
         } else if startFolderIsValid {
             result.startFolder = Remote.startFolderSetting(startFolder)

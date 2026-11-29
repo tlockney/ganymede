@@ -99,7 +99,9 @@ struct SSHKeyStore {
 
 /// Host keys seen for each remote, trusted on first use. A key that
 /// differs from the one stored is refused until the user forgets it.
-struct HostKeyStore {
+/// `UserDefaults` is thread-safe, so `HostKeyStore` can be shared across
+/// NIO event loops and the main actor.
+struct HostKeyStore: @unchecked Sendable {
     let defaults: UserDefaults
 
     func key(for remote: UUID) -> String? {

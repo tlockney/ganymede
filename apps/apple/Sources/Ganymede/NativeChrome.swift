@@ -631,14 +631,14 @@ struct ProjectLine: View {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
                 Divider()
             }
-            let remotes = model.remotes.filter { $0.hasServer || $0.ssh != nil }
+            let remotes = model.remotes.filter { $0.hasMachine || $0.ssh != nil }
             if let panel, !remotes.isEmpty {
                 Section("New Terminal On") {
                     ForEach(remotes) { remote in
                         if remote.ssh != nil {
                             Button("\(remote.title) (SSH)") { panel.add(.ssh(remote.id)) }
                         }
-                        if remote.hasServer {
+                        if remote.hasMachine {
                             Button("\(remote.title) (Server)") { panel.add(.server(remote.id)) }
                         }
                     }

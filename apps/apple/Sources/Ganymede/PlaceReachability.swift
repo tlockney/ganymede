@@ -15,14 +15,34 @@ final class PlaceReachability {
     /// app checks its server again, since a mount that came back may be
     /// another server's, and whether it is this Mac's own (#883).
     var onReachable: ((String) -> Void)?
+    /// What to do when a watched machine fails repeated status polls: allows
+    /// SSH-tunneled machines to re-discover a restarted remote server (#707).
+    var onUnreachable: ((String) -> Void)?
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     /// Where the mount is: the app's server with its token, nil while it
     /// isn't running.
     @ObservationIgnored private var server: URL?
     @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let probe: @Sendable (String, URL) async -> Bool
+    @ObservationIgnored private let sleep: @Sendable (Double) async -> Void
 
     init(session: URLSession = .shared) {
         self.session = session
+        self.probe = { id, server in
+            await Self.check(id, server: server, session: session)
+        }
+        self.sleep = { seconds in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        }
+    }
+
+    init(
+        probe: @escaping @Sendable (String, URL) async -> Bool,
+        sleep: @escaping @Sendable (Double) async -> Void
+    ) {
+        self.session = .shared
+        self.probe = probe
+        self.sleep = sleep
     }
 
     /// Reachable, offline, or nil while unknown (shown as reachable).
@@ -50,15 +70,26 @@ final class PlaceReachability {
         }
     }
 
+    /// Triggers an immediate reachability poll for `id`, waking it from
+    /// backoff sleep (for example right after an SSH tunnel reconnects, #707).
+    func recheck(_ id: String) {
+        guard let server, tasks[id] != nil else { return }
+        tasks[id]?.cancel()
+        tasks[id] = Task { [weak self] in await self?.poll(id, server: server) }
+    }
+
     private func poll(_ id: String, server: URL) async {
         var failures = 0
         while !Task.isCancelled {
-            let ok = await Self.check(id, server: server, session: session)
+            let ok = await probe(id, server)
             guard !Task.isCancelled else { return }
             failures = ok ? 0 : failures + 1
             recorded(ok, for: id)
+            if failures >= 2 {
+                onUnreachable?(id)
+            }
             let wait = ReachabilitySchedule.delay(afterFailures: failures)
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            await sleep(wait)
         }
     }
 

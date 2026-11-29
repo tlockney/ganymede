@@ -38,14 +38,14 @@ enum Place: Hashable, Codable {
     }
 
     /// The place of a remote, before any this-Mac check: an SSH-only remote
-    /// is no place, and one with a server is its machine. What a window
-    /// opened now would be, and what the syncing paths name;
-    /// `init?(remote:verified:)` is what a check's answer makes of it
-    /// (#883). Trust is never given on the address alone: `ThisMacServers`
-    /// matches a verified server to a remote, and a place is read from its
-    /// answer.
+    /// without a tunnel is no place, and one with a direct server URL or SSH
+    /// tunnel (#707) is its machine. What a window opened now would be, and
+    /// what the syncing paths name; `init?(remote:verified:)` is what a
+    /// check's answer makes of it (#883). Trust is never given on the address
+    /// alone: `ThisMacServers` matches a verified server to a remote, and a
+    /// place is read from its answer.
     init?(remote: Remote) {
-        guard remote.hasServer, let place = Place(machine: remote.id.uuidString) else { return nil }
+        guard remote.hasMachine, let place = Place(machine: remote.id.uuidString) else { return nil }
         self = place
     }
 
@@ -54,7 +54,7 @@ enum Place: Hashable, Codable {
     /// switcher and a window read once `AppModel` has checked, without
     /// reading the keychain's token again.
     init?(remote: Remote, verified: Set<String>) {
-        guard remote.hasServer, let place = Place(machine: remote.id.uuidString),
+        guard remote.hasMachine, let place = Place(machine: remote.id.uuidString),
               let id = place.machineID
         else { return nil }
         self = verified.contains(id) ? .thisMac(id) : place
@@ -223,8 +223,8 @@ enum Place: Hashable, Codable {
             // This Mac's own server's terminals run there too, in its
             // folders, as a machine's do (#883).
             // The remote the window was made from, as it is saved now: one
-            // that is gone, or was saved again with SSH only, is no server.
-            guard let remote = remotes.first(where: { $0.id.uuidString == id && $0.hasServer }) else {
+            // that is gone, or was saved again with SSH only (no tunnel), has no server.
+            guard let remote = remotes.first(where: { $0.id.uuidString == id && $0.hasMachine }) else {
                 return nil
             }
             return .server(remote.id, folder: folder.isEmpty ? nil : folder)
@@ -887,6 +887,7 @@ struct ThisMacServers: Equatable {
         let verified = scan.verified
         for remote in remotes {
             guard remote.hasServer,
+                  !remote.usesSSHTunnel,
                   let remoteURL = URL(string: remote.serverURL),
                   let remoteHost = remoteURL.host,
                   ThisMacServer.isLoopbackHost(remoteHost)

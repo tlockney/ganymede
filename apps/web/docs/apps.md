@@ -1209,8 +1209,47 @@ asking again for its check period.
 A connected machine is another computer running `ganymede serve`: a Mac
 mini, a laptop, a cloud box where an agent keeps a journal. Its files, its
 live notebooks and its kernels open in the app next to this device's. Each
-remote in Settings > Remotes that has a server URL is a machine; a remote
-with only SSH stays in Settings for shells.
+remote in Settings > Remotes that has a server URL or an SSH tunnel is a
+machine; a remote with only SSH (and the tunnel off) stays in Settings for
+shells.
+
+### Connecting over an SSH tunnel
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+In Settings > Remotes, any remote with **Connect with SSH** on can turn on
+**Connect machine over SSH tunnel** to reach a machine's loopback
+`ganymede serve` without exposing it on the network or typing a URL or
+token:
+
+- **Automatic port and token discovery.** Over the same SSH session,
+  Ganymede runs `ganymede info --json` and inspects live `jpserver-*.json`
+  entries in the remote's Jupyter runtime directory, verifies that the
+  discovered server listens on loopback (`127.0.0.1`, `localhost`, or
+  `::1`), opens a local port forward bound strictly to `127.0.0.1` on an
+  ephemeral port, and mounts `http://127.0.0.1:<port>` under
+  `/machines/{id}/` with the discovered token kept in memory only (never
+  written to defaults, the keychain, logs, or the web page).
+- **Optional auto-start.** Turn on **Start ganymede serve if not running**
+  to launch `ganymede serve --ip 127.0.0.1 --port 0` detached over SSH
+  (scoping `--root-dir` to the remote's configured Start folder when that
+  directory exists) and poll until the server is ready.
+- **Reconnect with backoff.** When the SSH connection drops (or the remote
+  `ganymede serve` restarts on a new port), Ganymede unmounts the machine
+  before closing the local listener so open notebooks go read-only with the
+  `Reconnecting…` banner, then reconnects with capped exponential backoff
+  (1s up to 30s), re-reading the remote port and token on each reconnect.
+- **Mac, iPad and iPhone.** The Mac app uses `/usr/bin/ssh` in ControlMaster
+  mode (so `~/.ssh/config`, the SSH agent, `ProxyJump`, and `known_hosts`
+  apply). The iPad and iPhone app reuses its in-process `swift-nio-ssh`
+  client with the app's keychain ed25519 key (or Tailscale SSH) and TOFU
+  host-key store, tearing down active forwards when the app goes to the
+  background (after saving open notebook edits) and reconnecting when it
+  returns to the foreground.
+
+### Places and windows
 
 - **Places.** On the Mac and iPad the top of the sidebar names the place
   you are in, with a dot for reachable or offline, and lists the others.
