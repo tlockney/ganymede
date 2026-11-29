@@ -23,8 +23,7 @@ permissions:
 # read it from this file.
 env:
   # A tag downloads the release's XCFramework; a commit builds it.
-  # ganymede#995 (ganymede_config_read / ganymede_config_set), #942 (ganymede_server_set_write_callbacks), #967, #999, #1003, #1005, #1006.
-  GANYMEDE_REF: 196a6bfa21d23add3227684913afe695233f9e92
+  GANYMEDE_REF: v0.19.0
 
 # A new push to a pull request cancels its older run; runs on main finish.
 concurrency:
@@ -155,7 +154,7 @@ jobs:
     timeout-minutes: 30
     env:
       # What this job installs, in one place.
-      GANYMEDE_VERSION: 0.17.0
+      GANYMEDE_VERSION: 0.19.0
       CDP_KERNEL_VERSION: 0.17.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

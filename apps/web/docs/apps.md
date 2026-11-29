@@ -40,12 +40,6 @@ On first launch the app asks once whether to send crash reports
 
 ### Windows and tabs
 
-> [!NOTE]
-> **Unreleased.** The custom Mac tab strip, drag-reorder and cross-window
-> docking, `Show All Tabs` (`⇧⌘\`), `⌘1`–`⌘9` tab switching, and multi-tab
-> relaunch restoration are available only from a build of `main` (HEAD), not
-> in the latest release, which uses AppKit's system window tabs.
-
 - A notebook window behaves like a document window. Its title bar has the
   file's icon (drag it, or ⌘-click it for the folders above) and a dot
   while there are unsaved edits. File > Save (⌘S) saves. Closing the
@@ -90,11 +84,6 @@ On first launch the app asks once whether to send crash reports
 
 ### Sidebar
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where the sidebar has a row of icons for its tabs,
-> uses `⌘1`–`⌘6` for navigator shortcuts, and its foot shows where kernels run.
-
 At the sidebar's top are the app's mark and its name, and under them the
 tabs in one capsule: the tab on show draws its symbol and its name, the
 others the symbol alone, and Running counts what is running. The column
@@ -131,11 +120,6 @@ hidden, its tab and its expanded folders across launches.
   puts the cursor in its field; Escape clears it. The page searches the
   notebook a moment after typing stops.
 
-  > [!NOTE]
-  > **Unreleased.** The one Find tab is available only from a build of
-  > `main` (HEAD), not in the latest release, where Search and Outline
-  > are separate tabs.
-
 - **Running** lists running kernels, each with its memory when the server
   reports it (a Ganymede server does), and the terminals open in any
   window. Click a terminal to bring it to the front, or right-click a
@@ -157,18 +141,6 @@ them, with the machine's name). Its menu shows the folder in the Finder
 Settings > Remotes.
 
 ### Toolbar and menus
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, v0.17.1: there a notebook's window is titled with
-> its file's name (it knows no `metadata.title`), the title sits in the
-> system's titlebar with the whole status line as its subtitle ("Saved on
-> This Mac · Runs on This Mac · TypeScript") and the kernel's button
-> carries only the kernel's name, New Notebook is a toolbar button, the
-> toolbar reads "Run Cell" with Interrupt in a capsule of its own, and
-> every other control — Trust, Access, Notebook | Journal, the kernel's
-> button, Share, More, the Terminal Panel's button and the inspector's —
-> has a capsule of its own.
 
 - A notebook's window has its title in the toolbar, with the kernel's
   button beside it. The title is the notebook's display title: its
@@ -222,12 +194,6 @@ Settings > Remotes.
 - Help > Ganymede Website, Ganymede Documentation and Apps Guide open
   ganymede-server.com, its docs and this page in the browser.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The chevron's place beside the Run button is new
-> with the cell's margin; the release has no margin, and the chevron sits
-> left of the prompt.
-
 ### Kernels
 
 - Kernels come from the kernelspecs installed on the Mac, as with
@@ -273,11 +239,6 @@ Settings > Remotes.
   menu the browser's status line opens. Nothing shows while no kernel runs or
   before it has replied.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where the sidebar's foot names where kernels run
-> and the kernel's button doesn't.
-
 - Kernels can run on a remote server instead. Add the remote in
   Settings > Remotes (its editor can switch kernels to it), then pick
   where kernels run from the kernel's button in the toolbar or Kernel >
@@ -288,11 +249,6 @@ Settings > Remotes.
   down running kernels, so the Mac asks first while any run. To work on
   another machine's own notebooks, connect it instead
   ([Connected machines](#connected-machines)).
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where changing where kernels run restarts the
-  > server without waiting for unsaved notebook edits to save.
 
   When changing where kernels run restarts the server (from Settings ›
   Kernels, Settings › Remotes, or the toolbar's kernel picker), the app
@@ -308,13 +264,8 @@ Settings > Remotes.
   end with a line that says so — "workmbp isn't answering: …" — and Where
   Kernels Run shows it under the picker: in Settings > Kernels on the
   Mac, and in Settings > Remotes on the iPad and iPhone. A server that
-  has not checked the remote yet says nothing.
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release. Needs Ganymede v0.18.0 or later (ganymede#969) on
-  > the server; Mac, iPad and iPhone apps built from `main` embed a newer
-  > Ganymede and pass the remote's title as `gateway_name`.
+  has not checked the remote yet says nothing. Needs Ganymede v0.18.0
+  or later on the server.
 
 ### Terminals and the kernel log
 
@@ -358,10 +309,6 @@ Inspector. Your choice to show it is kept: it comes back when the tab shows
 a notebook.
 
 ### Status bar
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, which has no status bar under the page.
 
 A slim bar under the page in a Mac notebook window shows the notebook's
 save state on the left — `Saved on This Mac` (or the machine's name),
@@ -422,21 +369,14 @@ characters where its text doesn't fit.
 **Open as Text** opens the file in the editor above (the apps; a browser has
 no editor), and **New Notebook from File** writes a notebook beside the
 file, named for it, with a cell that loads it with `jupyter.sql.load` and
-one that shows its first rows, then opens it. A notebook on a kernel that
-doesn't run in the file's folder can't find the file by name there: the
-kernel in the browser, and the in-app kernel the iPad and iPhone apps use.
-On those, run the notebook on a server's kernel, or load the file another
-way. Open Recent and the Recents list keep to
-notebooks. Renaming or deleting the open data file from the sidebar works as
-for any file, and the page follows the rename or closes it.
-
-> [!NOTE]
-> **Unreleased.** **New Notebook from File** and `jupyter.sql` queries on
-> files relative to the notebook's folder now work on the in-app and
-> browser kernels too (up to the data view's memory caps: 8 MB for CSV and
-> TSV, 16 MB for JSON, 64 MB for Parquet). The page reads the file over the
-> contents API and registers its bytes with DuckDB in the kernel; a file
-> over the cap still needs a server kernel.
+one that shows its first rows, then opens it. **New Notebook from File** and
+`jupyter.sql` queries on files relative to the notebook's folder work on the
+in-app and browser kernels too (up to the data view's memory caps: 8 MB for
+CSV and TSV, 16 MB for JSON, 64 MB for Parquet): the page reads the file
+over the contents API and registers its bytes with DuckDB in the kernel; a
+file over the cap still needs a server kernel. Open Recent and the Recents
+list keep to notebooks. Renaming or deleting the open data file from the
+sidebar works as for any file, and the page follows the rename or closes it.
 
 ### Shortcuts
 
@@ -457,10 +397,6 @@ Each output is a Cell Output with its cell id, kind (stream, result,
 display or error), text, image and JSON, so the next action can take any
 of them; used as text, it is its text. A cell that fails, a missing file
 or a run that outlasts its time limit stops the shortcut with the error.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of Ganymede `main` (HEAD), not in
-> the latest server release: `execution_by` attribution in the room.
 
 Run Notebook and Run Cell name "Ganymede" as the runner in the
 notebook's room (`execution_by`) while its cells run, and the journal
@@ -637,10 +573,6 @@ Ganymede finds no `ganymede` on its PATH.
 
 ### Background server
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 Settings › General › **Keep Ganymede running in the background** registers
 a macOS LaunchAgent (`com.ganymede-server.Ganymede.server`) through
 `SMAppService` that runs the app's bundled `ganymede serve --own-server
@@ -695,10 +627,6 @@ naming the reason.
 
 ### Menu bar
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 The Mac app puts a Ganymede item in the system menu bar so you can check on
 the server and open or quit the app even when no window is open:
 
@@ -749,11 +677,6 @@ while MCP is on and is empty (`""`) while MCP is off (the app's own page
 token is never written to disk). `ganymede mcp` uses the app's server while
 Ganymede runs with MCP on, and a server of its own otherwise.
 
-> [!NOTE]
-> **Unreleased.** Writing the server info file while MCP is off (with an
-> empty token) is available only from a build of `main` (HEAD), not in the
-> latest release, which writes the file only while MCP is on.
-
 The agent keeps the server it found for the
 whole session, so start the agent after Ganymede to work in the app's
 windows. Relative paths start in the agent's folder from `ganymede` 0.11.0
@@ -790,12 +713,6 @@ Ganymede server on this machine has the notebook open. Once the other
 server lets go, the notebook becomes editable again on its own without a
 reload.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where opening a notebook owned by another server
-> leaves editing and Run active even though the server undoes edits and
-> refuses runs.
-
 The Mac app gives its own server your account's full name with each
 notebook it opens, so an agent working there is told who changed a
 cell: `changed by "Thomas"` rather than `by "a person"`. The name goes
@@ -804,11 +721,6 @@ notebook open (such as an agent, or JupyterLab). It also goes to a
 connected machine's notebooks when that machine's setting is on
 ([Connected machines](#connected-machines)), and never to any other
 server. iPad and iPhone send no name.
-
-> [!NOTE]
-> **Unreleased.** The name going to a connected machine's rooms is
-> available only from a build of `main` (HEAD), not in the latest
-> release.
 
 ### Sharing on your tailnet
 
@@ -881,12 +793,6 @@ Settings** is on ([Developer settings](#developer-settings)).
 
 #### Shared `ganymede.toml` settings
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where the Mac app keeps MCP, Tailnet and Spotlight
-> folder settings in its own preferences (`UserDefaults`) instead of
-> `ganymede.toml`.
-
 On the Mac, the app keeps the settings it shares with `ganymede serve`
 in `ganymede.toml` (in Ganymede's config directory, `~/.config/ganymede`
 unless `GANYMEDE_CONFIG_DIR` or `XDG_CONFIG_HOME` is set), updating the
@@ -933,11 +839,6 @@ the feed from GitHub (its release asset host serves the file) and sends nothing 
 notebooks; the download carries your IP address and the app's version,
 as any download does.
 
-> [!NOTE]
-> **Unreleased.** Hourly update checks and the **Bleeding edge** release
-> channel are available only from a build of `main` (HEAD); the latest
-> release checks once a day and updates only to newer releases.
-
 #### Code font
 
 Settings > Appearance sets the code font: notebook cells and text
@@ -973,13 +874,6 @@ keys are kept in the keychain too.
   it safely). Either way, notebooks stay on the device.
 
 ### iPad
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where the iPad sidebar has a plain icon bar with no
-> brand header or inline outline card, the title sits centered over a text
-> status line, Run Cell is a plain toolbar button, and there is no touch
-> tab strip or Split View folding.
 
 - The sidebar, toolbar and key commands are the app's own, as on the
   Mac; the page shows just the notebook. The sidebar is tinted warm cream
@@ -1050,12 +944,6 @@ keys are kept in the keychain too.
   ([#249](https://github.com/tlockney/ganymede-ui/issues/249)).
 
 ### iPhone
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where the iPhone shows a plain subtitle under the
-> file name, no `Notebook | Journal` switcher in the header, and a
-> system bottom toolbar with Interrupt, an Outline menu, and Run Cell.
 
 The first screen lists the notebook folder, with the same long-press
 actions and Running section as the iPad's sidebar, and the terminal,
@@ -1192,11 +1080,6 @@ Terminals and text files cover the screen.
 - In the background iOS may stop the app's server; back in the
   foreground the app restarts it if it stopped answering.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, which only saves open text files on backgrounding
-> and switches places without awaiting notebook saves.
-
 - Unsaved notebook edits save when going to the background and before
   switching between this device and a connected machine (including links
   and Spotlight); if a pre-switch save fails or times out, the app asks
@@ -1242,11 +1125,6 @@ with only SSH stays in Settings for shells.
   a directory on the server, the app falls back to `/` and shows a
   notice saying the start folder wasn't found.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where a machine always opens at the server root
-  > and has no Start folder setting.
-
 - **This Mac's own server.** A remote whose server is this Mac's own
   Ganymede — the app's bundled `ganymede serve`, started by hand or in the
   background — is listed with the machines and wears a "This Mac" badge,
@@ -1277,11 +1155,6 @@ with only SSH stays in Settings for shells.
   address, or an unsigned build. A server on another computer shows no
   notice, and the notice goes away once the server passes and the window
   is upgraded to This Mac.
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where every machine is an ordinary one and its
-  > window has none of the local window's features.
 
 - **A machine's window** (the app's native sidebar and toolbar on the
   Mac, iPad and iPhone alike) has Files, Running and Journals, and the
@@ -1321,11 +1194,6 @@ with only SSH stays in Settings for shells.
   clipboard."). This device's permission ledger and Shortcuts stay its
   own windows': the ledger keeps notebooks by their path on this device.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where a machine's window has no device API and no
-  > setting for one.
-
 - **When a machine stops answering,** its open notebooks turn read-only
   and a banner reads "_machine_ went offline · Reconnecting…". They are
   editable again when it is back. There is no offline editing.
@@ -1333,14 +1201,7 @@ with only SSH stays in Settings for shells.
   kernels on a remote. Those kernels carry that remote's name ("Python 3 ·
   workmbp"), and while it isn't answering the line names the machine whose
   kernels they are too: "m4mini runs kernels on workmbp, which isn't
-  answering".
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release. Needs Ganymede v0.18.0 or later (ganymede#969) on
-  > the machine: this device forwards the machine's answer as it is. A
-  > machine running `ganymede serve` v0.18.0 or later, or a Mac app built
-  > from `main`, has it and passes the remote's title as `gateway_name`.
+  answering". Needs Ganymede v0.18.0 or later on the machine.
 
 - **Notebook Access** works in a machine's window and edits that machine's
   settings: the grant's paths and defaults are the machine's API paths and
@@ -1354,15 +1215,6 @@ with only SSH stays in Settings for shells.
   the sheet says the app needs a newer version. The padlock stays quiet
   either way.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, whose bundled Ganymede predates ganymede#973. It
-  > needs an app built against a `GANYMEDE_REF` after v0.17.0; the machine
-  > needs Ganymede v0.15.0 or later, which serves a notebook's grants
-  > already. Until the app has the first, Notebook Access in a machine's
-  > window opens the sheet, which says it needs a newer version of the
-  > app; with both, the sheet shows and edits the machine's own settings.
-
 - **App links** in a machine's notebook name that machine's files.
   `ganymede://open?path=a/b.ipynb` opens `a/b.ipynb` on the machine, in
   the same window. Other app links there are refused with "This link
@@ -1373,32 +1225,13 @@ with only SSH stays in Settings for shells.
   so an output can't make the notice appear. Web links open in the
   browser, as they always did.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where a `ganymede://` link in a machine's
-  > notebook does nothing.
-
 - **What a machine's window doesn't get.** The Shortcuts bridge and this
   device's permission ledger are for this device's windows only, and the
   device API is off until the machine's setting says otherwise (above).
-  Neither Spotlight,
-  File > Open Recent nor the Recents list in the app's sidebar include a
-  machine's notebooks.
-
-> [!NOTE]
-> **Unreleased.** Your name going to a connected machine's rooms, the
-> setting that turns it off, the agent's Keychain keys in a machine's
-> window, opening a machine's text files in the app's editor, the one
-> Find tab in its sidebar, and terminals in a machine's window (which run
-> on the machine) are available only from a build of `main` (HEAD), not in
-> the latest release, where a machine's window keeps the agent's key in
-> the page's web storage, its text files don't open, its sidebar has
-> Search and Outline, and it has no terminal panel or New Terminal
-> (New Terminal On already works there). The Kernel Log tab is in this
-> device's window only: a machine's kernel runs on the machine, and this
-> Mac's server keeps no log of it. A notebook's window has its title in
-> the toolbar with the kernel's button beside it, where the release's has the
-> whole status line under the title.
+  The Kernel Log tab is in this device's window only: a machine's kernel
+  runs on the machine, and this Mac's server keeps no log of it. Neither
+  Spotlight, File > Open Recent nor the Recents list in the app's sidebar
+  include a machine's notebooks.
 
 On the Mac a machine's window is the app's native window: the same
 sidebar as this Mac's (Files, Find, Running and Journals), toolbar,
@@ -1555,9 +1388,6 @@ TypeScript.
 
 ## Live Markdown preview
 
-> [!NOTE]
-> **Unreleased.**
-
 A Markdown cell can render as you type, the way Obsidian's live preview
 does, in the Mac, iPad and iPhone apps and in the browser. Headings
 (including setext underlines), bold and italic, strikethrough, inline
@@ -1613,11 +1443,6 @@ browser it shows only in the journal view, on a row under the status line.
 Picking the other part switches, keeping your place by cell, and the ways
 above still work.
 
-> [!NOTE]
-> **Unreleased.** The iPhone header strip's **Notebook | Journal**
-> switcher is available only from a build of `main` (HEAD), not in the
-> latest release, where the iPhone app uses the More menu item instead.
-
 - **The header** comes first: the notebook's title (its metadata title, else
   the file name), then its kernel, who started it and when (the first agent
   that wrote a cell, and the earliest time an agent did), and the cell count.
@@ -1646,12 +1471,6 @@ above still work.
   that the server's rooms list names (a server older than 0.14.0
   can't say). When a cell is running, it adds "`<name>` is running cell N",
   naming whoever started the run (`execution_by`, else "Someone").
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of Ganymede `main` (HEAD), not in
-> the latest server release: `execution_by` runner attribution and the
-> `clean_run` cell `fingerprint` checked by the **Ran from a fresh kernel**
-> badge.
 
 - **Writing**: the box at the bottom adds your text as a Markdown cell at
   the end (**Add Note**), or as an `@agent` request (**Ask the agent**),
@@ -1847,14 +1666,10 @@ table named for the file with `_file` after it (and `_2`, `_3` for files of
 one name in different folders), then one `jupyter.sql` cell
 for each statement that ran without an error, in order. The statements read
 files by the paths you typed, relative to the notebook's folder, so a
-TypeScript kernel that runs in the folder reruns the session. The kernel in
-the browser and the in-app kernel on iPad and iPhone can't find files by
-name, as for New Notebook from File.
-
-> [!NOTE]
-> **Unreleased.** Exported console queries that read local files by path
-> now work on the in-app and browser kernels too, up to the same memory
-> caps (8 MB CSV/TSV, 16 MB JSON, 64 MB Parquet).
+TypeScript kernel that runs in the folder reruns the session. Exported
+console queries that read local files by path work on the in-app and
+browser kernels too, up to the same memory caps (8 MB CSV/TSV, 16 MB JSON,
+64 MB Parquet).
 
 ## Publishing a notebook
 

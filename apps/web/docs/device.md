@@ -119,11 +119,6 @@ A machine's notebooks never get this device's permission ledger or
 Shortcuts: the ledger keeps notebooks by their absolute path on this
 device, and a machine's paths aren't this device's.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where a machine's notebook gets no `device` of
-> this one whatever the machine's setting says.
-
 ### In a browser
 
 In a browser, the notebook page answers `connectDevice` itself, with web

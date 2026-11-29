@@ -26,10 +26,6 @@ _A notebook on `ganymede serve` running cdp-kernel's TypeScript kernel: stream, 
 
 _No server required: notebooks in the browser's storage, and the TypeScript kernel running in a Web Worker in the page._
 
-> [!NOTE]
-> **Unreleased.** The screenshots above show `main` (HEAD), not the
-> latest release, v0.17.1.
-
 ## Where notebooks and kernels live
 
 ![Three backends: a Ganymede server with notebooks on disk and kernels as processes; Ganymede with kernels in the page; and this browser, with notebooks in IndexedDB and kernels in Web Workers.](docs/images/backends.svg)
@@ -72,12 +68,6 @@ the kernel waits and a small spinner while it works. Click it to change
 or restart the kernel. Under the title it says "Edited" with
 unsaved changes, or "Locked: changed on disk" while the file changed under
 you; a saved file adds nothing there.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where the system's title has a status line under it
-> with all of it ("Saved on This Mac · Runs on This Mac · TypeScript"),
-> and the toolbar's kernel button beside it reads only the kernel's name.
 
 ## Run
 
@@ -232,11 +222,6 @@ updates as you edit. The Mac app shows the same list in its sidebar's
 Find tab, whose field shows the outline while it is empty and otherwise
 searches the open notebook and the folder.
 
-> [!NOTE]
-> **Unreleased.** The Mac's one Find tab is available only from a build
-> of `main` (HEAD), not in the latest release, where Search and Outline
-> are separate tabs.
-
 A notebook with unsaved edits saves itself every two minutes, when the
 page is hidden, and when you open another file, and the browser asks before a tab with unsaved edits
 closes. A failed save or kernel action shows its error above the notebook.
@@ -244,11 +229,6 @@ In a browser, switching where kernels run in the connect sheet saves the
 open notebook first; if that save fails or the server doesn't answer, the
 switch stops and asks: keep editing, download a copy, or switch without
 saving.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where opening another notebook or console closes the
-> open notebook immediately if its save fails.
 
 Opening another notebook, creating a new notebook, opening examples, or
 opening an in-page DuckDB console uses the same save-then-choice guard
@@ -275,10 +255,6 @@ the notebook never locks. ⌘S asks the server to save at once; if the file
 changed at the same time and its version of a cell won, the save says so.
 If the server deletes the file, the notebook says its edits are no longer
 saved.
-
-> [!NOTE]
-> **Unreleased.** Room recovery copy review is in `main` (HEAD) and not yet in
-> a tagged release.
 
 When a room save fails, the file cannot be written, or a merge conflict drops
 a cell edit, Ganymede keeps a recovery copy on the server and shows **Save needs
@@ -348,11 +324,6 @@ every code cell; the command palette has all four, and on a phone the
 cell's … menu has Collapse Code. A collapsed cell is saved that way in the
 notebook (`metadata.jupyter.source_hidden`, as JupyterLab saves it).
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The chevron's place beside the Run button is new
-> with the cell's margin; in the release it sits left of the prompt.
-
 ### Cells on a phone
 
 In a window narrower than 720px (not the Mac app) — a phone, iPad Split View, a narrow
@@ -376,16 +347,7 @@ longer than 20 lines also offer an **Expand source** button above the code
 to edit in a full-window editor (also available for any code cell via
 **Expand Source** in the cell's … menu and command palette).
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. **Expand source** and **Expand Source** are not in the release.
-
 ### Reading outputs
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The release says **Saved output** where no kernel
-> is attached, whatever the cell has run.
 
 An error output starts with **Execution failed** and its exception
 summary (`ZeroDivisionError: division by zero`), above the traceback; a
@@ -400,10 +362,6 @@ outputs else says what they are and how long the run took, as in "Text ·
 Image · 1.2 s".
 
 ### Running cells and errors
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 Each code cell is a card, and its left margin has a round Run button and
 the cell's execution count. While the cell runs the button counts the
@@ -435,10 +393,6 @@ memory (under 5% available) or the kernel holding over 90% of it, the
 notice says the kernel ran out of memory.
 
 ### Server update notice
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 In the web UI (such as `ganymede ui`), when the connected Ganymede server has
 its opt-in update check enabled (`check_for_updates` or `--check-for-updates`)
@@ -475,19 +429,11 @@ show it.
   dismissed target version in local storage (`ganymede-ui:update-notice`) so
   that release stays hidden until a newer one is reported.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release.
-
 - **Local recovery copies:** while a notebook has unsaved edits, a local
   snapshot is kept in the page's IndexedDB (`ganymede-ui:local-recovery`,
   capped at 10 MB per notebook and 50 MB total across the origin,
   evicting the oldest copies first) and cleared automatically once a
   save succeeds or the edits are discarded.
-
-  > [!NOTE]
-  > **Unreleased.** Local recovery copies in IndexedDB are available
-  > only from a build of `main` (HEAD), not in the latest release.
 
 - **Your name (Mac app):** the Mac app gives its own server your
   account's full name when it opens a notebook, so an agent working in
@@ -495,11 +441,6 @@ show it.
   notebook open there see it too. It goes to no other server, except a
   connected machine's notebooks while that machine's "Show my name"
   setting is on (the default).
-
-  > [!NOTE]
-  > **Unreleased.** Sending the name to a connected machine is
-  > available only from a build of `main` (HEAD), not in the latest
-  > release, which sends it to no other server.
 
 Ganymede's [security page](https://ganymede-server.com/docs/security)
 covers tokens, cookies and cross-origin access on the server side.

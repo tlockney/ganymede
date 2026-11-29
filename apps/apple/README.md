@@ -198,11 +198,6 @@ default it waits for the next release; setting **Release channel** to
 **Bleeding edge** in Settings › General › Updates tracks newer main builds
 automatically ([docs/releasing.md](../docs/releasing.md#main-builds)).
 
-> [!NOTE]
-> **Unreleased.** The **Bleeding edge** release channel and `main-build`
-> update feed are available only from a build of `main` (HEAD), not in the
-> latest release.
-
 To sign and notarize a build yourself, run `scripts/release-app.sh` after
 `bootstrap.sh`, with the variables its header lists; with
 `MACOS_CERTIFICATE_P12` unset it signs with the Developer ID certificate

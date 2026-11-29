@@ -117,10 +117,6 @@ Copy (the controller's `download`) and Switch Without Saving (its
 `discard`, so the pane's teardown doesn't save). Cancel during the save
 drops the switch.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 Closing or replacing a dirty notebook in the page (opening another
 file, creating a new notebook, opening examples, or opening a DuckDB
 console in the page) also awaits its save first (#808): when the save
@@ -418,10 +414,6 @@ the shell. JupyterLab's light and dark `--jp-*` variables follow the
 system setting (`theme.ts`), and `src/styles/jupyter.css` overrides some of
 them so the notebook matches the shell. Restyling through those variables
 works; changing Lumino's layout does not, so the notebook scrolls itself.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 In the web UI, `useServerUpdate` (`src/lib/update-notice.ts`) checks
 `GET /api/update` on non-machine Ganymede server connections and renders
