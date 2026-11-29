@@ -172,7 +172,8 @@ Location is when in use only: the app asks with
 reads `reducedAccuracy` when the person turned precise location off,
 which still lets calls through with coarser fixes. Each `current` and
 `watch` has a Core Location manager of its own; a cancel, `stream.close`
-or the kernel's release stops it. Geocoding (CLGeocoder) needs the
+or the kernel's release stops it. Geocoding uses MapKit
+(`MKGeocodingRequest` and `MKReverseGeocodingRequest`) and needs the
 network but no permission. The app turns the namespace on with
 `DeviceBridge.addLocation()`, and needs
 `NSLocationWhenInUseUsageDescription` in its Info.plist and, on a Mac

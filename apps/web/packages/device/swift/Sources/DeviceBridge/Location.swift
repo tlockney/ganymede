@@ -1,11 +1,12 @@
 import CoreLocation
 import Foundation
+import MapKit
 
-// `device.location` (docs/protocol.md, "Location"): a fix, a stream of
-// fixes, and geocoding, over Core Location. When-in-use authorization
-// only. `current` and `watch` need the location permission (and the
-// ledger's grant); geocoding needs neither. The app turns the namespace on
-// with `DeviceBridge.addLocation()`.
+// `device.location` (docs/protocol.md, "Location"): a fix and a stream of
+// fixes over Core Location, and geocoding over MapKit. When-in-use
+// authorization only. `current` and `watch` need the location permission
+// (and the ledger's grant); geocoding needs neither. The app turns the
+// namespace on with `DeviceBridge.addLocation()`.
 
 /// How close a fix must be, as the cell asked.
 public enum LocationAccuracy: String, Sendable, CaseIterable {
@@ -74,17 +75,44 @@ public protocol LocationProvider: Permission {
     ) -> () -> Void
 }
 
-/// Core Location. Each fix and watch has a manager of its own, so their
-/// accuracies don't mix and stopping one leaves the others running.
+/// Core Location for fixes and watches, and MapKit for geocoding. Each fix
+/// and watch has a manager of its own, so their accuracies don't mix and
+/// stopping one leaves the others running.
 @MainActor
 public final class SystemLocationProvider: NSObject, LocationProvider, CLLocationManagerDelegate {
     /// For the status and the authorization prompt.
     private let manager = CLLocationManager()
     private var waiting: [@MainActor (PermissionStatus) -> Void] = []
     /// One-shot fixes and geocodes in flight, kept until they answer.
-    private var inFlight: [ObjectIdentifier: AnyObject] = [:]
+    /// Keyed by a monotonic id (not `ObjectIdentifier`) so a freed call's
+    /// late callback can never collide with a newer call at the same address.
+    private var nextFlightID: UInt64 = 0
+    private var inFlight: [UInt64: AnyObject] = [:]
+    private let makeGeocode: @MainActor (String) -> GeocodingCall?
+    private let makeReverseGeocode: @MainActor (CLLocation) -> GeocodingCall?
+
+    var inFlightCount: Int { inFlight.count }
+
+    private func track(_ call: AnyObject) -> UInt64 {
+        nextFlightID += 1
+        let id = nextFlightID
+        inFlight[id] = call
+        return id
+    }
 
     override public init() {
+        self.makeGeocode = Self.mapKitGeocode
+        self.makeReverseGeocode = Self.mapKitReverseGeocode
+        super.init()
+        manager.delegate = self
+    }
+
+    init(
+        geocode: @escaping @MainActor (String) -> GeocodingCall?,
+        reverseGeocode: @escaping @MainActor (CLLocation) -> GeocodingCall?
+    ) {
+        self.makeGeocode = geocode
+        self.makeReverseGeocode = reverseGeocode
         super.init()
         manager.delegate = self
     }
@@ -135,15 +163,14 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
 
     public func current(_ accuracy: LocationAccuracy, done: @escaping @MainActor (Result<CLLocation, DeviceCallError>) -> Void) -> () -> Void {
         let fix = OneFix(accuracy)
-        let key = ObjectIdentifier(fix)
-        inFlight[key] = fix
+        let id = track(fix)
         fix.start { [weak self] result in
-            self?.inFlight[key] = nil
+            self?.inFlight[id] = nil
             done(result)
         }
         return { [weak self] in
             fix.stop()
-            self?.inFlight[key] = nil
+            self?.inFlight[id] = nil
         }
     }
 
@@ -154,45 +181,70 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
         Watch(accuracy, update: update, failed: failed)
     }
 
-    // CLGeocoder is deprecated in macOS and iOS 26 in favour of MapKit's
-    // geocoding requests; it still works, and MapKit would add a framework
-    // for two methods. Moving over is #90.
     public func geocode(_ address: String, done: @escaping @MainActor (Result<[GeoPlace], DeviceCallError>) -> Void) -> () -> Void {
-        let geocoder = CLGeocoder()
-        let key = ObjectIdentifier(geocoder)
-        inFlight[key] = geocoder
-        geocoder.geocodeAddressString(address) { [weak self] placemarks, error in
-            MainActor.assumeIsolated {
-                guard self?.inFlight.removeValue(forKey: key) != nil else { return }
-                done(Self.places("location.geocode", placemarks, error))
-            }
-        }
-        return { [weak self] in
-            self?.inFlight[key] = nil
-            geocoder.cancelGeocode()
-        }
+        runGeocode("location.geocode", request: makeGeocode(address), done: done)
     }
 
     public func reverseGeocode(
         latitude: Double, longitude: Double, done: @escaping @MainActor (Result<[GeoPlace], DeviceCallError>) -> Void
     ) -> () -> Void {
-        let geocoder = CLGeocoder()
-        let key = ObjectIdentifier(geocoder)
-        inFlight[key] = geocoder
-        geocoder.reverseGeocodeLocation(CLLocation(latitude: latitude, longitude: longitude)) { [weak self] placemarks, error in
-            MainActor.assumeIsolated {
-                guard self?.inFlight.removeValue(forKey: key) != nil else { return }
-                done(Self.places("location.reverseGeocode", placemarks, error))
-            }
+        let location = CLLocation(latitude: latitude, longitude: longitude)
+        return runGeocode("location.reverseGeocode", request: makeReverseGeocode(location), done: done)
+    }
+
+    private func runGeocode(
+        _ method: String, request: GeocodingCall?,
+        done: @escaping @MainActor (Result<[GeoPlace], DeviceCallError>) -> Void
+    ) -> () -> Void {
+        guard let request else {
+            done(.success([]))
+            return {}
+        }
+        let id = track(request)
+        request.start { [weak self] items, error in
+            guard self?.inFlight.removeValue(forKey: id) != nil else { return }
+            done(Self.places(method, items, error))
         }
         return { [weak self] in
-            self?.inFlight[key] = nil
-            geocoder.cancelGeocode()
+            self?.inFlight[id] = nil
+            request.cancel()
         }
     }
 
-    private static func places(_ method: String, _ placemarks: [CLPlacemark]?, _ error: Error?) -> Result<[GeoPlace], DeviceCallError> {
-        if let placemarks, !placemarks.isEmpty { return .success(placemarks.map(place)) }
+    private static func mapKitGeocode(_ address: String) -> GeocodingCall? {
+        guard let request = MKGeocodingRequest(addressString: address) else { return nil }
+        return GeocodingCall(
+            start: { completion in
+                request.getMapItems { items, error in
+                    completion(items, error)
+                }
+            },
+            cancel: { request.cancel() }
+        )
+    }
+
+    private static func mapKitReverseGeocode(_ location: CLLocation) -> GeocodingCall? {
+        guard let request = MKReverseGeocodingRequest(location: location) else { return nil }
+        return GeocodingCall(
+            start: { completion in
+                request.getMapItems { items, error in
+                    completion(items, error)
+                }
+            },
+            cancel: { request.cancel() }
+        )
+    }
+
+    static func places(_ method: String, _ items: [MKMapItem]?, _ error: Error?) -> Result<[GeoPlace], DeviceCallError> {
+        if let items, !items.isEmpty { return .success(items.map(place)) }
+        if let error = error as? MKError {
+            switch error.code {
+            case .placemarkNotFound: return .success([])
+            case .loadingThrottled: return .failure(DeviceCallError("failed", "\(method): too many requests"))
+            case .serverFailure: return .failure(DeviceCallError("failed", "\(method): no network, or server error"))
+            default: return .failure(DeviceCallError("failed", "\(method): \(error.localizedDescription)"))
+            }
+        }
         if let error = error as? CLError {
             switch error.code {
             case .geocodeFoundNoResult, .geocodeFoundPartialResult: return .success([])
@@ -201,16 +253,98 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
             }
         }
         if let error { return .failure(DeviceCallError("failed", "\(method): \(error.localizedDescription)")) }
-        return .success((placemarks ?? []).map(place))
+        return .success([])
     }
 
-    static func place(_ mark: CLPlacemark) -> GeoPlace {
-        let street = [mark.subThoroughfare, mark.thoroughfare].compactMap { $0 }.joined(separator: " ")
+    private static let addressDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.address.rawValue)
+
+    static func place(_ item: MKMapItem) -> GeoPlace {
+        let reps = item.addressRepresentations
+        let coordinate = item.location.coordinate
+        let hasCoord = CLLocationCoordinate2DIsValid(coordinate)
+        return place(
+            name: item.name,
+            fullAddress: nonEmpty(reps?.fullAddress(includingRegion: true, singleLine: false)) ?? nonEmpty(item.address?.fullAddress),
+            cityName: reps?.cityName,
+            cityWithContext: reps?.cityWithContext(.short),
+            countryName: reps?.regionName,
+            countryCode: reps?.region?.identifier,
+            latitude: hasCoord ? coordinate.latitude : nil,
+            longitude: hasCoord ? coordinate.longitude : nil
+        )
+    }
+
+    static func place(
+        name: String?, fullAddress: String?, cityName: String?, cityWithContext: String?,
+        countryName: String?, countryCode: String?, latitude: Double?, longitude: Double?
+    ) -> GeoPlace {
+        let detected = fullAddress.flatMap(detectAddress)
+        let country = nonEmpty(countryName) ?? nonEmpty(detected?[.country])
+        let detectedCity = nonEmpty(detected?[.city])
+        // MapKit puts state and country names in `cityName` with an empty
+        // `cityWithContext(.short)` when a place has no city; city-states
+        // keep a non-empty `cityWithContext(.short)` and street-level
+        // boroughs still resolve via `detectedCity`. State-only queries and
+        // regions that `cityWithContext(.short)` omits (such as French
+        // administrative regions) leave `region` nil because MapKit's
+        // non-deprecated address APIs don't expose them separately.
+        let repCity = cityWithContext == "" ? nil : nonEmpty(cityName)
+        let city = repCity ?? detectedCity
+        let region = nonEmpty(detected?[.state])
+            ?? regionFromContext(cityWithContext, city: city, detectedCity: detectedCity, country: country)
         return GeoPlace(
-            name: mark.name, street: street.isEmpty ? nil : street, city: mark.locality,
-            region: mark.administrativeArea, postalCode: mark.postalCode, country: mark.country,
-            countryCode: mark.isoCountryCode,
-            latitude: mark.location?.coordinate.latitude, longitude: mark.location?.coordinate.longitude)
+            name: nonEmpty(name),
+            street: detected?[.street].flatMap(singleLine),
+            city: city,
+            region: region,
+            postalCode: nonEmpty(detected?[.zip]),
+            country: country,
+            countryCode: nonEmpty(countryCode),
+            latitude: latitude,
+            longitude: longitude
+        )
+    }
+
+    private static func detectAddress(_ text: String) -> [NSTextCheckingKey: String]? {
+        guard let addressDetector else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return addressDetector.firstMatch(in: text, range: range)?.addressComponents
+    }
+
+    private static func regionFromContext(
+        _ context: String?, city: String?, detectedCity: String?, country: String?
+    ) -> String? {
+        guard let context = nonEmpty(context) else { return nil }
+        var prefixes = [city, detectedCity].compactMap { $0 }
+        // Borough-prefixed city names (for example "Southwark, London")
+        // may omit the borough in `cityWithContext(.short)` ("London, England").
+        if let city, let comma = city.lastIndex(of: ","),
+           let trailing = nonEmpty(String(city[city.index(after: comma)...]))
+        {
+            prefixes.append(trailing)
+        }
+        for prefix in prefixes where context.hasPrefix(prefix) {
+            let tail = context.dropFirst(prefix.count)
+            guard let first = tail.first, first == "," || first.isWhitespace else { continue }
+            let remainder = tail.trimmingCharacters(in: CharacterSet(charactersIn: ",").union(.whitespacesAndNewlines))
+            if !remainder.isEmpty, remainder != country { return remainder }
+        }
+        return nil
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func singleLine(_ value: String) -> String? {
+        let parts = value
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     /// Why a fix failed, for the cell.
@@ -220,6 +354,40 @@ public final class SystemLocationProvider: NSObject, LocationProvider, CLLocatio
         case .locationUnknown: DeviceCallError("failed", "\(method): the device couldn't find where it is")
         default: DeviceCallError("failed", "\(method): \(error.localizedDescription)")
         }
+    }
+}
+
+/// An in-flight MapKit geocoding request, wrapped so `geocode` and
+/// `reverseGeocode` share one path and tests can drive completions and
+/// cancels without touching the network. Tracks `settled` so cancellation
+/// stays idempotent and still cancels the underlying request even if the
+/// provider has already been deallocated.
+@MainActor
+final class GeocodingCall {
+    private let startRequest: (@escaping @MainActor ([MKMapItem]?, Error?) -> Void) -> Void
+    private let cancelRequest: () -> Void
+    private var settled = false
+
+    init(
+        start: @escaping (@escaping @MainActor ([MKMapItem]?, Error?) -> Void) -> Void,
+        cancel: @escaping () -> Void
+    ) {
+        self.startRequest = start
+        self.cancelRequest = cancel
+    }
+
+    func start(_ done: @escaping @MainActor ([MKMapItem]?, Error?) -> Void) {
+        startRequest { [weak self] items, error in
+            guard let self, !self.settled else { return }
+            self.settled = true
+            done(items, error)
+        }
+    }
+
+    func cancel() {
+        guard !settled else { return }
+        settled = true
+        cancelRequest()
     }
 }
 
@@ -315,7 +483,7 @@ private final class Watch: NSObject, CLLocationManagerDelegate, StreamSource {
 extension DeviceBridge {
     /// Turns on `device.location`: `hello` lists the trio and
     /// `location.current`, `watch`, `geocode` and `reverseGeocode`.
-    /// `provider` is Core Location by default. The app needs
+    /// `provider` is Core Location and MapKit by default. The app needs
     /// `NSLocationWhenInUseUsageDescription` in its Info.plist, and on the
     /// Mac with the hardened runtime, the location entitlement.
     public func addLocation(_ provider: LocationProvider? = nil) {
