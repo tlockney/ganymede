@@ -462,4 +462,16 @@ final class ShareNotebooksTests: XCTestCase {
         XCTAssertNil(AppGroup.id)
         XCTAssertNil(AppGroup.ledgerStore())
     }
+
+    /// #1014: `ShareBridge.make` registers `device.maps` for headless Share Sheet
+    /// runs on both macOS and iOS/iPadOS without requiring a ledger grant.
+    @MainActor
+    func testShareBridgeExposesMapsForHeadlessRuns() {
+        let bridge = ShareBridge.make(ledgerStore: MemoryLedgerStore())
+        let headless = bridge.engineDevice(headless: true)
+        for method in ["maps.search", "maps.directions", "maps.travelTime"] {
+            XCTAssertTrue(bridge.capabilities.contains(method), "ShareBridge should expose \(method)")
+            XCTAssertTrue(headless.allows(method), "ShareBridge headless engine should allow \(method)")
+        }
+    }
 }

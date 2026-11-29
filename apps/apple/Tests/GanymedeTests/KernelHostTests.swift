@@ -1053,6 +1053,33 @@ final class KernelHostTests: XCTestCase {
         let (deleted, _) = try await request(server, "DELETE", "/api/kernels/\(id)")
         XCTAssertEqual(deleted, 204)
     }
+
+    /// #1014: `KernelHost.systemBridge` wires `device.maps` for on-device and
+    /// headless runs, while `deviceRemote` leaves `maps.*` out and refuses it.
+    @MainActor
+    func testSystemBridgeExposesMapsAndRemoteExcludesIt() throws {
+        let bridge = KernelHost.systemBridge(folders: FolderGrants(store: MemoryFolderStore()))
+        for method in ["maps.search", "maps.directions", "maps.travelTime"] {
+            XCTAssertTrue(bridge.capabilities.contains(method), "systemBridge should expose \(method)")
+        }
+
+        let headless = bridge.engineDevice(headless: true)
+        for method in ["maps.search", "maps.directions", "maps.travelTime"] {
+            XCTAssertTrue(headless.allows(method), "headless engine should allow \(method)")
+        }
+
+        var remoteHello: [String: Any]?
+        bridge.respondRemote(to: ["owner": 1, "method": "hello", "params": [:]]) { remoteHello = $0 }
+        let remoteCaps = try XCTUnwrap((remoteHello?["result"] as? [String: Any])?["capabilities"] as? [String])
+        for method in ["maps.search", "maps.directions", "maps.travelTime"] {
+            XCTAssertFalse(remoteCaps.contains(method), "deviceRemote must not list \(method)")
+        }
+
+        var remoteCall: [String: Any]?
+        bridge.respondRemote(to: ["id": 1, "owner": 1, "method": "maps.search", "params": ["query": "coffee"]]) { remoteCall = $0 }
+        let error = try XCTUnwrap(remoteCall?["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "unavailable")
+    }
 }
 
 /// A system permission that is already granted.

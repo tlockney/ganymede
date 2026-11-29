@@ -86,6 +86,9 @@ such API.
 | [`device.location.watch(options?)`](#device-location-watch-options) | Fixes as the device moves, for `for await`, until the loop ends or the cell is interrupted. |
 | [`device.location.geocode(address, options?)`](#device-location-geocode-address-options) | The places an address may be. |
 | [`device.location.reverseGeocode(position, options?)`](#device-location-reversegeocode-position-options) | What is at a position, such as a fix from `current()`. |
+| [`device.maps.search(query, options?)`](#device-maps-search-query-options) | Searches for places matching a natural-language query. |
+| [`device.maps.directions(from, to, options?)`](#device-maps-directions-from-to-options) | Calculates routes between two coordinates. |
+| [`device.maps.travelTime(from, to, options?)`](#device-maps-traveltime-from-to-options) | Estimates travel time and distance between two coordinates. |
 | [`device.motion.authorizationStatus(options?)`](#device-motion-authorizationstatus-options) | Reads the permission's status, without asking. |
 | [`device.motion.isAuthorized(options?)`](#device-motion-isauthorized-options) | Whether the permission is granted, without asking. |
 | [`device.motion.requestAuthorization(options?)`](#device-motion-requestauthorization-options) | Asks the person when they haven't been asked (the app's prompt for this notebook, then the system's where there is one), and resolves with the status after it; otherwise resolves with the status as it is. |
@@ -382,6 +385,7 @@ if (page) await device.output({ text: `Summary of ${page}: ...` });
 | `sound` | `Sound` | Sound playback: see `Sound`. |
 | `notifications` | `Notifications` | Local notifications after a delay: see `Notifications`. |
 | `location` | `DeviceLocation` | Where the device is, and geocoding: see `DeviceLocation`. |
+| `maps` | `Maps` | Local place search, directions and travel time over MapKit: see `Maps`. |
 | `motion` | `DeviceMotion` | The motion sensors, on iPad and iPhone: see `DeviceMotion`. |
 | `contacts` | `Contacts` | The person's contacts: see `Contacts`. |
 | `camera` | `Camera` | The system camera: see `Camera`. |
@@ -1395,6 +1399,116 @@ Needs the network, not the location permission.
 ```ts
 const [here] = await device.location.reverseGeocode(await device.location.current());
 console.log(here?.city);
+```
+
+## `device.maps`
+
+Local place search, directions and travel-time estimates over Apple
+MapKit, on the Mac, iPad and iPhone. Needs the network, not location
+permission: queries never read the device's own position unless the
+cell passes coordinates explicitly. Works in headless runs too.
+
+### `device.maps.search(query, options?)`
+
+```ts
+search(query: string, options?: MapSearchOptions): Promise<MapPlace[]>;
+```
+
+Searches for places matching a natural-language query.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `query` | `string` | yes | A place name, category or address, as a person would type in Apple Maps. |
+| `options` | `MapSearchOptions` | no | `near` to bias around a coordinate and radius, `limit` (1 to 50; 25 by default), and the call's `signal`. Cancel stops the search and rejects `cancelled`. |
+
+**Returns** `Promise<MapPlace[]>`: Matching places ordered by relevance, or `[]` when none match.
+
+**Throws** `DeviceError`: `failed` when `query` is empty, `near` or `limit` is out of range, or Apple Maps can't be reached.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+MapKit local search. Needs the network, not location permission; never reads the device's location unless coordinates are passed.
+
+```ts
+const cafes = await device.maps.search("coffee", {
+  near: { latitude: 45.5231, longitude: -122.6765, radiusMeters: 2000 },
+  limit: 5,
+});
+for (const place of cafes) console.log(place.name, place.address);
+```
+
+### `device.maps.directions(from, to, options?)`
+
+```ts
+directions(from: MapCoordinate, to: MapCoordinate, options?: MapDirectionsOptions): Promise<MapRoute[]>;
+```
+
+Calculates routes between two coordinates.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | `MapCoordinate` | yes | Starting coordinate (`latitude` and `longitude`). |
+| `to` | `MapCoordinate` | yes | Destination coordinate (`latitude` and `longitude`). |
+| `options` | `MapDirectionsOptions` | no | `transport` (`"driving"` by default, `"walking"` or `"transit"`), `alternatives` (`false` by default), and the call's `signal`. Cancel stops the calculation and rejects `cancelled`. |
+
+**Returns** `Promise<MapRoute[]>`: One or more routes with distances, travel times, advisories and turn-by-turn steps.
+
+**Throws** `DeviceError`: `failed` when coordinates or options aren't valid, no route can be found, or Apple Maps can't be reached.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+MapKit route calculation. Needs the network, not location permission; transit is generally supported only by `travelTime()`.
+
+```ts
+const [route] = await device.maps.directions(
+  { latitude: 45.5231, longitude: -122.6765 },
+  { latitude: 45.5898, longitude: -122.5951 },
+  { transport: "driving" },
+);
+if (route) console.log(route.name, `${(route.distanceMeters / 1000).toFixed(1)} km`);
+```
+
+### `device.maps.travelTime(from, to, options?)`
+
+```ts
+travelTime(from: MapCoordinate, to: MapCoordinate, options?: MapTravelTimeOptions): Promise<MapTravelTime>;
+```
+
+Estimates travel time and distance between two coordinates.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | `MapCoordinate` | yes | Starting coordinate (`latitude` and `longitude`). |
+| `to` | `MapCoordinate` | yes | Destination coordinate (`latitude` and `longitude`). |
+| `options` | `MapTravelTimeOptions` | no | `transport` (`"driving"` by default, `"walking"` or `"transit"`), and the call's `signal`. Cancel stops the calculation and rejects `cancelled`. |
+
+**Returns** `Promise<MapTravelTime>`: Travel time in seconds, distance in metres, mode of travel and expected arrival timestamp.
+
+**Throws** `DeviceError`: `failed` when coordinates or `transport` aren't valid, no route can be found, or Apple Maps can't be reached.
+
+**Availability**
+
+| In the app | Permission | Remote kernel | Browser |
+| --- | --- | --- | --- |
+| yes | none | no | no |
+
+MapKit ETA calculation. Needs the network, not location permission.
+
+```ts
+const eta = await device.maps.travelTime(
+  { latitude: 45.5231, longitude: -122.6765 },
+  { latitude: 45.5898, longitude: -122.5951 },
+  { transport: "transit" },
+);
+console.log(Math.round(eta.expectedTravelTimeSeconds / 60), "min");
 ```
 
 ## `device.motion`
@@ -3625,6 +3739,102 @@ A place a geocode found. Every part is there only when known.
 | `countryCode` | `string` | no | ISO 3166-1 alpha-2, such as "US". |
 | `latitude` | `number` | no | Degrees north of the equator. |
 | `longitude` | `number` | no | Degrees east of Greenwich. |
+
+### `MapCoordinate`
+
+A coordinate on the globe, in degrees.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `latitude` | `number` | yes | Degrees north of the equator (-90 to 90). |
+| `longitude` | `number` | yes | Degrees east of Greenwich (-180 to 180). |
+
+### `MapTransport`
+
+Mode of travel for `device.maps.directions` and `device.maps.travelTime`.
+
+```ts
+export type MapTransport = "driving" | "walking" | "transit";
+```
+
+### `MapSearchOptions`
+
+Options for `device.maps.search`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `near` | `{ latitude: number; longitude: number; radiusMeters?: number }` | no | Center and optional radius in metres (more than 0; 10,000 by default, capped at 500,000) to bias results around. |
+| `limit` | `number` | no | Maximum number of places to return (1 to 50; 25 by default). |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `MapPlace`
+
+A place found by `device.maps.search`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | no | The place's name, when known. |
+| `latitude` | `number` | yes | Degrees north of the equator. |
+| `longitude` | `number` | yes | Degrees east of Greenwich. |
+| `address` | `string` | no | Formatted street address, when known. |
+| `phone` | `string` | no | Phone number, when known. |
+| `url` | `string` | no | Web address, when known. |
+| `category` | `string` | no | MapKit point-of-interest category identifier, when known. |
+
+### `MapDirectionsOptions`
+
+Options for `device.maps.directions`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `transport` | `MapTransport` | no | Mode of travel: `"driving"` (the default), `"walking"` or `"transit"`. MapKit generally supports `"transit"` only for `travelTime()`. |
+| `alternatives` | `boolean` | no | Whether to ask MapKit for alternate routes; `false` by default. |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `MapRouteStep`
+
+One turn-by-turn step along a `MapRoute`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `instructions` | `string` | yes | Spoken or written instruction for this step. |
+| `distanceMeters` | `number` | yes | Distance covered by this step, in metres. |
+
+### `MapRoute`
+
+A route returned by `device.maps.directions`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Short name for the route, such as a highway or main street. |
+| `distanceMeters` | `number` | yes | Total distance of the route, in metres. |
+| `expectedTravelTimeSeconds` | `number` | yes | Estimated travel time, in seconds. |
+| `transport` | `MapTransport` | yes | Mode of travel for this route. |
+| `advisories` | `string[]` | yes | Advisory notices for the route, such as tolls or seasonal closures. |
+| `steps` | `MapRouteStep[]` | yes | Turn-by-turn steps along the route. |
+
+### `MapTravelTimeOptions`
+
+Options for `device.maps.travelTime`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `transport` | `MapTransport` | no | Mode of travel: `"driving"` (the default), `"walking"` or `"transit"`. |
+
+It also takes [`CallOptions`](#calloptions)'s properties.
+
+### `MapTravelTime`
+
+A travel-time estimate from `device.maps.travelTime`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `expectedTravelTimeSeconds` | `number` | yes | Estimated travel time, in seconds. |
+| `distanceMeters` | `number` | yes | Estimated route distance, in metres. |
+| `expectedArrivalDate` | `string` | no | Expected arrival time as an ISO 8601 timestamp, when known. |
+| `transport` | `MapTransport` | yes | Mode of travel used for the estimate. |
 
 ### `MotionWatchOptions`
 
