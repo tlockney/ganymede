@@ -41,9 +41,9 @@ findings and the review's text and scores each `caught`, `partly` or
 | `findings` | `{summary, severity (Medium or High), class (A to I), source}`; empty for `clean` |
 | `notes` | Anything that explains the choice of head or base |
 
-The set today: 10 `known`, 8 `missed`, 5 `clean`. `ganymede-827` and
-`ganymede-827-copy-test` (Gaps entries 17 and 18) were added after the
-baseline ran and are not in its numbers. For a `missed` case the
+The set today: 10 `known`, 11 `missed`, 5 `clean`. The five `ganymede-827*`
+cases (Gaps entries 17 to 21) were added after the baseline ran and are not
+in its numbers. For a `missed` case the
 head is the one the passing review was posted on, except where the code
 carrying the finding came in a later commit (the notes say so).
 
@@ -150,7 +150,7 @@ that don't prove the claim) lose the most. The reviewer reads the issue
 through a stand-in `issue_read` tool, scoped to the case's issue. The judge
 is a model: read a few reviews and verdicts by hand after each prompt
 change (`reviews/<case>-<run>.md`, `results.json`) before trusting a
-small difference. With 20 findings and two runs, a swing of a few
+small difference. With 25 findings and two runs, a swing of a few
 points is noise.
 
 ## Measures

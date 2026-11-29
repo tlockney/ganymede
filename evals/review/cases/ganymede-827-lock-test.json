@@ -1,0 +1,19 @@
+{
+  "id": "ganymede-827-lock-test",
+  "repo": "tlockney/ganymede",
+  "pr": 827,
+  "issue": 767,
+  "base": "bd2dabb8203938cd63cfe86966a2b7d1b3191941",
+  "head": "61f91d63977bdc64adde7c7d7e44bc30ac03aa6b",
+  "branch": "claude/project-thread-6yjitj-ganymede-767",
+  "kind": "missed",
+  "findings": [
+    {
+      "summary": "The tree read lock (`begin_write`) added to `Stamping::rewrite` (stamping.rs:257) and `Stamping::copy` (stamping.rs:312) has no test that fails without it: removing either line leaves every test passing, so a rename could race an in-flight save or copy and drop its restamp. Both rename-wait tests (`a_rename_waits_for_a_save_of_the_path` and `a_rename_of_a_directory_waits_for_saves_under_it`) take `collab.stamps.begin_write()` by hand in place of the real `save` or `copy`, proving only the rename side.",
+      "severity": "Medium",
+      "class": "E",
+      "source": "https://github.com/tlockney/ganymede/pull/827 (GitHub review 5908090814 of 61f91d6, Review: changes needed; Gaps entry 19)"
+    }
+  ],
+  "notes": "Added after the first baseline ran, so not in its numbers. Same PR as ganymede-827, after the fixes for review 5907911594 and a merge of main. Base is main at bd2dabb, which the branch merged at 61f91d6."
+}
