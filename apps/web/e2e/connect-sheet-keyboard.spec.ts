@@ -16,10 +16,13 @@ test('connects to this browser and opens a notebook by keyboard only', async ({ 
   await expect(page.getByRole('button', { name: 'Try a Notebook' })).toBeVisible();
   await expect(dialog).toHaveCount(0);
   const startConnect = page.getByRole('button', { name: 'Connect to a Server…' });
-  await tabTo(page, page.getByRole('button', { name: 'Try a Notebook' }));
-  await page.keyboard.press('Tab');
+  // Outside the modal dialog, reuse the key that reached the start screen's
+  // buttons (`Alt+Tab` on macOS WebKit when Full Keyboard Access is off).
+  // Inside `ConnectSheet`, `useModalFocus` handles plain `Tab`/`Shift+Tab`.
+  const tab = await tabTo(page, page.getByRole('button', { name: 'Try a Notebook' }));
+  await page.keyboard.press(tab);
   await expect(page.getByRole('button', { name: 'Open a Notebook…' })).toBeFocused();
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(tab);
   await expect(startConnect).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(dialog).toBeVisible();

@@ -95,6 +95,7 @@ const projects: Project[] = useWebkit
 // starts. Build first: `npm run build && npm run e2e`.
 export default defineConfig({
   testDir: 'e2e',
+  testMatch: '**/*.spec.ts',
   outputDir: 'test-results',
   globalSetup: './e2e/global-setup.ts',
   // One Ganymede and one folder for the whole run; the tests share them.
