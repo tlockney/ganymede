@@ -200,8 +200,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
         // Open Notebook Access sheet on the machine (#868).
-        let accessItem = app.menuBars.menuBarItems["File"].menuItems["Notebook Access…"]
-        if waitUntil(timeout: 10, condition: { accessItem.isEnabled }) {
+        let accessItem = app.menuBars.menuBarItems["Kernel"].menuItems["Notebook Access…"]
+        if waitUntil(timeout: 10, condition: { accessItem.exists && accessItem.isEnabled }) {
+            app.menuBars.menuBarItems["Kernel"].click()
+            waitFor(accessItem, timeout: 5)
             accessItem.click()
             let doneBtn = app.sheets.buttons.matching(NSPredicate(format: "title IN {'Done', 'Save', 'Cancel', 'OK'}")).firstMatch
             if doneBtn.waitForExistence(timeout: 5) {

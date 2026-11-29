@@ -175,10 +175,10 @@ class GanymedeUITestCase: XCTestCase {
     #if os(macOS)
     func setSidebarVisible(_ visible: Bool) {
         let sidebar = element("navigator-sidebar")
-        let isVisible = sidebar.exists && sidebar.frame.width > 50
+        let isVisible = sidebar.exists
         guard isVisible != visible else { return }
-        // NavigationSplitView's toolbar button keeps label "Hide Sidebar" even
-        // when collapsed on macOS 26, so check `navigator-sidebar` before toggling (#919).
+        // On macOS 26, NavigationSplitView's toolbar button keeps label "Hide Sidebar"
+        // even when collapsed, and reading `.frame` while hiding can race disappearance (#919).
         let toggle = app.toolbars.buttons.matching(
             NSPredicate(format: "label == 'Hide Sidebar' OR label == 'Show Sidebar'")
         ).firstMatch
@@ -192,9 +192,10 @@ class GanymedeUITestCase: XCTestCase {
                 item.click()
             }
         }
-        waitUntil(timeout: 5) {
-            let nowVisible = sidebar.exists && sidebar.frame.width > 50
-            return nowVisible == visible
+        if visible {
+            waitFor(sidebar, timeout: 5)
+        } else {
+            waitForDisappear(sidebar, timeout: 5)
         }
     }
     #endif

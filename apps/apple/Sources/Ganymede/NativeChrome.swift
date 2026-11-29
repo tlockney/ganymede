@@ -1133,17 +1133,13 @@ private final class KernelPopoverModel {
     var header: HeaderStatus?
 }
 
-private final class KeyablePopoverPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-}
-
-/// Hosts `KernelPopover` in a borderless child `NSPanel` so it stays open
-/// across toolbar status changes and appears in `NSApp.accessibilityWindows()`
-/// across all macOS releases (#892, #919).
+/// Hosts `KernelPopover` in an `NSPopover` owned by `KernelPicker` so it stays
+/// open across toolbar status changes, uses native popover presentation, and
+/// avoids `.nonactivatingPanel` event-loop stalls under UI testing (#892, #919).
 @MainActor
-private final class KernelPopoverPresenter {
+private final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
     weak var anchorView: NSView?
-    private var panel: KeyablePopoverPanel?
+    private var popover: NSPopover?
     private var monitor: Any?
     private var closeObserver: NSObjectProtocol?
     private var onClose: (() -> Void)?
@@ -1160,32 +1156,16 @@ private final class KernelPopoverPresenter {
 
         let hostingController = NSHostingController(rootView: root)
         hostingController.sizingOptions = .preferredContentSize
-        let size = hostingController.view.fittingSize
-        let width = max(260, size.width)
-        let height = max(120, size.height)
 
-        let anchorRect = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-        let visible = (parent.screen ?? NSScreen.main)?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
-        let originX = min(max(anchorRect.midX - width / 2, visible.minX + 8), visible.maxX - width - 8)
-        let originY = max(anchorRect.minY - height - 6, visible.minY + 8)
+        let popover = NSPopover()
+        popover.behavior = .applicationDefined
+        popover.animates = !UITestHarness.isActive
+        popover.delegate = self
+        popover.contentViewController = hostingController
+        self.popover = popover
 
-        let panel = KeyablePopoverPanel(
-            contentRect: NSRect(x: originX, y: originY, width: width, height: height),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.isMovable = false
-        panel.isReleasedWhenClosed = false
-        panel.contentViewController = hostingController
-        self.panel = panel
-
-        parent.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
+        let edge: NSRectEdge = anchor.isFlipped ? .maxY : .minY
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
 
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
@@ -1197,13 +1177,14 @@ private final class KernelPopoverPresenter {
 
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self, let panel = self.panel else { return event }
+                guard let self, let popover = self.popover, popover.isShown else { return event }
                 if event.type == .keyDown, event.keyCode == 53 {
                     self.close()
                     return nil
                 }
                 if event.type == .leftMouseDown || event.type == .rightMouseDown {
-                    if event.window === panel {
+                    if let popWindow = popover.contentViewController?.view.window,
+                       event.window === popWindow {
                         return event
                     }
                     if let anchor = self.anchorView, event.window === anchor.window {
@@ -1220,6 +1201,23 @@ private final class KernelPopoverPresenter {
     }
 
     func close() {
+        let current = popover
+        cleanup()
+        if let current {
+            if current.isShown {
+                current.close()
+            }
+            current.contentViewController = nil
+        }
+    }
+
+    nonisolated func popoverDidClose(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            cleanup()
+        }
+    }
+
+    private func cleanup() {
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
@@ -1228,13 +1226,7 @@ private final class KernelPopoverPresenter {
             NotificationCenter.default.removeObserver(closeObserver)
             self.closeObserver = nil
         }
-        if let panel {
-            panel.parent?.removeChildWindow(panel)
-            panel.contentViewController = nil
-            panel.orderOut(nil)
-            panel.close()
-            self.panel = nil
-        }
+        popover = nil
         let callback = onClose
         onClose = nil
         callback?()
@@ -1281,11 +1273,6 @@ private struct KernelPopoverHost: View {
                 )
             }
         }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color.primary.opacity(0.12))
-        )
     }
 }
 

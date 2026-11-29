@@ -256,6 +256,11 @@ enum UITestHarness {
         domainName: String? = Bundle.main.bundleIdentifier,
         fm: FileManager = .default
     ) {
+        if let domainName, domainName == Bundle.main.bundleIdentifier {
+            for key in standard.dictionaryRepresentation().keys where isTransientWindowStateKey(key) {
+                standard.removeObject(forKey: key)
+            }
+        }
         if let domainName, var domain = standard.persistentDomain(forName: domainName) {
             let staleKeys = domain.keys.filter(isTransientWindowStateKey)
             if !staleKeys.isEmpty {
@@ -265,6 +270,7 @@ enum UITestHarness {
                 standard.setPersistentDomain(domain, forName: domainName)
             }
         }
+        standard.synchronize()
         if let domainName,
            domainName == Bundle.main.bundleIdentifier,
            let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first {

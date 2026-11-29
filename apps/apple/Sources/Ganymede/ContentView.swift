@@ -44,6 +44,8 @@ struct ContentView: View {
     /// The area filling the window, if any (#250). Not kept across
     /// launches: a window comes back with its usual layout.
     @State private var layout = WindowLayout()
+    /// Whether a fresh `-UITesting` window has already enforced its default split layout.
+    @State private var didEnsureUITestLayout = false
     /// Whether the bottom status bar shows, kept across launches (#882).
     @AppStorage(StatusBarContent.shownKey, store: UITestHarness.defaults) private var statusBarShown = true
     /// A newer release, once a check found it (#411).
@@ -462,6 +464,14 @@ struct ContentView: View {
                 window.center()
             }
         }
+        if UITestHarness.shouldSkipTabRestore, !didEnsureUITestLayout {
+            didEnsureUITestLayout = true
+            window.isRestorable = false
+            ensureUITestSidebarOpen(in: window)
+            DispatchQueue.main.async {
+                ensureUITestSidebarOpen(in: window)
+            }
+        }
         noteWindow(window)
         // A page already running when the window arrives gets its dot.
         WorkspaceTabs.markBusy(window, activePage?.page.state.isBusy ?? false)
@@ -470,6 +480,33 @@ struct ContentView: View {
         if let front = model.openRequests.front, front == target {
             DispatchQueue.main.async { bringForward(window) }
         }
+    }
+
+    private func ensureUITestSidebarOpen(in window: NSWindow) {
+        sidebarShown = true
+        inspectorShown = false
+        panelShown = false
+        guard let rootView = window.contentView?.superview ?? window.contentView,
+              let splitView = firstSidebarSplitView(in: rootView),
+              splitView.arrangedSubviews.count >= 2,
+              let sidebarPane = splitView.arrangedSubviews.first,
+              splitView.isSubviewCollapsed(sidebarPane) || sidebarPane.frame.width < 50
+        else { return }
+        splitView.setPosition(240, ofDividerAt: 0)
+    }
+
+    private func firstSidebarSplitView(in view: NSView) -> NSSplitView? {
+        if let splitView = view as? NSSplitView,
+           splitView.identifier?.rawValue.contains("SidebarNavigationSplitView") == true
+            || splitView.isVertical {
+            return splitView
+        }
+        for subview in view.subviews {
+            if let found = firstSidebarSplitView(in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 
     /// `macWindow` with the bottom panel and the keyboard kept in step.
