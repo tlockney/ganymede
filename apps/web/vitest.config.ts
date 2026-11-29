@@ -2,13 +2,21 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { kernelModules } from './scripts/kernel-modules.ts';
 import { kernelTypescript } from './scripts/kernel-typescript.ts';
+import { pyodideAssets } from './scripts/pyodide-assets.ts';
 import { referenceDocs } from './scripts/reference-docs.ts';
 import { sqlPreload } from './scripts/sql-preload.ts';
 
 // Unit tests for the app in src/ and the agent package. Separate from
 // vite.config.ts so the PWA and build plugins stay out of the test run.
 export default defineConfig({
-  plugins: [react(), kernelModules(), kernelTypescript(), referenceDocs(), sqlPreload()],
+  plugins: [
+    react(),
+    kernelModules(),
+    kernelTypescript(),
+    pyodideAssets(),
+    referenceDocs(),
+    sqlPreload(),
+  ],
   // One React, as in vite.config.ts.
   resolve: {
     dedupe: ['react', 'react-dom'],
@@ -26,8 +34,9 @@ export default defineConfig({
     unstubGlobals: true,
     // @jupyter/web-components 0.17 is an ES module package whose icon
     // component imports `./icon.styles` with no extension, which Node
-    // refuses to load. Inlined, Vite resolves it, as it does in the build.
-    server: { deps: { inline: ['@jupyter/web-components'] } },
+    // refuses to load. @jupyterlite/pyodide-kernel imports extensionless
+    // `./_pypi` (intercepted by pyodideAssets()). Inlined, Vite resolves both.
+    server: { deps: { inline: ['@jupyter/web-components', '@jupyterlite/pyodide-kernel'] } },
     // JupyterLab's theme variables are imported with `?inline`; process
     // them so the theme test sees the real stylesheets.
     css: { include: [/theme-(light|dark)-extension/] },

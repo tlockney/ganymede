@@ -377,12 +377,14 @@ describe('connect: browser', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it('offers cdp-kernel first, and the JavaScript Web Worker kernel', () => {
+  it('offers cdp-kernel first, plus the JavaScript and Python (Pyodide) kernels', () => {
     const specs = services.kernelspecs.specs;
     // JupyterLite's default is the first name in order.
     expect(specs?.default).toBe('cdp-browser');
     expect(specs?.kernelspecs['cdp-browser']?.display_name).toBe('TypeScript (cdp-kernel)');
     expect(specs?.kernelspecs.javascript?.display_name).toBe('JavaScript (Web Worker)');
+    expect(specs?.kernelspecs.python?.display_name).toBe('Python (Pyodide)');
+    expect(specs?.kernelspecs.python?.language).toBe('python');
   });
 
   it('stores notebooks in browser storage', async () => {
