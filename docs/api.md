@@ -264,7 +264,7 @@ folder grant) has to forget them when something else replaces the file,
 and keep them when the server writes it. `/api/events/subscribe` carries
 one event per write the server makes, so a client of a `ganymede serve`
 hears what an app embedding the server hears from its
-[write observer](embedding.md#seeing-the-servers-own-writes):
+[write observer](embedding.md#seeing-the-server-s-own-writes):
 
 ```http
 GET /api/events/subscribe
@@ -287,14 +287,18 @@ schema ignores the event, as JupyterLab's event manager does. The data
 is the write:
 
 - `path`: the file's contents-API path, as the write named it, relative
-  to the server's root and `/`-separated. It is never canonical or
+  to the server's root and `/`-separated (on a multi-root server,
+  `<mount>/<rel>`). It is never canonical or
   absolute, so the event tells a client nothing it could not already
   list.
 - `before` and `after`: the file's `file_stamp`, just before the write
   and just after it, or `null` when it couldn't be read: `before` is
   `null` for a file the write made. To find the file on disk, join `path`
   with the server's `root_dir`, from its `jpserver-<pid>.json` in the
-  Jupyter runtime directory.
+  Jupyter runtime directory (on a multi-root server, `jpserver-<pid>.json`
+  writes `mounts` (`[{"name", "path"}]`) instead of `root_dir`: match the
+  leading `<mount>` segment against `mounts` and join `<rel>` with that
+  mount's `path`).
 
 Reported are the writes a client makes through the contents API — a
 [save](#save-a-notebook), a copy to a named path, a checkpoint restore —
@@ -659,7 +663,8 @@ What `ganymede serve` answers, beyond the examples above:
   `jupyter-server-documents`' `/api/kernels/{id}/execute`, with Ganymede's
   `wait`, room-source and `by` (who runs the cells) extensions
   ([Live editing and document rooms](rooms.md)); `jupyter-resource-usage`'s `/api/metrics/v1`.
-- Ganymede's own: `/api/kernels/{id}/log`, `/api/kernels/{id}/executions`
+- Ganymede's own: `/api/mounts` ([List mounts](#list-mounts)),
+  `/api/kernels/{id}/log`, `/api/kernels/{id}/executions`
   and `/api/executions` ([List recent executions](#list-recent-executions)),
   `/api/notebooks/run`
   ([Run a notebook](#run-a-notebook),

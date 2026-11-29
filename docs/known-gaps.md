@@ -25,8 +25,9 @@ covers problems with the install itself.
 
 - JupyterLab **server extensions**, which are Python, don't run. Prebuilt
   frontend extensions do; see [JupyterLab and VS Code](frontends.md#extensions).
-- Export covers only script and Markdown; HTML, PDF, LaTeX, and slides
-  need nbconvert's Python templates ([Export](frontends.md#export)).
+- Export covers script, Markdown, and Ganymede's self-contained HTML
+  page; nbconvert's Python template exports (custom HTML templates, PDF,
+  LaTeX, and slides) aren't offered ([Export](frontends.md#export)).
 - No JupyterHub single-user mode.
 - **Widgets** work in JupyterLab: `ganymede lab install` adds the
   frontends of `jupyterlab_widgets` and [`anywidget`](https://github.com/manzt/anywidget), so ipywidgets from
@@ -59,9 +60,9 @@ covers problems with the install itself.
 - nbformat 1 and 2 notebooks can't be read. nbformat 3 notebooks are
   upgraded to 4.5 when opened and saved as 4.5, as Jupyter does.
 - A notebook changed on disk while it is open is not reloaded into the
-  frontend, unless JupyterLab opened it through a document room (with the
-  collaboration extensions; see
-  [Live editing and document rooms](rooms.md)).
+  frontend, unless the frontend opened it through a document room
+  (Ganymede's apps do, and JupyterLab does with the collaboration
+  extensions; see [Live editing and document rooms](rooms.md)).
   Other frontends see the change on the next open.
 
 ## The app
@@ -70,8 +71,12 @@ covers problems with the install itself.
   Store. The iPad and iPhone app is on TestFlight for internal testers
   only; anyone else builds it from source. See
   [Ganymede's app](app.md#the-mac-ipad-and-iphone-app).
-- The iPad runs only cdp-kernel's TypeScript kernel on the device; other
-  kernels need a kernel server.
+- The iPad and iPhone run only cdp-kernel's TypeScript kernel on the
+  device; other kernels need a kernel server.
+- Multi-root named mounts are implemented in the server
+  ([Multi-root named mounts](multi-root.md)), but the iPad and iPhone
+  sidebar still lists one open folder at a time
+  ([ganymede-ui#465](https://github.com/tlockney/ganymede-ui/issues/465)).
 
 ## Embedding
 

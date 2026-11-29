@@ -181,7 +181,11 @@ ganymede lab --root-dir ~/notebooks     # JupyterLab, opened in the browser
 ganymede serve --root-dir ~/notebooks   # the same server for VS Code and other clients
 ```
 
-`serve` prints the URL, with its token, as the only line on stdout.
+`serve` prints the URL, with its token, as the only line on stdout. If a
+compatible Ganymede server is already running for that folder, `serve`
+and `ui` attach to it instead (pass `--own-server` to start a dedicated
+server; see
+[Attaching to a running server](reference.md#attaching-to-a-running-server)).
 [JupyterLab and VS Code](frontends.md) covers connecting a frontend and
 installing extensions, and [Ganymede's app](app.md) its own notebook app.
 The server's flags, config file and logging are in

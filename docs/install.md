@@ -293,9 +293,13 @@ else uses them.
 ### Port in use
 
 `ganymede lab` tries port 8888 and moves to the next free port, up to 50
-more, so read the port from the URL it prints. `ganymede serve` does not
-move; it fails with `Address already in use`. Pass `--port` with another
-number, or `--port 0` for any free port.
+more, so read the port from the URL it prints. `ganymede serve` attaches
+to a running Ganymede server that already covers the target folder
+([Attaching to a running server](reference.md#attaching-to-a-running-server));
+when starting a server of its own (or with `--own-server`), it does not
+move ports and fails with `Address already in use` if port 8888 is
+taken. Pass `--port` with another number, or `--port 0` for any free
+port.
 
 ### macOS blocks the binary
 

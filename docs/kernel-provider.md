@@ -6,8 +6,10 @@ local way for a program of the same user to register a kernelspec with a
 running `ganymede serve` and run its kernels itself. It is new surface
 on the server, so this note comes before any code.
 
-**Status: implemented (#983), the reservation of a name for one program
-(#986) included.**
+**Status: implemented (#983), including code-signature name reservations
+(#986) in Ganymede 0.19.0 and the Mac app's provider client in
+ganymede-ui 0.19.0
+([ganymede-ui#951](https://github.com/tlockney/ganymede-ui/pull/951)).**
 
 ## The problem
 

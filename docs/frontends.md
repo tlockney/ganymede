@@ -237,7 +237,7 @@ mime_types = ["text/x-python", "text/x-ipython"]
 | Key | Meaning |
 | --- | --- |
 | `argv` | The command. It must speak LSP on stdin and stdout. Required; empty turns the server off. |
-| `languages`, `mime_types` | What the frontend matches a document against to pick a server. cdp-kernel's notebooks are `text/x.typescript`. |
+| `languages`, `mime_types` | What the frontend matches a document against to pick a server. cdp-kernel's notebooks are `application/typescript` (since cdp-kernel 0.8.0). |
 | `display_name` | Shown in JupyterLab. |
 | `env` | Added to the server's environment. `$VAR` and `${VAR}` are replaced from Ganymede's environment. |
 | `requires_documents_on_disk` | Default `true`: notebooks are written to `.virtual_documents/` under the root dir before the server sees them, for servers that read files themselves. Set `false` for servers that work from memory. |
@@ -268,18 +268,22 @@ go to every editor, follow it until another tab edits, and a request
 from the other tab still being answered may come back against it.
 
 `typescript-language-server` needs TypeScript 5: TypeScript 7 has no
-`tsserver.js`. For TypeScript notebooks on cdp-kernel, completion and
-hover also come from the kernel itself, and `jupyterlab-lsp` 5.3 doesn't
-attach to them yet
-([cdp-kernel#400](https://github.com/tlockney/cdp-kernel/issues/400));
-`.ts` files in the file editor and Python notebooks work. There are no
-language servers on iOS, where an app cannot start processes.
+`tsserver.js`. For TypeScript notebooks on cdp-kernel (0.8.0 and later,
+which reports `application/typescript`), `jupyterlab-lsp` 5.3 attaches
+when `typescript-language-server` is configured, alongside the kernel's
+own completion and hover; `.ts` files in the file editor and Python
+notebooks work too. There are no
+language servers on iOS, where an app cannot start processes, or in
+multi-root mode (`mounts`), where the virtual root `/` has no single
+filesystem path for `.virtual_documents` or `rootUri`
+([Known gaps](known-gaps.md#frontends)).
 
 ## What isn't there
 
 JupyterLab server extensions are Python and are not implemented.
-nbconvert's template exports (HTML, PDF, LaTeX, slides) aren't offered;
-script and Markdown are ([Export](#export)).
+nbconvert's Python template exports (custom HTML templates, PDF, LaTeX,
+slides) aren't offered; script, Markdown, and Ganymede's self-contained
+HTML page are ([Export](#export)).
 
 ## Other clients
 

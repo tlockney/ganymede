@@ -32,11 +32,15 @@ themselves are unchanged: their paths start at the root.
 `ganymede mcp` connects to a server in this order:
 
 1. `--server URL` (with `--token` or `JUPYTER_TOKEN`).
-2. A running `ganymede serve --mcp` whose root holds the current
-   directory (or `--root-dir`), found by its
-   [server info file](reference.md#server-info-file). Edits go through
-   the server's document rooms, so they show live in JupyterLab (with
-   `jupyter-collaboration`) or ganymede-ui while the agent works.
+2. A running `ganymede serve --mcp` (or compatible multi-root server)
+   whose root or active mounts hold the current directory (or
+   `--root-dir`), found by its
+   [server info file](reference.md#server-info-file) after verifying its
+   version matches the CLI's
+   ([Attaching to a running server](reference.md#attaching-to-a-running-server)).
+   Edits go through the server's document rooms, so they show live in
+   JupyterLab (with `jupyter-collaboration`) or ganymede-ui while the
+   agent works.
 3. Otherwise, a server of its own in the same process, on a loopback
    port with a random token, rooted at the current directory. It stops,
    saving open notebooks, when the agent closes the connection.
@@ -78,7 +82,10 @@ A published page, from an agent or from the browser, replaces
 `mcp_token` as it does the server's token.
 
 From ganymede-ui 0.11.0 on, the Mac app writes a server info file
-holding its `mcp_token`, which opens only `/mcp`.
+holding its `mcp_token` while MCP is on (which opens only `/mcp`); from
+0.19.0 on, it writes the file whenever its embedded server runs (with an
+empty token when MCP is off), and when its background server is enabled,
+that `ganymede serve` process writes its own server info file.
 
 `mcp_token` limits the agent only while it can't run code, with
 `mcp_read_only` or `mcp_no_execute`. A cell it runs can read the
@@ -179,7 +186,7 @@ claude plugin update ganymede-journal@ganymede
 Then restart Claude Code, or run `/reload-plugins` in a session. The
 plugin may be newer than the `ganymede` on your `PATH`; parts that need
 a newer `ganymede`, such as the `requests` monitor, stay off until you
-[update it](install.md#8-update-and-uninstall).
+[update it](install.md#_8-update-and-uninstall).
 
 ## Skills over MCP
 
