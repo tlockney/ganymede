@@ -34,13 +34,15 @@ notebooks are in [Examples](docs/examples.md), and
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/apps/mac-dark.png">
-  <img src="docs/images/apps/mac-light.png" width="820" alt="The Ganymede Mac app: a sidebar listing notebooks, a toolbar with run and kernel controls, and a TypeScript notebook on Jupiter's moons with printed orbital periods, computed ratios, and an HTML result.">
+  <img src="docs/images/apps/mac-light.png" width="820" alt="The Ganymede Mac app: a glass sidebar with Files, Find, Running, Recents, and Journals tabs, a toolbar with the notebook title, TypeScript kernel button, Notebook/Journal switch, and orange Run capsule, a custom tab strip, a bottom status bar, and the Fremont Bridge bike-commute journal open.">
 </picture>
 
 ## Features
 
-- Mac, iPad and iPhone apps with the server in-process
-  ([ganymede-ui](docs/app.md)); the Mac app is
+- Mac, iPad and iPhone apps with the server in-process — or an optional
+  background server on the Mac sharing `ganymede.toml` — with custom tabs,
+  a glass sidebar with unified Find, a status bar, and touch-native iPad
+  and iPhone chrome ([ganymede-ui](docs/app.md)); the Mac app is
   [released](https://github.com/tlockney/ganymede-ui/releases/latest),
   the iPad and iPhone apps are on TestFlight.
 - Parameters and named results: `ganymede execute -p NAME=VALUE
