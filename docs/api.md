@@ -295,7 +295,10 @@ is the write:
   and just after it, or `null` when it couldn't be read: `before` is
   `null` for a file the write made. To find the file on disk, join `path`
   with the server's `root_dir`, from its `jpserver-<pid>.json` in the
-  Jupyter runtime directory.
+  Jupyter runtime directory (on a multi-root server, `jpserver-<pid>.json`
+  writes `mounts` (`[{"name", "path"}]`) instead of `root_dir`: match the
+  leading `<mount>` segment against `mounts` and join `<rel>` with that
+  mount's `path`).
 
 Reported are the writes a client makes through the contents API — a
 [save](#save-a-notebook), a copy to a named path, a checkpoint restore —

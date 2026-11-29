@@ -32,7 +32,8 @@ app guide, code primer, and development docs) against `origin/main` after
   direct links to `reference.md#run-copies` and
   `reference.md#under-ganymede-execute`.
 - **`docs/api.md`**: Added `/api/mounts` to `Every route`, noted `<mount>/<rel>`
-  paths under `Hear of a write`, and fixed the VitePress anchor
+  paths and multi-root `mounts` lookup in `jpserver-<pid>.json` under
+  `Hear of a write`, and fixed the VitePress anchor
   `embedding.md#seeing-the-server-s-own-writes`.
 - **`docs/architecture.md`**: Added `ganymede-host` to the crates table,
   updated `Seams` for `RegisteredKernels`, the kernel provider socket, and
@@ -46,7 +47,9 @@ app guide, code primer, and development docs) against `origin/main` after
 - **`docs/frontends.md`, `docs/switching.md`, `docs/python-free.md`, and
   `docs/protocol.md`**: Aligned export descriptions with `frontends.md#export`
   (script, Markdown, and Ganymede's self-contained HTML page work; Python
-  template exports do not), noted multi-root LSP disablement in `frontends.md`,
+  template exports do not), updated `frontends.md` for `cdp-kernel` 0.8.0+
+  reporting `application/typescript` so `jupyterlab-lsp` 5.3 attaches to
+  TypeScript notebooks, noted multi-root LSP disablement in `frontends.md`,
   and noted registered kernels in `python-free.md`.
 - **`docs/mcp.md`, `docs/data-output.md`, `docs/kernel-provider.md`,
   `docs/host-api.md`, `docs/install.md`, `docs/getting-started.md`,
