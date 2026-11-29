@@ -7,12 +7,16 @@ import JavaScriptCore
 // default: nothing in the app calls it yet). The context gets the engine
 // bundle (src/runner, `npm run build:runner`, copied to Resources/runner),
 // which installs the polyfills and `device`, strips TypeScript and runs
-// the code; this side supplies timers, console, `fetch` over URLSession,
-// and the device link. A run is cut off after `timeLimit`.
+// the code; this side supplies timers, console, `fetch` over URLSession
+// (streamed with a 16 MiB cap, #437), and the device link. Evaluation runs
+// on a dedicated serial background queue so a loop that never yields cannot
+// freeze the main thread (#446); `DeviceBridge` calls hop back to the main
+// actor. A run is cut off after `timeLimit`.
 //
 // Limits of the spike: no imports, no `URL` or `Blob`, no heap cap (JSC has
 // no public API for one), and a time limit that stops waiting on the run
-// but can't interrupt a loop that never yields.
+// without blocking the main thread, though JSC has no public API to
+// interrupt a tight loop on its worker thread.
 
 /// What to run.
 struct ScriptSource: Equatable {
@@ -66,15 +70,27 @@ final class ScriptRunner {
     private let input: RunInput
     private let timeLimit: TimeInterval
     private let engineSource: String
+    private let sessionConfiguration: URLSessionConfiguration
+    private let onRuntimeStart: (@Sendable () -> Void)?
 
     /// `notebook` is the path that keys the ledger, folders and secrets,
     /// as `setNotebook` does for a kernel; `engine` is the bundle's text.
-    init(bridge: DeviceBridge, notebook: String, input: RunInput = RunInput(), timeLimit: TimeInterval = 30, engine: String) {
+    init(
+        bridge: DeviceBridge,
+        notebook: String,
+        input: RunInput = RunInput(),
+        timeLimit: TimeInterval = 30,
+        engine: String,
+        sessionConfiguration: URLSessionConfiguration = .ephemeral,
+        onRuntimeStart: (@Sendable () -> Void)? = nil
+    ) {
         self.bridge = bridge
         self.notebook = notebook
         self.input = input
         self.timeLimit = timeLimit
         engineSource = engine
+        self.sessionConfiguration = sessionConfiguration
+        self.onRuntimeStart = onRuntimeStart
     }
 
     /// The engine bundle the app ships, from Resources/runner/engine.js.
@@ -85,122 +101,126 @@ final class ScriptRunner {
 
     func run(_ source: ScriptSource) async -> ScriptResult {
         var result = ScriptResult()
-        guard let context = JSContext() else {
-            result.error = "JavaScriptCore didn't start"
-            return result
-        }
         let device = bridge.engineDevice(headless: true)
         bridge.setNotebook(notebook, for: device.owner)
         device.attachRun(input) { result.output = $0 }
-        var timers: [Int: Timer] = [:]
-        // Set once `run` returns: a script still holding a timer or a
-        // fetch can't start new ones, and late callbacks don't call in.
-        var stopped = false
         // The run's own session: no cookies or cache shared with the app
-        // or another run, and cancelling it ends a download in flight.
-        let session = URLSession(configuration: .ephemeral)
+        // or another run. Owned by `RunState` so task creation and
+        // `invalidateAndCancel()` are synchronized under one lock.
+        let session = URLSession(configuration: sessionConfiguration)
+        let state = RunState(session: session)
+        // Dedicated serial queue for this run's JSVirtualMachine / JSContext:
+        // every JSC call stays serialized off the main thread so a tight loop
+        // cannot freeze the app (#446).
+        let jsQueue = DispatchQueue(label: "com.ganymede-server.script-runner.\(UUID().uuidString)", qos: .userInitiated)
+        let runtime = JSRuntime()
         defer {
-            stopped = true
-            session.invalidateAndCancel()
-            timers.values.forEach { $0.invalidate() }
+            _ = state.stop()
             device.release()
             bridge.setNotebook(nil, for: device.owner)
-        }
-
-        context.exceptionHandler = { _, exception in
-            result.log.append("error: \(exception?.toString() ?? "an exception")")
-        }
-        let log: @convention(block) (String, String) -> Void = { level, text in
-            MainActor.assumeIsolated { result.log.append("\(level): \(text)") }
-        }
-        // Weak: the block is stored in the context, so a strong capture
-        // would keep the context, and its VM, alive for good.
-        let setTimer: @convention(block) (Int, Double) -> Void = { [weak context] id, ms in
-            MainActor.assumeIsolated {
-                timers[id]?.invalidate()
-                guard !stopped else { return }
-                timers[id] = Timer.scheduledTimer(withTimeInterval: ms / 1000, repeats: false) { _ in
-                    MainActor.assumeIsolated {
-                        timers[id] = nil
-                        guard !stopped else { return }
-                        context?.objectForKeyedSubscript("__ganymedeFire")?.call(withArguments: [id])
-                    }
-                }
-            }
-        }
-        let clearTimer: @convention(block) (Int) -> Void = { id in
-            MainActor.assumeIsolated {
-                timers[id]?.invalidate()
-                timers[id] = nil
-            }
-        }
-        let fetch: @convention(block) (String) -> JSValue = { request in
-            let context = JSContext.current()!
-            return JSValue(newPromiseIn: context) { resolve, _ in
-                nonisolated(unsafe) let resolve = resolve
-                Task { @MainActor in
-                    guard !stopped else { return }
-                    let reply = await Self.fetch(request, session: session)
-                    guard !stopped else { return }
-                    resolve?.call(withArguments: [reply])
-                }
-            }
-        }
-        context.setObject(log, forKeyedSubscript: "__ganymedeLog" as NSString)
-        context.setObject(setTimer, forKeyedSubscript: "__ganymedeSetTimer" as NSString)
-        context.setObject(clearTimer, forKeyedSubscript: "__ganymedeClearTimer" as NSString)
-        context.setObject(fetch, forKeyedSubscript: "__ganymedeFetch" as NSString)
-        device.install(in: context)
-        context.evaluateScript(engineSource)
-        guard let runFunction = context.objectForKeyedSubscript("__ganymedeRun"), !runFunction.isUndefined else {
-            result.error = "the engine bundle didn't load"
-            return result
+            jsQueue.async { runtime.tearDown() }
         }
 
         let job: [String: Any] = ["language": source.language, "sources": source.sources]
         let jobText = String(data: (try? JSONSerialization.data(withJSONObject: job)) ?? Data(), encoding: .utf8) ?? "{}"
-        let reply = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
-            var finished = false
-            var limit: Timer?
-            let finish: (String?) -> Void = { text in
-                guard !finished else { return }
-                finished = true
-                limit?.invalidate()
-                done.resume(returning: text)
+        let engineSource = self.engineSource
+        let timeLimit = self.timeLimit
+        let onRuntimeStart = self.onRuntimeStart
+
+        let gate = CompletionGate<EvalOutcome>()
+        let outcome = await withTaskCancellationHandler {
+            await withCheckedContinuation { (done: CheckedContinuation<EvalOutcome, Never>) in
+                guard gate.attach(done) else { return }
+                let limitTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+                let safeLimit = timeLimit.isFinite ? min(max(0, timeLimit), 86_400) : 30
+                limitTimer.schedule(deadline: .now() + .microseconds(Int((safeLimit * 1_000_000).rounded())))
+                limitTimer.setEventHandler {
+                    gate.finish(.timedOut)
+                }
+                limitTimer.resume()
+                gate.setCleanup { limitTimer.cancel() }
+
+                jsQueue.async {
+                    onRuntimeStart?()
+                    runtime.start(
+                        engineSource: engineSource,
+                        jobText: jobText,
+                        state: state,
+                        device: device,
+                        jsQueue: jsQueue,
+                        finish: { gate.finish($0) }
+                    )
+                }
             }
-            let settle: @convention(block) (String) -> Void = { text in MainActor.assumeIsolated { finish(text) } }
-            limit = Timer.scheduledTimer(withTimeInterval: timeLimit, repeats: false) { _ in
-                MainActor.assumeIsolated { finish(nil) }
-            }
-            let promise = runFunction.call(withArguments: [jobText])
-            promise?.invokeMethod("then", withArguments: [JSValue(object: settle, in: context) as Any])
+        } onCancel: {
+            _ = state.stop()
+            gate.finish(.failed("the run was cancelled"))
         }
-        guard let reply else {
+
+        result.log = state.stop()
+        switch outcome {
+        case .timedOut:
             result.error = "the run took longer than \(String(format: "%g", timeLimit)) seconds and was stopped"
             return result
-        }
-        guard let answer = (try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any] else {
-            result.error = "the engine's reply isn't JSON"
+        case let .failed(message):
+            result.error = message
+            return result
+        case let .settled(reply):
+            guard let answer = (try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any] else {
+                result.error = "the engine's reply isn't JSON"
+                return result
+            }
+            if answer["ok"] as? Bool == true {
+                result.value = answer["value"] as? String
+            } else {
+                result.error = answer["error"] as? String ?? "the run failed"
+            }
             return result
         }
-        if answer["ok"] as? Bool == true {
-            result.value = answer["value"] as? String
-        } else {
-            result.error = answer["error"] as? String ?? "the run failed"
-        }
-        return result
     }
 
     /// One `fetch`: the request as JSON text in, the response as JSON text
-    /// out, body as base64. Only http and https. The 16 MiB cap applies
-    /// after the download (#437 notes it).
-    nonisolated static func fetch(_ request: String, session: URLSession) async -> String {
+    /// out, body as base64. Only http and https. Streams the response and
+    /// cancels as soon as `Content-Length` (for responses with a body) or
+    /// received bytes exceed `maxBytes` (16 MiB by default, #437).
+    nonisolated static func fetch(
+        _ request: String,
+        session: URLSession,
+        maxBytes: Int = DeviceBridge.maxBinaryBytes
+    ) async -> String {
+        await performFetch(request, maxBytes: maxBytes) { call, delegate, continuation in
+            let task = session.dataTask(with: call)
+            task.delegate = delegate
+            if delegate.attach(task: task, continuation: continuation) {
+                task.resume()
+            } else {
+                task.cancel()
+                continuation.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    fileprivate nonisolated static func fetch(
+        _ request: String,
+        state: RunState,
+        maxBytes: Int = DeviceBridge.maxBinaryBytes
+    ) async -> String {
+        await performFetch(request, maxBytes: maxBytes) { call, delegate, continuation in
+            state.startDataTask(for: call, delegate: delegate, continuation: continuation)
+        }
+    }
+
+    private nonisolated static func performFetch(
+        _ request: String,
+        maxBytes: Int,
+        startTask: @escaping @Sendable (URLRequest, BoundedFetchDelegate, CheckedContinuation<(Data, URLResponse), Error>) -> Void
+    ) async -> String {
         func reply(_ object: [String: Any]) -> String {
             String(data: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), encoding: .utf8) ?? "{}"
         }
         guard let fields = (try? JSONSerialization.jsonObject(with: Data(request.utf8))) as? [String: Any],
               let link = fields["url"] as? String, let url = URL(string: link),
-              url.scheme == "http" || url.scheme == "https"
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
         else { return reply(["error": "fetch takes an http or https URL"]) }
         var call = URLRequest(url: url, timeoutInterval: 20)
         call.httpMethod = fields["method"] as? String ?? "GET"
@@ -209,8 +229,14 @@ final class ScriptRunner {
         }
         if let body = fields["body"] as? String { call.httpBody = Data(base64Encoded: body) }
         do {
-            let (data, response) = try await session.data(for: call)
-            guard data.count <= DeviceBridge.maxBinaryBytes else { return reply(["error": "the response is over 16 MiB"]) }
+            let delegate = BoundedFetchDelegate(maxBytes: maxBytes)
+            let (data, response) = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    startTask(call, delegate, continuation)
+                }
+            } onCancel: {
+                delegate.cancel()
+            }
             let http = response as? HTTPURLResponse
             var headers: [String: String] = [:]
             for (name, value) in http?.allHeaderFields ?? [:] {
@@ -223,8 +249,477 @@ final class ScriptRunner {
                 "headers": headers,
                 "body": data.base64EncodedString(),
             ])
+        } catch BoundedFetchDelegate.FetchError.tooLarge {
+            let limit = maxBytes == DeviceBridge.maxBinaryBytes ? "16 MiB" : "\(maxBytes) bytes"
+            return reply(["error": "the response is over \(limit)"])
+        } catch BoundedFetchDelegate.FetchError.badRedirect {
+            return reply(["error": "fetch takes an http or https URL"])
+        } catch BoundedFetchDelegate.FetchError.stopped {
+            return reply(["error": "the run was stopped"])
         } catch {
             return reply(["error": error.localizedDescription])
         }
+    }
+}
+
+private enum EvalOutcome: Sendable {
+    case settled(String)
+    case timedOut
+    case failed(String)
+}
+
+/// Thread-safe state shared between a run's JS worker queue, its timers,
+/// detached `fetch` tasks, and `@MainActor` teardown.
+private final class RunState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var logLines: [String] = []
+    private var timers: [Int: DispatchSourceTimer] = [:]
+    private var session: URLSession?
+
+    init(session: URLSession) {
+        self.session = session
+    }
+
+    var isStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    func appendLog(_ line: String) {
+        lock.lock()
+        if !stopped { logLines.append(line) }
+        lock.unlock()
+    }
+
+    func setTimer(id: Int, ms: Double, queue: DispatchQueue, fire: @escaping @Sendable () -> Void) {
+        let old: DispatchSourceTimer?
+        lock.lock()
+        old = timers.removeValue(forKey: id)
+        guard !stopped else {
+            lock.unlock()
+            old?.cancel()
+            return
+        }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let safeMs = ms.isFinite ? min(max(0, ms), 86_400_000) : 0
+        timer.schedule(deadline: .now() + .microseconds(Int((safeMs * 1_000).rounded())))
+        timer.setEventHandler { [weak self, weak timer] in
+            guard let self, let timer else { return }
+            self.lock.lock()
+            let shouldFire = !self.stopped && self.timers[id] === timer
+            if shouldFire { self.timers.removeValue(forKey: id) }
+            self.lock.unlock()
+            if shouldFire { fire() }
+        }
+        timers[id] = timer
+        timer.resume()
+        lock.unlock()
+        old?.cancel()
+    }
+
+    func clearTimer(id: Int) {
+        lock.lock()
+        let old = timers.removeValue(forKey: id)
+        lock.unlock()
+        old?.cancel()
+    }
+
+    /// Creates, configures, and resumes a `URLSessionDataTask` atomically with
+    /// respect to `stop()`'s `session.invalidateAndCancel()`.
+    func startDataTask(
+        for request: URLRequest,
+        delegate: BoundedFetchDelegate,
+        continuation: CheckedContinuation<(Data, URLResponse), Error>
+    ) {
+        lock.lock()
+        guard !stopped, let session else {
+            lock.unlock()
+            continuation.resume(throwing: BoundedFetchDelegate.FetchError.stopped)
+            return
+        }
+        let task = session.dataTask(with: request)
+        task.delegate = delegate
+        let shouldResume = delegate.attach(task: task, continuation: continuation)
+        if shouldResume {
+            task.resume()
+            lock.unlock()
+        } else {
+            task.cancel()
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    @discardableResult
+    func stop() -> [String] {
+        lock.lock()
+        stopped = true
+        let activeTimers = Array(timers.values)
+        timers.removeAll()
+        let activeSession = session
+        session = nil
+        let lines = logLines
+        lock.unlock()
+        activeTimers.forEach { $0.cancel() }
+        activeSession?.invalidateAndCancel()
+        return lines
+    }
+}
+
+/// Guarantees a single continuation resume across the JS worker queue, the
+/// independent timeout timer, and Swift task cancellation.
+private final class CompletionGate<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resolved = false
+    private var continuation: CheckedContinuation<Value, Never>?
+    private var pending: Value?
+    private var cleanup: (() -> Void)?
+
+    /// Attaches `continuation`. Returns `true` if still pending, or `false` if
+    /// already resolved (in which case `continuation` is resumed immediately).
+    func attach(_ continuation: CheckedContinuation<Value, Never>) -> Bool {
+        let immediate: Value?
+        lock.lock()
+        if resolved {
+            immediate = pending
+            pending = nil
+        } else {
+            self.continuation = continuation
+            immediate = nil
+        }
+        lock.unlock()
+        if let immediate {
+            continuation.resume(returning: immediate)
+            return false
+        }
+        return true
+    }
+
+    func setCleanup(_ cleanup: @escaping () -> Void) {
+        let runNow: Bool
+        lock.lock()
+        if resolved {
+            runNow = true
+        } else {
+            self.cleanup = cleanup
+            runNow = false
+        }
+        lock.unlock()
+        if runNow { cleanup() }
+    }
+
+    func finish(_ value: Value) {
+        let cont: CheckedContinuation<Value, Never>?
+        let onFinish: (() -> Void)?
+        lock.lock()
+        guard !resolved else {
+            lock.unlock()
+            return
+        }
+        resolved = true
+        cont = continuation
+        continuation = nil
+        onFinish = cleanup
+        cleanup = nil
+        if cont == nil {
+            pending = value
+        }
+        lock.unlock()
+        onFinish?()
+        cont?.resume(returning: value)
+    }
+}
+
+/// Owns a run's `JSVirtualMachine`, `JSContext`, and pending promise resolvers.
+/// Every method must execute on the run's dedicated serial `jsQueue`.
+private final class JSRuntime: @unchecked Sendable {
+    private var vm: JSVirtualMachine?
+    private var context: JSContext?
+    private var pendingResolvers: [Int: JSValue] = [:]
+    private var nextResolverID = 0
+
+    func start(
+        engineSource: String,
+        jobText: String,
+        state: RunState,
+        device: EngineDevice,
+        jsQueue: DispatchQueue,
+        finish: @escaping @Sendable (EvalOutcome) -> Void
+    ) {
+        guard !state.isStopped else { return }
+        guard let vm = JSVirtualMachine(), let context = JSContext(virtualMachine: vm) else {
+            finish(.failed("JavaScriptCore didn't start"))
+            return
+        }
+        self.vm = vm
+        self.context = context
+
+        context.exceptionHandler = { _, exception in
+            state.appendLog("error: \(exception?.toString() ?? "an exception")")
+        }
+        let log: @convention(block) (String, String) -> Void = { level, text in
+            state.appendLog("\(level): \(text)")
+        }
+        let setTimer: @convention(block) (Int, Double) -> Void = { [weak self] id, ms in
+            guard let runtime = self else { return }
+            state.setTimer(id: id, ms: ms, queue: jsQueue) { [weak runtime] in
+                guard !state.isStopped else { return }
+                runtime?.fireTimer(id)
+            }
+        }
+        let clearTimer: @convention(block) (Int) -> Void = { id in
+            state.clearTimer(id: id)
+        }
+        let fetch: @convention(block) (String) -> JSValue = { [weak self] request in
+            let current = JSContext.current()!
+            return JSValue(newPromiseIn: current) { resolve, _ in
+                guard let resolve, let runtime = self else { return }
+                let id = runtime.storeResolver(resolve)
+                Task.detached(priority: .userInitiated) { [weak runtime] in
+                    guard !state.isStopped else { return }
+                    let reply = await ScriptRunner.fetch(request, state: state)
+                    guard !state.isStopped else { return }
+                    jsQueue.async {
+                        guard !state.isStopped else { return }
+                        runtime?.resolve(id, with: reply)
+                    }
+                }
+            }
+        }
+        let postDevice: @convention(block) (String) -> JSValue = { [weak self, weak device] message in
+            let current = JSContext.current()!
+            return JSValue(newPromiseIn: current) { resolve, _ in
+                guard let resolve, let runtime = self else { return }
+                let id = runtime.storeResolver(resolve)
+                Task { @MainActor [weak runtime, weak device] in
+                    guard !state.isStopped else { return }
+                    guard let device else {
+                        let gone = #"{"error":{"code":"unavailable","message":"the device link is gone"}}"#
+                        jsQueue.async {
+                            guard !state.isStopped else { return }
+                            runtime?.resolve(id, with: gone)
+                        }
+                        return
+                    }
+                    device.respond(to: message) { reply in
+                        guard !state.isStopped else { return }
+                        jsQueue.async {
+                            guard !state.isStopped else { return }
+                            runtime?.resolve(id, with: reply)
+                        }
+                    }
+                }
+            }
+        }
+
+        context.setObject(log, forKeyedSubscript: "__ganymedeLog" as NSString)
+        context.setObject(setTimer, forKeyedSubscript: "__ganymedeSetTimer" as NSString)
+        context.setObject(clearTimer, forKeyedSubscript: "__ganymedeClearTimer" as NSString)
+        context.setObject(fetch, forKeyedSubscript: "__ganymedeFetch" as NSString)
+        context.setObject(postDevice, forKeyedSubscript: "__ganymedeDevice" as NSString)
+
+        context.evaluateScript(engineSource)
+        guard !state.isStopped else { return }
+        guard let runFunction = context.objectForKeyedSubscript("__ganymedeRun"), !runFunction.isUndefined else {
+            finish(.failed("the engine bundle didn't load"))
+            return
+        }
+
+        let settle: @convention(block) (String) -> Void = { text in
+            finish(.settled(text))
+        }
+        let reject: @convention(block) (JSValue) -> Void = { reason in
+            finish(.failed(reason.toString() ?? "the run failed"))
+        }
+        guard let promise = runFunction.call(withArguments: [jobText]), !promise.isUndefined, !promise.isNull else {
+            finish(.failed("the engine didn't start the run"))
+            return
+        }
+        promise.invokeMethod("then", withArguments: [
+            JSValue(object: settle, in: context) as Any,
+            JSValue(object: reject, in: context) as Any,
+        ])
+    }
+
+    func fireTimer(_ id: Int) {
+        context?.objectForKeyedSubscript("__ganymedeFire")?.call(withArguments: [id])
+    }
+
+    private func storeResolver(_ value: JSValue) -> Int {
+        nextResolverID += 1
+        let id = nextResolverID
+        pendingResolvers[id] = value
+        return id
+    }
+
+    private func resolve(_ id: Int, with reply: String) {
+        guard let resolver = pendingResolvers.removeValue(forKey: id) else { return }
+        resolver.call(withArguments: [reply])
+    }
+
+    func tearDown() {
+        pendingResolvers.removeAll()
+        if let context {
+            context.exceptionHandler = nil
+            context.setObject(nil, forKeyedSubscript: "__ganymedeLog" as NSString)
+            context.setObject(nil, forKeyedSubscript: "__ganymedeSetTimer" as NSString)
+            context.setObject(nil, forKeyedSubscript: "__ganymedeClearTimer" as NSString)
+            context.setObject(nil, forKeyedSubscript: "__ganymedeFetch" as NSString)
+            context.setObject(nil, forKeyedSubscript: "__ganymedeDevice" as NSString)
+        }
+        context = nil
+        vm = nil
+    }
+}
+
+/// Streams a `URLSessionDataTask` up to `maxBytes`, aborting immediately on
+/// an oversized `Content-Length` header (for responses that carry a body) or
+/// as soon as received bytes cross the cap (#437).
+private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    enum FetchError: Error {
+        case tooLarge
+        case badRedirect
+        case stopped
+        case missingResponse
+    }
+
+    private let maxBytes: Int
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var response: URLResponse?
+    private var data = Data()
+    private var tooLarge = false
+    private var badRedirect = false
+    private var cancelledEarly = false
+    private var completed = false
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+
+    init(maxBytes: Int) {
+        self.maxBytes = maxBytes
+    }
+
+    /// Binds `task` and `continuation`. Returns `true` if the caller should
+    /// resume `task`, or `false` if cancellation already fired before attach.
+    func attach(task: URLSessionDataTask, continuation: CheckedContinuation<(Data, URLResponse), Error>) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if cancelledEarly {
+            completed = true
+            return false
+        }
+        self.task = task
+        self.continuation = continuation
+        return true
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelledEarly = true
+        let activeTask = task
+        lock.unlock()
+        activeTask?.cancel()
+    }
+
+    private static func expectsNoBody(for task: URLSessionDataTask, response: URLResponse) -> Bool {
+        let method = (task.currentRequest?.httpMethod ?? task.originalRequest?.httpMethod)?.uppercased()
+        if method == "HEAD" { return true }
+        if let status = (response as? HTTPURLResponse)?.statusCode,
+           (100..<200).contains(status) || status == 204 || status == 304 {
+            return true
+        }
+        return false
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let scheme = request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            lock.lock()
+            badRedirect = true
+            lock.unlock()
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if !Self.expectsNoBody(for: dataTask, response: response) {
+            var declared = response.expectedContentLength
+            if let http = response as? HTTPURLResponse,
+               let header = http.value(forHTTPHeaderField: "Content-Length"),
+               let parsed = Int64(header.trimmingCharacters(in: .whitespaces)) {
+                declared = max(declared, parsed)
+            }
+            if declared > Int64(maxBytes) {
+                lock.lock()
+                tooLarge = true
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+        }
+        lock.lock()
+        self.response = response
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        var exceeded = false
+        lock.lock()
+        if !tooLarge, !completed {
+            if chunk.count > maxBytes || data.count > maxBytes - chunk.count {
+                tooLarge = true
+                data.removeAll(keepingCapacity: false)
+                exceeded = true
+            } else {
+                data.append(chunk)
+            }
+        }
+        lock.unlock()
+        if exceeded {
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let cont: CheckedContinuation<(Data, URLResponse), Error>?
+        let outcome: Result<(Data, URLResponse), Error>
+        lock.lock()
+        guard !completed else {
+            lock.unlock()
+            return
+        }
+        completed = true
+        self.task = nil
+        cont = continuation
+        continuation = nil
+        if tooLarge {
+            outcome = .failure(FetchError.tooLarge)
+        } else if badRedirect {
+            outcome = .failure(FetchError.badRedirect)
+        } else if let error {
+            outcome = .failure(error)
+        } else if let response {
+            outcome = .success((data, response))
+        } else {
+            outcome = .failure(FetchError.missingResponse)
+        }
+        data = Data()
+        lock.unlock()
+        cont?.resume(with: outcome)
     }
 }

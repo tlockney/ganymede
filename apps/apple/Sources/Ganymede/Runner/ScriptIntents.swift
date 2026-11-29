@@ -1,29 +1,312 @@
 import AppIntents
+#if os(macOS)
+import AppKit
+#endif
+import CryptoKit
 import DeviceBridge
 import Foundation
 import UniformTypeIdentifiers
 
-// "Run Script on Device" for Shortcuts (#434, ganymede-device phase 4.4;
-// a spike, off by default): runs a TypeScript or JavaScript file, or a
-// notebook's code cells, in the headless runner (#433), with no window
-// and no kernel. The Shortcut's text, link and files are `device.input`;
-// what the script hands to `device.output()` comes back as text. Runs on
-// the Mac, iPad and iPhone, where a kernel can't outlive a suspended app.
+// "Run Script on Device" for Shortcuts (#434, #446, ganymede-device phase 4.4;
+// a spike, off by default): runs a recent notebook or a TypeScript, JavaScript
+// or notebook file in the headless runner (#433), with no window and no kernel.
+// The Shortcut's text, link and files are `device.input`; what the script hands
+// to `device.output()` comes back as a structured `RunScriptOutput` carrying
+// text, a typed URL, and files (`[IntentFile]`). Runs on the Mac, iPad and
+// iPhone, where a kernel can't outlive a suspended app.
+
+/// A recent notebook file, by its standardized path, on macOS and iOS (#446).
+struct ScriptNotebookEntity: AppEntity, Equatable {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Recent Notebook"
+    static let defaultQuery = ScriptNotebookQuery()
+
+    /// The notebook's standardized file path.
+    let id: String
+
+    init(url: URL) {
+        id = url.standardizedFileURL.path
+    }
+
+    init(id: String) {
+        self.id = id
+    }
+
+    var url: URL { URL(fileURLWithPath: id) }
+
+    var displayRepresentation: DisplayRepresentation {
+        #if os(macOS)
+        let subtitle = (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+        #else
+        let subtitle = url.deletingLastPathComponent().lastPathComponent
+        #endif
+        return DisplayRepresentation(
+            title: "\(url.lastPathComponent)",
+            subtitle: subtitle.isEmpty ? nil : "\(subtitle)"
+        )
+    }
+}
+
+/// Recent notebooks on this device, for "Run Script on Device" on macOS and iOS (#446).
+struct ScriptNotebookQuery: EntityStringQuery {
+    func entities(for identifiers: [String]) async throws -> [ScriptNotebookEntity] {
+        await ScriptNotebooks.entities(for: identifiers)
+    }
+
+    func suggestedEntities() async throws -> [ScriptNotebookEntity] {
+        await ScriptNotebooks.recent()
+    }
+
+    func entities(matching string: String) async throws -> [ScriptNotebookEntity] {
+        let all = await ScriptNotebooks.recent()
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return all }
+        return all.filter { $0.url.lastPathComponent.localizedStandardContains(trimmed) }
+    }
+}
+
+/// Cross-platform store and resolver for recent notebooks surfaced to Shortcuts (#446).
+/// On macOS, reads `NSDocumentController.shared.recentDocumentURLs` (maintained by
+/// `Recents.shared`). On iOS, reads the paths persisted by `SpotlightSettings.sync(recents:)`
+/// so Shortcuts can list and read recent notebooks on a cold headless launch.
+@MainActor
+enum ScriptNotebooks {
+    static let defaultsKey = "ganymede.runner.recentNotebooks"
+    /// Same key `AppModel` writes when the user picks a notebook folder on iOS.
+    private static let rootBookmarkKey = "rootFolderBookmark"
+
+    /// Persists recent `.ipynb` notebook URLs in recency order, deduplicated.
+    static func save(_ urls: [URL], defaults: UserDefaults = UITestHarness.defaults) {
+        var seen = Set<String>()
+        let paths = urls.compactMap { url -> String? in
+            guard url.isFileURL, url.pathExtension.lowercased() == "ipynb" else { return nil }
+            let path = url.standardizedFileURL.path
+            return seen.insert(path).inserted ? path : nil
+        }
+        defaults.set(paths, forKey: defaultsKey)
+    }
+
+    /// Loads persisted recent notebook URLs from `defaults`.
+    static func load(defaults: UserDefaults = UITestHarness.defaults) -> [URL] {
+        (defaults.stringArray(forKey: defaultsKey) ?? []).map { URL(fileURLWithPath: $0) }
+    }
+
+    /// Platform default recent notebook URLs before existence filtering.
+    static func defaultRecents() -> [URL] {
+        #if os(macOS)
+        if UITestHarness.isActive {
+            return load(defaults: UITestHarness.defaults)
+        }
+        return NSDocumentController.shared.recentDocumentURLs
+        #else
+        return load(defaults: UITestHarness.defaults)
+        #endif
+    }
+
+    /// Existing recent `.ipynb` notebooks in recency order, deduplicated.
+    static func recent() -> [ScriptNotebookEntity] {
+        let urls = RunScriptIntent.environment.recentNotebooks()
+        return withFolderAccess(defaults: RunScriptIntent.environment.defaults()) {
+            var seen = Set<String>()
+            return urls.compactMap { url -> ScriptNotebookEntity? in
+                guard url.isFileURL, url.pathExtension.lowercased() == "ipynb" else { return nil }
+                let entity = ScriptNotebookEntity(url: url)
+                guard seen.insert(entity.id).inserted else { return nil }
+                guard FileManager.default.fileExists(atPath: entity.id) else { return nil }
+                return entity
+            }
+        }
+    }
+
+    /// Resolves entity identifiers to existing `.ipynb` notebooks, preserving order.
+    static func entities(for identifiers: [String]) -> [ScriptNotebookEntity] {
+        withFolderAccess(defaults: RunScriptIntent.environment.defaults()) {
+            var seen = Set<String>()
+            return identifiers.compactMap { raw -> ScriptNotebookEntity? in
+                let url = URL(fileURLWithPath: raw).standardizedFileURL
+                guard url.pathExtension.lowercased() == "ipynb" else { return nil }
+                let path = url.path
+                guard seen.insert(path).inserted else { return nil }
+                guard FileManager.default.fileExists(atPath: path) else { return nil }
+                return ScriptNotebookEntity(id: path)
+            }
+        }
+    }
+
+    /// Returns the shared `LinkFolderStore` for the app's live defaults, or an
+    /// isolated store backed by `defaults` so unit tests stay isolated from
+    /// simulator defaults (#446).
+    static func linkFolderStore(defaults: UserDefaults) -> LinkFolderStore {
+        defaults === UITestHarness.defaults ? LinkFolderStore.shared : LinkFolderStore(defaults: defaults)
+    }
+
+    /// Reads `url`'s bytes, activating any needed security-scoped folder access on iOS.
+    static func readData(at url: URL, defaults: UserDefaults = UITestHarness.defaults) throws -> Data {
+        try withFolderAccess(defaults: defaults) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            return try Data(contentsOf: url)
+        }
+    }
+
+    /// Activates security-scoped access to `url` (when given), the saved iOS
+    /// root folder, and granted link folders for the duration of an async run,
+    /// so `FileStamp.of` checks inside `PermissionLedger` / `FolderGrants` can
+    /// `stat()` the notebook throughout execution (#446).
+    static func withFolderAccess<T>(
+        url: URL? = nil,
+        defaults: UserDefaults,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        let scopedURL = url?.startAccessingSecurityScopedResource() ?? false
+        defer { if scopedURL { url?.stopAccessingSecurityScopedResource() } }
+        #if os(iOS)
+        var stale = false
+        var rootFolder: URL?
+        if let bookmark = defaults.data(forKey: rootBookmarkKey),
+           let folder = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale),
+           folder.startAccessingSecurityScopedResource() {
+            rootFolder = folder
+        }
+        defer { rootFolder?.stopAccessingSecurityScopedResource() }
+        return try await linkFolderStore(defaults: defaults).withAccess { _ in
+            try await body()
+        }
+        #else
+        return try await body()
+        #endif
+    }
+
+    /// Activates security-scoped access to the saved iOS root folder and granted
+    /// link folders for the duration of `body` (no-op on macOS).
+    private static func withFolderAccess<T>(defaults: UserDefaults, _ body: () throws -> T) rethrows -> T {
+        #if os(iOS)
+        var stale = false
+        var rootFolder: URL?
+        if let bookmark = defaults.data(forKey: rootBookmarkKey),
+           let folder = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale),
+           folder.startAccessingSecurityScopedResource() {
+            rootFolder = folder
+        }
+        defer { rootFolder?.stopAccessingSecurityScopedResource() }
+        return try linkFolderStore(defaults: defaults).withAccess { _ in
+            try body()
+        }
+        #else
+        return try body()
+        #endif
+    }
+}
+
+/// What "Run Script on Device" returns to Shortcuts (#446): text, a typed URL,
+/// and any files from `device.output()`, or the script's return value as text
+/// when `device.output()` was not called.
+struct RunScriptOutput: TransientAppEntity {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Script Output"
+
+    @Property(title: "Text")
+    var text: String?
+    @Property(title: "URL")
+    var url: URL?
+    @Property(title: "Files")
+    var files: [IntentFile]
+
+    init() {
+        files = []
+    }
+
+    init(text: String? = nil, url: URL? = nil, files: [IntentFile] = []) {
+        self.init()
+        self.text = text
+        self.url = url
+        self.files = files
+    }
+
+    /// Summary text shown when Shortcuts uses the output directly as text.
+    var summaryText: String {
+        text
+            ?? url?.absoluteString
+            ?? (files.isEmpty ? "" : files.map(\.filename).joined(separator: ", "))
+    }
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(summaryText)")
+    }
+
+    /// Builds the Shortcuts output from a run's result, or throws if the run failed.
+    static func from(_ result: ScriptResult) throws -> RunScriptOutput {
+        if let error = result.error { throw RunScriptError.failed(error) }
+        if let output = result.output {
+            return RunScriptOutput(
+                text: output.text,
+                url: output.url,
+                files: output.files.map(Self.intentFile)
+            )
+        }
+        return RunScriptOutput(text: result.value, url: nil, files: [])
+    }
+
+    /// Wraps a `RunFile` as an `IntentFile` with a resolved `UTType` and filename.
+    static func intentFile(_ file: RunFile) -> IntentFile {
+        IntentFile(data: file.data, filename: file.name, type: contentType(mimeType: file.type, filename: file.name))
+    }
+
+    /// Resolves a non-dynamic `UTType` from MIME type first, then filename
+    /// extension, falling back to `.data`.
+    static func contentType(mimeType: String, filename: String) -> UTType {
+        if !mimeType.isEmpty, let type = UTType(mimeType: mimeType), !type.isDynamic {
+            return type
+        }
+        let ext = (filename as NSString).pathExtension
+        if !ext.isEmpty, let type = UTType(filenameExtension: ext), !type.isDynamic {
+            return type
+        }
+        return .data
+    }
+}
 
 struct RunScriptIntent: AppIntent {
     static let title: LocalizedStringResource = "Run Script on Device"
     static let description = IntentDescription(
         """
-        Runs a TypeScript or JavaScript file, or a notebook's code cells, on this device with no window, \
-        and returns what it hands to device.output(). Experimental: turn it on in Settings › Device.
+        Runs a recent notebook, or a TypeScript, JavaScript or notebook file, on this device with no window, \
+        and returns what it hands to device.output() (text, URL and files). Experimental: turn it on in Settings › Device.
         """
     )
 
     /// The Settings switch; off by default while the runner is a spike.
     static let enabledKey = "ganymede.runner.shortcuts"
 
-    @Parameter(title: "Script", supportedContentTypes: RunScriptIntent.scriptTypes)
-    var script: IntentFile
+    /// Dependencies supplied by the running app (`Environment.live`), or
+    /// replaced in unit tests so `perform()` and `ScriptNotebookQuery` can
+    /// execute directly without touching real defaults or system bridges.
+    struct Environment {
+        var defaults: @MainActor () -> UserDefaults
+        var engine: @MainActor () -> String?
+        var bridge: @MainActor () -> DeviceBridge
+        var recentNotebooks: @MainActor () -> [URL]
+        var withFileAccess: @MainActor (URL?, UserDefaults, () async throws -> RunScriptOutput) async throws -> RunScriptOutput
+
+        @MainActor static let live = Self(
+            defaults: { UITestHarness.defaults },
+            engine: { ScriptRunner.bundledEngine() },
+            bridge: { RunScriptIntent.bridge },
+            recentNotebooks: { ScriptNotebooks.defaultRecents() },
+            withFileAccess: { url, defaults, body in
+                try await ScriptNotebooks.withFolderAccess(url: url, defaults: defaults, body)
+            }
+        )
+    }
+
+    @MainActor static var environment = Environment.live
+
+    @Parameter(title: "Notebook", description: "A recent notebook to run.")
+    var notebook: ScriptNotebookEntity?
+    @Parameter(
+        title: "Script",
+        description: "A .ts, .js or .ipynb file to run.",
+        supportedContentTypes: RunScriptIntent.scriptTypes
+    )
+    var script: IntentFile?
     @Parameter(title: "Text", description: "device.input.text")
     var text: String?
     @Parameter(title: "Link", description: "device.input.url")
@@ -34,11 +317,22 @@ struct RunScriptIntent: AppIntent {
     var timeLimit: Int
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Run \(\.$script)") {
-            \.$text
-            \.$link
-            \.$files
-            \.$timeLimit
+        When(\.$script, .hasAnyValue) {
+            Summary("Run \(\.$script)") {
+                \.$notebook
+                \.$text
+                \.$link
+                \.$files
+                \.$timeLimit
+            }
+        } otherwise: {
+            Summary("Run \(\.$notebook)") {
+                \.$script
+                \.$text
+                \.$link
+                \.$files
+                \.$timeLimit
+            }
         }
     }
 
@@ -47,25 +341,71 @@ struct RunScriptIntent: AppIntent {
     static let scriptTypes: [UTType] = [.data]
 
     @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        guard UITestHarness.defaults.bool(forKey: Self.enabledKey) else { throw RunScriptError.off }
-        guard let engine = ScriptRunner.bundledEngine() else { throw RunScriptError.failed("the runner isn't in this build") }
-        let source = try Self.source(data: script.data, filename: script.filename)
-        let input = Self.input(text: text, link: link, files: (files ?? []).map { ($0.filename, $0.type, $0.data) })
-        let runner = ScriptRunner(
-            bridge: Self.bridge,
-            notebook: Self.notebookPath(url: script.fileURL, filename: script.filename),
-            input: input,
-            timeLimit: TimeInterval(timeLimit),
-            engine: engine
-        )
-        let result = await runner.run(source)
-        return .result(value: try Self.answer(result))
+    func perform() async throws -> some IntentResult & ReturnsValue<RunScriptOutput> {
+        let defaults = Self.environment.defaults()
+        guard defaults.bool(forKey: Self.enabledKey) else { throw RunScriptError.off }
+        guard let engine = Self.environment.engine() else { throw RunScriptError.failed("the runner isn't in this build") }
+        let targetURL: URL? = if let script { script.fileURL } else { notebook?.url }
+        let output = try await Self.environment.withFileAccess(targetURL, defaults) {
+            // Security-scoped access to the target URL, saved root folder, and
+            // granted link folders is already active inside `withFileAccess`.
+            let target = try Self.resolveTarget(
+                notebook: notebook,
+                script: script,
+                defaults: defaults,
+                readNotebook: { try Data(contentsOf: $0) }
+            )
+            let source = try Self.source(data: target.data, filename: target.filename)
+            let input = Self.input(text: text, link: link, files: (files ?? []).map { ($0.filename, $0.type, $0.data) })
+            let runner = ScriptRunner(
+                bridge: Self.environment.bridge(),
+                notebook: Self.notebookPath(url: target.url, data: target.data),
+                input: input,
+                timeLimit: TimeInterval(timeLimit),
+                engine: engine
+            )
+            let result = await runner.run(source)
+            return try RunScriptOutput.from(result)
+        }
+        return .result(value: output)
     }
 
     /// The bridge runs get: every namespace a notebook's kernel has, with
     /// no prompter, so a permissioned call needs a kept "always".
     @MainActor static let bridge = KernelHost.systemBridge(folders: FolderGrants())
+
+    /// Resolved script payload and optional file location.
+    struct Target: Equatable {
+        let data: Data
+        let filename: String
+        let url: URL?
+    }
+
+    /// Picks the script file when supplied (matching `parameterSummary`), else
+    /// loads the picked recent notebook; throws `missingScript` if neither is set.
+    /// Pass `readNotebook` when security-scoped access is already held to avoid
+    /// resolving folder bookmarks a second time.
+    @MainActor
+    static func resolveTarget(
+        notebook: ScriptNotebookEntity?,
+        script: IntentFile?,
+        defaults: UserDefaults = UITestHarness.defaults,
+        readNotebook: ((URL) throws -> Data)? = nil
+    ) throws -> Target {
+        if let script {
+            return Target(data: script.data, filename: script.filename, url: script.fileURL)
+        }
+        if let notebook {
+            do {
+                let data = try readNotebook?(notebook.url)
+                    ?? ScriptNotebooks.readData(at: notebook.url, defaults: defaults)
+                return Target(data: data, filename: notebook.url.lastPathComponent, url: notebook.url)
+            } catch {
+                throw RunScriptError.failed("couldn't read \(notebook.url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        throw RunScriptError.missingScript
+    }
 
     /// What to run, by the file's extension.
     static func source(data: Data, filename: String) throws -> ScriptSource {
@@ -85,27 +425,27 @@ struct RunScriptIntent: AppIntent {
         )
     }
 
-    /// The path that keys the ledger, folders and secrets: the file's, or
-    /// its name alone when Shortcuts passed a copy with no location.
-    static func notebookPath(url: URL?, filename: String) -> String {
-        url?.standardizedFileURL.path ?? "shortcuts/\(filename)"
-    }
-
-    /// The text the Shortcut gets: `device.output`'s text or link, else
-    /// the script's return value. Output files aren't returned yet.
-    static func answer(_ result: ScriptResult) throws -> String {
-        if let error = result.error { throw RunScriptError.failed(error) }
-        return result.output?.text ?? result.output?.url?.absoluteString ?? result.value ?? ""
+    /// The path that keys the ledger, folders, widgets and secrets: the file's
+    /// standardized path when it has a location, or a deterministic SHA-256
+    /// content-hash key (`shortcuts/<sha256>`) when Shortcuts passed a copy
+    /// with no location (#446), so two copies with the same name and different
+    /// bytes never collide.
+    static func notebookPath(url: URL?, data: Data) -> String {
+        if let url { return url.standardizedFileURL.path }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return "shortcuts/\(digest)"
     }
 }
 
 enum RunScriptError: Error, CustomLocalizedStringResourceConvertible, Equatable {
     case off
+    case missingScript
     case failed(String)
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .off: "Running scripts from Shortcuts is off. Turn it on in Ganymede's Settings › Device."
+        case .missingScript: "Choose a recent notebook or pass a script file to run."
         case let .failed(why): "The script failed: \(why)"
         }
     }

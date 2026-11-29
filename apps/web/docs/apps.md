@@ -1038,16 +1038,29 @@ Terminals and text files cover the screen.
   `Examples` folder stays deleted.
 
 - **Run Script on Device** (Shortcuts, Mac too; experimental, off until
-  Settings › Device › Run Scripts from Shortcuts): runs a `.ts` or `.js`
-  file, or an `.ipynb` notebook's code cells, on this device with no
-  window and no kernel, on JavaScriptCore. The action's text, link and
-  files are `device.input`; it returns the text or link the script hands
-  to `device.output()`, or else its top-level `return` value. It can't
-  show a prompt, so a `device` call that needs a permission works only if
-  that notebook was allowed with Always; a file Shortcuts passes as a copy,
-  with no location, gets no permissions. No imports. The time limit (30
-  seconds by default, 60 at most) stops waiting for the script, but a loop
-  that never yields isn't stopped and holds up the app until it ends.
+  Settings › Device › Run Scripts from Shortcuts): runs a recent notebook
+  picked from the action's **Notebook** parameter, or a `.ts`, `.js` or
+  `.ipynb` file passed to **Script**, on this device with no window and no
+  kernel, on JavaScriptCore. The action's text, link and files are
+  `device.input`; it returns a Script Output with the text, typed URL and
+  files the script hands to `device.output()` (or its top-level `return`
+  value as text when it doesn't call `device.output()`). It can't show a
+  prompt, so a `device` call that needs a permission works only if that
+  notebook was allowed with Always; a file Shortcuts passes as a copy with
+  no location is keyed by its SHA-256 content hash (`shortcuts/<sha256>`)
+  so two scripts with the same name never collide, and gets no pre-existing
+  permissions. No imports, and `fetch` streams responses up to 16 MiB,
+  cancelling immediately if a response body's `Content-Length` or received
+  bytes cross the cap. Evaluation runs off the main thread so the time limit (30 seconds by
+  default, 60 at most) stops waiting without freezing the app even on a
+  loop that never yields, though JavaScriptCore has no public API to
+  interrupt a tight loop on its worker thread.
+
+  > [!NOTE]
+  > **Unreleased.** Returning output files and a typed URL, picking from
+  > recent notebooks, off-main-thread evaluation, content-hash keying for
+  > locationless copies, and the streamed 16 MiB `fetch` cap are available
+  > only from a build of `main` (HEAD), not in the latest release.
 
 - **Run a Notebook** (the share sheet, Mac too; experimental, off until
   Settings › Device › Run Notebooks from the Share Sheet): runs one of the

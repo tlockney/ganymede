@@ -226,11 +226,26 @@ final class LinkFolderStore {
     /// and ends that access after. Stale bookmarks are renewed on the way;
     /// ones that no longer resolve are left out (and stay listed).
     func withAccess<T>(_ body: ([URL]) throws -> T) rethrows -> T {
-        var urls: [URL] = []
-        var started: [URL] = []
+        let (urls, started) = acquireAccess()
         defer {
             for url in started { url.stopAccessingSecurityScopedResource() }
         }
+        return try body(urls)
+    }
+
+    /// Async counterpart to `withAccess(_:)`, holding security-scoped access
+    /// across suspension points until `body` finishes or throws.
+    func withAccess<T>(_ body: ([URL]) async throws -> T) async rethrows -> T {
+        let (urls, started) = acquireAccess()
+        defer {
+            for url in started { url.stopAccessingSecurityScopedResource() }
+        }
+        return try await body(urls)
+    }
+
+    private func acquireAccess() -> (urls: [URL], started: [URL]) {
+        var urls: [URL] = []
+        var started: [URL] = []
         var renewed = false
         problem = nil
         for (index, data) in bookmarks.enumerated() {
@@ -247,7 +262,7 @@ final class LinkFolderStore {
             }
         }
         if renewed { save() }
-        return try body(urls)
+        return (urls, started)
     }
 
     private func save() {
