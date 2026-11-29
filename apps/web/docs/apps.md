@@ -360,16 +360,23 @@ window's page, on the Mac, iPad and iPhone and in a browser, read-only:
   number while it fits; decimals wider than 18 digits show as exact text
   and sort as text.
 
+> [!NOTE]
+> **Unreleased.** HTTP `Range` previews for CSV and TSV files over 256 MB are
+> available only from a build of `main` (HEAD), not in the latest release,
+> which refuses CSV and TSV files over 256 MB before fetching.
+
 Large files are read in part so a phone doesn't run out of memory: a CSV
-or TSV shows its first 10,000 rows (the bar says so; the page reads at most
-the first 8 MB), and a Parquet file shows its first 10,000 rows. Before
-reading, the view asks the file's size and refuses a CSV or TSV over 256 MB,
-a JSON file over 16 MB and a Parquet file over 64 MB, because the server
-reads a whole file into memory to send any of it. For those, New Notebook
-from File queries the file with DuckDB, and Open as Text shows a JSON file.
-Text is read as UTF-8, or UTF-16 when the file starts with a byte order
-mark; a file in another encoding (Latin-1, Windows-1252) shows replacement
-characters where its text doesn't fit.
+or TSV shows its first 10,000 rows (the bar says so; the page requests at
+most the first 8 MB with an HTTP `Range` header, so Ganymede 0.13.0 or later
+streams only that preview from disk even for files over 256 MB), and a
+Parquet file shows its first 10,000 rows. Against servers that ignore `Range`
+and on the in-browser backend, CSV and TSV files over 256 MB are still
+refused; JSON files over 16 MB and Parquet files over 64 MB are refused
+before reading since those formats must be read whole. For those, New
+Notebook from File queries the file with DuckDB, and Open as Text shows a
+JSON file. Text is read as UTF-8, or UTF-16 when the file starts with a byte
+order mark; a file in another encoding (Latin-1, Windows-1252) shows
+replacement characters where its text doesn't fit.
 
 **Open as Text** opens the file in the editor above (the apps; a browser has
 no editor), and **New Notebook from File** writes a notebook beside the

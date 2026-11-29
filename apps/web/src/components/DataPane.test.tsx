@@ -146,6 +146,69 @@ describe('DataPane', () => {
     expect(screen.getByText('Showing the first 1 rows.')).toBeInTheDocument();
   });
 
+  it('previews a >256 MB CSV on a Ganymede server via HTTP Range 206', async () => {
+    const { ServerConnection } = await import('@jupyterlab/services');
+    const size = 500 * 1024 * 1024;
+    const fake = fakeServices({ '': [] });
+    fake.contents.get.mockResolvedValue({
+      path: 'huge.csv',
+      name: 'huge.csv',
+      type: 'file',
+      size,
+    } as never);
+    Object.assign(fake.services, {
+      serverSettings: ServerConnection.makeSettings({ baseUrl: 'http://x/' }),
+    });
+    const body = 'name,radius\nIo,1821.6\nEuropa,1560.8\nGanymede,26';
+    const makeRequest = vi.spyOn(ServerConnection, 'makeRequest').mockResolvedValue(
+      new Response(body, {
+        status: 206,
+        headers: { 'content-range': `bytes 0-${body.length - 1}/${size}` },
+      }),
+    );
+    try {
+      const backend = fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' });
+      render(<DataPane backend={backend} path="huge.csv" onOpenNotebook={() => {}} />);
+      const table = await screen.findByRole('table');
+      // Header + 2 complete rows; the cut third row ("Ganymede,26") is dropped.
+      expect(within(table).getAllByRole('row')).toHaveLength(3);
+      expect(screen.getByText('Showing the first 2 rows.')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).toBeNull();
+      const init = makeRequest.mock.calls[0]?.[1] as RequestInit;
+      expect(new Headers(init.headers).get('Range')).toBe(`bytes=0-${8 * 1024 * 1024}`);
+    } finally {
+      makeRequest.mockRestore();
+    }
+  });
+
+  it('opens an empty CSV cleanly when the server answers 416 bytes */0', async () => {
+    const { ServerConnection } = await import('@jupyterlab/services');
+    const fake = fakeServices({ '': [] });
+    fake.contents.get.mockResolvedValue({
+      path: 'empty.csv',
+      name: 'empty.csv',
+      type: 'file',
+      size: null,
+    } as never);
+    Object.assign(fake.services, {
+      serverSettings: ServerConnection.makeSettings({ baseUrl: 'http://x/' }),
+    });
+    const makeRequest = vi.spyOn(ServerConnection, 'makeRequest').mockResolvedValue(
+      new Response(null, {
+        status: 416,
+        headers: { 'content-range': 'bytes */0' },
+      }),
+    );
+    try {
+      const backend = fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' });
+      render(<DataPane backend={backend} path="empty.csv" onOpenNotebook={() => {}} />);
+      await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      makeRequest.mockRestore();
+    }
+  });
+
   describe('Parquet', () => {
     const table = {
       schema: [

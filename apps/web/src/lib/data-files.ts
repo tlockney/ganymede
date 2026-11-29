@@ -31,9 +31,12 @@ export function dataKind(path: string | undefined): DataKind | undefined {
 /** Rows the table view keeps: the rest of a big file is left unread. */
 export const MAX_ROWS = 10_000;
 /**
- * The biggest CSV or TSV the view fetches from. The server reads the whole
- * file into memory to answer, so this is the iPhone's protection; past it,
- * New Notebook from File queries the file with DuckDB instead.
+ * Fallback ceiling for CSV or TSV previews when whole-file transfer is
+ * unavoidable: the in-browser backend (which reads via the contents API) and
+ * servers that ignore HTTP `Range` (`200 OK`). Ganymede 0.13.0+ answers
+ * `Range` by streaming from disk, so CSV and TSV files past this ceiling
+ * still preview cleanly; past it on a fallback, New Notebook from File
+ * queries the file with DuckDB instead.
  */
 export const MAX_FILE_BYTES = 256 * 1024 * 1024;
 /** Bytes of a CSV or TSV read: about what MAX_ROWS rows of a wide file come to. */
