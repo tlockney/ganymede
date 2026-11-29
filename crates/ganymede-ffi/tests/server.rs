@@ -946,3 +946,73 @@ fn the_apps_server_honours_another_servers_room_lock() {
     assert!(writable(), "the other server let go");
     unsafe { ganymede_server_stop(server) };
 }
+
+#[test]
+fn starts_in_multi_root_mode_with_empty_and_named_mounts() {
+    temp_runtime_dir();
+    let scratch = tempfile::tempdir().unwrap();
+
+    // Empty mounts starts cleanly without root_dir and lists [].
+    let cfg = CString::new(format!(
+        r#"{{"mounts": [], "cookie_secret_file": {:?}}}"#,
+        scratch.path().join("secret-empty")
+    ))
+    .unwrap();
+    let mut err: *mut c_char = std::ptr::null_mut();
+    let server = unsafe { ganymede_server_start(cfg.as_ptr(), &mut err) };
+    assert!(err.is_null());
+    assert!(!server.is_null());
+    let url = unsafe { CStr::from_ptr(ganymede_server_url(server)) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    let reply = get(&url, "/api/contents");
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let body = &reply[reply.find("\r\n\r\n").unwrap() + 4..];
+    let model: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(model["writable"], false);
+    assert_eq!(model["content"], serde_json::json!([]));
+    unsafe { ganymede_server_stop(server) };
+
+    // Named mounts are listed sorted under /api/contents.
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cfg = CString::new(format!(
+        r#"{{"mounts": [{{"name": "Work", "path": {:?}}}, {{"name": "Docs", "path": {:?}, "read_only": true}}], "cookie_secret_file": {:?}}}"#,
+        dir_a.path(),
+        dir_b.path(),
+        scratch.path().join("secret-mounts")
+    ))
+    .unwrap();
+    let server = unsafe { ganymede_server_start(cfg.as_ptr(), &mut err) };
+    assert!(err.is_null());
+    assert!(!server.is_null());
+    let url = unsafe { CStr::from_ptr(ganymede_server_url(server)) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    let reply = get(&url, "/api/contents");
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let body = &reply[reply.find("\r\n\r\n").unwrap() + 4..];
+    let model: serde_json::Value = serde_json::from_str(body).unwrap();
+    let names: Vec<&str> = model["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Docs", "Work"]);
+    unsafe { ganymede_server_stop(server) };
+
+    // Explicit root_dir + mounts fails cleanly.
+    let bad = CString::new(format!(
+        r#"{{"root_dir": {:?}, "mounts": []}}"#,
+        dir_a.path()
+    ))
+    .unwrap();
+    let server = unsafe { ganymede_server_start(bad.as_ptr(), &mut err) };
+    assert!(server.is_null());
+    let msg = unsafe { CStr::from_ptr(err) }.to_str().unwrap().to_string();
+    assert!(msg.contains("root_dir"), "{msg}");
+    unsafe { ganymede_string_free(err) };
+}

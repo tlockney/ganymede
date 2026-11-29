@@ -6,8 +6,10 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+pub use ganymede_contents::MountSpec;
+
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(try_from = "RawConfig")]
 pub struct Config {
     pub ip: String,
     pub port: u16,
@@ -25,6 +27,16 @@ pub struct Config {
     /// the server ([`default_root_dir`]); the server refuses to start
     /// without one ([`require_root`]).
     pub root_dir: PathBuf,
+    /// Named filesystem mounts for multi-root mode (`docs/multi-root.md`).
+    /// `None` (the default) serves `root_dir` directly in single-root mode;
+    /// `Some(mounts)` (including `Some(vec![])`) enables multi-root mode.
+    /// Cannot be combined with an explicit `root_dir`.
+    pub mounts: Option<Vec<MountSpec>>,
+    /// Whether `root_dir` was set explicitly in config or CLI (as opposed to
+    /// defaulted to `$HOME`). Used to reject combining explicit `root_dir`
+    /// with `mounts` while allowing `mounts` alone.
+    #[doc(hidden)]
+    pub root_dir_explicit: bool,
     /// Checkpoints outside the root, for synced folders.
     pub checkpoint_dir: Option<PathBuf>,
     /// Where the notebook-signing key (`notebook_secret`) and the trusted
@@ -238,13 +250,19 @@ fn usable_home_path(h: &std::path::Path, canonical: std::io::Result<PathBuf>) ->
     }
 }
 
-/// Whether `--root-dir` (`cli_root`) or the config file's text (`file`,
-/// if one is read) sets the root, so the default is not used.
-pub fn root_is_set(cli_root: Option<&std::path::Path>, file: Option<&str>) -> bool {
+/// Whether `--root-dir` (`cli_root`), `--mount` / `--multi-root`
+/// (`cli_multi_root`), or the config file's text (`file`, if one is read) sets
+/// `root_dir` or `mounts`, so the default `$HOME` root is not used.
+pub fn root_is_set(
+    cli_root: Option<&std::path::Path>,
+    cli_multi_root: bool,
+    file: Option<&str>,
+) -> bool {
     cli_root.is_some()
+        || cli_multi_root
         || file.is_some_and(|t| {
             t.parse::<toml::Table>()
-                .is_ok_and(|t| t.contains_key("root_dir"))
+                .is_ok_and(|t| t.contains_key("root_dir") || t.contains_key("mounts"))
         })
 }
 
@@ -260,19 +278,192 @@ fn no_usable_home_error(root_set: bool, home: Option<PathBuf>) -> Option<anyhow:
         None => " (HOME is unset)".to_string(),
     };
     Some(anyhow::anyhow!(
-        "no usable home directory to serve{detail}; pass --root-dir <dir> or set root_dir in the config file"
+        "no usable home directory to serve{detail}; pass --root-dir <dir>, --mount <name>=<path>, or --multi-root, or set root_dir or mounts in the config file"
     ))
 }
 
 /// Refuses a default root that would be unsafe: with no usable home
-/// directory (unset, missing, or `/`) and nothing setting the root, the
-/// server exits with an error asking for `--root-dir` instead of serving
-/// the current directory. `root_set` is whether `--root-dir` or the
-/// config file's `root_dir` set the root.
+/// directory (unset, missing, or `/`) and nothing setting `root_dir` or
+/// `mounts`, the server exits with an error asking for `--root-dir` (or
+/// multi-root flags) instead of serving the current directory. `root_set` is
+/// whether `--root-dir`, `--mount`/`--multi-root`, or the config file's
+/// `root_dir`/`mounts` set the root.
 pub fn require_root(root_set: bool) -> anyhow::Result<()> {
     match no_usable_home_error(root_set, dirs::home_dir()) {
         Some(e) => Err(e),
         None => Ok(()),
+    }
+}
+
+/// Intermediate deserialization form of [`Config`] that keeps `root_dir` as
+/// `Option<PathBuf>` so explicit `root_dir` can be distinguished from the
+/// `$HOME` default and rejected when combined with `mounts`.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawConfig {
+    ip: String,
+    port: u16,
+    token: Option<String>,
+    cookie_secret_file: Option<PathBuf>,
+    log_file: Option<PathBuf>,
+    root_dir: Option<PathBuf>,
+    mounts: Option<Vec<MountSpec>>,
+    checkpoint_dir: Option<PathBuf>,
+    notary_dir: Option<PathBuf>,
+    static_dir: Option<PathBuf>,
+    static_headers: BTreeMap<String, BTreeMap<String, String>>,
+    frame_ancestors: String,
+    lab_version: Option<String>,
+    labextensions_paths: Vec<PathBuf>,
+    config_dir: Option<PathBuf>,
+    base_url: String,
+    kernelspec_roots: Vec<PathBuf>,
+    default_kernel: Option<String>,
+    cull_idle_secs: u64,
+    kernel_restart_limit: u32,
+    gateway_url: Option<String>,
+    gateway_token: Option<String>,
+    gateway_name: Option<String>,
+    startup_timeout_secs: u64,
+    quiet: bool,
+    allow_origins: Vec<String>,
+    allow_credentials: bool,
+    allow_remote_access: Option<bool>,
+    local_hostnames: Vec<String>,
+    trust_xheaders: bool,
+    max_body_size: u64,
+    terminals_enabled: bool,
+    terminal_shell: Vec<String>,
+    language_servers: BTreeMap<String, ganymede_lsp::LanguageServerSpec>,
+    mcp_enabled: bool,
+    mcp_read_only: bool,
+    mcp_no_execute: bool,
+    mcp_images: bool,
+    mcp_token: Option<String>,
+    crash_reporting: bool,
+    host: crate::host::HostConfig,
+    tailscale: crate::tailscale::TailscaleConfig,
+    check_for_updates: bool,
+    path_from_login_shell: bool,
+    kernel_providers: KernelProvidersConfig,
+}
+
+impl Default for RawConfig {
+    fn default() -> Self {
+        RawConfig {
+            ip: "127.0.0.1".into(),
+            port: 8888,
+            token: None,
+            cookie_secret_file: None,
+            log_file: None,
+            root_dir: None,
+            mounts: None,
+            checkpoint_dir: None,
+            notary_dir: None,
+            static_dir: None,
+            static_headers: Default::default(),
+            frame_ancestors: crate::DEFAULT_FRAME_ANCESTORS.into(),
+            lab_version: None,
+            labextensions_paths: vec![],
+            config_dir: None,
+            base_url: "/".into(),
+            kernelspec_roots: vec![],
+            default_kernel: None,
+            cull_idle_secs: 0,
+            kernel_restart_limit: 5,
+            gateway_url: None,
+            gateway_token: None,
+            gateway_name: None,
+            startup_timeout_secs: 60,
+            quiet: false,
+            allow_origins: vec![],
+            allow_credentials: false,
+            allow_remote_access: None,
+            local_hostnames: vec!["localhost".into()],
+            trust_xheaders: false,
+            max_body_size: 512 * 1024 * 1024,
+            terminals_enabled: true,
+            terminal_shell: vec![],
+            language_servers: Default::default(),
+            mcp_enabled: false,
+            mcp_read_only: false,
+            mcp_no_execute: false,
+            mcp_images: false,
+            mcp_token: None,
+            crash_reporting: false,
+            host: Default::default(),
+            tailscale: Default::default(),
+            check_for_updates: false,
+            path_from_login_shell: false,
+            kernel_providers: Default::default(),
+        }
+    }
+}
+
+impl TryFrom<RawConfig> for Config {
+    type Error = String;
+
+    fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
+        if raw.root_dir.is_some() && raw.mounts.is_some() {
+            return Err("cannot set both `root_dir` and `mounts`".into());
+        }
+        if let Some(mounts) = &raw.mounts {
+            ganymede_contents::validate_mount_specs_syntax(mounts).map_err(|e| e.to_string())?;
+        }
+        let root_dir_explicit = raw.root_dir.is_some();
+        let root_dir = match raw.root_dir {
+            Some(dir) => dir,
+            None if raw.mounts.is_some() => PathBuf::new(),
+            None => default_root_dir().unwrap_or_else(|| PathBuf::from(".")),
+        };
+        Ok(Config {
+            ip: raw.ip,
+            port: raw.port,
+            token: raw.token,
+            cookie_secret_file: raw.cookie_secret_file,
+            log_file: raw.log_file,
+            root_dir,
+            mounts: raw.mounts,
+            root_dir_explicit,
+            checkpoint_dir: raw.checkpoint_dir,
+            notary_dir: raw.notary_dir,
+            static_dir: raw.static_dir,
+            static_headers: raw.static_headers,
+            frame_ancestors: raw.frame_ancestors,
+            lab_version: raw.lab_version,
+            labextensions_paths: raw.labextensions_paths,
+            config_dir: raw.config_dir,
+            base_url: raw.base_url,
+            kernelspec_roots: raw.kernelspec_roots,
+            default_kernel: raw.default_kernel,
+            cull_idle_secs: raw.cull_idle_secs,
+            kernel_restart_limit: raw.kernel_restart_limit,
+            gateway_url: raw.gateway_url,
+            gateway_token: raw.gateway_token,
+            gateway_name: raw.gateway_name,
+            startup_timeout_secs: raw.startup_timeout_secs,
+            quiet: raw.quiet,
+            allow_origins: raw.allow_origins,
+            allow_credentials: raw.allow_credentials,
+            allow_remote_access: raw.allow_remote_access,
+            local_hostnames: raw.local_hostnames,
+            trust_xheaders: raw.trust_xheaders,
+            max_body_size: raw.max_body_size,
+            terminals_enabled: raw.terminals_enabled,
+            terminal_shell: raw.terminal_shell,
+            language_servers: raw.language_servers,
+            mcp_enabled: raw.mcp_enabled,
+            mcp_read_only: raw.mcp_read_only,
+            mcp_no_execute: raw.mcp_no_execute,
+            mcp_images: raw.mcp_images,
+            mcp_token: raw.mcp_token,
+            crash_reporting: raw.crash_reporting,
+            host: raw.host,
+            tailscale: raw.tailscale,
+            check_for_updates: raw.check_for_updates,
+            path_from_login_shell: raw.path_from_login_shell,
+            kernel_providers: raw.kernel_providers,
+        })
     }
 }
 
@@ -287,6 +478,8 @@ impl Default for Config {
             // The serve path refuses this case before the root is used
             // (`require_root`); the embedded server passes a root itself.
             root_dir: default_root_dir().unwrap_or_else(|| PathBuf::from(".")),
+            mounts: None,
+            root_dir_explicit: false,
             checkpoint_dir: None,
             notary_dir: None,
             static_dir: None,
@@ -444,24 +637,101 @@ mod tests {
     #[test]
     fn the_root_is_set_by_the_flag_or_the_file_key() {
         use std::path::Path;
-        assert!(!root_is_set(None, None));
-        assert!(!root_is_set(None, Some("port = 0\n")));
-        assert!(!root_is_set(None, Some("# root_dir = \"/x\"\n")));
-        assert!(root_is_set(None, Some("port = 0\nroot_dir = \"/x\"\n")));
-        assert!(root_is_set(Some(Path::new("/y")), None));
-        assert!(root_is_set(Some(Path::new("/y")), Some("port = 0\n")));
+        assert!(!root_is_set(None, false, None));
+        assert!(!root_is_set(None, false, Some("port = 0\n")));
+        assert!(!root_is_set(None, false, Some("# root_dir = \"/x\"\n")));
+        assert!(root_is_set(
+            None,
+            false,
+            Some("port = 0\nroot_dir = \"/x\"\n")
+        ));
+        assert!(root_is_set(None, false, Some("mounts = []\n")));
+        assert!(root_is_set(
+            None,
+            false,
+            Some("[[mounts]]\nname = \"Work\"\npath = \"/x\"\n")
+        ));
+        assert!(root_is_set(None, true, None));
+        assert!(root_is_set(Some(Path::new("/y")), false, None));
+        assert!(root_is_set(
+            Some(Path::new("/y")),
+            false,
+            Some("port = 0\n")
+        ));
     }
 
     #[test]
     fn a_config_without_root_dir_gets_the_default_and_one_with_it_keeps_it() {
-        assert_eq!(
-            Config::from_toml("port = 0\n").unwrap().root_dir,
-            Config::default().root_dir
+        let bare = Config::from_toml("port = 0\n").unwrap();
+        assert_eq!(bare.root_dir, Config::default().root_dir);
+        assert!(!bare.root_dir_explicit);
+        assert!(bare.mounts.is_none());
+
+        let explicit = Config::from_toml("root_dir = \"/x\"\n").unwrap();
+        assert_eq!(explicit.root_dir, PathBuf::from("/x"));
+        assert!(explicit.root_dir_explicit);
+    }
+
+    #[test]
+    fn mounts_parse_and_conflict_with_explicit_root_dir() {
+        let cfg = Config::from_toml(
+            r#"
+[[mounts]]
+name = "Ganymede"
+path = "/srv/ganymede"
+
+[[mounts]]
+name = "Work"
+path = "/srv/work"
+read_only = true
+"#,
+        )
+        .unwrap();
+        assert!(!cfg.root_dir_explicit);
+        let mounts = cfg.mounts.unwrap();
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].name, "Ganymede");
+        assert_eq!(mounts[0].path, PathBuf::from("/srv/ganymede"));
+        assert!(!mounts[0].read_only);
+        assert_eq!(mounts[1].name, "Work");
+        assert_eq!(mounts[1].path, PathBuf::from("/srv/work"));
+        assert!(mounts[1].read_only);
+
+        // Empty mounts list enables multi-root mode without root_dir.
+        let empty = Config::from_toml("mounts = []\n").unwrap();
+        assert_eq!(empty.mounts, Some(vec![]));
+        assert!(!empty.root_dir_explicit);
+
+        // Explicit root_dir + mounts fails cleanly (both TOML and JSON).
+        let err = Config::from_toml(
+            "root_dir = \"/srv/nb\"\n[[mounts]]\nname = \"A\"\npath = \"/srv/a\"\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("root_dir"), "{err}");
+
+        let err = Config::from_toml("root_dir = \"/srv/nb\"\nmounts = []\n").unwrap_err();
+        assert!(err.to_string().contains("root_dir"), "{err}");
+
+        let err: Result<Config, _> =
+            serde_json::from_str(r#"{"root_dir": "/srv/nb", "mounts": []}"#);
+        assert!(err.unwrap_err().to_string().contains("root_dir"));
+
+        // JSON with only mounts succeeds.
+        let from_json: Config = serde_json::from_str(r#"{"mounts": []}"#).unwrap();
+        assert_eq!(from_json.mounts, Some(vec![]));
+
+        // Unknown field inside [[mounts]] is rejected.
+        assert!(
+            Config::from_toml("[[mounts]]\nname = \"A\"\npath = \"/a\"\nreadonly = true\n")
+                .is_err()
         );
-        assert_eq!(
-            Config::from_toml("root_dir = \"/x\"\n").unwrap().root_dir,
-            PathBuf::from("/x")
-        );
+
+        // Invalid or case-colliding mount names are rejected.
+        assert!(Config::from_toml("[[mounts]]\nname = \".hidden\"\npath = \"/a\"\n").is_err());
+        assert!(Config::from_toml(
+            "[[mounts]]\nname = \"Work\"\npath = \"/a\"\n[[mounts]]\nname = \"work\"\npath = \"/b\"\n"
+        )
+        .is_err());
     }
 
     #[test]

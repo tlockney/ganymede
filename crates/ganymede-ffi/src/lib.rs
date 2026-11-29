@@ -1153,6 +1153,26 @@ mod tests {
     fn bad_config_is_an_error() {
         assert!(config(Some("[]")).is_err());
         assert!(config(Some(r#"{"no_such_key": 1}"#)).is_err());
+        assert!(config(Some(r#"{"root_dir": "/a", "mounts": []}"#)).is_err());
+        assert!(config(Some(r#"{"mounts": [{"name": ".bad", "path": "/a"}]}"#)).is_err());
+    }
+
+    #[test]
+    fn mounts_come_through_the_json_config() {
+        let empty = config(Some(r#"{"mounts": []}"#)).unwrap();
+        assert_eq!(empty.mounts, Some(vec![]));
+        assert!(!empty.root_dir_explicit);
+
+        let populated = config(Some(
+            r#"{"mounts": [{"name": "Ganymede", "path": "/srv/g"}, {"name": "RO", "path": "/srv/ro", "read_only": true}]}"#,
+        ))
+        .unwrap();
+        let mounts = populated.mounts.unwrap();
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].name, "Ganymede");
+        assert!(!mounts[0].read_only);
+        assert_eq!(mounts[1].name, "RO");
+        assert!(mounts[1].read_only);
     }
 
     #[test]

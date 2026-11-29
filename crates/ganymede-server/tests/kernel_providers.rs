@@ -526,7 +526,8 @@ async fn the_socket_is_named_in_the_info_file() {
         addr: "127.0.0.1:8888".parse().unwrap(),
         base_url: "/",
         token: Some(TOKEN),
-        root_dir: dir.path(),
+        root_dir: Some(dir.path()),
+        mounts: None,
         page: "",
         kernel_providers_socket: Some(&path),
     };

@@ -1211,6 +1211,126 @@ fn serve_with_an_explicit_root_needs_no_home() {
     );
 }
 
+/// `--multi-root` and `--mount` start without a usable HOME, omit `root_dir`
+/// from `jpserver-<pid>.json`, record canonical `mounts`, and reject conflicts
+/// or overlaps cleanly.
+#[cfg(unix)]
+#[test]
+fn serve_multi_root_flags_and_server_info() {
+    let scratch = tempfile::tempdir().unwrap();
+    let missing_home = scratch.path().join("missing-home");
+    let cwd = tempfile::tempdir().unwrap();
+    let alpha = tempfile::tempdir().unwrap();
+    let beta = tempfile::tempdir().unwrap();
+    std::fs::write(alpha.path().join("a.txt"), "from-alpha").unwrap();
+
+    let spawn_multi = |extra: &[&str]| -> (serde_json::Value, serde_json::Value) {
+        let state = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let err_path = state.path().join("stderr.log");
+        let mut child = KillOnDrop(
+            ganymede(&["serve", "--port", "0", "--token", "secret"])
+                .args(extra)
+                .current_dir(cwd.path())
+                .env("HOME", &missing_home)
+                .env("JUPYTER_DATA_DIR", data.path())
+                .env("JUPYTER_PATH", "")
+                .env("JUPYTER_CONFIG_DIR", state.path().join("jupyter"))
+                .env("GANYMEDE_CONFIG_DIR", state.path().join("ganymede"))
+                .env("JUPYTER_RUNTIME_DIR", runtime.path())
+                .stdout(Stdio::piped())
+                .stderr(std::fs::File::create(&err_path).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert!(
+            !line.is_empty(),
+            "serve failed: {}",
+            std::fs::read_to_string(&err_path).unwrap_or_default()
+        );
+        let base = line.trim().split('?').next().unwrap().to_string();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let contents = rt.block_on(async {
+            let r = reqwest::Client::new()
+                .get(format!("{base}api/contents"))
+                .header("Authorization", "token secret")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            r.json::<serde_json::Value>().await.unwrap()
+        });
+        let info_file = runtime
+            .path()
+            .join(format!("jpserver-{}.json", child.0.id()));
+        let info: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&info_file).expect("jpserver file")).unwrap();
+        (contents, info)
+    };
+
+    // --multi-root with no --mount starts even when HOME is missing.
+    let (contents, info) = spawn_multi(&["--multi-root"]);
+    assert_eq!(contents["writable"], false);
+    assert_eq!(contents["content"], serde_json::json!([]));
+    assert!(info.get("root_dir").is_none());
+    assert_eq!(info["mounts"], serde_json::json!([]));
+
+    // Repeatable --mount lists sorted mounts and writes canonical paths to ServerInfo.
+    let mount_b = format!("Beta={}", beta.path().display());
+    let mount_a = format!("Alpha={}", alpha.path().display());
+    let (contents, info) = spawn_multi(&["--mount", &mount_b, "--mount", &mount_a]);
+    let names: Vec<&str> = contents["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Alpha", "Beta"]);
+    assert!(info.get("root_dir").is_none());
+    assert_eq!(
+        info["mounts"],
+        serde_json::json!([
+            {"name": "Alpha", "path": canonical(alpha.path())},
+            {"name": "Beta", "path": canonical(beta.path())},
+        ])
+    );
+
+    // Combining --root-dir and --mount fails cleanly.
+    let state = tempfile::tempdir().unwrap();
+    let out = ganymede(&[
+        "serve",
+        "--port",
+        "0",
+        "--root-dir",
+        &beta.path().display().to_string(),
+        "--mount",
+        &mount_a,
+    ])
+    .env("GANYMEDE_CONFIG_DIR", state.path().join("ganymede"))
+    .env("JUPYTER_CONFIG_DIR", state.path().join("jupyter"))
+    .output()
+    .unwrap();
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("cannot combine"), "{err}");
+
+    // Overlapping --mount flags fail cleanly.
+    let dup = format!("Other={}", alpha.path().display());
+    let out = ganymede(&["serve", "--port", "0", "--mount", &mount_a, "--mount", &dup])
+        .env("GANYMEDE_CONFIG_DIR", state.path().join("ganymede"))
+        .env("JUPYTER_CONFIG_DIR", state.path().join("jupyter"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("overlap"), "{err}");
+}
+
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }

@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::AppState;
 use anyhow::{Context, Result};
 use ganymede_api::{KernelManager, KernelManagerConfig, SessionManager, TransportFactory};
-use ganymede_contents::{FsContents, FsOptions, Notary};
+use ganymede_contents::{FsContents, FsOptions, MountSpec, MultiRootContents, Notary};
 use ganymede_kernel_host::{FsKernelspecs, KernelspecSource, Provisioner, RegisteredKernels};
 use ganymede_lsp::{LspConfig, LspManager};
 use ganymede_terminals::{TerminalConfig, TerminalManager};
@@ -48,6 +48,16 @@ pub struct ServeArgs {
     /// server won't start and asks for this flag.
     #[arg(long)]
     pub root_dir: Option<PathBuf>,
+    /// Named folder to mount under the virtual root (`NAME=PATH`). Repeatable.
+    /// Enables multi-root mode; cannot be combined with `--root-dir` or
+    /// `root_dir` in the config file.
+    #[arg(long, value_name = "NAME=PATH", value_parser = parse_mount_arg)]
+    pub mount: Vec<MountSpec>,
+    /// Start in multi-root mode with a read-only virtual root (even with no
+    /// `--mount` flags). Cannot be combined with `--root-dir` or `root_dir`
+    /// in the config file.
+    #[arg(long)]
+    pub multi_root: bool,
     /// Directory with the notebook-signing key and trusted signatures;
     /// see `notary_dir` in the config file.
     #[arg(long)]
@@ -280,8 +290,17 @@ impl ServeArgs {
             }
             None => Config::default(),
         };
+        let cli_multi_root = cli.multi_root || !cli.mount.is_empty();
+        let has_explicit_root = cfg.root_dir_explicit || cli.root_dir.is_some();
+        let has_mounts = cfg.mounts.is_some() || cli_multi_root;
+        if has_explicit_root && has_mounts {
+            anyhow::bail!(
+                "cannot combine root_dir / --root-dir with mounts / --mount / --multi-root"
+            );
+        }
         crate::config::require_root(crate::config::root_is_set(
             cli.root_dir.as_deref(),
+            cli_multi_root,
             file_text.as_deref(),
         ))?;
         if let Some(v) = cli.ip {
@@ -295,6 +314,13 @@ impl ServeArgs {
         }
         if let Some(v) = cli.root_dir {
             cfg.root_dir = v;
+            cfg.root_dir_explicit = true;
+        }
+        if cli_multi_root {
+            cfg.mounts.get_or_insert_with(Vec::new).extend(cli.mount);
+        }
+        if let Some(mounts) = &cfg.mounts {
+            ganymede_contents::validate_mount_specs_syntax(mounts)?;
         }
         if let Some(v) = cli.notary_dir {
             cfg.notary_dir = Some(v);
@@ -359,6 +385,22 @@ impl ServeArgs {
 
         Ok(cfg)
     }
+}
+
+/// Parse `--mount NAME=PATH` into a [`MountSpec`].
+fn parse_mount_arg(s: &str) -> std::result::Result<MountSpec, String> {
+    let Some((name, path)) = s.split_once('=') else {
+        return Err(format!("{s:?}: expected NAME=PATH"));
+    };
+    ganymede_contents::validate_mount_name(name).map_err(|e| e.to_string())?;
+    if path.is_empty() {
+        return Err(format!("{s:?}: mount path must not be empty"));
+    }
+    Ok(MountSpec {
+        name: name.to_owned(),
+        path: PathBuf::from(path),
+        read_only: false,
+    })
 }
 
 /// Accepts any path for `--log-file`, including `""` (which overrides a
@@ -935,6 +977,9 @@ pub fn check_tailscale(cfg: &Config) -> Result<Option<std::net::IpAddr>> {
 
 /// [`run`], adjusted by `startup`.
 pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
+    if cfg.root_dir_explicit && cfg.mounts.is_some() {
+        anyhow::bail!("cannot set both root_dir and mounts");
+    }
     let whois_own = check_tailscale(&cfg)?;
     // Clients may name the server by its tailnet address, so the Host
     // check accepts it.
@@ -946,10 +991,36 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         Some(t) => Some(t),
         None => Some(uuid::Uuid::new_v4().simple().to_string()),
     };
-    let root_dir = cfg
-        .root_dir
-        .canonicalize()
-        .with_context(|| format!("root dir {}", cfg.root_dir.display()))?;
+    let fs_options = FsOptions {
+        checkpoint_dir: cfg.checkpoint_dir.clone(),
+        notary: Some(Arc::new(notary(cfg.notary_dir.clone()))),
+        ..Default::default()
+    };
+    enum RootMode {
+        Single { root_dir: PathBuf },
+        Multi { multi: Arc<MultiRootContents> },
+    }
+    let root_mode = match &cfg.mounts {
+        None => {
+            let root_dir = cfg
+                .root_dir
+                .canonicalize()
+                .with_context(|| format!("root dir {}", cfg.root_dir.display()))?;
+            RootMode::Single { root_dir }
+        }
+        Some(specs) => {
+            let multi = Arc::new(MultiRootContents::new(specs, fs_options.clone())?);
+            RootMode::Multi { multi }
+        }
+    };
+    let effective_root_dir = match &root_mode {
+        RootMode::Single { root_dir } => root_dir.clone(),
+        RootMode::Multi { multi } => multi
+            .mounts()
+            .first()
+            .map(|m| m.root().to_path_buf())
+            .unwrap_or_default(),
+    };
 
     let base = normalize_base_url(&cfg.base_url);
     let base_url = format!("{base}/");
@@ -971,7 +1042,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
                 .into_iter()
                 .map(|d| d.join("labextensions")),
         );
-        crate::lab::Lab::detect(dir, &ext_dirs, &config_dir, &root_dir)
+        crate::lab::Lab::detect(dir, &ext_dirs, &config_dir, &effective_root_dir)
     });
     match (&static_dir, &lab) {
         (_, Some(_)) => {}
@@ -1060,7 +1131,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
             quiet: cfg.quiet,
             cull_idle: (cfg.cull_idle_secs > 0).then(|| Duration::from_secs(cfg.cull_idle_secs)),
             restart_limit: cfg.kernel_restart_limit,
-            root_dir: root_dir.clone(),
+            root_dir: effective_root_dir.clone(),
             base_url: base_url.clone(),
             ..Default::default()
         },
@@ -1069,29 +1140,32 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         kernels.set_gateway_status(status);
     }
     let sessions = Arc::new(SessionManager::new(kernels.clone()));
-    let fs_options = FsOptions {
-        checkpoint_dir: cfg.checkpoint_dir.clone(),
-        notary: Some(Arc::new(notary(cfg.notary_dir.clone()))),
-        ..Default::default()
-    };
     let cookie_secret_file = cfg.cookie_secret_file.clone().unwrap_or_else(|| {
         ganymede_kernel_host::kernelspec::jupyter_runtime_dir().join("jupyter_cookie_secret")
     });
     let terminals = (cfg.terminals_enabled && TerminalManager::supported()).then(|| {
         Arc::new(TerminalManager::new(TerminalConfig {
             shell: cfg.terminal_shell.clone(),
-            root_dir: root_dir.clone(),
+            root_dir: effective_root_dir.clone(),
         }))
     });
-    let lsp = LspManager::supported()
-        .then(|| {
-            LspManager::new(LspConfig {
-                servers: cfg.language_servers.clone(),
-                root_dir: root_dir.clone(),
+    let lsp = match &root_mode {
+        RootMode::Single { root_dir } => LspManager::supported()
+            .then(|| {
+                LspManager::new(LspConfig {
+                    servers: cfg.language_servers.clone(),
+                    root_dir: root_dir.clone(),
+                })
             })
-        })
-        .filter(|m| !m.is_empty())
-        .map(Arc::new);
+            .filter(|m| !m.is_empty())
+            .map(Arc::new),
+        RootMode::Multi { .. } => {
+            if !cfg.language_servers.is_empty() {
+                tracing::warn!("language servers are not yet supported in multi-root mode");
+            }
+            None
+        }
+    };
     if !cfg.language_servers.is_empty() && !LspManager::supported() {
         tracing::warn!("language servers are configured but cannot run on this platform");
     }
@@ -1104,8 +1178,15 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         Some(observer) => observer.clone(),
         None => Arc::new(crate::write_observer::WriteObserver::new()),
     };
-    let mut collab = crate::collab::Collab::new(file_ids(&root_dir), Some(root_dir.clone()))
-        .with_write_observer(write_observer.clone());
+    let mut collab = match &root_mode {
+        RootMode::Single { root_dir } => {
+            crate::collab::Collab::new(file_ids(root_dir), Some(root_dir.clone()))
+        }
+        RootMode::Multi { .. } => {
+            crate::collab::Collab::new(ganymede_contents::FileIds::in_memory(), None)
+        }
+    }
+    .with_write_observer(write_observer.clone());
     // Every server locks, an embedded app's too (#966): the first to
     // open a room on a notebook owns it. Only iOS, with no runtime dir,
     // locks nothing, which its app asks for through `room_locks`.
@@ -1122,7 +1203,10 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         collab = collab.with_recovery_dir(crate::recovery::dir_in(&data));
     }
     let state_collab = Arc::new(collab);
-    let contents = contents_for(&root_dir, fs_options, &state_collab)?;
+    let contents = match &root_mode {
+        RootMode::Single { root_dir } => contents_for(root_dir, fs_options, &state_collab)?,
+        RootMode::Multi { multi } => state_collab.stamping(multi.clone()),
+    };
     // `/api/update` (#956): the check `startup` gave a way to make, on only
     // when `check_for_updates` is, and never for a build of main. The
     // version is the binary's, `+main.<commit>` and all; a server embedded
@@ -1232,7 +1316,14 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         Some(t) => format!("http://{addr}{base_url}{page}?token={t}"),
         None => format!("http://{addr}{base_url}{page}"),
     };
-    tracing::info!("serving {} at {url}", root_dir.display());
+    match &root_mode {
+        RootMode::Single { root_dir } => {
+            tracing::info!("serving {} at {url}", root_dir.display());
+        }
+        RootMode::Multi { multi } => {
+            tracing::info!("serving {} mount(s) at {url}", multi.mounts().len());
+        }
+    }
     if token.is_none() {
         tracing::warn!("auth disabled: anyone who can reach this port can run code");
     } else if !cfg.tailscale.allow.is_empty() {
@@ -1270,6 +1361,23 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         tracing::warn!("the kernel provider socket is Unix only; not opened");
     }
     let info_files = (!embedded).then(|| {
+        let mount_infos: Option<Vec<crate::server_info::MountInfo<'_>>> = match &root_mode {
+            RootMode::Single { .. } => None,
+            RootMode::Multi { multi } => Some(
+                multi
+                    .mounts()
+                    .iter()
+                    .map(|m| crate::server_info::MountInfo {
+                        name: m.name(),
+                        path: m.root(),
+                    })
+                    .collect(),
+            ),
+        };
+        let info_root_dir = match &root_mode {
+            RootMode::Single { root_dir } => Some(root_dir.as_path()),
+            RootMode::Multi { .. } => None,
+        };
         crate::server_info::ServerInfoFiles::write(
             &ganymede_kernel_host::kernelspec::jupyter_runtime_dir(),
             &crate::server_info::ServerInfo {
@@ -1277,7 +1385,8 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
                 addr,
                 base_url: &base_url,
                 token: token.as_deref(),
-                root_dir: &root_dir,
+                root_dir: info_root_dir,
+                mounts: mount_infos.as_deref(),
                 page,
                 #[cfg(unix)]
                 kernel_providers_socket: kernel_providers.as_ref().map(|l| l.path()),
@@ -1524,6 +1633,112 @@ mod tests {
         .into_config_with(Some(path))
         .unwrap();
         assert_eq!(cfg.root_dir, PathBuf::from("/y"));
+        assert!(cfg.root_dir_explicit);
+    }
+
+    #[test]
+    fn mount_args_and_multi_root_flag_parse_and_validate_conflicts() {
+        use super::parse_mount_arg;
+        use ganymede_contents::MountSpec;
+
+        assert_eq!(
+            parse_mount_arg("Work=/srv/work").unwrap(),
+            MountSpec {
+                name: "Work".into(),
+                path: PathBuf::from("/srv/work"),
+                read_only: false,
+            }
+        );
+        // Paths containing '=' stay intact.
+        assert_eq!(
+            parse_mount_arg("Eq=/srv/a=b").unwrap().path,
+            PathBuf::from("/srv/a=b")
+        );
+        assert!(parse_mount_arg("no_equals").is_err());
+        assert!(parse_mount_arg("Work=").is_err());
+        assert!(parse_mount_arg(".hidden=/srv/x").is_err());
+        assert!(parse_mount_arg("a/b=/srv/x").is_err());
+
+        // --multi-root with no mounts sets Some(vec![]).
+        let cfg = ServeArgs {
+            multi_root: true,
+            ..Default::default()
+        }
+        .into_config_with(None)
+        .unwrap();
+        assert_eq!(cfg.mounts, Some(vec![]));
+
+        // --mount extends [[mounts]] from config file.
+        let (_d, mounts_file) =
+            config_file("[[mounts]]\nname = \"Alpha\"\npath = \"/srv/alpha\"\n");
+        let cfg = ServeArgs {
+            mount: vec![MountSpec {
+                name: "Beta".into(),
+                path: "/srv/beta".into(),
+                read_only: false,
+            }],
+            ..Default::default()
+        }
+        .into_config_with(Some(mounts_file.clone()))
+        .unwrap();
+        let mounts = cfg.mounts.unwrap();
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].name, "Alpha");
+        assert_eq!(mounts[1].name, "Beta");
+
+        // Case-colliding --mount with config file [[mounts]] fails.
+        let err = ServeArgs {
+            mount: vec![MountSpec {
+                name: "alpha".into(),
+                path: "/srv/other".into(),
+                read_only: false,
+            }],
+            ..Default::default()
+        }
+        .into_config_with(Some(mounts_file.clone()))
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("collides"), "{err:#}");
+
+        // Explicit root_dir in config file + --mount or --multi-root fails.
+        let (_d, root_file) = config_file("root_dir = \"/srv/nb\"\n");
+        let err = ServeArgs {
+            multi_root: true,
+            ..Default::default()
+        }
+        .into_config_with(Some(root_file.clone()))
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("cannot combine"), "{err:#}");
+
+        let err = ServeArgs {
+            mount: vec![MountSpec {
+                name: "Work".into(),
+                path: "/srv/work".into(),
+                read_only: false,
+            }],
+            ..Default::default()
+        }
+        .into_config_with(Some(root_file))
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("cannot combine"), "{err:#}");
+
+        // [[mounts]] in config file + --root-dir fails.
+        let err = ServeArgs {
+            root_dir: Some("/srv/nb".into()),
+            ..Default::default()
+        }
+        .into_config_with(Some(mounts_file))
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("cannot combine"), "{err:#}");
+
+        // --root-dir + --mount or --multi-root fails.
+        let err = ServeArgs {
+            root_dir: Some("/srv/nb".into()),
+            multi_root: true,
+            ..Default::default()
+        }
+        .into_config_with(None)
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("cannot combine"), "{err:#}");
     }
 
     /// `--base-url jupyter` panicked at startup: the router was nested

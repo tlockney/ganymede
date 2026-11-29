@@ -9,6 +9,13 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+/// One mounted folder recorded in `jpserver-<pid>.json` for multi-root servers.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MountInfo<'a> {
+    pub name: &'a str,
+    pub path: &'a Path,
+}
+
 /// What goes in the file. Built from the server's settings once it is
 /// listening, so `port` is the bound one.
 pub struct ServerInfo<'a> {
@@ -20,7 +27,11 @@ pub struct ServerInfo<'a> {
     pub base_url: &'a str,
     /// `None` when auth is off; written as `""`, as `jupyter_server` does.
     pub token: Option<&'a str>,
-    pub root_dir: &'a Path,
+    /// Single-root directory. `None` in multi-root mode so legacy single-root
+    /// auto-discovery does not attach with a misleading root.
+    pub root_dir: Option<&'a Path>,
+    /// Active mounts in multi-root mode; omitted when `None` (single-root).
+    pub mounts: Option<&'a [MountInfo<'a>]>,
     /// The page the open file redirects to, under `base_url`: `lab` or
     /// empty.
     pub page: &'a str,
@@ -45,6 +56,7 @@ impl ServerInfo<'_> {
     /// `jupyter_server`'s `ServerApp.server_info()`, key for key, plus
     /// `ganymede_version` so a client can tell the two apart, and
     /// `kernel_providers_socket` when the server opened the socket.
+    /// In multi-root mode, `mounts` is written and `root_dir` is omitted.
     pub fn to_json(&self) -> Value {
         let mut v = json!({
             "url": self.url(),
@@ -54,12 +66,17 @@ impl ServerInfo<'_> {
             "secure": false,
             "base_url": self.base_url,
             "token": self.token.unwrap_or(""),
-            "root_dir": self.root_dir,
             "password": false,
             "pid": std::process::id(),
             "version": crate::routes::JUPYTER_SERVER_VERSION,
             "ganymede_version": env!("CARGO_PKG_VERSION"),
         });
+        if let Some(root_dir) = self.root_dir {
+            v["root_dir"] = json!(root_dir);
+        }
+        if let Some(mounts) = self.mounts {
+            v["mounts"] = json!(mounts);
+        }
         if let Some(sock) = self.kernel_providers_socket {
             v["kernel_providers_socket"] = sock.to_string_lossy().into_owned().into();
         }
@@ -196,7 +213,8 @@ mod tests {
             addr: "127.0.0.1:8890".parse().unwrap(),
             base_url: "/jupyter/",
             token,
-            root_dir: root,
+            root_dir: Some(root),
+            mounts: None,
             page: "lab",
             kernel_providers_socket: None,
         }
@@ -229,11 +247,45 @@ mod tests {
         assert_eq!(v["port"], 8890);
         assert_eq!(v["token"], "abc");
         assert_eq!(v["root_dir"], "/notebooks");
+        assert!(v.get("mounts").is_none());
         assert_eq!(v["pid"], std::process::id());
         assert_eq!(info(root, None).to_json()["token"], "");
         assert!(
             v.get("kernel_providers_socket").is_none(),
             "the key is left out when there is no socket"
+        );
+    }
+
+    #[test]
+    fn multi_root_json_lists_mounts_and_omits_root_dir() {
+        let mounts = [
+            MountInfo {
+                name: "Alpha",
+                path: Path::new("/srv/alpha"),
+            },
+            MountInfo {
+                name: "Work",
+                path: Path::new("/srv/work"),
+            },
+        ];
+        let i = ServerInfo {
+            ip: "127.0.0.1",
+            addr: "127.0.0.1:8890".parse().unwrap(),
+            base_url: "/",
+            token: Some("abc"),
+            root_dir: None,
+            mounts: Some(&mounts),
+            page: "",
+            kernel_providers_socket: None,
+        };
+        let v = i.to_json();
+        assert!(v.get("root_dir").is_none());
+        assert_eq!(
+            v["mounts"],
+            json!([
+                {"name": "Alpha", "path": "/srv/alpha"},
+                {"name": "Work", "path": "/srv/work"},
+            ])
         );
     }
 

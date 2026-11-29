@@ -156,6 +156,29 @@ impl FsContents {
         &self.inner.options
     }
 
+    /// Read a regular file for a cross-mount copy, enforcing read-side
+    /// containment and hidden-file rules. Returns `(source_name, bytes)`.
+    pub(crate) async fn read_for_copy(&self, from_path: &str) -> Result<(String, Vec<u8>)> {
+        let from_path = from_path.to_owned();
+        self.run(move |i| i.read_for_copy(&from_path)).await
+    }
+
+    /// Write bytes from a cross-mount copy into `to_path` (either reserving a
+    /// `-CopyN` name inside an existing directory or writing directly to a
+    /// named file path), enforcing write-side containment, read-only, and
+    /// notebook trust signing rules.
+    pub(crate) async fn write_copy(
+        &self,
+        source_name: &str,
+        to_path: &str,
+        bytes: Vec<u8>,
+    ) -> Result<ContentsModel> {
+        let source_name = source_name.to_owned();
+        let to_path = to_path.to_owned();
+        self.run(move |i| i.write_copy(&source_name, &to_path, &bytes))
+            .await
+    }
+
     async fn run<T, F>(&self, f: F) -> Result<T>
     where
         T: Send + 'static,
@@ -902,6 +925,60 @@ impl Inner {
             })
     }
 
+    fn read_for_copy(&self, from_path: &str) -> Result<(String, Vec<u8>)> {
+        let from = self.resolve_for_read(from_path)?;
+        let meta = self.stat(&from)?;
+        if meta.is_dir() {
+            return Err(Error::BadRequest("Can't copy directories".into()));
+        }
+        // A FIFO or device would block or never end the read (#489); `get`
+        // doesn't serve one either.
+        if !meta.is_file() {
+            return Err(Error::NotFound(from.api.to_string()));
+        }
+        let bytes = fs::read(&from.os).map_err(|e| io_to_error(e, &from.api))?;
+        Ok((from.api.name().to_owned(), bytes))
+    }
+
+    fn write_copy(&self, source_name: &str, to_path: &str, bytes: &[u8]) -> Result<ContentsModel> {
+        let to = self.resolve_for_write(to_path)?;
+        let reserved = fs::metadata(&to.os).is_ok_and(|m| m.is_dir());
+        let dest = if reserved {
+            let name = strip_copy_suffix(source_name);
+            let to_name = reserve_filename(&to, &name, "-Copy", create_new_file)?;
+            Resolved {
+                os: to.os.join(&to_name),
+                api: to.api.join(&to_name),
+            }
+        } else {
+            to
+        };
+        if let Some(notary) = &self.options.notary {
+            // jupyter_server copies through get and save, so the copy is
+            // signed if the source was trusted or would be on save. The
+            // bytes are the same, so is the signature. Signed before the
+            // write, as `save` does (#617).
+            if dest.api.name().ends_with(".ipynb") {
+                let nb = Notebook::from_slice(bytes)
+                    .ok()
+                    .and_then(|n| serde_json::to_value(&n).ok());
+                if let Some(nb) = nb {
+                    if notary.check_signature(&nb) || trust::check_cells(&mut nb.clone()) {
+                        self.sign(&dest.api, &nb);
+                    }
+                }
+            }
+        }
+        let hook = (!reserved).then(current_hook).flatten();
+        self.atomic_write_observed(&dest.os, &dest.api, bytes, hook.as_ref())
+            .inspect_err(|_| {
+                if reserved {
+                    let _ = fs::remove_file(&dest.os);
+                }
+            })?;
+        self.get_without_content(&dest.api)
+    }
+
     fn copy(&self, from_path: &str, to_dir: Option<&str>) -> Result<ContentsModel> {
         if self.options.read_only {
             return Err(Error::Forbidden("contents root is read-only".into()));
@@ -920,43 +997,8 @@ impl Inner {
             Some(dir) => dir.to_owned(),
             None => from.api.parent().to_string(),
         };
-        let to = self.resolve_for_write(&to_path)?;
-        let reserved = fs::metadata(&to.os).is_ok_and(|m| m.is_dir());
-        let dest = if reserved {
-            let name = strip_copy_suffix(from.api.name());
-            let to_name = reserve_filename(&to, &name, "-Copy", create_new_file)?;
-            Resolved {
-                os: to.os.join(&to_name),
-                api: to.api.join(&to_name),
-            }
-        } else {
-            to
-        };
         let bytes = fs::read(&from.os).map_err(|e| io_to_error(e, &from.api))?;
-        if let Some(notary) = &self.options.notary {
-            // jupyter_server copies through get and save, so the copy is
-            // signed if the source was trusted or would be on save. The
-            // bytes are the same, so is the signature. Signed before the
-            // write, as `save` does (#617).
-            if dest.api.name().ends_with(".ipynb") {
-                let nb = Notebook::from_slice(&bytes)
-                    .ok()
-                    .and_then(|n| serde_json::to_value(&n).ok());
-                if let Some(nb) = nb {
-                    if notary.check_signature(&nb) || trust::check_cells(&mut nb.clone()) {
-                        self.sign(&dest.api, &nb);
-                    }
-                }
-            }
-        }
-        let hook = (!reserved).then(current_hook).flatten();
-        self.atomic_write_observed(&dest.os, &dest.api, &bytes, hook.as_ref())
-            .inspect_err(|_| {
-                if reserved {
-                    let _ = fs::remove_file(&dest.os);
-                }
-            })?;
-        self.get_without_content(&dest.api)
+        self.write_copy(from.api.name(), &to_path, &bytes)
     }
 
     /// Record the signature of `nb`, the notebook as served. A store error
@@ -1300,7 +1342,7 @@ fn guess_mime(path: &Path) -> Option<String> {
 }
 
 /// RFC 3339 UTC with microseconds, `jupyter_server`'s timestamp form.
-fn format_time(t: SystemTime) -> String {
+pub(crate) fn format_time(t: SystemTime) -> String {
     // A time outside jiff's range (years -9999 to 9999) is clamped to its
     // nearest end, not an error: a stat call that worked must not fail a
     // listing.

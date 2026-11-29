@@ -1175,4 +1175,52 @@ read = []
 "
         );
     }
+
+    #[test]
+    fn mounts_conflict_with_explicit_root_dir_and_round_trip() {
+        // FILE has an explicit root_dir: adding mounts is refused.
+        let err = apply(
+            FILE,
+            &json!({"mounts": [{"name": "Work", "path": "/srv/work"}]}),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("root_dir"), "{err:#}");
+
+        let err = apply(FILE, &json!({"mounts": []})).unwrap_err();
+        assert!(format!("{err:#}").contains("root_dir"), "{err:#}");
+
+        // Clearing root_dir while setting mounts succeeds.
+        let (dir, path) = temp_file(FILE);
+        set(
+            Some(dir.path()),
+            &json!({
+                "root_dir": null,
+                "mounts": [{"name": "Work", "path": "/srv/work", "read_only": true}]
+            }),
+        )
+        .unwrap();
+        let keys = read(Some(dir.path())).unwrap();
+        assert!(!keys.contains_key("root_dir"));
+        assert_eq!(
+            keys["mounts"],
+            json!([{"name": "Work", "path": "/srv/work", "read_only": true}])
+        );
+
+        // Invalid or case-colliding mounts are refused without touching disk.
+        let before = std::fs::read(&path).unwrap();
+        assert!(set(
+            Some(dir.path()),
+            &json!({"mounts": [{"name": ".bad", "path": "/srv/a"}]})
+        )
+        .is_err());
+        assert!(set(
+            Some(dir.path()),
+            &json!({"mounts": [
+                {"name": "Work", "path": "/srv/a"},
+                {"name": "work", "path": "/srv/b"}
+            ]})
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 }

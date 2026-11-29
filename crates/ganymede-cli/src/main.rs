@@ -848,7 +848,7 @@ async fn dispatch(
                 no_redirect_file,
             };
             let mut cfg = server_cfg.expect("server config prepared for ui");
-            if !own_server {
+            if !own_server && cfg.mounts.is_none() {
                 if let Ok(target) = cfg.root_dir.canonicalize() {
                     match tokio::task::spawn_blocking(move || attach::discover_api(&target, false))
                         .await?
@@ -885,7 +885,7 @@ async fn dispatch(
             let own_server = args.own_server;
             let cfg = server_cfg.expect("server config prepared for serve");
             let require_mcp = cfg.mcp_enabled;
-            if !own_server {
+            if !own_server && cfg.mounts.is_none() {
                 if let Ok(target) = cfg.root_dir.canonicalize() {
                     match tokio::task::spawn_blocking(move || {
                         attach::discover_api(&target, require_mcp)
