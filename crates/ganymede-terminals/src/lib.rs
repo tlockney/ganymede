@@ -734,8 +734,13 @@ mod tests {
             assert_eq!(names, ["1", "2", "work"]);
 
             let mut c = m.connect("1").unwrap();
-            c.write("echo $((6*7))\n");
-            read_until(&mut c, "42").await;
+            // Wait for the next prompt before resizing: macOS /bin/sh reads and
+            // writes back the PTY winsize (TIOCGWINSZ then TIOCSWINSZ) while
+            // setting up the tty before displaying PS1, which can clobber a
+            // resize sent right after "42" (#368, #534).
+            c.write("M=p; PS1=\"${M}-2> \"; echo $((6*7))\n");
+            let out = read_until(&mut c, "p-2> ").await;
+            assert!(out.contains("42"), "{out:?}");
             // TerminalClient::resize only logs a failure; check it here, so a
             // failed resize isn't mistaken for a slow one.
             c.term.process.resize(40, 132).expect("resize the pty");
