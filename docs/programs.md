@@ -68,7 +68,9 @@ POST /api/notebooks/run
 
 The answer is the `--results` line: `{ path, status, results, error? }`.
 The notebook is read from its open document when someone has it open,
-so unsaved edits run, and nothing is written.
+so unsaved edits run, and nothing is written. Pass `"save": "copy"` to
+keep the executed notebook under `runs/` (and get its path back as
+`copy`; see [Run copies](reference.md#run-copies)).
 [`POST /api/notebooks/run`](reference.md#parameters-and-named-results)
 has the timeout and the errors.
 
@@ -132,10 +134,7 @@ it, possibly an agent reading a web page. Treat results as untrusted
 input: they are JSON, never HTML, and the host API doesn't mark them
 trusted.
 
-## What's next
-
-Saving each run as a copy
-([#658](https://github.com/tlockney/ganymede/issues/658)) and granting
-from `ganymede execute`
-([#647](https://github.com/tlockney/ganymede/issues/647)) are on the
-[Roadmap](roadmap.md).
+`ganymede execute` answers host calls with no server running too, using
+`[host]` defaults from `ganymede.toml`, `--grant read=PATH` /
+`--grant run=PATH` flags, and any per-notebook grants
+([Under `ganymede execute`](reference.md#under-ganymede-execute)).

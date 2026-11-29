@@ -4,8 +4,8 @@ A design note for [#647](https://github.com/tlockney/ganymede/issues/647):
 a way for cell code to ask the Ganymede server for things, such as
 reading, searching and running other notebooks, without giving the
 kernel a server token. The design was agreed on 2026-11-10, with the
-decisions at the end. The first step is built; [What's built](#what-s-built)
-says which.
+decisions at the end. It is implemented; [What's built](#what-s-built)
+summarizes what shipped.
 
 ## What's built
 

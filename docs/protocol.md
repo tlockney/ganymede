@@ -180,4 +180,4 @@ Ganymede stands on each.
 | Ecosystem contracts | Runtime dir, `jupyter --paths`, `base_url`, JupyterHub | Jupyter's directories and `base_url` match; no JupyterHub single-user mode |
 | Extensions | JupyterLab's adoption rests on them | Prebuilt frontend extensions; no server extensions, by design |
 | nbformat fidelity | Every save otherwise churns git | Byte-identical to Python's writer |
-| Language servers, terminals, export | Each depends on something outside the core | Language servers from the config file and terminals over a pseudo-terminal; no export |
+| Language servers, terminals, export | Each depends on something outside the core | Language servers from the config file, terminals over a pseudo-terminal, and script, Markdown, and self-contained HTML export in Rust (no Python-template exports such as PDF, LaTeX, or slides) |

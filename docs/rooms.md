@@ -135,8 +135,7 @@ A server with no data directory, or that can't make `recovery` in it when
 it starts (it logs a warning), keeps no copies, and its rooms close
 without them. On iPad and iPhone the data directory is under the app's
 own container (`Library/Application Support/ganymede`), so the apps keep
-copies there too; [#957](https://github.com/tlockney/ganymede/issues/957)
-tracks checking that on a device.
+copies there too.
 
 Copies live in `recovery` under the Ganymede data directory (`ganymede
 info` shows it as `data_dir`), not beside the notebook, so they survive a
@@ -221,7 +220,7 @@ client can show which notebooks someone is in and when one last changed:
   (`json:notebook:<file id>`).
 - `clients` has one entry for each connection. A `person` is a room
   client, named as its edits are credited (see
-  [Who changed what](live-agent-edits.md#1-who-changed-what)): the
+  [Who changed what](live-agent-edits.md#_1-who-changed-what)): the
   tailnet login the server knows it by, else the name in its awareness
   state, else `a person`. An `agent` is an [MCP](mcp.md) connection
   holding the room open, named by the client name it gave when it
@@ -476,7 +475,7 @@ Only the MCP tool `notebook_run_all` sets the stamp, and only when the run
 - restarted the kernel (`restart` is true, the default),
 - finished before its `timeout`,
 - ended every cell without a failure: an error, a reply of `aborted`, or
-  a kernel that went all stop the run short,
+  a kernel that went away all stop the run short,
 - left the notebook as it began (no cell edited, added, deleted or moved
   while it ran), and
 - gave the code cells that have code an `execution_count` each, from 1 and
@@ -570,8 +569,8 @@ An unknown id is `400`:
 For a 4.4 notebook the message adds that its ids are the room's. A tag
 that matches no code cell is `cell_not_found` with `tag` in place of
 `cell_id`. With no room open, the room is opened from the file, as
-before. A read-only room (see below) refuses as before. The latest release
-answers `400` `source_hash is required`.
+before. A read-only room (see below) refuses as before. Servers from
+before 0.12.0 answer `400` `source_hash is required`.
 
 ## Two servers on one notebook
 

@@ -273,13 +273,17 @@ hover also come from the kernel itself, and `jupyterlab-lsp` 5.3 doesn't
 attach to them yet
 ([cdp-kernel#400](https://github.com/tlockney/cdp-kernel/issues/400));
 `.ts` files in the file editor and Python notebooks work. There are no
-language servers on iOS, where an app cannot start processes.
+language servers on iOS, where an app cannot start processes, or in
+multi-root mode (`mounts`), where the virtual root `/` has no single
+filesystem path for `.virtual_documents` or `rootUri`
+([Known gaps](known-gaps.md#frontends)).
 
 ## What isn't there
 
 JupyterLab server extensions are Python and are not implemented.
-nbconvert's template exports (HTML, PDF, LaTeX, slides) aren't offered;
-script and Markdown are ([Export](#export)).
+nbconvert's Python template exports (custom HTML templates, PDF, LaTeX,
+slides) aren't offered; script, Markdown, and Ganymede's self-contained
+HTML page are ([Export](#export)).
 
 ## Other clients
 

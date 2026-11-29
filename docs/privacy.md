@@ -25,10 +25,12 @@ also gives the name to a connected machine's notebooks while that
 machine's "Show my name in this machine's notebooks" setting is on,
 which it is by default. iPad and iPhone send none.
 
-From ganymede-ui 0.7.0 on, the Mac app checks for a newer release once a
-day, on by default: it
+From ganymede-ui 0.7.0 on, the Mac app checks for a newer release, on by
+default (once a day in 0.7.0–0.17.1; every hour from 0.19.0 on): it
 downloads the release feed from GitHub
-(`github.com/tlockney/ganymede-ui/releases/latest/download/appcast.xml`)
+(`github.com/tlockney/ganymede-ui/releases/latest/download/appcast.xml`,
+or `releases/download/main-build/appcast.xml` if you choose the Bleeding
+edge release channel in Settings > General > Updates)
 and sends nothing about you, your Mac or your notebooks. The request
 itself carries your IP address and the app's version, in its User-Agent,
 as any download does. An update downloads only when you install it,

@@ -115,9 +115,58 @@ pull request with a GitHub issue, and records what it learned in the
 - **Tables, charts and SQL in TypeScript notebooks.** cdp-kernel's
   `jupyter.table`, `jupyter.sql` over DuckDB and `jupyter.chart` show as
   a table and one SVG in the apps, JupyterLab, published pages and
-  snapshots; the apps sort and page the table and run charts and SQL
-  offline (cdp-kernel 0.11.0 to 0.12.1, ganymede-ui 0.11.0)
+  snapshots; the apps sort and page the table, run charts and SQL
+  offline, and load local CSV/TSV/JSON/Parquet files in `jupyter.sql` on
+  in-app and browser kernels (cdp-kernel 0.11.0 to 0.12.1, ganymede-ui
+  0.11.0 to 0.19.0)
   ([Tables and charts for TypeScript notebooks](data-output.md)).
+- **Connected machines and journal view.** Other computers' files, rooms,
+  terminals, file editor, device bridge, Notebook Access and kernels in
+  the same windows (`/machines/{id}/`,
+  [Embedding](embedding.md#connected-machines); ganymede-ui 0.14.0 to
+  0.19.0, including per-remote start folders), alongside the journal view
+  with its fingerprinted "Ran from a fresh kernel" badge and
+  `execution_by` runner line (ganymede 0.15.0 to 0.19.0, ganymede-ui
+  0.14.0 to 0.19.0).
+- **Room recovery copies and local recovery.** Rooms save recovery copies
+  of edits they couldn't write to disk (`/api/collaboration/recovery`,
+  ganymede 0.17.0), and the apps surface them alongside bounded IndexedDB
+  local recovery copies (ganymede-ui 0.19.0)
+  ([Saving and recovery](rooms.md#saving-and-recovery)).
+- **One server per Mac and background server.** Shared `ganymede.toml`
+  edited by both the Mac app and `ganymede serve`
+  (`ganymede_config_read`/`ganymede_config_set`, ganymede 0.19.0,
+  ganymede-ui 0.19.0), an optional background `ganymede serve`
+  LaunchAgent that routes local notebooks and tailnet sharing, a Mac menu
+  bar extra with kernel controls and recent executions
+  (`/api/executions`, `/api/kernels/{id}/executions`), the kernel provider
+  Unix socket (`[kernel_providers]`, with macOS code-signature
+  reservations and the Mac app registering its in-app TypeScript kernel
+  over it), write events on `/api/events/subscribe` and pending write
+  callbacks, and `ganymede serve`/`ui`/`mcp` attaching to a running
+  server covering the target folder
+  ([Kernel providers](kernel-provider.md),
+  [Attaching to a running server](reference.md#attaching-to-a-running-server)).
+  Code work under [#965](https://github.com/tlockney/ganymede/issues/965)
+  is merged; signed-build by-hand checks remain in
+  [ganymede-ui#399](https://github.com/tlockney/ganymede-ui/issues/399).
+- **Multi-root named mounts (server side).** One server serving several
+  folders under a virtual read-only `/` with per-mount rooms, file IDs,
+  recovery, grants, kernels, terminals, MCP discovery, `GET /api/mounts`,
+  and runtime `ganymede_server_add_mount`/`remove_mount`/`mounts`
+  (ganymede 0.19.0) ([Multi-root named mounts](multi-root.md)).
+- **Visual redesign and editing in the apps.** Native macOS 26 chrome and
+  touch redesign (custom Mac tab strip with drag/detach/dock and Show All
+  Tabs, unified Find tab, status bar, recessed code/output well, expanded
+  views for long code and tables), type errors as you type, signature
+  help, go to definition and rename on Node/Deno and in-app/browser
+  kernels (including fetched and cached package types in cdp-kernel
+  0.17.0), table and tree views for data files, live Markdown preview,
+  and a DuckDB console (cdp-kernel 0.13.0 to 0.17.0, ganymede-ui 0.13.0
+  to 0.19.0).
+- **Updates.** Opt-in server update check (`GET /api/update`, ganymede
+  0.19.0), and hourly Sparkle checks with a Bleeding edge channel in the
+  Mac app (ganymede-ui 0.19.0).
 
 ## Next
 
@@ -126,46 +175,50 @@ In order of priority.
 1. **The notebook as a program.** A notebook takes parameters, returns
    named results, and runs from the CLI, the server API, app links,
    Shortcuts and other notebooks, through one run contract. Grants are
-   per notebook and only narrow. Next: what's left of the host API
-   ([#647](https://github.com/tlockney/ganymede/issues/647)).
-2. **The apps as a full runtime.** The apps run notebooks in-process,
+   per notebook and only narrow; `ganymede execute --grant` and
+   `save: "copy"` are done. Later, on the same channel and grants: a run
+   ledger, a secrets store, and editing other notebooks
+   ([What this leaves out](host-api.md#what-this-leaves-out)).
+2. **The apps as a full runtime.** The apps run notebooks in-process
+   (or, on the Mac, optionally through the background `ganymede serve`),
    with no external server. The in-app kernel stays on the web view's
    Worker: jitless V8 was measured in `spikes/v8-engine/` and not adopted
    ([ganymede-ui#765](https://github.com/tlockney/ganymede-ui/issues/765)).
    Next:
+   - iPad and iPhone multi-folder sidebar UI built on Ganymede 0.19.0's
+     multi-root named mounts
+     ([ganymede-ui#465](https://github.com/tlockney/ganymede-ui/issues/465));
    - device APIs (ganymede-ui's [`packages/device`](https://github.com/tlockney/ganymede-ui/tree/main/packages/device));
    - automation: Shortcuts, links, MCP from the Mac app, Spotlight
      ([ganymede-ui#301](https://github.com/tlockney/ganymede-ui/issues/301));
-   - on the Mac, one engine: a background `ganymede serve`, bundled with
-     the app, that it opens local notebooks through, so they keep running
-     with no window open
-     ([#965](https://github.com/tlockney/ganymede/issues/965)); the
-     in-app kernel then registers with it over a local socket
-     ([Kernel providers](kernel-provider.md); the socket is built, the app
-     side is not).
-3. **A person and an agent in one live notebook.** The apps open
-   notebooks through rooms (done, above). The app's journal view, which
-   shows the agent's journal as it is written
-   ([ganymede-ui#184](https://github.com/tlockney/ganymede-ui/issues/184)),
-   shipped in ganymede-ui 0.14.0, and so did connected machines: other
-   computers' files, rooms and kernels in the same windows
-   ([ganymede-ui#697](https://github.com/tlockney/ganymede-ui/issues/697);
-   the server's side is `/machines/{id}/`, [Embedding](embedding.md#connected-machines)).
-   Journal sessions get evals
+   - remaining iPad/iPhone unsaved-edit and backgrounding follow-ups
+     ([ganymede-ui#808](https://github.com/tlockney/ganymede-ui/issues/808))
+     and signed-build by-hand checks for the background server
+     ([#965](https://github.com/tlockney/ganymede/issues/965),
+     [ganymede-ui#399](https://github.com/tlockney/ganymede-ui/issues/399)).
+3. **A person and an agent in one live notebook.** Rooms in the apps,
+   the journal view and connected machines have shipped (done, above),
+   with follow-ups tracked in
+   [ganymede-ui#697](https://github.com/tlockney/ganymede-ui/issues/697)
+   (connecting to standard Jupyter servers and SSH tunnels, offline
+   behavior). Journal sessions get evals
    ([#316](https://github.com/tlockney/ganymede/issues/316)). The agent
    learns of a person's edits and requests (done, above); whether
    `ganymede mcp watch --edits` stays a spike, becomes the default or
    goes is [#795](https://github.com/tlockney/ganymede/issues/795).
 4. **TypeScript notebooks for TypeScript developers.**
    [cdp-kernel](https://github.com/tlockney/cdp-kernel) is the
-   first-class kernel, on Node and Deno first. Tables, charts and SQL
-   are done (above). Now: the apps' editing experience
-   ([ganymede-ui#663](https://github.com/tlockney/ganymede-ui/issues/663)).
-   Type errors as you type, signature help, go to definition and rename
-   in TypeScript cells (cdp-kernel 0.13.0 and 0.14.0), table and tree
-   views for data files, live Markdown preview, a DuckDB console, and the
-   same TypeScript help in the in-app and browser kernels shipped in
-   ganymede-ui 0.13.0.
+   first-class kernel, on Node and Deno first. Tables, charts, SQL,
+   data-file loading in the in-app and browser kernels, and TypeScript
+   language help (including package types in the browser kernel,
+   cdp-kernel 0.17.0) have shipped (done, above). Remaining editing
+   follow-ups: live Markdown preview edge cases
+   ([ganymede-ui#673](https://github.com/tlockney/ganymede-ui/issues/673)),
+   connecting the Mac text editor and non-TypeScript notebooks to
+   Ganymede's LSP relay
+   ([ganymede-ui#663](https://github.com/tlockney/ganymede-ui/issues/663)),
+   and remaining data-view follow-ups
+   ([ganymede-ui#678](https://github.com/tlockney/ganymede-ui/issues/678)).
 
 ## Not now
 
@@ -202,7 +255,8 @@ node through tailscale-rs, once it has certificates and `whois`.
 ## Not planned
 
 JupyterLab server extensions and `jupyter_server` extensions (prebuilt
-JupyterLab frontend extensions do work), nbconvert's template exports
-(HTML, PDF, LaTeX, slides), and the
+JupyterLab frontend extensions do work), nbconvert's Python template
+exports (custom HTML templates, PDF, LaTeX, slides; script, Markdown,
+and Ganymede's self-contained HTML page do work), and the
 JupyterHub single-user contract. See [Replacing Python](python-free.md)
 for why.

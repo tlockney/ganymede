@@ -69,8 +69,9 @@ missing, so you can judge the switch before making it.
 ## What is missing
 
 Server extensions (the Python half of some JupyterLab extensions),
-nbconvert's template exports (HTML, PDF, LaTeX, slides; script and
-Markdown work), and JupyterHub's single-user mode. Terminals and
+nbconvert's Python template exports (custom HTML templates, PDF, LaTeX,
+slides; script, Markdown, and Ganymede's self-contained HTML page work),
+and JupyterHub's single-user mode. Terminals and
 language servers ([JupyterLab and VS Code](frontends.md#terminals)) and
 real-time collaboration
 ([Live editing and document rooms](rooms.md))

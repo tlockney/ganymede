@@ -24,7 +24,7 @@ scripts that fetch their data, and `run.sh`, which re-runs them, are in
 
 The Mac, iPad and iPhone apps copy these TypeScript notebooks into a
 folder of your choice with **Open Example Notebooks**. They run on the
-TypeScript kernel the apps run themselves, with no server.
+TypeScript kernel bundled with the apps, with no external server.
 
 | Notebook | What it shows |
 | :--- | :--- |

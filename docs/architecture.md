@@ -106,10 +106,11 @@ bottom do no I/O, so they build for any target.
 | `ganymede-gateway` | Kernels on another Jupyter server, as `jupyter_server`'s gateway client: kernelspecs and lifecycle over its REST API, channels over its websocket. The server uses it for `gateway_url`. Its `mount` module forwards an allowlist of routes to another Ganymede server, for connected machines (see [Connected machines](embedding.md#connected-machines)). |
 | `ganymede-terminals` | Terminals for `/api/terminals`: the user's shell in a pseudo-terminal (`portable-pty`), shared by any number of clients. None on iOS or wasm. |
 | `ganymede-lsp` | Language servers for `/lsp/*`: the servers listed in the config file, one process each, started for the first client and shared by every client: notifications go to all, each response to the client that asked. None on iOS or wasm. |
+| `ganymede-host` | The host API comm driver (`ganymede.host.v1`): opens a comm over a kernel subshell, routes cell calls to a `Responder`, and filters host traffic from other clients. See [A host API for kernels](host-api.md). |
 | `ganymede-exec` | Runs a notebook with nbclient's semantics. |
-| `ganymede-contents` | The contents model over a filesystem. |
+| `ganymede-contents` | The contents model over a filesystem (`FsContents`) and multi-root named mounts (`MultiRootContents`). |
 | `ganymede-documents` | Document rooms: a notebook as a `yrs` (Yjs) document in JupyterLab's collaboration schema, and the y-websocket protocol, as a state machine with no I/O. The server hosts rooms behind `/api/collaboration`. |
-| `ganymede-kernel-host` | Kernelspec discovery; the `KernelTransport` seam (ZeroMQ, in-process); provisioners (subprocess, attach to a running kernel); the per-kernel session state machine. |
+| `ganymede-kernel-host` | Kernelspec discovery; the `KernelTransport` seam (ZeroMQ, in-process); provisioners (subprocess, attach to a running kernel, registered in-app and provider kernels); the per-kernel session state machine. |
 | `ganymede-protocol` | Message types, the ZeroMQ multipart frame layout with HMAC, connection files, the websocket codecs. |
 | `ganymede-nbformat` | nbformat 4.5 reading and writing. |
 
@@ -126,11 +127,11 @@ embedding them can fill differently.
 
 | Seam | What it abstracts | Built | Not built |
 |---|---|---|---|
-| `KernelTransport` | A stream of channel messages to and from one kernel | ZeroMQ; an in-process channel (the fake kernel); a websocket to a gateway | |
-| `Provisioner` | How a kernel comes to exist | A subprocess from a kernelspec; attaching to a running kernel's connection file; a remote kernel through a gateway | A kernel inside the app's own process |
-| `TransportFactory` | How a launched kernel gets its transport | ZeroMQ from its connection info; the gateway's websocket | An app's own, for an in-process kernel (the seam allows it: `LaunchedKernel.connection` is `None`) |
-| `KernelspecSource` | Which kernels can be launched | The Jupyter data dirs plus `--kernelspec-root`, which is how conda and venv kernels are found without the host knowing what a venv is; a fixed list (`StaticKernelspecs`); a gateway's list | An environment scanner, as VS Code has |
-| `Contents` | Files, directories, checkpoints | The local filesystem, with atomic writes and mtime and hash checks; on the iPad, any folder the app can open | Passing through to a remote host |
+| `KernelTransport` | A stream of channel messages to and from one kernel | ZeroMQ; an in-process channel (fake and registered in-app kernels); a kernel provider Unix socket; a websocket to a gateway | |
+| `Provisioner` | How a kernel comes to exist | A subprocess from a kernelspec; attaching to a running kernel's connection file; registered in-app and provider kernels (`RegisteredKernels`); a remote kernel through a gateway | |
+| `TransportFactory` | How a launched kernel gets its transport | ZeroMQ from its connection info; registered in-app and provider kernels (`RegisteredKernels`, where `LaunchedKernel.connection` is `None`); the gateway's websocket | |
+| `KernelspecSource` | Which kernels can be launched | The Jupyter data dirs plus `--kernelspec-root`, which is how conda and venv kernels are found without the host knowing what a venv is; a fixed list (`StaticKernelspecs`); registered in-app and provider kernels; a gateway's list | An environment scanner, as VS Code has |
+| `Contents` | Files, directories, checkpoints | The local filesystem (`FsContents`), with atomic writes and mtime and hash checks; a virtual multi-root router over named folders (`MultiRootContents`); on the iPad, any folder the app can open | Passing through to a remote host |
 | Auth | Who may call the API | A token, traded for a login cookie; listed tailnet logins behind `tailscale serve`, or logins and tags from `tailscale whois` on the tailnet address | OIDC or a JupyterHub contract |
 | Document | The live notebook model | The file, read and written per request; or a document room, a `yrs` document that reloads and merges changes made on disk ([Live editing and document rooms](rooms.md)) | Rooms for files other than notebooks |
 
@@ -220,9 +221,12 @@ The same crates, in four setups:
   Jupyter frontend connects. `--gateway-url` sends kernels to another
   server instead.
 - **Mac app.** The server runs inside the app through `ganymede-ffi` and
-  serves ganymede-ui to a `WKWebView` on loopback. Kernels are the Mac's
-  kernelspecs, cdp-kernel in a hidden web view registered with the
-  server, or a kernel server set in the app.
+  serves ganymede-ui to a `WKWebView` on loopback; when the background
+  server LaunchAgent is enabled (ganymede-ui 0.19.0), local notebooks
+  route through the bundled `ganymede serve` instead, with the in-app
+  TypeScript kernel registered over the kernel provider Unix socket.
+  Kernels are the Mac's kernelspecs, cdp-kernel in a hidden web view
+  registered with the server, or a kernel server set in the app.
 - **iPad app.** The same app built for iOS, which doesn't let an app
   launch processes. Ganymede serves notebooks from a folder the app can
   open; cdp-kernel runs in a Worker in a hidden web view, registered with
@@ -232,9 +236,9 @@ The same crates, in four setups:
   IndexedDB and kernels in Workers. Ganymede isn't involved.
 
 Python appears in none of them except as a kernelspec someone installed.
-[Ganymede's app](app.md) covers the last three from a user's side. A
-native kernel inside the iPad app's process, so it can run more than the
-web view allows, is an open item on the [roadmap](roadmap.md#open).
+[Ganymede's app](app.md) covers the last three from a user's side. The
+in-app TypeScript kernel stays on the web view's Worker (jitless V8 was
+measured and not adopted; see the [roadmap](roadmap.md#next)).
 
 ## Fitting the Jupyter ecosystem
 

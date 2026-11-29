@@ -25,9 +25,9 @@ same flags. The guides show them in use:
 | `lab install`, `list`, `remove`, `clean`, `uninstall` | Manage JupyterLab bundles |
 | `lab extension install`, `list`, `enable`, `disable`, `remove` | Manage prebuilt JupyterLab extensions |
 | `ui`, `ui install`, `list`, `remove` | `serve` with [ganymede-ui](app.md#in-a-browser-from-ganymede) |
-| `mcp`, `mcp call` | Notebook tools for coding agents over MCP on stdio, or one tool call from a script; see [Agents over MCP](mcp.md) |
+| `mcp`, `mcp call`, `mcp watch` | Notebook tools for coding agents over MCP on stdio, one tool call from a script, or watching for requests; see [Agents over MCP](mcp.md) |
 | `info` | Versions and the directories in use |
-| `update` | Replace the binary with the latest release, as install.sh does; see [Update and uninstall](install.md#8-update-and-uninstall) |
+| `update` | Replace the binary with the latest release, as install.sh does; see [Update and uninstall](install.md#_8-update-and-uninstall) |
 | `completions <shell>` | Shell completions for bash, zsh, fish, powershell, elvish |
 
 The kernel name `fake` is a built-in in-process kernel for trying things
@@ -462,12 +462,11 @@ itself. Its edits keep the comments, order and other keys a person wrote.
 An edit that would make the file invalid is refused and the file is left
 as it was, and a file it does write is replaced atomically, mode 0600.
 
-The Mac app does not use them yet: it keeps its settings in its own
-preferences and passes them to its server at launch. Moving them into
-this file — `mcp_enabled`, `mcp_read_only`, `mcp_no_execute`,
-`mcp_images`, `[tailscale] allow` and the `[host]` defaults, never
-`token` or `mcp_token` — is
-[ganymede-ui#902](https://github.com/tlockney/ganymede-ui/issues/902).
+From ganymede-ui 0.19.0 on, the Mac app uses these functions to keep its
+shared settings — `mcp_enabled`, `mcp_read_only`, `mcp_no_execute`,
+`mcp_images`, `[tailscale] allow` and `[host] read`, never `token` or
+`mcp_token` — in this file, so the embedded server and a background
+`ganymede serve` read the same configuration.
 
 ### The host API
 
@@ -720,17 +719,24 @@ given them.
 The keys are `jupyter_server`'s; `version` is the `jupyter_server`
 version whose API Ganymede matches (as `GET /api` reports), and
 `ganymede_version` tells a client it is Ganymede. `token` is empty when
-auth is off. Beside it, `jpserver-<pid>-open.html` redirects a browser to
+auth is off. In multi-root mode, `mounts` (`[{"name", "path"}]`) is
+written in place of `root_dir` so legacy single-root auto-discovery does
+not attach with a misleading root; when `[kernel_providers] enabled =
+true`, `kernel_providers_socket` names the Unix socket path. Beside it,
+`jpserver-<pid>-open.html` redirects a browser to
 the server with the token. Both are readable only by you, since they hold
 the token, and are removed when the server stops; a file left by a server
 that was killed names a process that is gone, which `jupyter server list`
 checks and cleans up. A server embedded in an app writes neither.
 
 From ganymede-ui 0.11.0 on, the Mac app writes `jpserver-<pid>.json`
-(no open page) while its MCP setting is on, so `ganymede mcp` finds it.
-Its `token` is the server's `mcp_token`, which opens only `/mcp`, so
-`jupyter server list` and other readers of the file get a URL the
-server refuses.
+(no open page), and from 0.19.0 on it writes the file whenever its
+embedded server is running. Its `token` is `mcp_token` while MCP is on
+(which opens only `/mcp`, so `jupyter server list` and other readers of
+the file get a URL the REST API refuses) and `""` while MCP is off; the
+app's own session token is never written to disk. When the Mac app's
+background server is enabled, that `ganymede serve` process writes its
+own `jpserver-<pid>.json`.
 
 `lab` and `ui` open the browser on `jpserver-<pid>-open.html`, as
 `jupyter_server` does, so the token is not in the browser command's
@@ -744,8 +750,11 @@ access-denied page; `--no-redirect-file` opens the URL itself instead, as
 Before starting a new server, `ganymede serve`, `ganymede ui`, and
 `ganymede mcp` scan the Jupyter runtime dir's `jpserver-<pid>.json` files
 for a running Ganymede server whose `root_dir` contains the target folder
-(after resolving symlinks and canonical paths). When several live servers
-match, the one with the deepest `root_dir` wins.
+(after resolving symlinks and canonical paths). For `ganymede mcp`,
+discovery also checks active `mounts` in a multi-root server's info file
+(`serve` and `ui` attach only to single-root servers with `root_dir`).
+When several live servers match, the one with the deepest covering root
+wins.
 
 Every candidate info file is checked before use:
 
@@ -795,6 +804,7 @@ always start a dedicated server process.
 | `GANYMEDE_UI_URL` | A mirror of ganymede-ui's release downloads. |
 | `GANYMEDE_DOWNLOAD_BASE` | A mirror of Ganymede's release downloads, for `update` and install.sh. |
 | `GANYMEDE_CRASH_REPORTING` | `1` turns crash reporting on and `0` off, overriding `crash_reporting`; see [Privacy and crash reporting](privacy.md). |
+| `GANYMEDE_MCP_SKILLS` | `off`, `0`, `false` or `no` turns off serving built-in skills on `ganymede mcp`; see [Skills over MCP](mcp.md#skills-over-mcp). |
 | `RUST_LOG` | The log filter, when `--log-level` isn't given. |
 | `HTTPS_PROXY` | Used for downloads. |
 
