@@ -45,6 +45,68 @@ jobs:
           caches: 'true'
           cli: 'true'
 
+      # apple-setup caches GanymedeFFI.xcframework only, so on an FFI cache hit
+      # bootstrap.sh runs without GANYMEDE_DIR and skips building apple/build/cli/ganymede.
+      - name: Restore cached ganymede CLI
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apple/build/cli
+          key: ganymede-cli-${{ runner.arch }}-${{ env.GANYMEDE_REF }}
+
+      - name: Check ganymede CLI binary
+        id: check-cli
+        run: |
+          if [ -f apple/build/cli/ganymede ]; then
+            chmod 755 apple/build/cli/ganymede
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout ganymede CLI source
+        if: steps.check-cli.outputs.present != 'true' && !startsWith(env.GANYMEDE_REF, 'v')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tlockney/ganymede
+          ref: ${{ env.GANYMEDE_REF }}
+          path: .ganymede-cli-src
+          persist-credentials: false
+
+      - name: Rust toolchain for ganymede CLI
+        if: steps.check-cli.outputs.present != 'true' && !startsWith(env.GANYMEDE_REF, 'v')
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+
+      - name: Rust cache for ganymede CLI
+        if: steps.check-cli.outputs.present != 'true' && !startsWith(env.GANYMEDE_REF, 'v')
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .ganymede-cli-src
+
+      - name: Build or download ganymede CLI
+        if: steps.check-cli.outputs.present != 'true'
+        run: |
+          mkdir -p apple/build/cli
+          if [[ "$GANYMEDE_REF" == v* ]]; then
+            version="${GANYMEDE_REF#v}"
+            name="ganymede-${version}-aarch64-apple-darwin"
+            url="https://github.com/tlockney/ganymede/releases/download/${GANYMEDE_REF}/${name}.tar.gz"
+            dl=$(mktemp -d)
+            trap 'rm -rf "$dl"' EXIT
+            curl -fsSL --retry 3 -o "$dl/$name.tar.gz" "$url"
+            curl -fsSL --retry 3 -o "$dl/$name.tar.gz.sha256" "$url.sha256"
+            (cd "$dl" && shasum -a 256 -c "$name.tar.gz.sha256")
+            tar -xzf "$dl/$name.tar.gz" -C "$dl"
+            cp "$dl/$name/ganymede" apple/build/cli/ganymede
+          else
+            cargo build --manifest-path .ganymede-cli-src/Cargo.toml --release -p ganymede-cli --target aarch64-apple-darwin
+            cp .ganymede-cli-src/target/aarch64-apple-darwin/release/ganymede apple/build/cli/ganymede
+          fi
+          chmod 755 apple/build/cli/ganymede
+          apple/build/cli/ganymede --version
+
       - name: Enable macOS UI automation mode
         if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' }}
         run: |
