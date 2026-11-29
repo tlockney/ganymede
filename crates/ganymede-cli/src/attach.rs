@@ -198,19 +198,12 @@ pub fn discover_in(
             continue;
         };
 
-        let Some(raw_root) = non_empty_str(&info["root_dir"]) else {
+        let Some((server_root, dir)) = match_server_root(&info, &target, mode) else {
             continue;
         };
-        let Ok(server_root) = Path::new(raw_root).canonicalize() else {
-            continue;
-        };
-        if !target.starts_with(&server_root) {
-            continue;
-        }
 
         let token = non_empty_str(&info["token"]).map(str::to_string);
         let mcp_token = non_empty_str(&info["mcp_token"]).map(str::to_string);
-        let dir = dir_under(&target, &server_root);
         let depth = server_root.components().count();
 
         candidates.push(Candidate {
@@ -436,6 +429,52 @@ pub fn write_attach_redirect_in(runtime_dir: &Path, pid: u32, open_url: &str) ->
     tmp.as_file().sync_all().ok()?;
     tmp.persist(&path).ok()?;
     Some(path)
+}
+
+/// Matches `target` (canonicalized) against a server info file's single
+/// `root_dir`, or — in [`Mode::Mcp`] — against its `mounts` list. Returns
+/// `(matched_canonical_root, dir_meta)` where `dir_meta` is relative to the
+/// single root (or `<mount>` / `<mount>/<subpath>` for a multi-root server).
+fn match_server_root(info: &Value, target: &Path, mode: Mode) -> Option<(PathBuf, Option<String>)> {
+    if let Some(raw_root) = non_empty_str(&info["root_dir"]) {
+        let server_root = Path::new(raw_root).canonicalize().ok()?;
+        if target.starts_with(&server_root) {
+            let dir = dir_under(target, &server_root);
+            return Some((server_root, dir));
+        }
+        return None;
+    }
+    if !matches!(mode, Mode::Mcp) {
+        return None;
+    }
+    let mounts = info["mounts"].as_array()?;
+    let mut best: Option<(usize, PathBuf, String)> = None;
+    for entry in mounts {
+        let Some(name) = non_empty_str(&entry["name"]) else {
+            continue;
+        };
+        if name.starts_with('.') || name.contains(['/', '\\', '\0']) {
+            continue;
+        }
+        let Some(raw_path) = non_empty_str(&entry["path"]) else {
+            continue;
+        };
+        let Ok(mount_root) = Path::new(raw_path).canonicalize() else {
+            continue;
+        };
+        if !target.starts_with(&mount_root) {
+            continue;
+        }
+        let dir = match dir_under(target, &mount_root) {
+            Some(sub) => format!("{name}/{sub}"),
+            None => name.to_string(),
+        };
+        let depth = mount_root.components().count();
+        if best.as_ref().is_none_or(|(d, _, _)| depth > *d) {
+            best = Some((depth, mount_root, dir));
+        }
+    }
+    best.map(|(_, root, dir)| (root, Some(dir)))
 }
 
 /// `target` relative to `server_root` (which contains it), as a forward-slash
@@ -1259,5 +1298,67 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn mcp_discovery_matches_multi_root_mounts_and_sets_dir_meta() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = tmp.path().join("runtime");
+        let work = tmp.path().join("work");
+        let work_sub = work.join("sub/deep");
+        let docs = tmp.path().join("docs");
+        let other = tmp.path().join("unmounted");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::create_dir_all(&work_sub).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+
+        let mock = standard_mock("tok", None, true, "0.18.0");
+        write_info_0600(
+            &runtime,
+            "jpserver-99.json",
+            &json!({
+                "url": mock.url(),
+                "pid": std::process::id(),
+                "token": "tok",
+                "ganymede_version": "0.18.0",
+                "mounts": [
+                    { "name": "Work", "path": work.canonicalize().unwrap() },
+                    { "name": "Docs", "path": docs.canonicalize().unwrap() }
+                ]
+            }),
+        );
+
+        // Inside mount root -> dir = "Work"
+        let DiscoverOutcome::Attach(s) = discover_in(&runtime, &work, "0.18.0", Mode::Mcp) else {
+            panic!("expected attach for mount root");
+        };
+        assert_eq!(s.url, mock.url());
+        assert_eq!(s.dir.as_deref(), Some("Work"));
+
+        // Inside nested subfolder -> dir = "Work/sub/deep"
+        let DiscoverOutcome::Attach(s) = discover_in(&runtime, &work_sub, "0.18.0", Mode::Mcp)
+        else {
+            panic!("expected attach for mount subfolder");
+        };
+        assert_eq!(s.dir.as_deref(), Some("Work/sub/deep"));
+
+        // Inside second mount -> dir = "Docs"
+        let DiscoverOutcome::Attach(s) = discover_in(&runtime, &docs, "0.18.0", Mode::Mcp) else {
+            panic!("expected attach for second mount");
+        };
+        assert_eq!(s.dir.as_deref(), Some("Docs"));
+
+        // Unmounted folder -> None
+        assert!(matches!(
+            discover_in(&runtime, &other, "0.18.0", Mode::Mcp),
+            DiscoverOutcome::None { .. }
+        ));
+
+        // API mode (ganymede serve/ui) does not attach to a multi-root info file without root_dir.
+        assert!(matches!(
+            discover_in(&runtime, &work, "0.18.0", Mode::Api { require_mcp: false }),
+            DiscoverOutcome::None { .. }
+        ));
     }
 }

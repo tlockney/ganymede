@@ -477,6 +477,39 @@ impl Collab {
         out
     }
 
+    /// The file stamp of `path` on disk, resolving through its owning mount
+    /// in multi-root mode.
+    pub(crate) fn file_stamp(&self, path: &str) -> Option<String> {
+        let (mount, rel) = self.resolve_mount(path)?;
+        ganymede_contents::fileid::api_file_stamp(mount.root.as_deref()?, &rel)
+    }
+
+    /// The OS path on disk for virtual API `path` under its owning mount
+    /// (`None` for the virtual root `""`, unknown mounts, or non-local contents).
+    pub(crate) fn disk_path(&self, path: &str) -> Option<PathBuf> {
+        let (mount, rel) = self.resolve_mount(path)?;
+        let root = mount.root.as_deref()?;
+        Some(if rel.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(rel)
+        })
+    }
+
+    /// The canonical OS path on disk for virtual API `path`, verified to stay
+    /// inside its owning mount's canonical root.
+    pub(crate) fn canonical_disk_path(&self, path: &str) -> Option<PathBuf> {
+        let (mount, rel) = self.resolve_mount(path)?;
+        let root = mount.root.as_deref()?;
+        let candidate = if rel.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(rel)
+        };
+        let real = std::fs::canonicalize(candidate).ok()?;
+        real.starts_with(root).then_some(real)
+    }
+
     /// The default kernel set by `.ganymede.toml` for API directory `dir`,
     /// stopping at the owning mount's disk root so parent host directories
     /// are never read.

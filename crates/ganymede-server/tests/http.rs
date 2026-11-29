@@ -4137,6 +4137,7 @@ async fn terminals_rest_and_websocket() {
     st.terminals = Some(Arc::new(TerminalManager::new(TerminalConfig {
         shell: vec!["/bin/sh".into()],
         root_dir: dir.path().into(),
+        ..Default::default()
     })));
     let app = build_router(st);
 

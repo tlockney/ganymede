@@ -80,7 +80,16 @@ impl KernelspecSource for StaticKernelspecs {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Dynamic working-directory resolver for kernels in multi-root mode.
+pub trait KernelRootResolver: Send + Sync {
+    /// Resolves the OS working directory for a kernel launched for `path`
+    /// (`None` for pathless launches, or a virtual API path such as
+    /// `"<mount>/<rel>"`). Returning `Err` (such as `400 BadRequest` when
+    /// zero mounts are registered) refuses the launch.
+    fn resolve_cwd(&self, path: Option<&str>) -> Result<PathBuf>;
+}
+
+#[derive(Clone)]
 pub struct KernelManagerConfig {
     /// Reported as `default` in `/api/kernelspecs`. When unset, the first
     /// listed kernelspec is reported, because clients require a value.
@@ -102,11 +111,33 @@ pub struct KernelManagerConfig {
     /// A loss within this long of the last one counts toward
     /// `lost_restart_limit`; a later one counts from one again.
     pub lost_restart_window: Duration,
-    /// Working directories for kernels are resolved under this root.
+    /// Working directories for kernels are resolved under this root in
+    /// single-root mode (ignored when `root_resolver` is set).
     pub root_dir: PathBuf,
+    /// Dynamic root resolver for multi-root mode. When `Some`, overrides
+    /// `root_dir` for kernel `cwd` and `JPY_SESSION_NAME`.
+    pub root_resolver: Option<Arc<dyn KernelRootResolver>>,
     /// URL prefix for kernelspec resource links, as `jupyter_server`
     /// reports them. Ends with `/`.
     pub base_url: String,
+}
+
+impl std::fmt::Debug for KernelManagerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KernelManagerConfig")
+            .field("default_kernel", &self.default_kernel)
+            .field("startup_timeout", &self.startup_timeout)
+            .field("shutdown_grace", &self.shutdown_grace)
+            .field("quiet", &self.quiet)
+            .field("cull_idle", &self.cull_idle)
+            .field("restart_limit", &self.restart_limit)
+            .field("lost_restart_limit", &self.lost_restart_limit)
+            .field("lost_restart_window", &self.lost_restart_window)
+            .field("root_dir", &self.root_dir)
+            .field("root_resolver", &self.root_resolver.is_some())
+            .field("base_url", &self.base_url)
+            .finish()
+    }
 }
 
 impl Default for KernelManagerConfig {
@@ -121,6 +152,7 @@ impl Default for KernelManagerConfig {
             lost_restart_limit: 3,
             lost_restart_window: Duration::from_secs(60),
             root_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            root_resolver: None,
             base_url: "/".into(),
         }
     }
@@ -730,13 +762,10 @@ impl KernelManager {
         let spec = self.specs.get(&name)?;
         let id = uuid::Uuid::new_v4().to_string();
         // The kernel runs in the notebook's directory, or the nearest
-        // existing directory above it, or the contents root, as it does
-        // under jupyter_server. A path that would leave the root gives
-        // the root.
-        let cwd = Some(match path {
-            Some(p) => ganymede_contents::kernel_cwd(&self.core.config.root_dir, p),
-            None => self.core.config.root_dir.clone(),
-        });
+        // existing directory above it, or the contents root (or mount root),
+        // as it does under jupyter_server. A path that would leave its root
+        // is confined to that root.
+        let cwd = Some(self.resolve_cwd(path)?);
         let log = Arc::new(KernelLog::default());
         let (session, launched) = self
             .core
@@ -790,11 +819,23 @@ impl KernelManager {
         Ok(kernel.model())
     }
 
+    /// Resolves the OS working directory for a kernel started for `path`.
+    pub fn resolve_cwd(&self, path: Option<&str>) -> Result<PathBuf> {
+        if let Some(resolver) = &self.core.config.root_resolver {
+            return resolver.resolve_cwd(path);
+        }
+        Ok(match path {
+            Some(p) => ganymede_contents::kernel_cwd(&self.core.config.root_dir, p),
+            None => self.core.config.root_dir.clone(),
+        })
+    }
+
     /// The `JPY_SESSION_NAME` jupyter_server gives a session's kernel: the
     /// directory the kernel runs in for the session's API `path`, joined
     /// with the session's `name` (`SessionManager.get_kernel_env`).
     pub fn session_name(&self, path: &str, name: &str) -> String {
-        ganymede_contents::kernel_cwd(&self.core.config.root_dir, path)
+        self.resolve_cwd(Some(path))
+            .unwrap_or_else(|_| self.core.config.root_dir.clone())
             .join(name)
             .to_string_lossy()
             .into_owned()

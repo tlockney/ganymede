@@ -37,6 +37,15 @@ covers problems with the install itself.
   message rate. A client that falls 10,000 output messages behind loses
   the rest of that output and is told, as `jupyter_server`'s rate limit
   does; replies are never dropped.
+- **Language servers (`jupyterlab-lsp`) in multi-root mode** are disabled:
+  the virtual root `/` has no single filesystem path for `.virtual_documents`
+  or `rootUri`, so `LspManager` is turned off and `Lab::page_config` omits
+  `rootUri` / `virtualDocumentsUri` when `mounts` is configured. Single-root
+  servers keep full LSP support.
+
+> [!NOTE]
+> **Unreleased.** Multi-root named mounts (`--mount`, `--multi-root`,
+> `[[mounts]]`) are only on `main`; see [Multi-root named mounts](multi-root.md).
 
 ## Kernels
 
