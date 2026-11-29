@@ -1181,9 +1181,27 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
     let mut collab = match &root_mode {
         RootMode::Single { root_dir } => {
             crate::collab::Collab::new(file_ids(root_dir), Some(root_dir.clone()))
+                .with_configured_root(cfg.root_dir.clone())
         }
-        RootMode::Multi { .. } => {
-            crate::collab::Collab::new(ganymede_contents::FileIds::in_memory(), None)
+        RootMode::Multi { multi } => {
+            let configured: std::collections::HashMap<&str, &Path> = cfg
+                .mounts
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|s| (s.name.as_str(), s.path.as_path()))
+                .collect();
+            let mounts = multi.mounts().iter().map(|m| {
+                let canonical = m.root().to_path_buf();
+                let raw = configured.get(m.name()).map(|p| p.to_path_buf());
+                crate::collab::CollabMount {
+                    name: m.name().to_string(),
+                    ids: file_ids(&canonical),
+                    root: Some(canonical),
+                    configured_root: raw,
+                }
+            });
+            crate::collab::Collab::new_multi(mounts)
         }
     }
     .with_write_observer(write_observer.clone());

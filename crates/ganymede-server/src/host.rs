@@ -88,6 +88,83 @@ impl Grant {
     }
 }
 
+/// A stored grant path entry in [`Grant::read`] / [`Grant::run`], preserving
+/// the distinction between a mount-relative path and a leading-`/`
+/// server-wide virtual path before `normalize_api_path` strips leading `/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantPath {
+    /// Relative to the notebook's owning mount (e.g. `""` -> `<mount>`,
+    /// `"data/raw"` -> `<mount>/data/raw`). In single-root mode, this is
+    /// the normalized path under the server root.
+    MountRelative(String),
+    /// Anchored at the virtual root (stored with a leading `/`, e.g.
+    /// `"/"` -> `""` covering all active mounts, `"/Other/sub"` -> `"Other/sub"`).
+    ServerWide(String),
+}
+
+impl GrantPath {
+    /// Parses a stored grant entry *before* `normalize_api_path` strips leading `/`.
+    pub fn parse(raw: &str) -> Self {
+        if let Some(rest) = raw.strip_prefix('/') {
+            GrantPath::ServerWide(ganymede_contents::normalize_api_path(rest))
+        } else {
+            GrantPath::MountRelative(ganymede_contents::normalize_api_path(raw))
+        }
+    }
+
+    /// Resolves to a virtual API path for a notebook in `mount`
+    /// (`None` in single-root mode, `Some("<mount>")` in multi-root mode).
+    pub fn to_virtual(&self, mount: Option<&str>) -> String {
+        match (self, mount) {
+            (GrantPath::ServerWide(p), _) => p.clone(),
+            (GrantPath::MountRelative(p), None) => p.clone(),
+            (GrantPath::MountRelative(p), Some(m)) if p.is_empty() => m.to_string(),
+            (GrantPath::MountRelative(p), Some(m)) => format!("{m}/{p}"),
+        }
+    }
+
+    /// Encodes a virtual API path from HTTP `PUT /api/host/grants/{*path}`
+    /// into storage form for a notebook in `mount` (`None` in single-root
+    /// mode, `Some("<mount>")` in multi-root mode).
+    pub fn from_virtual(virtual_path: &str, mount: Option<&str>) -> Self {
+        let norm = ganymede_contents::normalize_api_path(virtual_path);
+        let Some(m) = mount else {
+            return GrantPath::MountRelative(norm);
+        };
+        if norm.is_empty() {
+            return GrantPath::ServerWide(String::new());
+        }
+        if let Some(rel) = ganymede_contents::path_under(&norm, m) {
+            GrantPath::MountRelative(ganymede_contents::normalize_api_path(rel))
+        } else {
+            GrantPath::ServerWide(norm)
+        }
+    }
+
+    /// Serializes to the string stored in [`Grant::read`] / [`Grant::run`].
+    pub fn to_storage(&self) -> String {
+        match self {
+            GrantPath::MountRelative(p) => p.clone(),
+            GrantPath::ServerWide(p) if p.is_empty() => "/".to_string(),
+            GrantPath::ServerWide(p) => format!("/{p}"),
+        }
+    }
+}
+
+/// Returns whether the deepest existing ancestor of `candidate` canonicalizes
+/// inside `canonical_root`, blocking non-existent paths beneath escaping
+/// symlinks.
+fn ancestor_under(candidate: &std::path::Path, canonical_root: &std::path::Path) -> bool {
+    let mut cur = candidate.parent();
+    while let Some(dir) = cur {
+        if let Ok(real) = std::fs::canonicalize(dir) {
+            return real.starts_with(canonical_root);
+        }
+        cur = dir.parent();
+    }
+    false
+}
+
 /// Who is calling: the kernel's notebook and what it may do.
 #[derive(Clone)]
 struct Who {
@@ -330,11 +407,14 @@ impl HostApi {
                     .ok()
             })
             .unwrap_or_default();
+        let mount = notebook
+            .as_deref()
+            .and_then(|p| self.state.collab.mount_of(p));
         Who {
             read: match own.read {
                 Some(read) => read
                     .iter()
-                    .map(|p| ganymede_contents::normalize_api_path(p))
+                    .map(|p| GrantPath::parse(p).to_virtual(mount.as_deref()))
                     .collect(),
                 None => self.read.clone(),
             },
@@ -342,7 +422,7 @@ impl HostApi {
             run: match own.run {
                 Some(run) => run
                     .iter()
-                    .map(|p| ganymede_contents::normalize_api_path(p))
+                    .map(|p| GrantPath::parse(p).to_virtual(mount.as_deref()))
                     .collect(),
                 None => self.run.clone(),
             },
@@ -355,8 +435,36 @@ impl HostApi {
 
     /// Where `path` leads once symlinks are resolved, as an API path; the
     /// path itself when it doesn't exist (or the root is unknown), and
-    /// `None` when it leads outside the root.
+    /// `None` when it leads outside its root or mount.
     fn resolved(&self, path: &str) -> Option<String> {
+        if self.state.collab.is_multi_root() {
+            let norm = ganymede_contents::normalize_api_path(path);
+            if norm.is_empty() {
+                return Some(String::new());
+            }
+            let (mount, rel) = self.state.collab.resolve_mount(&norm)?;
+            let Some(root) = mount.root.as_deref() else {
+                return Some(norm);
+            };
+            let Ok(root) = std::fs::canonicalize(root) else {
+                return Some(norm);
+            };
+            let candidate = if rel.is_empty() {
+                root.clone()
+            } else {
+                root.join(&rel)
+            };
+            let Ok(real) = std::fs::canonicalize(&candidate) else {
+                return ancestor_under(&candidate, &root).then_some(norm);
+            };
+            let stripped = real.strip_prefix(&root).ok()?;
+            let parts: Vec<_> = stripped
+                .components()
+                .map(|c| c.as_os_str().to_str())
+                .collect::<Option<_>>()?;
+            let rel_resolved = parts.join("/");
+            return Some(mount.to_virtual(&rel_resolved));
+        }
         let Some(root) = self.state.collab.root() else {
             return Some(path.to_string());
         };
@@ -922,11 +1030,20 @@ async fn grant_target(state: &AppState, path: &str) -> Result<(String, String), 
 
 /// The answer to every `/api/host/grants` call: the notebook's own grant
 /// (`{}` when none) and the `[host]` defaults it replaces key by key.
+/// Stored grant paths are translated into unified virtual API paths.
 async fn grant_answer(state: &AppState, path: &str) -> Result<Json<Value>, HttpError> {
-    let grant: Grant = match state.collab.grant(path).await {
+    let mut grant: Grant = match state.collab.grant(path).await {
         Some(text) => serde_json::from_str(&text).unwrap_or_default(),
         None => Grant::default(),
     };
+    let mount = state.collab.mount_of(path);
+    let translate = |paths: &mut Option<Vec<String>>| {
+        for p in paths.iter_mut().flatten() {
+            *p = GrantPath::parse(p).to_virtual(mount.as_deref());
+        }
+    };
+    translate(&mut grant.read);
+    translate(&mut grant.run);
     Ok(Json(json!({
         "path": path,
         "grant": grant,
@@ -964,6 +1081,8 @@ pub async fn put_grant(
     }
     let mut grant: Grant =
         serde_json::from_value(body.clone()).map_err(|e| HttpError(400, e.to_string()))?;
+    let norm_target = ganymede_contents::normalize_api_path(&path);
+    let mount = state.collab.mount_of(&norm_target);
     // As `ganymede grant`: no `..`, which would read as narrow and could
     // resolve to the whole root.
     let normalize = |paths: &mut Option<Vec<String>>| -> Result<(), HttpError> {
@@ -971,7 +1090,7 @@ pub async fn put_grant(
             if p.split(['/', '\\']).any(|c| c == "..") {
                 return Err(HttpError(400, format!("{p}: `..` is not allowed")));
             }
-            *p = ganymede_contents::normalize_api_path(p);
+            *p = GrantPath::from_virtual(p, mount.as_deref()).to_storage();
         }
         Ok(())
     };
@@ -990,7 +1109,7 @@ pub async fn delete_grant(
 }
 
 async fn store_grant(state: &AppState, path: &str, grant: Grant) -> Result<Json<Value>, HttpError> {
-    if !state.collab.is_persistent().await {
+    if !state.collab.is_persistent_for(path).await {
         return Err(HttpError(
             409,
             "This server keeps file ids in memory only, so a grant wouldn't outlive it".into(),
@@ -1011,7 +1130,7 @@ async fn store_grant(state: &AppState, path: &str, grant: Grant) -> Result<Json<
 
 #[cfg(test)]
 mod tests {
-    use super::intersect;
+    use super::{intersect, GrantPath};
 
     fn v(paths: &[&str]) -> Vec<String> {
         paths.iter().map(|p| p.to_string()).collect()
@@ -1031,5 +1150,54 @@ mod tests {
         assert!(intersect(&v(&["journal"]), &v(&["journal-private"])).is_empty());
         // Nothing on either side is nothing.
         assert!(intersect(&v(&[]), &v(&[""])).is_empty());
+    }
+
+    #[test]
+    fn grant_path_distinguishes_mount_relative_and_server_wide() {
+        assert_eq!(GrantPath::parse(""), GrantPath::MountRelative("".into()));
+        assert_eq!(
+            GrantPath::parse("data/raw"),
+            GrantPath::MountRelative("data/raw".into())
+        );
+        assert_eq!(GrantPath::parse("/"), GrantPath::ServerWide("".into()));
+        assert_eq!(
+            GrantPath::parse("/Other/sub/"),
+            GrantPath::ServerWide("Other/sub".into())
+        );
+
+        // Single-root mode keeps flat paths.
+        assert_eq!(GrantPath::parse("").to_virtual(None), "");
+        assert_eq!(GrantPath::parse("data/raw").to_virtual(None), "data/raw");
+        assert_eq!(GrantPath::parse("/").to_virtual(None), "");
+        assert_eq!(GrantPath::parse("/data/raw").to_virtual(None), "data/raw");
+
+        // Multi-root mode scopes mount-relative entries to the owning mount,
+        // while server-wide entries address the virtual root or sibling mounts.
+        assert_eq!(GrantPath::parse("").to_virtual(Some("Work")), "Work");
+        assert_eq!(
+            GrantPath::parse("data/raw").to_virtual(Some("Work")),
+            "Work/data/raw"
+        );
+        assert_eq!(GrantPath::parse("/").to_virtual(Some("Work")), "");
+        assert_eq!(
+            GrantPath::parse("/Other/sub").to_virtual(Some("Work")),
+            "Other/sub"
+        );
+
+        // HTTP PUT virtual -> storage -> HTTP GET virtual round-trip.
+        for (virtual_in, expected_storage, expected_virtual) in [
+            ("Work", "", "Work"),
+            ("Work/data/raw", "data/raw", "Work/data/raw"),
+            ("", "/", ""),
+            ("/", "/", ""),
+            ("Other", "/Other", "Other"),
+            ("Other/sub", "/Other/sub", "Other/sub"),
+            ("Work-extra/sub", "/Work-extra/sub", "Work-extra/sub"),
+        ] {
+            let stored = GrantPath::from_virtual(virtual_in, Some("Work")).to_storage();
+            assert_eq!(stored, expected_storage, "storage for {virtual_in:?}");
+            let back = GrantPath::parse(&stored).to_virtual(Some("Work"));
+            assert_eq!(back, expected_virtual, "round-trip for {virtual_in:?}");
+        }
     }
 }

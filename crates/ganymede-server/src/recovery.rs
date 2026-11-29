@@ -402,6 +402,12 @@ fn canonical_file(file: &Path) -> PathBuf {
     }
 }
 
+/// Every copy this server can see, newest first, at this server's path
+/// for them.
+pub(crate) fn list_all(store: &Store) -> Vec<Meta> {
+    visible(store)
+}
+
 /// The copies of notebook `path`, newest first, at this server's path
 /// for them.
 pub(crate) fn list(store: &Store, path: &str) -> io::Result<Vec<Meta>> {

@@ -332,10 +332,11 @@ async fn nbconvert() -> Json<Value> {
 }
 
 /// What a published page must not show, with what goes in its place: the
-/// server root's absolute path, the home directory, and the token. A
-/// notebook's outputs can hold them (tracebacks, a printed path).
+/// server root's (or every active mount's) absolute path, the home
+/// directory, and the token. A notebook's outputs can hold them
+/// (tracebacks, a printed path).
 pub(crate) fn server_redactions(s: &AppState) -> Vec<(String, String)> {
-    let mut redact = publish_redactions(s.collab.root(), s.token.as_deref());
+    let mut redact = publish_redactions_for_roots(&s.collab.all_roots(), s.token.as_deref());
     // `mcp_token` too (#766), by the same rule as the server's token.
     let mcp_token = s.mcp.as_ref().and_then(|m| m.token());
     if let Some(token) = mcp_token.filter(|t| t.len() >= 8) {
@@ -354,22 +355,38 @@ pub fn publish_redactions(
     root: Option<&std::path::Path>,
     token: Option<&str>,
 ) -> Vec<(String, String)> {
+    let roots: Vec<std::path::PathBuf> =
+        root.into_iter().map(std::path::Path::to_path_buf).collect();
+    publish_redactions_for_roots(&roots, token)
+}
+
+/// Like [`publish_redactions`], for zero or more server/mount roots.
+pub fn publish_redactions_for_roots(
+    roots: &[std::path::PathBuf],
+    token: Option<&str>,
+) -> Vec<(String, String)> {
     let mut redact = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_unique = |from: String, to: &str| {
+        if seen.insert((from.clone(), to.to_owned())) {
+            redact.push((from, to.to_owned()));
+        }
+    };
     let mut both = |dir: &std::path::Path, with: &str| {
         let mut spellings = vec![dir.to_path_buf()];
         spellings.extend(dir.canonicalize().ok().filter(|c| c != dir));
         for d in spellings {
-            redact.push((d.to_string_lossy().into_owned(), with.to_owned()));
+            push_unique(d.to_string_lossy().into_owned(), with);
         }
     };
-    if let Some(root) = root {
+    for root in roots {
         both(root, ".");
     }
     if let Some(home) = dirs::home_dir() {
         both(&home, "~");
     }
     if let Some(token) = token.filter(|t| t.len() >= 8) {
-        redact.push((token.to_owned(), "[token]".to_owned()));
+        push_unique(token.to_owned(), "[token]");
     }
     redact
 }
