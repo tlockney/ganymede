@@ -10346,6 +10346,945 @@ async fn mcp_reports_cells_others_ran() {
     );
 }
 
+type GateEntry = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+/// A transport factory wrapping [`FakeKernel`] that pauses named cells
+/// (`gate <name>` or `gate <name> <forward code>`) on a oneshot barrier:
+/// `started` fires when the kernel receives the cell's `execute_request`,
+/// and the cell executes once `release` is sent.
+struct GatedTransports {
+    gates: Arc<std::sync::Mutex<std::collections::HashMap<String, GateEntry>>>,
+}
+
+impl GatedTransports {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            gates: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        })
+    }
+
+    fn gate(
+        &self,
+        name: &str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        self.gates
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), (started_tx, release_rx));
+        (started_rx, release_tx)
+    }
+}
+
+#[async_trait]
+impl TransportFactory for GatedTransports {
+    async fn connect(&self, _: &LaunchedKernel) -> ganymede_kernel_host::Result<KernelTransport> {
+        let (host, mut proxy_front) = in_process_pair(256);
+        let (mut proxy_back, kernel_side) = in_process_pair(256);
+        FakeKernel::spawn(kernel_side, ReplyOrder::IdleThenReply);
+        let gates = self.gates.clone();
+        let to_host = proxy_front.outgoing.clone();
+        tokio::spawn(async move {
+            while let Some(m) = proxy_back.incoming.recv().await {
+                if to_host.send(m).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let sink = proxy_back.sink;
+            let mut backlog = std::collections::VecDeque::new();
+            loop {
+                let next = match backlog.pop_front() {
+                    Some(m) => Some(m),
+                    None => proxy_front.incoming.recv().await,
+                };
+                let Some((ch, mut msg)) = next else { break };
+                if ch == Channel::Shell && msg.msg_type() == "execute_request" {
+                    let code = msg.content["code"].as_str().unwrap_or_default().to_string();
+                    if let Some(rest) = code.strip_prefix("gate ") {
+                        let (name, forward) = rest
+                            .split_once(' ')
+                            .map(|(n, f)| (n, f.to_string()))
+                            .unwrap_or((rest, rest.to_string()));
+                        let gate = gates.lock().unwrap().remove(name);
+                        if let Some((started_tx, mut release_rx)) = gate {
+                            let _ = started_tx.send(());
+                            loop {
+                                tokio::select! {
+                                    _ = &mut release_rx => break,
+                                    incoming = proxy_front.incoming.recv() => {
+                                        match incoming {
+                                            Some((Channel::Control, cmsg)) => {
+                                                let _ = sink.send(Channel::Control, cmsg).await;
+                                            }
+                                            Some(other) => backlog.push_back(other),
+                                            None => return,
+                                        }
+                                    }
+                                }
+                            }
+                            msg.content["code"] = json!(forward);
+                        }
+                    }
+                }
+                if sink.send(ch, msg).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(host)
+    }
+}
+
+/// Connect a Yjs room client ("Thomas") to `path` on `app` and sync until
+/// `min_cells` cells are present.
+async fn connect_person_room(
+    app: &axum::Router,
+    path: &str,
+    min_cells: u32,
+) -> (
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    ganymede_documents::yrs::Doc,
+) {
+    use ganymede_documents::schema::Roots;
+    use ganymede_documents::yrs::sync::{Awareness, Message as YMsg, SyncMessage};
+    use ganymede_documents::yrs::updates::decoder::Decode;
+    use ganymede_documents::yrs::updates::encoder::Encode;
+    use ganymede_documents::yrs::{Array, Doc, ReadTxn, Transact, Update};
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as TMsg};
+
+    let (_, session) = call(
+        app,
+        "PUT",
+        &format!("/api/collaboration/session/{path}"),
+        Some(json!({"format": "json", "type": "notebook"})),
+        Some(TOKEN),
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app2 = app.clone();
+    tokio::spawn(async move { axum::serve(listener, app2).await.unwrap() });
+    let mut req = format!(
+        "ws://{addr}/api/collaboration/room/json:notebook:{}?sessionId={}",
+        session["fileId"].as_str().unwrap(),
+        session["sessionId"].as_str().unwrap()
+    )
+    .into_client_request()
+    .unwrap();
+    req.headers_mut()
+        .insert("Authorization", format!("token {TOKEN}").parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let doc = Doc::new();
+    let mut aw = Awareness::new(Doc::new());
+    aw.set_local_state_raw(r#"{"user":{"name":"tl","display_name":"Thomas"}}"#);
+    ws.send(TMsg::Binary(
+        YMsg::Awareness(aw.update().unwrap()).encode_v1().into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(TMsg::Binary(
+        YMsg::Sync(SyncMessage::SyncStep1(doc.transact().state_vector()))
+            .encode_v1()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while Roots::get(&doc).cells.len(&doc.transact()) < min_cells {
+        let msg = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .expect("room synced")
+            .unwrap()
+            .unwrap();
+        let TMsg::Binary(b) = msg else { continue };
+        if let Ok(YMsg::Sync(SyncMessage::SyncStep2(u) | SyncMessage::Update(u))) =
+            YMsg::decode_v1(&b)
+        {
+            doc.transact_mut()
+                .apply_update(Update::decode_v1(&u).unwrap())
+                .unwrap();
+        }
+    }
+    (ws, doc)
+}
+
+/// Apply a person's re-run of `cell_id` through the room websocket (as
+/// JupyterLab and the Ganymede apps do) and wait for a `SyncStep2`
+/// round-trip so the room task has processed the update.
+async fn person_rerun_cell(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    doc: &ganymede_documents::yrs::Doc,
+    cell_id: &str,
+    count: i64,
+    text: &str,
+) {
+    use ganymede_documents::schema::{self, Roots};
+    use ganymede_documents::yrs::sync::{Message as YMsg, SyncMessage};
+    use ganymede_documents::yrs::updates::decoder::Decode;
+    use ganymede_documents::yrs::updates::encoder::Encode;
+    use ganymede_documents::yrs::{Map, ReadTxn, Transact, Update};
+    use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    let before = doc.transact().state_vector();
+    {
+        let roots = Roots::get(doc);
+        let mut txn = doc.transact_mut();
+        let cell = schema::find_cell(&txn, &roots, cell_id).expect("cell in room");
+        cell.insert(
+            &mut txn,
+            "execution_count",
+            schema::json_to_any(&json!(count)),
+        );
+        schema::set_outputs(
+            &mut txn,
+            &cell,
+            vec![json!({"output_type": "stream", "name": "stdout", "text": text})],
+        );
+    }
+    let update = doc.transact().encode_state_as_update_v1(&before);
+    ws.send(TMsg::Binary(
+        YMsg::Sync(SyncMessage::Update(update)).encode_v1().into(),
+    ))
+    .await
+    .unwrap();
+    // Send SyncStep1 after the update; receiving SyncStep2 proves the room
+    // task processed the preceding Update frame in FIFO order.
+    ws.send(TMsg::Binary(
+        YMsg::Sync(SyncMessage::SyncStep1(doc.transact().state_vector()))
+            .encode_v1()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let msg = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .expect("sync reply")
+            .unwrap()
+            .unwrap();
+        let TMsg::Binary(b) = msg else { continue };
+        match YMsg::decode_v1(&b) {
+            Ok(YMsg::Sync(SyncMessage::SyncStep2(u))) => {
+                doc.transact_mut()
+                    .apply_update(Update::decode_v1(&u).unwrap())
+                    .unwrap();
+                break;
+            }
+            Ok(YMsg::Sync(SyncMessage::Update(u))) => {
+                doc.transact_mut()
+                    .apply_update(Update::decode_v1(&u).unwrap())
+                    .unwrap();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Wait on `ws` until every `(cell_id, expected_count)` in `want` is
+/// `idle` in `doc` (and matches `expected_count` when `Some`). Because the
+/// room dispatches `Done`'s Yjs update only after `on_done` has run,
+/// returning guarantees every matched cell has already been adopted.
+async fn wait_cells_idle(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    doc: &ganymede_documents::yrs::Doc,
+    want: &[(&str, Option<i64>)],
+) {
+    use ganymede_documents::schema::{self, Roots};
+    use ganymede_documents::yrs::sync::{Message as YMsg, SyncMessage};
+    use ganymede_documents::yrs::updates::decoder::Decode;
+    use ganymede_documents::yrs::{Any, Map, Out, Transact, Update};
+    use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    let ready = |doc: &ganymede_documents::yrs::Doc| {
+        let roots = Roots::get(doc);
+        let txn = doc.transact();
+        want.iter().all(|(id, expected)| {
+            let Some(cell) = schema::find_cell(&txn, &roots, id) else {
+                return false;
+            };
+            let idle = matches!(
+                cell.get(&txn, "execution_state"),
+                Some(Out::Any(Any::String(s))) if &*s == "idle"
+            );
+            let count_ok = match expected {
+                Some(n) => {
+                    cell.get(&txn, "execution_count")
+                        .map(|o| schema::out_to_json(&txn, &o))
+                        .and_then(|v| v.as_i64())
+                        == Some(*n)
+                }
+                None => true,
+            };
+            idle && count_ok
+        })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !ready(doc) {
+        let msg = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .expect("cells idle")
+            .unwrap()
+            .unwrap();
+        let TMsg::Binary(b) = msg else { continue };
+        if let Ok(YMsg::Sync(SyncMessage::SyncStep2(u) | SyncMessage::Update(u))) =
+            YMsg::decode_v1(&b)
+        {
+            doc.transact_mut()
+                .apply_update(Update::decode_v1(&u).unwrap())
+                .unwrap();
+        }
+    }
+}
+
+/// A timed-out multi-cell batch adopts each cell's run as that cell
+/// finishes, not when the whole batch ends (#763, #784):
+/// 1. While `b` is still running, `a` (already finished) is already
+///    adopted and is not reported as `ran`.
+/// 2. If a person re-runs `a` while `b` is still running, `b` finishing
+///    adopts only `b`, so the person's re-run of `a` stays reported.
+#[tokio::test]
+async fn mcp_adopts_late_runs_per_cell_as_each_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb = json!({
+        "cells": [
+            {"cell_type": "code", "id": "a", "metadata": {}, "source": "gate a", "outputs": [], "execution_count": null},
+            {"cell_type": "code", "id": "b", "metadata": {}, "source": "gate b", "outputs": [], "execution_count": null}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(dir.path().join("r.ipynb"), nb.to_string()).unwrap();
+
+    let transports = GatedTransports::new();
+    let (started_a, release_a) = transports.gate("a");
+    let (started_b, release_b) = transports.gate("b");
+    let st = state_with(dir.path(), Arc::new(FakeProvisioner), transports);
+    let app = mcp_app_on(st, dir.path());
+
+    let agent = mcp_connect(&app, "agent").await;
+    let tool = |sid: String, name: &'static str, args: Value| {
+        let app = app.clone();
+        async move { mcp_text(&mcp_tool(&app, &sid, name, args).await) }
+    };
+    let mark = read_mark(&tool(agent.clone(), "notebook_read", json!({"path": "r.ipynb"})).await);
+    let (mut ws, doc) = connect_person_room(&app, "r.ipynb", 2).await;
+
+    // Start the 2-cell batch with timeout=0 so it times out immediately
+    // while `a` is paused on its gate.
+    let out = tool(
+        agent.clone(),
+        "notebook_run_all",
+        json!({"path": "r.ipynb", "restart": false, "timeout": 0}),
+    )
+    .await;
+    assert!(out.starts_with("Timed out"), "{out}");
+
+    // Wait for `a` to start, release `a`, and wait until `b` starts (so
+    // `a` has finished) and the room reflects `a` idle with count 1.
+    tokio::time::timeout(Duration::from_secs(5), started_a)
+        .await
+        .expect("a started")
+        .unwrap();
+    release_a.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), started_b)
+        .await
+        .expect("b started")
+        .unwrap();
+    wait_cells_idle(&mut ws, &doc, &[("a", Some(1))]).await;
+
+    // While `b` is still blocked, `a` is already adopted: no `@@changed`.
+    let out = tool(agent.clone(), "kernelspecs_list", json!({})).await;
+    assert!(
+        !out.contains("@@changed"),
+        "a should already be adopted while b is still running: {out}"
+    );
+
+    // While `b` is still blocked, a person re-runs `a` in the room.
+    person_rerun_cell(&mut ws, &doc, "a", 99, "from person\n").await;
+    let out = tool(agent.clone(), "kernelspecs_list", json!({})).await;
+    assert!(
+        out.contains("@@changed") && out.contains("(1 ran)"),
+        "person's re-run of a should be reported while b is running: {out}"
+    );
+
+    // Release `b` and wait for it to finish (count 2).
+    release_b.send(()).unwrap();
+    wait_cells_idle(&mut ws, &doc, &[("b", Some(2))]).await;
+
+    // `b` is adopted as the agent's own, while the person's re-run of `a`
+    // is NOT overwritten when `b` finishes.
+    let out = tool(
+        agent,
+        "notebook_read",
+        json!({"path": "r.ipynb", "since": mark}),
+    )
+    .await;
+    assert!(out.contains("0 deleted, 1 ran."), "{out}");
+    assert!(
+        out.contains("\"id\":\"a\"") && out.contains("\"change\":[\"ran\"]}"),
+        "person's re-run of a should still be reported: {out}"
+    );
+    assert!(
+        !out.contains("\"id\":\"b\""),
+        "b's own late run should be adopted: {out}"
+    );
+}
+
+/// Even when a batch completes before its timeout, adopting each cell as
+/// it finishes keeps a person's mid-batch re-run of an earlier cell from
+/// being taken as the agent's (#763, #784).
+#[tokio::test]
+async fn mcp_adopts_each_cell_before_batch_ends_even_without_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb = json!({
+        "cells": [
+            {"cell_type": "code", "id": "a", "metadata": {}, "source": "echo a", "outputs": [], "execution_count": null},
+            {"cell_type": "code", "id": "b", "metadata": {}, "source": "gate b", "outputs": [], "execution_count": null}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(dir.path().join("r.ipynb"), nb.to_string()).unwrap();
+
+    let transports = GatedTransports::new();
+    let (started_b, release_b) = transports.gate("b");
+    let st = state_with(dir.path(), Arc::new(FakeProvisioner), transports);
+    let app = mcp_app_on(st, dir.path());
+
+    let agent = mcp_connect(&app, "agent").await;
+    let mark = read_mark(&mcp_text(
+        &mcp_tool(&app, &agent, "notebook_read", json!({"path": "r.ipynb"})).await,
+    ));
+    let (mut ws, doc) = connect_person_room(&app, "r.ipynb", 2).await;
+
+    // Run both cells with a long timeout (no timeout).
+    let app_run = app.clone();
+    let agent_run = agent.clone();
+    let run_task = tokio::spawn(async move {
+        mcp_text(
+            &mcp_tool(
+                &app_run,
+                &agent_run,
+                "notebook_run_all",
+                json!({"path": "r.ipynb", "restart": false, "timeout": 30}),
+            )
+            .await,
+        )
+    });
+
+    // Wait for `a` to finish and `b` to pause on its gate.
+    tokio::time::timeout(Duration::from_secs(5), started_b)
+        .await
+        .expect("b started")
+        .unwrap();
+    wait_cells_idle(&mut ws, &doc, &[("a", Some(1))]).await;
+
+    // Person re-runs `a` while `b` is still running, then `b` finishes.
+    person_rerun_cell(&mut ws, &doc, "a", 42, "person rerun\n").await;
+    release_b.send(()).unwrap();
+    let run_out = run_task.await.unwrap();
+    assert!(!run_out.starts_with("Timed out"), "{run_out}");
+
+    // `a`'s mid-batch person re-run is reported; `b` is adopted.
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &agent,
+            "notebook_read",
+            json!({"path": "r.ipynb", "since": mark}),
+        )
+        .await,
+    );
+    assert!(out.contains("0 deleted, 1 ran."), "{out}");
+    assert!(
+        out.contains("\"id\":\"a\"") && out.contains("\"change\":[\"ran\"]}"),
+        "{out}"
+    );
+    assert!(!out.contains("\"id\":\"b\""), "{out}");
+}
+
+/// When an earlier cell in a timed-out batch fails and later cells are
+/// skipped, the cell that actually ran is adopted while a skipped cell
+/// does not swallow a concurrent run by someone else (#763).
+#[tokio::test]
+async fn mcp_timed_out_batch_failure_adopts_failed_cell_not_skipped_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb = json!({
+        "cells": [
+            {"cell_type": "code", "id": "a", "metadata": {}, "source": "gate a raise", "outputs": [], "execution_count": null},
+            {"cell_type": "code", "id": "b", "metadata": {}, "source": "echo b", "outputs": [], "execution_count": null}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(dir.path().join("r.ipynb"), nb.to_string()).unwrap();
+
+    let transports = GatedTransports::new();
+    let (started_a, release_a) = transports.gate("a");
+    let st = state_with(dir.path(), Arc::new(FakeProvisioner), transports);
+    let app = mcp_app_on(st, dir.path());
+
+    let agent = mcp_connect(&app, "agent").await;
+    let mark = read_mark(&mcp_text(
+        &mcp_tool(&app, &agent, "notebook_read", json!({"path": "r.ipynb"})).await,
+    ));
+    let (mut ws, doc) = connect_person_room(&app, "r.ipynb", 2).await;
+
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &agent,
+            "notebook_run_all",
+            json!({"path": "r.ipynb", "restart": false, "timeout": 0}),
+        )
+        .await,
+    );
+    assert!(out.starts_with("Timed out"), "{out}");
+
+    tokio::time::timeout(Duration::from_secs(5), started_a)
+        .await
+        .expect("a started")
+        .unwrap();
+
+    // While `a` is paused, a person runs `b` directly in the room.
+    person_rerun_cell(&mut ws, &doc, "b", 77, "person b\n").await;
+
+    // Release `a`: `a` runs `raise` (count 1) and stops the batch, skipping `b`.
+    release_a.send(()).unwrap();
+    wait_cells_idle(&mut ws, &doc, &[("a", Some(1)), ("b", Some(77))]).await;
+
+    // `a` ran and is adopted; `b` was skipped so the person's run stays reported.
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &agent,
+            "notebook_read",
+            json!({"path": "r.ipynb", "since": mark}),
+        )
+        .await,
+    );
+    assert!(out.contains("0 deleted, 1 ran."), "{out}");
+    assert!(
+        out.contains("\"id\":\"b\"") && out.contains("\"change\":[\"ran\"]}"),
+        "skipped cell b should keep the person's run reported: {out}"
+    );
+    assert!(
+        !out.contains("\"id\":\"a\""),
+        "failed cell a actually ran and should be adopted: {out}"
+    );
+}
+
+/// Disconnecting the originating MCP session drops its held rooms even
+/// while a timed-out cell is still running, yet still adopts that cell's
+/// late run into the saved read mark for hooks polling with `since`; and
+/// deleting a notebook while a timed-out cell is running finishes cleanly
+/// without panicking (#763).
+#[tokio::test]
+async fn mcp_late_run_adopts_after_session_disconnect_and_handles_room_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb_r = json!({
+        "cells": [
+            {"cell_type": "code", "id": "a", "metadata": {}, "source": "gate a", "outputs": [], "execution_count": null}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    let nb_other = json!({
+        "cells": [
+            {"cell_type": "markdown", "id": "m", "metadata": {}, "source": "hi"}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    let nb_gone = json!({
+        "cells": [
+            {"cell_type": "code", "id": "g", "metadata": {}, "source": "gate gone", "outputs": [], "execution_count": null}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(dir.path().join("r.ipynb"), nb_r.to_string()).unwrap();
+    std::fs::write(dir.path().join("other.ipynb"), nb_other.to_string()).unwrap();
+    std::fs::write(dir.path().join("gone.ipynb"), nb_gone.to_string()).unwrap();
+
+    let transports = GatedTransports::new();
+    let (started_a, release_a) = transports.gate("a");
+    let (started_gone, release_gone) = transports.gate("gone");
+    let st = state_with(dir.path(), Arc::new(FakeProvisioner), transports);
+    let app = mcp_app_on(st, dir.path());
+
+    // Part A: session holds `other.ipynb` and `r.ipynb`, times out on `r.ipynb`,
+    // then disconnects before `a` finishes.
+    let agent = mcp_connect(&app, "agent-disconnect").await;
+    mcp_tool(
+        &app,
+        &agent,
+        "notebook_read",
+        json!({"path": "other.ipynb"}),
+    )
+    .await;
+    let mark = read_mark(&mcp_text(
+        &mcp_tool(&app, &agent, "notebook_read", json!({"path": "r.ipynb"})).await,
+    ));
+    let (mut ws, doc) = connect_person_room(&app, "r.ipynb", 1).await;
+
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &agent,
+            "notebook_run_all",
+            json!({"path": "r.ipynb", "restart": false, "timeout": 0}),
+        )
+        .await,
+    );
+    assert!(out.starts_with("Timed out"), "{out}");
+    tokio::time::timeout(Duration::from_secs(5), started_a)
+        .await
+        .expect("a started")
+        .unwrap();
+
+    // Close the MCP session while `a` is still running.
+    let req = Request::builder()
+        .method("DELETE")
+        .uri("/mcp")
+        .header(header::HOST, "localhost:8888")
+        .header(header::AUTHORIZATION, format!("token {TOKEN}"))
+        .header("mcp-protocol-version", "2025-06-18")
+        .header("mcp-session-id", &agent)
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert!(resp.status().is_success(), "DELETE /mcp: {}", resp.status());
+
+    // The session's hold on `other.ipynb` is released even though `a` is
+    // still running in `r.ipynb`.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (_, rooms) = call(&app, "GET", "/api/collaboration/rooms", None, Some(TOKEN)).await;
+        let held = rooms["rooms"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["path"] == "other.ipynb")
+            .flat_map(|r| r["clients"].as_array().into_iter().flatten())
+            .any(|c| c["name"] == "agent-disconnect");
+        if !held {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "other.ipynb still held by disconnected session: {rooms}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Release `a` and confirm a hook polling `since: mark` on another
+    // connection sees no changes.
+    release_a.send(()).unwrap();
+    wait_cells_idle(&mut ws, &doc, &[("a", Some(1))]).await;
+    let hook = mcp_connect(&app, "hook").await;
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &hook,
+            "notebook_read",
+            json!({"path": "r.ipynb", "since": mark}),
+        )
+        .await,
+    );
+    assert!(out.starts_with("No changes by others"), "{out}");
+
+    // Part B: deleting a notebook closes its room while a timed-out cell
+    // is running; releasing the cell finishes cleanly.
+    mcp_tool(&app, &hook, "notebook_read", json!({"path": "gone.ipynb"})).await;
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &hook,
+            "notebook_run_all",
+            json!({"path": "gone.ipynb", "restart": false, "timeout": 0}),
+        )
+        .await,
+    );
+    assert!(out.starts_with("Timed out"), "{out}");
+    tokio::time::timeout(Duration::from_secs(5), started_gone)
+        .await
+        .expect("gone started")
+        .unwrap();
+    let (status, _) = call(
+        &app,
+        "DELETE",
+        "/api/contents/gone.ipynb",
+        None,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    release_gone.send(()).unwrap();
+    // Server stays responsive after the orphaned cell finishes.
+    let out = mcp_text(&mcp_tool(&app, &hook, "kernelspecs_list", json!({})).await);
+    assert!(out.contains("fake"), "{out}");
+}
+
+/// If a session acquires its read mark (`notebook_read`) or switches to
+/// another mark (`notebook_read(since)`) AFTER starting a timed-out batch
+/// and then disconnects before a cell finishes, that cell is still adopted
+/// into the session's latest mark — and not into a superseded mark (#763).
+#[tokio::test]
+async fn mcp_late_run_adopts_into_token_acquired_or_switched_after_start_and_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb_r = json!({
+        "cells": [
+            {"cell_type": "code", "id": "a", "metadata": {}, "source": "gate r", "outputs": [], "execution_count": null}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    let nb_s = json!({
+        "cells": [
+            {"cell_type": "code", "id": "a", "metadata": {}, "source": "gate s", "outputs": [], "execution_count": null}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(dir.path().join("r.ipynb"), nb_r.to_string()).unwrap();
+    std::fs::write(dir.path().join("s.ipynb"), nb_s.to_string()).unwrap();
+
+    let transports = GatedTransports::new();
+    let (started_r, release_r) = transports.gate("r");
+    let (started_s, release_s) = transports.gate("s");
+    let st = state_with(dir.path(), Arc::new(FakeProvisioner), transports);
+    let app = mcp_app_on(st, dir.path());
+
+    let delete_session = |app: axum::Router, sid: String| async move {
+        let req = Request::builder()
+            .method("DELETE")
+            .uri("/mcp")
+            .header(header::HOST, "localhost:8888")
+            .header(header::AUTHORIZATION, format!("token {TOKEN}"))
+            .header("mcp-protocol-version", "2025-06-18")
+            .header("mcp-session-id", &sid)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert!(resp.status().is_success(), "DELETE /mcp: {}", resp.status());
+    };
+
+    // Scenario 1: run starts BEFORE notebook_read, session reads while the
+    // cell is running, then disconnects before the cell finishes.
+    let agent1 = mcp_connect(&app, "agent1").await;
+    let (mut ws_r, doc_r) = connect_person_room(&app, "r.ipynb", 1).await;
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &agent1,
+            "notebook_run_all",
+            json!({"path": "r.ipynb", "restart": false, "timeout": 0}),
+        )
+        .await,
+    );
+    assert!(out.starts_with("Timed out"), "{out}");
+    tokio::time::timeout(Duration::from_secs(5), started_r)
+        .await
+        .expect("r started")
+        .unwrap();
+
+    let mark_after = read_mark(&mcp_text(
+        &mcp_tool(&app, &agent1, "notebook_read", json!({"path": "r.ipynb"})).await,
+    ));
+    delete_session(app.clone(), agent1).await;
+
+    release_r.send(()).unwrap();
+    wait_cells_idle(&mut ws_r, &doc_r, &[("a", Some(1))]).await;
+
+    let hook = mcp_connect(&app, "hook").await;
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &hook,
+            "notebook_read",
+            json!({"path": "r.ipynb", "since": mark_after}),
+        )
+        .await,
+    );
+    assert!(
+        out.starts_with("No changes by others"),
+        "late run should adopt into mark created after run start even after disconnect: {out}"
+    );
+
+    // Scenario 2: session has mark T1, starts run, switches to mark T2 via
+    // `notebook_read(since: T2)`, then disconnects before the cell finishes.
+    let other = mcp_connect(&app, "other").await;
+    let mark_t2 = read_mark(&mcp_text(
+        &mcp_tool(&app, &other, "notebook_read", json!({"path": "s.ipynb"})).await,
+    ));
+    let agent2 = mcp_connect(&app, "agent2").await;
+    let mark_t1 = read_mark(&mcp_text(
+        &mcp_tool(&app, &agent2, "notebook_read", json!({"path": "s.ipynb"})).await,
+    ));
+    assert_ne!(mark_t1, mark_t2);
+    let (mut ws_s, doc_s) = connect_person_room(&app, "s.ipynb", 1).await;
+
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &agent2,
+            "notebook_run_all",
+            json!({"path": "s.ipynb", "restart": false, "timeout": 0}),
+        )
+        .await,
+    );
+    assert!(out.starts_with("Timed out"), "{out}");
+    tokio::time::timeout(Duration::from_secs(5), started_s)
+        .await
+        .expect("s started")
+        .unwrap();
+
+    // Switch agent2's token for s.ipynb from T1 to T2, then disconnect.
+    mcp_tool(
+        &app,
+        &agent2,
+        "notebook_read",
+        json!({"path": "s.ipynb", "since": mark_t2}),
+    )
+    .await;
+    delete_session(app.clone(), agent2).await;
+
+    release_s.send(()).unwrap();
+    wait_cells_idle(&mut ws_s, &doc_s, &[("a", Some(1))]).await;
+
+    // T2 adopted the late run; superseded T1 was NOT mutated.
+    let out_t2 = mcp_text(
+        &mcp_tool(
+            &app,
+            &hook,
+            "notebook_read",
+            json!({"path": "s.ipynb", "since": mark_t2}),
+        )
+        .await,
+    );
+    assert!(
+        out_t2.starts_with("No changes by others"),
+        "late run should adopt into switched mark T2 after disconnect: {out_t2}"
+    );
+    let out_t1 = mcp_text(
+        &mcp_tool(
+            &app,
+            &hook,
+            "notebook_read",
+            json!({"path": "s.ipynb", "since": mark_t1}),
+        )
+        .await,
+    );
+    assert!(
+        out_t1.contains("0 deleted, 1 ran."),
+        "superseded mark T1 must not be mutated after switching to T2: {out_t1}"
+    );
+}
+
+/// If a notebook room is renamed while a timed-out cell is running and an
+/// unrelated notebook with the same cell id is placed at the old path, the
+/// moved room finishing that cell must not mutate the new notebook's read
+/// mark (#763).
+#[tokio::test]
+async fn mcp_moved_room_late_run_does_not_adopt_into_new_notebook_at_old_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb_old = json!({
+        "cells": [
+            {"cell_type": "code", "id": "a", "metadata": {}, "source": "gate old", "outputs": [], "execution_count": null}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(dir.path().join("old.ipynb"), nb_old.to_string()).unwrap();
+
+    let transports = GatedTransports::new();
+    let (started_old, release_old) = transports.gate("old");
+    let st = state_with(dir.path(), Arc::new(FakeProvisioner), transports);
+    let app = mcp_app_on(st, dir.path());
+
+    let agent = mcp_connect(&app, "agent").await;
+    mcp_tool(&app, &agent, "notebook_read", json!({"path": "old.ipynb"})).await;
+    let (mut ws_moved, doc_moved) = connect_person_room(&app, "old.ipynb", 1).await;
+
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &agent,
+            "notebook_run_all",
+            json!({"path": "old.ipynb", "restart": false, "timeout": 0}),
+        )
+        .await,
+    );
+    assert!(out.starts_with("Timed out"), "{out}");
+    tokio::time::timeout(Duration::from_secs(5), started_old)
+        .await
+        .expect("old started")
+        .unwrap();
+
+    // Rename old.ipynb -> moved.ipynb while cell `a` is still running, then
+    // place a brand-new notebook with cell id `a` at old.ipynb.
+    let (status, _) = call(
+        &app,
+        "PATCH",
+        "/api/contents/old.ipynb",
+        Some(json!({"path": "moved.ipynb"})),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let nb_new = json!({
+        "cells": [
+            {"cell_type": "code", "id": "a", "metadata": {}, "source": "echo new", "outputs": [], "execution_count": null}
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    let (status, _) = call(
+        &app,
+        "PUT",
+        "/api/contents/old.ipynb",
+        Some(json!({"type": "notebook", "format": "json", "content": nb_new})),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Agent reads the new notebook at old.ipynb (mark path == "old.ipynb").
+    let new_mark = read_mark(&mcp_text(
+        &mcp_tool(&app, &agent, "notebook_read", json!({"path": "old.ipynb"})).await,
+    ));
+    let (mut ws_new, doc_new) = connect_person_room(&app, "old.ipynb", 1).await;
+
+    // Release the moved room's cell `a` (count 1) and wait for it to finish.
+    release_old.send(()).unwrap();
+    wait_cells_idle(&mut ws_moved, &doc_moved, &[("a", Some(1))]).await;
+
+    // A person runs cell `a` in the NEW old.ipynb with the same count (1).
+    // Because the moved room's callback ignored old.ipynb, this run is
+    // still reported as `ran`.
+    person_rerun_cell(&mut ws_new, &doc_new, "a", 1, "from person on new\n").await;
+    let out = mcp_text(
+        &mcp_tool(
+            &app,
+            &agent,
+            "notebook_read",
+            json!({"path": "old.ipynb", "since": new_mark}),
+        )
+        .await,
+    );
+    assert!(
+        out.contains("0 deleted, 1 ran.")
+            && out.contains("\"id\":\"a\"")
+            && out.contains("\"change\":[\"ran\"]}"),
+        "moved room's late run must not adopt into the new notebook at old.ipynb: {out}"
+    );
+}
+
 /// A person's edit through a room client is credited to the name in its
 /// awareness state, and their `@agent` cell is reported as a request; the
 /// same text from another MCP connection is not (#770).

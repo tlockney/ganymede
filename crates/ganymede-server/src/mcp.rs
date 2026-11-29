@@ -301,8 +301,10 @@ struct ClientState {
     /// while it lasts so cell ids stay the same: a notebook without ids
     /// (nbformat 4.4 and older) gets new ones each time its room opens.
     holds: Mutex<HashMap<String, Hold>>,
-    /// This connection's read mark token for each notebook it read.
-    tokens: Mutex<HashMap<String, String>>,
+    /// This connection's read mark token for each notebook it read. Held
+    /// in its own `Arc` so late-run callbacks can read the latest token
+    /// even after `ClientState` (and its room `holds`) has been dropped.
+    tokens: Arc<Mutex<HashMap<String, String>>>,
     /// The name the MCP client gave when it connected or in request `_meta`,
     /// for crediting its edits in the room and recognising requests to it.
     client: Mutex<String>,
@@ -317,7 +319,7 @@ impl Default for ClientState {
         ClientState {
             current: Mutex::default(),
             holds: Mutex::default(),
-            tokens: Mutex::default(),
+            tokens: Arc::default(),
             client: Mutex::new("agent".into()),
             dir: Mutex::default(),
         }
@@ -1502,15 +1504,14 @@ impl Notebooks {
             &self.state,
             &path,
             &kernel_id,
-            ids.clone(),
+            ids,
             self.client_name(),
             timeout,
-            self.own_runs_late(&path, ids.clone()),
+            Some(self.on_own_cell_done(&path)),
         )
         .await
         .map_err(err)?;
         let finished = end.finished;
-        self.own_runs(&path, ids).await;
         // The reply shows what ran, outputs and all; the notebook keeps
         // them all but those of the cells marked to leave them out.
         let nb = self.notebook(&path).await?;
@@ -2173,32 +2174,6 @@ fn ran_clean(nb: &Notebook) -> bool {
         last += 1;
     }
     true
-}
-
-/// Move read mark `token` past the runs of cells `ids` in notebook
-/// `path` as they are now ([`Notebooks::own_runs`]).
-async fn adopt_own_runs(
-    state: &AppState,
-    marks: Arc<Mutex<marks::Marks>>,
-    token: String,
-    path: String,
-    ids: Vec<String>,
-) {
-    let Ok(room_id) = notebook_room_id(&state.collab, &state.contents, &path).await else {
-        return;
-    };
-    let _ = with_notebook(&state.collab, &state.contents, &room_id, move |room| {
-        if let Some(Ok(nb)) = room.notebook_with_ids() {
-            let now = marks::runs(&nb);
-            if let Some(m) = marks.lock().expect("marks").get(&token) {
-                if m.path == path {
-                    marks::adopt_runs(&mut m.runs, &now, &ids);
-                }
-            }
-        }
-        ((), Effects::default())
-    })
-    .await;
 }
 
 /// A person's cell `notebook_requests` lists.
@@ -3319,40 +3294,55 @@ impl Notebooks {
         Ok(found)
     }
 
-    /// A future that does [`Notebooks::own_runs`] for a run that finishes
-    /// after its tool call timed out, so the agent's own late runs aren't
-    /// reported back to it as someone else's. It holds only the token and
-    /// marks, not the connection: its held rooms close when it ends.
-    fn own_runs_late(
-        &self,
-        path: &str,
-        ids: Vec<String>,
-    ) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let token = self.conn.tokens.lock().expect("tokens").get(path).cloned();
-        let (state, marks, path) = (self.state.clone(), self.marks.clone(), path.to_string());
-        async move {
-            if let Some(token) = token {
-                adopt_own_runs(&state, marks, token, path, ids).await;
+    /// A callback for [`crate::execute::run_and_wait`] that moves this
+    /// connection's read mark past each cell as it finishes — both before
+    /// and after a timeout, so a timed-out batch adopts each cell as it
+    /// finishes instead of waiting for the whole batch (#763).
+    ///
+    /// Captures only `marks`, `self.conn.tokens` (detached from
+    /// `ClientState.holds`, so held rooms close when the connection ends
+    /// while late completions still adopt into any mark created or switched
+    /// after the run started), and `path`. Ignores completions if the room
+    /// has moved away from `path`.
+    fn on_own_cell_done(&self, path: &str) -> crate::execute::OnCellDone {
+        let tokens = self.conn.tokens.clone();
+        let marks = self.marks.clone();
+        let path = path.to_string();
+        Arc::new(move |notebook, cell_id, count| {
+            if notebook != Some(path.as_str()) {
+                return;
             }
-        }
+            let Some(token) = tokens.lock().expect("tokens").get(&path).cloned() else {
+                return;
+            };
+            if let Some(m) = marks.lock().expect("marks").get(&token) {
+                if m.path == path {
+                    m.runs.insert(cell_id.to_string(), count);
+                }
+            }
+        })
     }
 
-    /// Move this connection's read mark past its own runs of cells `ids`
-    /// (or its clearing of their outputs), so they aren't reported to it
-    /// as someone else's. Cells still queued when a run timed out are
-    /// taken in when they finish ([`Notebooks::own_runs_late`]).
+    /// Move this connection's read mark past its clearing of cells `ids`,
+    /// so they aren't reported to it as someone else's.
     async fn own_runs(&self, path: &str, ids: Vec<String>) {
         let Some(token) = self.conn.tokens.lock().expect("tokens").get(path).cloned() else {
             return;
         };
-        adopt_own_runs(
-            &self.state,
-            self.marks.clone(),
-            token,
-            path.to_string(),
-            ids,
-        )
-        .await;
+        let (marks, p) = (self.marks.clone(), path.to_string());
+        let _ = self
+            .room(path, move |room| {
+                if let Some(Ok(nb)) = room.notebook_with_ids() {
+                    let now = marks::runs(&nb);
+                    if let Some(m) = marks.lock().expect("marks").get(&token) {
+                        if m.path == p {
+                            marks::adopt_runs(&mut m.runs, &now, &ids);
+                        }
+                    }
+                }
+                ((), Effects::default())
+            })
+            .await;
     }
 
     /// The ids of code cells marked to leave their outputs out, among
@@ -3408,12 +3398,11 @@ impl Notebooks {
             ids.clone(),
             self.client_name(),
             timeout,
-            self.own_runs_late(path, ids.clone()),
+            Some(self.on_own_cell_done(path)),
         )
         .await
         .map_err(err)?
         .finished;
-        self.own_runs(path, ids.clone()).await;
         let nb = self.notebook(path).await?;
         let mut shown = Vec::new();
         let mut out = String::new();

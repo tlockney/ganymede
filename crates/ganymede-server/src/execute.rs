@@ -137,6 +137,12 @@ pub(crate) enum Refused {
     Bad(String),
 }
 
+/// Called in the room's task right after a cell from a batch finishes
+/// running and its new `execution_count` is written to the room. Carries
+/// the room's current notebook path (updated on renames), the cell id, and
+/// the written execution count.
+pub(crate) type OnCellDone = Arc<dyn Fn(Option<&str>, &str, u64) + Send + Sync>;
+
 /// What the room task is asked, by the endpoint and by its worker.
 pub(crate) enum RoomCmd {
     /// Check and queue a batch.
@@ -152,6 +158,9 @@ pub(crate) enum RoomCmd {
         /// without a failure (a cell that went before it ran doesn't fail
         /// it), and which cells changed while queued.
         finished: Option<oneshot::Sender<BatchEnd>>,
+        /// Called in the room's task as each cell in the batch finishes
+        /// running with an `execution_count`.
+        on_cell_done: Option<OnCellDone>,
     },
     /// The worker wants a cell as it is now, to run it.
     Get(String, oneshot::Sender<Option<Cell>>),
@@ -182,7 +191,14 @@ pub(crate) enum RoomCmd {
         /// The cell was not run: its source changed after its hash was
         /// checked (#943).
         changed: bool,
+        /// Called once this cell's new `execution_count` is written to
+        /// the room.
+        on_done: Option<OnCellDone>,
     },
+    /// Sent by the worker after the last cell's [`RoomCmd::Done`] so the
+    /// batch waiter wakes only once every cell's outputs, count, and
+    /// `on_done` callback have been applied in the room's task.
+    BatchDone(oneshot::Sender<BatchEnd>, BatchEnd),
 }
 
 /// How a batch ended.
@@ -234,6 +250,7 @@ struct Batch {
     run_by: String,
     cells: Vec<Queued>,
     finished: Option<oneshot::Sender<BatchEnd>>,
+    on_cell_done: Option<OnCellDone>,
 }
 
 /// A room's side of execution: its queue and how many cells are pending.
@@ -303,7 +320,8 @@ impl RoomExec {
     /// whose last queued run was skipped because it `changed` while queued
     /// gets `execution_skipped`; a change also skips the cell's later runs
     /// in the same batch, which carry it. A cell that ran records
-    /// `ran_source_hash`.
+    /// `ran_source_hash`, and returns the `execution_count` written to the
+    /// code cell (if any).
     fn finish(
         &mut self,
         room: &mut Room,
@@ -312,7 +330,7 @@ impl RoomExec {
         execution_count: Option<i64>,
         ran_source_hash: Option<String>,
         changed: bool,
-    ) -> Effects {
+    ) -> (Option<u64>, Effects) {
         self.pending = self.pending.saturating_sub(1);
         // Also when the cell is gone, so a later cell of that id starts
         // with no stale name.
@@ -338,9 +356,7 @@ impl RoomExec {
             None => None,
         };
         room.edit(|txn, roots| {
-            let Some(cell) = schema::find_cell(txn, roots, cell_id) else {
-                return;
-            };
+            let cell = schema::find_cell(txn, roots, cell_id)?;
             if let Some(outputs) = outputs {
                 schema::set_outputs(txn, &cell, outputs);
             }
@@ -369,8 +385,10 @@ impl RoomExec {
                     cell.remove(txn, "execution_by");
                 }
             }
+            execution_count
+                .filter(|_| code)
+                .and_then(|n| u64::try_from(n).ok())
         })
-        .1
     }
 
     /// No cell queued or running, so the room may close.
@@ -392,6 +410,7 @@ impl RoomExec {
                 by,
                 reply,
                 finished,
+                on_cell_done,
             } => {
                 let (checked, fx) = self.queue(room, &cells, &by);
                 let Ok(queued) = checked else {
@@ -409,7 +428,7 @@ impl RoomExec {
                     let _ = reply.send(Ok(ids));
                     return fx;
                 }
-                self.pending += queued.len();
+                self.pending += queued.len() + usize::from(finished.is_some());
                 let worker = self.worker.get_or_insert_with(|| {
                     let (tx, rx) = mpsc::unbounded_channel();
                     tokio::spawn(run_worker(self.me.clone(), rx));
@@ -422,6 +441,7 @@ impl RoomExec {
                     run_by: by,
                     cells: queued,
                     finished,
+                    on_cell_done,
                 });
                 let _ = reply.send(Ok(ids));
                 fx
@@ -476,14 +496,26 @@ impl RoomExec {
                 execution_count,
                 ran_source_hash,
                 changed,
-            } => self.finish(
-                room,
-                &cell_id,
-                outputs,
-                execution_count,
-                ran_source_hash,
-                changed,
-            ),
+                on_done,
+            } => {
+                let (ran_count, fx) = self.finish(
+                    room,
+                    &cell_id,
+                    outputs,
+                    execution_count,
+                    ran_source_hash,
+                    changed,
+                );
+                if let (Some(on_done), Some(count)) = (on_done, ran_count) {
+                    on_done(notebook, &cell_id, count);
+                }
+                fx
+            }
+            RoomCmd::BatchDone(reply, end) => {
+                self.pending = self.pending.saturating_sub(1);
+                let _ = reply.send(end);
+                Effects::default()
+            }
         }
     }
 }
@@ -639,6 +671,7 @@ async fn run_worker(room: mpsc::UnboundedSender<Cmd>, mut rx: mpsc::UnboundedRec
                     &batch.run_by,
                     cell_id.clone(),
                     guard,
+                    batch.on_cell_done.clone(),
                 )
                 .await
             {
@@ -651,10 +684,13 @@ async fn run_worker(room: mpsc::UnboundedSender<Cmd>, mut rx: mpsc::UnboundedRec
             }
         }
         if let Some(f) = batch.finished {
-            let _ = f.send(BatchEnd {
-                all_ok: !stopped,
-                changed,
-            });
+            let _ = room.send(Cmd::Exec(RoomCmd::BatchDone(
+                f,
+                BatchEnd {
+                    all_ok: !stopped,
+                    changed,
+                },
+            )));
         }
     }
 }
@@ -678,7 +714,7 @@ const CHANGED_WHILE_QUEUED: &str = "Cell changed while queued";
 /// named: not running it stops the batch, as a change does, and the room
 /// says so if the cell is still there.
 fn not_code_end(room: &mpsc::UnboundedSender<Cmd>, cell_id: String, guarded: bool) -> CellEnd {
-    send_done(room, cell_id, None, None, None, guarded);
+    send_done(room, cell_id, None, None, None, guarded, None);
     if guarded {
         CellEnd::Changed
     } else {
@@ -699,7 +735,7 @@ fn done(
     outputs: Option<Vec<Value>>,
     execution_count: Option<i64>,
 ) {
-    send_done(room, cell_id, outputs, execution_count, None, false);
+    send_done(room, cell_id, outputs, execution_count, None, false, None);
 }
 
 fn send_done(
@@ -709,6 +745,7 @@ fn send_done(
     execution_count: Option<i64>,
     ran_source_hash: Option<String>,
     changed: bool,
+    on_done: Option<OnCellDone>,
 ) {
     let _ = room.send(Cmd::Exec(RoomCmd::Done {
         cell_id,
@@ -716,6 +753,7 @@ fn send_done(
         execution_count,
         ran_source_hash,
         changed,
+        on_done,
     }));
 }
 
@@ -757,6 +795,7 @@ impl Run {
         run_by: &str,
         cell_id: String,
         guard: Option<String>,
+        on_done: Option<OnCellDone>,
     ) -> CellEnd {
         let kernel = match kernels.wait_started(kernel_id).await {
             Ok(_) => kernels.get(kernel_id),
@@ -777,7 +816,7 @@ impl Run {
         };
         let ran_hash = ganymede_nbformat::source_hash(&cell.source);
         if guard.is_some_and(|g| g != ran_hash) {
-            send_done(room, cell_id, None, None, None, true);
+            send_done(room, cell_id, None, None, None, true, None);
             return CellEnd::Changed;
         }
         cell.outputs.clear();
@@ -841,6 +880,7 @@ impl Run {
             count,
             hash_if_ran(count, ran_hash),
             false,
+            on_done,
         );
         if ok {
             CellEnd::Ok
@@ -1167,6 +1207,7 @@ pub async fn execute(
         by,
         reply,
         finished,
+        on_cell_done: None,
     });
     let room = send_to_notebook_room(&state.collab, &state.contents, &document_id, cmd)
         .await
@@ -1255,9 +1296,10 @@ pub(crate) struct RunEnd {
 }
 
 /// Queue cells of the notebook at `path` on `kernel_id`, unchecked, and
-/// wait until they have run or `timeout` passes. `finished` is false on a
-/// timeout; then `late` runs once they have all run (or the room stops),
-/// in a task of its own.
+/// wait until they have run or `timeout` passes. `on_cell_done` runs in
+/// the room's task as each cell finishes with an `execution_count` — both
+/// before and after a timeout, so a timed-out batch adopts cells one by
+/// one as they finish rather than waiting for the whole batch.
 pub(crate) async fn run_and_wait(
     state: &AppState,
     path: &str,
@@ -1265,7 +1307,7 @@ pub(crate) async fn run_and_wait(
     cells: Vec<String>,
     by: String,
     timeout: Duration,
-    late: impl std::future::Future<Output = ()> + Send + 'static,
+    on_cell_done: Option<OnCellDone>,
 ) -> Result<RunEnd, String> {
     let (reply, answer) = oneshot::channel();
     let (finished, done) = oneshot::channel();
@@ -1276,6 +1318,7 @@ pub(crate) async fn run_and_wait(
         by,
         reply,
         finished: Some(finished),
+        on_cell_done,
     });
     let room = crate::collab::notebook_room_id(&state.collab, &state.contents, path)
         .await
@@ -1292,17 +1335,12 @@ pub(crate) async fn run_and_wait(
         )) => return Err(message),
         Err(_) => return Err(format!("{path}: room closed")),
     }
-    let mut done = done;
-    if let Ok(ended) = tokio::time::timeout(timeout, &mut done).await {
+    if let Ok(ended) = tokio::time::timeout(timeout, done).await {
         return Ok(RunEnd {
             finished: true,
             all_ok: ended.is_ok_and(|e| e.all_ok),
         });
     }
-    tokio::spawn(async move {
-        let _ = done.await;
-        late.await;
-    });
     Ok(RunEnd {
         finished: false,
         all_ok: false,
@@ -2018,5 +2056,246 @@ mod request_tests {
         assert_eq!(runner_name(None, Some(" \t\u{7} ")), API_CLIENT);
         assert_eq!(runner_name(Some(" "), Some("bot")), "bot");
         assert_eq!(runner_name(Some(" "), Some("")), API_CLIENT);
+    }
+
+    #[test]
+    fn on_cell_done_fires_only_when_code_cell_gets_an_execution_count() {
+        let (mut room, mut x) = (room_of(5), exec());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let cb: OnCellDone = {
+            let seen = seen.clone();
+            Arc::new(move |notebook, id, count| {
+                seen.lock()
+                    .unwrap()
+                    .push((notebook.map(str::to_string), id.to_string(), count));
+            })
+        };
+        let send_done_cmd = |x: &mut RoomExec,
+                             room: &mut Room,
+                             notebook: Option<&str>,
+                             cell_id: &str,
+                             count: Option<i64>| {
+            x.handle(
+                room,
+                notebook,
+                RoomCmd::Done {
+                    cell_id: cell_id.to_string(),
+                    outputs: count.map(|_| Vec::new()),
+                    execution_count: count,
+                    ran_source_hash: None,
+                    changed: false,
+                    on_done: Some(cb.clone()),
+                },
+            );
+        };
+
+        // Code cell that ran with a count fires the callback with the current room path.
+        run(&mut x, &mut room, &[id("a")], "agent");
+        send_done_cmd(&mut x, &mut room, Some("r.ipynb"), "a", Some(1));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(Some("r.ipynb".to_string()), "a".to_string(), 1)]
+        );
+
+        // A moved room reports its updated notebook path (and None for a fileless room).
+        run(&mut x, &mut room, &[id("a")], "agent");
+        send_done_cmd(&mut x, &mut room, Some("moved.ipynb"), "a", Some(2));
+        run(&mut x, &mut room, &[id("a")], "agent");
+        send_done_cmd(&mut x, &mut room, None, "a", Some(3));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                (Some("r.ipynb".to_string()), "a".to_string(), 1),
+                (Some("moved.ipynb".to_string()), "a".to_string(), 2),
+                (None, "a".to_string(), 3),
+            ]
+        );
+
+        // Skipped cell (no execution_count) does not fire.
+        run(&mut x, &mut room, &[id("c")], "agent");
+        send_done_cmd(&mut x, &mut room, Some("r.ipynb"), "c", None);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+
+        // Negative count does not fire.
+        run(&mut x, &mut room, &[id("c")], "agent");
+        send_done_cmd(&mut x, &mut room, Some("r.ipynb"), "c", Some(-1));
+        assert_eq!(seen.lock().unwrap().len(), 3);
+
+        // Cell converted to markdown while running does not fire.
+        run(&mut x, &mut room, &[id("c")], "agent");
+        room.edit(|txn, roots| {
+            let c = schema::find_cell(txn, roots, "c").unwrap();
+            c.insert(txn, "cell_type", "markdown");
+        });
+        send_done_cmd(&mut x, &mut room, Some("r.ipynb"), "c", Some(4));
+        assert_eq!(seen.lock().unwrap().len(), 3);
+
+        // Deleted cell does not fire.
+        send_done_cmd(&mut x, &mut room, Some("r.ipynb"), "missing", Some(5));
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn room_exec_stays_busy_until_batch_done_is_processed() {
+        use ganymede_api::{KernelManagerConfig, StaticKernelspecs, TransportFactory};
+        use ganymede_kernel_host::{
+            KernelTransport, Kernelspec, LaunchOptions, LaunchedKernel, Provisioner,
+        };
+
+        struct UnusedProvisioner;
+        #[async_trait::async_trait]
+        impl Provisioner for UnusedProvisioner {
+            async fn launch(
+                &self,
+                _: &Kernelspec,
+                _: LaunchOptions,
+            ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+                Err(ganymede_kernel_host::Error::Io(std::io::Error::other(
+                    "unused",
+                )))
+            }
+        }
+        struct UnusedTransports;
+        #[async_trait::async_trait]
+        impl TransportFactory for UnusedTransports {
+            async fn connect(
+                &self,
+                _: &LaunchedKernel,
+            ) -> ganymede_kernel_host::Result<KernelTransport> {
+                Err(ganymede_kernel_host::Error::Io(std::io::Error::other(
+                    "unused",
+                )))
+            }
+        }
+
+        let kernels = Arc::new(KernelManager::new(
+            Arc::new(StaticKernelspecs(Vec::new())),
+            Arc::new(UnusedProvisioner),
+            Arc::new(UnusedTransports),
+            KernelManagerConfig::default(),
+        ));
+        let (mut room, mut x) = (room_of(5), exec());
+        let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
+        x.worker = Some(worker_tx);
+        assert!(x.is_idle());
+
+        // Batch with `finished: Some`: stays non-idle after every Done until
+        // BatchDone is processed.
+        let (reply_tx, _reply_rx) = oneshot::channel();
+        let (fin_tx, mut fin_rx) = oneshot::channel();
+        x.handle(
+            &mut room,
+            Some("a.ipynb"),
+            RoomCmd::Enqueue {
+                kernels: kernels.clone(),
+                kernel_id: "k".into(),
+                cells: vec![id("a"), id("c")],
+                by: "agent".into(),
+                reply: reply_tx,
+                finished: Some(fin_tx),
+                on_cell_done: None,
+            },
+        );
+        let batch = worker_rx.try_recv().expect("batch queued");
+        assert!(!x.is_idle());
+        for cell_id in ["a", "c"] {
+            x.handle(
+                &mut room,
+                Some("a.ipynb"),
+                RoomCmd::Done {
+                    cell_id: cell_id.into(),
+                    outputs: Some(Vec::new()),
+                    execution_count: Some(1),
+                    ran_source_hash: None,
+                    changed: false,
+                    on_done: None,
+                },
+            );
+            assert!(
+                !x.is_idle(),
+                "room must stay busy until BatchDone arrives (after {cell_id})"
+            );
+        }
+        x.handle(
+            &mut room,
+            Some("a.ipynb"),
+            RoomCmd::BatchDone(
+                batch.finished.expect("finished sender"),
+                BatchEnd {
+                    all_ok: true,
+                    changed: Vec::new(),
+                },
+            ),
+        );
+        assert!(x.is_idle());
+        assert!(fin_rx.try_recv().unwrap().all_ok);
+
+        // Fire-and-forget batch (`finished: None`): idle right after Done.
+        let (reply_tx, _reply_rx) = oneshot::channel();
+        x.handle(
+            &mut room,
+            Some("a.ipynb"),
+            RoomCmd::Enqueue {
+                kernels: kernels.clone(),
+                kernel_id: "k".into(),
+                cells: vec![id("a")],
+                by: "agent".into(),
+                reply: reply_tx,
+                finished: None,
+                on_cell_done: None,
+            },
+        );
+        let _ = worker_rx.try_recv().expect("batch queued");
+        assert!(!x.is_idle());
+        x.handle(
+            &mut room,
+            Some("a.ipynb"),
+            RoomCmd::Done {
+                cell_id: "a".into(),
+                outputs: Some(Vec::new()),
+                execution_count: Some(2),
+                ran_source_hash: None,
+                changed: false,
+                on_done: None,
+            },
+        );
+        assert!(x.is_idle());
+
+        // Empty batch (`finished: Some`) and refused batch stay idle.
+        let (reply_tx, _reply_rx) = oneshot::channel();
+        let (fin_tx, mut fin_rx) = oneshot::channel();
+        x.handle(
+            &mut room,
+            Some("a.ipynb"),
+            RoomCmd::Enqueue {
+                kernels: kernels.clone(),
+                kernel_id: "k".into(),
+                cells: Vec::new(),
+                by: "agent".into(),
+                reply: reply_tx,
+                finished: Some(fin_tx),
+                on_cell_done: None,
+            },
+        );
+        assert!(x.is_idle());
+        assert!(fin_rx.try_recv().unwrap().all_ok);
+
+        let (reply_tx, mut reply_rx) = oneshot::channel();
+        let (fin_tx, _fin_rx) = oneshot::channel();
+        x.handle(
+            &mut room,
+            Some("a.ipynb"),
+            RoomCmd::Enqueue {
+                kernels,
+                kernel_id: "k".into(),
+                cells: vec![id("missing")],
+                by: "agent".into(),
+                reply: reply_tx,
+                finished: Some(fin_tx),
+                on_cell_done: None,
+            },
+        );
+        assert!(x.is_idle());
+        assert!(reply_rx.try_recv().unwrap().is_err());
     }
 }
