@@ -361,11 +361,9 @@ impl MountRegistry {
         }
 
         // 4. Drain in-flight `run_notebook` tasks and `Stamping` writes, shut
-        //    down any session/kernel a racing task may have spawned during
-        //    drain, then release the draining handles.
+        //    down any transient kernel a racing `run_notebook` may have
+        //    spawned during drain, then release the draining handles.
         self.runs.wait_drained(name).await;
-        live.sessions.wait_in_flight_for_mount(name).await;
-        live.sessions.delete_for_mount(name).await;
         live.kernels.shutdown_for_mount(name, mounted.root()).await;
         if let Some(ref cm) = collab_mount {
             let _drained = cm.stamps.drain().await;
@@ -557,7 +555,11 @@ mod tests {
             b_canon.to_string_lossy().as_ref()
         );
 
-        // Hold an in-flight Stamping write on MountB while remove_mount runs.
+        // Hold BOTH an in-flight `run_notebook` guard AND an in-flight Stamping
+        // write on MountB while remove_mount runs, releasing them one by one so
+        // each drain barrier (`runs.wait_drained` and `stamps.drain`) is proven
+        // independently (without any kernel launch in flight).
+        let run_guard = registry.track_run("MountB");
         let (mount_b, _) = collab.resolve_mount("MountB/b.ipynb").unwrap();
         let writing = mount_b.stamps.begin_write(&["b.ipynb"]).await;
         let reg = registry.clone();
@@ -566,10 +568,44 @@ mod tests {
             tokio::time::timeout(Duration::from_millis(80), &mut remove_task)
                 .await
                 .is_err(),
+            "remove_mount must wait for in-flight run_notebook to drain"
+        );
+        // Release the Stamping write first -> remove_mount MUST STILL wait on `run_guard`.
+        drop(writing);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut remove_task)
+                .await
+                .is_err(),
+            "remove_mount must stay blocked on runs.wait_drained after Stamping write finishes"
+        );
+        drop(run_guard);
+        tokio::time::timeout(Duration::from_secs(5), remove_task)
+            .await
+            .expect("remove_mount did not finish after run_guard dropped")
+            .unwrap()
+            .unwrap();
+
+        // Re-attach MountB and verify `stamps.drain` blocks independently (no run_guard).
+        registry
+            .add_mount(MountSpec {
+                name: "MountB".into(),
+                path: b.path().to_path_buf(),
+                read_only: false,
+            })
+            .await
+            .unwrap();
+        let (mount_b2, _) = collab.resolve_mount("MountB/b.ipynb").unwrap();
+        let writing2 = mount_b2.stamps.begin_write(&["b.ipynb"]).await;
+        let reg2 = registry.clone();
+        let mut remove_task2 = tokio::spawn(async move { reg2.remove_mount("MountB").await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut remove_task2)
+                .await
+                .is_err(),
             "remove_mount must wait for in-flight Stamping writes to drain"
         );
-        drop(writing);
-        tokio::time::timeout(Duration::from_secs(5), remove_task)
+        drop(writing2);
+        tokio::time::timeout(Duration::from_secs(5), remove_task2)
             .await
             .expect("remove_mount did not finish after Stamping write drained")
             .unwrap()

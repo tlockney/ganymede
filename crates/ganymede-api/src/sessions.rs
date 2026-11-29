@@ -2309,4 +2309,182 @@ mod tests {
         assert!(m.list().is_empty());
         assert_eq!(m.get(&k.id).unwrap_err().status, 404);
     }
+
+    #[tokio::test]
+    async fn wait_in_flight_for_mount_blocks_on_create_and_update_only_for_matching_mount() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        struct Gate {
+            entered: AtomicUsize,
+            on_enter: Notify,
+            released: AtomicBool,
+            on_release: Notify,
+        }
+        impl Gate {
+            fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    entered: AtomicUsize::new(0),
+                    on_enter: Notify::new(),
+                    released: AtomicBool::new(false),
+                    on_release: Notify::new(),
+                })
+            }
+            async fn wait_entered(&self, n: usize) {
+                loop {
+                    let fut = self.on_enter.notified();
+                    tokio::pin!(fut);
+                    fut.as_mut().enable();
+                    if self.entered.load(Ordering::SeqCst) >= n {
+                        return;
+                    }
+                    fut.await;
+                }
+            }
+            fn release(&self) {
+                self.released.store(true, Ordering::SeqCst);
+                self.on_release.notify_waiters();
+            }
+            fn reset(&self) {
+                self.entered.store(0, Ordering::SeqCst);
+                self.released.store(false, Ordering::SeqCst);
+            }
+        }
+
+        struct GatedProvisioner(Arc<Gate>);
+        #[async_trait]
+        impl Provisioner for GatedProvisioner {
+            async fn launch(
+                &self,
+                _spec: &Kernelspec,
+                _opts: LaunchOptions,
+            ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+                self.0.entered.fetch_add(1, Ordering::SeqCst);
+                self.0.on_enter.notify_waiters();
+                loop {
+                    let fut = self.0.on_release.notified();
+                    tokio::pin!(fut);
+                    fut.as_mut().enable();
+                    if self.0.released.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    fut.await;
+                }
+                Ok(in_process())
+            }
+        }
+
+        let gate = Gate::new();
+        let km = Arc::new(KernelManager::new(
+            Arc::new(StaticKernelspecs(vec![fake_spec("fake")])),
+            Arc::new(GatedProvisioner(gate.clone())),
+            Arc::new(FakeTransports::default()),
+            KernelManagerConfig {
+                startup_timeout: Duration::from_secs(5),
+                ..Default::default()
+            },
+        ));
+        let sm = Arc::new(SessionManager::new(km));
+
+        // 1. In-flight `create` on `/MountB/nb.ipynb` blocks wait_in_flight("MountB")
+        //    but NOT wait_in_flight("MountA").
+        let sm_create = sm.clone();
+        let create_task = tokio::spawn(async move {
+            sm_create
+                .create(SessionCreate {
+                    path: "/MountB/nb.ipynb".into(),
+                    name: None,
+                    type_: Some("notebook".into()),
+                    kernel: KernelRef {
+                        id: None,
+                        name: Some("fake".into()),
+                    },
+                })
+                .await
+        });
+        gate.wait_entered(1).await;
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            sm.wait_in_flight_for_mount("MountA"),
+        )
+        .await
+        .expect("MountA must not be blocked by MountB session create");
+
+        let sm_wait = sm.clone();
+        let mut wait_b =
+            tokio::spawn(async move { sm_wait.wait_in_flight_for_mount("MountB").await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut wait_b)
+                .await
+                .is_err(),
+            "wait_in_flight_for_mount(MountB) must block while create is in flight"
+        );
+        gate.release();
+        tokio::time::timeout(Duration::from_secs(5), wait_b)
+            .await
+            .unwrap()
+            .unwrap();
+        let created = create_task.await.unwrap().unwrap();
+
+        // 2. In-flight `update` moving `/MountB/nb.ipynb` -> `MountC/nb.ipynb`
+        //    blocks BOTH MountB and MountC, but NOT MountA.
+        gate.reset();
+        let sm_update = sm.clone();
+        let sid = created.id.clone();
+        let update_task = tokio::spawn(async move {
+            sm_update
+                .update(
+                    &sid,
+                    SessionPatch {
+                        path: Some("MountC/nb.ipynb".into()),
+                        name: None,
+                        type_: None,
+                        kernel: Some(KernelRef {
+                            id: None,
+                            name: Some("fake".into()),
+                        }),
+                    },
+                )
+                .await
+        });
+        gate.wait_entered(1).await;
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            sm.wait_in_flight_for_mount("MountA"),
+        )
+        .await
+        .expect("MountA must not be blocked by MountB->MountC update");
+        let sm_wait_b = sm.clone();
+        let mut wait_b2 =
+            tokio::spawn(async move { sm_wait_b.wait_in_flight_for_mount("MountB").await });
+        let sm_wait_c = sm.clone();
+        let mut wait_c =
+            tokio::spawn(async move { sm_wait_c.wait_in_flight_for_mount("MountC").await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut wait_b2)
+                .await
+                .is_err(),
+            "update must block wait_in_flight for source mount"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut wait_c)
+                .await
+                .is_err(),
+            "update must block wait_in_flight for destination mount"
+        );
+        gate.release();
+        tokio::time::timeout(Duration::from_secs(5), wait_b2)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), wait_c)
+            .await
+            .unwrap()
+            .unwrap();
+        update_task.await.unwrap().unwrap();
+        sm.delete_for_mount("MountC").await;
+        assert!(sm.list().is_empty());
+    }
 }

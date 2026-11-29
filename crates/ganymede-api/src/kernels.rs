@@ -664,10 +664,11 @@ impl InFlightLaunches {
                         let norm = ganymede_contents::normalize_api_path(p);
                         ganymede_contents::path_under(&norm, mount_name).is_some()
                     });
-                    // A `path: None` launch that hasn't resolved its cwd yet
-                    // might land in this mount; wait for `resolve_cwd` (sync).
-                    let unresolved_default = entry.cwd.is_none() && entry.path.is_none();
-                    cwd_match || path_match || unresolved_default
+                    // Any launch still inside the synchronous `resolve_cwd`
+                    // call hasn't recorded its canonical `cwd` yet; wait for
+                    // it so a relative or aliased path can't slip past.
+                    let unresolved = entry.cwd.is_none();
+                    cwd_match || path_match || unresolved
                 })
             };
             if !matching {

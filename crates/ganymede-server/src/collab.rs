@@ -562,13 +562,17 @@ impl Collab {
         else {
             return None;
         };
-        let removed = mounts.write().expect("mounts").remove(name)?;
-        removed.unmounting.store(true, Ordering::SeqCst);
+        let entry = mounts.read().expect("mounts").get(name)?.clone();
+        entry.unmounting.store(true, Ordering::SeqCst);
+        // Publish into `draining` *before* removing from `mounts` so
+        // `resolve_mount_or_draining` and `is_mount_draining` never observe a
+        // window where the mount is absent from both maps (#1013).
         draining
             .write()
             .expect("draining")
-            .insert(name.to_string(), removed.clone());
-        Some(removed)
+            .insert(name.to_string(), entry.clone());
+        mounts.write().expect("mounts").remove(name);
+        Some(entry)
     }
 
     /// Drop `name` from the internal draining slot and purge cached file ids
@@ -3045,6 +3049,9 @@ async fn run_room(
                             Err(ganymede_contents::Error::NotFound(_)
                                 | ganymede_contents::Error::Hidden(_))
                         );
+                        if gone && collab.is_mount_draining(&d.path) {
+                            continue;
+                        }
                         if !gone && save_failures < GIVE_UP_AFTER {
                             tracing::warn!(
                                 room = %room_id,

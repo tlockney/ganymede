@@ -2782,6 +2782,7 @@ async fn remove_mount_drains_in_flight_run_and_races_with_session_and_kernel_lau
     write_notebook(&b.path().join("b.ipynb"), Some("fake"), "mount_b_initial");
     write_notebook(&c.path().join("c.ipynb"), Some("fake"), "mount_c_initial");
 
+    let a_canon = a.path().canonicalize().unwrap();
     let b_canon = b.path().canonicalize().unwrap();
     let c_canon = c.path().canonicalize().unwrap();
     let gate = LaunchGate::new(b_canon);
@@ -2840,7 +2841,7 @@ async fn remove_mount_drains_in_flight_run_and_races_with_session_and_kernel_lau
         .trim_end_matches('/')
         .to_string();
 
-    // Keep an active session + kernel in MountA that must survive both unmounts.
+    // Keep an active session + kernel in MountA that must survive every unmount.
     let (sa_status, _, sa_body) = live_http(
         &base,
         "POST",
@@ -2852,21 +2853,9 @@ async fn remove_mount_drains_in_flight_run_and_races_with_session_and_kernel_lau
     assert_eq!(sa_status, StatusCode::CREATED, "{sa_body}");
     let s_a: Value = serde_json::from_str(&sa_body).unwrap();
 
-    // 1. Start an in-flight POST /api/sessions with a leading-slash path AND an
-    //    in-flight POST /api/kernels targeting MountB; both pause inside launch().
-    let base_sess = base.clone();
-    let sess_req = tokio::spawn(async move {
-        live_http(
-            &base_sess,
-            "POST",
-            "/api/sessions",
-            &[],
-            Some(
-                &json!({"path": "/MountB/b.ipynb", "type": "notebook", "kernel": {"name": "fake"}}),
-            ),
-        )
-        .await
-    });
+    // 1. Standalone POST /api/kernels ONLY on MountB (no session) pauses inside
+    //    GatedProvisioner::launch -> proves `kernels.in_flight.wait_for_mount`
+    //    independently without being masked by `sessions.wait_in_flight`.
     let base_kern = base.clone();
     let kern_req = tokio::spawn(async move {
         live_http(
@@ -2878,9 +2867,9 @@ async fn remove_mount_drains_in_flight_run_and_races_with_session_and_kernel_lau
         )
         .await
     });
-    tokio::time::timeout(Duration::from_secs(5), gate.wait_entered(2))
+    tokio::time::timeout(Duration::from_secs(5), gate.wait_entered(1))
         .await
-        .expect("expected both MountB launches to enter provisioner");
+        .expect("expected MountB kernel launch to enter provisioner");
 
     let reg_b = registry.clone();
     let mut remove_b = tokio::spawn(async move { reg_b.remove_mount("MountB").await });
@@ -2888,31 +2877,119 @@ async fn remove_mount_drains_in_flight_run_and_races_with_session_and_kernel_lau
         tokio::time::timeout(Duration::from_millis(80), &mut remove_b)
             .await
             .is_err(),
-        "remove_mount must wait for in-flight session/kernel launches targeting MountB"
+        "remove_mount must wait for standalone in-flight kernel launch on MountB"
     );
-
     gate.release_all();
     tokio::time::timeout(Duration::from_secs(5), remove_b)
         .await
-        .expect("remove_mount(MountB) did not finish after launches completed")
+        .expect("remove_mount(MountB) did not finish after kernel launch")
         .unwrap()
         .unwrap();
-    let _ = sess_req.await;
     let _ = kern_req.await;
-
-    // Neither the racing session (even with leading slash) nor the racing kernel
-    // may survive remove_mount("MountB"); MountA's session & kernel stay alive.
-    let (_, _, sess_list_raw) = live_http(&base, "GET", "/api/sessions", &[], None).await;
-    let sess_list: Vec<Value> = serde_json::from_str(&sess_list_raw).unwrap();
-    assert_eq!(sess_list.len(), 1, "leaked MountB session: {sess_list_raw}");
-    assert_eq!(sess_list[0]["id"], s_a["id"]);
 
     let (_, _, kern_list_raw) = live_http(&base, "GET", "/api/kernels", &[], None).await;
     let kern_list: Vec<Value> = serde_json::from_str(&kern_list_raw).unwrap();
     assert_eq!(kern_list.len(), 1, "leaked MountB kernel: {kern_list_raw}");
     assert_eq!(kern_list[0]["id"], s_a["kernel"]["id"]);
 
-    // 2. Start an in-flight POST /api/notebooks/run on MountC and verify
+    // 2. Re-attach MountB, create a session with a leading-slash path
+    //    `/MountB/b.ipynb`, then start a PATCH /api/sessions/{id} moving it to
+    //    MountA with a new kernel paused in MountA's provisioner. Because the
+    //    launching kernel is rooted in MountA (not MountB),
+    //    `kernels.in_flight.wait_for_mount("MountB")` does NOT wait — ONLY
+    //    `sessions.wait_in_flight_for_mount("MountB")` blocks `remove_mount`.
+    registry
+        .add_mount(spec("MountB", b.path(), false))
+        .await
+        .unwrap();
+    gate.reset(a_canon);
+    let (sb_status, _, sb_body) = live_http(
+        &base,
+        "POST",
+        "/api/sessions",
+        &[],
+        Some(&json!({"path": "/MountB/b.ipynb", "type": "notebook", "kernel": {"name": "fake"}})),
+    )
+    .await;
+    assert_eq!(sb_status, StatusCode::CREATED, "{sb_body}");
+    let s_b: Value = serde_json::from_str(&sb_body).unwrap();
+    let sb_id = s_b["id"].as_str().unwrap().to_string();
+    let sb_old_kernel = s_b["kernel"]["id"].as_str().unwrap().to_string();
+
+    let base_patch = base.clone();
+    let patch_path = format!("/api/sessions/{sb_id}");
+    let patch_req = tokio::spawn(async move {
+        live_http(
+            &base_patch,
+            "PATCH",
+            &patch_path,
+            &[],
+            Some(&json!({"path": "MountA/moved.ipynb", "kernel": {"name": "fake"}})),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), gate.wait_entered(1))
+        .await
+        .expect("expected PATCH MountB->MountA kernel launch to enter provisioner");
+
+    let reg_b2 = registry.clone();
+    let mut remove_b2 = tokio::spawn(async move { reg_b2.remove_mount("MountB").await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut remove_b2)
+            .await
+            .is_err(),
+        "remove_mount(MountB) must wait for in-flight PATCH session update via sessions.wait_in_flight_for_mount"
+    );
+    gate.release_all();
+    tokio::time::timeout(Duration::from_secs(5), remove_b2)
+        .await
+        .expect("remove_mount(MountB) did not finish after PATCH completed")
+        .unwrap()
+        .unwrap();
+    let (patch_status, _, patch_body) = patch_req.await.unwrap();
+    assert_eq!(patch_status, StatusCode::OK, "{patch_body}");
+
+    let (_, _, kern_after_b2_raw) = live_http(&base, "GET", "/api/kernels", &[], None).await;
+    assert!(
+        !kern_after_b2_raw.contains(&sb_old_kernel),
+        "old MountB kernel survived unmount: {kern_after_b2_raw}"
+    );
+    let (del_status, _, _) = live_http(
+        &base,
+        "DELETE",
+        &format!("/api/sessions/{sb_id}"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(del_status, StatusCode::NO_CONTENT);
+
+    // 3. Re-attach MountB with a leading-slash session `/MountB/b.ipynb` and
+    //    verify `remove_mount("MountB")` deletes it (normalized path matching).
+    registry
+        .add_mount(spec("MountB", b.path(), false))
+        .await
+        .unwrap();
+    let (sb2_status, _, sb2_body) = live_http(
+        &base,
+        "POST",
+        "/api/sessions",
+        &[],
+        Some(&json!({"path": "/MountB/b.ipynb", "type": "notebook", "kernel": {"name": "fake"}})),
+    )
+    .await;
+    assert_eq!(sb2_status, StatusCode::CREATED, "{sb2_body}");
+    registry.remove_mount("MountB").await.unwrap();
+    let (_, _, sess_list_raw) = live_http(&base, "GET", "/api/sessions", &[], None).await;
+    let sess_list: Vec<Value> = serde_json::from_str(&sess_list_raw).unwrap();
+    assert_eq!(
+        sess_list.len(),
+        1,
+        "leading-slash /MountB/b.ipynb session survived unmount: {sess_list_raw}"
+    );
+    assert_eq!(sess_list[0]["id"], s_a["id"]);
+
+    // 4. Start an in-flight POST /api/notebooks/run on MountC and verify
     //    remove_mount("MountC") waits for the run to drain and leaves no kernel.
     gate.reset(c_canon);
     let base_run = base.clone();
