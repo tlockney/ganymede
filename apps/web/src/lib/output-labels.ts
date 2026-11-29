@@ -28,6 +28,7 @@ import type * as nbformat from '@jupyterlab/nbformat';
 import type { Notebook } from '@jupyterlab/notebook';
 import type { PartialJSONValue } from '@lumino/coreutils';
 import type { IDisposable } from '@lumino/disposable';
+import { guardCellControl } from './cell-control-guard';
 import type { RunStatus } from './run-status';
 import { type RenderedTable, TABLE_MIME, type TableResource, tableWidgetFor } from './table-output';
 
@@ -555,22 +556,8 @@ export function attachOutputLabels(
     opened.set(cell.model, set);
     scan(true);
   };
-  // The notebook takes a press in a cell to select it or focus its editor.
-  const onDown = (e: Event) => {
-    if ((e.target as Element | null)?.closest('[data-gn-output]')) e.stopPropagation();
-  };
-  // A tap on the toggle focuses it, and the notebook takes that focus as a
-  // tap on the cell: it makes the cell the active one while the tap is
-  // still going, and the meta line the active cell then grows on a phone
-  // (#813) moves the toggle under the finger, so the tap's click never
-  // comes. The focus itself is wanted — it takes the editor's — so only
-  // the notebook is kept from hearing of it.
-  const onFocus = (e: Event) => {
-    if ((e.target as Element | null)?.closest('[data-gn-output]')) e.stopPropagation();
-  };
   notebook.node.addEventListener('click', onClick);
-  notebook.node.addEventListener('mousedown', onDown, true);
-  notebook.node.addEventListener('focusin', onFocus, true);
+  const guard = guardCellControl(notebook.node, '[data-gn-output]');
   // The pane a wide output spans (#814): the notebook's scroll area, whose
   // client width less `PANE_GUTTER` on each side is the span jupyter.css
   // gives it, as `--gn-pane`, kept by every scan. The window resizes it,
@@ -602,8 +589,7 @@ export function attachOutputLabels(
       runs.changed.disconnect(onRuns);
       window.removeEventListener('resize', rescan);
       notebook.node.removeEventListener('click', onClick);
-      notebook.node.removeEventListener('mousedown', onDown, true);
-      notebook.node.removeEventListener('focusin', onFocus, true);
+      guard.dispose();
     },
   };
 }

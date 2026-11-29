@@ -172,6 +172,29 @@ describe('attachCodeCollapse', () => {
     toggle(0)!.click();
     expect(notebook.mode).toBe('command');
   });
+
+  it('guards mousedown and focusin on an inactive cell’s collapse button (#928)', () => {
+    notebook.activeCellIndex = 0;
+    const btn = toggle(2)!;
+    const seen: string[] = [];
+    const onBubble = (e: Event) => seen.push(e.type);
+    notebook.node.addEventListener('mousedown', onBubble);
+    notebook.node.addEventListener('focusin', onBubble);
+
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    btn.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(btn);
+    expect(seen).toEqual([]);
+    expect(notebook.activeCellIndex).toBe(0);
+
+    const focusin = new FocusEvent('focusin', { bubbles: true });
+    btn.dispatchEvent(focusin);
+    expect(seen).toEqual([]);
+
+    notebook.node.removeEventListener('mousedown', onBubble);
+    notebook.node.removeEventListener('focusin', onBubble);
+  });
 });
 
 describe('collapse commands', () => {

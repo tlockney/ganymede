@@ -22,6 +22,7 @@ import type { Cell, ICellModel, ICodeCellModel } from '@jupyterlab/cells';
 import { type Notebook, NotebookActions } from '@jupyterlab/notebook';
 import type { IDisposable } from '@lumino/disposable';
 import { type ISignal, Signal } from '@lumino/signaling';
+import { guardCellControl } from './cell-control-guard';
 
 export type RunState =
   | { phase: 'running'; since: number }
@@ -291,14 +292,9 @@ export function attachRunStatus(notebook: Notebook, { interrupt, now = Date.now 
     e.stopPropagation();
     interrupt();
   };
-  // The notebook takes a mousedown in a cell to select or drag it.
-  const onDown = (e: Event) => {
-    if ((e.target as Element | null)?.closest('[data-gn-run]')) e.stopPropagation();
-  };
   const node = notebook.node;
   node.addEventListener('click', onClick);
-  node.addEventListener('mousedown', onDown, true);
-  node.addEventListener('pointerdown', onDown, true);
+  const guard = guardCellControl(node, '[data-gn-run]');
   render();
 
   const status: RunStatus = {
@@ -327,8 +323,7 @@ export function attachRunStatus(notebook: Notebook, { interrupt, now = Date.now 
       watched.forEach(m => m.stateChanged.disconnect(onState));
       watched.clear();
       node.removeEventListener('click', onClick);
-      node.removeEventListener('mousedown', onDown, true);
-      node.removeEventListener('pointerdown', onDown, true);
+      guard.dispose();
     },
   };
   return status;

@@ -343,6 +343,32 @@ describe('attachRunStatus', () => {
     status.dispose();
   });
 
+  it('guards mousedown and focusin on an inactive running cell’s stop button (#928)', () => {
+    const status = attachRunStatus(notebook, { interrupt, now: () => clock });
+    notebook.activeCellIndex = 0;
+    model(2).executionState = 'running';
+    const btn = line(2)!.querySelector<HTMLButtonElement>('[data-gn-run]')!;
+    const seen: string[] = [];
+    const onBubble = (e: Event) => seen.push(e.type);
+    notebook.node.addEventListener('mousedown', onBubble);
+    notebook.node.addEventListener('focusin', onBubble);
+
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    btn.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(btn);
+    expect(seen).toEqual([]);
+    expect(notebook.activeCellIndex).toBe(0);
+
+    const focusin = new FocusEvent('focusin', { bubbles: true });
+    btn.dispatchEvent(focusin);
+    expect(seen).toEqual([]);
+
+    notebook.node.removeEventListener('mousedown', onBubble);
+    notebook.node.removeEventListener('focusin', onBubble);
+    status.dispose();
+  });
+
   it('stops tracking once disposed', () => {
     const status = attachRunStatus(notebook, { interrupt, now: () => clock });
     status.dispose();

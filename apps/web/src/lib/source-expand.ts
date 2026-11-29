@@ -7,6 +7,7 @@
 import { type Cell, CodeCell } from '@jupyterlab/cells';
 import type { Notebook } from '@jupyterlab/notebook';
 import { DisposableDelegate, type IDisposable } from '@lumino/disposable';
+import { guardCellControl } from './cell-control-guard';
 
 /** Code cells longer than this many lines offer an inline "Expand source" bar. */
 export const SOURCE_LINES = 20;
@@ -129,12 +130,6 @@ export function attachSourceExpand(
     onExpand(cell, button);
   };
 
-  // Stop presses and focus-in from telling the notebook to select/activate
-  // the cell mid-tap (which would grow `.gn-cell-meta` and shift the bar).
-  const onStop = (e: Event) => {
-    if (buttonOf(e)) e.stopPropagation();
-  };
-
   const node = notebook.node;
   // Also re-check cells when input collapse toggles (`_input` <-> placeholder
   // inside `.jp-Cell-inputWrapper`), even before/without `syncCollapse`.
@@ -162,10 +157,7 @@ export function attachSourceExpand(
   observer.observe(node, { childList: true, subtree: true });
 
   node.addEventListener('click', onClick);
-  node.addEventListener('mousedown', onStop, true);
-  node.addEventListener('pointerdown', onStop, true);
-  node.addEventListener('dblclick', onStop, true);
-  node.addEventListener('focusin', onStop, true);
+  const guard = guardCellControl(node, '[data-gn-source]');
 
   return new DisposableDelegate(() => {
     disposed = true;
@@ -173,9 +165,6 @@ export function attachSourceExpand(
     dirty.clear();
     cells?.changed.disconnect(onCells);
     node.removeEventListener('click', onClick);
-    node.removeEventListener('mousedown', onStop, true);
-    node.removeEventListener('pointerdown', onStop, true);
-    node.removeEventListener('dblclick', onStop, true);
-    node.removeEventListener('focusin', onStop, true);
+    guard.dispose();
   });
 }

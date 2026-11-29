@@ -12,6 +12,7 @@
 import type { Cell } from '@jupyterlab/cells';
 import type { Notebook } from '@jupyterlab/notebook';
 import { DisposableDelegate, type IDisposable } from '@lumino/disposable';
+import { guardCellControl } from './cell-control-guard';
 
 const TOGGLE = 'gn-code-toggle';
 
@@ -135,11 +136,6 @@ export function attachCodeCollapse(
       (notebook.activeCell ?? cell).node.focus();
     }
   };
-  // A press on the button isn't the notebook's: no selecting or dragging
-  // the cell, no focusing its editor.
-  const onDown = (e: Event) => {
-    if (toggleOf(e)) e.stopPropagation();
-  };
   // A Markdown heading's collapse and "show hidden cells" buttons write
   // `jp-MarkdownHeadingCollapsed` to the notebook with no sync flag to
   // turn off, so a press on them is stopped before it gets there.
@@ -155,17 +151,13 @@ export function attachCodeCollapse(
   const node = notebook.node;
   node.addEventListener('click', onHeading, true);
   node.addEventListener('click', onClick);
-  node.addEventListener('mousedown', onDown, true);
-  node.addEventListener('pointerdown', onDown, true);
-  node.addEventListener('dblclick', onDown, true);
+  const guard = guardCellControl(node, '[data-gn-collapse]');
 
   return new DisposableDelegate(() => {
     disposed = true;
     cells?.changed.disconnect(onCells);
     node.removeEventListener('click', onHeading, true);
     node.removeEventListener('click', onClick);
-    node.removeEventListener('mousedown', onDown, true);
-    node.removeEventListener('pointerdown', onDown, true);
-    node.removeEventListener('dblclick', onDown, true);
+    guard.dispose();
   });
 }

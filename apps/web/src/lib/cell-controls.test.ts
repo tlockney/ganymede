@@ -231,6 +231,22 @@ describe('attachCellControls', () => {
     expect(types()).toEqual(['code', 'markdown', 'code', 'code']);
   });
 
+  it('focuses action buttons on mousedown without focusing the drag handle (#928)', () => {
+    notebook.activeCellIndex = 0;
+    const addBtn = cell(2).node.querySelector<HTMLButtonElement>('[data-gn-control="add"]')!;
+    const dragBtn = cell(2).node.querySelector<HTMLButtonElement>('[data-gn-control="drag"]')!;
+
+    const downAdd = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    addBtn.dispatchEvent(downAdd);
+    expect(downAdd.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(addBtn);
+
+    const downDrag = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    dragBtn.dispatchEvent(downDrag);
+    expect(downDrag.defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(dragBtn);
+  });
+
   it('stops listening when disposed', () => {
     controls.dispose();
     buttons('Cell Actions')[0]!.click();

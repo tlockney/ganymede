@@ -14,6 +14,7 @@
 import { type Cell, CodeCell } from '@jupyterlab/cells';
 import { type Notebook, NotebookActions } from '@jupyterlab/notebook';
 import { DisposableDelegate, type IDisposable } from '@lumino/disposable';
+import { guardCellControl } from './cell-control-guard';
 import { dragCell } from './cell-drag';
 import { isInterrupt } from './output-labels';
 
@@ -292,41 +293,22 @@ export function attachCellControls(
     else if ((what === 'code' || what === 'markdown' || what === 'add') && !away())
       addCellAfter(notebook, cell, what === 'markdown' ? 'markdown' : 'code');
   };
-  // The notebook takes a mousedown in a cell to select it, drag it or
-  // focus its editor, and a double click to edit Markdown; a tap on a
-  // control is none of those. A press on the handle starts a drag.
-  const onDown = (e: Event) => {
-    const control = (e.target as Element | null)?.closest<HTMLElement>('[data-gn-control]');
-    if (!control) return;
-    e.stopPropagation();
-    if (e.type !== 'pointerdown' || control.dataset.gnControl !== 'drag' || away()) return;
-    const cellNode = control.closest('.jp-Cell');
-    const cell = notebook.widgets.find(w => w.node === cellNode);
-    if (cell) dragCell(notebook, cell, control, e as PointerEvent);
-  };
   const node = notebook.node;
   node.addEventListener('click', onClick);
-  node.addEventListener('mousedown', onDown, true);
-  node.addEventListener('pointerdown', onDown, true);
-  node.addEventListener('dblclick', onDown, true);
-  // A tap on a control focuses it, and the notebook takes that focus as a
-  // tap on the cell: it makes the cell the active one while the tap is
-  // still going, and the meta line the active cell then grows on a phone
-  // (#813) moves the control under the finger, so the tap's click never
-  // comes. The focus itself is wanted — it takes the editor's, leaving
-  // edit mode — so only the notebook is kept from hearing of it.
-  const onFocus = (e: Event) => {
-    if ((e.target as Element | null)?.closest('[data-gn-control]')) e.stopPropagation();
-  };
-  node.addEventListener('focusin', onFocus, true);
+  const guard = guardCellControl(node, '[data-gn-control]', {
+    shouldFocus: target => target.dataset.gnControl !== 'drag',
+    onPointerDown: (control, event) => {
+      if (control.dataset.gnControl !== 'drag' || away()) return;
+      const cellNode = control.closest('.jp-Cell');
+      const cell = notebook.widgets.find(w => w.node === cellNode);
+      if (cell) dragCell(notebook, cell, control, event);
+    },
+  });
 
   return new DisposableDelegate(() => {
     disposed = true;
     cells?.changed.disconnect(onCells);
     node.removeEventListener('click', onClick);
-    node.removeEventListener('mousedown', onDown, true);
-    node.removeEventListener('pointerdown', onDown, true);
-    node.removeEventListener('dblclick', onDown, true);
-    node.removeEventListener('focusin', onFocus, true);
+    guard.dispose();
   });
 }
