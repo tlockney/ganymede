@@ -26,6 +26,10 @@ _A notebook on `ganymede serve` running cdp-kernel's TypeScript kernel: stream, 
 
 _No server required: notebooks in the browser's storage, and the TypeScript kernel running in a Web Worker in the page._
 
+> [!NOTE]
+> **Unreleased.** The screenshots above show `main` (HEAD), not the
+> latest release, v0.17.1.
+
 ## Where notebooks and kernels live
 
 ![Three backends: a Ganymede server with notebooks on disk and kernels as processes; Ganymede with kernels in the page; and this browser, with notebooks in IndexedDB and kernels in Web Workers.](docs/images/backends.svg)
@@ -579,7 +583,8 @@ picture, and the Ganymede site shows it at
 
 - **Shell** (`src/components/`, `src/styles/app.css`). Unified toolbar,
   translucent source-list sidebar, sheets, segmented controls, system fonts
-  and accent, light and dark from the system setting.
+  and the navy/cream/orange palette (`#2b3a67`, `#f4e9d8`, `#f9a03f`), light
+  and dark from the system setting.
   `src/styles/jupyter.css` restyles JupyterLab through its CSS variables.
 - **PWA** (`vite.config.ts`). Workbox precache, manifest with
   `window-controls-overlay`, Apple touch icon. `/api/` is never cached.

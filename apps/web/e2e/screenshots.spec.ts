@@ -2,7 +2,7 @@
 // test-results/screenshots (CI uploads them). They are the README's
 // screenshots/ images: copy them there to refresh it. Orbits.ipynb is
 // written for them: stream, result, Markdown with math, HTML, and an error,
-// all in one 820-pixel-high window.
+// all in one 920-pixel-high window.
 import { expect, test } from '@playwright/test';
 import { TOKEN } from './env';
 import {
@@ -45,10 +45,12 @@ for (const colorScheme of ['light', 'dark'] as const) {
       page.locator('[data-mime-type="text/html"] iframe').contentFrame().getByText('largest moon'),
     ).toBeVisible();
     await expect(outputs(page).filter({ hasText: 'TypeError' })).toBeVisible();
-    // Saved, so the status line doesn't say "Edited"; the HTML cell selected.
+    // Saved, kernel idle, and all outputs (including TypeError) visible in frame.
     await toolbarMenu(page, 'More', 'Save');
     await expect(statusLine(page)).toHaveAccessibleName(/^Saved on /);
+    await waitForIdle(page);
     await selectCell(page, 4);
+    await page.setViewportSize({ width: 1280, height: 920 });
     await screenshot(page, testInfo, `notebook-${colorScheme}`);
   });
 }
