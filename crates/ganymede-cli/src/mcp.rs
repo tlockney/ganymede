@@ -111,7 +111,7 @@ pub struct CallArgs {
 }
 
 /// A server's `/mcp` endpoint and token.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Endpoint {
     url: String,
     token: Option<String>,
@@ -146,10 +146,20 @@ pub async fn run(
     if let Some(McpCmd::Watch(w)) = &args.cmd {
         let (server, token) = (args.server.clone(), args.token.clone());
         let (client, every, settle, edits) = (w.client.clone(), w.every.max(1), w.settle, w.edits);
-        return tokio::task::spawn_blocking(move || {
-            watch(&root, server, token, &client, every, settle, edits)
-        })
-        .await?;
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let mut watching = tokio::task::spawn_blocking(move || {
+            watch(
+                &root, server, token, &client, every, settle, edits, &stop_rx,
+            )
+        });
+        tokio::select! {
+            r = &mut watching => return r?,
+            code = stop_signal() => {
+                let _ = stop_tx.send(());
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(3), watching).await;
+                std::process::exit(code);
+            }
+        }
     }
     if let Some(McpCmd::Call(call_args)) = &args.cmd {
         let (at, server, token) = (root.clone(), args.server.clone(), args.token.clone());
@@ -264,8 +274,8 @@ pub async fn run(
     // Ctrl-C or SIGTERM stops the server too, which saves open notebooks
     // and shuts its kernels down; stdin closing does the same.
     let r = tokio::select! {
-        r = proxying => Some(r?),
-        () = stop_signal() => None,
+        r = proxying => Ok(r?),
+        code = stop_signal() => Err(code),
     };
     if let Some(f) = &announced {
         let _ = std::fs::remove_file(f);
@@ -273,15 +283,15 @@ pub async fn run(
     let _ = stop_tx.send(()).await;
     server.await??;
     match r {
-        Some(r) => r,
+        Ok(r) => r,
         // The proxy thread is still reading stdin, which would keep the
         // runtime from shutting down.
-        None => std::process::exit(130),
+        Err(code) => std::process::exit(code),
     }
 }
 
-/// The first Ctrl-C, or on Unix SIGTERM or SIGHUP.
-async fn stop_signal() {
+/// The first Ctrl-C (130), or on Unix SIGTERM (143) or SIGHUP (129).
+async fn stop_signal() -> i32 {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -292,16 +302,17 @@ async fn stop_signal() {
             return std::future::pending().await;
         };
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-            _ = hup.recv() => {}
+            _ = tokio::signal::ctrl_c() => 130,
+            _ = term.recv() => 143,
+            _ = hup.recv() => 129,
         }
     }
     #[cfg(not(unix))]
     {
         if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
+            return std::future::pending().await;
         }
+        130
     }
 }
 
@@ -380,73 +391,302 @@ fn find_own(root: &Path) -> Option<Endpoint> {
     found.into_iter().next().map(|(_, ep)| ep)
 }
 
+/// Whether `headers` declare an SSE (`text/event-stream`) response.
+fn is_event_stream(headers: &ureq::http::HeaderMap) -> bool {
+    headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        })
+}
+
+/// Outcome of one `tools/call` on an [`McpSession`].
+enum ToolCallOutcome {
+    /// The server answered the JSON-RPC call: `(text, is_error)`.
+    Reply(String, bool),
+    /// HTTP 404: the server no longer recognises this session id.
+    SessionExpired,
+}
+
+/// Failure of one `tools/call`, distinguishing whether the session may still
+/// be live on an authenticated server and should be closed with `DELETE`.
+enum CallError {
+    /// The server answered and accepted our auth, so send best-effort
+    /// `DELETE` before dropping the session.
+    CloseSession(anyhow::Error),
+    /// Transport/timeout error or auth failure (401/403): drop the session
+    /// without sending `DELETE`.
+    DropSession(anyhow::Error),
+}
+
+/// A live stateful MCP session on one server's `/mcp` endpoint, reused
+/// across `mcp watch` polls and ended with `DELETE` when replaced or on exit.
+struct McpSession {
+    ep: Endpoint,
+    id: String,
+    version: Option<String>,
+    /// Next JSON-RPC request id (starts at 1, after `initialize`'s 0).
+    next_id: u64,
+}
+
+impl McpSession {
+    fn start(agent: &ureq::Agent, ep: Endpoint, client: &str) -> Result<Self> {
+        let init = json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": client, "version": env!("CARGO_PKG_VERSION")},
+            }
+        });
+        let (id, init_result) = start(agent, &ep, &init, None)?;
+        let version = init_result
+            .as_ref()
+            .and_then(|r| r["protocolVersion"].as_str())
+            .map(String::from);
+        Ok(McpSession {
+            ep,
+            id,
+            version,
+            next_id: 1,
+        })
+    }
+
+    fn call_once(
+        &mut self,
+        agent: &ureq::Agent,
+        tool: &str,
+        args: &Value,
+    ) -> std::result::Result<ToolCallOutcome, CallError> {
+        let req_id = self.next_id;
+        self.next_id += 1;
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": args},
+        });
+        let mut resp = send_with(
+            agent,
+            &self.ep,
+            &msg,
+            Some(&self.id),
+            self.version.as_deref(),
+        )
+        .map_err(|e| CallError::DropSession(e.into()))?;
+        let status = resp.status();
+        if status.as_u16() == 404 {
+            return Ok(ToolCallOutcome::SessionExpired);
+        }
+        if !status.is_success() {
+            let mut body = String::new();
+            let _ = resp
+                .body_mut()
+                .as_reader()
+                .take(4096)
+                .read_to_string(&mut body);
+            let body = body.trim();
+            let err = if body.is_empty() {
+                anyhow::anyhow!("{status}")
+            } else {
+                anyhow::anyhow!("{status}: {body}")
+            };
+            return Err(if matches!(status.as_u16(), 401 | 403) {
+                CallError::DropSession(err)
+            } else {
+                CallError::CloseSession(err)
+            });
+        }
+        if let Some(id) = resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+        {
+            self.id = id.to_string();
+        }
+        let is_sse = is_event_stream(resp.headers());
+        let reader = resp.body_mut().as_reader();
+        let answer = if is_sse {
+            let want = json!(req_id);
+            let mut answer = None;
+            relay_events(reader, Some(&want), |v| {
+                if v.get("id") == Some(&want) && v.get("method").is_none() {
+                    answer = Some(v.clone());
+                }
+            })
+            .map_err(CallError::DropSession)?;
+            answer.ok_or_else(|| CallError::DropSession(anyhow::anyhow!("no answer")))?
+        } else {
+            let mut body = String::new();
+            reader
+                .take(64 << 20)
+                .read_to_string(&mut body)
+                .map_err(|e| CallError::DropSession(e.into()))?;
+            let v = serde_json::from_str::<Value>(&body)
+                .with_context(|| format!("{status}: {}", body.trim()))
+                .map_err(CallError::CloseSession)?;
+            if v.get("jsonrpc").is_none() {
+                return Err(CallError::CloseSession(anyhow::anyhow!(
+                    "{status}: {}",
+                    body.trim()
+                )));
+            }
+            v
+        };
+        if let Some(e) = answer.get("error") {
+            return Ok(ToolCallOutcome::Reply(
+                e["message"].as_str().unwrap_or("error").to_string(),
+                true,
+            ));
+        }
+        let Some(result) = answer.get("result") else {
+            return Err(CallError::CloseSession(anyhow::anyhow!(
+                "malformed JSON-RPC response: missing result and error"
+            )));
+        };
+        let text = result["content"]
+            .as_array()
+            .map(|c| {
+                c.iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        Ok(ToolCallOutcome::Reply(text, result["isError"] == true))
+    }
+
+    /// Best-effort `DELETE` to end the session on the server.
+    fn close(self, agent: &ureq::Agent) {
+        let mut req = agent
+            .delete(&self.ep.url)
+            .header("Mcp-Session-Id", &self.id);
+        if let Some(t) = &self.ep.token {
+            req = req.header("Authorization", &format!("token {t}"));
+        }
+        if let Some(v) = &self.version {
+            req = req.header("MCP-Protocol-Version", v);
+        }
+        let _ = req.call();
+    }
+}
+
 /// Calls `tool` in a session of its own: its text, and whether the tool
 /// reported an error.
 fn call(ep: &Endpoint, client: &str, tool: &str, args: Value) -> Result<(String, bool)> {
-    call_with(&agent(), ep, client, tool, args)
+    let agent = agent();
+    let mut session = McpSession::start(&agent, ep.clone(), client)?;
+    match session.call_once(&agent, tool, &args) {
+        Ok(ToolCallOutcome::Reply(text, is_error)) => {
+            session.close(&agent);
+            Ok((text, is_error))
+        }
+        Ok(ToolCallOutcome::SessionExpired) => bail!("404 Not Found: session not found"),
+        Err(CallError::CloseSession(e)) => {
+            session.close(&agent);
+            Err(e)
+        }
+        Err(CallError::DropSession(e)) => Err(e),
+    }
 }
 
-/// [`call`] through `agent`: `watch`'s, which gives up on a server that
-/// doesn't answer.
-fn call_with(
+/// Calls `tool` on `ep`, reusing `session` when already connected to `ep`.
+///
+/// On HTTP 404 (the server expired the session or restarted at the same
+/// endpoint), drops the stale session, re-initializes once, and retries the
+/// call once without looping if 404 persists. Leaves `*session` as `None` on
+/// any error or tool error (closing the live session via `DELETE` when the
+/// server is still reachable and authenticated).
+fn poll_with_session(
     agent: &ureq::Agent,
+    close_agent: &ureq::Agent,
     ep: &Endpoint,
+    session: &mut Option<McpSession>,
     client: &str,
     tool: &str,
-    args: Value,
+    args: &Value,
 ) -> Result<(String, bool)> {
-    let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": client, "version": env!("CARGO_PKG_VERSION")}}});
-    let (id, _) = start(agent, ep, &init, None)?;
-    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                     "params": {"name": tool, "arguments": args}});
-    let answer = (|| -> Result<Value> {
-        let mut resp = send_with(agent, ep, &msg, Some(&id), None)?;
-        let status = resp.status();
-        let is_sse = resp
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/event-stream"));
-        let reader = resp.body_mut().as_reader();
-        if is_sse {
-            let mut answer = None;
-            relay_events(reader, Some(&json!(1)), |v| {
-                if v["id"] == 1 && v.get("method").is_none() {
-                    answer = Some(v.clone());
-                }
-            })?;
-            return answer.context("no answer");
+    if session.as_ref().is_some_and(|s| s.ep != *ep) {
+        if let Some(old) = session.take() {
+            old.close(close_agent);
         }
-        let mut body = String::new();
-        reader.take(64 << 20).read_to_string(&mut body)?;
-        serde_json::from_str::<Value>(&body).with_context(|| format!("{status}: {}", body.trim()))
-    })();
-    let mut req = agent.delete(&ep.url).header("Mcp-Session-Id", &id);
-    if let Some(t) = &ep.token {
-        req = req.header("Authorization", &format!("token {t}"));
     }
-    let _ = req.call();
-    let answer = answer?;
-    if let Some(e) = answer.get("error") {
-        return Ok((e["message"].as_str().unwrap_or("error").to_string(), true));
+    let reused = session.is_some();
+    let s = match session {
+        Some(s) => s,
+        None => {
+            let started = McpSession::start(agent, ep.clone(), client)?;
+            session.insert(started)
+        }
+    };
+    match s.call_once(agent, tool, args) {
+        Ok(ToolCallOutcome::Reply(text, is_error)) => {
+            if is_error {
+                if let Some(old) = session.take() {
+                    old.close(close_agent);
+                }
+            }
+            Ok((text, is_error))
+        }
+        Ok(ToolCallOutcome::SessionExpired) => {
+            *session = None;
+            if !reused {
+                bail!("404 Not Found: session not found");
+            }
+            let mut fresh = McpSession::start(agent, ep.clone(), client)?;
+            match fresh.call_once(agent, tool, args) {
+                Ok(ToolCallOutcome::Reply(text, is_error)) => {
+                    if is_error {
+                        fresh.close(close_agent);
+                    } else {
+                        *session = Some(fresh);
+                    }
+                    Ok((text, is_error))
+                }
+                Ok(ToolCallOutcome::SessionExpired) => {
+                    bail!("404 Not Found: session not found after re-initializing")
+                }
+                Err(CallError::CloseSession(e)) => {
+                    fresh.close(close_agent);
+                    Err(e)
+                }
+                Err(CallError::DropSession(e)) => Err(e),
+            }
+        }
+        Err(CallError::CloseSession(e)) => {
+            if let Some(old) = session.take() {
+                old.close(close_agent);
+            }
+            Err(e)
+        }
+        Err(CallError::DropSession(e)) => {
+            *session = None;
+            Err(e)
+        }
     }
-    let result = &answer["result"];
-    let text = result["content"]
-        .as_array()
-        .map(|c| {
-            c.iter()
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
-    Ok((text, result["isError"] == true))
 }
 
-/// `ganymede mcp watch`: poll `notebook_requests` forever, printing each
-/// request once it settles.
+fn should_stop(stop: &std::sync::mpsc::Receiver<()>) -> bool {
+    !matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
+}
+
+fn wait_or_stop(stop: &std::sync::mpsc::Receiver<()>, dur: std::time::Duration) -> bool {
+    !matches!(
+        stop.recv_timeout(dur),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    )
+}
+
+/// `ganymede mcp watch`: poll `notebook_requests` until stopped, reusing one
+/// MCP session per connected endpoint and printing each request once it
+/// settles.
+#[allow(clippy::too_many_arguments)]
 fn watch(
     root: &Path,
     server: Option<String>,
@@ -455,6 +695,52 @@ fn watch(
     every: u64,
     settle: u64,
     edits: bool,
+    stop: &std::sync::mpsc::Receiver<()>,
+) -> Result<()> {
+    // A server that takes the call but never answers is given up on, and
+    // looked for again, rather than stopping the watch for good.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .build()
+        .into();
+    // Best-effort `DELETE` teardown uses a short timeout so shutdown does not
+    // hang if the server has already gone away or wedged.
+    let close_agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(std::time::Duration::from_secs(2)))
+        .build()
+        .into();
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    watch_loop(
+        || endpoint(root, server.as_deref(), token.as_ref()),
+        &agent,
+        &close_agent,
+        client,
+        std::time::Duration::from_secs(every),
+        std::time::Duration::from_secs(settle),
+        edits,
+        &mut out,
+        &mut err,
+        stop,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn watch_loop(
+    mut discover: impl FnMut() -> Option<Endpoint>,
+    agent: &ureq::Agent,
+    close_agent: &ureq::Agent,
+    client: &str,
+    every: std::time::Duration,
+    settle: std::time::Duration,
+    edits: bool,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    stop: &std::sync::mpsc::Receiver<()>,
 ) -> Result<()> {
     let mut seen = Requests::default();
     let mut changed = Edits::default();
@@ -464,43 +750,52 @@ fn watch(
         json!({})
     };
     let mut ep: Option<Endpoint> = None;
-    // A server that takes the call but never answers is given up on, and
-    // looked for again, rather than stopping the watch for good.
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .proxy(None)
-        .timeout_global(Some(std::time::Duration::from_secs(10)))
-        .build()
-        .into();
+    let mut session: Option<McpSession> = None;
     let mut warned = false;
-    let out = std::io::stdout();
-    loop {
+    let result: Result<()> = 'watch: loop {
+        if should_stop(stop) {
+            break Ok(());
+        }
         if ep.is_none() {
-            ep = endpoint(root, server.as_deref(), token.as_ref());
+            ep = discover();
+        }
+        if should_stop(stop) {
+            break Ok(());
         }
         if let Some(e) = &ep {
-            match call_with(&agent, e, client, "notebook_requests", args.clone()) {
+            match poll_with_session(
+                agent,
+                close_agent,
+                e,
+                &mut session,
+                client,
+                "notebook_requests",
+                &args,
+            ) {
                 Ok((text, false)) => {
                     warned = false;
                     let now = std::time::Instant::now();
-                    let settle = std::time::Duration::from_secs(settle);
                     let reply = parse_requests(&text);
                     let mut lines = Vec::new();
                     if edits {
                         lines = changed.step(&reply, now, settle);
                     }
                     lines.splice(0..0, seen.step(reply.requests, now, settle));
-                    let mut out = out.lock();
                     for line in lines {
-                        writeln!(out, "{line}")?;
+                        if let Err(e) = writeln!(out, "{line}") {
+                            break 'watch Err(e.into());
+                        }
                     }
-                    out.flush()?;
+                    if let Err(e) = out.flush() {
+                        break 'watch Err(e.into());
+                    }
                 }
                 // A server too old for the tool: say so once, and look
                 // again next time (it may be replaced).
                 Ok((text, true)) => {
                     if !warned {
-                        eprintln!("ganymede mcp watch: notebook_requests failed: {text}");
+                        let _ =
+                            writeln!(err, "ganymede mcp watch: notebook_requests failed: {text}");
                         warned = true;
                     }
                     ep = None;
@@ -510,15 +805,21 @@ fn watch(
                 // time.
                 Err(e) => {
                     if !warned {
-                        eprintln!("ganymede mcp watch: {e:#}");
+                        let _ = writeln!(err, "ganymede mcp watch: {e:#}");
                         warned = true;
                     }
                     ep = None;
                 }
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs(every));
+        if wait_or_stop(stop, every) {
+            break Ok(());
+        }
+    };
+    if let Some(s) = session.take() {
+        s.close(close_agent);
     }
+    result
 }
 
 /// The server `mcp call` and `mcp watch` talk to: `server` when given,
@@ -1389,13 +1690,10 @@ fn start(
         .headers()
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
         .map(String::from)
         .context("starting a new session: no session id")?;
-    let is_sse = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("text/event-stream"));
+    let is_sse = is_event_stream(resp.headers());
     let reader = resp.body_mut().as_reader();
     let mut init_result = None;
     if is_sse {
@@ -1893,5 +2191,1018 @@ mod tests {
 
         // A notification wants no answer.
         relay(progress, None).0.unwrap();
+    }
+
+    #[derive(Debug, Clone)]
+    struct RecordedCall {
+        session_id: Option<String>,
+        protocol_version: Option<String>,
+        auth: Option<String>,
+        id: Value,
+        tool: String,
+        args: Value,
+        status: u16,
+    }
+
+    #[derive(Debug, Clone)]
+    struct RecordedDelete {
+        session_id: Option<String>,
+        protocol_version: Option<String>,
+        auth: Option<String>,
+    }
+
+    type OnCallFn = Box<dyn FnMut(&mut WatchServerState, &RecordedCall) -> String + Send>;
+
+    struct WatchServerState {
+        expected_token: Option<String>,
+        auth_reject_status: u16,
+        use_sse: bool,
+        sessions: BTreeSet<String>,
+        next_session: usize,
+        always_404_calls: bool,
+        tool_error: Option<String>,
+        raw_200_body: Option<String>,
+        init_dirs: Vec<Option<String>>,
+        inits: usize,
+        initialized: Vec<(Option<String>, Option<String>)>,
+        calls: Vec<RecordedCall>,
+        deletes: Vec<RecordedDelete>,
+        shutdown_after_call: bool,
+        on_call: Option<OnCallFn>,
+    }
+
+    impl Default for WatchServerState {
+        fn default() -> Self {
+            WatchServerState {
+                expected_token: None,
+                auth_reject_status: 401,
+                use_sse: true,
+                sessions: BTreeSet::new(),
+                next_session: 0,
+                always_404_calls: false,
+                tool_error: None,
+                raw_200_body: None,
+                init_dirs: Vec::new(),
+                inits: 0,
+                initialized: Vec::new(),
+                calls: Vec::new(),
+                deletes: Vec::new(),
+                shutdown_after_call: false,
+                on_call: None,
+            }
+        }
+    }
+
+    struct ShutdownLatch {
+        addr: std::net::SocketAddr,
+        stop: std::sync::atomic::AtomicBool,
+        dropped: Mutex<bool>,
+        cv: std::sync::Condvar,
+    }
+
+    impl ShutdownLatch {
+        fn trigger_and_wait(&self) {
+            if !self.stop.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let _ = std::net::TcpStream::connect(self.addr);
+            }
+            let mut done = self.dropped.lock().expect("dropped");
+            while !*done {
+                done = self.cv.wait(done).expect("dropped");
+            }
+        }
+    }
+
+    struct TestWatchServer {
+        url: String,
+        state: Arc<Mutex<WatchServerState>>,
+        latch: Arc<ShutdownLatch>,
+    }
+
+    impl TestWatchServer {
+        fn start(initial: WatchServerState) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test server");
+            let addr = listener.local_addr().expect("local_addr");
+            let url = format!("http://{addr}/mcp");
+            let state = Arc::new(Mutex::new(initial));
+            let latch = Arc::new(ShutdownLatch {
+                addr,
+                stop: std::sync::atomic::AtomicBool::new(false),
+                dropped: Mutex::new(false),
+                cv: std::sync::Condvar::new(),
+            });
+            let accept_state = state.clone();
+            let accept_latch = latch.clone();
+            std::thread::spawn(move || {
+                for conn in listener.incoming() {
+                    if accept_latch.stop.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    let Ok(stream) = conn else { continue };
+                    let s = accept_state.clone();
+                    let l = accept_latch.clone();
+                    std::thread::spawn(move || {
+                        let _ = serve_watch_connection(stream, &s, &l);
+                    });
+                }
+                drop(listener);
+                *accept_latch.dropped.lock().expect("dropped") = true;
+                accept_latch.cv.notify_all();
+            });
+            TestWatchServer { url, state, latch }
+        }
+    }
+
+    impl Drop for TestWatchServer {
+        fn drop(&mut self) {
+            self.latch.trigger_and_wait();
+        }
+    }
+
+    fn serve_watch_connection(
+        stream: std::net::TcpStream,
+        state: &Mutex<WatchServerState>,
+        latch: &ShutdownLatch,
+    ) -> std::io::Result<()> {
+        let mut writer = stream.try_clone()?;
+        let mut reader = BufReader::new(stream);
+        loop {
+            let mut start_line = String::new();
+            if reader.read_line(&mut start_line)? == 0 {
+                return Ok(());
+            }
+            let mut content_len = 0usize;
+            let mut session_id = None::<String>;
+            let mut protocol_version = None::<String>;
+            let mut auth = None::<String>;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line)?;
+                let trimmed = line.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    match k.to_ascii_lowercase().as_str() {
+                        "content-length" => content_len = v.trim().parse().unwrap_or(0),
+                        "mcp-session-id" => session_id = Some(v.trim().to_string()),
+                        "mcp-protocol-version" => protocol_version = Some(v.trim().to_string()),
+                        "authorization" => auth = Some(v.trim().to_string()),
+                        _ => {}
+                    }
+                }
+            }
+            let mut body_bytes = vec![0u8; content_len];
+            if content_len > 0 {
+                reader.read_exact(&mut body_bytes)?;
+            }
+            let method = start_line.split_whitespace().next().unwrap_or("");
+            let (status, content_type, extra_headers, resp_body, shutdown_now) = {
+                let mut s = state.lock().expect("state");
+                let auth_ok = match &s.expected_token {
+                    Some(tok) => auth.as_deref() == Some(&format!("token {tok}")),
+                    None => true,
+                };
+                if !auth_ok {
+                    if method == "POST" {
+                        if let Ok(msg) = serde_json::from_slice::<Value>(&body_bytes) {
+                            if msg["method"] == "tools/call" {
+                                let reject = s.auth_reject_status;
+                                s.calls.push(RecordedCall {
+                                    session_id: session_id.clone(),
+                                    protocol_version: protocol_version.clone(),
+                                    auth: auth.clone(),
+                                    id: msg["id"].clone(),
+                                    tool: msg["params"]["name"]
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                    args: msg["params"]["arguments"].clone(),
+                                    status: reject,
+                                });
+                            }
+                        }
+                    }
+                    let reject = s.auth_reject_status;
+                    let msg = if reject == 403 {
+                        r#"{"message": "Forbidden"}"#
+                    } else {
+                        r#"{"message": "Unauthorized"}"#
+                    };
+                    (
+                        reject,
+                        "application/json",
+                        String::new(),
+                        msg.to_string(),
+                        false,
+                    )
+                } else if method == "DELETE" {
+                    if let Some(id) = &session_id {
+                        s.sessions.remove(id);
+                    }
+                    s.deletes.push(RecordedDelete {
+                        session_id,
+                        protocol_version,
+                        auth,
+                    });
+                    (202, "text/plain", String::new(), String::new(), false)
+                } else if method == "POST" {
+                    let msg: Value = serde_json::from_slice(&body_bytes).expect("valid json-rpc");
+                    let rpc_method = msg["method"].as_str().unwrap_or("");
+                    let format_payload = |v: &Value, sse: bool| -> (&'static str, String) {
+                        if sse {
+                            let priming = "id: 0\ndata:\n\n";
+                            let progress = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\n";
+                            (
+                                "text/event-stream; charset=utf-8",
+                                format!("{priming}{progress}data: {v}\n\n"),
+                            )
+                        } else {
+                            ("application/json", v.to_string())
+                        }
+                    };
+                    match rpc_method {
+                        "initialize" => {
+                            assert!(session_id.is_none(), "initialize must not send session id");
+                            s.inits += 1;
+                            s.init_dirs.push(
+                                msg["params"]["_meta"][ganymede_server::mcp::DIR_META]
+                                    .as_str()
+                                    .map(String::from),
+                            );
+                            s.next_session += 1;
+                            let sid = format!("s{}", s.next_session);
+                            s.sessions.insert(sid.clone());
+                            let resp_val = json!({
+                                "jsonrpc": "2.0",
+                                "id": msg["id"],
+                                "result": {
+                                    "protocolVersion": "2025-06-18",
+                                    "capabilities": {"tools": {}},
+                                    "serverInfo": {"name": "ganymede", "version": "0.0.0"}
+                                }
+                            });
+                            let (ct, body) = format_payload(&resp_val, s.use_sse);
+                            (200, ct, format!("Mcp-Session-Id: {sid}\r\n"), body, false)
+                        }
+                        "notifications/initialized" => {
+                            let valid = session_id
+                                .as_ref()
+                                .is_some_and(|id| s.sessions.contains(id));
+                            s.initialized.push((session_id, protocol_version));
+                            if valid {
+                                (202, "text/plain", String::new(), String::new(), false)
+                            } else {
+                                (
+                                    404,
+                                    "text/plain",
+                                    String::new(),
+                                    "Not Found: Session not found".to_string(),
+                                    false,
+                                )
+                            }
+                        }
+                        "tools/call" => {
+                            let valid = !s.always_404_calls
+                                && session_id
+                                    .as_ref()
+                                    .is_some_and(|id| s.sessions.contains(id));
+                            let status = if valid { 200 } else { 404 };
+                            let recorded = RecordedCall {
+                                session_id: session_id.clone(),
+                                protocol_version: protocol_version.clone(),
+                                auth: auth.clone(),
+                                id: msg["id"].clone(),
+                                tool: msg["params"]["name"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                args: msg["params"]["arguments"].clone(),
+                                status,
+                            };
+                            s.calls.push(recorded.clone());
+                            if !valid {
+                                (
+                                    404,
+                                    "text/plain",
+                                    String::new(),
+                                    "Not Found: Session not found".to_string(),
+                                    false,
+                                )
+                            } else if let Some(raw) = s.raw_200_body.clone() {
+                                (200, "application/json", String::new(), raw, false)
+                            } else if let Some(err_msg) = s.tool_error.clone() {
+                                let resp_val = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": msg["id"],
+                                    "error": {"code": -32602, "message": err_msg},
+                                });
+                                let (ct, body) = format_payload(&resp_val, s.use_sse);
+                                (200, ct, String::new(), body, false)
+                            } else {
+                                let mut cb = s.on_call.take();
+                                let text = match &mut cb {
+                                    Some(f) => f(&mut s, &recorded),
+                                    None => "No open requests.\n".to_string(),
+                                };
+                                s.on_call = cb;
+                                let shutdown_now = std::mem::take(&mut s.shutdown_after_call);
+                                let resp_val = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": msg["id"],
+                                    "result": {
+                                        "content": [{"type": "text", "text": text}],
+                                        "isError": false,
+                                    }
+                                });
+                                let (ct, body) = format_payload(&resp_val, s.use_sse);
+                                (200, ct, String::new(), body, shutdown_now)
+                            }
+                        }
+                        _ => (
+                            400,
+                            "text/plain",
+                            String::new(),
+                            "unknown method".into(),
+                            false,
+                        ),
+                    }
+                } else {
+                    (405, "text/plain", String::new(), String::new(), false)
+                }
+            };
+            if shutdown_now {
+                latch.trigger_and_wait();
+            }
+            let conn_hdr = if shutdown_now {
+                "Connection: close\r\n"
+            } else {
+                ""
+            };
+            write!(
+                writer,
+                "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\n{extra_headers}{conn_hdr}Content-Length: {}\r\n\r\n{resp_body}",
+                resp_body.len()
+            )?;
+            writer.flush()?;
+            if shutdown_now {
+                return Ok(());
+            }
+        }
+    }
+
+    fn test_agents() -> (ureq::Agent, ureq::Agent) {
+        let mk = |secs| {
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .proxy(None)
+                .timeout_global(Some(std::time::Duration::from_secs(secs)))
+                .build()
+                .into()
+        };
+        (mk(5), mk(2))
+    }
+
+    /// Across N >= 3 consecutive polls, `watch_loop` opens one MCP session,
+    /// reuses the same `Mcp-Session-Id` with distinct incrementing JSON-RPC
+    /// `id`s (including over SSE), and sends one `DELETE` when stopped.
+    #[test]
+    fn watch_reuses_one_mcp_session_across_polls_and_deletes_on_exit() {
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let server = TestWatchServer::start(WatchServerState {
+            expected_token: Some("tok-secret-1".into()),
+            use_sse: true,
+            on_call: Some(Box::new(move |s, _call| {
+                if s.calls.len() >= 4 {
+                    let _ = stop_tx.send(());
+                }
+                "@@request {\"path\":\"j.ipynb\",\"id\":\"p\",\"by\":\"Thomas\"}\n@claude hi\n\n"
+                    .to_string()
+            })),
+            ..Default::default()
+        });
+        let ep = Endpoint {
+            url: server.url.clone(),
+            token: Some("tok-secret-1".into()),
+            dir: Some("sub/dir".into()),
+        };
+        let (poll_agent, close_agent) = test_agents();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        watch_loop(
+            || Some(ep.clone()),
+            &poll_agent,
+            &close_agent,
+            "claude-code",
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(15),
+            false,
+            &mut out,
+            &mut err,
+            &stop_rx,
+        )
+        .unwrap();
+
+        let s = server.state.lock().unwrap();
+        assert_eq!(s.inits, 1, "must initialize once across all polls");
+        assert_eq!(s.init_dirs, vec![Some("sub/dir".to_string())]);
+        assert_eq!(
+            s.initialized,
+            vec![(Some("s1".to_string()), Some("2025-06-18".to_string()))],
+            "must send notifications/initialized once"
+        );
+        assert_eq!(s.calls.len(), 4);
+        for (i, c) in s.calls.iter().enumerate() {
+            assert_eq!(c.session_id.as_deref(), Some("s1"));
+            assert_eq!(c.protocol_version.as_deref(), Some("2025-06-18"));
+            assert_eq!(c.auth.as_deref(), Some("token tok-secret-1"));
+            assert_eq!(c.id, json!((i + 1) as u64));
+            assert_eq!(c.tool, "notebook_requests");
+            assert_eq!(c.args, json!({}));
+            assert_eq!(c.status, 200);
+        }
+        assert_eq!(s.deletes.len(), 1, "must DELETE the session once on exit");
+        assert_eq!(s.deletes[0].session_id.as_deref(), Some("s1"));
+        assert_eq!(s.deletes[0].protocol_version.as_deref(), Some("2025-06-18"));
+        assert_eq!(s.deletes[0].auth.as_deref(), Some("token tok-secret-1"));
+
+        let out_str = String::from_utf8(out).unwrap();
+        assert_eq!(
+            out_str.lines().count(),
+            1,
+            "request printed once: {out_str:?}"
+        );
+        assert!(out_str.contains("\"@claude hi\""), "{out_str:?}");
+        assert!(
+            err.is_empty(),
+            "unexpected stderr: {}",
+            String::from_utf8_lossy(&err)
+        );
+    }
+
+    /// When the server drops the session mid-watch (HTTP 404 on `tools/call`),
+    /// `watch_loop` transparently re-initializes once, retries the poll on the
+    /// new session without dropping events or warning, and deletes only the
+    /// active session on exit.
+    #[test]
+    fn watch_reinitializes_transparently_on_404_expired_session() {
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let server = TestWatchServer::start(WatchServerState {
+            use_sse: true,
+            on_call: Some(Box::new(move |s, _call| {
+                let ok_calls = s.calls.iter().filter(|c| c.status == 200).count();
+                if ok_calls == 1 {
+                    // Evict session s1 so poll 2 hits HTTP 404.
+                    s.sessions.clear();
+                } else if ok_calls >= 3 {
+                    let _ = stop_tx.send(());
+                }
+                "@@request {\"path\":\"j.ipynb\",\"id\":\"p\",\"by\":\"Thomas\"}\n@claude help\n\n"
+                    .to_string()
+            })),
+            ..Default::default()
+        });
+        let ep = Endpoint {
+            url: server.url.clone(),
+            token: None,
+            dir: Some("proj".into()),
+        };
+        let (poll_agent, close_agent) = test_agents();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        watch_loop(
+            || Some(ep.clone()),
+            &poll_agent,
+            &close_agent,
+            "claude-code",
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(5),
+            false,
+            &mut out,
+            &mut err,
+            &stop_rx,
+        )
+        .unwrap();
+
+        let s = server.state.lock().unwrap();
+        assert_eq!(s.inits, 2, "must re-initialize once after 404");
+        assert_eq!(
+            s.init_dirs,
+            vec![Some("proj".to_string()), Some("proj".to_string())]
+        );
+        assert_eq!(
+            s.initialized,
+            vec![
+                (Some("s1".to_string()), Some("2025-06-18".to_string())),
+                (Some("s2".to_string()), Some("2025-06-18".to_string())),
+            ]
+        );
+        let summary: Vec<(Option<&str>, &Value, u16)> = s
+            .calls
+            .iter()
+            .map(|c| (c.session_id.as_deref(), &c.id, c.status))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (Some("s1"), &json!(1), 200),
+                (Some("s1"), &json!(2), 404),
+                (Some("s2"), &json!(1), 200),
+                (Some("s2"), &json!(2), 200),
+            ]
+        );
+        assert_eq!(s.deletes.len(), 1);
+        assert_eq!(
+            s.deletes[0].session_id.as_deref(),
+            Some("s2"),
+            "must DELETE only the live replacement session"
+        );
+        let out_str = String::from_utf8(out).unwrap();
+        assert!(out_str.contains("\"@claude help\""), "{out_str:?}");
+        assert!(
+            err.is_empty(),
+            "unexpected stderr: {}",
+            String::from_utf8_lossy(&err)
+        );
+    }
+
+    /// A server that keeps returning 404 on `tools/call` must not trigger an
+    /// infinite re-initialization loop, either on a fresh session or after a
+    /// previously working session expires.
+    #[test]
+    fn watch_does_not_loop_when_server_keeps_returning_404() {
+        // Case 1: fresh session immediately 404s -> no retry within that poll.
+        {
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+            let server = TestWatchServer::start(WatchServerState {
+                always_404_calls: true,
+                ..Default::default()
+            });
+            let ep = Endpoint {
+                url: server.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let mut discoveries = 0usize;
+            let (poll_agent, close_agent) = test_agents();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            watch_loop(
+                || {
+                    discoveries += 1;
+                    if discoveries == 1 {
+                        Some(ep.clone())
+                    } else {
+                        let _ = stop_tx.send(());
+                        None
+                    }
+                },
+                &poll_agent,
+                &close_agent,
+                "claude-code",
+                std::time::Duration::from_millis(1),
+                std::time::Duration::ZERO,
+                false,
+                &mut out,
+                &mut err,
+                &stop_rx,
+            )
+            .unwrap();
+
+            let s = server.state.lock().unwrap();
+            assert_eq!(s.inits, 1);
+            assert_eq!(s.calls.len(), 1);
+            assert!(s.deletes.is_empty());
+            let err_str = String::from_utf8(err).unwrap();
+            assert!(err_str.contains("404"), "{err_str:?}");
+        }
+
+        // Case 2: reused session 404s and replacement session ALSO 404s ->
+        // at most one re-initialize attempt for that poll, then stop retrying.
+        {
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+            let server = TestWatchServer::start(WatchServerState {
+                on_call: Some(Box::new(move |s, _call| {
+                    s.always_404_calls = true;
+                    "No open requests.\n".to_string()
+                })),
+                ..Default::default()
+            });
+            let ep = Endpoint {
+                url: server.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let mut discoveries = 0usize;
+            let (poll_agent, close_agent) = test_agents();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            watch_loop(
+                || {
+                    discoveries += 1;
+                    if discoveries == 1 {
+                        Some(ep.clone())
+                    } else {
+                        let _ = stop_tx.send(());
+                        None
+                    }
+                },
+                &poll_agent,
+                &close_agent,
+                "claude-code",
+                std::time::Duration::from_millis(1),
+                std::time::Duration::ZERO,
+                false,
+                &mut out,
+                &mut err,
+                &stop_rx,
+            )
+            .unwrap();
+
+            let s = server.state.lock().unwrap();
+            assert_eq!(s.inits, 2);
+            assert_eq!(s.calls.len(), 3);
+            assert_eq!(s.calls[0].status, 200);
+            assert_eq!(s.calls[1].status, 404);
+            assert_eq!(s.calls[2].status, 404);
+            assert!(s.deletes.is_empty());
+            let err_str = String::from_utf8(err).unwrap();
+            assert!(err_str.contains("404"), "{err_str:?}");
+        }
+    }
+
+    /// On HTTP 401 or 403 (e.g. server rotated its token, even with a JSON
+    /// error body), `watch_loop` drops the old session without leaking token
+    /// or session id, re-discovers the new endpoint, initializes on it, and
+    /// deletes the new session on exit.
+    #[test]
+    fn watch_recovers_after_401_and_403_token_rotation() {
+        for reject_status in [401u16, 403u16] {
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+            let server1 = TestWatchServer::start(WatchServerState {
+                expected_token: Some("old-secret-tok".into()),
+                auth_reject_status: reject_status,
+                on_call: Some(Box::new(|s, _call| {
+                    // Rotate token after the first successful poll.
+                    s.expected_token = Some("rotated-away".into());
+                    "No open requests.\n".to_string()
+                })),
+                ..Default::default()
+            });
+            let server2 = TestWatchServer::start(WatchServerState {
+                expected_token: Some("new-secret-tok".into()),
+                on_call: Some(Box::new(move |s, _call| {
+                    if s.calls.len() >= 2 {
+                        let _ = stop_tx.send(());
+                    }
+                    "No open requests.\n".to_string()
+                })),
+                ..Default::default()
+            });
+            let ep1 = Endpoint {
+                url: server1.url.clone(),
+                token: Some("old-secret-tok".into()),
+                dir: None,
+            };
+            let ep2 = Endpoint {
+                url: server2.url.clone(),
+                token: Some("new-secret-tok".into()),
+                dir: None,
+            };
+            let mut discoveries = 0usize;
+            let (poll_agent, close_agent) = test_agents();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            watch_loop(
+                || {
+                    discoveries += 1;
+                    if discoveries == 1 {
+                        Some(ep1.clone())
+                    } else {
+                        Some(ep2.clone())
+                    }
+                },
+                &poll_agent,
+                &close_agent,
+                "claude-code",
+                std::time::Duration::from_millis(5),
+                std::time::Duration::ZERO,
+                false,
+                &mut out,
+                &mut err,
+                &stop_rx,
+            )
+            .unwrap();
+
+            let s1 = server1.state.lock().unwrap();
+            assert_eq!(s1.inits, 1);
+            assert_eq!(s1.calls.len(), 2);
+            assert_eq!(s1.calls[0].status, 200);
+            assert_eq!(s1.calls[1].status, reject_status);
+            assert!(
+                s1.deletes.is_empty(),
+                "must not send DELETE after auth rejection ({reject_status})"
+            );
+
+            let s2 = server2.state.lock().unwrap();
+            assert_eq!(s2.inits, 1);
+            assert_eq!(s2.calls.len(), 2);
+            assert_eq!(s2.calls[0].id, json!(1));
+            assert_eq!(s2.calls[1].id, json!(2));
+            assert_eq!(s2.calls[0].session_id.as_deref(), Some("s1"));
+            assert_eq!(s2.calls[1].session_id.as_deref(), Some("s1"));
+            assert_eq!(s2.deletes.len(), 1);
+            assert_eq!(s2.deletes[0].session_id.as_deref(), Some("s1"));
+            assert_eq!(s2.deletes[0].auth.as_deref(), Some("token new-secret-tok"));
+
+            let err_str = String::from_utf8(err).unwrap();
+            assert!(
+                err_str.contains(&reject_status.to_string()),
+                "expected {reject_status} warning: {err_str:?}"
+            );
+            assert!(!err_str.contains("old-secret-tok"), "leaked old token");
+            assert!(!err_str.contains("new-secret-tok"), "leaked new token");
+            assert!(!err_str.contains("s1"), "leaked session id");
+        }
+    }
+
+    /// When a server shuts down (connection refused) and restarts on a new
+    /// endpoint, `watch_loop` drops the dead session, re-discovers the new
+    /// endpoint, initializes a fresh session there, and deletes it on exit.
+    #[test]
+    fn watch_recovers_after_connection_refused_restart() {
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let server1 = TestWatchServer::start(WatchServerState {
+            expected_token: Some("tok1".into()),
+            on_call: Some(Box::new(|s, _call| {
+                // Close server1's listener before returning poll 1's reply.
+                s.shutdown_after_call = true;
+                "No open requests.\n".to_string()
+            })),
+            ..Default::default()
+        });
+        let server2 = TestWatchServer::start(WatchServerState {
+            expected_token: Some("tok2".into()),
+            on_call: Some(Box::new(move |s, _call| {
+                if s.calls.len() >= 2 {
+                    let _ = stop_tx.send(());
+                }
+                "No open requests.\n".to_string()
+            })),
+            ..Default::default()
+        });
+        let ep1 = Endpoint {
+            url: server1.url.clone(),
+            token: Some("tok1".into()),
+            dir: None,
+        };
+        let ep2 = Endpoint {
+            url: server2.url.clone(),
+            token: Some("tok2".into()),
+            dir: None,
+        };
+        let mut discoveries = 0usize;
+        let (poll_agent, close_agent) = test_agents();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        watch_loop(
+            || {
+                discoveries += 1;
+                if discoveries == 1 {
+                    Some(ep1.clone())
+                } else {
+                    Some(ep2.clone())
+                }
+            },
+            &poll_agent,
+            &close_agent,
+            "claude-code",
+            std::time::Duration::from_millis(5),
+            std::time::Duration::ZERO,
+            false,
+            &mut out,
+            &mut err,
+            &stop_rx,
+        )
+        .unwrap();
+
+        let s1 = server1.state.lock().unwrap();
+        assert_eq!(s1.inits, 1);
+        assert_eq!(s1.calls.len(), 1);
+        assert!(s1.deletes.is_empty());
+
+        let s2 = server2.state.lock().unwrap();
+        assert_eq!(s2.inits, 1);
+        assert_eq!(s2.calls.len(), 2);
+        assert_eq!(s2.calls[0].id, json!(1));
+        assert_eq!(s2.calls[1].id, json!(2));
+        assert_eq!(s2.deletes.len(), 1);
+        assert_eq!(s2.deletes[0].session_id.as_deref(), Some("s1"));
+        assert!(!err.is_empty(), "expected one warning on disconnect");
+    }
+
+    /// `--edits` mode over plain JSON responses reuses one session across
+    /// polls; a JSON-RPC tool error or malformed 200 body closes the live
+    /// session via `DELETE` before re-discovering.
+    #[test]
+    fn watch_edits_json_mode_and_error_session_cleanup() {
+        // `--edits` mode over application/json responses.
+        {
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+            let server = TestWatchServer::start(WatchServerState {
+                use_sse: false,
+                on_call: Some(Box::new(move |s, _call| {
+                    match s.calls.len() {
+                    1 => "No open requests.\n@@notebook {\"path\":\"j.ipynb\"}\n@@edit {\"path\":\"j.ipynb\",\"id\":\"a\",\"by\":\"Thomas\",\"hash\":\"1\"}\n".to_string(),
+                    2 => "No open requests.\n@@notebook {\"path\":\"j.ipynb\"}\n@@edit {\"path\":\"j.ipynb\",\"id\":\"a\",\"by\":\"Thomas\",\"hash\":\"2\"}\n".to_string(),
+                    _ => {
+                        let _ = stop_tx.send(());
+                        "No open requests.\n@@notebook {\"path\":\"j.ipynb\"}\n@@edit {\"path\":\"j.ipynb\",\"id\":\"a\",\"by\":\"Thomas\",\"hash\":\"2\"}\n".to_string()
+                    }
+                }
+                })),
+                ..Default::default()
+            });
+            let ep = Endpoint {
+                url: server.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let (poll_agent, close_agent) = test_agents();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            watch_loop(
+                || Some(ep.clone()),
+                &poll_agent,
+                &close_agent,
+                "claude-code",
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(5),
+                true,
+                &mut out,
+                &mut err,
+                &stop_rx,
+            )
+            .unwrap();
+
+            let s = server.state.lock().unwrap();
+            assert_eq!(s.inits, 1);
+            assert_eq!(s.calls.len(), 3);
+            assert!(s.calls.iter().all(|c| c.args == json!({"edits": true})));
+            assert_eq!(s.deletes.len(), 1);
+            let out_str = String::from_utf8(out).unwrap();
+            assert!(
+                out_str.contains("Edits from \"Thomas\" in \"j.ipynb\": 1 cell changed"),
+                "{out_str:?}"
+            );
+            assert!(err.is_empty());
+        }
+
+        // JSON-RPC tool error (older server without `notebook_requests`):
+        // must warn once and DELETE the session instead of leaking it.
+        {
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+            let server = TestWatchServer::start(WatchServerState {
+                use_sse: false,
+                tool_error: Some("unknown tool notebook_requests".into()),
+                ..Default::default()
+            });
+            let ep = Endpoint {
+                url: server.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let mut discoveries = 0usize;
+            let (poll_agent, close_agent) = test_agents();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            watch_loop(
+                || {
+                    discoveries += 1;
+                    if discoveries == 1 {
+                        Some(ep.clone())
+                    } else {
+                        let _ = stop_tx.send(());
+                        None
+                    }
+                },
+                &poll_agent,
+                &close_agent,
+                "claude-code",
+                std::time::Duration::from_millis(1),
+                std::time::Duration::ZERO,
+                false,
+                &mut out,
+                &mut err,
+                &stop_rx,
+            )
+            .unwrap();
+
+            let s = server.state.lock().unwrap();
+            assert_eq!(s.inits, 1);
+            assert_eq!(s.calls.len(), 1);
+            assert_eq!(s.deletes.len(), 1, "must DELETE session after tool error");
+            let err_str = String::from_utf8(err).unwrap();
+            assert!(
+                err_str.contains("unknown tool notebook_requests"),
+                "{err_str:?}"
+            );
+        }
+
+        // Malformed 200 JSON body (missing `result` and `error`): must fail
+        // rather than silently returning an empty poll, and DELETE the session.
+        {
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+            let server = TestWatchServer::start(WatchServerState {
+                use_sse: false,
+                raw_200_body: Some(r#"{"jsonrpc":"2.0","id":1}"#.into()),
+                ..Default::default()
+            });
+            let ep = Endpoint {
+                url: server.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let mut discoveries = 0usize;
+            let (poll_agent, close_agent) = test_agents();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            watch_loop(
+                || {
+                    discoveries += 1;
+                    if discoveries == 1 {
+                        Some(ep.clone())
+                    } else {
+                        let _ = stop_tx.send(());
+                        None
+                    }
+                },
+                &poll_agent,
+                &close_agent,
+                "claude-code",
+                std::time::Duration::from_millis(1),
+                std::time::Duration::ZERO,
+                false,
+                &mut out,
+                &mut err,
+                &stop_rx,
+            )
+            .unwrap();
+
+            let s = server.state.lock().unwrap();
+            assert_eq!(s.inits, 1);
+            assert_eq!(s.deletes.len(), 1);
+            let err_str = String::from_utf8(err).unwrap();
+            assert!(err_str.contains("malformed JSON-RPC"), "{err_str:?}");
+        }
+
+        // Switching endpoints while holding a live session must DELETE the
+        // previous endpoint's session before initializing on the new one.
+        {
+            let server1 = TestWatchServer::start(WatchServerState::default());
+            let server2 = TestWatchServer::start(WatchServerState::default());
+            let ep1 = Endpoint {
+                url: server1.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let ep2 = Endpoint {
+                url: server2.url.clone(),
+                token: None,
+                dir: None,
+            };
+            let (poll_agent, close_agent) = test_agents();
+            let mut session = None;
+            let (_, is_err) = poll_with_session(
+                &poll_agent,
+                &close_agent,
+                &ep1,
+                &mut session,
+                "claude-code",
+                "notebook_requests",
+                &json!({}),
+            )
+            .unwrap();
+            assert!(!is_err);
+            assert!(session.is_some());
+            assert!(server1.state.lock().unwrap().deletes.is_empty());
+
+            let (_, is_err) = poll_with_session(
+                &poll_agent,
+                &close_agent,
+                &ep2,
+                &mut session,
+                "claude-code",
+                "notebook_requests",
+                &json!({}),
+            )
+            .unwrap();
+            assert!(!is_err);
+            assert_eq!(server1.state.lock().unwrap().deletes.len(), 1);
+            assert_eq!(server2.state.lock().unwrap().inits, 1);
+            if let Some(s) = session.take() {
+                s.close(&close_agent);
+            }
+            assert_eq!(server2.state.lock().unwrap().deletes.len(), 1);
+        }
     }
 }
