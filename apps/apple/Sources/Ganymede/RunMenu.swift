@@ -56,10 +56,10 @@ struct RunCellMenu: View {
             } label: {
                 Label("Run", systemImage: "play.fill")
                     .labelStyle(.titleAndIcon)
-                    .foregroundStyle(Color("OnAccent"))
+                    .foregroundStyle(ThemeColor(.onAccent))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(Color("AccentFill"), in: Capsule())
+                    .background(ThemeColor(.accentFill), in: Capsule())
             }
             .buttonStyle(.plain)
             // Run Cell's words stay for the reader who hears the toolbar,

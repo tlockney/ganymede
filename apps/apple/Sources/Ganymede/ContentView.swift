@@ -320,6 +320,9 @@ struct ContentView: View {
         .onChange(of: usesPageSurface) { _, _ in
             if let window = tabController.hostWindow { noteSurface(window) }
         }
+        .onChange(of: ThemeStore.shared.setting.theme) { _, _ in
+            if let window = tabController.hostWindow { noteSurface(window) }
+        }
         .onChange(of: activePage?.document.dirty ?? false) { _, _ in
             tabController.syncWindowChrome()
         }
@@ -1387,16 +1390,11 @@ struct ContentView: View {
     /// never compare equal, so the colour alone can't tell whether this
     /// window already has it.
     private func noteSurface(_ window: NSWindow) {
-        if usesPageSurface {
-            guard let colour = NSColor(named: "WindowBackground"),
-                  !NotebookSurfaces.shared.contains(window) else { return }
-            NotebookSurfaces.shared.add(window)
-            window.backgroundColor = colour
-        } else {
-            guard NotebookSurfaces.shared.contains(window) else { return }
-            NotebookSurfaces.shared.remove(window)
-            window.backgroundColor = .windowBackgroundColor
-        }
+        NotebookSurfaceTracker.shared.apply(
+            to: window,
+            usesPageSurface: usesPageSurface,
+            theme: ThemeStore.shared.currentTheme
+        )
     }
 
     private func bringForward(_ window: NSWindow) {
@@ -1887,14 +1885,7 @@ struct ContentView: View {
         .ignoresSafeArea(.container, edges: .bottom)
         .navigationTitle(iPadDisplayTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(
-            pageModel.state.hasNotebook ? AnyShapeStyle(Color("WindowBackground")) : AnyShapeStyle(.bar),
-            for: .navigationBar
-        )
-        .toolbarBackgroundVisibility(
-            pageModel.state.hasNotebook ? .visible : .automatic,
-            for: .navigationBar
-        )
+        .modifier(IPadNotebookBarSurface(hasNotebook: pageModel.state.hasNotebook))
         .toolbar {
             IPadRedesignedToolbar(
                 width: detailWidth,
@@ -2574,21 +2565,36 @@ private struct InspectorAvailability: ViewModifier {
 /// under its own band and separator.
 private struct NotebookSurface: ViewModifier {
     var notebook: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     func body(content: Content) -> some View {
         content
             .toolbarBackground(
-                notebook ? AnyShapeStyle(Color("WindowBackground")) : AnyShapeStyle(.bar),
+                notebook ? AnyShapeStyle(appTheme.color(.windowBackground, for: colorScheme)) : AnyShapeStyle(.bar),
                 for: .windowToolbar)
             .toolbarBackgroundVisibility(notebook ? .visible : .automatic, for: .windowToolbar)
     }
 }
+#endif
 
-/// The windows that have taken a notebook's window colour (#892). A weak set,
-/// so a closed window leaves it by itself.
-@MainActor
-private enum NotebookSurfaces {
-    static let shared = NSHashTable<NSWindow>.weakObjects()
+#if os(iOS)
+private struct IPadNotebookBarSurface: ViewModifier {
+    var hasNotebook: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
+
+    func body(content: Content) -> some View {
+        content
+            .toolbarBackground(
+                hasNotebook ? AnyShapeStyle(appTheme.color(.windowBackground, for: colorScheme)) : AnyShapeStyle(.bar),
+                for: .navigationBar
+            )
+            .toolbarBackgroundVisibility(
+                hasNotebook ? .visible : .automatic,
+                for: .navigationBar
+            )
+    }
 }
 #endif
 

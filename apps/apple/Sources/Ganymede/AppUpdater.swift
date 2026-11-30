@@ -271,6 +271,8 @@ struct CheckForUpdatesCommand: View {
 /// with the release notes and Install, Skip or Remind Me Later.
 struct UpdateAvailableButton: View {
     let available: AppUpdater.Available
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     var body: some View {
         Button {
@@ -278,7 +280,7 @@ struct UpdateAvailableButton: View {
         } label: {
             Label("Update Available", systemImage: "arrow.down.circle.fill")
         }
-        .tint(.accentColor)
+        .tint(appTheme.color(.accentColor, for: colorScheme))
         .help(available.downloaded
             ? "Ganymede \(available.version) is ready to install"
             : "Ganymede \(available.version) is available")

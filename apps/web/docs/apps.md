@@ -809,7 +809,7 @@ running in the background ([Background server](#background-server)), lists the n
 ([Links](#links)), turns on MCP for agents
 ([Agents over MCP](#agents-over-mcp)), and shares Ganymede on your
 tailnet ([Sharing on your tailnet](#sharing-on-your-tailnet)). Appearance
-sets the code font (below). Kernels
+sets the theme, appearance, and code font (below). Kernels
 picks where kernels run, this Mac or, as on iPadOS, one remote's server,
 and lists the kernels installed there. Remotes keeps a list of remotes:
 Jupyter or Ganymede servers, SSH hosts, or both; tokens are kept in the
@@ -875,6 +875,18 @@ themselves. The check downloads
 the feed from GitHub (its release asset host serves the file) and sends nothing about you or your
 notebooks; the download carries your IP address and the app's version,
 as any download does.
+
+#### Themes and appearance
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+Settings > Appearance picks the theme (**Ganymede**, **Tahoe**,
+**Solarized**, or **Nord**) and **Appearance** (**System**, **Light**, or
+**Dark**). Both apply immediately across notebook pages and native Mac
+chrome (sidebar glass tint, window background, toolbar, tab strip, and
+status bar) and are saved on this Mac.
 
 #### Code font
 
@@ -1066,7 +1078,8 @@ Terminals and text files cover the screen.
 
 - **Settings** (the gear button, ⌘, with a keyboard, or Settings in the ⋯
   menu) is one screen: where kernels run, the remotes, the SSH key,
-  Appearance (code and Markdown fonts), the optional agent (on or off,
+  Appearance (theme, appearance, and code and Markdown fonts), the optional
+  agent (on or off,
   provider, model, API key and a test), Device permissions and switches,
   Spotlight indexing, Link Folders, crash reports, Help, and, with a
   keyboard attached, the notebook's keyboard shortcuts, listed and rebound
@@ -1106,6 +1119,15 @@ Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
 - **Links**: other apps can open a notebook with a `ganymede://open`
   link, in the folder Ganymede has open or one you granted in
   Settings › Link Folders; see [Links](#links).
+
+- **Themes and appearance**: Settings > Appearance, with the same curated
+  themes (**Ganymede**, **Tahoe**, **Solarized**, **Nord**) and
+  **System** / **Light** / **Dark** override as on the Mac, applied to both
+  notebook pages and iPad/iPhone chrome.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 - **Code font**: Settings > Appearance, with the same fonts and choices
   as on the Mac. With a keyboard, ⌘+, ⌘− and ⌘0 change the size. On a touch

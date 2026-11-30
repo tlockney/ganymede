@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import light from '@jupyterlab/theme-light-extension/style/variables.css?inline';
 import dark from '@jupyterlab/theme-dark-extension/style/variables.css?inline';
 import type { Scheme } from './useColorScheme';
@@ -11,7 +11,7 @@ import type { Scheme } from './useColorScheme';
  * are set on `:root`, the overrides on `.notebook-page`.
  */
 export function useJupyterLabTheme(scheme: Scheme) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     const style = document.createElement('style');
     style.dataset.jupyterlabTheme = scheme;
     style.textContent = scheme === 'dark' ? dark : light;

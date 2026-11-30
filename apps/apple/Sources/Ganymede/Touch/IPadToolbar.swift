@@ -94,10 +94,10 @@ struct IPadRedesignedToolbar: ToolbarContent {
                         Text("Run")
                     }
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color("OnAccent"))
+                    .foregroundStyle(ThemeColor(.onAccent))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Color("AccentFill"), in: Capsule())
+                    .background(ThemeColor(.accentFill), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
@@ -158,7 +158,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
         VStack(alignment: .leading, spacing: 1) {
             Text(title)
                 .font(.headline.weight(.semibold))
-                .foregroundStyle(page.state.hasNotebook ? Color("TitleText") : Color.primary)
+                .foregroundStyle(page.state.hasNotebook ? AnyShapeStyle(ThemeColor(.titleText)) : AnyShapeStyle(Color.primary))
                 .lineLimit(1)
                 .truncationMode(.tail)
             if !isCompact, let note = header?.saveNote {
@@ -461,7 +461,7 @@ struct IPadKernelChipMenu: View {
                     .foregroundStyle(Color.red)
             case .idle:
                 Circle()
-                    .fill(Color("Ready"))
+                    .fill(ThemeColor(.ready))
                     .frame(width: 7, height: 7)
             case .stopped:
                 Circle()
@@ -476,7 +476,7 @@ struct IPadKernelChipMenu: View {
     private var machine: String? { place.machineID.flatMap(AppModel.shared.machineName(_:)) }
 }
 
-/// Touch-friendly orange Run capsule group (`E-Touch.png` left): filled orange
+/// Touch-friendly accented Run capsule group (`E-Touch.png` left): filled
 /// `▶ Run` button (`AccentFill` / `OnAccent`), Run menu chevron, and Interrupt
 /// stop button joined in one capsule.
 struct IPadRunCapsule: View {
@@ -492,10 +492,10 @@ struct IPadRunCapsule: View {
                 Label("Run", systemImage: "play.fill")
                     .labelStyle(.titleAndIcon)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color("OnAccent"))
+                    .foregroundStyle(ThemeColor(.onAccent))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Color("AccentFill"), in: Capsule())
+                    .background(ThemeColor(.accentFill), in: Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Run Cell")

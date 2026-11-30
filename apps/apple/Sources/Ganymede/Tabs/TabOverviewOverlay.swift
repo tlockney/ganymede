@@ -12,12 +12,13 @@ struct TabOverviewOverlay: View {
     let dismiss: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
     @State private var query = ""
     @State private var highlightedID: UUID?
     @State private var columnCount = 3
     @FocusState private var searchFocused: Bool
 
-    private var palette: TabStripPalette { TabStripPalette(colorScheme: colorScheme) }
+    private var palette: TabStripPalette { TabStripPalette(colorScheme: colorScheme, theme: appTheme) }
 
     private var allItems: [TabOverviewItem] {
         controller.overviewItems
@@ -311,12 +312,12 @@ private struct TabOverviewCard: View {
                 if item.isDirty {
                     Text("Edited")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color("AccentFill"))
+                        .foregroundStyle(palette.accentFillColor)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
                             Capsule()
-                                .fill(Color("AccentFill").opacity(0.14))
+                                .fill(palette.accentFillColor.opacity(0.14))
                         )
                 }
             }
@@ -349,7 +350,7 @@ private struct TabOverviewCard: View {
     }
 
     private var borderColor: Color {
-        if isHighlighted { return Color("AccentFill") }
+        if isHighlighted { return palette.accentFillColor }
         if item.isSelected { return palette.topEdgeColor(for: descriptor.topEdgeTone) }
         return hovering ? Color.primary.opacity(0.24) : Color.primary.opacity(0.10)
     }
@@ -405,7 +406,7 @@ private struct TabOverviewCard: View {
                 .foregroundStyle(Color.orange)
         case .idle:
             Circle()
-                .fill(Color("Ready"))
+                .fill(palette.readyColor)
                 .frame(width: 7, height: 7)
         case .stopped:
             Circle()

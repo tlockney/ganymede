@@ -51,9 +51,10 @@ struct SidebarRGB: Equatable, Sendable {
     }
 }
 
-/// The Mac sidebar's tint, brand ink and caption colours (#896, #878), matching
-/// `SidebarTint.colorset` so tests can verify WCAG AA contrast (>= 4.5:1) in
-/// both appearances.
+/// The Mac sidebar's tint, brand ink and caption colours (#896, #878, #856),
+/// matching `SidebarTint.colorset` for the default Ganymede theme and reading
+/// every other theme from `public/themes/catalog.json` so tests verify WCAG AA
+/// contrast (>= 4.5:1) across all themes and appearances.
 enum SidebarPalette {
     /// Warm cream tint in light mode (#F3EFE6 at 75%), replacing the grey
     /// 14% navy wash while keeping glass refraction behind the panel.
@@ -71,56 +72,88 @@ enum SidebarPalette {
     static let lightCaption = SidebarRGB(red: 0.243137, green: 0.274510, blue: 0.388235)
     /// Cool slate (#B8BDD1) for dark-mode captions on navy glass and Inspector.
     static let darkCaption = SidebarRGB(red: 0.721569, green: 0.741176, blue: 0.819608)
-}
 
-/// Shared secondary-caption style across the sidebar's lists, empty states,
-/// tab capsule and project foot (#878), replacing scattered `.secondary` calls
-/// that fell below 4.5:1 in light mode.
-struct SidebarCaption: ShapeStyle {
-    func resolve(in environment: EnvironmentValues) -> Color {
-        environment.colorScheme == .dark
-            ? SidebarPalette.darkCaption.color
-            : SidebarPalette.lightCaption.color
+    static func tint(isDark: Bool, theme: CatalogTheme = AppTheme.currentThemeSnapshot) -> SidebarRGB {
+        theme.rgb(.sidebarTint, isDark: isDark)
+    }
+
+    static func ink(isDark: Bool, theme: CatalogTheme = AppTheme.currentThemeSnapshot) -> SidebarRGB {
+        theme.rgb(.sidebarInk, isDark: isDark)
+    }
+
+    static func brand(isDark: Bool, theme: CatalogTheme = AppTheme.currentThemeSnapshot) -> SidebarRGB {
+        theme.rgb(.sidebarBrand, isDark: isDark)
+    }
+
+    static func caption(isDark: Bool, theme: CatalogTheme = AppTheme.currentThemeSnapshot) -> SidebarRGB {
+        theme.rgb(.sidebarCaption, isDark: isDark)
     }
 }
 
-/// Brand wordmark ink ("Ganymede") in the sidebar header (#896): deep navy in
-/// light mode and moon cream in dark mode.
+/// Shared secondary-caption style across the sidebar's lists, empty states,
+/// tab capsule and project foot (#878, #856), resolving dynamically from the
+/// active theme so every theme stays >= 4.5:1 in both appearances.
+struct SidebarCaption: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        environment.appTheme.color(.sidebarCaption, for: environment.colorScheme)
+    }
+}
+
+/// Brand wordmark ink ("Ganymede") in the sidebar header (#896, #856).
 struct SidebarBrand: ShapeStyle {
     func resolve(in environment: EnvironmentValues) -> Color {
-        environment.colorScheme == .dark
-            ? SidebarPalette.darkBrand.color
-            : SidebarPalette.lightInk.color
+        environment.appTheme.color(.sidebarBrand, for: environment.colorScheme)
     }
 }
 
 /// Primary ink for non-selected sidebar chrome outside `List` selection
-/// highlights (#896): deep navy in light mode, system primary in dark mode.
+/// highlights (#896, #856).
 struct SidebarInk: ShapeStyle {
-    func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
-        environment.colorScheme == .dark
-            ? AnyShapeStyle(Color.primary)
-            : AnyShapeStyle(SidebarPalette.lightInk.color)
+    func resolve(in environment: EnvironmentValues) -> Color {
+        environment.appTheme.color(.sidebarInk, for: environment.colorScheme)
     }
 }
 
 #if os(macOS)
 /// Tints the enclosing `NSGlassEffectView` created by `NavigationSplitView`
-/// (#896) rather than painting an unclipped SwiftUI `.background(...)` over
+/// (#896, #856) rather than painting an unclipped SwiftUI `.background(...)` over
 /// `contentView`, so macOS 26 keeps its floating rounded inset corners and
 /// macOS 27 keeps its top scroll pocket unobstructed.
 struct SidebarGlassTint: NSViewRepresentable {
+    @Environment(\.appTheme) private var appTheme
+
     func makeNSView(context: Context) -> TintHostView {
         TintHostView()
     }
 
     func updateNSView(_ view: TintHostView, context: Context) {
-        view.applyTintIfNeeded()
+        view.applyTintIfNeeded(theme: appTheme)
     }
 
     final class TintHostView: NSView {
         private weak var tintedGlass: NSGlassEffectView?
         private var lastAppearance: NSAppearance.Name?
+        private var lastThemeID: String?
+        private var explicitTheme: CatalogTheme?
+        private var themeObserver: ThemeObserver?
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            themeObserver = observeAppTheme { [weak self] in
+                guard let self else { return }
+                self.explicitTheme = nil
+                self.applyTint(force: false)
+            }
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            themeObserver = observeAppTheme { [weak self] in
+                guard let self else { return }
+                self.explicitTheme = nil
+                self.applyTint(force: false)
+            }
+        }
 
         override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
@@ -147,7 +180,10 @@ struct SidebarGlassTint: NSViewRepresentable {
             applyTint(force: false)
         }
 
-        func applyTintIfNeeded() {
+        func applyTintIfNeeded(theme: CatalogTheme? = nil) {
+            if let theme {
+                explicitTheme = theme
+            }
             applyTint(force: false)
         }
 
@@ -161,27 +197,18 @@ struct SidebarGlassTint: NSViewRepresentable {
         private func applyTint(force: Bool) {
             guard let glass = enclosingGlassEffectView() else { return }
             let match = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
-            guard force || glass !== tintedGlass || match != lastAppearance else { return }
-            glass.tintColor = resolvedTint(for: match)
+            let theme = explicitTheme ?? AppTheme.currentThemeSnapshot
+            guard force || glass !== tintedGlass || match != lastAppearance || theme.id != lastThemeID else {
+                return
+            }
+            glass.tintColor = resolvedTint(for: match, theme: theme)
             tintedGlass = glass
             lastAppearance = match
+            lastThemeID = theme.id
         }
 
-        private func resolvedTint(for match: NSAppearance.Name?) -> NSColor {
-            if let catalog = NSColor(named: "SidebarTint") {
-                var resolved: NSColor?
-                effectiveAppearance.performAsCurrentDrawingAppearance {
-                    resolved = catalog.usingColorSpace(.sRGB)
-                }
-                if let resolved { return resolved }
-            }
-            let fallback = match == .darkAqua ? SidebarPalette.darkTint : SidebarPalette.lightTint
-            return NSColor(
-                srgbRed: fallback.red,
-                green: fallback.green,
-                blue: fallback.blue,
-                alpha: fallback.alpha
-            )
+        private func resolvedTint(for match: NSAppearance.Name?, theme: CatalogTheme) -> NSColor {
+            SidebarPalette.tint(isDark: match == .darkAqua, theme: theme).nsColor
         }
 
         private func enclosingGlassEffectView() -> NSGlassEffectView? {

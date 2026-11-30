@@ -28,7 +28,7 @@
    * --accent-soft; JupyterLab's light theme draws inactive ones grey at
    * half opacity (#799, src/styles/contrast.test.ts). A little darker
    * than --text-2 in light, which is 4.36:1 on --accent-soft. */
-  --prompt-color: rgba(60, 60, 67, 0.78);
+  --prompt-color: var(--meta-color);
   --jp-cell-inprompt-font-color: var(--prompt-color);
   --jp-cell-outprompt-font-color: var(--prompt-color);
   --jp-cell-prompt-not-active-font-color: var(--prompt-color);
@@ -52,24 +52,12 @@
   font-feature-settings: var(--code-font-features, normal);
 }
 
-@media (prefers-color-scheme: dark) {
-  .notebook-page {
-    --prompt-color: var(--text-2);
-  }
-}
-
 /* JupyterLab colors numbers and keywords the same green; numbers take
- * Xcode's colors instead, in cells and in the DuckDB console (#708). */
+ * the active theme's editor-number token instead, in cells and in the
+ * DuckDB console (#708, #856). */
 .notebook-page,
 .duck-console {
-  --jp-mirror-editor-number-color: #1c00cf;
-}
-
-@media (prefers-color-scheme: dark) {
-  .notebook-page,
-  .duck-console {
-    --jp-mirror-editor-number-color: #d9c97c;
-  }
+  --jp-mirror-editor-number-color: var(--editor-number);
 }
 
 /*

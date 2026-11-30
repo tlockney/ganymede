@@ -33,7 +33,7 @@ struct PlaceMenu: View {
                     ThisMacBadge()
                 }
                 Circle()
-                    .fill(reachability.isReachable(current) ? Color("Ready") : Color.red)
+                    .fill(reachability.isReachable(current) ? AnyShapeStyle(ThemeColor(.ready)) : AnyShapeStyle(Color.red))
                     .frame(width: 7, height: 7)
                     .accessibilityHidden(true)
                 Image(systemName: "chevron.down").font(.caption2)

@@ -1,17 +1,27 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_THEME_ID,
+  PAGE_TOKEN_CSS_VARS,
+  THEMES,
+  catalogTheme,
+  themePageVariables,
+  type CatalogTheme,
+  type Scheme,
+} from '../lib/app-theme';
 
 /*
- * Text contrast computed from the stylesheets themselves (#799): --on-accent
- * on the filled accent, the accent as text (links, insert and text buttons),
- * execution prompts, and text on the orange fill (#802), in light and
- * dark, each at WCAG AA's 4.5:1 for text. A change to a token, a color or
- * an opacity in these rules fails here. #845's review added the accent's
- * own contrast as a non-text indicator (3:1) and the text a fill on a
- * parent draws.
+ * Text contrast computed from the stylesheets and theme catalog (#799, #856):
+ * --on-accent on the filled accent, the accent as text (links, insert and
+ * text buttons), execution prompts, and text on the orange fill (#802), in
+ * light and dark across every built-in theme, each at WCAG AA's 4.5:1 for
+ * text. A change to a token, a color or an opacity in these rules fails here.
+ * #845's review added the accent's own contrast as a non-text indicator (3:1)
+ * and the text a fill on a parent draws.
  */
 
 const AA = 4.5;
+const AAA = 7.0;
 
 type Rule = { selector: string; media: string | null; decls: Map<string, string> };
 
@@ -56,28 +66,47 @@ const app = sheet('./app.css');
 const jupyter = sheet('./jupyter.css');
 
 const DARK = '@media (prefers-color-scheme: dark)';
-type Theme = 'light' | 'dark';
-const themes: Theme[] = ['light', 'dark'];
+const schemes: Scheme[] = ['light', 'dark'];
 
-const inTheme = (r: Rule, theme: Theme) =>
-  r.media === null || (theme === 'dark' && r.media === DARK);
+const isDarkSchemeRoot = (r: Rule) =>
+  r.media === null &&
+  (r.selector === ":root[data-scheme='dark']" || r.selector === ':root[data-scheme="dark"]');
 
-/** The custom properties `.notebook-page` sees: `:root`'s, then its own. */
-function variables(theme: Theme): Map<string, string> {
+const isMediaDarkFallbackRoot = (r: Rule) =>
+  r.media === DARK && r.selector === ':root:not([data-scheme])';
+
+const inScheme = (r: Rule, scheme: Scheme) =>
+  r.media === null || (scheme === 'dark' && r.media === DARK);
+
+/** The stylesheet's default custom properties `.notebook-page` sees (`ganymede`). */
+function stylesheetVariables(scheme: Scheme): Map<string, string> {
   const vars = new Map<string, string>();
-  const take = (rules: Rule[], selector: string) => {
+  const take = (rules: Rule[], match: (r: Rule) => boolean) => {
     for (const r of rules) {
-      if (r.selector !== selector || !inTheme(r, theme)) continue;
+      if (!match(r)) continue;
       for (const [k, v] of r.decls) if (k.startsWith('--')) vars.set(k, v);
     }
   };
-  // Light first, then the dark overrides, as the cascade applies them.
-  const ordered = (rules: Rule[]) => [
-    ...rules.filter(r => r.media === null),
-    ...rules.filter(r => r.media !== null),
+  take(app, r => r.media === null && r.selector === ':root');
+  if (scheme === 'dark') {
+    take(app, isDarkSchemeRoot);
+  }
+  const orderedJupyter = [
+    ...jupyter.filter(r => r.media === null),
+    ...jupyter.filter(r => r.media !== null),
   ];
-  take(ordered(app), ':root');
-  take(ordered(jupyter), '.notebook-page');
+  take(orderedJupyter, r => r.selector === '.notebook-page' && inScheme(r, scheme));
+  return vars;
+}
+
+/** The custom properties `.notebook-page` sees for a catalog theme and scheme. */
+function variables(scheme: Scheme, theme?: CatalogTheme): Map<string, string> {
+  const vars = stylesheetVariables(scheme);
+  if (theme) {
+    for (const [cssVar, value] of Object.entries(themePageVariables(theme.id, scheme))) {
+      vars.set(cssVar, value);
+    }
+  }
   return vars;
 }
 
@@ -85,7 +114,7 @@ function resolve(value: string, vars: Map<string, string>): string {
   for (let n = 0; n < 20; n++) {
     const m = /^var\((--[\w-]+)\s*(?:,\s*(.+))?\)$/.exec(value.trim());
     if (!m) return value.trim();
-    const next = vars.get(m[1]) ?? m[2];
+    const next = vars.get(m[1]!) ?? m[2];
     if (next === undefined) throw new Error(`undefined ${m[1]}`);
     value = next;
   }
@@ -97,12 +126,12 @@ type RGBA = [number, number, number, number];
 function color(value: string): RGBA {
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value);
   if (hex) {
-    const h = hex[1].length === 3 ? [...hex[1]].map(c => c + c).join('') : hex[1];
+    const h = hex[1]!.length === 3 ? [...hex[1]!].map(c => c + c).join('') : hex[1]!;
     return [0, 2, 4].map(k => parseInt(h.slice(k, k + 2), 16)).concat(1) as RGBA;
   }
   const fn = /^rgba?\(([^)]+)\)$/.exec(value);
   if (fn) {
-    const [r, g, b, a = '1'] = fn[1].split(/[\s,/]+/).filter(Boolean);
+    const [r, g, b, a = '1'] = fn[1]!.split(/[\s,/]+/).filter(Boolean);
     return [Number(r), Number(g), Number(b), Number(a)];
   }
   if (value === 'white') return [255, 255, 255, 1];
@@ -112,7 +141,7 @@ function color(value: string): RGBA {
 /** `fg` at `alpha` (its own alpha times any opacity) over an opaque `bg`. */
 function over(fg: RGBA, bg: RGBA, opacity = 1): RGBA {
   const a = fg[3] * opacity;
-  return [0, 1, 2].map(k => fg[k] * a + bg[k] * (1 - a)).concat(1) as RGBA;
+  return [0, 1, 2].map(k => fg[k]! * a + bg[k]! * (1 - a)).concat(1) as RGBA;
 }
 
 function luminance([r, g, b]: RGBA): number {
@@ -128,13 +157,13 @@ function contrast(a: RGBA, b: RGBA): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-/** A rule's declaration in a theme, the dark block overriding. */
-function decl(rules: Rule[], selector: string, prop: string, theme: Theme): string | undefined {
+/** A rule's declaration in a scheme, the dark block overriding. */
+function decl(rules: Rule[], selector: string, prop: string, scheme: Scheme): string | undefined {
   let value: string | undefined;
   for (const r of rules) {
     if (r.selector === selector && r.media === null && r.decls.has(prop)) value = r.decls.get(prop);
   }
-  if (theme === 'dark') {
+  if (scheme === 'dark') {
     for (const r of rules) {
       if (r.selector === selector && r.media === DARK && r.decls.has(prop)) {
         value = r.decls.get(prop);
@@ -147,7 +176,14 @@ function decl(rules: Rule[], selector: string, prop: string, theme: Theme): stri
 const opacity = (v: string | undefined, vars: Map<string, string>) =>
   v === undefined ? 1 : Number(resolve(v, vars));
 
-describe('text contrast (#799)', () => {
+function expectSameColor(actual: RGBA, expected: RGBA, label: string): void {
+  expect(actual[0], `${label} red`).toBeCloseTo(expected[0], 1);
+  expect(actual[1], `${label} green`).toBeCloseTo(expected[1], 1);
+  expect(actual[2], `${label} blue`).toBeCloseTo(expected[2], 1);
+  expect(actual[3], `${label} alpha`).toBeCloseTo(expected[3], 3);
+}
+
+describe('text contrast (#799, #856)', () => {
   // Every rule that puts --on-accent text on an accent fill: the primary
   // buttons, notice actions, highlighted menu and palette rows, the
   // keyboard bar's primary key, the journal's follow button.
@@ -179,9 +215,9 @@ describe('text contrast (#799)', () => {
     ['.run-menu-button', '.run-group'],
     ['.palette-item.active .palette-keys', '.palette-item.active'],
   ];
-  const backgroundOf = (selector: string, theme: Theme) =>
-    decl([...app, ...jupyter], selector, 'background', theme) ??
-    decl([...app, ...jupyter], selector, 'background-color', theme);
+  const backgroundOf = (selector: string, scheme: Scheme) =>
+    decl([...app, ...jupyter], selector, 'background', scheme) ??
+    decl([...app, ...jupyter], selector, 'background-color', scheme);
 
   it('uses plain --accent as a text color only on icons', () => {
     const plain = accentText
@@ -211,123 +247,171 @@ describe('text contrast (#799)', () => {
     expect(whiteOnAccent.map(r => r.selector)).toEqual([]);
     // The rules that read a parent's fill, which the filter above misses.
     for (const [child, parent] of FILLED_BY_PARENT) {
-      for (const theme of themes) {
-        expect(backgroundOf(parent, theme), `${parent} in ${theme}`).toMatch(/^var\(--accent/);
-        const text = decl([...app, ...jupyter], child, 'color', theme);
-        expect(text, `${child} in ${theme}`).toBeDefined();
-        expect(WHITE.test(text!), `${child} in ${theme}`).toBe(false);
+      for (const scheme of schemes) {
+        expect(backgroundOf(parent, scheme), `${parent} in ${scheme}`).toMatch(/^var\(--accent/);
+        const text = decl([...app, ...jupyter], child, 'color', scheme);
+        expect(text, `${child} in ${scheme}`).toBeDefined();
+        expect(WHITE.test(text!), `${child} in ${scheme}`).toBe(false);
       }
     }
   });
 
-  for (const theme of themes) {
-    it(`the accent as an indicator reads at 3:1 on the page and sidebar in ${theme}`, () => {
-      // Focus rings, the drop line, the active-cell bar and the sidebar's
-      // source tint are non-text: 3:1, not 4.5:1 (#845 review).
-      const vars = variables(theme);
-      const accent = color(resolve('var(--accent)', vars));
-      for (const bg of ['var(--window-bg)', 'var(--sidebar-solid)', 'var(--cell-bg)']) {
-        const ratio = contrast(accent, color(resolve(bg, vars)));
-        expect(ratio, `${bg} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(3);
-      }
-    });
+  it('keeps the stylesheet defaults in lockstep with catalog.json ganymede and zero-JS dark fallback (#856)', () => {
+    const darkAttrRule = app.find(isDarkSchemeRoot);
+    const darkMediaRule = app.find(isMediaDarkFallbackRoot);
+    expect(darkAttrRule).toBeDefined();
+    expect(darkMediaRule).toBeDefined();
+    const darkAttrVars = [...darkAttrRule!.decls].filter(([k]) => k.startsWith('--'));
+    const darkMediaVars = [...darkMediaRule!.decls].filter(([k]) => k.startsWith('--'));
+    expect(darkMediaVars).toEqual(darkAttrVars);
 
-    it(`text on a parent's accent fill reads at ${AA}:1 in ${theme}`, () => {
-      const vars = variables(theme);
-      for (const [child, parent] of FILLED_BY_PARENT) {
-        const fill = color(resolve(backgroundOf(parent, theme)!, vars));
-        expect(fill[3], parent).toBe(1);
-        const text = color(resolve(decl([...app, ...jupyter], child, 'color', theme)!, vars));
-        const opacityOf = opacity(decl([...app, ...jupyter], child, 'opacity', theme), vars);
-        const shown = over(text, fill, opacityOf);
-        const ratio = contrast(shown, fill);
-        expect(ratio, `${child} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
+    const ganymede = catalogTheme(DEFAULT_THEME_ID)!;
+    expect(ganymede).toBeDefined();
+    for (const scheme of schemes) {
+      const cssVars = stylesheetVariables(scheme);
+      const catalogVars = themePageVariables(ganymede.id, scheme);
+      for (const [, cssVar] of PAGE_TOKEN_CSS_VARS) {
+        const cssResolved = resolve(cssVars.get(cssVar)!, cssVars);
+        expect(cssResolved, `ganymede ${scheme} ${cssVar}`).toBe(catalogVars[cssVar]);
       }
-    });
-  }
+    }
+  });
 
-  for (const theme of themes) {
-    it(`--on-accent on every accent fill reads at ${AA}:1 in ${theme}`, () => {
-      const vars = variables(theme);
-      const text = color(resolve('var(--on-accent)', vars));
-      for (const r of filled) {
-        const bg = color(resolve(fillOf(r)!, vars));
-        expect(bg[3], r.selector).toBe(1);
-        const ratio = contrast(text, bg);
-        expect(ratio, `${r.selector} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
-      }
-    });
+  for (const theme of THEMES) {
+    describe(`theme ${theme.id}`, () => {
+      for (const scheme of schemes) {
+        it(`the accent as an indicator reads at 3:1 on the page and sidebar in ${scheme}`, () => {
+          // Focus rings, the drop line, the active-cell bar and the sidebar's
+          // source tint are non-text: 3:1, not 4.5:1 (#845 review).
+          const vars = variables(scheme, theme);
+          const accent = color(resolve('var(--accent)', vars));
+          for (const bg of ['var(--window-bg)', 'var(--sidebar-solid)', 'var(--cell-bg)']) {
+            const ratio = contrast(accent, color(resolve(bg, vars)));
+            expect(ratio, `${theme.id} ${scheme} ${bg} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(
+              3,
+            );
+          }
+        });
 
-    it(`the accent as text reads at ${AA}:1 in ${theme}`, () => {
-      const vars = variables(theme);
-      const page = color(resolve('var(--window-bg)', vars));
-      const cell = over(color(resolve('var(--cell-bg)', vars)), page);
-      for (const r of accentText) {
-        if (ICONS.includes(r.selector)) continue;
-        const own = fillOf(r);
-        const bg = own ? over(color(resolve(own, vars)), page) : page;
-        // The text color as this theme draws it: a dark-only override counts.
-        const text = color(resolve(decl([...app, ...jupyter], r.selector, 'color', theme)!, vars));
-        const ratio = contrast(over(text, bg), bg);
-        expect(ratio, `${r.selector} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
-      }
-      // Links: rendered Markdown on the page, live Markdown on a cell.
-      for (const bg of [page, cell]) {
-        for (const v of ['var(--jp-content-link-color)', 'var(--accent-text)']) {
-          const ratio = contrast(over(color(resolve(v, vars)), bg), bg);
-          expect(ratio, `${v} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
-        }
-      }
-      // Toolbar eyebrow sits on translucent --toolbar-bg over --window-bg (#897).
-      const bar = over(color(resolve('var(--toolbar-bg)', vars)), page);
-      const eyebrow = color(resolve(decl(app, '.title-eyebrow', 'color', theme)!, vars));
-      const eyebrowRatio = contrast(over(eyebrow, bar), bar);
-      expect(
-        eyebrowRatio,
-        `.title-eyebrow on toolbar ${eyebrowRatio.toFixed(2)}`,
-      ).toBeGreaterThanOrEqual(AA);
-    });
+        it(`text on a parent's accent fill reads at ${AA}:1 in ${scheme}`, () => {
+          const vars = variables(scheme, theme);
+          for (const [child, parent] of FILLED_BY_PARENT) {
+            const fill = color(resolve(backgroundOf(parent, scheme)!, vars));
+            expect(fill[3], parent).toBe(1);
+            const text = color(resolve(decl([...app, ...jupyter], child, 'color', scheme)!, vars));
+            const opacityOf = opacity(decl([...app, ...jupyter], child, 'opacity', scheme), vars);
+            const shown = over(text, fill, opacityOf);
+            const ratio = contrast(shown, fill);
+            expect(
+              ratio,
+              `${theme.id} ${scheme} ${child} ${ratio.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+        });
 
-    it(`execution prompts read at ${AA}:1 in ${theme}, active, inactive or selected`, () => {
-      const vars = variables(theme);
-      const page = color(resolve('var(--window-bg)', vars));
-      // JupyterLab fills selected cells with this in command mode.
-      const selected = over(color(resolve('var(--jp-notebook-multiselected-color)', vars)), page);
-      const prompts = ['.notebook-page .jp-InputPrompt', '.notebook-page .jp-OutputPrompt'];
-      for (const [bg, selector] of [page, selected].flatMap(bg =>
-        prompts.map(s => [bg, s] as const),
-      )) {
-        const own = opacity(decl(jupyter, selector, 'opacity', theme), vars);
-        const cases = [
-          ['--jp-cell-inprompt-font-color', '--jp-cell-prompt-opacity'],
-          ['--jp-cell-outprompt-font-color', '--jp-cell-prompt-opacity'],
-          ['--jp-cell-prompt-not-active-font-color', '--jp-cell-prompt-not-active-opacity'],
-        ];
-        for (const [fg, alpha] of cases) {
-          // JupyterLab's own values if the shell stopped setting them
-          // would fail here: they are not in `vars`.
-          const text = color(resolve(`var(${fg})`, vars));
-          const ratio = contrast(over(text, bg, own * opacity(`var(${alpha})`, vars)), bg);
-          expect(ratio, `${selector} ${fg} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
-        }
-      }
-    });
+        it(`--on-accent on every accent fill reads at ${AA}:1 in ${scheme}`, () => {
+          const vars = variables(scheme, theme);
+          const text = color(resolve('var(--on-accent)', vars));
+          for (const r of filled) {
+            const bg = color(resolve(fillOf(r)!, vars));
+            expect(bg[3], r.selector).toBe(1);
+            const ratio = contrast(text, bg);
+            expect(
+              ratio,
+              `${theme.id} ${scheme} ${r.selector} ${ratio.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+        });
 
-    it(`the insert buttons' text reads at ${AA}:1 in ${theme}, while quiet`, () => {
-      const vars = variables(theme);
-      const page = color(resolve('var(--window-bg)', vars));
-      const button = '.touch-ui .notebook-page .gn-add-button';
-      const quiet = opacity(
-        decl(jupyter, '.touch-ui .notebook-page .gn-add-cell', 'opacity', theme),
-        vars,
-      );
-      const fill = over(color(resolve(decl(jupyter, button, 'background', theme)!, vars)), page);
-      const text = color(resolve(decl(jupyter, button, 'color', theme)!, vars));
-      // The row's opacity fades the button's fill and its text together.
-      const shownFill = over(fill, page, quiet);
-      const shownText = over(over(text, fill), page, quiet);
-      const ratio = contrast(shownText, shownFill);
-      expect(ratio, ratio.toFixed(2)).toBeGreaterThanOrEqual(AA);
+        it(`the accent as text reads at ${AA}:1 in ${scheme}`, () => {
+          const vars = variables(scheme, theme);
+          const page = color(resolve('var(--window-bg)', vars));
+          const cell = over(color(resolve('var(--cell-bg)', vars)), page);
+          for (const r of accentText) {
+            if (ICONS.includes(r.selector)) continue;
+            const own = fillOf(r);
+            const bg = own ? over(color(resolve(own, vars)), page) : page;
+            // The text color as this scheme draws it: a dark-only override counts.
+            const text = color(
+              resolve(decl([...app, ...jupyter], r.selector, 'color', scheme)!, vars),
+            );
+            const ratio = contrast(over(text, bg), bg);
+            expect(
+              ratio,
+              `${theme.id} ${scheme} ${r.selector} ${ratio.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+          // Links: rendered Markdown on the page, live Markdown on a cell.
+          for (const bg of [page, cell]) {
+            for (const v of ['var(--jp-content-link-color)', 'var(--accent-text)']) {
+              const ratio = contrast(over(color(resolve(v, vars)), bg), bg);
+              expect(
+                ratio,
+                `${theme.id} ${scheme} ${v} ${ratio.toFixed(2)}`,
+              ).toBeGreaterThanOrEqual(AA);
+            }
+          }
+          // Toolbar eyebrow sits on translucent --toolbar-bg over --window-bg (#897).
+          const bar = over(color(resolve('var(--toolbar-bg)', vars)), page);
+          const eyebrow = color(resolve(decl(app, '.title-eyebrow', 'color', scheme)!, vars));
+          const eyebrowRatio = contrast(over(eyebrow, bar), bar);
+          expect(
+            eyebrowRatio,
+            `${theme.id} ${scheme} .title-eyebrow on toolbar ${eyebrowRatio.toFixed(2)}`,
+          ).toBeGreaterThanOrEqual(AA);
+        });
+
+        it(`execution prompts read at ${AA}:1 in ${scheme}, active, inactive or selected`, () => {
+          const vars = variables(scheme, theme);
+          const page = color(resolve('var(--window-bg)', vars));
+          // JupyterLab fills selected cells with this in command mode.
+          const selected = over(
+            color(resolve('var(--jp-notebook-multiselected-color)', vars)),
+            page,
+          );
+          const prompts = ['.notebook-page .jp-InputPrompt', '.notebook-page .jp-OutputPrompt'];
+          for (const [bg, selector] of [page, selected].flatMap(bg =>
+            prompts.map(s => [bg, s] as const),
+          )) {
+            const own = opacity(decl(jupyter, selector, 'opacity', scheme), vars);
+            const cases = [
+              ['--jp-cell-inprompt-font-color', '--jp-cell-prompt-opacity'],
+              ['--jp-cell-outprompt-font-color', '--jp-cell-prompt-opacity'],
+              ['--jp-cell-prompt-not-active-font-color', '--jp-cell-prompt-not-active-opacity'],
+            ];
+            for (const [fg, alpha] of cases) {
+              // JupyterLab's own values if the shell stopped setting them
+              // would fail here: they are not in `vars`.
+              const text = color(resolve(`var(${fg})`, vars));
+              const ratio = contrast(over(text, bg, own * opacity(`var(${alpha})`, vars)), bg);
+              expect(
+                ratio,
+                `${theme.id} ${scheme} ${selector} ${fg} ${ratio.toFixed(2)}`,
+              ).toBeGreaterThanOrEqual(AA);
+            }
+          }
+        });
+
+        it(`the insert buttons' text reads at ${AA}:1 in ${scheme}, while quiet`, () => {
+          const vars = variables(scheme, theme);
+          const page = color(resolve('var(--window-bg)', vars));
+          const button = '.touch-ui .notebook-page .gn-add-button';
+          const quiet = opacity(
+            decl(jupyter, '.touch-ui .notebook-page .gn-add-cell', 'opacity', scheme),
+            vars,
+          );
+          const fill = over(
+            color(resolve(decl(jupyter, button, 'background', scheme)!, vars)),
+            page,
+          );
+          const text = color(resolve(decl(jupyter, button, 'color', scheme)!, vars));
+          // The row's opacity fades the button's fill and its text together.
+          const shownFill = over(fill, page, quiet);
+          const shownText = over(over(text, fill), page, quiet);
+          const ratio = contrast(shownText, shownFill);
+          expect(ratio, `${theme.id} ${scheme} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
+        });
+      }
     });
   }
 
@@ -341,18 +425,24 @@ describe('text contrast (#799)', () => {
     expect(onOrange.map(r => r.selector)).toContain('.machine-banner');
   });
 
-  for (const theme of themes) {
-    it(`text on the orange fill reads at ${AA}:1 in ${theme} (#802)`, () => {
-      const vars = variables(theme);
-      for (const r of onOrange) {
-        const bg = color(resolve(fillOf(r)!, vars));
-        expect(bg[3], r.selector).toBe(1);
-        // The text color as this theme draws it: a dark-only override counts.
-        const text = color(resolve(decl([...app, ...jupyter], r.selector, 'color', theme)!, vars));
-        const ratio = contrast(over(text, bg), bg);
-        expect(ratio, `${r.selector} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
-      }
-    });
+  for (const theme of THEMES) {
+    for (const scheme of schemes) {
+      it(`text on the orange fill reads at ${AA}:1 for ${theme.id} in ${scheme} (#802)`, () => {
+        const vars = variables(scheme, theme);
+        for (const r of onOrange) {
+          const bg = color(resolve(fillOf(r)!, vars));
+          expect(bg[3], r.selector).toBe(1);
+          const text = color(
+            resolve(decl([...app, ...jupyter], r.selector, 'color', scheme)!, vars),
+          );
+          const ratio = contrast(over(text, bg), bg);
+          expect(
+            ratio,
+            `${theme.id} ${scheme} ${r.selector} ${ratio.toFixed(2)}`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+      });
+    }
   }
 
   it('fails the colors the issue measured', () => {
@@ -373,13 +463,11 @@ describe('text contrast (#799)', () => {
   });
 });
 
-describe('secondary metadata text (#814)', () => {
+describe('secondary metadata text and native palettes (#814, #856)', () => {
   // The status line in the toolbar (Toolbar.tsx), a cell's meta line
   // (cell-controls.ts), the meta line under a cell's outputs and the run
   // gutter's count and time (#852): --meta-color, as strong as the prompts
-  // (#799). The --text-2 they used before fails here in light: 4.36:1 on a
-  // selected cell's --accent-soft and 4.47:1 on the status line's hover
-  // fill.
+  // (#799).
   const status = '.status-line';
   const metaLines = [
     '.touch-ui .notebook-page .gn-cell-meta',
@@ -387,72 +475,181 @@ describe('secondary metadata text (#814)', () => {
     ':root:not(.touch-ui) .notebook-page .gn-cell-gutter',
   ];
 
-  for (const theme of themes) {
-    it(`the status line reads at ${AA}:1 in ${theme}, still and on hover`, () => {
-      const vars = variables(theme);
-      const page = color(resolve('var(--window-bg)', vars));
-      const bar = over(color(resolve('var(--toolbar-bg)', vars)), page);
-      const text = color(resolve(decl(app, status, 'color', theme)!, vars));
-      const ratio = contrast(over(text, bar), bar);
-      expect(ratio, ratio.toFixed(2)).toBeGreaterThanOrEqual(AA);
-      // The toolbar is translucent, and the line's hover fill sits on it.
-      const hover = over(
-        color(resolve(decl(app, '.status-line:hover', 'background', theme)!, vars)),
-        bar,
-      );
-      const onHover = contrast(over(text, hover), hover);
-      expect(onHover, onHover.toFixed(2)).toBeGreaterThanOrEqual(AA);
-    });
+  for (const theme of THEMES) {
+    describe(`theme ${theme.id}`, () => {
+      for (const scheme of schemes) {
+        it(`the status line reads at ${AA}:1 in ${scheme}, still and on hover`, () => {
+          const vars = variables(scheme, theme);
+          const page = color(resolve('var(--window-bg)', vars));
+          const bar = over(color(resolve('var(--toolbar-bg)', vars)), page);
+          const text = color(resolve(decl(app, status, 'color', scheme)!, vars));
+          const ratio = contrast(over(text, bar), bar);
+          expect(ratio, `${theme.id} ${scheme} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
+          // The toolbar is translucent, and the line's hover fill sits on it.
+          const hover = over(
+            color(resolve(decl(app, '.status-line:hover', 'background', scheme)!, vars)),
+            bar,
+          );
+          const onHover = contrast(over(text, hover), hover);
+          expect(onHover, `${theme.id} ${scheme} ${onHover.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
+        });
 
-    it(`the cell’s meta text reads at ${AA}:1 in ${theme}, on the card and selected`, () => {
-      const vars = variables(theme);
-      const page = color(resolve('var(--window-bg)', vars));
-      // A cell is a card now (#852); a selected one still takes JupyterLab's
-      // multiselect fill, which a multiselect of one draws too.
-      const card = over(color(resolve('var(--cell-bg)', vars)), page);
-      const selected = over(color(resolve('var(--jp-notebook-multiselected-color)', vars)), card);
-      const outputWell = over(color(resolve('var(--cell-output-bg)', vars)), page);
-      for (const selector of metaLines) {
-        const text = color(resolve(decl(jupyter, selector, 'color', theme)!, vars));
-        const surfaces =
-          selector === '.notebook-page .gn-output-meta'
-            ? [card, selected, outputWell]
-            : [card, selected];
-        for (const bg of surfaces) {
-          const ratio = contrast(over(text, bg), bg);
-          expect(ratio, `${selector} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
-        }
-      }
-    });
+        it(`the cell’s meta text reads at ${AA}:1 in ${scheme}, on the card and selected`, () => {
+          const vars = variables(scheme, theme);
+          const page = color(resolve('var(--window-bg)', vars));
+          // A cell is a card now (#852); a selected one still takes JupyterLab's
+          // multiselect fill, which a multiselect of one draws too.
+          const card = over(color(resolve('var(--cell-bg)', vars)), page);
+          const selected = over(
+            color(resolve('var(--jp-notebook-multiselected-color)', vars)),
+            card,
+          );
+          const outputWell = over(color(resolve('var(--cell-output-bg)', vars)), page);
+          for (const selector of metaLines) {
+            const text = color(resolve(decl(jupyter, selector, 'color', scheme)!, vars));
+            const surfaces =
+              selector === '.notebook-page .gn-output-meta'
+                ? [card, selected, outputWell]
+                : [card, selected];
+            for (const bg of surfaces) {
+              const ratio = contrast(over(text, bg), bg);
+              expect(
+                ratio,
+                `${theme.id} ${scheme} ${selector} ${ratio.toFixed(2)}`,
+              ).toBeGreaterThanOrEqual(AA);
+            }
+          }
+        });
 
-    it(`the recessed output well is distinct from the cell card and reads at ${AA}:1 in ${theme} (#960)`, () => {
-      const vars = variables(theme);
-      const page = color(resolve('var(--window-bg)', vars));
-      const card = over(color(resolve('var(--cell-bg)', vars)), page);
-      const well = over(color(resolve('var(--cell-output-bg)', vars)), page);
-      expect(well).not.toEqual(card);
-      const errorSurface = over(
-        color(resolve('var(--jp-rendermime-error-background)', vars)),
-        well,
-      );
-      for (const [label, fgVar, bg] of [
-        ['--text on output well', 'var(--text)', well],
-        ['--meta-color on output well', 'var(--meta-color)', well],
-        ['--accent-text on output well', 'var(--accent-text)', well],
-        ['--text on error bar in output well', 'var(--text)', errorSurface],
-      ] as const) {
-        const fg = color(resolve(fgVar, vars));
-        const ratio = contrast(over(fg, bg), bg);
-        expect(ratio, `${label} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
+        it(`the recessed output well is distinct from the cell card and reads at ${AA}:1 in ${scheme} (#960)`, () => {
+          const vars = variables(scheme, theme);
+          const page = color(resolve('var(--window-bg)', vars));
+          const card = over(color(resolve('var(--cell-bg)', vars)), page);
+          const well = over(color(resolve('var(--cell-output-bg)', vars)), page);
+          expect(well).not.toEqual(card);
+          const errorSurface = over(
+            color(resolve('var(--jp-rendermime-error-background)', vars)),
+            well,
+          );
+          for (const [label, fgVar, bg] of [
+            ['--text on output well', 'var(--text)', well],
+            ['--meta-color on output well', 'var(--meta-color)', well],
+            ['--accent-text on output well', 'var(--accent-text)', well],
+            ['--text on error bar in output well', 'var(--text)', errorSurface],
+          ] as const) {
+            const fg = color(resolve(fgVar, vars));
+            const ratio = contrast(over(fg, bg), bg);
+            expect(
+              ratio,
+              `${theme.id} ${scheme} ${label} ${ratio.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+        });
+
+        it(`headings use the theme heading token and read at ${AA}:1 in ${scheme} (#897, #856)`, () => {
+          const vars = variables(scheme, theme);
+          const page = color(resolve('var(--window-bg)', vars));
+          const cell = over(color(resolve('var(--cell-bg)', vars)), page);
+          const expectedHex = theme[scheme].page.heading;
+          const heading = color(resolve('var(--heading)', vars));
+          expect(heading).toEqual(color(expectedHex));
+          if (theme.id === DEFAULT_THEME_ID) {
+            expect(expectedHex).toBe(scheme === 'dark' ? '#f4e9d8' : '#1d1d1f');
+          }
+          for (const [rules, selector] of [
+            [app, '.journal-title'],
+            [app, '.journal-rendered .jp-RenderedMarkdown h1'],
+            [jupyter, '.notebook-page .jp-MarkdownOutput h1'],
+            [jupyter, '.notebook-page .jp-MarkdownOutput h2'],
+            [jupyter, '.notebook-page .jp-MarkdownOutput h3'],
+            [jupyter, '.notebook-page .cm-md-live .cm-md-h'],
+          ] as const) {
+            const value = decl(rules, selector, 'color', scheme);
+            expect(value, `${selector} in ${scheme}`).toBe('var(--heading)');
+            const fg = color(resolve(value!, vars));
+            for (const bg of [page, cell]) {
+              const ratio = contrast(over(fg, bg), bg);
+              expect(
+                ratio,
+                `${theme.id} ${scheme} ${selector} ${ratio.toFixed(2)}`,
+              ).toBeGreaterThanOrEqual(AA);
+            }
+          }
+        });
+
+        it(`native chrome tokens meet WCAG AA/AAA contrast in ${scheme} (#856)`, () => {
+          const p = theme[scheme].page;
+          const c = theme[scheme].chrome;
+          const win = color(p.windowBg);
+          const tint = color(c.sidebarTint);
+          expect(tint[3], `${theme.id} ${scheme} sidebarTint alpha`).toBeGreaterThan(0);
+          expect(tint[3], `${theme.id} ${scheme} sidebarTint alpha`).toBeLessThan(1);
+
+          // Toolbar & status bar
+          expect(contrast(color(p.onAccent), color(p.accentFill))).toBeGreaterThanOrEqual(AA);
+          expect(contrast(color(c.titleText), win)).toBeGreaterThanOrEqual(AA);
+          expect(contrast(over(color(c.statusBarText), win), win)).toBeGreaterThanOrEqual(AA);
+
+          // Sidebar glass captions & brand/ink AAA
+          const caption = color(c.sidebarCaption);
+          const ink = color(c.sidebarInk);
+          const brand = color(c.sidebarBrand);
+          if (scheme === 'light') {
+            const backdrops: [string, RGBA][] = [
+              ['white', color('#ffffff')],
+              ['windowBg', win],
+              ['system light glass', color('#ececee')],
+              ['mid-grey', color('#808080')],
+              ['dark desktop', color('#1e1e1e')],
+            ];
+            for (const [label, backdrop] of backdrops) {
+              const bg = over(tint, backdrop);
+              expect(
+                contrast(caption, bg),
+                `${theme.id} light caption over ${label}`,
+              ).toBeGreaterThanOrEqual(AA);
+            }
+            const defaultSurface = over(tint, color('#ececee'));
+            expect(contrast(ink, defaultSurface)).toBeGreaterThanOrEqual(AAA);
+            expect(contrast(brand, defaultSurface)).toBeGreaterThanOrEqual(AAA);
+          } else {
+            const backdrops: [string, RGBA][] = [
+              ['windowBg', win],
+              ['system dark glass', color('#28282a')],
+              ['black', color('#000000')],
+            ];
+            for (const [label, backdrop] of backdrops) {
+              const bg = over(tint, backdrop);
+              expect(
+                contrast(caption, bg),
+                `${theme.id} dark caption over ${label}`,
+              ).toBeGreaterThanOrEqual(AA);
+            }
+            const defaultSurface = over(tint, win);
+            expect(contrast(brand, defaultSurface)).toBeGreaterThanOrEqual(AAA);
+            expect(contrast(ink, defaultSurface)).toBeGreaterThanOrEqual(AAA);
+          }
+
+          // iPad inline outline highlight
+          const ipadSurface = over(tint, win);
+          expect(contrast(color(c.ipadCurrentOutline), ipadSurface)).toBeGreaterThanOrEqual(AA);
+
+          // iPhone header gradient endpoints
+          for (const endpoint of [color(c.phoneHeaderLeading), color(c.phoneHeaderTrailing)]) {
+            expect(contrast(color(c.phoneHeaderTitle), endpoint)).toBeGreaterThanOrEqual(AA);
+            expect(contrast(color(c.phoneHeaderSubtitle), endpoint)).toBeGreaterThanOrEqual(AA);
+          }
+          expect(contrast(caption, win)).toBeGreaterThanOrEqual(AA);
+        });
       }
     });
   }
 
   /*
-   * The Mac toolbar's colours (#892) are colorsets in the app's asset
-   * catalog, not the stylesheets: the Run button's fill and the text on
-   * it, and the title on the window's surface. They read at AA in both
-   * appearances too, so a change to a colorset fails here.
+   * The Mac and iOS asset-catalog colours (#892, #913) stay as compile-time
+   * fallbacks for the default `ganymede` theme. Verify exact parity between
+   * `Assets.xcassets/*.colorset` and `catalog.json["ganymede"]`, plus AA
+   * contrast on every colorset pair.
    */
   type ColorSet = {
     colors?: {
@@ -460,7 +657,7 @@ describe('secondary metadata text (#814)', () => {
       color?: { components?: Record<string, string> };
     }[];
   };
-  function colorset(name: string, theme: Theme, platform: 'macOS' | 'iOS' = 'macOS'): RGBA {
+  function colorset(name: string, scheme: Scheme, platform: 'macOS' | 'iOS' = 'macOS'): RGBA {
     const file = new URL(
       `apple/Resources/${platform}/Assets.xcassets/${name}.colorset/Contents.json`,
       // Vitest runs from the repository root, and `import.meta.url` is not
@@ -472,9 +669,9 @@ describe('secondary metadata text (#814)', () => {
       e.appearances?.some(a => a.appearance === 'luminosity' && a.value === 'dark'),
     );
     const light = entries.find(e => !e.appearances?.length);
-    const pick = (theme === 'dark' ? dark : light) ?? light;
+    const pick = (scheme === 'dark' ? dark : light) ?? light;
     const c = pick?.color?.components;
-    if (!c) throw new Error(`no ${theme} colour in ${name}.colorset`);
+    if (!c) throw new Error(`no ${scheme} colour in ${name}.colorset`);
     // Asset catalogs write a component three ways: "0.5" (0–1), "0xF9"
     // (0–255 hexadecimal, as Xcode 15 writes them) and "128" (0–255
     // decimal). Read all three, and refuse anything above 255 rather than
@@ -482,138 +679,145 @@ describe('secondary metadata text (#814)', () => {
     // ("1.000" is full); one without is 0–255 ("1" is nearly black).
     const component = (key: string) => {
       const raw = c[key];
-      if (raw === undefined) throw new Error(`no ${key} in ${name}.colorset's ${theme} colour`);
+      if (raw === undefined) throw new Error(`no ${key} in ${name}.colorset's ${scheme} colour`);
       const value = raw.trim();
       const hex = /^0x([0-9a-f]+)$/i.exec(value);
-      const n = hex ? parseInt(hex[1], 16) : Number(value);
+      const n = hex ? parseInt(hex[1]!, 16) : Number(value);
       if (!Number.isFinite(n) || n < 0) throw new Error(`${name}.colorset's ${key} isn't a number`);
       if (n > 255) throw new Error(`${name}.colorset's ${key} is above 255: ${value}`);
       if (hex || !value.includes('.')) return n;
       return n > 1 ? n : n * 255;
     };
-    return [component('red'), component('green'), component('blue'), 1];
+    const alpha = c.alpha !== undefined ? Number(c.alpha) : 1;
+    return [component('red'), component('green'), component('blue'), alpha];
   }
 
-  for (const theme of themes) {
-    it(`the Mac and iOS coloursets match and read at ${AA}:1 in ${theme} (#892, #913)`, () => {
+  for (const scheme of schemes) {
+    it(`the Mac and iOS coloursets match catalog.json ganymede and read at ${AA}:1 in ${scheme} (#892, #913, #856)`, () => {
       const pairs: [fg: string, bg: string][] = [
         ['OnAccent', 'AccentFill'],
         ['TitleText', 'WindowBackground'],
       ];
       for (const platform of ['macOS', 'iOS'] as const) {
         for (const [fg, bg] of pairs) {
-          const ratio = contrast(colorset(fg, theme, platform), colorset(bg, theme, platform));
+          const ratio = contrast(colorset(fg, scheme, platform), colorset(bg, scheme, platform));
           expect(ratio, `${platform} ${fg} on ${bg} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(
             AA,
           );
         }
       }
-      for (const name of ['SidebarTint', 'TitleText', 'WindowBackground']) {
-        expect(colorset(name, theme, 'iOS')).toEqual(colorset(name, theme, 'macOS'));
+      const ganymede = catalogTheme(DEFAULT_THEME_ID)![scheme];
+      const sharedCatalogMap: [string, string][] = [
+        ['AccentColor', ganymede.chrome.accentColor],
+        ['AccentFill', ganymede.page.accentFill],
+        ['OnAccent', ganymede.page.onAccent],
+        ['Ready', ganymede.page.ready],
+        ['SidebarTint', ganymede.chrome.sidebarTint],
+        ['TitleText', ganymede.chrome.titleText],
+        ['WindowBackground', ganymede.page.windowBg],
+      ];
+      for (const [name, expected] of sharedCatalogMap) {
+        expectSameColor(
+          colorset(name, scheme, 'macOS'),
+          color(expected),
+          `macOS ${name} ${scheme}`,
+        );
+        expectSameColor(colorset(name, scheme, 'iOS'), color(expected), `iOS ${name} ${scheme}`);
+        expect(colorset(name, scheme, 'iOS')).toEqual(colorset(name, scheme, 'macOS'));
       }
-    });
-
-    it(`headings use moon cream in dark mode and read at ${AA}:1 in ${theme} (#897)`, () => {
-      const vars = variables(theme);
-      const page = color(resolve('var(--window-bg)', vars));
-      const cell = over(color(resolve('var(--cell-bg)', vars)), page);
-      const expectedHex = theme === 'dark' ? '#f4e9d8' : '#1d1d1f';
-      const heading = color(resolve('var(--heading)', vars));
-      expect(heading).toEqual(color(expectedHex));
-      for (const [rules, selector] of [
-        [app, '.journal-title'],
-        [app, '.journal-rendered .jp-RenderedMarkdown h1'],
-        [jupyter, '.notebook-page .jp-MarkdownOutput h1'],
-        [jupyter, '.notebook-page .jp-MarkdownOutput h2'],
-        [jupyter, '.notebook-page .jp-MarkdownOutput h3'],
-        [jupyter, '.notebook-page .cm-md-live .cm-md-h'],
-      ] as const) {
-        const value = decl(rules, selector, 'color', theme);
-        expect(value, `${selector} in ${theme}`).toBe('var(--heading)');
-        const fg = color(resolve(value!, vars));
-        for (const bg of [page, cell]) {
-          const ratio = contrast(over(fg, bg), bg);
-          expect(ratio, `${selector} ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(AA);
-        }
-      }
-    });
-
-    it(`the non-live editing notice and its dismiss button read at ${AA}:1 in ${theme}, still and on hover (#706)`, () => {
-      const vars = variables(theme);
-      const page = color(resolve('var(--window-bg)', vars));
-      const surface = over(
-        color(resolve(decl(app, '.nonlive-notice', 'background', theme)!, vars)),
-        page,
+      expectSameColor(
+        colorset('StatusBarText', scheme, 'macOS'),
+        color(ganymede.chrome.statusBarText),
+        `macOS StatusBarText ${scheme}`,
       );
-      const text = color(resolve(decl(app, '.nonlive-notice', 'color', theme)!, vars));
-      expect(contrast(over(text, surface), surface)).toBeGreaterThanOrEqual(AA);
-
-      const codeBg = over(
-        color(resolve(decl(app, '.nonlive-notice code', 'background', theme)!, vars)),
-        surface,
-      );
-      const codeFg = color(resolve(decl(app, '.nonlive-notice code', 'color', theme)!, vars));
-      expect(contrast(over(codeFg, codeBg), codeBg)).toBeGreaterThanOrEqual(AA);
-
-      const dismiss = color(resolve(decl(app, '.nonlive-notice-dismiss', 'color', theme)!, vars));
-      expect(contrast(over(dismiss, surface), surface)).toBeGreaterThanOrEqual(AA);
-
-      const dismissHover = over(
-        color(resolve(decl(app, '.nonlive-notice-dismiss:hover', 'background', theme)!, vars)),
-        surface,
-      );
-      expect(contrast(over(dismiss, dismissHover), dismissHover)).toBeGreaterThanOrEqual(AA);
     });
+  }
+
+  for (const theme of THEMES) {
+    for (const scheme of schemes) {
+      it(`the non-live editing notice and its dismiss button read at ${AA}:1 in ${theme.id} ${scheme}, still and on hover (#706, #856)`, () => {
+        const vars = variables(scheme, theme);
+        const page = color(resolve('var(--window-bg)', vars));
+        const surface = over(
+          color(resolve(decl(app, '.nonlive-notice', 'background', scheme)!, vars)),
+          page,
+        );
+        const text = color(resolve(decl(app, '.nonlive-notice', 'color', scheme)!, vars));
+        expect(contrast(over(text, surface), surface)).toBeGreaterThanOrEqual(AA);
+
+        const codeBg = over(
+          color(resolve(decl(app, '.nonlive-notice code', 'background', scheme)!, vars)),
+          surface,
+        );
+        const codeFg = color(resolve(decl(app, '.nonlive-notice code', 'color', scheme)!, vars));
+        expect(contrast(over(codeFg, codeBg), codeBg)).toBeGreaterThanOrEqual(AA);
+
+        const dismiss = color(
+          resolve(decl(app, '.nonlive-notice-dismiss', 'color', scheme)!, vars),
+        );
+        expect(contrast(over(dismiss, surface), surface)).toBeGreaterThanOrEqual(AA);
+
+        const dismissHover = over(
+          color(resolve(decl(app, '.nonlive-notice-dismiss:hover', 'background', scheme)!, vars)),
+          surface,
+        );
+        expect(contrast(over(dismiss, dismissHover), dismissHover)).toBeGreaterThanOrEqual(AA);
+      });
+    }
   }
 });
 
-describe('device dialogs (#568)', () => {
-  for (const theme of themes) {
-    it(`destructive button, destructive action-sheet option, and asker text read at ${AA}:1 in ${theme}`, () => {
-      const vars = variables(theme);
-      const page = color(resolve('var(--window-bg)', vars));
-      const sheet = over(color(resolve('var(--sheet-bg)', vars)), page);
+describe('device dialogs (#568, #856)', () => {
+  for (const theme of THEMES) {
+    for (const scheme of schemes) {
+      it(`destructive button, destructive action-sheet option, and asker text read at ${AA}:1 in ${theme.id} ${scheme}`, () => {
+        const vars = variables(scheme, theme);
+        const page = color(resolve('var(--window-bg)', vars));
+        const sheet = over(color(resolve('var(--sheet-bg)', vars)), page);
 
-      // Destructive primary push button (.push-button.destructive).
-      const btnBg = color(
-        resolve(decl(app, '.push-button.destructive', 'background', theme)!, vars),
-      );
-      const btnFg = color(resolve(decl(app, '.push-button.destructive', 'color', theme)!, vars));
-      expect(btnBg[3]).toBe(1);
-      const btnRatio = contrast(over(btnFg, btnBg), btnBg);
-      expect(btnRatio, `.push-button.destructive ${btnRatio.toFixed(2)}`).toBeGreaterThanOrEqual(
-        AA,
-      );
-
-      // Destructive actionSheet option on resting and hover backgrounds.
-      const optionRest = over(
-        color(resolve(decl(app, '.device-dialog-option', 'background', theme)!, vars)),
-        sheet,
-      );
-      const optionHover = over(
-        color(resolve(decl(app, '.device-dialog-option:hover', 'background', theme)!, vars)),
-        sheet,
-      );
-      const optionFg = color(
-        resolve(decl(app, '.device-dialog-option.destructive', 'color', theme)!, vars),
-      );
-      for (const [label, bg] of [
-        ['resting', optionRest],
-        ['hover', optionHover],
-      ] as const) {
-        const ratio = contrast(over(optionFg, bg), bg);
+        // Destructive primary push button (.push-button.destructive).
+        const btnBg = color(
+          resolve(decl(app, '.push-button.destructive', 'background', scheme)!, vars),
+        );
+        const btnFg = color(resolve(decl(app, '.push-button.destructive', 'color', scheme)!, vars));
+        expect(btnBg[3]).toBe(1);
+        const btnRatio = contrast(over(btnFg, btnBg), btnBg);
         expect(
-          ratio,
-          `.device-dialog-option.destructive (${label}) ${ratio.toFixed(2)}`,
+          btnRatio,
+          `${theme.id} ${scheme} .push-button.destructive ${btnRatio.toFixed(2)}`,
         ).toBeGreaterThanOrEqual(AA);
-      }
 
-      // Asker attribution text on the dialog sheet.
-      const askerFg = color(resolve(decl(app, '.device-dialog-asker', 'color', theme)!, vars));
-      const askerRatio = contrast(over(askerFg, sheet), sheet);
-      expect(askerRatio, `.device-dialog-asker ${askerRatio.toFixed(2)}`).toBeGreaterThanOrEqual(
-        AA,
-      );
-    });
+        // Destructive actionSheet option on resting and hover backgrounds.
+        const optionRest = over(
+          color(resolve(decl(app, '.device-dialog-option', 'background', scheme)!, vars)),
+          sheet,
+        );
+        const optionHover = over(
+          color(resolve(decl(app, '.device-dialog-option:hover', 'background', scheme)!, vars)),
+          sheet,
+        );
+        const optionFg = color(
+          resolve(decl(app, '.device-dialog-option.destructive', 'color', scheme)!, vars),
+        );
+        for (const [label, bg] of [
+          ['resting', optionRest],
+          ['hover', optionHover],
+        ] as const) {
+          const ratio = contrast(over(optionFg, bg), bg);
+          expect(
+            ratio,
+            `${theme.id} ${scheme} .device-dialog-option.destructive (${label}) ${ratio.toFixed(2)}`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+
+        // Asker attribution text on the dialog sheet.
+        const askerFg = color(resolve(decl(app, '.device-dialog-asker', 'color', scheme)!, vars));
+        const askerRatio = contrast(over(askerFg, sheet), sheet);
+        expect(
+          askerRatio,
+          `${theme.id} ${scheme} .device-dialog-asker ${askerRatio.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(AA);
+      });
+    }
   }
 });

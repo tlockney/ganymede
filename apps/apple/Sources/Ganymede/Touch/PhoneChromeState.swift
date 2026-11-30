@@ -27,44 +27,85 @@ enum PhoneChromeState {
     }
 }
 
-/// The iPhone header's navy-to-orange gradient strip palette (#915), using
+/// The iPhone header's gradient strip palette (#915, #856), using
 /// `SidebarRGB` so unit tests verify WCAG AA (>= 4.5:1) text contrast across
-/// both gradient endpoints in light and dark appearance.
+/// both gradient endpoints in light and dark appearance for every theme.
 enum PhoneHeaderPalette {
-    /// Navy sky (#2B3A67) at the leading edge in dark mode.
+    /// Navy sky (#2B3A67) at the leading edge in dark mode (`ganymede` fallback).
     static let darkLeading = SidebarRGB(red: 0.168627, green: 0.227451, blue: 0.403922)
-    /// Navy sky warmed with subtle Orbit Orange tint (#3D2F3A) at the trailing edge in dark mode.
+    /// Navy sky warmed with subtle Orbit Orange tint (#3D2F3A) at the trailing edge in dark mode (`ganymede` fallback).
     static let darkTrailing = SidebarRGB(red: 0.239216, green: 0.184314, blue: 0.227451)
-    /// Moon cream (#F4E9D8) for dark-mode header titles.
+    /// Moon cream (#F4E9D8) for dark-mode header titles (`ganymede` fallback).
     static let darkTitleInk = SidebarPalette.darkBrand
-    /// Cool slate (#B8BDD1) for dark-mode header captions and chips.
+    /// Cool slate (#B8BDD1) for dark-mode header captions and chips (`ganymede` fallback).
     static let darkSubtitleInk = SidebarPalette.darkCaption
 
-    /// Warm cream with a soft navy tint (#EDEAE2) at the leading edge in light mode.
+    /// Warm cream with a soft navy tint (#EDEAE2) at the leading edge in light mode (`ganymede` fallback).
     static let lightLeading = SidebarRGB(red: 0.929412, green: 0.917647, blue: 0.886275)
-    /// Warm cream with a subtle apricot warmth (#F5EAE0) at the trailing edge in light mode.
+    /// Warm cream with a subtle apricot warmth (#F5EAE0) at the trailing edge in light mode (`ganymede` fallback).
     static let lightTrailing = SidebarRGB(red: 0.960784, green: 0.917647, blue: 0.878431)
-    /// Deep navy (#1B2036) for light-mode header titles.
+    /// Deep navy (#1B2036) for light-mode header titles (`ganymede` fallback).
     static let lightTitleInk = SidebarPalette.lightInk
-    /// Navy-slate (#3E4663) for light-mode header captions and chips.
+    /// Navy-slate (#3E4663) for light-mode header captions and chips (`ganymede` fallback).
     static let lightSubtitleInk = SidebarPalette.lightCaption
 
-    static func gradientColors(for colorScheme: ColorScheme) -> [Color] {
-        colorScheme == .dark
-            ? [darkLeading.color, darkTrailing.color]
-            : [lightLeading.color, lightTrailing.color]
+    static func leadingRGB(
+        for colorScheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> SidebarRGB {
+        theme.rgb(.phoneHeaderLeading, isDark: colorScheme == .dark)
     }
 
-    static func leadingColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? darkLeading.color : lightLeading.color
+    static func trailingRGB(
+        for colorScheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> SidebarRGB {
+        theme.rgb(.phoneHeaderTrailing, isDark: colorScheme == .dark)
     }
 
-    static func titleColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? darkTitleInk.color : lightTitleInk.color
+    static func titleRGB(
+        for colorScheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> SidebarRGB {
+        theme.rgb(.phoneHeaderTitle, isDark: colorScheme == .dark)
     }
 
-    static func subtitleColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? darkSubtitleInk.color : lightSubtitleInk.color
+    static func subtitleRGB(
+        for colorScheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> SidebarRGB {
+        theme.rgb(.phoneHeaderSubtitle, isDark: colorScheme == .dark)
+    }
+
+    static func gradientColors(
+        for colorScheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> [Color] {
+        [
+            leadingRGB(for: colorScheme, theme: theme).color,
+            trailingRGB(for: colorScheme, theme: theme).color,
+        ]
+    }
+
+    static func leadingColor(
+        for colorScheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> Color {
+        leadingRGB(for: colorScheme, theme: theme).color
+    }
+
+    static func titleColor(
+        for colorScheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> Color {
+        titleRGB(for: colorScheme, theme: theme).color
+    }
+
+    static func subtitleColor(
+        for colorScheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> Color {
+        subtitleRGB(for: colorScheme, theme: theme).color
     }
 }
 

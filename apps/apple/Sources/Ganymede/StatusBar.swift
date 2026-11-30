@@ -44,12 +44,12 @@ struct StatusBar: View {
                 }
             }
             .font(.caption)
-            .foregroundStyle(Color("StatusBarText"))
+            .foregroundStyle(ThemeColor(.statusBarText))
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(height: Self.height)
-        .background(Color("WindowBackground"))
+        .background(ThemeColor(.windowBackground))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("status-bar")
         .accessibilityHidden(!active)

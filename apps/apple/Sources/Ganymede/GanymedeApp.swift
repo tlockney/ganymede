@@ -27,6 +27,7 @@ struct GanymedeApp: App {
             ContentView(target: $target)
                 .environment(model)
                 .settingsOpener()
+                .appTheme()
                 .uitestEnvironment()
         }
         // Files opened from the Finder go through the app delegate (#228).
@@ -94,6 +95,7 @@ struct GanymedeApp: App {
                 .environment(model)
                 .settingsOpener()
                 .workspaceTab()
+                .appTheme()
                 .uitestEnvironment()
         }
         .handlesExternalEvents(matching: [])
@@ -103,6 +105,7 @@ struct GanymedeApp: App {
                 EditorWindow(request: request)
                     .settingsOpener()
                     .workspaceTab()
+                    .appTheme()
                     .uitestEnvironment()
             }
         }
@@ -124,10 +127,12 @@ struct GanymedeApp: App {
         Settings {
             SettingsWindow()
                 .environment(model)
+                .appTheme()
                 .uitestEnvironment()
         }
         MenuBarExtra("Ganymede", systemImage: "book.closed") {
             MenuBarMenu(model: model, menuBar: model.menuBar)
+                .appTheme()
                 .uitestEnvironment()
         }
     }
@@ -137,6 +142,7 @@ struct GanymedeApp: App {
             ContentView()
                 .environment(model)
                 .crashReportsPrompt()
+                .appTheme()
                 .uitestEnvironment()
                 // A link goes to the window that shows, not a new one
                 // (#640); the Terminal and Editor scenes don't take it.
@@ -151,11 +157,13 @@ struct GanymedeApp: App {
         WindowGroup("Terminal", for: TerminalRequest.self) { $request in
             TerminalScene(request: request)
                 .environment(model)
+                .appTheme()
                 .uitestEnvironment()
         }
         .handlesExternalEvents(matching: [])
         WindowGroup("Editor", for: EditorRequest.self) { $request in
             EditorScene(request: request)
+                .appTheme()
                 .uitestEnvironment()
         }
         .handlesExternalEvents(matching: [])
@@ -352,6 +360,7 @@ enum DefaultApp {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         UITestHarness.applyAppearance()
+        ThemeStore.shared.applyAppearance()
         // Custom tab strip owns all workspace tabs; prevent AppKit from
         // automatically grouping or restoring a native window tab bar (#905).
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -402,6 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UITestHarness.applyAppearance()
+        ThemeStore.shared.applyAppearance()
         if !UITestHarness.isActive {
             // Release builds look for a newer release once a day (#411).
             AppUpdater.shared.start()

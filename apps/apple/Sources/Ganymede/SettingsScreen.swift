@@ -77,6 +77,7 @@ struct SettingsScreen: View {
             switch tab {
             case .appearance:
                 Form {
+                    ThemeSettings()
                     CodeFontSettings()
                 }
                 .navigationTitle("Appearance")

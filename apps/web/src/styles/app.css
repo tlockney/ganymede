@@ -46,7 +46,10 @@
   --control-bg-hover: rgba(0, 0, 0, 0.08);
   --green: #28cd41;
   --orange: #ff9500;
+  /* Text over --orange warning banners and pills (#802, #856). */
+  --on-warning: #1d1d1f;
   --red: #ff3b30;
+  --destructive-text: #b91c12;
   --gray: #8e8e93;
   --ready: #3d6fd6;
   /* The app icon's palette (public/icons/icon.svg, #845). */
@@ -56,6 +59,10 @@
   --brand-glow: #8fb3ff;
   --sheet-bg: rgba(247, 244, 238, 0.94);
   --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+  --shadow-notice: 0 4px 16px rgba(0, 0, 0, 0.12);
+  --backdrop-glow-1: rgba(43, 58, 103, 0.22);
+  --backdrop-glow-2: rgba(249, 160, 63, 0.1);
+  --editor-number: #1c00cf;
 
   /* Safe-area insets: the notch, rounded corners and home indicator on a
    * phone, in Safari and the installed web app (index.html sets
@@ -76,8 +83,51 @@
   color-scheme: light dark;
 }
 
+:root[data-scheme='light'] {
+  color-scheme: light;
+}
+
+:root[data-scheme='dark'] {
+  color-scheme: dark;
+  --accent: #f9a03f;
+  --accent-soft: rgba(249, 160, 63, 0.18);
+  --accent-fill: #f9a03f;
+  --on-accent: #2a1600;
+  --accent-text: #fbb064;
+  --window-bg: #181c2f;
+  --sidebar-bg: rgba(30, 40, 74, 0.72);
+  --sidebar-solid: #141a33;
+  --toolbar-bg: rgba(24, 28, 47, 0.8);
+  --text: #f5f5f7;
+  --heading: var(--brand-cream);
+  --text-2: rgba(235, 235, 245, 0.66);
+  --text-3: rgba(235, 235, 245, 0.36);
+  --meta-color: var(--text-2);
+  --separator: rgba(255, 255, 255, 0.1);
+  --cell-bg: #232842;
+  --cell-output-bg: #1b2036;
+  --cell-border: rgba(255, 255, 255, 0.07);
+  --hover: rgba(255, 255, 255, 0.06);
+  --selected: rgba(255, 255, 255, 0.1);
+  --control-bg: rgba(255, 255, 255, 0.07);
+  --control-bg-hover: rgba(255, 255, 255, 0.12);
+  --green: #32d74b;
+  --orange: #ff9f0a;
+  --on-warning: #1d1d1f;
+  --red: #ff453a;
+  --destructive-text: #ffa29b;
+  --ready: #8fb3ff;
+  --sheet-bg: rgba(35, 40, 66, 0.94);
+  --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  --shadow-notice: 0 6px 20px rgba(0, 0, 0, 0.42);
+  --backdrop-glow-1: rgba(43, 58, 103, 0.22);
+  --backdrop-glow-2: rgba(249, 160, 63, 0.1);
+  --editor-number: #d9c97c;
+}
+
+/* Zero-JS and Quick Look preview fallback when data-scheme isn't set (#856). */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-scheme]) {
     --accent: #f9a03f;
     --accent-soft: rgba(249, 160, 63, 0.18);
     --accent-fill: #f9a03f;
@@ -102,10 +152,16 @@
     --control-bg-hover: rgba(255, 255, 255, 0.12);
     --green: #32d74b;
     --orange: #ff9f0a;
+    --on-warning: #1d1d1f;
     --red: #ff453a;
+    --destructive-text: #ffa29b;
     --ready: #8fb3ff;
     --sheet-bg: rgba(35, 40, 66, 0.94);
     --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+    --shadow-notice: 0 6px 20px rgba(0, 0, 0, 0.42);
+    --backdrop-glow-1: rgba(43, 58, 103, 0.22);
+    --backdrop-glow-2: rgba(249, 160, 63, 0.1);
+    --editor-number: #d9c97c;
   }
 }
 
@@ -126,8 +182,8 @@ body {
   color: var(--text);
   /* What shows through the sidebar's vibrancy. */
   background:
-    radial-gradient(1200px 600px at -10% -20%, rgba(43, 58, 103, 0.22), transparent 60%),
-    radial-gradient(900px 500px at 10% 120%, rgba(249, 160, 63, 0.1), transparent 60%),
+    radial-gradient(1200px 600px at -10% -20%, var(--backdrop-glow-1), transparent 60%),
+    radial-gradient(900px 500px at 10% 120%, var(--backdrop-glow-2), transparent 60%),
     var(--sidebar-solid);
   -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
@@ -1210,6 +1266,116 @@ button {
   font-size: 15px;
 }
 
+/* Theme and appearance picker in Settings (#856). */
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-left: 66px;
+}
+
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--separator);
+  border-radius: 8px;
+  background: var(--control-bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.theme-card:hover {
+  background: var(--control-bg-hover);
+}
+
+.theme-card.selected {
+  background: var(--accent-soft);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.theme-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.theme-swatches {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+}
+
+.theme-swatch {
+  flex: 1;
+  height: 14px;
+  border-radius: 4px;
+  border: 0.5px solid rgba(128, 128, 128, 0.28);
+}
+
+.theme-card-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.theme-card-desc {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-2);
+}
+
+.theme-appearance-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px;
+  border: 0.5px solid var(--separator);
+  border-radius: 7px;
+  background: var(--control-bg);
+}
+
+.theme-appearance-option {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.theme-appearance-option:hover:not(.selected) {
+  background: var(--hover);
+}
+
+.theme-appearance-option.selected {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.theme-appearance-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.theme-row {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.theme-row-label {
+  text-align: right;
+  color: var(--text-2);
+}
+
 .hint {
   margin: 2px 0 0 66px;
   font-size: 11px;
@@ -1662,13 +1828,7 @@ button {
 }
 
 .device-dialog-option.destructive {
-  color: #b91c12;
-}
-
-@media (prefers-color-scheme: dark) {
-  .device-dialog-option.destructive {
-    color: #ff948c;
-  }
+  color: var(--destructive-text);
 }
 
 .pane-notice-actions {
@@ -3212,7 +3372,7 @@ button {
   font-weight: 600;
   /* Dark text in both themes: white on the orange reads at about 2:1,
    * this at 7.6:1 or more (#802, src/styles/contrast.test.ts). */
-  color: #1d1d1f;
+  color: var(--on-warning);
   background: var(--orange);
 }
 
@@ -3226,7 +3386,7 @@ button {
   text-align: center;
   font-size: 12px;
   font-weight: 600;
-  color: #1d1d1f;
+  color: var(--on-warning);
   background: var(--orange);
 }
 
@@ -3466,16 +3626,10 @@ button {
   border-radius: 10px;
   background: var(--window-bg);
   color: var(--text);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--shadow-notice);
   font-size: 13px;
   line-height: 1.4;
   transform: translateX(-50%);
-}
-
-@media (prefers-color-scheme: dark) {
-  .nonlive-notice {
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
-  }
 }
 
 .nonlive-notice-text {
@@ -3534,16 +3688,10 @@ button {
   border-radius: 10px;
   background: var(--cell-bg);
   color: var(--text);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--shadow-notice);
   font-size: 13px;
   line-height: 1.4;
   transform: translateX(-50%);
-}
-
-@media (prefers-color-scheme: dark) {
-  .update-notice {
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
-  }
 }
 
 .update-notice-dot {
@@ -3701,13 +3849,7 @@ button {
   --jp-border-color2: var(--separator);
   --jp-cell-editor-background: var(--cell-bg, var(--window-bg));
   --jp-cell-editor-active-background: var(--cell-bg, var(--window-bg));
-  --jp-mirror-editor-number-color: #1c00cf;
-}
-
-@media (prefers-color-scheme: dark) {
-  .expanded-view {
-    --jp-mirror-editor-number-color: #d9c97c;
-  }
+  --jp-mirror-editor-number-color: var(--editor-number);
 }
 
 .expanded-header {
@@ -3996,7 +4138,7 @@ button {
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--orange);
-  color: #1d1d1f;
+  color: var(--on-warning);
   font-size: 11px;
   font-weight: 600;
 }
@@ -4110,7 +4252,7 @@ button {
 
 .recovery-badge.conflict {
   background: var(--orange);
-  color: #1d1d1f;
+  color: var(--on-warning);
 }
 
 .recovery-cell-diff {

@@ -40,7 +40,7 @@ struct PhoneBottomBar: View {
             Button(action: onOpenOutline) {
                 Image(systemName: "list.bullet.indent")
                     .font(.body.weight(.medium))
-                    .foregroundStyle(Color("TitleText"))
+                    .foregroundStyle(ThemeColor(.titleText))
                     .frame(width: 38, height: 36)
                     .contentShape(Circle())
             }
@@ -80,7 +80,7 @@ struct PhoneBottomBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(barState.canStepPrevious ? AnyShapeStyle(Color("TitleText")) : AnyShapeStyle(SidebarCaption().opacity(0.45)))
+            .foregroundStyle(barState.canStepPrevious ? AnyShapeStyle(ThemeColor(.titleText)) : AnyShapeStyle(SidebarCaption().opacity(0.45)))
             .disabled(!barState.canStepPrevious)
             .accessibilityLabel("Previous cell")
             .accessibilityIdentifier("phone-stepper-prev")
@@ -89,7 +89,7 @@ struct PhoneBottomBar: View {
                 VStack(spacing: 0) {
                     Text(barState.stepperLabel ?? "–")
                         .font(.subheadline.monospacedDigit().weight(.medium))
-                        .foregroundStyle(Color("TitleText"))
+                        .foregroundStyle(ThemeColor(.titleText))
                         .lineLimit(1)
                     if let section = barState.currentSectionTitle {
                         Text(section)
@@ -119,7 +119,7 @@ struct PhoneBottomBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(barState.canStepNext ? AnyShapeStyle(Color("TitleText")) : AnyShapeStyle(SidebarCaption().opacity(0.45)))
+            .foregroundStyle(barState.canStepNext ? AnyShapeStyle(ThemeColor(.titleText)) : AnyShapeStyle(SidebarCaption().opacity(0.45)))
             .disabled(!barState.canStepNext)
             .accessibilityLabel("Next cell")
             .accessibilityIdentifier("phone-stepper-next")
@@ -132,7 +132,7 @@ struct PhoneBottomBar: View {
         } label: {
             Image(systemName: "stop.fill")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color("TitleText"))
+                .foregroundStyle(ThemeColor(.titleText))
                 .frame(width: 34, height: 34)
                 .background(
                     Circle()
@@ -151,10 +151,10 @@ struct PhoneBottomBar: View {
         } label: {
             Label("Run", systemImage: "play.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color("OnAccent"))
+                .foregroundStyle(ThemeColor(.onAccent))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Color("AccentFill"), in: Capsule())
+                .background(ThemeColor(.accentFill), in: Capsule())
         } primaryAction: {
             if barState.canRun {
                 page.run("run")
@@ -179,7 +179,7 @@ struct PhoneBottomBar: View {
                             .lineLimit(1)
                         Text(barState.journalSectionTitle)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color("TitleText"))
+                            .foregroundStyle(ThemeColor(.titleText))
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }

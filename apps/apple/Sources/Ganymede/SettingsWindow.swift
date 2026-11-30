@@ -526,10 +526,11 @@ private struct MCPConfigRow: View {
     }
 }
 
-/// Appearance: the code font (#354).
+/// Appearance: the UI theme (#856) and code font (#354).
 private struct AppearanceSettings: View {
     var body: some View {
         Form {
+            ThemeSettings()
             CodeFontSettings()
         }
         .formStyle(.grouped)

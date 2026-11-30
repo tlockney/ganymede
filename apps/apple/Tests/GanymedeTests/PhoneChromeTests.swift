@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 /// Unit tests for the iPhone visual redesign's state, stepper, outline sheet,
@@ -286,6 +287,39 @@ final class PhoneChromeTests: XCTestCase {
             SidebarPalette.darkCaption.contrastRatio(against: darkSurface),
             Self.minimumAAContrast
         )
+    }
+
+    func testEveryCatalogThemeClearsPhoneHeaderAndSurfaceContrast() throws {
+        for theme in try ThemeTestSupport.loadCatalog() {
+            for scheme in [ColorScheme.light, ColorScheme.dark] {
+                let isDark = scheme == .dark
+                let label = "\(theme.id) \(isDark ? "dark" : "light")"
+                let title = PhoneHeaderPalette.titleRGB(for: scheme, theme: theme)
+                let subtitle = PhoneHeaderPalette.subtitleRGB(for: scheme, theme: theme)
+                for (edge, bg) in [
+                    ("leading", PhoneHeaderPalette.leadingRGB(for: scheme, theme: theme)),
+                    ("trailing", PhoneHeaderPalette.trailingRGB(for: scheme, theme: theme)),
+                ] {
+                    XCTAssertGreaterThanOrEqual(
+                        title.contrastRatio(against: bg),
+                        Self.minimumAAContrast,
+                        "\(label) title ink over \(edge)"
+                    )
+                    XCTAssertGreaterThanOrEqual(
+                        subtitle.contrastRatio(against: bg),
+                        Self.minimumAAContrast,
+                        "\(label) subtitle ink over \(edge)"
+                    )
+                }
+
+                let windowBg = theme.rgb(.windowBackground, isDark: isDark)
+                XCTAssertGreaterThanOrEqual(
+                    SidebarPalette.caption(isDark: isDark, theme: theme).contrastRatio(against: windowBg),
+                    Self.minimumAAContrast,
+                    "\(label) caption over WindowBackground"
+                )
+            }
+        }
     }
 
     // MARK: - Fixtures

@@ -6,9 +6,11 @@
  * the token in sessionStorage, call the server with the login cookie, and,
  * in the Apple apps, reach the web view's message handlers. Here the frame
  * has `sandbox` without `allow-same-origin`, so its origin is opaque: no
- * cookies, storage or DOM of the app. Content goes in through `srcdoc`; the
- * only message out is the frame's height, checked against the frame's own
- * window before it is used.
+ * cookies, storage or DOM of the app. Content goes in through `srcdoc`;
+ * messages out carry only the frame's height (checked against the frame's
+ * own window before it is used), and messages in carry only live theme
+ * updates (`color` and `scheme`, checked against `e.source === parent`
+ * inside the frame).
  *
  * Untrusted HTML still renders in the page through JupyterLab's sanitizer,
  * and Markdown outputs are always sanitized, since trusted Markdown would
@@ -58,9 +60,15 @@ const THEME_VARS: [string, string][] = [
   ['font-size', '--jp-content-font-size1'],
 ];
 
-/** The app's scheme, which follows the system's (`useColorScheme`). */
+/** The app's active scheme, respecting forced Light/Dark overrides (#856) before OS fallback. */
 function colorScheme(): 'dark' | 'light' {
+  const active = document.documentElement.dataset.scheme;
+  if (active === 'dark' || active === 'light') return active;
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function safeCssColor(node?: Element): string {
+  return textColor(node).replace(/[<>;{}]/g, '');
 }
 
 export interface FrameOptions {
@@ -78,10 +86,19 @@ export interface FrameOptions {
  * and switching back would flip the scrollbar on and off for good. Content
  * that fits again shows no scrollbar anyway.
  */
-export function frameDocument(body: string, options?: FrameOptions): string {
-  const style = getComputedStyle(document.body);
+export function frameDocument(body: string, options?: FrameOptions, host?: Element): string {
+  const source =
+    host?.closest('.notebook-page') ??
+    document.querySelector('.notebook-page') ??
+    (host?.isConnected ? host : null) ??
+    document.body;
+  const style = getComputedStyle(source);
+  const bodyStyle = source === document.body ? style : getComputedStyle(document.body);
   const theme = THEME_VARS.map(([prop, v]) => {
-    const value = style.getPropertyValue(v).trim();
+    const value =
+      prop === 'color'
+        ? textColor(host)
+        : style.getPropertyValue(v).trim() || bodyStyle.getPropertyValue(v).trim();
     return value ? `${prop}:${value.replace(/[<>;{}]/g, '')};` : '';
   }).join('');
   const scheme = colorScheme();
@@ -92,20 +109,40 @@ export function frameDocument(body: string, options?: FrameOptions): string {
 <meta name="color-scheme" content="${scheme}">
 <style>html,body{margin:0;padding:0;${overflow};background:transparent}body{${theme}}#root{display:flow-root}</style>
 <script>
-addEventListener('DOMContentLoaded', function () {
-  var root = document.getElementById('root');
-  var scrolls = false;
-  var post = function () {
-    var height = Math.ceil(root.getBoundingClientRect().height);
-    if (!scrolls && height > ${MAX_HEIGHT}) {
-      scrolls = true;
-      document.documentElement.style.overflowY = 'auto';
+(function () {
+  var pendingTheme = null;
+  var applyTheme = function (color, scheme) {
+    if (scheme === 'light' || scheme === 'dark') {
+      document.documentElement.style.colorScheme = scheme;
+      var meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) meta.setAttribute('content', scheme);
     }
-    parent.postMessage({ ganymedeFrame: 'height', height: height }, '*');
+    if (typeof color === 'string') {
+      document.documentElement.style.color = color;
+      if (document.body) document.body.style.color = color;
+    }
   };
-  new ResizeObserver(post).observe(root);
-  addEventListener('load', post);
-});
+  addEventListener('message', function (e) {
+    if (e.source !== parent || !e.data || e.data.ganymedeFrame !== 'theme') return;
+    pendingTheme = e.data;
+    applyTheme(e.data.color, e.data.scheme);
+  });
+  addEventListener('DOMContentLoaded', function () {
+    if (pendingTheme) applyTheme(pendingTheme.color, pendingTheme.scheme);
+    var root = document.getElementById('root');
+    var scrolls = false;
+    var post = function () {
+      var height = Math.ceil(root.getBoundingClientRect().height);
+      if (!scrolls && height > ${MAX_HEIGHT}) {
+        scrolls = true;
+        document.documentElement.style.overflowY = 'auto';
+      }
+      parent.postMessage({ ganymedeFrame: 'height', height: height }, '*');
+    };
+    new ResizeObserver(post).observe(root);
+    addEventListener('load', post);
+  });
+})();
 </script></head><body><div id="root">${body}</div></body></html>`;
 }
 
@@ -119,6 +156,13 @@ export function javascriptBody(code: string): string {
 
 /** Frames on screen; a message counts only from one of their windows. */
 const frames = new Set<HTMLIFrameElement>();
+
+function syncFrameTheme(frame: HTMLIFrameElement): void {
+  const scheme = colorScheme();
+  const color = safeCssColor(frame);
+  frame.style.colorScheme = scheme;
+  frame.contentWindow?.postMessage({ ganymedeFrame: 'theme', color, scheme }, '*');
+}
 
 function onMessage(event: MessageEvent): void {
   if (!event.source) return;
@@ -140,14 +184,27 @@ export function renderFrame(
 ): HTMLIFrameElement {
   if (frames.size === 0) window.addEventListener('message', onMessage);
   const frame = document.createElement('iframe');
+  const initialScheme = colorScheme();
+  const initialColor = safeCssColor(host);
   frame.className = 'gn-OutputFrame';
   frame.setAttribute('sandbox', FRAME_SANDBOX);
   frame.setAttribute('referrerpolicy', 'no-referrer');
-  frame.srcdoc = frameDocument(body, options);
+  frame.srcdoc = frameDocument(body, options, host);
   // The same scheme on the element as in its document, or the browser
   // paints the frame an opaque background.
-  frame.style.colorScheme = colorScheme();
+  frame.style.colorScheme = initialScheme;
   frames.add(frame);
+  ensureThemeObserver();
+  frame.addEventListener(
+    'load',
+    () => {
+      if (!frames.has(frame)) return;
+      if (colorScheme() !== initialScheme || safeCssColor(frame) !== initialColor) {
+        syncFrameTheme(frame);
+      }
+    },
+    { once: true },
+  );
   host.appendChild(frame);
   return frame;
 }
@@ -156,6 +213,7 @@ export function renderFrame(
 export function forgetFrame(frame: HTMLIFrameElement | undefined): void {
   if (!frame || !frames.delete(frame)) return;
   if (frames.size === 0) window.removeEventListener('message', onMessage);
+  maybeDisconnectThemeObserver();
 }
 
 /** Trusted HTML in a frame; untrusted HTML sanitized in the page, as before. */
@@ -232,8 +290,20 @@ export class SanitizedMarkdown extends RenderedMarkdown {
  * would get; any `color` the SVG sets in its own styles still wins, since
  * presentation attributes have the lowest priority.
  */
-function textColor(): string {
-  return getComputedStyle(document.body).getPropertyValue('--jp-content-font-color1').trim();
+function textColor(node?: Element): string {
+  const page = node?.closest('.notebook-page') ?? document.querySelector('.notebook-page');
+  if (page) {
+    const value = getComputedStyle(page).getPropertyValue('--jp-content-font-color1').trim();
+    if (value && !value.startsWith('var(')) return value;
+  }
+  const themeText = getComputedStyle(document.documentElement).getPropertyValue('--text').trim();
+  if (themeText && !themeText.startsWith('var(')) return themeText;
+  for (const el of [node?.isConnected ? node : null, document.body]) {
+    if (!el) continue;
+    const value = getComputedStyle(el).getPropertyValue('--jp-content-font-color1').trim();
+    if (value && !value.startsWith('var(')) return value;
+  }
+  return '';
 }
 
 /** `source` with `color` on its root `<svg>`, or unchanged if it has one or doesn't parse. */
@@ -254,23 +324,39 @@ export function withTextColor(source: string, color: string): string {
 const svgs = new Set<ImageSVG>();
 let themeObserver: MutationObserver | undefined;
 
-function watchTheme(svg: ImageSVG): void {
-  svgs.add(svg);
+function ensureThemeObserver(): void {
   if (themeObserver) return;
-  // `useJupyterLabTheme` sets this once the new theme's variables are in place.
+  // `useJupyterLabTheme` sets `data-jp-theme-light` on `<body>`, and
+  // `applyTheme` updates `data-theme` and `data-scheme` on `<html>` (#856),
+  // so switching themes or forced Light/Dark updates both SVGs and live frames.
   themeObserver = new MutationObserver(() => {
     for (const s of svgs) void s.recolor();
+    for (const f of frames) syncFrameTheme(f);
   });
   themeObserver.observe(document.body, {
     attributes: true,
     attributeFilter: ['data-jp-theme-light'],
   });
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme', 'data-scheme'],
+  });
+}
+
+function maybeDisconnectThemeObserver(): void {
+  if (svgs.size > 0 || frames.size > 0) return;
+  themeObserver?.disconnect();
+  themeObserver = undefined;
+}
+
+function watchTheme(svg: ImageSVG): void {
+  svgs.add(svg);
+  ensureThemeObserver();
 }
 
 function unwatchTheme(svg: ImageSVG): void {
-  if (!svgs.delete(svg) || svgs.size > 0) return;
-  themeObserver?.disconnect();
-  themeObserver = undefined;
+  if (!svgs.delete(svg)) return;
+  maybeDisconnectThemeObserver();
 }
 
 /** SVG as an `<img>`, trusted or not, its `currentColor` the page's text color. */
@@ -294,7 +380,7 @@ export class ImageSVG extends RenderedSVG {
     this.node.textContent = '';
     return renderSVG({
       host: this.node,
-      source: withTextColor(String(model.data[this.mimeType] ?? ''), textColor()),
+      source: withTextColor(String(model.data[this.mimeType] ?? ''), textColor(this.node)),
       trusted: true,
       unconfined: metadata?.unconfined,
       translator: this.translator,

@@ -78,6 +78,91 @@ final class SidebarStyleTests: XCTestCase {
         XCTAssertEqual(white.contrastRatio(against: white), 1.0, accuracy: 0.001)
     }
 
+    func testEveryCatalogThemeMeetsSidebarContrastAndTranslucency() throws {
+        let lightInspector = SidebarRGB(red: 1, green: 1, blue: 1)
+        let darkInspector = SidebarRGB(red: 0.117647, green: 0.117647, blue: 0.117647)
+        let systemLightGlass = SidebarRGB(red: 0.925490, green: 0.925490, blue: 0.933333)
+        let systemDarkGlass = SidebarRGB(red: 0.156863, green: 0.156863, blue: 0.164706)
+
+        for theme in try ThemeTestSupport.loadCatalog() {
+            let lightTint = SidebarPalette.tint(isDark: false, theme: theme)
+            let darkTint = SidebarPalette.tint(isDark: true, theme: theme)
+            XCTAssertGreaterThan(lightTint.alpha, 0, "\(theme.id) light tint alpha")
+            XCTAssertLessThan(lightTint.alpha, 1, "\(theme.id) light tint alpha")
+            XCTAssertGreaterThan(darkTint.alpha, 0, "\(theme.id) dark tint alpha")
+            XCTAssertLessThan(darkTint.alpha, 1, "\(theme.id) dark tint alpha")
+
+            let lightWindow = theme.rgb(.windowBackground, isDark: false)
+            let darkWindow = theme.rgb(.windowBackground, isDark: true)
+            let lightCaption = SidebarPalette.caption(isDark: false, theme: theme)
+            let darkCaption = SidebarPalette.caption(isDark: true, theme: theme)
+
+            let lightBackdrops: [(String, SidebarRGB)] = [
+                ("white", SidebarRGB(red: 1, green: 1, blue: 1)),
+                ("WindowBackground light", lightWindow),
+                ("system light glass", systemLightGlass),
+                ("mid-grey", SidebarRGB(red: 0.501961, green: 0.501961, blue: 0.501961)),
+                ("dark desktop", darkInspector),
+            ]
+            for (name, backdrop) in lightBackdrops {
+                let bg = lightTint.composited(over: backdrop)
+                let ratio = lightCaption.contrastRatio(against: bg)
+                XCTAssertGreaterThanOrEqual(
+                    ratio, Self.minimumAAContrast,
+                    "\(theme.id) light caption over \(name) measured \(ratio):1"
+                )
+            }
+
+            let darkBackdrops: [(String, SidebarRGB)] = [
+                ("WindowBackground dark", darkWindow),
+                ("system dark glass", systemDarkGlass),
+                ("black", SidebarRGB(red: 0, green: 0, blue: 0)),
+            ]
+            for (name, backdrop) in darkBackdrops {
+                let bg = darkTint.composited(over: backdrop)
+                let ratio = darkCaption.contrastRatio(against: bg)
+                XCTAssertGreaterThanOrEqual(
+                    ratio, Self.minimumAAContrast,
+                    "\(theme.id) dark caption over \(name) measured \(ratio):1"
+                )
+            }
+
+            XCTAssertGreaterThanOrEqual(
+                lightCaption.contrastRatio(against: lightInspector),
+                Self.minimumAAContrast,
+                "\(theme.id) light caption in Inspector"
+            )
+            XCTAssertGreaterThanOrEqual(
+                darkCaption.contrastRatio(against: darkInspector),
+                Self.minimumAAContrast,
+                "\(theme.id) dark caption in Inspector"
+            )
+
+            let lightSurface = lightTint.composited(over: systemLightGlass)
+            let darkSurface = darkTint.composited(over: darkWindow)
+            XCTAssertGreaterThanOrEqual(
+                SidebarPalette.ink(isDark: false, theme: theme).contrastRatio(against: lightSurface),
+                Self.minimumAAAContrast,
+                "\(theme.id) light ink AAA"
+            )
+            XCTAssertGreaterThanOrEqual(
+                SidebarPalette.brand(isDark: false, theme: theme).contrastRatio(against: lightSurface),
+                Self.minimumAAAContrast,
+                "\(theme.id) light brand AAA"
+            )
+            XCTAssertGreaterThanOrEqual(
+                SidebarPalette.brand(isDark: true, theme: theme).contrastRatio(against: darkSurface),
+                Self.minimumAAAContrast,
+                "\(theme.id) dark brand AAA"
+            )
+            XCTAssertGreaterThanOrEqual(
+                SidebarPalette.ink(isDark: true, theme: theme).contrastRatio(against: darkSurface),
+                Self.minimumAAAContrast,
+                "\(theme.id) dark ink AAA"
+            )
+        }
+    }
+
     #if os(macOS)
     @MainActor
     func testSidebarGlassTintAppliesLightAndDarkTintToEnclosingGlassView() throws {

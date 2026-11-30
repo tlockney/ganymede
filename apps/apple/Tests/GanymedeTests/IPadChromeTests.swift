@@ -293,6 +293,38 @@ final class IPadChromeTests: XCTestCase {
         )
     }
 
+    func testEveryCatalogThemeClearsIPadSidebarContrastInLightAndDark() throws {
+        for theme in try ThemeTestSupport.loadCatalog() {
+            let lightSurface = SidebarPalette.tint(isDark: false, theme: theme).composited(
+                over: theme.rgb(.windowBackground, isDark: false)
+            )
+            let darkSurface = SidebarPalette.tint(isDark: true, theme: theme).composited(
+                over: theme.rgb(.windowBackground, isDark: true)
+            )
+
+            XCTAssertGreaterThanOrEqual(
+                SidebarPalette.caption(isDark: false, theme: theme).contrastRatio(against: lightSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) light sidebar caption"
+            )
+            XCTAssertGreaterThanOrEqual(
+                SidebarPalette.caption(isDark: true, theme: theme).contrastRatio(against: darkSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) dark sidebar caption"
+            )
+            XCTAssertGreaterThanOrEqual(
+                IPadPalette.currentOutlineRGB(for: .light, theme: theme).contrastRatio(against: lightSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) light current outline"
+            )
+            XCTAssertGreaterThanOrEqual(
+                IPadPalette.currentOutlineRGB(for: .dark, theme: theme).contrastRatio(against: darkSurface),
+                Self.minimumAAContrast,
+                "\(theme.id) dark current outline"
+            )
+        }
+    }
+
     // MARK: - iPad Inspector Presentation Mode (#276)
 
     func testInspectorModeChoosesColumnInWideLandscapeAndSheetInPortraitOrNarrow() {

@@ -11,13 +11,13 @@ struct IPadTabStrip: View {
     let onSelect: (IPadTabAction) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     private var isDark: Bool { colorScheme == .dark }
+    private var variant: ThemeVariant { appTheme.variant(for: colorScheme) }
 
     private var troughBackground: Color {
-        isDark
-            ? Color(red: 0x13 / 255, green: 0x17 / 255, blue: 0x2a / 255)
-            : Color(red: 0xec / 255, green: 0xe7 / 255, blue: 0xdc / 255)
+        variant.color(.tabTrough)
     }
 
     private var separatorColor: Color {
@@ -31,7 +31,7 @@ struct IPadTabStrip: View {
         HStack(alignment: .bottom, spacing: 6) {
             if snapshot.isFolded {
                 ForEach(snapshot.visibleTabs) { item in
-                    IPadTabChip(item: item, isDark: isDark, onSelect: onSelect)
+                    IPadTabChip(item: item, isDark: isDark, variant: variant, onSelect: onSelect)
                 }
                 if let menuTitle = snapshot.foldedMenuTitle {
                     foldedMenu(title: menuTitle, items: snapshot.foldedTabs)
@@ -41,7 +41,7 @@ struct IPadTabStrip: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .bottom, spacing: 6) {
                         ForEach(Array(snapshot.visibleTabs.enumerated()), id: \.element.id) { index, item in
-                            IPadTabChip(item: item, isDark: isDark, onSelect: onSelect)
+                            IPadTabChip(item: item, isDark: isDark, variant: variant, onSelect: onSelect)
                             if boundaryIndex == index {
                                 Rectangle()
                                     .fill(separatorColor)
@@ -104,7 +104,7 @@ struct IPadTabStrip: View {
                     .font(.system(size: 9, weight: .semibold))
                     .accessibilityHidden(true)
             }
-            .foregroundStyle(isDark ? Color(red: 0xb9 / 255, green: 0xc2 / 255, blue: 0xd8 / 255) : Color(red: 0x3e / 255, green: 0x46 / 255, blue: 0x63 / 255))
+            .foregroundStyle(variant.color(.sidebarCaption))
             .padding(.horizontal, 10)
             .frame(height: IPadLayout.inactiveTabHeight)
             .background(
@@ -134,6 +134,7 @@ struct IPadTabStrip: View {
 private struct IPadTabChip: View {
     let item: IPadTabItem
     let isDark: Bool
+    let variant: ThemeVariant
     let onSelect: (IPadTabAction) -> Void
 
     private var activeShape: UnevenRoundedRectangle {
@@ -205,7 +206,7 @@ private struct IPadTabChip: View {
         case .terminal:
             Text(">_")
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(Color("Ready"))
+                .foregroundStyle(variant.color(.tabTerminalPrompt))
                 .accessibilityHidden(true)
         }
     }
@@ -224,7 +225,7 @@ private struct IPadTabChip: View {
                     .foregroundStyle(Color.orange)
             case .idle:
                 Circle()
-                    .fill(Color("Ready"))
+                    .fill(variant.color(.ready))
                     .frame(width: 6, height: 6)
             case .stopped:
                 Circle()
@@ -255,13 +256,13 @@ private struct IPadTabChip: View {
                     .fill(Color.clear)
                     .overlay(
                         Capsule().strokeBorder(
-                            Color("Ready").opacity(isDark ? 0.35 : 0.45),
+                            variant.color(.tabMachineBorder),
                             lineWidth: 1
                         )
                     )
             case .terminal:
                 RoundedRectangle(cornerRadius: TabStripLayout.inactiveTerminalCornerRadius, style: .continuous)
-                    .fill(Color(red: 0x0d / 255, green: 0x10 / 255, blue: 0x20 / 255))
+                    .fill(variant.color(.tabTerminalChipBg))
             }
         }
     }
@@ -269,22 +270,20 @@ private struct IPadTabChip: View {
     private var activeSurface: Color {
         switch item.kind {
         case .notebook, .editor:
-            return Color("WindowBackground")
+            return variant.color(.windowBackground)
         case .machine:
-            return isDark
-                ? Color(red: 0x1a / 255, green: 0x24 / 255, blue: 0x42 / 255)
-                : Color(red: 0xea / 255, green: 0xf0 / 255, blue: 0xfc / 255)
+            return variant.color(.tabMachineSurface)
         case .terminal:
-            return Color(red: 0x0d / 255, green: 0x10 / 255, blue: 0x20 / 255)
+            return variant.color(.tabTerminalSurface)
         }
     }
 
     private var topEdgeColor: Color {
         switch item.topEdgeTone {
         case .orange:
-            return Color("AccentFill").opacity(isDark ? 0.55 : 0.65)
+            return variant.color(.accentFill).opacity(isDark ? 0.55 : 0.65)
         case .blue:
-            return Color("Ready").opacity(0.58)
+            return variant.color(.ready).opacity(0.58)
         case .neutral:
             return isDark ? Color.white.opacity(0.35) : Color.primary.opacity(0.28)
         }
@@ -294,26 +293,20 @@ private struct IPadTabChip: View {
         if item.isSelected {
             switch item.kind {
             case .notebook, .editor:
-                return Color("TitleText")
+                return variant.color(.titleText)
             case .machine:
-                return isDark
-                    ? Color(red: 0xdb / 255, green: 0xe5 / 255, blue: 0xff / 255)
-                    : Color(red: 0x1b / 255, green: 0x29 / 255, blue: 0x4d / 255)
+                return variant.color(.tabMachineText)
             case .terminal:
-                return Color(red: 0xe6 / 255, green: 0xe8 / 255, blue: 0xf0 / 255)
+                return variant.color(.tabTerminalText)
             }
         }
         switch item.kind {
         case .notebook, .editor:
-            return isDark
-                ? Color(red: 0x9a / 255, green: 0xa0 / 255, blue: 0xb8 / 255)
-                : Color(red: 0x47 / 255, green: 0x4e / 255, blue: 0x69 / 255)
+            return variant.color(.tabInactiveText)
         case .machine:
-            return isDark
-                ? Color(red: 0xb9 / 255, green: 0xc8 / 255, blue: 0xf2 / 255)
-                : Color(red: 0x28 / 255, green: 0x47 / 255, blue: 0x8f / 255)
+            return variant.color(.tabMachineInactiveText)
         case .terminal:
-            return Color(red: 0xc9 / 255, green: 0xcb / 255, blue: 0xd6 / 255)
+            return variant.color(.tabTerminalChipText)
         }
     }
 

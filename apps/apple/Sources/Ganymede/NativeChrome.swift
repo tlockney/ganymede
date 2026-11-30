@@ -393,7 +393,7 @@ private struct FolderContents: View {
                         if entry.isNotebook, actions.isRunning(entry.serverPath) {
                             // Its kernel is running.
                             Circle()
-                                .fill(Color("Ready"))
+                                .fill(ThemeColor(.ready))
                                 .frame(width: 6, height: 6)
                                 .accessibilityLabel("Kernel running")
                         }
@@ -756,9 +756,9 @@ struct NotebookToolbar: ToolbarContent {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(.headline)
-                        // The page's own heading colour (#892): moon cream
-                        // on the navy surface, near-black on the light one.
-                        .foregroundStyle(Color("TitleText"))
+                        // The page's own heading colour (#892, #856): driven
+                        // by the active theme in light and dark appearance.
+                        .foregroundStyle(ThemeColor(.titleText))
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let note = header?.saveNote {
@@ -1108,7 +1108,7 @@ struct KernelPicker: View {
                     Image(systemName: "exclamationmark.triangle")
                 case .idle, .stopped:
                     Circle()
-                        .fill(markKind == .idle ? Color("Ready") : Color.secondary)
+                        .fill(markKind == .idle ? AnyShapeStyle(ThemeColor(.ready)) : AnyShapeStyle(Color.secondary))
                         .frame(width: 7, height: 7)
                 }
             }
@@ -1160,6 +1160,7 @@ private final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
         let root = KernelPopoverHost(model: model) { [weak self] in
             self?.close()
         }
+        .appTheme()
         .uitestEnvironment()
 
         let hostingController = NSHostingController(rootView: root)

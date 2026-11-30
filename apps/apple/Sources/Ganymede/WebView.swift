@@ -424,6 +424,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     /// The page's side of the app's kernels and `device` (ganymede-ui#99).
     private let kernels = KernelHost()
     private var codeFontObserver: CodeFontObserver?
+    private var themeObserver: ThemeObserver?
     private var activeDownloadWaiter: DownloadWaiter?
     #if os(iOS)
     /// Where each download is written before the share sheet offers it.
@@ -458,7 +459,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     }
 
     /// Every user script the page gets, replacing any already there: add
-    /// a new one here, since a code font change reinstalls them all.
+    /// a new one here, since a code font or theme change reinstalls them all.
     /// `loaded`: the page's URL, the in-app server's, whose origin alone
     /// gets the person's name. `settings`: the window's, for whether a
     /// machine's window gets the name (#842) and what else a place grants
@@ -470,6 +471,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         scripts.removeAllUserScripts()
         // The page's error reports follow the app's choice (#318, #319).
         scripts.addUserScript(CrashReports.shared.pageScript)
+        // The UI theme and appearance (#856), before the page loads.
+        scripts.addUserScript(ThemeStore.shared.pageScript)
         // The code font (#354), before the page loads.
         scripts.addUserScript(CodeFont.pageScript)
         // The person's name for the notebook rooms (#606): a machine's
@@ -506,10 +509,16 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // The code font (#354) as it changes: a reload must get the new
         // setting too, so the scripts are installed again.
         codeFontObserver = observeCodeFont(markdown: true) { [weak self, weak view] in
-            guard let view else { return }
-            guard let self else { return }
+            guard let view, let self else { return }
             Self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
             view.evaluateJavaScript(CodeFont.updateScript, completionHandler: nil)
+        }
+        // The UI theme and appearance (#856) as they change: reinstall scripts
+        // for future reloads and push live updates to loaded pages.
+        themeObserver = observeAppTheme { [weak self, weak view] in
+            guard let view, let self else { return }
+            Self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
+            view.evaluateJavaScript(ThemeStore.shared.updateScript, completionHandler: nil)
         }
         let handlers = view.configuration.userContentController
         // The page's sidebar opens text files in the app's editor (#122).

@@ -210,7 +210,11 @@ final class TabDragCoordinator {
     ) {
         let size = NSSize(width: 220, height: 42)
         let origin = NSPoint(x: screenPoint.x - size.width / 2, y: screenPoint.y + 14)
-        let content = TabDragPreviewCard(descriptor: descriptor, subtitle: badge)
+        let content = TabDragPreviewCard(
+            descriptor: descriptor,
+            subtitle: badge,
+            theme: ThemeStore.shared.currentTheme
+        )
         if let panel = previewPanel {
             (panel.contentView as? NSHostingView<TabDragPreviewCard>)?.rootView = content
             panel.setFrameOrigin(origin)
@@ -247,11 +251,12 @@ final class TabDragCoordinator {
 private struct TabDragPreviewCard: View {
     let descriptor: WorkspaceTabDescriptor
     let subtitle: String
+    let theme: CatalogTheme
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let palette = TabStripPalette(colorScheme: colorScheme)
+        let palette = TabStripPalette(colorScheme: colorScheme, theme: theme)
         HStack(spacing: 8) {
             previewIcon(palette: palette)
             VStack(alignment: .leading, spacing: 1) {

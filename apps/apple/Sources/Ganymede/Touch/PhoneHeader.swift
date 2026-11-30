@@ -14,7 +14,7 @@ struct PhoneHeaderTitle: View {
         VStack(spacing: 1) {
             Text(title)
                 .font(.headline)
-                .foregroundStyle(Color("TitleText"))
+                .foregroundStyle(ThemeColor(.titleText))
                 .lineLimit(1)
             if let saveNote = header?.saveNote {
                 Text(saveNote)
@@ -33,14 +33,15 @@ struct PhoneHeaderTitle: View {
     }
 }
 
-/// Subtle navy-to-orange gradient header strip behind the top of the iPhone
-/// notebook and journal views (#915), carrying the compact kernel chip on the
+/// Subtle gradient header strip behind the top of the iPhone
+/// notebook and journal views (#915, #856), carrying the compact kernel chip on the
 /// leading side and the `Notebook | Journal` switcher on the trailing side.
 struct PhoneHeaderStrip: View {
     let header: HeaderStatus?
     var page: PageModel
     var place: Place = .thisDevice
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     var body: some View {
         if page.state.hasNotebook {
@@ -57,7 +58,7 @@ struct PhoneHeaderStrip: View {
             .padding(.vertical, 7)
             .background(
                 LinearGradient(
-                    colors: PhoneHeaderPalette.gradientColors(for: colorScheme),
+                    colors: PhoneHeaderPalette.gradientColors(for: colorScheme, theme: appTheme),
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -81,6 +82,7 @@ struct PhoneKernelChip: View {
     var page: PageModel
     var place: Place = .thisDevice
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     private var chip: PhoneKernelChipState { PhoneKernelChipState.make(header: header) }
 
@@ -96,13 +98,13 @@ struct PhoneKernelChip: View {
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(PhoneHeaderPalette.subtitleColor(for: colorScheme))
+                    .foregroundStyle(PhoneHeaderPalette.subtitleColor(for: colorScheme, theme: appTheme))
                     .accessibilityHidden(true)
             }
             .foregroundStyle(
                 chip.needsAttention
                     ? AnyShapeStyle(Color.red)
-                    : AnyShapeStyle(PhoneHeaderPalette.titleColor(for: colorScheme))
+                    : AnyShapeStyle(PhoneHeaderPalette.titleColor(for: colorScheme, theme: appTheme))
             )
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -132,12 +134,12 @@ struct PhoneKernelChip: View {
             switch chip.kind {
             case .idle:
                 Circle()
-                    .fill(Color("Ready"))
+                    .fill(ThemeColor(.ready))
                     .frame(width: 7, height: 7)
             case .working:
                 ProgressView()
                     .controlSize(.mini)
-                    .tint(Color("Ready"))
+                    .tint(appTheme.color(.ready, for: colorScheme))
             case .stopped:
                 Circle()
                     .fill(SidebarCaption())
@@ -192,18 +194,18 @@ struct PhoneKernelChip: View {
     private var machine: String? { place.machineID.flatMap(AppModel.shared.machineName(_:)) }
 }
 
-/// Matches the iPhone navigation bar's background to the navy-to-orange header
-/// strip's leading tone while a notebook is open so the bar and strip read as
-/// one surface (#915).
+/// Matches the iPhone navigation bar's background to the header strip's leading
+/// tone while a notebook is open so the bar and strip read as one surface (#915, #856).
 struct PhoneHeaderBarBackground: ViewModifier {
     var hasNotebook: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     func body(content: Content) -> some View {
         content
             .toolbarBackground(
                 hasNotebook
-                    ? AnyShapeStyle(PhoneHeaderPalette.leadingColor(for: colorScheme))
+                    ? AnyShapeStyle(PhoneHeaderPalette.leadingColor(for: colorScheme, theme: appTheme))
                     : AnyShapeStyle(.bar),
                 for: .navigationBar
             )

@@ -8,6 +8,7 @@ struct PhoneOutlineSheet: View {
     var page: PageModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     private var sheetState: PhoneOutlineSheetState {
         PhoneOutlineSheetState.make(state: page.state)
@@ -23,7 +24,7 @@ struct PhoneOutlineSheet: View {
                 .overlay(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
             footer
         }
-        .background(Color("WindowBackground").ignoresSafeArea())
+        .background(ThemeColor(.windowBackground), ignoresSafeAreaEdges: .all)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("outline-sheet")
         .presentationDetents([.medium, .large])
@@ -37,7 +38,7 @@ struct PhoneOutlineSheet: View {
             HStack(alignment: .center, spacing: 12) {
                 Text("Outline")
                     .font(.title3.weight(.bold))
-                    .foregroundStyle(Color("TitleText"))
+                    .foregroundStyle(ThemeColor(.titleText))
                 Spacer()
                 Menu {
                     RunMenuItems(page: page)
@@ -48,7 +49,7 @@ struct PhoneOutlineSheet: View {
                         Image(systemName: "chevron.down")
                             .font(.caption2.weight(.semibold))
                     }
-                    .foregroundStyle(Color("TitleText"))
+                    .foregroundStyle(ThemeColor(.titleText))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(
@@ -108,12 +109,12 @@ struct PhoneOutlineSheet: View {
             HStack(spacing: 12) {
                 Text("\(row.number)")
                     .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(isCurrent ? AnyShapeStyle(Color("AccentFill")) : AnyShapeStyle(SidebarCaption()))
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(ThemeColor(.accentFill)) : AnyShapeStyle(SidebarCaption()))
                     .frame(minWidth: 20, alignment: .trailing)
 
                 Text(row.text)
                     .font(.subheadline.weight(isCurrent ? .semibold : .regular))
-                    .foregroundStyle(isCurrent ? Color("TitleText") : Color.primary)
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(ThemeColor(.titleText)) : AnyShapeStyle(Color.primary))
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)
                     .padding(.leading, CGFloat(row.indentLevel) * 12)
@@ -129,7 +130,7 @@ struct PhoneOutlineSheet: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(
                         isCurrent
-                            ? Color("AccentFill").opacity(colorScheme == .dark ? 0.18 : 0.12)
+                            ? appTheme.color(.accentFill, for: colorScheme).opacity(colorScheme == .dark ? 0.18 : 0.12)
                             : Color.clear
                     )
             )
@@ -142,8 +143,8 @@ struct PhoneOutlineSheet: View {
 
     private func statusDot(for status: PageState.SectionStatus) -> some View {
         let fill: AnyShapeStyle = switch status {
-        case .ran: AnyShapeStyle(Color("Ready"))
-        case .current: AnyShapeStyle(Color("AccentFill"))
+        case .ran: AnyShapeStyle(ThemeColor(.ready))
+        case .current: AnyShapeStyle(ThemeColor(.accentFill))
         case .notRun: AnyShapeStyle(SidebarCaption())
         }
         return Circle()
@@ -163,7 +164,7 @@ struct PhoneOutlineSheet: View {
                 Label("Code", systemImage: "plus")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(
-                        sheetState.canInsertCells ? AnyShapeStyle(Color("TitleText")) : AnyShapeStyle(SidebarCaption())
+                        sheetState.canInsertCells ? AnyShapeStyle(ThemeColor(.titleText)) : AnyShapeStyle(SidebarCaption())
                     )
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
@@ -184,7 +185,7 @@ struct PhoneOutlineSheet: View {
                 Label("Text", systemImage: "plus")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(
-                        sheetState.canInsertCells ? AnyShapeStyle(Color("TitleText")) : AnyShapeStyle(SidebarCaption())
+                        sheetState.canInsertCells ? AnyShapeStyle(ThemeColor(.titleText)) : AnyShapeStyle(SidebarCaption())
                     )
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)

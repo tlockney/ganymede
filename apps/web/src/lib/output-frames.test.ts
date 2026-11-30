@@ -1,5 +1,5 @@
 import '../test/notebook-env';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Contents } from '@jupyterlab/services';
 import { MimeModel } from '@jupyterlab/rendermime';
 import type { IRenderMime } from '@jupyterlab/rendermime-interfaces';
@@ -111,9 +111,65 @@ describe('output frames', () => {
       const imgs = node.querySelectorAll('img');
       expect(imgs).toHaveLength(1);
       expect(decodeURIComponent(imgs[0]!.src.split(',')[1]!)).toContain('color="rgba(0, 0, 0, 1)"');
+
+      // Also recolors when switching between two themes of the same light/dark polarity (#856).
+      document.body.style.setProperty('--jp-content-font-color1', '#073642');
+      document.documentElement.dataset.theme = 'solarized';
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(decodeURIComponent(node.querySelector('img')!.src.split(',')[1]!)).toContain(
+        'color="#073642"',
+      );
     } finally {
       document.body.style.removeProperty('--jp-content-font-color1');
       delete document.body.dataset.jpThemeLight;
+      delete document.documentElement.dataset.theme;
+      delete document.documentElement.dataset.scheme;
+    }
+  });
+
+  it('prefers the active theme --text over JupyterLab body defaults even when rendering detached (#856)', async () => {
+    document.body.style.setProperty('--jp-content-font-color1', '#000000de');
+    document.documentElement.style.setProperty('--text', '#1d1d1f');
+    const renderer = rendermime.createRenderer('image/svg+xml');
+    renderers.push(renderer);
+    try {
+      // Rendered BEFORE attaching to the DOM, just as JupyterLab OutputArea does.
+      await renderer.renderModel(
+        new MimeModel({
+          data: {
+            'image/svg+xml':
+              '<svg xmlns="http://www.w3.org/2000/svg" fill="currentColor"><text>Axes</text></svg>',
+          },
+          trusted: true,
+        }),
+      );
+      expect(decodeURIComponent(renderer.node.querySelector('img')!.src)).toContain(
+        'color="#1d1d1f"',
+      );
+      expect(frameDocument('<p>Hi</p>', undefined, renderer.node)).toContain('color:#1d1d1f;');
+
+      document.body.appendChild(renderer.node);
+      document.documentElement.style.setProperty('--text', '#eceff4');
+      document.documentElement.dataset.theme = 'nord';
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(decodeURIComponent(renderer.node.querySelector('img')!.src)).toContain(
+        'color="#eceff4"',
+      );
+    } finally {
+      document.body.style.removeProperty('--jp-content-font-color1');
+      document.documentElement.style.removeProperty('--text');
+      delete document.documentElement.dataset.theme;
+    }
+  });
+
+  it('uses the forced document color scheme in frameDocument (#856)', () => {
+    document.documentElement.dataset.scheme = 'dark';
+    try {
+      expect(frameDocument('<p>Hi</p>')).toContain('<meta name="color-scheme" content="dark">');
+      document.documentElement.dataset.scheme = 'light';
+      expect(frameDocument('<p>Hi</p>')).toContain('<meta name="color-scheme" content="light">');
+    } finally {
+      delete document.documentElement.dataset.scheme;
     }
   });
 
@@ -157,6 +213,122 @@ describe('output frames', () => {
     } finally {
       forgetFrame(wide);
       wide.remove();
+    }
+  });
+
+  it('pushes live color and scheme updates to existing HTML output frames on theme switches (#856)', async () => {
+    document.documentElement.dataset.theme = 'ganymede';
+    document.documentElement.dataset.scheme = 'light';
+    document.documentElement.style.setProperty('--text', '#1d1d1f');
+    const node = await render('text/html', '<p>Live theme output</p>', true);
+    const frame = node.querySelector('iframe')!;
+    const postMessage = vi.fn();
+    Object.defineProperty(frame, 'contentWindow', {
+      configurable: true,
+      value: { postMessage },
+    });
+    try {
+      expect(frame.style.colorScheme).toBe('light');
+
+      // Switching to Solarized Dark updates the iframe element colorScheme and posts new theme.
+      document.documentElement.style.setProperty('--text', '#eee8d5');
+      document.documentElement.dataset.theme = 'solarized';
+      document.documentElement.dataset.scheme = 'dark';
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(frame.style.colorScheme).toBe('dark');
+      expect(postMessage).toHaveBeenLastCalledWith(
+        { ganymedeFrame: 'theme', color: '#eee8d5', scheme: 'dark' },
+        '*',
+      );
+
+      // Switching between two dark themes (Nord Dark) updates text color even when scheme stays dark.
+      document.documentElement.style.setProperty('--text', '#eceff4');
+      document.documentElement.dataset.theme = 'nord';
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(frame.style.colorScheme).toBe('dark');
+      expect(postMessage).toHaveBeenLastCalledWith(
+        { ganymedeFrame: 'theme', color: '#eceff4', scheme: 'dark' },
+        '*',
+      );
+
+      // Disposing stops posting theme updates to the removed frame.
+      postMessage.mockClear();
+      const renderer = renderers.pop()!;
+      renderer.node.remove();
+      renderer.dispose();
+      document.documentElement.style.setProperty('--text', '#1d1d1f');
+      document.documentElement.dataset.theme = 'tahoe';
+      document.documentElement.dataset.scheme = 'light';
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(postMessage).not.toHaveBeenCalled();
+    } finally {
+      document.documentElement.style.removeProperty('--text');
+      delete document.documentElement.dataset.theme;
+      delete document.documentElement.dataset.scheme;
+    }
+  });
+
+  it('frameDocument bootstrap script applies parent theme messages and ignores non-parent sources (#856)', () => {
+    document.documentElement.dataset.scheme = 'light';
+    document.documentElement.style.setProperty('--text', '#1d1d1f');
+    try {
+      const html = frameDocument('<p>Table</p>');
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const scriptText = doc.querySelector('head script')?.textContent ?? '';
+      expect(scriptText).toContain("ganymedeFrame !== 'theme'");
+
+      const listeners = new Map<string, ((e: unknown) => void)[]>();
+      const addEventListener = (type: string, fn: (e: unknown) => void) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      };
+      const fakeParent = { postMessage: vi.fn() };
+      const FakeResizeObserver = class {
+        observe() {}
+      };
+      // Execute the frame's bootstrap script against the parsed frame document.
+      const runBootstrap = new Function(
+        'document',
+        'parent',
+        'addEventListener',
+        'ResizeObserver',
+        scriptText,
+      ) as (
+        d: Document,
+        p: typeof fakeParent,
+        ael: typeof addEventListener,
+        ro: typeof FakeResizeObserver,
+      ) => void;
+      runBootstrap(doc, fakeParent, addEventListener, FakeResizeObserver);
+
+      const dispatchMessage = (source: unknown, data: unknown) => {
+        for (const fn of listeners.get('message') ?? []) fn({ source, data });
+      };
+
+      // Messages from non-parent sources must be ignored.
+      dispatchMessage({}, { ganymedeFrame: 'theme', color: '#ff0000', scheme: 'dark' });
+      expect(doc.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe('light');
+      expect(doc.documentElement.style.color).toBe('');
+      expect(doc.body.style.color).toBe('');
+
+      // Parent theme message updates color-scheme meta, root style, and body text color.
+      dispatchMessage(fakeParent, { ganymedeFrame: 'theme', color: '#eceff4', scheme: 'dark' });
+      expect(doc.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe('dark');
+      expect(doc.documentElement.style.colorScheme).toBe('dark');
+      expect(doc.documentElement.style.color).toBe('rgb(236, 239, 244)');
+      expect(doc.body.style.color).toBe('rgb(236, 239, 244)');
+
+      // Switching back to a light theme updates again.
+      dispatchMessage(fakeParent, { ganymedeFrame: 'theme', color: '#073642', scheme: 'light' });
+      expect(doc.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe('light');
+      expect(doc.documentElement.style.colorScheme).toBe('light');
+      expect(doc.body.style.color).toBe('rgb(7, 54, 66)');
+    } finally {
+      document.documentElement.style.removeProperty('--text');
+      delete document.documentElement.dataset.scheme;
     }
   });
 });

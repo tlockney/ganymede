@@ -2,18 +2,21 @@
 import AppKit
 import SwiftUI
 
-/// Dynamic colors for the Mac custom tab strip (#844 Step 6, #903, #905),
-/// matching `docs/design/mac-visual-redesign/boards/E-Tabs.png` and `E-Mac.png`
-/// in both dark and light appearances.
+/// Dynamic colors for the Mac custom tab strip (#844 Step 6, #903, #905, #856),
+/// reading every role from the active `CatalogTheme` in both dark and light appearances.
 struct TabStripPalette {
     let colorScheme: ColorScheme
+    var theme: CatalogTheme = AppTheme.currentThemeSnapshot
 
     var isDark: Bool { colorScheme == .dark }
+    private var variant: ThemeVariant { theme.variant(for: colorScheme) }
+
+    var readyColor: Color { variant.color(.ready) }
+    var accentFillColor: Color { variant.color(.accentFill) }
+    var accentTextColor: Color { variant.color(.accentText) }
 
     var troughBackground: Color {
-        isDark
-            ? Color(red: 0x13 / 255, green: 0x17 / 255, blue: 0x2a / 255)
-            : Color(red: 0xec / 255, green: 0xe7 / 255, blue: 0xdc / 255)
+        variant.color(.tabTrough)
     }
 
     var separatorColor: Color {
@@ -21,30 +24,26 @@ struct TabStripPalette {
     }
 
     var plusColor: Color {
-        isDark ? Color(red: 0xa8 / 255, green: 0xa8 / 255, blue: 0xb0 / 255) : Color(red: 0x47 / 255, green: 0x4e / 255, blue: 0x69 / 255)
+        variant.color(.tabPlus)
     }
 
     func activeSurface(for kind: WorkspaceTabKind) -> Color {
         switch kind {
         case .notebook, .editor:
-            return Color("WindowBackground")
+            return variant.color(.windowBackground)
         case .machine:
-            return isDark
-                ? Color(red: 0x1a / 255, green: 0x24 / 255, blue: 0x42 / 255)
-                : Color(red: 0xea / 255, green: 0xf0 / 255, blue: 0xfc / 255)
+            return variant.color(.tabMachineSurface)
         case .terminal:
-            return isDark
-                ? Color(red: 0x0d / 255, green: 0x10 / 255, blue: 0x20 / 255)
-                : Color(nsColor: .textBackgroundColor)
+            return variant.color(.tabTerminalSurface)
         }
     }
 
     func topEdgeColor(for tone: WorkspaceTabTone) -> Color {
         switch tone {
         case .orange:
-            return Color("AccentFill").opacity(isDark ? 0.55 : 0.65)
+            return variant.color(.accentFill).opacity(isDark ? 0.55 : 0.65)
         case .blue:
-            return Color("Ready").opacity(0.58)
+            return variant.color(.ready).opacity(0.58)
         case .neutral:
             return isDark ? Color.white.opacity(0.35) : Color.primary.opacity(0.28)
         }
@@ -53,63 +52,53 @@ struct TabStripPalette {
     func activeText(for kind: WorkspaceTabKind) -> Color {
         switch kind {
         case .notebook, .editor:
-            return Color("TitleText")
+            return variant.color(.titleText)
         case .machine:
-            return isDark
-                ? Color(red: 0xdb / 255, green: 0xe5 / 255, blue: 0xff / 255)
-                : Color(red: 0x1b / 255, green: 0x29 / 255, blue: 0x4d / 255)
+            return variant.color(.tabMachineText)
         case .terminal:
-            return isDark
-                ? Color(red: 0xe6 / 255, green: 0xe8 / 255, blue: 0xf0 / 255)
-                : Color(red: 0x1d / 255, green: 0x1d / 255, blue: 0x1f / 255)
+            return variant.color(.tabTerminalText)
         }
     }
 
     var inactiveNotebookText: Color {
-        isDark
-            ? Color(red: 0x9a / 255, green: 0xa0 / 255, blue: 0xb8 / 255)
-            : Color(red: 0x47 / 255, green: 0x4e / 255, blue: 0x69 / 255)
+        variant.color(.tabInactiveText)
     }
 
     var inactiveMachineText: Color {
-        isDark
-            ? Color(red: 0xb9 / 255, green: 0xc8 / 255, blue: 0xf2 / 255)
-            : Color(red: 0x28 / 255, green: 0x47 / 255, blue: 0x8f / 255)
+        variant.color(.tabMachineInactiveText)
     }
 
     var machineCapsuleBorder: Color {
-        Color("Ready").opacity(isDark ? 0.35 : 0.45)
+        variant.color(.tabMachineBorder)
     }
 
     var terminalChipBackground: Color {
-        Color(red: 0x0d / 255, green: 0x10 / 255, blue: 0x20 / 255)
+        variant.color(.tabTerminalChipBg)
     }
 
     var terminalChipText: Color {
-        Color(red: 0xc9 / 255, green: 0xcb / 255, blue: 0xd6 / 255)
+        variant.color(.tabTerminalChipText)
     }
 
     var terminalPromptInChip: Color {
-        Color(red: 0x8f / 255, green: 0xb3 / 255, blue: 0xff / 255)
+        variant.color(.tabTerminalPrompt)
     }
 
     func terminalPrompt(selected: Bool) -> Color {
-        if selected && !isDark { return Color("Ready") }
+        if selected && !isDark { return variant.color(.ready) }
         return terminalPromptInChip
     }
 
     var machineHeaderSecondaryText: Color {
-        isDark
-            ? Color(red: 0xa7 / 255, green: 0xb4 / 255, blue: 0xd8 / 255)
-            : Color(red: 0x41 / 255, green: 0x52 / 255, blue: 0x7a / 255)
+        variant.color(.tabMachineSecondaryText)
     }
 
     var machineCardFill: Color {
-        isDark ? Color("Ready").opacity(0.08) : Color("Ready").opacity(0.09)
+        variant.color(.ready).opacity(isDark ? 0.08 : 0.09)
     }
 
     var machineCardBorder: Color {
-        Color("Ready").opacity(isDark ? 0.22 : 0.25)
+        variant.color(.ready).opacity(isDark ? 0.22 : 0.25)
     }
 
     func badgeColor(_ badge: TabLanguageBadge, selected: Bool) -> Color {
@@ -160,11 +149,12 @@ struct WorkspaceTabStrip: View {
     var onMoveToNewWindow: ((UUID) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
     @State private var stripSize: CGSize = .zero
     @State private var anchorBox = StripAnchorBox()
 
     private var dragCoordinator: TabDragCoordinator { TabDragCoordinator.shared }
-    private var palette: TabStripPalette { TabStripPalette(colorScheme: colorScheme) }
+    private var palette: TabStripPalette { TabStripPalette(colorScheme: colorScheme, theme: appTheme) }
 
     var body: some View {
         let localDropX = resolvedLocalDropIndicatorX()
@@ -260,7 +250,7 @@ struct WorkspaceTabStrip: View {
         .overlay(alignment: .leading) {
             if let x = localDropX {
                 Capsule()
-                    .fill(Color("AccentFill"))
+                    .fill(palette.accentFillColor)
                     .frame(width: 2.5, height: TabStripLayout.stripHeight - 10)
                     .offset(x: max(2, min(x - 1.25, max(2, stripSize.width - 4.5))))
                     .allowsHitTesting(false)
@@ -269,7 +259,7 @@ struct WorkspaceTabStrip: View {
         .overlay {
             if isDockHighlighted {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color("AccentFill").opacity(0.7), lineWidth: 1.5)
+                    .strokeBorder(palette.accentFillColor.opacity(0.7), lineWidth: 1.5)
                     .padding(2)
                     .allowsHitTesting(false)
             }
@@ -618,7 +608,7 @@ private struct TabChipView: View {
                     .foregroundStyle(Color.orange)
             case .idle:
                 Circle()
-                    .fill(Color("Ready"))
+                    .fill(palette.readyColor)
                     .frame(width: 7, height: 7)
             case .stopped:
                 Circle()
@@ -649,7 +639,7 @@ private struct TabChipView: View {
                     .fill(hovering ? Color.primary.opacity(0.06) : Color.clear)
             case .machine:
                 Capsule()
-                    .fill(hovering ? Color("Ready").opacity(0.1) : Color.clear)
+                    .fill(hovering ? palette.readyColor.opacity(0.1) : Color.clear)
                     .overlay(Capsule().strokeBorder(palette.machineCapsuleBorder, lineWidth: 1))
             case .terminal:
                 RoundedRectangle(cornerRadius: TabStripLayout.inactiveTerminalCornerRadius, style: .continuous)
@@ -666,7 +656,8 @@ struct MachineSurfaceHeader: View {
     let reachable: Bool
 
     @Environment(\.colorScheme) private var colorScheme
-    private var palette: TabStripPalette { TabStripPalette(colorScheme: colorScheme) }
+    @Environment(\.appTheme) private var appTheme
+    private var palette: TabStripPalette { TabStripPalette(colorScheme: colorScheme, theme: appTheme) }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -678,7 +669,7 @@ struct MachineSurfaceHeader: View {
                 .foregroundStyle(palette.machineHeaderSecondaryText)
             Spacer(minLength: 0)
             Circle()
-                .fill(reachable ? Color("Ready") : Color.red)
+                .fill(reachable ? palette.readyColor : Color.red)
                 .frame(width: 7, height: 7)
                 .accessibilityLabel(reachable ? "Machine connected" : "Machine offline")
         }

@@ -33,7 +33,7 @@ struct IPadSidebarHeader: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
         }
-        .background(Color("SidebarTint"))
+        .background(ThemeColor(.sidebarTint))
         .overlay(alignment: .bottom) {
             Divider().opacity(0.45)
         }
@@ -61,8 +61,8 @@ struct IPadSidebarHeader: View {
                             .font(.system(size: 9.5, weight: .semibold))
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
-                            .background(Capsule().fill(Color("AccentFill")))
-                            .foregroundStyle(Color("OnAccent"))
+                            .background(Capsule().fill(ThemeColor(.accentFill)))
+                            .foregroundStyle(ThemeColor(.onAccent))
                             .offset(x: 2, y: -2)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -121,12 +121,13 @@ struct IPadSidebarHeader: View {
 
 /// Pinned live outline card at the iPad sidebar's foot (`E-Touch.png`):
 /// "IN THIS JOURNAL" or "IN THIS NOTEBOOK", highlighting the current section
-/// in accessible orange accent with tap-to-jump (`go-to-cell`).
+/// in accessible theme accent with tap-to-jump (`go-to-cell`).
 struct IPadSidebarOutlineCard: View {
     var page: PageModel
     var onPick: () -> Void = {}
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     var body: some View {
         let headings = page.state.headings
@@ -152,7 +153,7 @@ struct IPadSidebarOutlineCard: View {
                                 .font(.footnote.weight(isCurrent ? .semibold : .regular))
                                 .foregroundStyle(
                                     isCurrent
-                                        ? AnyShapeStyle(IPadPalette.currentOutlineColor(for: colorScheme))
+                                        ? AnyShapeStyle(IPadPalette.currentOutlineColor(for: colorScheme, theme: appTheme))
                                         : AnyShapeStyle(SidebarCaption())
                                 )
                                 .lineLimit(1)
@@ -188,7 +189,7 @@ struct IPadSidebarOutlineCard: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 10)
-        .background(Color("SidebarTint"))
+        .background(ThemeColor(.sidebarTint))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ipad-sidebar-outline-card")
     }
@@ -236,7 +237,7 @@ private struct IPadAppMark: View {
                     .fill(Color(red: 0xf4 / 255, green: 0xe9 / 255, blue: 0xd8 / 255))
                     .frame(width: 11, height: 11)
                 Ellipse()
-                    .stroke(Color("AccentFill"), lineWidth: 1.5)
+                    .stroke(ThemeColor(.accentFill), lineWidth: 1.5)
                     .frame(width: 20, height: 7)
                     .rotationEffect(.degrees(-22))
             }

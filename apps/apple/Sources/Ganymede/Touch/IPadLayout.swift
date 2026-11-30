@@ -379,27 +379,47 @@ struct IPadWorkspaceLayout: Equatable {
     }
 }
 
-/// Accessible colour tokens for iPad sidebar and chrome accents (#914, #878).
+/// Accessible colour tokens for iPad sidebar and chrome accents (#914, #878, #856).
 /// Paired with `SidebarRGB` so unit tests verify WCAG AA contrast (>= 4.5:1)
-/// in both light and dark appearances.
+/// in both light and dark appearances across every catalog theme.
 enum IPadPalette {
-    /// Orbit orange (#F9A03F) for the current section on dark navy glass.
+    /// Orbit orange (#F9A03F) for the current section on dark navy glass (`ganymede` fallback).
     static let currentOutlineDark = SidebarRGB(red: 0.976471, green: 0.627451, blue: 0.247059)
-    /// Deep burnt orange (#945000) for the current section on light warm cream,
+    /// Deep burnt orange (#945000) for the current section on light warm cream (`ganymede` fallback),
     /// clearing >= 4.5:1 contrast over the translucent sidebar surface.
     static let currentOutlineLight = SidebarRGB(red: 0.580392, green: 0.313725, blue: 0.0)
 
-    /// Quiet neutral highlight on the open notebook/journal/recent row,
+    /// Quiet neutral highlight on the open notebook/journal/recent row (`ganymede` fallback),
     /// replacing the bright `Color.accentColor.opacity(0.18)` wash.
     static let openRowDark = SidebarRGB(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.11)
     static let openRowLight = SidebarRGB(red: 0.105882, green: 0.125490, blue: 0.211765, alpha: 0.08)
 
-    static func currentOutlineColor(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? currentOutlineDark.color : currentOutlineLight.color
+    static func currentOutlineRGB(
+        for scheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> SidebarRGB {
+        theme.rgb(.ipadCurrentOutline, isDark: scheme == .dark)
     }
 
-    static func openRowBackground(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? openRowDark.color : openRowLight.color
+    static func openRowRGB(
+        for scheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> SidebarRGB {
+        theme.rgb(.ipadOpenRowWash, isDark: scheme == .dark)
+    }
+
+    static func currentOutlineColor(
+        for scheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> Color {
+        currentOutlineRGB(for: scheme, theme: theme).color
+    }
+
+    static func openRowBackground(
+        for scheme: ColorScheme,
+        theme: CatalogTheme = AppTheme.currentThemeSnapshot
+    ) -> Color {
+        openRowRGB(for: scheme, theme: theme).color
     }
 }
 

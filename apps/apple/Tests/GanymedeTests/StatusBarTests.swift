@@ -271,4 +271,18 @@ final class StatusBarTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(darkRatio, 4.5, "dark contrast \(darkRatio)")
     }
     #endif
+
+    func testCatalogThemesStatusBarTextContrastMeetsAAInLightAndDark() throws {
+        for theme in try ThemeTestSupport.loadCatalog() {
+            for isDark in [false, true] {
+                let bg = theme.rgb(.windowBackground, isDark: isDark)
+                let fg = theme.rgb(.statusBarText, isDark: isDark).composited(over: bg)
+                let ratio = fg.contrastRatio(against: bg)
+                XCTAssertGreaterThanOrEqual(
+                    ratio, 4.5,
+                    "\(theme.id) \(isDark ? "dark" : "light") statusBarText contrast \(ratio)"
+                )
+            }
+        }
+    }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type AgentSettings,
   DEFAULT_SETTINGS,
@@ -17,6 +17,7 @@ import {
   saveCrashReports,
   sendTestReport,
 } from '../lib/crash-reports';
+import { applyTheme, saveThemeSetting, themeSetting, type ThemeSetting } from '../lib/app-theme';
 import { codeFontSetting, saveCodeFont } from '../lib/code-font';
 import {
   PYODIDE_INSTALL_PACKAGES_LABEL,
@@ -26,6 +27,7 @@ import {
 } from '../lib/pyodide-settings';
 import { CodeFontSection } from './CodeFontSection';
 import { OfflineSqlSection } from './OfflineSqlSection';
+import { ThemeSection } from './ThemeSection';
 
 /** The agent's runtime: pi-ai and its providers, loaded only once the agent is on. */
 export type AgentModels = typeof import('@ganymede-ui/agent/models');
@@ -40,6 +42,8 @@ type Props = {
   reports?: CrashReportsSetting;
   /** For tests: the code font setting as the page loaded it. */
   codeFont?: ReturnType<typeof codeFontSetting>;
+  /** For tests: the theme setting as the page loaded it. */
+  theme?: ReturnType<typeof themeSetting>;
   /** For tests: the Pyodide package-install setting as the page loaded it. */
   pyodide?: PyodideSettingState;
 };
@@ -49,7 +53,8 @@ type Test = { state: 'running' } | { state: 'done'; ok: boolean; message: string
 /**
  * App settings: the optional agent (ganymede-ui#123), off or a provider,
  * model and key; DuckDB for offline SQL (#794); Python (Pyodide) package
- * installs (#294); and, in a browser, the code font (#354) and error reports (#319).
+ * installs (#294); and, in a browser, the theme (#856), code font (#354) and
+ * error reports (#319).
  */
 export function SettingsSheet({
   onClose,
@@ -57,8 +62,13 @@ export function SettingsSheet({
   loadModels = loadAgentModels,
   reports = crashReportsSetting(),
   codeFont: loadedFont = codeFontSetting(),
+  theme: loadedTheme = themeSetting(),
   pyodide = pyodideSetting(),
 }: Props) {
+  const [theme, setTheme] = useState(loadedTheme.setting);
+  const initialThemeRef = useRef(loadedTheme.setting);
+  const themeTouchedRef = useRef(false);
+  const themeSavedRef = useRef(false);
   const [codeFont, setCodeFont] = useState(loadedFont.setting);
   const [allowPyodidePackages, setAllowPyodidePackages] = useState(
     pyodide.settings.allowPackageInstalls,
@@ -73,6 +83,26 @@ export function SettingsSheet({
   const [error, setError] = useState<string>();
   const testAbort = useRef<AbortController>(undefined);
   const info = providerInfo(settings.provider);
+
+  const previewTheme = (next: ThemeSetting) => {
+    themeTouchedRef.current = true;
+    setTheme(next);
+    if (loadedTheme.owner === 'page') applyTheme(next);
+  };
+
+  const restoreThemePreview = useCallback(() => {
+    if (loadedTheme.owner === 'page' && themeTouchedRef.current && !themeSavedRef.current) {
+      themeTouchedRef.current = false;
+      applyTheme(initialThemeRef.current);
+    }
+  }, [loadedTheme.owner]);
+
+  const cancel = useCallback(() => {
+    restoreThemePreview();
+    onClose();
+  }, [restoreThemePreview, onClose]);
+
+  useEffect(() => restoreThemePreview, [restoreThemePreview]);
 
   // The provider's saved key, when the sheet opens and when the provider changes.
   useEffect(() => {
@@ -112,11 +142,11 @@ export function SettingsSheet({
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
-      onClose();
+      cancel();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  }, [cancel]);
 
   const update = (patch: Partial<AgentSettings>) => {
     testAbort.current?.abort();
@@ -193,6 +223,10 @@ export function SettingsSheet({
       if (next.enabled) await store.setKey(next.provider, key.trim(), remember);
       saveAgentSettings(next);
       if (reports.owner === 'page') saveCrashReports(sendReports);
+      if (loadedTheme.owner === 'page') {
+        themeSavedRef.current = true;
+        saveThemeSetting(theme);
+      }
       if (loadedFont.owner === 'page') saveCodeFont(codeFont);
       if (pyodide.owner === 'page') {
         savePyodideSettings({ allowPackageInstalls: allowPyodidePackages });
@@ -344,6 +378,8 @@ export function SettingsSheet({
           </div>
         </section>
 
+        {loadedTheme.owner === 'page' && <ThemeSection value={theme} onChange={previewTheme} />}
+
         {loadedFont.owner === 'page' && <CodeFontSection value={codeFont} onChange={setCodeFont} />}
 
         <OfflineSqlSection />
@@ -413,7 +449,7 @@ export function SettingsSheet({
         {error && <p className="sheet-error">{error}</p>}
 
         <div className="sheet-buttons">
-          <button type="button" className="push-button" onClick={onClose}>
+          <button type="button" className="push-button" onClick={cancel}>
             Cancel
           </button>
           <button type="submit" className="push-button primary">

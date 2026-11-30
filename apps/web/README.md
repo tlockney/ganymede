@@ -304,6 +304,21 @@ When you have no unsaved edits and no cell is running, nothing here can be
 lost, so the notebook takes the new version in place instead of locking:
 the kernel keeps running and the scroll position stays.
 
+### Themes and appearance
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+Settings > Theme chooses between four curated themes — **Ganymede** (the
+default), **Tahoe**, **Solarized**, and **Nord** — each with verified Light
+and Dark variants, alongside an **Appearance** override (**System**,
+**Light**, or **Dark**). Picking a theme or appearance previews live in the
+page before you click **Save** (Cancel or Escape restores the previous
+setting) and is stored in the browser (`localStorage`). In the Mac, iPad,
+and iPhone apps, the theme and appearance live in Settings > Appearance and
+drive both notebook pages and native app chrome.
+
 ### Code font
 
 Settings > Code font picks the font of code cells, text outputs and code
