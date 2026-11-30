@@ -712,6 +712,7 @@ targets:
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift
       - path: Sources/Ganymede/SSHTunnel.swift
+      - path: Sources/Ganymede/IOSSSHTunnelConnector.swift
       - path: Sources/Ganymede/MacSSHTunnelConnector.swift
       - path: Sources/Ganymede/Editor/TextFile.swift
       # The request that names the file's place (#855).
@@ -844,6 +845,7 @@ targets:
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift
       - path: Sources/Ganymede/SSHTunnel.swift
+      - path: Sources/Ganymede/IOSSSHTunnelConnector.swift
       - path: Sources/Ganymede/Editor/TextFile.swift
       # The request that names the file's place (#855).
       - path: Sources/Ganymede/Editor/EditorRequest.swift

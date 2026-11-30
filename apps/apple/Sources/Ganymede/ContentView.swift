@@ -1052,12 +1052,12 @@ struct ContentView: View {
                 linkFolderPicked(result)
             }
         }
-        .onChange(of: phase) { _, phase in
+        .onChange(of: phase, initial: true) { oldPhase, phase in
             // Files with edits but no screen of their own (a save on the
             // way back to the notebook failed): iOS may end the scene.
             // Tear down SSH tunnels once background saving finishes so local
             // forwards live only while the app is active (#707).
-            if phase == .background {
+            if phase == .background, oldPhase != .background {
                 openFiles.saveHidden()
                 model.beginBackgroundSave()
                 saveNotebookOnBackground {
@@ -1067,7 +1067,7 @@ struct ContentView: View {
             if phase == .active {
                 model.sceneBecameActive()
                 (pageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
-                Task { await model.resume() }
+                Task { await model.resumeServerIfNeeded() }
                 SpotlightSettings.shared.syncIfStale()
                 LinkFolderStore.shared.withAccess { _ in
                     _ = WidgetCleanup.pruneMissing()

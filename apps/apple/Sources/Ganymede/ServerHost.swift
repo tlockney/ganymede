@@ -407,8 +407,8 @@ final class RegisteredKernels: KernelSink, @unchecked Sendable {
     }
 }
 
-/// Coalesces concurrent server-liveness probes on iOS (`AppModel.resume()` from
-/// `scenePhase == .active` and `AppModel.readyServer()`, #1002) and skips
+/// Coalesces concurrent server-liveness probes on iOS (`AppModel.resumeServerIfNeeded()`
+/// from `scenePhase == .active` and `AppModel.readyServer()`, #1002, #1035) and skips
 /// restarting if a server start was already requested or queued while a probe
 /// was awaiting.
 @MainActor

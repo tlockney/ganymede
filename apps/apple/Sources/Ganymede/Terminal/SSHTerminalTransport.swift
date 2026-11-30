@@ -212,25 +212,6 @@ struct SSHFailure: Error {
     init(_ message: String) { self.message = message }
 }
 
-/// The first reason given for refusing an in-process NIOSSH connection.
-/// Shared by `SSHTerminalTransport` and `IOSSSHTunnelConnector`.
-final class SSHConnectionProblem: @unchecked Sendable {
-    private let lock = NSLock()
-    private var reason: String?
-
-    var value: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return reason
-    }
-
-    func set(_ reason: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        if self.reason == nil { self.reason = reason }
-    }
-}
-
 /// Passes what the shell channel sees back to the transport.
 private final class SessionRelay: @unchecked Sendable {
     weak var owner: SSHTerminalTransport?

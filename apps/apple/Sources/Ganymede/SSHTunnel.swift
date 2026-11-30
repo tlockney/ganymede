@@ -716,7 +716,8 @@ final class SSHTunnelManager {
         autoStartPollInterval: Duration = .milliseconds(250),
         autoStartTimeout: Duration = .seconds(15),
         stableResetDuration: Duration = SSHTunnelBackoff.stableResetDuration,
-        unhealthyGraceDuration: Duration = .seconds(5)
+        unhealthyGraceDuration: Duration = .seconds(5),
+        initiallyPaused: Bool = false
     ) {
         self.connector = connector
         self.clock = clock
@@ -724,6 +725,7 @@ final class SSHTunnelManager {
         self.autoStartTimeout = autoStartTimeout
         self.stableResetDuration = stableResetDuration
         self.unhealthyGraceDuration = unhealthyGraceDuration
+        self.isPaused = initiallyPaused
     }
 
     func endpoint(for id: UUID) -> SSHTunnelEndpoint? {
@@ -831,8 +833,9 @@ final class SSHTunnelManager {
     }
 
     /// Stops and cleans up all tunnels immediately (app quit or server stop).
+    /// Preserves `isPaused` so a failed headless server start while backgrounded
+    /// never unpauses tunnels without an active foreground scene (#1035).
     func stopAll() {
-        isPaused = false
         for id in Array(workers.keys) {
             teardownWorker(id, removeEntry: true)
         }
@@ -1310,6 +1313,77 @@ final class BackgroundTunnelSuspendCoordinator {
         if !hasActiveScene() {
             suspendTunnels()
         }
+    }
+}
+
+/// Coordinates iOS foreground scene activation, background save suspension,
+/// and headless local-server liveness checks (`AppModel.readyServer()`) so
+/// background Shortcuts / App Intents can wake or restart the local server
+/// without activating foreground scenes, cancelling pending background tunnel
+/// suspension, or resuming SSH tunnels (#707, #1002, #1035).
+@MainActor
+final class IOSTunnelLifecycle {
+    let tunnels: SSHTunnelManager
+    let suspendCoordinator: BackgroundTunnelSuspendCoordinator
+    let resumeGate: ServerResumeGate
+
+    init(
+        tunnels: SSHTunnelManager,
+        resumeGate: ServerResumeGate? = nil,
+        hasActiveScene: @escaping () -> Bool,
+        scheduleDrain: @escaping (@escaping @MainActor () -> Void) -> Void = { work in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { work() }
+            }
+        }
+    ) {
+        self.tunnels = tunnels
+        self.resumeGate = resumeGate ?? ServerResumeGate()
+        self.suspendCoordinator = BackgroundTunnelSuspendCoordinator(
+            hasActiveScene: hasActiveScene,
+            suspendTunnels: { [weak tunnels] in
+                tunnels?.pauseAll()
+            },
+            scheduleDrain: scheduleDrain
+        )
+    }
+
+    /// Marks the start of one scene's background save pass before tearing down
+    /// shared SSH tunnels. Pair with `endBackgroundSave()`.
+    func beginBackgroundSave() {
+        suspendCoordinator.beginBackgroundSave()
+    }
+
+    /// Marks completion of one scene's background save pass; pauses shared SSH
+    /// tunnels once every scene finishes saving and none is active.
+    func endBackgroundSave() {
+        suspendCoordinator.endBackgroundSave()
+    }
+
+    /// Foreground scene activation (`scenePhase == .active`): cancels any
+    /// pending background tunnel suspension and resumes paused SSH tunnels.
+    func sceneBecameActive() {
+        suspendCoordinator.sceneBecameActive()
+        tunnels.resumeAll()
+    }
+
+    /// Headless embedded-server liveness check: probes the running local server
+    /// and restarts it if iOS closed its socket while suspended, WITHOUT
+    /// cancelling pending background suspension or resuming SSH tunnels.
+    func resumeServerIfNeeded(
+        serverURL: @MainActor () -> URL?,
+        startsRequested: @escaping @MainActor () -> Int,
+        isIdle: @escaping @MainActor () -> Bool,
+        probe: @escaping @Sendable (URL) async -> Bool,
+        restart: @escaping @MainActor () -> Void
+    ) async {
+        await resumeGate.resumeIfNeeded(
+            serverURL: serverURL,
+            startsRequested: startsRequested,
+            isIdle: isIdle,
+            probe: probe,
+            restart: restart
+        )
     }
 }
 

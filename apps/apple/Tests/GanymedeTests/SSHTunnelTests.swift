@@ -1,3 +1,4 @@
+import CryptoKit
 #if os(macOS)
 import Darwin
 #endif
@@ -1384,15 +1385,166 @@ final class SSHTunnelTests: XCTestCase {
         }
         XCTAssertEqual(suspendCount, 1)
 
-        // Returning to foreground before a save finishes cancels suspension.
+        // Returning to foreground before a save finishes cancels suspension even if
+        // the scene later becomes `.foregroundInactive` (`hasActiveScene() == false`)
+        // before the save drains.
+        active = false
         coordinator.beginBackgroundSave()
         active = true
         coordinator.sceneBecameActive()
+        active = false
         coordinator.endBackgroundSave()
         while !scheduledDrains.isEmpty {
             scheduledDrains.removeFirst()()
         }
-        XCTAssertEqual(suspendCount, 1, "Must NOT suspend when a scene returned to foreground")
+        XCTAssertEqual(suspendCount, 1, "Must NOT suspend after sceneBecameActive() cleared pending suspend")
+    }
+
+    @MainActor
+    func testIOSHeadlessServerReadinessLeavesTunnelsPausedUntilSceneBecomesActive() async {
+        let clock = FakeClock()
+        let remote = Remote(name: "gpu", ssh: .init(host: "gpu.local", user: "me"), sshTunnel: .init())
+        let serverURL = URL(string: "http://127.0.0.1:8888/")!
+
+        let connector = FakeConnector { _, attempt in
+            FakeSession(
+                exec: { _ in
+                    SSHTunnelExecResult(
+                        exitCode: 0,
+                        stdout: Self.discoveryOutput(servers: [
+                            Self.jpserverJSON(url: "http://127.0.0.1:8888/", port: 8888, token: "tok-\(attempt)"),
+                        ]),
+                        stderr: ""
+                    )
+                },
+                forward: { _, _ in 58000 + attempt }
+            )
+        }
+
+        var active = false
+        var scheduledDrains: [@MainActor () -> Void] = []
+        var startsRequested = 1
+        var restarts = 0
+
+        let tunnels = SSHTunnelManager(connector: connector, clock: clock, initiallyPaused: true)
+        let lifecycle = IOSTunnelLifecycle(
+            tunnels: tunnels,
+            hasActiveScene: { active },
+            scheduleDrain: { work in scheduledDrains.append(work) }
+        )
+
+        // 1. Cold background App Intent launch: tunnels start paused and stay paused
+        // across initial `sync(remotes:)`, failed `stopAll()` + retry, and headless
+        // `resumeServerIfNeeded()` server recovery.
+        XCTAssertTrue(tunnels.isPaused)
+        tunnels.sync(remotes: [remote])
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(connector.openAttempts.count, 0)
+        XCTAssertEqual(tunnels.status(for: remote.id), .paused)
+        XCTAssertNil(tunnels.endpoint(for: remote.id))
+
+        tunnels.stopAll()
+        XCTAssertTrue(tunnels.isPaused, "stopAll() must preserve pause state during headless background starts")
+        tunnels.sync(remotes: [remote])
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(connector.openAttempts.count, 0)
+        XCTAssertEqual(tunnels.status(for: remote.id), .paused)
+
+        await lifecycle.resumeServerIfNeeded(
+            serverURL: { serverURL },
+            startsRequested: { startsRequested },
+            isIdle: { true },
+            probe: { _ in false },
+            restart: {
+                restarts += 1
+                startsRequested += 1
+                tunnels.sync(remotes: [remote])
+            }
+        )
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(restarts, 1, "Headless readiness must still restart a dead local server")
+        XCTAssertTrue(tunnels.isPaused, "Headless server readiness must NOT resume SSH tunnels")
+        XCTAssertEqual(connector.openAttempts.count, 0)
+        XCTAssertEqual(tunnels.status(for: remote.id), .paused)
+
+        // 2. Foreground scene becomes active: resumes paused tunnels and mounts endpoint.
+        active = true
+        lifecycle.sceneBecameActive()
+        XCTAssertFalse(tunnels.isPaused)
+        let firstUp = await waitUntil { tunnels.endpoint(for: remote.id)?.localPort == 58001 }
+        XCTAssertTrue(firstUp)
+        XCTAssertEqual(connector.openAttempts.count, 1)
+
+        // 3. Background Shortcut running `resumeServerIfNeeded()` during an in-flight
+        // background save must NOT cancel the pending tunnel suspension.
+        active = false
+        lifecycle.beginBackgroundSave()
+        await lifecycle.resumeServerIfNeeded(
+            serverURL: { serverURL },
+            startsRequested: { startsRequested },
+            isIdle: { true },
+            probe: { _ in false },
+            restart: {
+                restarts += 1
+                startsRequested += 1
+            }
+        )
+        XCTAssertEqual(restarts, 2)
+        lifecycle.endBackgroundSave()
+        while !scheduledDrains.isEmpty {
+            scheduledDrains.removeFirst()()
+        }
+        XCTAssertTrue(tunnels.isPaused, "Pending background save must still suspend tunnels after headless readyServer()")
+        XCTAssertNil(tunnels.endpoint(for: remote.id))
+        XCTAssertEqual(tunnels.status(for: remote.id), .paused)
+
+        // 4. Another background Shortcut while paused restarts dead local server without
+        // reopening SSH tunnels.
+        await lifecycle.resumeServerIfNeeded(
+            serverURL: { serverURL },
+            startsRequested: { startsRequested },
+            isIdle: { true },
+            probe: { _ in false },
+            restart: {
+                restarts += 1
+                startsRequested += 1
+                tunnels.sync(remotes: [remote])
+            }
+        )
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(restarts, 3)
+        XCTAssertTrue(tunnels.isPaused)
+        XCTAssertEqual(connector.openAttempts.count, 1)
+        XCTAssertNil(tunnels.endpoint(for: remote.id))
+
+        // 5. Foreground scene returns: resumes tunnels and cancels any pending suspend.
+        active = true
+        lifecycle.sceneBecameActive()
+        let secondUp = await waitUntil { tunnels.endpoint(for: remote.id)?.localPort == 58002 }
+        XCTAssertTrue(secondUp)
+        XCTAssertEqual(connector.openAttempts.count, 2)
+
+        // Returning to foreground cancels pending background suspension even if
+        // the scene transitions to `.foregroundInactive` (`hasActiveScene() == false`)
+        // before `endBackgroundSave()` drains — dropping `suspendCoordinator.sceneBecameActive()`
+        // from `IOSTunnelLifecycle.sceneBecameActive()` leaves `suspendRequested == true`
+        // and wrongly pauses tunnels here.
+        active = false
+        lifecycle.beginBackgroundSave()
+        active = true
+        lifecycle.sceneBecameActive()
+        active = false
+        lifecycle.endBackgroundSave()
+        while !scheduledDrains.isEmpty {
+            scheduledDrains.removeFirst()()
+        }
+        XCTAssertFalse(
+            tunnels.isPaused,
+            "sceneBecameActive() must clear pending suspend even if hasActiveScene() later becomes false"
+        )
+        XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58002)
+
+        tunnels.stopAll()
     }
 
     func testMultiChannelConnectCancellationClosesAllHappyEyeballsAttempts() async {
@@ -1490,6 +1642,376 @@ final class SSHTunnelTests: XCTestCase {
         normalCancel.clear()
         normalCancel.cancel()
         XCTAssertFalse(normalAborted.value)
+    }
+
+    private final class FakeIOSConnection: IOSSSHTunnelConnection, @unchecked Sendable {
+        typealias ExecHandler = @Sendable (
+            String, SSHConnectionProblem, IOSSessionLifecycle, SSHExecCancellation
+        ) async throws -> SSHTunnelExecResult
+        typealias ForwardHandler = @Sendable (String, Int, IOSSessionLifecycle) async throws -> Int
+
+        private let lock = NSLock()
+        private var closeCallback: (@Sendable () -> Void)?
+        private var _closeCount = 0
+        let execHandler: ExecHandler
+        let forwardHandler: ForwardHandler
+
+        var closeCount: Int { lock.withLock { _closeCount } }
+
+        init(
+            exec: @escaping ExecHandler = { _, _, _, _ in
+                SSHTunnelExecResult(exitCode: 0, stdout: "", stderr: "")
+            },
+            forward: @escaping ForwardHandler = { _, _, _ in 58100 }
+        ) {
+            self.execHandler = exec
+            self.forwardHandler = forward
+        }
+
+        func whenClosed(_ handler: @escaping @Sendable () -> Void) {
+            lock.withLock { closeCallback = handler }
+        }
+
+        func simulateParentClose() {
+            let cb = lock.withLock { closeCallback }
+            cb?()
+        }
+
+        func runExec(
+            command: String,
+            problem: SSHConnectionProblem,
+            lifecycle: IOSSessionLifecycle,
+            execCancel: SSHExecCancellation
+        ) async throws -> SSHTunnelExecResult {
+            try await execHandler(command, problem, lifecycle, execCancel)
+        }
+
+        func startForward(
+            targetHost: String,
+            remotePort: Int,
+            lifecycle: IOSSessionLifecycle
+        ) async throws -> Int {
+            try await forwardHandler(targetHost, remotePort, lifecycle)
+        }
+
+        func close() {
+            lock.withLock { _closeCount += 1 }
+        }
+    }
+
+    func testIOSSSHTunnelConnectorOpenSessionCancellationWiringClosesAllChannels() async throws {
+        let suite = "SSHTunnelTests.ios.open.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hostKeys = HostKeyStore(defaults: defaults)
+        let testKey = Curve25519.Signing.PrivateKey()
+        let config = SSHTunnelConfig(remoteID: UUID(), host: "gpu.example", user: "alice", port: 2222)
+
+        // 1. Active `withTaskCancellationHandler` wiring closes all concurrent Happy
+        // Eyeballs channels registered during `connect`.
+        let closedCounts = Locked<[Int]>([0, 0])
+        let channelsRegistered = Locked(false)
+        let capturedCancelState = Locked<MultiChannelConnectCancellation?>(nil)
+        let safetyError = SSHTunnelError.connectionFailed("connect cancellation handler never fired")
+
+        let connector = IOSSSHTunnelConnector(
+            keyProvider: { testKey },
+            hostKeys: hostKeys
+        ) { request in
+            capturedCancelState.withLock { $0 = request.cancelState }
+            return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<any IOSSSHTunnelConnection, Error>) in
+                let completed = Locked(false)
+                let resumeOnce: @Sendable (Result<any IOSSSHTunnelConnection, Error>) -> Void = { outcome in
+                    let shouldResume = completed.withLock { done -> Bool in
+                        guard !done else { return false }
+                        done = true
+                        return true
+                    }
+                    if shouldResume { cont.resume(with: outcome) }
+                }
+
+                for index in 0..<2 {
+                    let ok = request.cancelState.register {
+                        let bothClosed = closedCounts.withLock { counts -> Bool in
+                            counts[index] += 1
+                            return counts[0] > 0 && counts[1] > 0
+                        }
+                        if bothClosed {
+                            resumeOnce(.failure(SSHTunnelError.connectionFailed("socket closed")))
+                        }
+                    }
+                    if !ok {
+                        resumeOnce(.failure(CancellationError()))
+                        return
+                    }
+                }
+                channelsRegistered.withLock { $0 = true }
+
+                // Safety timer so a broken cancellation handler fails promptly instead of hanging.
+                DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(3)) {
+                    resumeOnce(.failure(safetyError))
+                }
+            }
+        }
+
+        let started = ContinuousClock.now
+        let task = Task {
+            try await connector.openSession(config: config)
+        }
+        let registered = await waitUntil { channelsRegistered.value }
+        XCTAssertTrue(registered)
+        XCTAssertEqual(capturedCancelState.value?.registeredCount, 2)
+
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            let elapsed = started.duration(to: ContinuousClock.now)
+            XCTAssertLessThan(elapsed, .seconds(2), "openSession must cancel promptly via withTaskCancellationHandler")
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+
+        XCTAssertEqual(closedCounts.value, [1, 1], "Both Happy Eyeballs attempts must be closed once on cancellation")
+        XCTAssertEqual(capturedCancelState.value?.isCancelled, true)
+
+        // 2. If `connect` races and returns a live connection just as cancellation fires,
+        // `openSession` closes the connection immediately and throws CancellationError.
+        let lateConnection = FakeIOSConnection()
+        let lateConnectEntered = Locked(false)
+        let lateConnectGate = Locked<CheckedContinuation<Void, Never>?>(nil)
+        let racingConnector = IOSSSHTunnelConnector(
+            keyProvider: { testKey },
+            hostKeys: hostKeys
+        ) { _ in
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                lateConnectGate.withLock { $0 = cont }
+                lateConnectEntered.withLock { $0 = true }
+            }
+            return lateConnection
+        }
+        let racingTask = Task {
+            try await racingConnector.openSession(config: config)
+        }
+        let entered = await waitUntil { lateConnectEntered.value }
+        XCTAssertTrue(entered)
+        racingTask.cancel()
+        let gate = lateConnectGate.withLock { cont -> CheckedContinuation<Void, Never>? in
+            let c = cont
+            cont = nil
+            return c
+        }
+        gate?.resume()
+        do {
+            _ = try await racingTask.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+        XCTAssertEqual(lateConnection.closeCount, 1, "Connection returned after cancellation must be closed immediately")
+
+        // 3. Normal success clears `cancelState` (later cancels do not close established channels),
+        // empty user is rejected, and errors scrub tokens.
+        let successConn = FakeIOSConnection()
+        let successCancelState = Locked<MultiChannelConnectCancellation?>(nil)
+        let successClosed = Locked(false)
+        let okConnectCalls = Locked(0)
+        let okConnector = IOSSSHTunnelConnector(
+            keyProvider: { testKey },
+            hostKeys: hostKeys
+        ) { request in
+            okConnectCalls.withLock { $0 += 1 }
+            successCancelState.withLock { $0 = request.cancelState }
+            _ = request.cancelState.register { successClosed.withLock { $0 = true } }
+            return successConn
+        }
+        let session = try await okConnector.openSession(config: config)
+        XCTAssertEqual(okConnectCalls.value, 1)
+        XCTAssertEqual(successCancelState.value?.registeredCount, 0)
+        successCancelState.value?.cancel()
+        XCTAssertFalse(successClosed.value)
+        session.close()
+        XCTAssertEqual(successConn.closeCount, 1)
+
+        // Invalid configs (empty user, invalid host, invalid port) must fail before dialing.
+        let invalidConfigs = [
+            SSHTunnelConfig(remoteID: UUID(), host: "gpu.example", user: ""),
+            SSHTunnelConfig(remoteID: UUID(), host: "-oProxyCommand=evil", user: "alice"),
+            SSHTunnelConfig(remoteID: UUID(), host: "gpu.example", user: "alice", port: 70_000),
+        ]
+        for invalid in invalidConfigs {
+            do {
+                _ = try await okConnector.openSession(config: invalid)
+                XCTFail("Expected invalidConfig for \(invalid)")
+            } catch SSHTunnelError.invalidConfig {
+                // Expected.
+            }
+        }
+        XCTAssertEqual(okConnectCalls.value, 1, "Invalid configs must be rejected before invoking connect")
+
+        let failingConnector = IOSSSHTunnelConnector(
+            keyProvider: { testKey },
+            hostKeys: hostKeys
+        ) { request in
+            request.problem.set("Denied at http://127.0.0.1:8888/?token=supersecret-token")
+            throw SSHTunnelError.connectionFailed("raw")
+        }
+        do {
+            _ = try await failingConnector.openSession(config: config)
+            XCTFail("Expected connectionFailed")
+        } catch SSHTunnelError.connectionFailed(let message) {
+            XCTAssertFalse(message.contains("supersecret-token"))
+            XCTAssertTrue(message.contains("<redacted>"))
+        }
+    }
+
+    func testIOSSSHTunnelSessionExecCancellationWiringAbortsInFlightExec() async throws {
+        let suite = "SSHTunnelTests.ios.exec.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hostKeys = HostKeyStore(defaults: defaults)
+        let config = SSHTunnelConfig(remoteID: UUID(), host: "gpu.example", user: "alice")
+
+        let abortCount = Locked(0)
+        let abortRegistered = Locked(false)
+        let capturedExecCancel = Locked<SSHExecCancellation?>(nil)
+        let seenForwardTarget = Locked<(String, Int)?>(nil)
+        let execMode = Locked("block")
+        let safetyError = SSHTunnelError.connectionFailed("exec cancellation handler never fired")
+
+        let fakeConn = FakeIOSConnection(
+            exec: { command, _, lifecycle, execCancel in
+                capturedExecCancel.withLock { $0 = execCancel }
+                if execMode.value == "succeed" {
+                    _ = execCancel.setAbort { abortCount.withLock { $0 += 1 } }
+                    return SSHTunnelExecResult(exitCode: 0, stdout: "ran:\(command)", stderr: "")
+                }
+                return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<SSHTunnelExecResult, Error>) in
+                    let completed = Locked(false)
+                    let resumeOnce: @Sendable (Result<SSHTunnelExecResult, Error>) -> Void = { outcome in
+                        let shouldResume = completed.withLock { done -> Bool in
+                            guard !done else { return false }
+                            done = true
+                            return true
+                        }
+                        if shouldResume { cont.resume(with: outcome) }
+                    }
+
+                    guard let execID = lifecycle.registerExec({ error in
+                        resumeOnce(.failure(error))
+                    }) else {
+                        resumeOnce(.failure(SSHTunnelError.disconnected("SSH session closed.")))
+                        return
+                    }
+
+                    let ok = execCancel.setAbort {
+                        abortCount.withLock { $0 += 1 }
+                        lifecycle.unregisterExec(execID)
+                        resumeOnce(.failure(CancellationError()))
+                    }
+                    if !ok {
+                        lifecycle.unregisterExec(execID)
+                        resumeOnce(.failure(CancellationError()))
+                        return
+                    }
+                    abortRegistered.withLock { $0 = true }
+
+                    // Safety timer so removing `withTaskCancellationHandler` fails promptly instead of hanging.
+                    DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(3)) {
+                        lifecycle.unregisterExec(execID)
+                        resumeOnce(.failure(safetyError))
+                    }
+                }
+            },
+            forward: { targetHost, remotePort, _ in
+                seenForwardTarget.withLock { $0 = (targetHost, remotePort) }
+                return 58222
+            }
+        )
+
+        let connector = IOSSSHTunnelConnector(
+            keyProvider: { nil },
+            hostKeys: hostKeys
+        ) { request in
+            request.problem.set("remote closed at http://127.0.0.1:8888/?token=leak-xyz")
+            return fakeConn
+        }
+
+        let session = try await connector.openSession(config: config)
+
+        // 1. Active `withTaskCancellationHandler` wiring inside `IOSSSHTunnelSession.exec`
+        // triggers `execCancel.cancel()` and aborts the in-flight exec promptly.
+        let started = ContinuousClock.now
+        let execTask = Task {
+            try await session.exec(SSHTunnelCommands.discoverCommand)
+        }
+        let armed = await waitUntil { abortRegistered.value }
+        XCTAssertTrue(armed)
+
+        execTask.cancel()
+        do {
+            _ = try await execTask.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            let elapsed = started.duration(to: ContinuousClock.now)
+            XCTAssertLessThan(elapsed, .seconds(2), "exec must cancel promptly via withTaskCancellationHandler")
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+        XCTAssertEqual(abortCount.value, 1, "Abort callback must run once on Task cancellation")
+        XCTAssertEqual(capturedExecCancel.value?.isCancelled, true)
+
+        // 2. Normal exec succeeds and clears `execCancel` on exit.
+        execMode.withLock { $0 = "succeed" }
+        let okResult = try await session.exec("echo hi")
+        XCTAssertEqual(okResult.exitCode, 0)
+        XCTAssertEqual(okResult.stdout, "ran:echo hi")
+        let countBeforeLateCancel = abortCount.value
+        capturedExecCancel.value?.cancel()
+        XCTAssertEqual(abortCount.value, countBeforeLateCancel, "Cleared execCancel must not invoke abort after completion")
+
+        // 3. `startForward` validates loopback host and port range before calling transport.
+        do {
+            _ = try await session.startForward(remoteHost: "192.168.1.5", remotePort: 8888)
+            XCTFail("Expected nonLoopbackServer")
+        } catch SSHTunnelError.nonLoopbackServer("192.168.1.5") {
+            // Expected.
+        }
+        do {
+            _ = try await session.startForward(remoteHost: "127.0.0.1", remotePort: 0)
+            XCTFail("Expected forwardingFailed for invalid port")
+        } catch SSHTunnelError.forwardingFailed {
+            // Expected.
+        }
+        let localPort = try await session.startForward(remoteHost: "localhost", remotePort: 8888)
+        XCTAssertEqual(localPort, 58222)
+        XCTAssertEqual(seenForwardTarget.value?.0, "127.0.0.1")
+        XCTAssertEqual(seenForwardTarget.value?.1, 8888)
+
+        // 4. Parent connection close notifies `onDisconnect` with scrubbed reason and rejects subsequent execs.
+        let disconnectReason = Locked<String??>(nil)
+        session.onDisconnect = { reason in
+            disconnectReason.withLock { $0 = reason }
+        }
+        fakeConn.simulateParentClose()
+        let reason = try XCTUnwrap(
+            disconnectReason.value ?? nil,
+            "onDisconnect must receive the scrubbed SSHConnectionProblem reason"
+        )
+        XCTAssertFalse(reason.isEmpty)
+        XCTAssertFalse(reason.contains("leak-xyz"))
+        XCTAssertTrue(reason.contains("<redacted>"))
+        do {
+            _ = try await session.exec("echo after-close")
+            XCTFail("Expected disconnected error")
+        } catch SSHTunnelError.disconnected {
+            // Expected.
+        }
+        session.close()
+        XCTAssertEqual(fakeConn.closeCount, 1)
     }
 
     // MARK: - Remote Codable, Place, and MachineMounts wiring
@@ -2048,6 +2570,7 @@ final class SSHTunnelTests: XCTestCase {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gny-pipe-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let pidTmpFile = tempDir.appendingPathComponent("grandchild.pid.tmp")
         let pidFile = tempDir.appendingPathComponent("grandchild.pid")
         defer {
             if let text = try? String(contentsOf: pidFile, encoding: .utf8),
@@ -2058,23 +2581,30 @@ final class SSHTunnelTests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        // Write partial stdout & stderr (far below 64 KiB), spawn a background
-        // grandchild that inherits both pipes open, then hang until timed out.
-        // Non-blocking POSIX read(2) in PipeCollector ensures abortAndClose()
-        // never wedges waiting for PipeCollector.lock.
-        let script = """
-        printf 'partial-stdout\\n'
-        printf 'partial-stderr\\n' >&2
-        sleep 30 &
-        echo $! > '\(pidFile.path)'
-        exec sleep 30
-        """
+        // Spawn a background grandchild that ignores SIGTERM (preserved across
+        // `exec`) so `Foundation.Process.terminate()` on the child process group
+        // kills the parent while leaving the grandchild alive holding both stdout
+        // and stderr pipes open. Write partial stdout & stderr (far below 64 KiB)
+        // so blocking `FileHandle.read(upToCount: 65_536)` would hold PipeCollector.lock
+        // until the grandchild exits (~6s), whereas non-blocking POSIX read(2)
+        // lets abortAndClose() complete immediately.
+        let script = #"""
+        /bin/sh -c 'trap "" TERM; printf "%d\n" "$$" > "$GNY_PID_TMP" && mv "$GNY_PID_TMP" "$GNY_PID_FILE"; exec /bin/sleep 6' &
+        while [ ! -s "$GNY_PID_FILE" ]; do /bin/sleep 0.01; done
+        printf 'partial-stdout\n'
+        printf 'partial-stderr\n' >&2
+        exec /bin/sleep 6
+        """#
         let started = ContinuousClock.now
         do {
             _ = try await MacSSHTunnelConnector.runSubprocess(
                 executable: "/bin/sh",
                 arguments: ["-c", script],
-                timeout: .milliseconds(200)
+                timeout: .milliseconds(500),
+                environment: [
+                    "GNY_PID_TMP": pidTmpFile.path,
+                    "GNY_PID_FILE": pidFile.path,
+                ]
             )
             XCTFail("Expected timeout error")
         } catch let error as SSHTunnelError {
@@ -2082,12 +2612,79 @@ final class SSHTunnelTests: XCTestCase {
             XCTAssertEqual(error, .connectionFailed("SSH command timed out."))
             XCTAssertLessThan(
                 elapsed,
-                .seconds(2),
-                "Timed-out subprocess with grandchild holding pipe open must not wedge PipeCollector"
+                .seconds(2.5),
+                "Timed-out subprocess with surviving grandchild holding pipe open must not wedge PipeCollector"
             )
         } catch {
             XCTFail("Expected SSHTunnelError.connectionFailed, got \(error)")
         }
+
+        let pidText = try String(contentsOf: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let grandchildPID = try XCTUnwrap(Int32(pidText))
+        XCTAssertGreaterThan(grandchildPID, 0)
+        XCTAssertEqual(
+            Darwin.kill(grandchildPID, 0),
+            0,
+            "Grandchild must have survived Process.terminate() so both pipes stayed open"
+        )
+    }
+
+    func testMacRunSubprocessDrainAndCloseReturnsPromptlyWhenGrandchildHoldsPipeOpen() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gny-pipe-drain-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let pidTmpFile = tempDir.appendingPathComponent("grandchild.pid.tmp")
+        let pidFile = tempDir.appendingPathComponent("grandchild.pid")
+        defer {
+            if let text = try? String(contentsOf: pidFile, encoding: .utf8),
+               let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+               pid > 0 {
+                Darwin.kill(pid, SIGKILL)
+            }
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Parent writes partial stdout & stderr and exits 0 while a background
+        // grandchild keeps both pipes open for 6s. Requires O_NONBLOCK on
+        // PipeCollector so `drainAndClose()` returns immediately on EAGAIN
+        // instead of blocking for 6s waiting for EOF.
+        let script = #"""
+        /bin/sh -c 'printf "%d\n" "$$" > "$GNY_PID_TMP" && mv "$GNY_PID_TMP" "$GNY_PID_FILE"; exec /bin/sleep 6' &
+        while [ ! -s "$GNY_PID_FILE" ]; do /bin/sleep 0.01; done
+        printf 'parent-stdout\n'
+        printf 'parent-stderr\n' >&2
+        exit 0
+        """#
+        let started = ContinuousClock.now
+        let result = try await MacSSHTunnelConnector.runSubprocess(
+            executable: "/bin/sh",
+            arguments: ["-c", script],
+            timeout: .seconds(5),
+            environment: [
+                "GNY_PID_TMP": pidTmpFile.path,
+                "GNY_PID_FILE": pidFile.path,
+            ]
+        )
+        let elapsed = started.duration(to: ContinuousClock.now)
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertEqual(result.stdout, "parent-stdout\n")
+        XCTAssertEqual(result.stderr, "parent-stderr\n")
+        XCTAssertLessThan(
+            elapsed,
+            .seconds(2.5),
+            "Normal-exit subprocess with surviving grandchild holding pipe open must not block drainAndClose()"
+        )
+
+        let pidText = try String(contentsOf: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let grandchildPID = try XCTUnwrap(Int32(pidText))
+        XCTAssertGreaterThan(grandchildPID, 0)
+        XCTAssertEqual(
+            Darwin.kill(grandchildPID, 0),
+            0,
+            "Grandchild must still be alive holding stdout/stderr pipes open when drainAndClose() returns"
+        )
     }
 
     func testMacAllocateLoopbackPortAndControlSocketPath() throws {
