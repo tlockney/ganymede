@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
@@ -79,17 +84,29 @@ public protocol WidgetStore {
 
 /// The App Group's UserDefaults suite, which the widget extension reads
 /// with `UserDefaultsWidgetStore(defaults:)` on the same suite. `widgetKind`
-/// is the extension's `Widget` kind to reload.
+/// is the extension's `Widget` kind to reload. Pass `reloadsTimelines: false`
+/// when running inside the widget extension's own timeline provider so a
+/// refresh run does not trigger a recursive timeline reload.
 @MainActor
 public struct UserDefaultsWidgetStore: WidgetStore {
     public let key: String
     public let defaults: UserDefaults
     public let widgetKind: String?
+    public let reloadsTimelines: Bool
+    private let reloader: (@MainActor () -> Void)?
 
-    public init(key: String = "ganymede.device.widgets", defaults: UserDefaults = .standard, widgetKind: String? = nil) {
+    public init(
+        key: String = "ganymede.device.widgets",
+        defaults: UserDefaults = .standard,
+        widgetKind: String? = nil,
+        reloadsTimelines: Bool = true,
+        reloader: (@MainActor () -> Void)? = nil
+    ) {
         self.key = key
         self.defaults = defaults
         self.widgetKind = widgetKind
+        self.reloadsTimelines = reloadsTimelines
+        self.reloader = reloader
     }
 
     public func load() -> [PublishedWidget] {
@@ -108,6 +125,11 @@ public struct UserDefaultsWidgetStore: WidgetStore {
     }
 
     public func reload() {
+        guard reloadsTimelines else { return }
+        if let reloader {
+            reloader()
+            return
+        }
         #if canImport(WidgetKit)
         if let widgetKind {
             WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
@@ -115,6 +137,29 @@ public struct UserDefaultsWidgetStore: WidgetStore {
             WidgetCenter.shared.reloadAllTimelines()
         }
         #endif
+    }
+
+    /// Drops published widgets for `notebook` (exact path or any notebook
+    /// strictly inside a deleted folder) and reloads timelines when any entry
+    /// was removed.
+    @discardableResult
+    public func remove(notebook: String) -> Int {
+        PublishedWidgets(store: self).remove(notebook: notebook)
+    }
+
+    /// Moves published widgets for `old` (exact path or any notebook strictly
+    /// inside a renamed folder) to `new` and reloads timelines when any entry
+    /// moved.
+    @discardableResult
+    public func move(from old: String, to new: String) -> Int {
+        PublishedWidgets(store: self).move(from: old, to: new)
+    }
+
+    /// Drops published widgets whose absolute notebook path no longer exists
+    /// on disk and reloads timelines when any entry was removed.
+    @discardableResult
+    public func pruneMissing(fileExists: (String) -> Bool = PublishedWidgets.defaultFileExists) -> Int {
+        PublishedWidgets(store: self).pruneMissing(fileExists: fileExists)
     }
 }
 
@@ -149,19 +194,90 @@ public final class PublishedWidgets {
         store.reload()
     }
 
-    /// A notebook was renamed or moved: its widgets follow.
-    public func move(from old: String, to new: String) {
-        guard old != new else { return }
-        let widgets = store.load()
-        guard widgets.contains(where: { $0.notebook == old }) else { return }
-        store.save(widgets.map { $0.notebook == old ? PublishedWidget(notebook: new, kind: $0.kind, content: $0.content, updated: $0.updated) : $0 })
-        store.reload()
+    /// Whether `notebook` is `target` itself or strictly inside `target`
+    /// as a folder (requiring a `/` boundary so `/a/foo` never matches
+    /// `/a/foobar/x.ipynb`).
+    public nonisolated static func path(_ notebook: String, isAtOrUnder target: String) -> Bool {
+        let base = trimmed(target)
+        guard !base.isEmpty else { return false }
+        if notebook == base { return true }
+        let prefix = base == "/" ? "/" : base + "/"
+        return notebook.hasPrefix(prefix)
     }
 
-    /// Forgets what `notebook` published.
-    public func remove(notebook: String) {
-        store.save(store.load().filter { $0.notebook != notebook })
+    /// The new path for `notebook` when `old` moved to `new` (exact file or
+    /// folder with strict `/` boundary), or nil when `notebook` is unaffected.
+    public nonisolated static func movedPath(_ notebook: String, from old: String, to new: String) -> String? {
+        let oldBase = trimmed(old)
+        let newBase = trimmed(new)
+        guard !oldBase.isEmpty, !newBase.isEmpty, oldBase != newBase else { return nil }
+        if notebook == oldBase { return newBase }
+        let prefix = oldBase == "/" ? "/" : oldBase + "/"
+        guard notebook.hasPrefix(prefix) else { return nil }
+        let suffix = notebook.dropFirst(oldBase == "/" ? 0 : oldBase.count)
+        return (newBase == "/" ? "" : newBase) + suffix
+    }
+
+    /// Returns false only when `stat` confirms the path does not exist
+    /// (`ENOENT` or `ENOTDIR`), so an inaccessible security-scoped folder on
+    /// iOS (`EPERM`/`EACCES`) isn't mistakenly pruned.
+    public nonisolated static func defaultFileExists(_ path: String) -> Bool {
+        var info = stat()
+        if stat(path, &info) == 0 { return true }
+        return errno != ENOENT && errno != ENOTDIR
+    }
+
+    private nonisolated static func trimmed(_ path: String) -> String {
+        var result = path
+        while result.count > 1, result.hasSuffix("/") { result.removeLast() }
+        return result
+    }
+
+    /// A notebook or folder was renamed or moved: its widgets follow.
+    /// Returns how many entries moved.
+    @discardableResult
+    public func move(from old: String, to new: String) -> Int {
+        let widgets = store.load()
+        var movedCount = 0
+        let updated = widgets.map { widget -> PublishedWidget in
+            guard let target = Self.movedPath(widget.notebook, from: old, to: new) else { return widget }
+            movedCount += 1
+            return PublishedWidget(notebook: target, kind: widget.kind, content: widget.content, updated: widget.updated)
+        }
+        guard movedCount > 0 else { return 0 }
+        store.save(updated)
         store.reload()
+        return movedCount
+    }
+
+    /// Forgets what `notebook` (or any notebook inside a deleted folder)
+    /// published. Returns how many entries were removed.
+    @discardableResult
+    public func remove(notebook: String) -> Int {
+        let widgets = store.load()
+        let kept = widgets.filter { !Self.path($0.notebook, isAtOrUnder: notebook) }
+        let removed = widgets.count - kept.count
+        guard removed > 0 else { return 0 }
+        store.save(kept)
+        store.reload()
+        return removed
+    }
+
+    /// Drops entries whose absolute notebook path no longer exists on disk.
+    /// Non-absolute pseudo-paths (such as `shortcuts/foo.ipynb`) are kept.
+    /// Returns how many entries were removed.
+    @discardableResult
+    public func pruneMissing(fileExists: (String) -> Bool = PublishedWidgets.defaultFileExists) -> Int {
+        let widgets = store.load()
+        let kept = widgets.filter { widget in
+            guard widget.notebook.hasPrefix("/") else { return true }
+            return fileExists(widget.notebook)
+        }
+        let removed = widgets.count - kept.count
+        guard removed > 0 else { return 0 }
+        store.save(kept)
+        store.reload()
+        return removed
     }
 }
 

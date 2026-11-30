@@ -175,11 +175,19 @@ describe('connect: ganymede', () => {
       oldValue: { path: 'a.ipynb' },
       newValue: { path: 'b.ipynb' },
     });
+    contents._fileChanged.emit({
+      type: 'delete',
+      oldValue: { path: 'b.ipynb' },
+      newValue: null,
+    });
     contents._fileChanged.emit({ type: 'save', oldValue: null, newValue: { path: 'b.ipynb' } });
-    expect(posted).toEqual([{ op: 'moved', from: 'a.ipynb', to: 'b.ipynb' }]);
+    expect(posted).toEqual([
+      { op: 'moved', from: 'a.ipynb', to: 'b.ipynb' },
+      { op: 'deleted', path: 'b.ipynb' },
+    ]);
   });
 
-  it("doesn't report renames on a remote server, which may hold a local notebook's path", async () => {
+  it("doesn't report renames or deletes on a remote server, which may hold a local notebook's path", async () => {
     fakeServer();
     const posted: unknown[] = [];
     vi.stubGlobal('webkit', {
@@ -195,6 +203,11 @@ describe('connect: ganymede', () => {
       type: 'rename',
       oldValue: { path: 'a.ipynb' },
       newValue: { path: 'b.ipynb' },
+    });
+    contents._fileChanged.emit({
+      type: 'delete',
+      oldValue: { path: 'b.ipynb' },
+      newValue: null,
     });
     expect(posted).toEqual([]);
   });
@@ -325,11 +338,40 @@ describe('connected machines (#701)', () => {
     });
   });
 
-  it('doesn’t tell the app of renames: a machine may hold a local notebook’s path', async () => {
+  it('reports renames and deletes through kernelRelay when Swift attaches it (.thisMac, #494)', async () => {
     fakeServer();
     const posted: unknown[] = [];
     vi.stubGlobal('webkit', {
       messageHandlers: { kernelRelay: { postMessage: (m: unknown) => posted.push(m) } },
+    });
+    const backend = keep(
+      await connect({ kind: 'ganymede', url: '', token: '', machine: id, machineName: 'This Mac' }),
+    );
+    const contents = backend.services.contents as unknown as {
+      _fileChanged: { emit(change: unknown): void };
+    };
+    contents._fileChanged.emit({
+      type: 'rename',
+      oldValue: { path: 'a.ipynb' },
+      newValue: { path: 'b.ipynb' },
+    });
+    contents._fileChanged.emit({
+      type: 'delete',
+      oldValue: { path: 'b.ipynb' },
+      newValue: null,
+    });
+    contents._fileChanged.emit({ type: 'save', oldValue: null, newValue: { path: 'b.ipynb' } });
+    expect(posted).toEqual([
+      { op: 'moved', from: 'a.ipynb', to: 'b.ipynb' },
+      { op: 'deleted', path: 'b.ipynb' },
+    ]);
+  });
+
+  it('reports nothing on a remote machine window where Swift omits kernelRelay', async () => {
+    fakeServer();
+    const remotePost = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: { deviceRemote: { postMessage: remotePost } },
     });
     const backend = keep(
       await connect({ kind: 'ganymede', url: '', token: '', machine: id, machineName: 'm4mini' }),
@@ -342,7 +384,12 @@ describe('connected machines (#701)', () => {
       oldValue: { path: 'a.ipynb' },
       newValue: { path: 'b.ipynb' },
     });
-    expect(posted).toEqual([]);
+    contents._fileChanged.emit({
+      type: 'delete',
+      oldValue: { path: 'b.ipynb' },
+      newValue: null,
+    });
+    expect(remotePost).not.toHaveBeenCalled();
   });
 
   it('never saves a machine as the page’s next backend', () => {

@@ -57,13 +57,13 @@ struct SettingsWindow: View {
 /// (`settingsOpener()`).
 @MainActor
 enum SettingsOpener {
-    fileprivate static var open: (() -> Void)?
+    fileprivate static let coordinator = SettingsOpenCoordinator()
     private static var observer: NSObjectProtocol?
 
     static func show(_ tab: SettingsTab) {
         UITestHarness.defaults.set(tab.rawValue, forKey: SettingsTab.defaultsKey)
         NSApp.activate()
-        open?()
+        coordinator.show(tab)
     }
 
     /// Listens for the pages' asks, once: as the app launches.
@@ -97,7 +97,11 @@ private struct OpenSettingsReader: View {
     var body: some View {
         Color.clear
             .onAppear {
-                SettingsOpener.open = { openSettings() }
+                SettingsOpener.coordinator.register { tab in
+                    UITestHarness.defaults.set(tab.rawValue, forKey: SettingsTab.defaultsKey)
+                    NSApp.activate()
+                    openSettings()
+                }
             }
     }
 }

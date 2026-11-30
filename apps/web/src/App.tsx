@@ -10,7 +10,7 @@ import {
 import { initialConfig, isAppOrMountedServer, isAppServer, sameBackend } from './lib/app-config';
 import { offersDevice } from './lib/kernel-device';
 import { useKernelPlaces } from './lib/kernel-place';
-import { reportMoved } from './lib/kernel-relay';
+import { reportDeleted, reportMoved } from './lib/kernel-relay';
 import { useColorScheme } from './lib/useColorScheme';
 import { TOUCH_QUERY, useMedia, useNarrow } from './lib/useNarrow';
 import { useJupyterLabTheme } from './lib/theme';
@@ -905,8 +905,10 @@ export function App() {
         if (!backend || !move || !isAppServer(backend.config)) return false;
         const key = recentsKey(backend.config);
         followFolder(move.from, move.to);
-        if (move.to === null) forgetRecent(key, move.from);
-        else {
+        if (move.to === null) {
+          forgetRecent(key, move.from);
+          reportDeleted(move.from);
+        } else {
           moveRecent(key, move.from, move.to);
           // Kept device permissions follow too (#383).
           reportMoved(move.from, move.to);

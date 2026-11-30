@@ -431,9 +431,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !UITestHarness.isActive {
                 // Asked once, after the windows are up (#318).
                 CrashReportsPrompt.askIfNeeded()
-                // Files changed, moved or deleted while the app was away (#305),
+                // Files changed, moved or deleted while the app was away (#305, #494),
                 // unless becoming active already checked.
                 SpotlightSettings.shared.syncIfStale()
+                WidgetCleanup.pruneMissing()
             }
         }
         if UITestHarness.isActive {
@@ -467,6 +468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func didBecomeActive(_ notification: Notification) {
         if !UITestHarness.isActive {
             SpotlightSettings.shared.syncIfStale()
+            WidgetCleanup.pruneMissing()
         }
         AppModel.shared.backgroundServerStatusChanged()
         AppModel.shared.menuBar.refreshNow()

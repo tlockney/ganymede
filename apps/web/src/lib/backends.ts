@@ -6,7 +6,7 @@ import {
   ServerConnection,
   ServiceManager,
 } from '@jupyterlab/services';
-import { relayAvailable, reportMoved } from './kernel-relay';
+import { relayAvailable, reportDeleted, reportMoved } from './kernel-relay';
 
 /**
  * Where notebooks, kernels and sessions come from.
@@ -188,10 +188,14 @@ export function machineFromSearch(
 
 export async function connect(config: BackendConfig): Promise<Backend> {
   const backend = await connectTo(config);
-  // In the Apple apps, kept device permissions follow a rename made here
-  // (#383); the app's sidebar reports its own. Only on the app's own
-  // server: a remote one may hold the same path as a local notebook.
-  if (relayAvailable() && config.kind === 'ganymede' && config.url === '' && !config.machine)
+  // In the Apple apps, kept device permissions and published widgets follow
+  // renames and deletes made here (#383, #494); the app's sidebar reports its
+  // own. Only on the app's own origin (`url === ''`): an external server may
+  // hold the same path as a local notebook. For mounted machines (`machine`),
+  // Swift enforces the boundary via `Place.allows(.deviceLedger)`, attaching
+  // `kernelRelay` only on `.thisDevice` and `.thisMac` (never on untrusted
+  // `.machine` windows, and removing it in `KernelHost.downgrade`).
+  if (relayAvailable() && config.kind === 'ganymede' && config.url === '')
     backend.services.contents.fileChanged.connect(reportRename);
   return backend;
 }
@@ -200,6 +204,7 @@ function reportRename(_: unknown, change: Contents.IChangedArgs): void {
   const from = change.oldValue?.path;
   const to = change.newValue?.path;
   if (change.type === 'rename' && from && to) reportMoved(from, to);
+  if (change.type === 'delete' && from) reportDeleted(from);
 }
 
 async function connectTo(config: BackendConfig): Promise<Backend> {

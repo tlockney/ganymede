@@ -156,4 +156,130 @@ final class RunTests: XCTestCase {
         XCTAssertEqual(published.all.first?.kind, "k\(PublishedWidgets.limit + 3)")
         XCTAssertNil(published.content(notebook: "/n/A.ipynb", kind: "k1"))
     }
+
+    func testRemoveDropsExactNotebookAndFolderWithStrictSlashBoundary() throws {
+        let published = PublishedWidgets(store: widgets)
+        for path in [
+            "/n/foo/a.ipynb",
+            "/n/foo/sub/b.ipynb",
+            "/n/foobar/c.ipynb",
+            "/n/foo.ipynb",
+            "/n/keep.ipynb",
+        ] {
+            published.publish(try WidgetContent(["title": path]), notebook: path, kind: "k")
+        }
+        let reloadsBefore = widgets.reloads
+
+        // Non-matching path removes nothing and does not reload.
+        XCTAssertEqual(published.remove(notebook: "/n/missing"), 0)
+        XCTAssertEqual(published.remove(notebook: ""), 0)
+        XCTAssertEqual(widgets.reloads, reloadsBefore)
+
+        // Folder delete with trailing slash removes only notebooks inside `/n/foo/`.
+        XCTAssertEqual(published.remove(notebook: "/n/foo/"), 2)
+        XCTAssertEqual(widgets.reloads, reloadsBefore + 1)
+        XCTAssertEqual(Set(published.all.map(\.notebook)), ["/n/foobar/c.ipynb", "/n/foo.ipynb", "/n/keep.ipynb"])
+
+        // Exact notebook delete leaves siblings alone.
+        XCTAssertEqual(published.remove(notebook: "/n/foo.ipynb"), 1)
+        XCTAssertEqual(widgets.reloads, reloadsBefore + 2)
+        XCTAssertEqual(Set(published.all.map(\.notebook)), ["/n/foobar/c.ipynb", "/n/keep.ipynb"])
+    }
+
+    func testMoveFollowsFolderRenameWithStrictSlashBoundary() throws {
+        let published = PublishedWidgets(store: widgets)
+        for path in ["/n/foo/a.ipynb", "/n/foo/sub/b.ipynb", "/n/foobar/c.ipynb", "/n/foo.ipynb"] {
+            published.publish(try WidgetContent(["title": path]), notebook: path, kind: "k")
+        }
+        let reloadsBefore = widgets.reloads
+
+        // Same path or unrelated path does not reload.
+        XCTAssertEqual(published.move(from: "/n/foo", to: "/n/foo"), 0)
+        XCTAssertEqual(published.move(from: "/n/other", to: "/n/new"), 0)
+        XCTAssertEqual(widgets.reloads, reloadsBefore)
+
+        // Folder rename moves only entries strictly under `/n/foo/`.
+        XCTAssertEqual(published.move(from: "/n/foo/", to: "/n/bar/"), 2)
+        XCTAssertEqual(widgets.reloads, reloadsBefore + 1)
+        XCTAssertEqual(
+            Set(published.all.map(\.notebook)),
+            ["/n/bar/a.ipynb", "/n/bar/sub/b.ipynb", "/n/foobar/c.ipynb", "/n/foo.ipynb"]
+        )
+    }
+
+    func testPruneMissingDropsOnlyMissingAbsolutePaths() throws {
+        let published = PublishedWidgets(store: widgets)
+        published.publish(try WidgetContent(["title": "Here"]), notebook: "/n/here.ipynb", kind: "k")
+        published.publish(try WidgetContent(["title": "Gone"]), notebook: "/n/gone.ipynb", kind: "k")
+        published.publish(try WidgetContent(["title": "Shortcut"]), notebook: "shortcuts/script.ipynb", kind: "k")
+        let reloadsBefore = widgets.reloads
+
+        // Nothing missing: no reload.
+        XCTAssertEqual(published.pruneMissing(fileExists: { _ in true }), 0)
+        XCTAssertEqual(widgets.reloads, reloadsBefore)
+
+        // Only `/n/gone.ipynb` is pruned; non-absolute pseudo-path stays.
+        XCTAssertEqual(published.pruneMissing(fileExists: { $0 == "/n/here.ipynb" }), 1)
+        XCTAssertEqual(widgets.reloads, reloadsBefore + 1)
+        XCTAssertEqual(Set(published.all.map(\.notebook)), ["/n/here.ipynb", "shortcuts/script.ipynb"])
+    }
+
+    func testUserDefaultsWidgetStoreRemoveMoveAndPrune() throws {
+        let suite = "RunTests.widgets.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var suppressedReloads = 0
+        let store = UserDefaultsWidgetStore(
+            defaults: defaults,
+            widgetKind: "NotebookWidget",
+            reloadsTimelines: false,
+            reloader: { suppressedReloads += 1 }
+        )
+        XCTAssertFalse(store.reloadsTimelines)
+        let published = PublishedWidgets(store: store)
+        published.publish(try WidgetContent(["title": "A"]), notebook: "/dir/a.ipynb", kind: "k")
+        published.publish(try WidgetContent(["title": "B"]), notebook: "/dir2/b.ipynb", kind: "k")
+        published.publish(try WidgetContent(["title": "S"]), notebook: "shortcuts/s.ipynb", kind: "k")
+
+        XCTAssertEqual(store.move(from: "/dir", to: "/renamed"), 1)
+        XCTAssertEqual(Set(store.load().map(\.notebook)), ["/renamed/a.ipynb", "/dir2/b.ipynb", "shortcuts/s.ipynb"])
+
+        XCTAssertEqual(store.remove(notebook: "/renamed"), 1)
+        XCTAssertEqual(Set(store.load().map(\.notebook)), ["/dir2/b.ipynb", "shortcuts/s.ipynb"])
+
+        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("widget-\(UUID().uuidString).ipynb")
+        try Data("{}".utf8).write(to: tempFile)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+        published.publish(try WidgetContent(["title": "Real"]), notebook: tempFile.path, kind: "k")
+        XCTAssertEqual(store.pruneMissing(), 1, "/dir2/b.ipynb does not exist; tempFile and pseudo-path stay")
+        XCTAssertEqual(Set(store.load().map(\.notebook)), [tempFile.path, "shortcuts/s.ipynb"])
+        XCTAssertEqual(suppressedReloads, 0, "reloadsTimelines: false must suppress every reload()")
+
+        // With reloadsTimelines: true, each real mutation reloads once and no-ops reload zero times.
+        var activeReloads = 0
+        let activeStore = UserDefaultsWidgetStore(
+            defaults: defaults,
+            widgetKind: "NotebookWidget",
+            reloadsTimelines: true,
+            reloader: { activeReloads += 1 }
+        )
+        XCTAssertEqual(activeStore.move(from: "/missing", to: "/nowhere"), 0)
+        XCTAssertEqual(activeStore.remove(notebook: "/missing"), 0)
+        XCTAssertEqual(activeStore.pruneMissing(), 0)
+        XCTAssertEqual(activeReloads, 0, "no-op mutations must not reload")
+
+        XCTAssertEqual(activeStore.move(from: tempFile.path, to: "/moved/real.ipynb"), 1)
+        XCTAssertEqual(activeReloads, 1)
+        XCTAssertEqual(activeStore.remove(notebook: "/moved"), 1)
+        XCTAssertEqual(activeReloads, 2)
+    }
+
+    func testDeviceBridgeNotebookDeletedAndPublishedNotebooks() throws {
+        bridge.setNotebook("/n/A.ipynb", for: 1)
+        bridge.respond(to: ["id": 1, "owner": 1, "method": "widget.update", "params": ["kind": "k", "content": ["title": "A"]]]) { _ in }
+        XCTAssertEqual(bridge.publishedWidgetNotebooks, ["/n/A.ipynb"])
+        XCTAssertEqual(bridge.notebookDeleted("/n/A.ipynb"), 1)
+        XCTAssertEqual(bridge.publishedWidgetNotebooks, [])
+    }
 }

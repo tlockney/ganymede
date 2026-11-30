@@ -49,6 +49,7 @@ export type ToKernel =
  */
 export type ToApp =
   | { op: 'moved'; from: string; to: string }
+  | { op: 'deleted'; path: string }
   | { op: 'declared'; path: string; capabilities: string[] };
 
 /**
@@ -124,6 +125,11 @@ function tellApp(message: ToApp): void {
 /** A file or folder moved from `from` to `to`: kept permissions follow. */
 export function reportMoved(from: string, to: string): void {
   if (from !== to) tellApp({ op: 'moved', from, to });
+}
+
+/** A file or folder at `path` was deleted: published widgets drop (#494). */
+export function reportDeleted(path: string): void {
+  if (path !== '') tellApp({ op: 'deleted', path });
 }
 
 /**

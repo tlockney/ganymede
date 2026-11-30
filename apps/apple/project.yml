@@ -93,9 +93,10 @@ targets:
     platform: macOS
     sources:
       - path: Sources/Ganymede
-      # The App Group and the share sheet's notebooks (#449).
+      # The App Group, share sheet notebooks (#449), and widget refresh copies (#494).
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Share/ShareNotebooks.swift
+      - path: Sources/Widgets/WidgetNotebooks.swift
       # ganymede-ui's build, served by the in-process server.
       - path: build/web
         type: folder
@@ -423,15 +424,20 @@ targets:
         TARGETED_DEVICE_FAMILY: '1,2'
         # release-ios.sh names its App Store profile here (#449).
         PROVISIONING_PROFILE_SPECIFIER: $(GANYMEDE_IOS_SHARE_PROFILE)
-  # The notebook widget (#436, a spike, off until Settings › Device turns
-  # it on): shows what a notebook published with `device.widget.update`,
-  # read from the App Group. Embedded in the apps.
+  # The notebook widget (#436, #494, a spike, off until Settings › Device turns
+  # it on): shows what a notebook published with `device.widget.update`, and
+  # optionally reruns an App Group copy headless in `ScriptRunner`. Embedded in
+  # the apps.
   GanymedeWidgets:
     type: app-extension
     platform: macOS
     sources: &widgetSources
       - path: Sources/Widgets
       - path: Sources/Share/AppGroup.swift
+      - path: Sources/Ganymede/Runner/ScriptRunner.swift
+      - path: build/runner
+        type: folder
+        buildPhase: resources
     dependencies: &widgetDependencies
       - package: GanymedeDevice
         product: DeviceBridge
@@ -445,12 +451,20 @@ targets:
         NSHumanReadableCopyright: MIT License
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSLocationWhenInUseUsageDescription: A notebook asked for your location.
+        NSContactsUsageDescription: A notebook asked to use your contacts.
+        NSRemindersFullAccessUsageDescription: A notebook asked to use your reminders.
     entitlements:
       path: build/GanymedeWidgets.entitlements
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.application-groups:
           - $(TeamIdentifierPrefix)com.ganymede-server.Ganymede
+        # fetch, and the namespaces the widget's headless bridge has (#494).
+        com.apple.security.network.client: true
+        com.apple.security.personal-information.location: true
+        com.apple.security.personal-information.addressbook: true
+        com.apple.security.personal-information.calendars: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede.Widgets
@@ -470,6 +484,9 @@ targets:
         NSHumanReadableCopyright: MIT License
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSLocationWhenInUseUsageDescription: A notebook asked for your location.
+        NSContactsUsageDescription: A notebook asked to use your contacts.
+        NSRemindersFullAccessUsageDescription: A notebook asked to use your reminders.
     entitlements:
       path: build/GanymedeWidgets-iOS.entitlements
       properties:
@@ -492,6 +509,7 @@ targets:
       - path: Sources/Ganymede
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Share/ShareNotebooks.swift
+      - path: Sources/Widgets/WidgetNotebooks.swift
       - path: build/web
         type: folder
         buildPhase: resources
@@ -704,6 +722,7 @@ targets:
       - path: Sources/QuickLook/Thumbnail/ThumbnailProvider.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
+      - path: Sources/Ganymede/WidgetCleanup.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
       - path: Sources/Share/ShareMemoryGuard.swift
@@ -711,6 +730,8 @@ targets:
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
+      - path: Sources/Widgets/WidgetNotebooks.swift
+      - path: Sources/Widgets/WidgetRefresh.swift
       - path: build/runner
         type: folder
         buildPhase: resources
@@ -821,6 +842,7 @@ targets:
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
+      - path: Sources/Ganymede/WidgetCleanup.swift
       - path: Sources/Share/ShareNotebooks.swift
       - path: Sources/Share/ShareInput.swift
       - path: Sources/Share/ShareMemoryGuard.swift
@@ -828,6 +850,8 @@ targets:
       - path: Sources/Share/ShareBridge.swift
       - path: Sources/Share/AppGroup.swift
       - path: Sources/Widgets/WidgetState.swift
+      - path: Sources/Widgets/WidgetNotebooks.swift
+      - path: Sources/Widgets/WidgetRefresh.swift
       - path: build/runner
         type: folder
         buildPhase: resources

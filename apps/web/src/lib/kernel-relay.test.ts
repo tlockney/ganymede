@@ -5,6 +5,7 @@ import {
   decodeMessage,
   encodeMessage,
   relayAvailable,
+  reportDeleted,
   reportMoved,
 } from './kernel-relay';
 
@@ -40,16 +41,20 @@ describe('kernel relay', () => {
     expect(encodeMessage(plain)).toBe(plain);
   });
 
-  it('tells the app of renames and declarations (#383)', () => {
+  it('tells the app of renames, deletes and declarations (#383, #494)', () => {
     reportMoved('x.ipynb', 'y.ipynb');
+    reportDeleted('z.ipynb');
     declareDevice('a.ipynb', { ganymede: { device: ['location'] } });
     const posted = fakeRelay();
     reportMoved('a.ipynb', 'b.ipynb');
     reportMoved('b.ipynb', 'b.ipynb');
+    reportDeleted('b.ipynb');
+    reportDeleted('');
     declareDevice('b.ipynb', { ganymede: { device: ['location', 'contacts', 'location'] } });
     declareDevice('c.ipynb', {});
     expect(posted).toEqual([
       { op: 'moved', from: 'a.ipynb', to: 'b.ipynb' },
+      { op: 'deleted', path: 'b.ipynb' },
       { op: 'declared', path: 'b.ipynb', capabilities: ['location', 'contacts'] },
     ]);
   });

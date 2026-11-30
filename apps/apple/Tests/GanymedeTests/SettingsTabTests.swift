@@ -24,6 +24,41 @@ final class SettingsTabTests: XCTestCase {
         XCTAssertNil(SettingsTab(message: "developer"))
     }
 
+    func testURLTabAllowlistExcludesDeveloper() {
+        for tab in SettingsTab.allCases where tab != .developer {
+            XCTAssertEqual(SettingsTab(urlTab: tab.rawValue), tab)
+            XCTAssertEqual(SettingsTab(urlTab: tab.rawValue.uppercased()), tab)
+        }
+        XCTAssertNil(SettingsTab(urlTab: "developer"))
+        XCTAssertNil(SettingsTab(urlTab: "DEVELOPER"))
+        XCTAssertNil(SettingsTab(urlTab: ""))
+        XCTAssertNil(SettingsTab(urlTab: "other"))
+    }
+
+    func testIOSSettingsNavigationPath() {
+        XCTAssertEqual(SettingsTab.iosPath(for: .device), [.device])
+        XCTAssertEqual(SettingsTab.iosPath(for: .appearance), [.appearance])
+        XCTAssertEqual(SettingsTab.iosPath(for: .agent), [.agent])
+        XCTAssertEqual(SettingsTab.iosPath(for: .shortcuts), [.shortcuts])
+        XCTAssertEqual(SettingsTab.iosPath(for: nil), [])
+        XCTAssertEqual(SettingsTab.iosPath(for: .general), [])
+        XCTAssertEqual(SettingsTab.iosPath(for: .kernels), [])
+        XCTAssertEqual(SettingsTab.iosPath(for: .remotes), [])
+        XCTAssertEqual(SettingsTab.iosPath(for: .developer), [])
+    }
+
+    @MainActor
+    func testSettingsOpenCoordinatorQueuesColdLaunchOpen() {
+        let coordinator = SettingsOpenCoordinator()
+        var opened: [SettingsTab] = []
+        coordinator.show(.device)
+        XCTAssertEqual(opened, [], "queued until a SwiftUI view registers openSettings")
+        coordinator.register { opened.append($0) }
+        XCTAssertEqual(opened, [.device], "flushes pending tab upon register")
+        coordinator.show(.agent)
+        XCTAssertEqual(opened, [.device, .agent], "subsequent opens deliver immediately")
+    }
+
     func testShortcutsPageKeepsTheServersQuery() throws {
         let server = try XCTUnwrap(URL(string: "http://127.0.0.1:8888/?token=abc"))
         let url = ShortcutsPane.url(server: server)

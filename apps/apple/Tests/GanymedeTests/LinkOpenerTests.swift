@@ -158,6 +158,46 @@ final class LinkOpenerTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsLinkRoutesToOpenSettingsAndRejectsInvalidTabs() throws {
+        let f = try fixture(granting: false)
+        var openedTabs: [SettingsTab?] = []
+        f.opener.handle(
+            try link("settings", ["tab": "device"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            openSettings: { openedTabs.append($0) },
+            show: { _ in XCTFail("should open Settings, not a notebook") }
+        )
+        XCTAssertEqual(openedTabs, [.device])
+        XCTAssertNil(f.opener.notice)
+
+        f.opener.handle(
+            try link("settings", [:]),
+            root: f.root, served: f.root, openFiles: { [] },
+            openSettings: { openedTabs.append($0) },
+            show: { _ in XCTFail("should open Settings, not a notebook") }
+        )
+        XCTAssertEqual(openedTabs, [.device, nil])
+        XCTAssertNil(f.opener.notice)
+
+        f.opener.handle(
+            try link("settings", ["tab": "developer"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            openSettings: { _ in XCTFail("developer tab must be refused") },
+            show: { _ in XCTFail("opened") }
+        )
+        XCTAssertEqual(f.opener.notice?.message, AppURLError.badValue("tab", "developer").errorDescription)
+
+        f.opener.notice = nil
+        f.opener.handle(
+            try link("settings", ["tab": "device", "extra": "1"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            openSettings: { _ in XCTFail("extra params must be refused") },
+            show: { _ in XCTFail("opened") }
+        )
+        XCTAssertEqual(f.opener.notice?.message, AppURLError.unexpectedParameter("extra").errorDescription)
+    }
+
+    @MainActor
     func testRunAndNewWorkOnlyOnTheMac() throws {
         let f = try fixture(granting: true)
         for (route, items) in [("run", ["path": "a.ipynb"]), ("new", ["dir": "x"])] {

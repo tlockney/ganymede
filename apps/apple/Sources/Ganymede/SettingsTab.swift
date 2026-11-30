@@ -31,6 +31,50 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         }
         self = tab
     }
+
+    /// A tab named by a `ganymede://settings?tab=…` URL (#494): allowlisted
+    /// case-insensitively, never `.developer`.
+    init?(urlTab name: String) {
+        guard let tab = SettingsTab(rawValue: name.lowercased()), tab != .developer else {
+            return nil
+        }
+        self = tab
+    }
+
+    /// The iOS Settings `NavigationStack` path for `tab`: tabs that live at
+    /// the root of `SettingsScreen` open the root (`[]`); sub-screens push
+    /// straight to that tab.
+    static func iosPath(for tab: SettingsTab?) -> [SettingsTab] {
+        switch tab {
+        case .appearance, .agent, .device, .shortcuts: [tab!]
+        case nil, .general, .kernels, .remotes, .developer: []
+        }
+    }
+}
+
+/// Queues a Settings-tab open request on macOS until a SwiftUI view registers
+/// `@Environment(\.openSettings)` (e.g. cold launch from tapping a widget's
+/// `ganymede://settings?tab=device` link, #494).
+@MainActor
+final class SettingsOpenCoordinator {
+    private var pending: SettingsTab?
+    private var opener: ((SettingsTab) -> Void)?
+
+    func register(_ open: @escaping (SettingsTab) -> Void) {
+        opener = open
+        if let tab = pending {
+            pending = nil
+            open(tab)
+        }
+    }
+
+    func show(_ tab: SettingsTab) {
+        if let opener {
+            opener(tab)
+        } else {
+            pending = tab
+        }
+    }
 }
 
 extension Notification.Name {

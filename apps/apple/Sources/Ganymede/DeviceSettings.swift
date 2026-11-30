@@ -167,7 +167,7 @@ struct ShareSheetSettings: View {
 
     /// As File › Open… takes (`DefaultApp.notebookType`): where another app
     /// claims `.ipynb`, its type isn't `org.jupyter.ipynb`.
-    private static var notebookTypes: [UTType] {
+    static var notebookTypes: [UTType] {
         [.jupyterNotebook, UTType(filenameExtension: "ipynb") ?? .jupyterNotebook]
     }
 
@@ -284,17 +284,78 @@ final class DeviceGrants {
     }
 }
 
-/// Notebook widgets (#436), off by default. Stored in the App Group, where
-/// the widget reads it too.
+/// Notebook widgets (#436, #494), off by default. Stored in the App Group,
+/// where the widget reads it too. Also manages App Group copies of notebooks
+/// opted in to headless background refresh and prunes entries for deleted
+/// notebooks when Settings opens or the app returns to the foreground.
 struct WidgetSettings: View {
     @AppStorage(AppGroup.widgetsKey, store: AppGroup.defaults()) private var enabled = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var notebooks = WidgetNotebooks.shared()?.list() ?? []
+    @State private var picking = false
+    @State private var failure: String?
 
     var body: some View {
         Section {
             Toggle("Notebook Widgets", isOn: $enabled)
                 .onChange(of: enabled) { WidgetCenter.shared.reloadTimelines(ofKind: AppGroup.widgetKind) }
+            if enabled {
+                ForEach(notebooks) { notebook in
+                    LabeledContent {
+                        Button("Remove") { change { try $0.remove(notebook.id) } }
+                            .accessibilityLabel("Remove \(notebook.name) from widget background refresh")
+                    } label: {
+                        Text(notebook.name)
+                        Text(notebook.path)
+                    }
+                }
+                Button("Add Notebook for Background Refresh…") { picking = true }
+            }
+            if let failure {
+                Text(failure).foregroundStyle(.red)
+            }
         } footer: {
-            Text("Experimental. A notebook's cells can publish what a Ganymede widget shows with device.widget.update; edit the widget to pick one. Tapping the widget opens the notebook. The switch applies at once, to notebooks already open.")
+            Text("Experimental. A notebook's cells can publish what a Ganymede widget shows with device.widget.update; edit the widget to pick one. Tapping the widget opens the notebook. To let a widget rerun a notebook on a schedule, add a copy here and turn on Refresh in Background in Edit Widget (off by default). Background refresh runs the copy taken when you add the notebook (add it again to update it) and uses only permissions allowed with Always. The switch applies at once, to notebooks already open.")
         }
+        .fileImporter(isPresented: $picking, allowedContentTypes: ShareSheetSettings.notebookTypes) { result in
+            let url: URL
+            switch result {
+            case let .success(picked): url = picked
+            case let .failure(error):
+                failure = "Couldn't pick the notebook: \(error.localizedDescription)"
+                return
+            }
+            change { store in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                try store.add(url)
+            }
+        }
+        .onAppear { pruneAndReload() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { pruneAndReload() }
+        }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            pruneAndReload()
+        }
+        #endif
+    }
+
+    private func pruneAndReload() {
+        WidgetCleanup.pruneMissing()
+        notebooks = WidgetNotebooks.shared()?.list() ?? []
+    }
+
+    private func change(_ edit: (WidgetNotebooks) throws -> Void) {
+        guard let store = WidgetNotebooks.shared() else { return }
+        do {
+            try edit(store)
+            failure = nil
+            WidgetCenter.shared.reloadTimelines(ofKind: AppGroup.widgetKind)
+        } catch {
+            failure = "Couldn't change the widget refresh notebooks: \(error.localizedDescription)"
+        }
+        notebooks = store.list()
     }
 }

@@ -30,6 +30,9 @@ done
 # The Quick Look preview's page (#135).
 [[ -f "$plugins/GanymedeQuickLook.appex/Contents/Resources/quicklook/preview.html" ]] ||
   fail "GanymedeQuickLook.appex has no quicklook/preview.html"
+# The widget extension's headless runner engine (#494).
+[[ -f "$plugins/GanymedeWidgets.appex/Contents/Resources/runner/engine.js" ]] ||
+  fail "GanymedeWidgets.appex has no runner/engine.js"
 # The command line tool Settings links (#686), bundled only when
 # bootstrap.sh had one: then it must run.
 cli=$app/Contents/Helpers/ganymede

@@ -456,11 +456,16 @@ automated run asks again.
 The Mac app opens `ganymede://` links, so launchers, Markdown links,
 `open` in a terminal and other apps can open, create and run notebooks:
 
-| Link                                                     | What it does                                                                                                |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `ganymede://open?path=…`                                 | Opens a notebook or folder in a window.                                                                     |
-| `ganymede://new?dir=…[&name=…][&template=…]`             | Creates a notebook in a folder, empty or a copy of `template`, and opens it.                                |
-| `ganymede://run?path=…[&cell=…][&restart=0][&timeout=…]` | Runs every code cell, after restarting the kernel unless `restart=0`, or the cell with an id or tag `cell`. |
+| Link                                                     | What it does                                                                                                                                                     |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ganymede://open?path=…`                                 | Opens a notebook or folder in a window.                                                                                                                          |
+| `ganymede://new?dir=…[&name=…][&template=…]`             | Creates a notebook in a folder, empty or a copy of `template`, and opens it.                                                                                     |
+| `ganymede://run?path=…[&cell=…][&restart=0][&timeout=…]` | Runs every code cell, after restarting the kernel unless `restart=0`, or the cell with an id or tag `cell`.                                                      |
+| `ganymede://settings[?tab=<tab>]`                        | Opens Settings, optionally at an allowlisted tab (`general`, `appearance`, `kernels`, `remotes`, `agent`, `shortcuts`, `device`). Also works on iPad and iPhone. |
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release: `ganymede://settings[?tab=<tab>]` links.
 
 Paths are absolute, start with `~/`, or are relative to the folder the
 app serves; encode them as URL query values (a space is `%20`).
@@ -1149,16 +1154,39 @@ Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   > build of `main` (HEAD), not in the latest release (in the latest release,
   > add a notebook again to update its copy).
 
-- **Notebook widgets** (home screen and desktop, Mac too;
-  experimental, off until Settings › Device › Notebook Widgets): a cell
+- **Notebook widgets** (home screen, iPhone/iPad lock screen, and desktop on
+  Mac; experimental, off until Settings › Device › Notebook Widgets): a cell
   publishes what a widget shows with
   `device.widget.update(kind, { title, rows, tint, sparkline })`, and
   the Ganymede widget, edited to pick that notebook and kind, shows the
-  last content published. A widget can't run the notebook itself, so it
-  changes only when a run publishes again. Tapping the widget opens
-  that notebook. The switch applies at once, including to notebooks
-  already open: while it is off, `device.widget.update` fails
-  `unavailable`.
+  last content published. On iOS, lock screen accessory widgets
+  (`.accessoryRectangular` for a compact title and top two rows, and
+  `.accessoryInline` for a single-line summary) are also supported. Tapping a
+  widget opens that notebook; tapping a widget while Notebook Widgets are off
+  opens Settings › Device (`ganymede://settings?tab=device`). Deleting or
+  trashing a notebook (or a folder holding it) removes its published widget
+  entries and background-refresh copy, renaming moves them to the new path
+  in the Edit Widget picker (already-placed widgets show the missing state
+  until re-picked at the new path), and missing notebooks are pruned when
+  Ganymede returns to the foreground or Settings › Device opens.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release: lock screen accessory widget families, tapping a
+  > disabled widget to open Settings › Device, automatic deleted-notebook
+  > cleanup, and opt-in background refresh.
+
+  By default a widget shows only what a run last published and never runs
+  code on its own. To opt a widget into headless background refresh, add a
+  copy of the notebook under Settings › Device › Notebook Widgets and turn on
+  **Refresh in Background** (with your chosen interval) in Edit Widget. The
+  widget extension runs that App Group copy in the headless `ScriptRunner`
+  with a 10-second time limit and the same "Always only" permission ledger
+  rule as the share sheet (location, motion, contacts, reminders and
+  `device.widget.update`); add the notebook again in Settings to update its
+  copy. The switch applies at once, including to notebooks already open:
+  while it is off, `device.widget.update` fails `unavailable` and background
+  refresh does not run.
 
 - **Notebook Access…** (Kernel menu on the Mac, the ⋯ menu on the iPad
   and iPhone, and the Command Palette) sets what a notebook's cells may

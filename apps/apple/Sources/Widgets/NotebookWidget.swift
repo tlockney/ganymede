@@ -3,10 +3,10 @@ import DeviceBridge
 import SwiftUI
 import WidgetKit
 
-// The notebook widget (#436, a spike, off until Settings › Device turns it
-// on): shows what a notebook published with `device.widget.update`. A
-// widget can't run a notebook; it shows the content the last run left in
-// the App Group.
+// The notebook widget (#436, #494, a spike, off until Settings › Device turns
+// it on): shows what a notebook published with `device.widget.update`, and
+// optionally reruns an App Group copy headless in `ScriptRunner` when the
+// widget opts in to background refresh.
 
 @main
 struct GanymedeWidgets: WidgetBundle {
@@ -16,14 +16,33 @@ struct GanymedeWidgets: WidgetBundle {
 }
 
 struct NotebookWidget: Widget {
+    private static var families: [WidgetFamily] {
+        #if os(iOS)
+        [.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline]
+        #else
+        [.systemSmall, .systemMedium]
+        #endif
+    }
+
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: AppGroup.widgetKind, intent: SelectPublishedWidget.self, provider: Provider()) { entry in
             NotebookWidgetView(state: entry.state)
         }
         .configurationDisplayName("Notebook")
         .description("Shows what a notebook published with device.widget.update.")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .supportedFamilies(Self.families)
     }
+}
+
+extension WidgetRefreshInterval: AppEnum {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Refresh Interval"
+    static let caseDisplayRepresentations: [WidgetRefreshInterval: DisplayRepresentation] = [
+        .fifteenMinutes: "15 minutes",
+        .thirtyMinutes: "30 minutes",
+        .hourly: "1 hour",
+        .threeHours: "3 hours",
+        .sixHours: "6 hours",
+    ]
 }
 
 /// One notebook and kind someone could pick.
@@ -62,6 +81,12 @@ struct SelectPublishedWidget: WidgetConfigurationIntent {
 
     @Parameter(title: "Widget")
     var widget: PublishedEntity?
+
+    @Parameter(title: "Refresh in Background", default: false)
+    var refreshInBackground: Bool
+
+    @Parameter(title: "Refresh Every", default: .hourly)
+    var refreshInterval: WidgetRefreshInterval
 }
 
 struct Entry: TimelineEntry {
@@ -74,17 +99,9 @@ struct Provider: AppIntentTimelineProvider {
         Entry(date: .now, state: .unset)
     }
 
+    /// Snapshots (gallery previews and quick updates) never run notebook code;
+    /// they show the last published state immediately.
     func snapshot(for configuration: SelectPublishedWidget, in context: Context) async -> Entry {
-        entry(configuration)
-    }
-
-    /// The app reloads this kind when a notebook publishes, so the
-    /// timeline itself never asks to be refreshed.
-    func timeline(for configuration: SelectPublishedWidget, in context: Context) async -> Timeline<Entry> {
-        Timeline(entries: [entry(configuration)], policy: .never)
-    }
-
-    private func entry(_ configuration: SelectPublishedWidget) -> Entry {
         let defaults = AppGroup.defaults()
         let state = WidgetState.resolve(
             enabled: defaults?.bool(forKey: AppGroup.widgetsKey) ?? false,
@@ -93,22 +110,62 @@ struct Provider: AppIntentTimelineProvider {
         )
         return Entry(date: .now, state: state)
     }
+
+    /// When background refresh is off (the default), the app reloads this kind
+    /// whenever a notebook publishes and the timeline policy stays `.never`.
+    /// When opted in with an App Group copy, runs the copy headless and asks
+    /// WidgetKit to refresh after the chosen interval.
+    func timeline(for configuration: SelectPublishedWidget, in context: Context) async -> Timeline<Entry> {
+        let outcome = await WidgetRefresher.resolveTimeline(
+            defaults: AppGroup.defaults(),
+            selection: configuration.widget?.id,
+            refreshInBackground: configuration.refreshInBackground,
+            interval: configuration.refreshInterval,
+            notebooks: WidgetNotebooks.shared()
+        )
+        let entry = Entry(date: .now, state: outcome.state)
+        let policy: TimelineReloadPolicy = switch outcome.policy {
+        case .never: .never
+        case let .after(date): .after(date)
+        }
+        return Timeline(entries: [entry], policy: policy)
+    }
 }
 
 struct NotebookWidgetView: View {
+    @Environment(\.widgetFamily) private var family
     let state: WidgetState
+
+    private var presentation: WidgetState.Presentation {
+        #if os(iOS)
+        switch family {
+        case .accessoryRectangular: .accessoryRectangular
+        case .accessoryInline: .accessoryInline
+        default: .standard
+        }
+        #else
+        .standard
+        #endif
+    }
 
     var body: some View {
         Group {
-            switch state {
-            case .off:
-                message("Turn on Notebook Widgets in Ganymede's Settings › Device.")
-            case .unset:
-                message("Edit this widget to pick what a notebook published.")
-            case let .missing(notebook, kind):
-                message("\(WidgetState.name(notebook)) hasn't published “\(kind)”.")
-            case let .shown(widget):
-                PublishedView(widget: widget)
+            switch presentation {
+            case .accessoryInline:
+                Text(state.inlineSummary)
+                    .lineLimit(1)
+            case .accessoryRectangular:
+                if case let .shown(widget) = state {
+                    RectangularPublishedView(widget: widget)
+                } else {
+                    rectangularMessage(state.message(for: .accessoryRectangular) ?? "")
+                }
+            case .standard:
+                if case let .shown(widget) = state {
+                    PublishedView(widget: widget)
+                } else {
+                    message(state.message(for: .standard) ?? "")
+                }
             }
         }
         .containerBackground(for: .widget) { Color.clear }
@@ -121,6 +178,34 @@ struct NotebookWidgetView: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
+
+    private func rectangularMessage(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(3)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// Compact lock-screen layout for `.accessoryRectangular`: bold title plus
+/// the top 1–2 rows, no sparkline.
+struct RectangularPublishedView: View {
+    let widget: PublishedWidget
+
+    var body: some View {
+        let summary = WidgetState.rectangular(for: widget)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(summary.title)
+                .font(.headline)
+                .widgetAccentable()
+                .lineLimit(1)
+            ForEach(Array(summary.rows.enumerated()), id: \.offset) { _, row in
+                RowView(row: row, compact: true)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
 }
 
 struct PublishedView: View {
@@ -129,7 +214,7 @@ struct PublishedView: View {
     var body: some View {
         let content = widget.content
         VStack(alignment: .leading, spacing: 4) {
-            Text(content.title ?? WidgetState.name(widget.notebook))
+            Text(WidgetState.displayTitle(for: widget))
                 .font(.headline)
                 .foregroundStyle(tint)
                 .lineLimit(1)
@@ -168,6 +253,7 @@ struct PublishedView: View {
 
 struct RowView: View {
     let row: WidgetContent.Row
+    var compact = false
 
     var body: some View {
         if let value = row.value {
@@ -176,15 +262,15 @@ struct RowView: View {
                     Text(label).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                Text(value.formatted(.number.precision(.fractionLength(0...2))) + (row.unit.map { " \($0)" } ?? ""))
+                Text(WidgetState.formatValue(value, unit: row.unit))
                     .monospacedDigit()
             }
-            .font(.caption)
+            .font(compact ? .caption2 : .caption)
             .lineLimit(1)
         } else {
             Text(row.text ?? "")
-                .font(.caption)
-                .lineLimit(2)
+                .font(compact ? .caption2 : .caption)
+                .lineLimit(compact ? 1 : 2)
         }
     }
 }

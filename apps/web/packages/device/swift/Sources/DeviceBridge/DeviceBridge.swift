@@ -123,6 +123,18 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
         ledgerRequests.move(from: old, to: new, prompter: ledgerPrompter)
     }
 
+    /// Notebook paths currently published for widgets, so folder renames can
+    /// follow widgets even for notebooks with no ledger or folder grants.
+    public var publishedWidgetNotebooks: [String] {
+        publishedWidgets?.all.map(\.notebook) ?? []
+    }
+
+    /// A notebook or folder was deleted: forgets its published widget entries.
+    @discardableResult
+    public func notebookDeleted(_ path: String) -> Int {
+        publishedWidgets?.remove(notebook: path) ?? 0
+    }
+
     /// Of a notebook's declared capabilities (`metadata.ganymede.device`),
     /// the ones this app has and the ledger has no answer for, so the app
     /// can ask when the notebook opens.

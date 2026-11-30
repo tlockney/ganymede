@@ -1054,6 +1054,155 @@ final class KernelHostTests: XCTestCase {
         XCTAssertEqual(deleted, 204)
     }
 
+    /// `kernelRelay` moves published widgets and background-refresh copies on
+    /// rename (even without ledger/folder grants), drops them on delete with a
+    /// strict `/` boundary across both `KernelHost` and `AppKernels`, and
+    /// ignores empty / root / escaping paths (#494).
+    @MainActor
+    func testKernelRelayMovesAndDeletesPublishedWidgets() async throws {
+        let server = try server()
+        defer { server.stop() }
+
+        // Separate stores for KernelHost's bridge and AppKernels' bridge, plus
+        // an injected WidgetNotebooks store, so reverting ANY hop fails this test.
+        let hostSuite = "KernelHostTests.hostWidgets.\(UUID().uuidString)"
+        let kernelSuite = "KernelHostTests.kernelWidgets.\(UUID().uuidString)"
+        let hostDefaults = try XCTUnwrap(UserDefaults(suiteName: hostSuite))
+        let kernelDefaults = try XCTUnwrap(UserDefaults(suiteName: kernelSuite))
+        defer {
+            hostDefaults.removePersistentDomain(forName: hostSuite)
+            kernelDefaults.removePersistentDomain(forName: kernelSuite)
+        }
+        let hostStore = UserDefaultsWidgetStore(defaults: hostDefaults, widgetKind: nil, reloadsTimelines: false)
+        let kernelStore = UserDefaultsWidgetStore(defaults: kernelDefaults, widgetKind: nil, reloadsTimelines: false)
+
+        let copiesDir = dir.appendingPathComponent("Widgets", isDirectory: true)
+        let copies = WidgetNotebooks(folder: copiesDir)
+        let rootDir = dir.appendingPathComponent("root", isDirectory: true)
+        let tripFile = rootDir.appendingPathComponent("trips/Trip.ipynb")
+        let otherFile = rootDir.appendingPathComponent("trips2/Other.ipynb")
+        try FileManager.default.createDirectory(at: tripFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: otherFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"cells\":[]}".utf8).write(to: tripFile)
+        try Data("{\"cells\":[]}".utf8).write(to: otherFile)
+        _ = try copies.add(tripFile)
+        _ = try copies.add(otherFile)
+
+        let device = DeviceBridge(presenter: SilentPresenter(), ledger: PermissionLedger(store: MemoryLedgerStore()))
+        device.addWidgets(PublishedWidgets(store: hostStore), enabled: { true })
+        let kernelDevice = DeviceBridge(presenter: SilentPresenter(), ledger: PermissionLedger(store: MemoryLedgerStore()))
+        kernelDevice.addWidgets(PublishedWidgets(store: kernelStore), enabled: { true })
+        let kernels = AppKernels(device: kernelDevice)
+        kernels.notebookRoot = rootDir
+        let host = KernelHost(
+            device: device, prompts: SilentPresenter(),
+            folders: FolderGrants(store: MemoryFolderStore()), kernels: kernels, widgetCopies: copies
+        )
+        host.notebookRoot = rootDir
+        let ui = uiView()
+        host.attach(to: ui)
+        host.uiWillLoad(server.url)
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
+
+        let tripPath = tripFile.standardizedFileURL.path
+        let otherPath = otherFile.standardizedFileURL.path
+        let travelPath = rootDir.appendingPathComponent("travel/Trip.ipynb").standardizedFileURL.path
+        let otherNorm = WidgetNotebooks.normalizedDarwinPath(otherPath)
+        let travelNorm = WidgetNotebooks.normalizedDarwinPath(travelPath)
+
+        // Publish widgets to both independent bridges (with NO ledger or folder grants).
+        for bridge in [device, kernelDevice] {
+            bridge.setNotebook(tripPath, for: 1)
+            bridge.setNotebook(otherPath, for: 2)
+            for owner in [1, 2] {
+                bridge.respond(
+                    to: ["id": owner, "owner": owner, "method": "widget.update", "params": ["kind": "k", "content": ["title": "T"]]]
+                ) { _ in }
+            }
+        }
+        XCTAssertEqual(Set(hostStore.load().map(\.notebook)), [tripPath, otherPath])
+        XCTAssertEqual(Set(kernelStore.load().map(\.notebook)), [tripPath, otherPath])
+
+        // Folder rename through kernelRelay moves hostStore, kernelStore, and copies; `trips2` stays untouched.
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'trips', to: 'travel' }); true
+            """)
+        try await eventually("widget and copies moved across KernelHost and AppKernels") {
+            Set(hostStore.load().map(\.notebook)) == [travelPath, otherPath]
+                && Set(kernelStore.load().map(\.notebook)) == [travelPath, otherPath]
+                && Set(copies.list().map(\.path)) == [travelNorm, otherNorm]
+        }
+
+        // Guard unit checks: every condition in `isMutablePath` is uniquely tested,
+        // including `notebookRoot: nil` cases for empty and `"/"`.
+        XCTAssertFalse(KernelHost.isMutablePath("", notebookRoot: nil))
+        XCTAssertFalse(KernelHost.isMutablePath("/", notebookRoot: nil))
+        XCTAssertTrue(KernelHost.isMutablePath("/a/b.ipynb", notebookRoot: nil))
+        XCTAssertFalse(KernelHost.isMutablePath("", notebookRoot: rootDir))
+        XCTAssertFalse(KernelHost.isMutablePath("/", notebookRoot: URL(fileURLWithPath: "/")))
+        XCTAssertTrue(KernelHost.isMutablePath("/Users/alice/A.ipynb", notebookRoot: URL(fileURLWithPath: "/")))
+        XCTAssertFalse(KernelHost.isMutablePath(rootDir.standardizedFileURL.path, notebookRoot: rootDir))
+        XCTAssertFalse(KernelHost.isMutablePath("/outside/x.ipynb", notebookRoot: rootDir))
+        XCTAssertTrue(KernelHost.isMutablePath(travelPath, notebookRoot: rootDir))
+
+        // Relay negative tests for BOTH `moved` and `deleted`: empty, whitespace-only,
+        // root, dot, and escaping paths must be refused.
+        _ = try await eval(ui, """
+            for (const p of ['', '   ', '/', '.', '..', '../outside']) {
+              webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: p, to: 'safe' });
+              webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'travel', to: p });
+              webkit.messageHandlers.kernelRelay.postMessage({ op: 'deleted', path: p });
+            }
+            true
+            """)
+        // Wait briefly and confirm nothing was moved or wiped.
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(Set(hostStore.load().map(\.notebook)), [travelPath, otherPath])
+        XCTAssertEqual(Set(kernelStore.load().map(\.notebook)), [travelPath, otherPath])
+        XCTAssertEqual(Set(copies.list().map(\.path)), [travelNorm, otherNorm])
+
+        // Leading/trailing whitespace in a legitimate filename is preserved on move & delete.
+        let spacedFile = rootDir.appendingPathComponent(" spaced.ipynb")
+        try Data("{\"cells\":[]}".utf8).write(to: spacedFile)
+        _ = try copies.add(spacedFile)
+        let spacedPath = spacedFile.standardizedFileURL.path
+        let spacedMovedPath = rootDir.appendingPathComponent(" kept.ipynb").standardizedFileURL.path
+        let spacedMovedNorm = WidgetNotebooks.normalizedDarwinPath(spacedMovedPath)
+        for bridge in [device, kernelDevice] {
+            bridge.setNotebook(spacedPath, for: 3)
+            bridge.respond(
+                to: ["id": 3, "owner": 3, "method": "widget.update", "params": ["kind": "k", "content": ["title": "S"]]]
+            ) { _ in }
+        }
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: ' spaced.ipynb', to: ' kept.ipynb' }); true
+            """)
+        try await eventually("leading-space filename moved preserving whitespace") {
+            hostStore.load().contains { $0.notebook == spacedMovedPath }
+                && kernelStore.load().contains { $0.notebook == spacedMovedPath }
+                && copies.list().contains { $0.path == spacedMovedNorm }
+        }
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'deleted', path: ' kept.ipynb' }); true
+            """)
+        try await eventually("leading-space filename deleted preserving whitespace") {
+            !hostStore.load().contains { $0.notebook == spacedMovedPath }
+                && !kernelStore.load().contains { $0.notebook == spacedMovedPath }
+                && !copies.list().contains { $0.path == spacedMovedNorm }
+        }
+
+        // Delete through kernelRelay drops `travel` from hostStore, kernelStore, and copies; `trips2` stays.
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'deleted', path: 'travel' }); true
+            """)
+        try await eventually("widget and copies deleted across KernelHost and AppKernels") {
+            hostStore.load().map(\.notebook) == [otherPath]
+                && kernelStore.load().map(\.notebook) == [otherPath]
+                && copies.list().map(\.path) == [otherNorm]
+        }
+    }
+
     /// #1012: `KernelHost.systemBridge` registers `device.vision` (on-device,
     /// no permission trio, allowed headless), while `deviceRemote` never
     /// exposes Vision methods to remote kernels.
