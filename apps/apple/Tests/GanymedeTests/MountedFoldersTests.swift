@@ -403,7 +403,10 @@ final class MountedFoldersTests: XCTestCase {
                         path: { page.path },
                         isDirty: { page.dirty },
                         displayName: { page.path ?? "" },
-                        save: { .saved },
+                        save: {
+                            page.dirty = false
+                            return .saved
+                        },
                         download: {},
                         close: {
                             page.closed = true
@@ -415,6 +418,9 @@ final class MountedFoldersTests: XCTestCase {
             guardDirty: { targets in
                 guardCalls += 1
                 order.append("guard:\(guardCalls):\(targets.count)")
+                for target in targets {
+                    _ = await target.save()
+                }
                 if guardCalls == 1 {
                     // Simulate another window dirtying page2 while page1 was being guarded.
                     page2.dirty = true
@@ -451,6 +457,7 @@ final class MountedFoldersTests: XCTestCase {
         //    guarded again instead of silently discarded.
         let win1 = FakePage(path: "Notes/a.ipynb", dirty: true)
         let win2 = FakePage(path: "Notes/b.ipynb", dirty: true)
+        let scopedGuard = SwitchSaveCoordinator(afterAlertDismiss: {})
         var scopedGuardCalls = 0
         var scopedRemoved = false
         let scopedResult = await MultiRootLifecycle.removeFolder(
@@ -463,7 +470,13 @@ final class MountedFoldersTests: XCTestCase {
                         path: { page.path },
                         isDirty: { page.dirty },
                         displayName: { page.path ?? "" },
-                        save: { .saved },
+                        save: {
+                            if page === win2 && page.path == "Notes/b.ipynb" {
+                                return .failed
+                            }
+                            page.dirty = false
+                            return .saved
+                        },
                         download: {},
                         close: { page.closed = true }
                     )
@@ -471,27 +484,37 @@ final class MountedFoldersTests: XCTestCase {
             },
             guardDirty: { targets in
                 scopedGuardCalls += 1
-                if scopedGuardCalls == 1 {
-                    // win1 saved cleanly (dirty -> false); user chose Remove Without Saving for win2 (still dirty).
-                    XCTAssertEqual(targets.count, 2)
-                    win1.dirty = false
-                    return true
+                if scopedGuardCalls > 3 {
+                    XCTFail("unexpected extra guard pass (\(scopedGuardCalls))")
+                    return false
                 }
-                if scopedGuardCalls == 2 {
+                if scopedGuardCalls == 1 {
+                    // win1 saves cleanly (dirty -> false); win2 fails and user chooses Remove Without Saving.
+                    XCTAssertEqual(targets.count, 2)
+                } else if scopedGuardCalls == 2 {
                     // win1 was edited again while waiting in serialize -> must be guarded!
                     XCTAssertEqual(targets.count, 1)
                     XCTAssertEqual(targets[0].name(), "Notes/a.ipynb")
-                    win1.dirty = false
+                } else {
+                    // Guard call 3 catches win2's NEW path Notes/c.ipynb!
+                    XCTAssertEqual(targets.count, 1)
+                    XCTAssertEqual(targets[0].name(), "Notes/c.ipynb")
+                }
+                let ok = await scopedGuard.guardSwitch(
+                    targets: targets,
+                    action: .removingFolder("Notes"),
+                    askChoice: { prompt in
+                        XCTAssertEqual(prompt.notebookName, "Notes/b.ipynb")
+                        return .switchWithoutSaving
+                    },
+                    commit: {}
+                )
+                if scopedGuardCalls == 2 {
                     // Meanwhile win2 (approved only for Notes/b.ipynb) opens a different dirty notebook!
                     win2.path = "Notes/c.ipynb"
                     win2.dirty = true
-                    return true
                 }
-                // Guard call 3 catches win2's NEW path Notes/c.ipynb!
-                XCTAssertEqual(targets.count, 1)
-                XCTAssertEqual(targets[0].name(), "Notes/c.ipynb")
-                win2.dirty = false
-                return true
+                return ok
             },
             serialize: { work in
                 // Mutate win1 to dirty while waiting in serialize on the first entry ->
@@ -555,6 +578,188 @@ final class MountedFoldersTests: XCTestCase {
         XCTAssertFalse(fileOpenedInQueue)
         XCTAssertEqual(criticalRemoveCalls, 0)
         XCTAssertEqual(queuedErrors, ["Close “queued.txt” before removing “Notes”."])
+    }
+
+    /// iPad Stage Manager scenario (#1031): while Window 2's save-failure alert
+    /// stays open, the user switches to cleanly-saved Window 1 and edits the
+    /// same notebook again, then chooses Remove Without Saving on Window 2.
+    /// Neither Window 1 (saved cleanly) nor Window 3 (not yet attempted because
+    /// `SwitchSaveCoordinator` stopped at Window 2) may enter `approvedDiscards`:
+    /// both must be guarded and saved on the next pass before removal runs.
+    @MainActor
+    func testMultiRootLifecycleRemoveFolderReGuardsSavedWindowEditedDuringSiblingAlert() async {
+        final class FakePage {
+            var path: String?
+            var dirty: Bool
+            var saveCalls = 0
+            var closed = false
+            let shouldFailSave: Bool
+            init(path: String, dirty: Bool, shouldFailSave: Bool = false) {
+                self.path = path
+                self.dirty = dirty
+                self.shouldFailSave = shouldFailSave
+            }
+        }
+
+        let win1 = FakePage(path: "Notes/a.ipynb", dirty: true)
+        let win2 = FakePage(path: "Notes/b.ipynb", dirty: true, shouldFailSave: true)
+        let win3 = FakePage(path: "Notes/c.ipynb", dirty: true)
+        let coordinator = SwitchSaveCoordinator(afterAlertDismiss: {})
+        var guardPasses: [[String]] = []
+        var promptedNames: [String] = []
+        var removeCalls = 0
+
+        let removed = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { [] },
+            openPages: {
+                [win1, win2, win3].map { page in
+                    MultiRootLifecycle.RemovalPage(
+                        id: ObjectIdentifier(page),
+                        path: { page.path },
+                        isDirty: { page.dirty },
+                        displayName: { page.path ?? "" },
+                        save: {
+                            page.saveCalls += 1
+                            if page.shouldFailSave {
+                                return .failed
+                            }
+                            page.dirty = false
+                            return .saved
+                        },
+                        download: {},
+                        close: { page.closed = true }
+                    )
+                }
+            },
+            guardDirty: { targets in
+                guardPasses.append(targets.map { $0.name() })
+                if guardPasses.count > 2 {
+                    XCTFail("unexpected extra guard pass: \(guardPasses)")
+                    return false
+                }
+                return await coordinator.guardSwitch(
+                    targets: targets,
+                    action: .removingFolder("Notes"),
+                    askChoice: { prompt in
+                        promptedNames.append(prompt.notebookName)
+                        // Window 1 already saved cleanly; Window 3 hasn't been attempted yet.
+                        XCTAssertFalse(win1.dirty)
+                        XCTAssertEqual(win1.saveCalls, 1)
+                        XCTAssertEqual(win3.saveCalls, 0)
+                        // Stage Manager: user edits Window 1 again while Window 2's alert is open.
+                        win1.dirty = true
+                        return .switchWithoutSaving
+                    },
+                    commit: {}
+                )
+            },
+            serialize: { work in await work() },
+            isStillMounted: { true },
+            removeFromServer: {
+                // Both Window 1's post-alert edit and Window 3 must have saved before removal.
+                XCTAssertFalse(win1.dirty)
+                XCTAssertFalse(win3.dirty)
+                removeCalls += 1
+                return .success(())
+            },
+            finishCleanup: { pages in
+                for p in pages { p.close() }
+            },
+            onError: { XCTFail("unexpected error: \($0)") }
+        )
+
+        XCTAssertTrue(removed)
+        XCTAssertEqual(removeCalls, 1)
+        XCTAssertEqual(promptedNames, ["Notes/b.ipynb"])
+        XCTAssertEqual(guardPasses, [
+            ["Notes/a.ipynb", "Notes/b.ipynb", "Notes/c.ipynb"],
+            ["Notes/a.ipynb", "Notes/c.ipynb"],
+        ])
+        XCTAssertEqual(win1.saveCalls, 2, "Window 1 saved initially and again after Stage Manager re-edit")
+        XCTAssertEqual(win2.saveCalls, 1, "Explicitly discarded Window 2 was not re-prompted")
+        XCTAssertEqual(win3.saveCalls, 1, "Un-attempted Window 3 was saved rather than silently discarded")
+        XCTAssertTrue(win1.closed && win2.closed && win3.closed)
+    }
+
+    /// Save-timeout scenario (#1031): when a dirty window's save returns `.timedOut`
+    /// and the user chooses Remove Without Saving, it enters `approvedDiscards` and
+    /// removal proceeds cleanly without looping or re-prompting.
+    @MainActor
+    func testMultiRootLifecycleRemoveFolderApprovesTimedOutSaveDiscardWithoutLooping() async {
+        final class FakePage {
+            var path: String?
+            var dirty: Bool
+            var saveCalls = 0
+            var closed = false
+            init(path: String, dirty: Bool) {
+                self.path = path
+                self.dirty = dirty
+            }
+        }
+
+        let timedOutWin = FakePage(path: "Notes/slow.ipynb", dirty: true)
+        let coordinator = SwitchSaveCoordinator(afterAlertDismiss: {})
+        var guardCalls = 0
+        var seenTimedOutPrompt = false
+        var removeCalls = 0
+
+        let removed = await MultiRootLifecycle.removeFolder(
+            mountName: "Notes",
+            openTextFiles: { [] },
+            openPages: {
+                [
+                    MultiRootLifecycle.RemovalPage(
+                        id: ObjectIdentifier(timedOutWin),
+                        path: { timedOutWin.path },
+                        isDirty: { timedOutWin.dirty },
+                        displayName: { timedOutWin.path ?? "" },
+                        save: {
+                            timedOutWin.saveCalls += 1
+                            return .timedOut
+                        },
+                        download: {},
+                        close: { timedOutWin.closed = true }
+                    ),
+                ]
+            },
+            guardDirty: { targets in
+                guardCalls += 1
+                if guardCalls > 1 {
+                    XCTFail("timed-out window was re-prompted instead of approved for discard")
+                    return false
+                }
+                return await coordinator.guardSwitch(
+                    targets: targets,
+                    action: .removingFolder("Notes"),
+                    askChoice: { prompt in
+                        XCTAssertEqual(prompt.notebookName, "Notes/slow.ipynb")
+                        XCTAssertTrue(prompt.timedOut)
+                        XCTAssertEqual(prompt.discardButtonTitle, "Remove Without Saving")
+                        seenTimedOutPrompt = true
+                        return .switchWithoutSaving
+                    },
+                    commit: {}
+                )
+            },
+            serialize: { work in await work() },
+            isStillMounted: { true },
+            removeFromServer: {
+                removeCalls += 1
+                return .success(())
+            },
+            finishCleanup: { pages in
+                for p in pages { p.close() }
+            },
+            onError: { XCTFail("unexpected error: \($0)") }
+        )
+
+        XCTAssertTrue(removed)
+        XCTAssertTrue(seenTimedOutPrompt)
+        XCTAssertEqual(guardCalls, 1)
+        XCTAssertEqual(timedOutWin.saveCalls, 1)
+        XCTAssertEqual(removeCalls, 1)
+        XCTAssertTrue(timedOutWin.closed)
     }
 
     // MARK: - Multi-Root Adapters

@@ -847,6 +847,330 @@ describe('useMounts', () => {
 
     unmount();
   });
+
+  it('discards stale in-flight HTTP resync snapshots superseded by a newer live WebSocket event', async () => {
+    const pending: Array<{
+      signal: AbortSignal | undefined;
+      resolve: (res: Response) => void;
+    }> = [];
+    const fake = fakeServices({ '': [] });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: ((input: RequestInfo, init?: RequestInit) => {
+          const signal = input instanceof Request ? input.signal : (init?.signal ?? undefined);
+          return new Promise<Response>(resolve => {
+            pending.push({ signal, resolve });
+          });
+        }) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services);
+    const seen: (Mount[] | null)[] = [];
+    const events: MountEvent[] = [];
+
+    const { unmount } = render(
+      createElement(Probe, {
+        backend,
+        onEvent: (e: MountEvent) => events.push(e),
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+
+    // 1. Initial load resolves with [Ganymede].
+    await waitFor(() => expect(pending).toHaveLength(1));
+    await act(async () => {
+      pending[0]!.resolve(
+        new Response(JSON.stringify([{ name: 'Ganymede', writable: true }]), { status: 200 }),
+      );
+    });
+    await waitFor(() => expect(seen.at(-1)).toEqual([{ name: 'Ganymede', writable: true }]));
+
+    // 2. Online resync starts fetch #2 (will carry stale [Ganymede]).
+    act(() => window.dispatchEvent(new Event('online')));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    const staleResync = pending[1]!;
+
+    // 3. Before fetch #2 returns, live WS delivers `added Work`.
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'added',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    expect(staleResync.signal?.aborted).toBe(true);
+    expect(pending).toHaveLength(3);
+    expect(seen.at(-1)).toEqual([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ]);
+    expect(events).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+
+    // 4. Stale HTTP resync resolves late (ignoring AbortSignal): must NOT overwrite
+    //    `Work` or emit an inverse synthetic `removed Work` event.
+    await act(async () => {
+      staleResync.resolve(
+        new Response(JSON.stringify([{ name: 'Ganymede', writable: true }]), { status: 200 }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(seen.at(-1)).toEqual([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ]);
+    expect(events).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+
+    // 5. Post-event fetch #3 resolves with [Ganymede, Work] cleanly.
+    await act(async () => {
+      pending[2]!.resolve(
+        new Response(
+          JSON.stringify([
+            { name: 'Ganymede', writable: true },
+            { name: 'Work', writable: true },
+          ]),
+          { status: 200 },
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(seen.at(-1)).toEqual([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ]);
+    expect(events).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+
+    unmount();
+  });
+
+  it('reconciles missed mounts after established fallback WS drop without letting stale reconnect HTTP overwrite a newer live event', async () => {
+    const pending: Array<{
+      signal: AbortSignal | undefined;
+      resolve: (res: Response) => void;
+    }> = [];
+    const fake = fakeServices({ '': [] });
+    (fake.contents as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        wsUrl: 'ws://127.0.0.1:8888/',
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        fetch: ((input: RequestInfo, init?: RequestInit) => {
+          const signal = input instanceof Request ? input.signal : (init?.signal ?? undefined);
+          return new Promise<Response>(resolve => {
+            pending.push({ signal, resolve });
+          });
+        }) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services, {
+      kind: 'ganymede',
+      url: 'http://127.0.0.1:8888',
+      token: '',
+      kernels: 'page',
+    });
+    const seen: (Mount[] | null)[] = [];
+    const events: MountEvent[] = [];
+
+    const { unmount } = render(
+      createElement(Probe, {
+        backend,
+        onEvent: (e: MountEvent) => events.push(e),
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+
+    // 1. Initial load resolves with [Ganymede, Notes] and opens fallback ws1.
+    await waitFor(() => expect(pending).toHaveLength(1));
+    await act(async () => {
+      pending[0]!.resolve(
+        new Response(
+          JSON.stringify([
+            { name: 'Ganymede', writable: true },
+            { name: 'Notes', writable: true },
+          ]),
+          { status: 200 },
+        ),
+      );
+    });
+    await waitFor(() => expect(FakeSocket.instances).toHaveLength(1));
+    const ws1 = FakeSocket.instances[0]!;
+    ws1.open();
+
+    // 2. Established ws1 drops; while disconnected, Notes is removed and Projects is added.
+    vi.useFakeTimers();
+    try {
+      act(() => ws1.close());
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(FakeSocket.instances).toHaveLength(2);
+      const ws2 = FakeSocket.instances[1]!;
+
+      // Reconnect opens ws2 and starts HTTP reconcile fetch #2.
+      act(() => ws2.open());
+      expect(pending).toHaveLength(2);
+      const staleReconnectFetch = pending[1]!;
+
+      // Live WS event `added Work` arrives on ws2 while fetch #2 is still in flight.
+      act(() => {
+        ws2.receive({
+          __schema__: MOUNTS_EVENT_SCHEMA,
+          action: 'added',
+          name: 'Work',
+          writable: true,
+        });
+      });
+      expect(staleReconnectFetch.signal?.aborted).toBe(true);
+      expect(pending).toHaveLength(3);
+      expect(events).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+
+      // Stale fetch #2 ([Ganymede, Projects], predating Work) resolves late and is ignored.
+      await act(async () => {
+        staleReconnectFetch.resolve(
+          new Response(
+            JSON.stringify([
+              { name: 'Ganymede', writable: true },
+              { name: 'Projects', writable: true },
+            ]),
+            { status: 200 },
+          ),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(seen.at(-1)).toEqual([
+        { name: 'Ganymede', writable: true },
+        { name: 'Notes', writable: true },
+        { name: 'Work', writable: true },
+      ]);
+      expect(events).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+
+      // Newer fetch #3 ([Ganymede, Projects, Work]) reconciles the missed Notes->Projects diff.
+      await act(async () => {
+        pending[2]!.resolve(
+          new Response(
+            JSON.stringify([
+              { name: 'Ganymede', writable: true },
+              { name: 'Projects', writable: true },
+              { name: 'Work', writable: true },
+            ]),
+            { status: 200 },
+          ),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(seen.at(-1)).toEqual([
+        { name: 'Ganymede', writable: true },
+        { name: 'Projects', writable: true },
+        { name: 'Work', writable: true },
+      ]);
+      expect(events).toEqual([
+        { action: 'added', name: 'Work', writable: true },
+        { action: 'removed', name: 'Notes', writable: true },
+        { action: 'added', name: 'Projects', writable: true },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    unmount();
+  });
+
+  it('does not start a follow-up fetch if onEvent unmounts the hook', async () => {
+    let calls = 0;
+    const fake = fakeServices({ '': [] });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () => {
+          calls += 1;
+          return new Response(JSON.stringify([{ name: 'Ganymede', writable: true }]), {
+            status: 200,
+          });
+        }) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services);
+    const seen: (Mount[] | null)[] = [];
+    const handle: { unmount?: () => void } = {};
+
+    const { unmount } = render(
+      createElement(Probe, {
+        backend,
+        onEvent: () => handle.unmount?.(),
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+    handle.unmount = unmount;
+    await waitFor(() => expect(seen.at(-1)).toEqual([{ name: 'Ganymede', writable: true }]));
+    expect(calls).toBe(1);
+
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'added',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    expect(calls).toBe(1);
+  });
+
+  it('stops delivering remaining synthetic resync changes if onEvent unmounts the hook', async () => {
+    let list: Mount[] = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ];
+    let calls = 0;
+    const fake = fakeServices({ '': [] });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () => {
+          calls += 1;
+          return new Response(JSON.stringify(list), { status: 200 });
+        }) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services);
+    const seen: (Mount[] | null)[] = [];
+    const received: MountEvent[] = [];
+    const handle: { unmount?: () => void } = {};
+
+    const { unmount } = render(
+      createElement(Probe, {
+        backend,
+        onEvent: (e: MountEvent) => {
+          received.push(e);
+          handle.unmount?.();
+        },
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+    handle.unmount = unmount;
+    await waitFor(() => expect(seen.at(-1)).toHaveLength(2));
+    expect(calls).toBe(1);
+
+    // Multi-change resync batch [removed Notes, added Work]: unmounting on the first
+    // change must stop delivery of the remaining synthetic change.
+    list = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ];
+    act(() => window.dispatchEvent(new Event('online')));
+    await waitFor(() => expect(calls).toBe(2));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(received).toEqual([{ action: 'removed', name: 'Notes', writable: true }]);
+  });
 });
 
 describe('applyMountEvent and diffMounts', () => {

@@ -1199,11 +1199,17 @@ final class KernelHostTests: XCTestCase {
         XCTAssertTrue(kernelPrompts.hosts.last as AnyObject? === uiA, "mount A notebook routes to uiA")
         kernelPrompts.answer(.option(0))
 
+        // Make wA frontmost so fallback `frontHost()` is uiA (NOT uiB); routing
+        // `movedFile` to uiB strictly requires `mountTable.didSet { syncShownNotebook() }` (#1031).
+        wA.tabGroup?.selectedWindow = wA
+        wA.makeKeyAndOrderFront(nil)
         kernels.prompter.askPermission("location", notebook: movedFile.standardizedFileURL.path, id: 11) { _ in }
         XCTAssertTrue(kernelPrompts.hosts.last as AnyObject? === uiB, "mount B notebook routes to uiB via syncShownNotebook")
         kernelPrompts.answer(.option(0))
 
         // Out-of-mount shown path on uiA is dropped rather than matching `outsideFile`.
+        wB.tabGroup?.selectedWindow = wB
+        wB.makeKeyAndOrderFront(nil)
         hostA.showing(notebook: "Notes/../Outside/Secret.ipynb")
         kernels.prompter.askPermission("location", notebook: outsideFile.standardizedFileURL.path, id: 12) { _ in }
         XCTAssertTrue(kernelPrompts.hosts.last as AnyObject? === uiB, "traversal shown path must not route to uiA")
@@ -1239,6 +1245,7 @@ final class KernelHostTests: XCTestCase {
         let mountB = dir.appendingPathComponent("MountB", isDirectory: true)
         let outside = dir.appendingPathComponent("Outside", isDirectory: true)
         let tripFile = mountB.appendingPathComponent("trips/Trip.ipynb")
+        let secretOnlyFile = mountB.appendingPathComponent("trips/MetaOnly.ipynb")
         let otherFile = mountB.appendingPathComponent("trips2/Other.ipynb")
         let primaryFile = mountA.appendingPathComponent("Home.ipynb")
         let outsideFile = outside.appendingPathComponent("Secret.ipynb")
@@ -1246,7 +1253,7 @@ final class KernelHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: otherFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: mountA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        for file in [tripFile, otherFile, primaryFile, outsideFile] {
+        for file in [tripFile, secretOnlyFile, otherFile, primaryFile, outsideFile] {
             try Data("{\"cells\":[]}".utf8).write(to: file)
         }
         _ = try copies.add(tripFile)
@@ -1288,16 +1295,20 @@ final class KernelHostTests: XCTestCase {
         try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
 
         let tripPath = tripFile.standardizedFileURL.path
+        let secretOnlyPath = secretOnlyFile.standardizedFileURL.path
         let otherPath = otherFile.standardizedFileURL.path
         let travelPath = mountB.appendingPathComponent("travel/Trip.ipynb").standardizedFileURL.path
+        let movedSecretOnlyPath = mountB.appendingPathComponent("travel/MetaOnly.ipynb").standardizedFileURL.path
         let otherNorm = WidgetNotebooks.normalizedDarwinPath(otherPath)
         let travelNorm = WidgetNotebooks.normalizedDarwinPath(travelPath)
 
-        // Metadata-only secret tracking (zero ledger/folder grants) inside picked mount `Notes` (#465 + #1020).
+        // Separate widget-free notebook for metadata-only secret tracking (zero ledger,
+        // folder, widget, or kernel entries) inside picked mount `Notes` so reverting
+        // `.union(secrets.trackedNotebooks())` in `KernelHost` or `AppKernels` fails (#465, #1020, #1031).
         for secrets in [hostSecrets, kernelSecrets] {
             try await secrets.add("tok1", name: "GitHub")
-            try await secrets.replace("tok2", name: "GitHub", by: tripPath)
-            secrets.recordRead("github", notebook: tripPath)
+            try await secrets.replace("tok2", name: "GitHub", by: secretOnlyPath)
+            secrets.recordRead("github", notebook: secretOnlyPath)
         }
 
         for bridge in [device, kernelDevice] {
@@ -1320,15 +1331,15 @@ final class KernelHostTests: XCTestCase {
             Set(hostStore.load().map(\.notebook)) == [travelPath, otherPath]
                 && Set(kernelStore.load().map(\.notebook)) == [travelPath, otherPath]
                 && Set(copies.list().map(\.path)) == [travelNorm, otherNorm]
-                && hostDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: travelPath)) != nil
-                && kernelDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: travelPath)) != nil
+                && hostDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: movedSecretOnlyPath)) != nil
+                && kernelDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: movedSecretOnlyPath)) != nil
         }
-        XCTAssertNil(hostDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: tripPath)))
-        XCTAssertNil(kernelDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: tripPath)))
+        XCTAssertNil(hostDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: secretOnlyPath)))
+        XCTAssertNil(kernelDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: secretOnlyPath)))
         let hostSecretSummaries = try await hostSecrets.all(ledger: device.ledger)
         let kernelSecretSummaries = try await kernelSecrets.all(ledger: kernelDevice.ledger)
-        XCTAssertEqual(hostSecretSummaries.first?.changedBy, travelPath)
-        XCTAssertEqual(kernelSecretSummaries.first?.changedBy, travelPath)
+        XCTAssertEqual(hostSecretSummaries.first?.changedBy, movedSecretOnlyPath)
+        XCTAssertEqual(kernelSecretSummaries.first?.changedBy, movedSecretOnlyPath)
 
         // Mount roots, unknown mounts, empty, and escaping paths must be refused for both `moved` and `deleted`.
         _ = try await eval(ui, """

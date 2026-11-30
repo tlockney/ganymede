@@ -4093,7 +4093,7 @@ describe('multi-root mounts (#465)', () => {
   });
 
   it('exits a removed mount in Sidebar even when another mount is added in the same resync batch', async () => {
-    const { tree, setActiveMounts } = setupMultiRootApp('/?kernels=server');
+    const { fake, tree, setActiveMounts } = setupMultiRootApp('/?kernels=server');
     render(<App />);
     const files = await screen.findByRole('list', { name: 'Files' });
     expect(await within(files).findByText('Notes')).toBeInTheDocument();
@@ -4119,14 +4119,55 @@ describe('multi-root mounts (#465)', () => {
       { name: 'Work', writable: true },
     ]);
 
+    fake.contents.get.mockClear();
     act(() => window.dispatchEvent(new Event('online')));
 
-    // Sidebar must leave deleted Notes, close inline rename, show Folders, and list Work.
+    // Sidebar must leave deleted Notes, close inline rename, show Folders, and list Work,
+    // without issuing a stale GET /api/contents/Notes before the new dir '' renders (#1031).
     await waitFor(() => expect(screen.getByText('Folders')).toBeInTheDocument());
     expect(await within(files).findByText('Work')).toBeInTheDocument();
+    expect(fake.contents.get).not.toHaveBeenCalledWith('Notes', expect.anything());
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(within(files).queryByText('Notes')).toBeNull();
     expect(within(files).queryByText(/No such directory/)).toBeNull();
+  });
+
+  it('resets folder in chrome=native (dir=Notes) when the launch mount is removed (#1031)', async () => {
+    const { newUntitled, tree, setActiveMounts } = setupMultiRootApp(
+      '/?kernels=server&chrome=native&dir=Notes',
+    );
+    render(<App />);
+
+    await screen.findByRole('button', { name: 'New Notebook' });
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getByText(/Notebooks are files in the folder “Notes”/)).toBeInTheDocument(),
+    );
+    expect(window.location.search).toContain('dir=Notes');
+
+    // Remove Notes in chrome=native (no Sidebar mounted): `setFolder` must clear `folder`
+    // so effectiveFolder falls back to writable mount `Ganymede`, EmptyState updates, URL
+    // drops `dir=Notes`, and `new-notebook` targets `Ganymede` instead of removed `Notes`.
+    tree[''] = tree[''].filter(i => i.name !== 'Notes');
+    delete tree.Notes;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    act(() => {
+      MultiRootEventSocket.instances[0]!.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByText(/Notebooks are files in the folder “Ganymede”/)).toBeInTheDocument(),
+    );
+    await waitFor(() => expect(window.location.search).not.toContain('dir=Notes'));
+    expect(await window.ganymede!.command('new-notebook')).toBe(true);
+    await waitFor(() =>
+      expect(newUntitled).toHaveBeenCalledWith({ type: 'notebook', path: 'Ganymede' }),
+    );
   });
 
   it('keeps the user inside an unrelated folder when the launch ?dir= mount is removed', async () => {

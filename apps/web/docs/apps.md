@@ -1172,8 +1172,8 @@ Terminals and text files cover the screen.
   Ganymede in the foreground (opening directly when the notebook is in
   any mounted folder, asking to add a Link Folder to your sidebar
   without restarting if it isn't mounted yet, and triggering downloads
-  for evicted iCloud Drive files). All server-backed actions — `New
-Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
+  for evicted iCloud Drive files). All server-backed actions —
+  `New Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   `Get Notebook Outputs`, `Control Notebook Kernel` and `List Notebooks`
   — operate on files inside any folder mounted in your sidebar.
   Because iOS stops an in-app kernel shortly after suspending the app,
@@ -1187,7 +1187,7 @@ Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   revoked under Settings › Shortcuts Permissions.
 
 - **Links**: other apps can open a notebook with a `ganymede://open`
-  link, in the folder Ganymede has open or one you granted in
+  link, in any folder in your sidebar or one you granted in
   Settings › Link Folders; see [Links](#links).
 
 - **Themes and appearance**: Settings > Appearance, with the same curated

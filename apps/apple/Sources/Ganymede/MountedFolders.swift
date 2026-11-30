@@ -486,11 +486,13 @@ enum MultiRootLifecycle {
         finishCleanup: @escaping @MainActor ([RemovalPage]) -> Void,
         onError: @MainActor (String) -> Void
     ) async -> Bool {
-        // Only pages that remain dirty after `guardDirty` returned `true`
-        // (i.e. the person explicitly chose Remove Without Saving) are
-        // recorded here, keyed by both page identity and notebook path so a
-        // cleanly saved page that receives new edits — or opens a different
-        // dirty notebook — is guarded again (#465).
+        // Only pages whose `save()` failed or timed out and for which the user
+        // explicitly chose Remove Without Saving are recorded here, keyed by
+        // both page identity and notebook path so a cleanly saved page that
+        // receives new edits (including while a sibling window's save-failure
+        // alert is open in iPad Stage Manager), a trailing page whose `save()`
+        // wasn't attempted yet, or a discarded page that opens a different
+        // dirty notebook is guarded again (#465, #1031).
         var approvedDiscards: Set<ApprovedDiscardKey> = []
 
         func blockingOpenFile() -> String? {
@@ -515,18 +517,29 @@ enum MultiRootLifecycle {
 
             let dirtyPages = unapprovedDirtyPages()
             if !dirtyPages.isEmpty {
-                let snapshots = dirtyPages.map { (page: $0, path: $0.path()) }
-                let targets = dirtyPages.map { page in
+                let snapshots = dirtyPages.map {
+                    (page: $0, key: ApprovedDiscardKey(id: $0.id, path: $0.path()))
+                }
+                var saveOutcomes: [ApprovedDiscardKey: SwitchSaveOutcome] = [:]
+                let targets = snapshots.map { item in
                     SwitchSaveTarget(
-                        name: page.displayName,
-                        save: page.save,
-                        download: page.download
+                        name: item.page.displayName,
+                        save: {
+                            let outcome = await item.page.save()
+                            saveOutcomes[item.key] = outcome
+                            return outcome
+                        },
+                        download: item.page.download
                     )
                 }
                 let proceeded = await guardDirty(targets)
                 guard proceeded else { return false }
-                for item in snapshots where item.page.isDirty() && item.page.path() == item.path {
-                    approvedDiscards.insert(ApprovedDiscardKey(id: item.page.id, path: item.path))
+                for item in snapshots
+                    where item.page.isDirty()
+                    && item.page.path() == item.key.path
+                    && (saveOutcomes[item.key] == .failed || saveOutcomes[item.key] == .timedOut)
+                {
+                    approvedDiscards.insert(item.key)
                 }
                 // Re-check open text files and any newly opened/dirtied pages
                 // after awaiting the save/prompt.
