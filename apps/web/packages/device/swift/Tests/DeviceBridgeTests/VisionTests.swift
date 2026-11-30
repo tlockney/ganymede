@@ -153,8 +153,18 @@ final class VisionTests: XCTestCase {
         try encodePNG(try renderTextCGImage(width: width, height: height, lines: lines))
     }
 
-    /// Generates a real QR code PNG via CoreImage `CIQRCodeGenerator` with a white quiet zone.
-    private func renderQRCodePNG(payload: String, canvasSize: Int = 400, qrRect: CGRect? = nil) throws -> Data {
+    /// Generates a real QR code `CGImage` via CoreImage `CIQRCodeGenerator` with a white
+    /// quiet zone. `qrRect` is in CoreGraphics coordinates of the upright `(width × height)`
+    /// canvas (origin at bottom-left). When `orientation` is `.down` or `.right`, the raw
+    /// pixel buffer is pre-rotated so that displaying it with that EXIF orientation restores
+    /// the upright `(width × height)` image.
+    private func renderQRCodeCGImage(
+        payload: String,
+        width: Int,
+        height: Int,
+        qrRect: CGRect,
+        orientation: CGImagePropertyOrientation = .up
+    ) throws -> CGImage {
         guard let filter = CIFilter(name: "CIQRCodeGenerator") else {
             throw XCTSkip("CIQRCodeGenerator unavailable")
         }
@@ -169,11 +179,24 @@ final class VisionTests: XCTestCase {
             throw XCTSkip("CIContext createCGImage failed")
         }
 
+        let bufferWidth: Int
+        let bufferHeight: Int
+        switch orientation {
+        case .up, .down:
+            bufferWidth = width
+            bufferHeight = height
+        case .right:
+            bufferWidth = height
+            bufferHeight = width
+        default:
+            throw XCTSkip("Unsupported test EXIF orientation: \(orientation.rawValue)")
+        }
+
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,
-            width: canvasSize,
-            height: canvasSize,
+            width: bufferWidth,
+            height: bufferHeight,
             bitsPerComponent: 8,
             bytesPerRow: 0,
             space: colorSpace,
@@ -182,14 +205,36 @@ final class VisionTests: XCTestCase {
             throw XCTSkip("CGContext unavailable")
         }
         ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: canvasSize, height: canvasSize))
+        ctx.fill(CGRect(x: 0, y: 0, width: bufferWidth, height: bufferHeight))
+
+        switch orientation {
+        case .up:
+            break
+        case .down:
+            // Raw pixels are rotated 180°; EXIF `.down` rotates them back upright.
+            ctx.translateBy(x: CGFloat(width), y: CGFloat(height))
+            ctx.rotate(by: .pi)
+        case .right:
+            // Raw pixels are rotated 90° CCW into (height × width); EXIF `.right`
+            // rotates them 90° CW back into the upright (width × height) image.
+            ctx.translateBy(x: CGFloat(height), y: 0)
+            ctx.rotate(by: .pi / 2)
+        default:
+            break
+        }
+
         ctx.interpolationQuality = .none
-        let target = qrRect ?? CGRect(x: 60, y: 60, width: canvasSize - 120, height: canvasSize - 120)
-        ctx.draw(qrCG, in: target)
+        ctx.draw(qrCG, in: qrRect)
         guard let finalImage = ctx.makeImage() else {
             throw XCTSkip("CGContext makeImage failed")
         }
-        return try encodePNG(finalImage)
+        return finalImage
+    }
+
+    /// Generates a real QR code PNG via CoreImage `CIQRCodeGenerator` with a white quiet zone.
+    private func renderQRCodePNG(payload: String, canvasSize: Int = 400, qrRect: CGRect? = nil) throws -> Data {
+        let target = qrRect ?? CGRect(x: 60, y: 60, width: canvasSize - 120, height: canvasSize - 120)
+        return try encodePNG(try renderQRCodeCGImage(payload: payload, width: canvasSize, height: canvasSize, qrRect: target))
     }
 
     // MARK: Capabilities, headless, and remote isolation
@@ -655,6 +700,81 @@ final class VisionTests: XCTestCase {
         XCTAssertLessThan(topY, 0.4, "EXIF .down TOP 111 should be in top half: \(topY)")
         XCTAssertGreaterThan(bottomY, 0.6, "EXIF .down BOTTOM 222 should be in bottom half: \(bottomY)")
         XCTAssertLessThan(topY, bottomY)
+    }
+
+    func testSystemVisionBarcodesRespectsEXIFOrientation() async throws {
+        // Place a 200×200 QR code asymmetrically in the top-left of a non-square 1000×600
+        // upright canvas: CG rect (x: 60, y: 340, w: 200, h: 200) corresponds to top-left
+        // normalized coordinates x ≈ 0.06, y ≈ 0.10, width ≈ 0.20, height ≈ 0.333.
+        // Using a non-square canvas ensures EXIF `.right` exercises both coordinate rotation
+        // and axis/aspect-ratio transposition (600×1000 raw buffer -> 1000×600 upright).
+        let width = 1000
+        let height = 600
+        let qrRect = CGRect(x: 60, y: 340, width: 200, height: 200)
+        let payload = "https://ganymede-server.com/exif-qr"
+        let b = bridge()
+
+        func detectQR(orientation: CGImagePropertyOrientation) async throws -> VisionBox {
+            let cgImage = try renderQRCodeCGImage(
+                payload: payload,
+                width: width,
+                height: height,
+                qrRect: qrRect,
+                orientation: orientation
+            )
+            if orientation == .right {
+                XCTAssertEqual(cgImage.width, height)
+                XCTAssertEqual(cgImage.height, width)
+            } else {
+                XCTAssertEqual(cgImage.width, width)
+                XCTAssertEqual(cgImage.height, height)
+            }
+
+            let jpeg = try encodeJPEG(cgImage, orientation: orientation)
+            let (_, decodedOrientation) = try SystemVisionProvider.decodeImage(jpeg, method: "vision.barcodes")
+            XCTAssertEqual(decodedOrientation, orientation)
+
+            let reply = await callAsync(b, "vision.barcodes", imageParams(jpeg))
+            XCTAssertNil(reply["error"], "unexpected error for EXIF \(orientation.rawValue): \(String(describing: reply["error"]))")
+            let codes = try XCTUnwrap(reply["result"] as? [[String: Any]])
+            XCTAssertEqual(codes.count, 1, "expected 1 QR code for EXIF \(orientation.rawValue), got \(codes)")
+            let first = try XCTUnwrap(codes.first)
+            XCTAssertEqual(first["payload"] as? String, payload)
+            XCTAssertEqual(first["symbology"] as? String, "qr")
+            let confidence = try XCTUnwrap(first["confidence"] as? Double)
+            XCTAssertGreaterThan(confidence, 0)
+            XCTAssertLessThanOrEqual(confidence, 1)
+
+            let box = try XCTUnwrap(first["box"] as? [String: Any])
+            return VisionBox(
+                x: try XCTUnwrap(box["x"] as? Double),
+                y: try XCTUnwrap(box["y"] as? Double),
+                width: try XCTUnwrap(box["width"] as? Double),
+                height: try XCTUnwrap(box["height"] as? Double)
+            )
+        }
+
+        let uprightBox = try await detectQR(orientation: .up)
+
+        // Check both EXIF `.down` (180°) and EXIF `.right` (90° CW display of 90° CCW buffer).
+        // If `performBarcodeDetection` ignored EXIF orientation (passing `.up`), `.down` would
+        // report the QR in the bottom-right (x ≈ 0.74, y ≈ 0.57) and `.right` would report it at
+        // the bottom with swapped aspect ratio (x ≈ 0.10, y ≈ 0.74, width ≈ 0.33, height ≈ 0.20).
+        for orientation in [CGImagePropertyOrientation.down, .right] {
+            let box = try await detectQR(orientation: orientation)
+            XCTAssertEqual(box.x, 0.06, accuracy: 0.04, "EXIF \(orientation.rawValue) x should be near upright left: \(box)")
+            XCTAssertEqual(box.y, 0.10, accuracy: 0.04, "EXIF \(orientation.rawValue) y should be near upright top: \(box)")
+            XCTAssertEqual(box.width, 0.20, accuracy: 0.04, "EXIF \(orientation.rawValue) width should match upright 200/1000: \(box)")
+            XCTAssertEqual(box.height, 200.0 / 600.0, accuracy: 0.05, "EXIF \(orientation.rawValue) height should match upright 200/600: \(box)")
+            XCTAssertLessThan(box.width, box.height, "EXIF \(orientation.rawValue) QR box should preserve upright landscape aspect: \(box)")
+            XCTAssertLessThan(box.x + box.width, 0.35, "EXIF \(orientation.rawValue) QR should stay in upright left third: \(box)")
+            XCTAssertLessThan(box.y + box.height, 0.50, "EXIF \(orientation.rawValue) QR should stay in upright top half: \(box)")
+
+            XCTAssertEqual(box.x, uprightBox.x, accuracy: 0.02, "EXIF \(orientation.rawValue) x should match upright reference")
+            XCTAssertEqual(box.y, uprightBox.y, accuracy: 0.02, "EXIF \(orientation.rawValue) y should match upright reference")
+            XCTAssertEqual(box.width, uprightBox.width, accuracy: 0.02, "EXIF \(orientation.rawValue) width should match upright reference")
+            XCTAssertEqual(box.height, uprightBox.height, accuracy: 0.02, "EXIF \(orientation.rawValue) height should match upright reference")
+        }
     }
 
     func testBridgeForwardsParsedTextAndBarcodeOptionsToProvider() {
