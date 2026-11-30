@@ -1004,6 +1004,59 @@ describe('App', () => {
     expect(await screen.findByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
   });
 
+  it('routes Command Palette toggle-variables to the native inspector in the Apple apps (#249, #276)', async () => {
+    const postInspector = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: vi.fn() },
+        inspector: { postMessage: postInspector },
+      },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?chrome=native&kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    // Open Command Palette and run "Show or Hide Variables".
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    const input = await screen.findByRole('combobox', { name: 'Command' });
+    await userEvent.type(input, 'Variables');
+    await userEvent.click(await screen.findByRole('option', { name: /Show or Hide Variables/ }));
+
+    expect(postInspector).toHaveBeenCalledTimes(1);
+    expect(postInspector).toHaveBeenCalledWith('variables');
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+
+    // Direct native command invocation also routes to the native inspector.
+    expect(await window.ganymede!.command('toggle-variables')).toBe(true);
+    expect(postInspector).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+  });
+
+  it('routes Toolbar Show Variables to the native inspector when the handler is present (#249, #276)', async () => {
+    const postInspector = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        inspector: { postMessage: postInspector },
+      },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    await userEvent.click(screen.getByTitle('More'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Show Variables' }));
+
+    expect(postInspector).toHaveBeenCalledTimes(1);
+    expect(postInspector).toHaveBeenCalledWith('variables');
+    expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+  });
+
   it('does nothing for go-to-definition and rename-symbol with no notebook open (#676)', async () => {
     render(<App />);
     await waitFor(() => expect(window.ganymede).toBeDefined());

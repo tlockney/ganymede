@@ -16,6 +16,8 @@ struct WebView: NSViewRepresentable {
     var onOpenTab: ((TabRequest) -> Void)? = nil
     /// Opens a text file from the sidebar, by its path on the server (#122).
     var onOpenFile: ((String) -> Void)? = nil
+    /// Toggles the native inspector on the requested tab (#249).
+    var onInspector: ((InspectorTab) -> Void)? = nil
     /// Where the window's notebooks live (#701): a machine's window gets
     /// none of the app's native handlers.
     var place: Place = .thisDevice
@@ -61,6 +63,7 @@ struct WebView: NSViewRepresentable {
         context.coordinator.page = page
         context.coordinator.onOpenTab = onOpenTab
         context.coordinator.onOpenFile = onOpenFile
+        context.coordinator.onInspector = onInspector
         context.coordinator.onLoad = onLoad
         context.coordinator.load(url, in: view)
     }
@@ -103,6 +106,7 @@ final class PageWebViewStore: PageWebViewRetiring {
         coordinator.onNavigate = nil
         coordinator.onOpenTab = nil
         coordinator.onOpenFile = nil
+        coordinator.onInspector = nil
         coordinator.onLoad = nil
         webView.stopLoading()
         webView.removeFromSuperview()
@@ -115,6 +119,8 @@ struct WebView: UIViewRepresentable {
     var page: PageModel? = nil
     /// Opens a text file from the sidebar, by its path on the server (#122).
     var onOpenFile: ((String) -> Void)? = nil
+    /// Toggles the iPad's native inspector on the requested tab (#276).
+    var onInspector: ((InspectorTab) -> Void)? = nil
     /// Keeps the page alive while it is off screen (the iPhone, #209).
     var store: WebViewStore? = nil
     /// Where the window's notebooks live (#701).
@@ -153,6 +159,7 @@ struct WebView: UIViewRepresentable {
         // parked: its coordinator keeps its model.
         if coordinator.park == nil {
             coordinator.page = nil
+            coordinator.onInspector = nil
             coordinator.detach()
         }
         // After SwiftUI has taken the screen's views out of the window, and
@@ -166,6 +173,7 @@ struct WebView: UIViewRepresentable {
         context.coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
         context.coordinator.page = page
         context.coordinator.onOpenFile = onOpenFile
+        context.coordinator.onInspector = onInspector
         context.coordinator.load(url, in: view)
     }
 }
@@ -338,6 +346,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private var settings: PlaceSettings { PlaceSettings(sharesName: sharesName, usesDevice: usesDevice) }
     var onNavigate: ((URL?) -> Void)?
     var onOpenFile: ((String) -> Void)?
+    /// The page's `inspector` message (#249, #276): toggles the native inspector.
+    var onInspector: ((InspectorTab) -> Void)?
     /// The page's `openTab` message (#729). Only the Mac's windows set it,
     /// and only they register the handler.
     var onOpenTab: ((TabRequest) -> Void)?
@@ -534,6 +544,16 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // The page's Settings, Keyboard Shortcuts and Connect open the
         // app's Settings at a tab (#332).
         if names.contains("settings") { handlers.add(SettingsHandler(self), name: "settings") }
+        // Command Palette Show/Hide Variables routes to the native inspector
+        // on Mac and iPad (#249, #276); iPhone has no native inspector so it
+        // keeps the page's own Variables panel.
+        #if os(macOS)
+        if names.contains("state") { handlers.add(InspectorHandler(self), name: "inspector") }
+        #else
+        if !isPhone, drawsNativeChrome, names.contains("state") {
+            handlers.add(InspectorHandler(self), name: "inspector")
+        }
+        #endif
         #if os(macOS)
         if names.contains("document") { handlers.add(DocumentHandler(self), name: "document") }
         // Notebooks, data files and DuckDB consoles open as tabs (#729).
@@ -1115,6 +1135,30 @@ private final class SettingsHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         coordinator?.received(settings: message)
+    }
+}
+
+extension WebViewCoordinator {
+    /// The page's `inspector` message (#249, #276): an `InspectorTab` to toggle
+    /// in the native inspector. Only the page itself may send it, not an
+    /// output frame.
+    func received(inspector message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let tab = InspectorTab(message: message.body) else { return }
+        onInspector?(tab)
+    }
+}
+
+/// The `inspector` handler; weak, since the content controller keeps its
+/// handlers.
+private final class InspectorHandler: NSObject, WKScriptMessageHandler {
+    weak var coordinator: WebViewCoordinator?
+
+    init(_ coordinator: WebViewCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        coordinator?.received(inspector: message)
     }
 }
 

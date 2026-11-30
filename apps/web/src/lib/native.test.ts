@@ -17,6 +17,7 @@ import {
   runningSessions,
   searchRequest,
   showAppSettings,
+  showNativeInspector,
   variablePath,
 } from './native';
 import { nodeAt, type VariableNode } from './useVariables';
@@ -38,6 +39,16 @@ describe('native', () => {
     vi.stubGlobal('webkit', { messageHandlers: { settings: { postMessage } } });
     expect(showAppSettings('kernels')).toBe(true);
     expect(postMessage).toHaveBeenCalledWith('kernels');
+  });
+
+  it('asks the app to toggle its native inspector, and returns false in a browser (#249, #276)', () => {
+    expect(showNativeInspector('variables')).toBe(false);
+    const postMessage = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { inspector: { postMessage } } });
+    expect(showNativeInspector('variables')).toBe(true);
+    expect(showNativeInspector('outline')).toBe(true);
+    expect(postMessage).toHaveBeenNthCalledWith(1, 'variables');
+    expect(postMessage).toHaveBeenNthCalledWith(2, 'outline');
   });
 
   it('opens files in the app’s editor only when the app has one', () => {
@@ -209,6 +220,7 @@ describe('native', () => {
       'state',
       'document',
       'settings',
+      'inspector',
       'openFile',
       'openTab',
       'agentKeys',

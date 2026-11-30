@@ -49,6 +49,7 @@ struct Inspector: View {
         .frame(width: fills ? nil : CGFloat(InspectorController.clamp(inspector.width, available: available)))
         .frame(maxWidth: fills ? .infinity : nil)
         .background(.background)
+        .background(InspectorFocus.RegionMarker())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inspector-panel")
     }

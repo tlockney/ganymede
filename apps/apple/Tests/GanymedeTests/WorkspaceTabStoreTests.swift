@@ -332,6 +332,48 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertEqual(tab1.page.pendingCount, 3)
     }
 
+    func testVariablesInspectionStopsWhileInspectorIsFoldedAndResumesOnRestore() {
+        let root = URL(fileURLWithPath: "/tmp", isDirectory: true)
+        let controller = WorkspaceTabController(
+            target: .file(root.appendingPathComponent("One.ipynb")),
+            root: root
+        )
+        guard let tab = controller.activePage else {
+            return XCTFail("Expected initial PageTabState")
+        }
+        var state = PageState()
+        state.path = "One.ipynb"
+        state.backend = .init(label: "Ganymede", detail: "local")
+        tab.page.update(state)
+
+        let inspector = InspectorController()
+        var layout = WindowLayout()
+        inspector.show(.variables)
+
+        // Visible inspector on Variables starts polling.
+        controller.syncVariablesInspection(wantsVariables: inspector.wantsVariables(showsNotebook: true, in: layout))
+        XCTAssertTrue(controller.inspectedVariablesPage === tab.page)
+        XCTAssertEqual(tab.page.pendingCount, 1)
+
+        // Filling the window with the notebook folds the inspector -> sends "off".
+        layout.toggle(.notebook)
+        controller.syncVariablesInspection(wantsVariables: inspector.wantsVariables(showsNotebook: true, in: layout))
+        XCTAssertNil(controller.inspectedVariablesPage)
+        XCTAssertEqual(tab.page.pendingCount, 2)
+
+        // Filling with the panel still keeps inspector folded -> no extra command.
+        layout.toggle(.panel)
+        controller.syncVariablesInspection(wantsVariables: inspector.wantsVariables(showsNotebook: true, in: layout))
+        XCTAssertNil(controller.inspectedVariablesPage)
+        XCTAssertEqual(tab.page.pendingCount, 2)
+
+        // Restoring the layout brings the inspector back -> sends "on".
+        layout.restore()
+        controller.syncVariablesInspection(wantsVariables: inspector.wantsVariables(showsNotebook: true, in: layout))
+        XCTAssertTrue(controller.inspectedVariablesPage === tab.page)
+        XCTAssertEqual(tab.page.pendingCount, 3)
+    }
+
     func testCustomStripFocusesExistingInWindowTabAndFallsBackWhenNoPageActive() throws {
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

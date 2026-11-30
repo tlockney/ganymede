@@ -659,22 +659,32 @@ private struct JournalsNavigator: View {
 
 // MARK: - Outline
 
-/// The open notebook's Markdown headings (#212), indented by level;
-/// clicking one selects its cell and scrolls it to the top.
+/// The open notebook's Markdown headings (#212, #249), indented by level;
+/// highlights the current section with accessible contrast and clicking one
+/// selects its cell and scrolls it to the top.
 struct OutlineNavigator: View {
     var page: PageModel?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
 
     var body: some View {
         let headings = page?.state.headings ?? []
         // Indent from the outline's top level, not from `#`.
         let top = headings.map(\.level).min() ?? 1
+        let currentIndex = page?.state.currentHeadingIndex
         List {
-            ForEach(Array(headings.enumerated()), id: \.offset) { _, heading in
+            ForEach(Array(headings.enumerated()), id: \.offset) { index, heading in
+                let isCurrent = index == currentIndex
                 Button {
                     page?.run("go-to-cell", arg: String(heading.cell))
                 } label: {
                     Text(heading.text)
-                        .fontWeight(heading.level == top ? .semibold : .regular)
+                        .fontWeight(isCurrent || heading.level == top ? .semibold : .regular)
+                        .foregroundStyle(
+                            isCurrent
+                                ? AnyShapeStyle(IPadPalette.currentOutlineColor(for: colorScheme, theme: appTheme))
+                                : AnyShapeStyle(Color.primary)
+                        )
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .padding(.leading, CGFloat(max(0, heading.level - top)) * 12)
@@ -683,6 +693,8 @@ struct OutlineNavigator: View {
                 }
                 .buttonStyle(.plain)
                 .help(heading.text)
+                .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                .accessibilityValue(isCurrent ? "Current section" : "")
             }
         }
         .listStyle(.sidebar)

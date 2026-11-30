@@ -135,5 +135,78 @@ final class WindowLayoutTests: XCTestCase {
         XCTAssertEqual(target.fillWindowCount, 1)
         XCTAssertEqual(target.runAllCount, 0)
     }
+
+    @MainActor
+    func testInspectorHasKeyboardDetectsTaggedAncestorAndVisibleRegion() {
+        final class FocusableView: NSView {
+            override var acceptsFirstResponder: Bool { true }
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+
+        let region = InspectorFocus.RegionView(frame: NSRect(x: 260, y: 0, width: 140, height: 300))
+        let insideSibling = FocusableView(frame: NSRect(x: 270, y: 20, width: 120, height: 260))
+        let notebookView = FocusableView(frame: NSRect(x: 80, y: 0, width: 180, height: 300))
+        let sidebarView = FocusableView(frame: NSRect(x: 0, y: 0, width: 80, height: 300))
+        let fullSpanView = FocusableView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        root.addSubview(fullSpanView)
+        root.addSubview(sidebarView)
+        root.addSubview(notebookView)
+        root.addSubview(region)
+        root.addSubview(insideSibling)
+        window.contentView = root
+
+        // Focus inside inspector region (sibling of RegionView, matching SwiftUI .background) -> true.
+        XCTAssertTrue(window.makeFirstResponder(insideSibling))
+        XCTAssertTrue(
+            window.firstResponder === insideSibling,
+            "Expected firstResponder to be insideSibling, got \(String(describing: window.firstResponder))"
+        )
+        let visibleInBounds = insideSibling.visibleRect.intersection(insideSibling.bounds)
+        let siblingRect = (visibleInBounds.isNull || visibleInBounds.isEmpty) ? insideSibling.bounds : visibleInBounds
+        XCTAssertTrue(
+            inspectorHasKeyboard(in: window),
+            """
+            Expected inspectorHasKeyboard == true for insideSibling. \
+            firstResponder=\(String(describing: window.firstResponder)), \
+            contentView=\(String(describing: window.contentView?.frame)), \
+            foundRegion=\(String(describing: InspectorFocus.visibleRegion(in: window.contentView)?.frame)), \
+            regionFrame=\(region.frame), regionHidden=\(region.isHiddenOrHasHiddenAncestor), \
+            siblingFrame=\(insideSibling.frame), siblingVisibleRect=\(insideSibling.visibleRect), \
+            siblingHidden=\(insideSibling.isHiddenOrHasHiddenAncestor), \
+            siblingInContent=\(insideSibling.convert(siblingRect, to: root)), \
+            regionInContent=\(region.convert(region.bounds, to: root))
+            """
+        )
+
+        // Focus in notebook, sidebar, or full-window hosting view -> false.
+        XCTAssertTrue(window.makeFirstResponder(notebookView))
+        XCTAssertFalse(inspectorHasKeyboard(in: window))
+        XCTAssertTrue(window.makeFirstResponder(sidebarView))
+        XCTAssertFalse(inspectorHasKeyboard(in: window))
+        XCTAssertTrue(window.makeFirstResponder(fullSpanView))
+        XCTAssertFalse(inspectorHasKeyboard(in: window))
+
+        // Hidden inspector region does not claim focus.
+        region.isHidden = true
+        XCTAssertTrue(window.makeFirstResponder(insideSibling))
+        XCTAssertFalse(inspectorHasKeyboard(in: window))
+
+        // Direct descendant of a view tagged with InspectorFocus.viewIdentifier -> true.
+        let taggedContainer = NSView(frame: NSRect(x: 10, y: 10, width: 60, height: 60))
+        taggedContainer.identifier = InspectorFocus.viewIdentifier
+        let child = FocusableView(frame: NSRect(x: 0, y: 0, width: 40, height: 40))
+        taggedContainer.addSubview(child)
+        root.addSubview(taggedContainer)
+        XCTAssertTrue(window.makeFirstResponder(child))
+        XCTAssertTrue(inspectorHasKeyboard(in: window))
+    }
     #endif
 }

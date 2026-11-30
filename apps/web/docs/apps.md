@@ -314,16 +314,27 @@ Settings > Remotes.
 
 The inspector on the window's right, shown with View > Show Inspector
 (⌥⌘0) or the toolbar button, has two tabs: Outline, the open notebook's
-headings, and Variables, what its cells defined (name, type and a short
-value; objects expand a level at a time), read again after each run from
-a kernel that speaks the debugger protocol. Drag its left edge to resize
-it. The window keeps whether it shows, its tab and its width.
+headings (highlighting the current section), and Variables, what its cells
+defined (name, type and a short value; objects expand a level at a time),
+read again after each run from a kernel that speaks the debugger protocol.
+Drag its left edge to resize it. The window keeps whether it shows, its
+tab and its width. Command Palette's **Show or Hide Variables** toggles the
+native inspector on its Variables tab instead of opening a separate web
+panel, and variable updates pause automatically whenever the inspector is
+folded behind a filled notebook or panel.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Outline or Variables, so
 they show no inspector, no toolbar button, and a disabled View > Show
 Inspector. Your choice to show it is kept: it comes back when the tab shows
 a notebook.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. Current-section highlighting in Mac Outline,
+> routing Command Palette's **Show or Hide Variables** to the native
+> inspector, and pausing variable updates while the inspector is folded
+> are not in the latest release.
 
 ### Status bar
 
@@ -349,9 +360,15 @@ page at one height.
 Any of the notebook, the bottom panel and the inspector can fill the
 window: the arrows button in the panel's or inspector's header, or View >
 Fill Window (⇧⌘↩), which fills it with the panel when a panel terminal
-has the keyboard and with the notebook otherwise. The other areas fold
-into thin strips at the window's edges; clicking one, the same button,
-⇧⌘↩, or showing the sidebar, panel or inspector brings the layout back.
+has the keyboard, the inspector when the inspector has the keyboard, and
+the notebook otherwise. The other areas fold into thin strips at the
+window's edges; clicking one, the same button, ⇧⌘↩, or showing the
+sidebar, panel or inspector brings the layout back.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. Having `⇧⌘↩` fill the window with the inspector
+> when the inspector has the keyboard is not in the latest release.
 
 ### Text files
 
@@ -1016,9 +1033,9 @@ keys are kept in the keychain too.
   open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
   full status) with Run inside its menu, while **Notebook | Journal**
-  stays visible and Share moves into **⋯**. With a keyboard, hold ⌘ to see
-  the commands: New Notebook ⌘N, Save ⌘S, Run All ⇧⌘↩, Interrupt ⌘.,
-  Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
+  and the inspector button stay visible and Share moves into **⋯**. With
+  a keyboard, hold ⌘ to see the commands: New Notebook ⌘N, Save ⌘S, Run
+  All ⇧⌘↩, Interrupt ⌘., Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
 
   > [!NOTE]
   > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
@@ -1045,12 +1062,15 @@ keys are kept in the keychain too.
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release.
 
-The iPad inspector, toggled from the trailing toolbar button or View ›
-Show/Hide Inspector (`⌥⌘0`), shows **Outline** (the open notebook's
-headings, highlighting the current section and jumping to its cell on tap)
-and **Variables** (name, type and value from a kernel that speaks the
-debugger protocol, expanding objects a level at a time). The built-in
-agent tab joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
+The iPad inspector, toggled from the trailing toolbar button, View ›
+Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show or Hide
+Variables** (which toggles the native inspector on its Variables tab
+instead of opening a separate web panel), shows **Outline** (the open
+notebook's headings, highlighting the current section and jumping to its
+cell on tap) and **Variables** (name, type and value from a kernel that
+speaks the debugger protocol, expanding objects a level at a time). The
+built-in agent tab joins later
+([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
 
 - **Landscape (wide):** opens as a trailing column beside the notebook
   whenever the scene is regular width, wider than tall, and has room for
@@ -1065,7 +1085,8 @@ agent tab joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123
 - Like the Mac, the inspector only appears while a notebook is open (not
   on the start screen, a data file, a DuckDB console or a text editor);
   your choice to show it, its tab and its column width are kept per
-  scene.
+  scene, and variable updates pause whenever the notebook or bottom panel
+  fills the screen over the inspector.
 
 ### iPhone
 

@@ -141,6 +141,19 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         restoreTrigger.click()
         waitForDisappear(folded, timeout: 10)
 
+        // Relaunching with --uitest-keep-state remembers the inspector shown on Variables (#249).
+        app.terminate()
+        launchApp(openPath: "inspect.ipynb", windowSize: "1000x700", keepState: true)
+        waitForNotebookOpen(timeout: 30)
+        setSidebarVisible(false)
+        waitFor(inspector, timeout: 10)
+        let persistedVariables = waitUntil(timeout: 10) {
+            element("variables-inspector").exists
+                || inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Run a cell'")).firstMatch.exists
+        }
+        XCTAssertTrue(persistedVariables, "Expected Inspector Variables tab to persist across relaunch")
+        XCTAssertFalse(element("outline-navigator").exists)
+
         // Toggle inspector off with ⌥⌘0 (#892).
         app.typeKey("0", modifierFlags: [.command, .option])
         waitForDisappear(inspector, timeout: 5)

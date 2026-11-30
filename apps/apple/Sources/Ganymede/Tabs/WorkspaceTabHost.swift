@@ -9,6 +9,7 @@ struct WorkspaceTabHost: View {
     var controller: WorkspaceTabController
     let onOpenFile: (String, Place) -> Void
     let onOpenTabRequest: (TabRequest) -> Void
+    var onInspector: (InspectorTab) -> Void = { _ in }
 
     @State private var hostWindow = WeakWindow()
 
@@ -49,6 +50,10 @@ struct WorkspaceTabHost: View {
                 tab: tab,
                 onOpenFile: onOpenFile,
                 onOpenTabRequest: onOpenTabRequest,
+                onInspector: { inspectorTab in
+                    guard controller.selectedID == session.id else { return }
+                    onInspector(inspectorTab)
+                },
                 onSyncDescriptor: { place, machineName in
                     controller.syncPageTab(id: session.id, place: place, machineName: machineName)
                 }
@@ -248,6 +253,7 @@ private struct PageTabContentView: View {
     let tab: PageTabState
     let onOpenFile: (String, Place) -> Void
     let onOpenTabRequest: (TabRequest) -> Void
+    let onInspector: (InspectorTab) -> Void
     let onSyncDescriptor: (Place, String?) -> Void
 
     @Environment(AppModel.self) private var model
@@ -312,6 +318,7 @@ private struct PageTabContentView: View {
                         page: tab.page,
                         onOpenTab: onOpenTabRequest,
                         onOpenFile: { path in onOpenFile(path, place) },
+                        onInspector: onInspector,
                         place: place,
                         sharesName: model.sharesName(for: place),
                         usesDevice: model.usesDevice(for: place),

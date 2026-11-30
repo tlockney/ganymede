@@ -73,6 +73,7 @@ import {
   runningSessions,
   searchRequest,
   showAppSettings,
+  showNativeInspector,
   type RunningSession,
   type PageState,
   type SearchRequest,
@@ -964,7 +965,9 @@ export function App() {
         if (!otherSheetShown.current) setPaletteOpen(true);
         return true;
       case 'toggle-variables':
-        setVariablesOpen(o => !o);
+        // In the Mac and iPad apps, route to the native inspector instead of
+        // opening a duplicate web Variables panel (#249, #276).
+        if (!showNativeInspector('variables')) setVariablesOpen(o => !o);
         return true;
       case 'toggle-journal':
         if (!c) return false;
@@ -1471,7 +1474,9 @@ export function App() {
               onShowShortcuts={openShortcuts}
               onShowPalette={() => setPaletteOpen(true)}
               onToggleJournal={() => void runCommand.current('toggle-journal')}
-              onToggleVariables={() => setVariablesOpen(o => !o)}
+              onToggleVariables={() => {
+                if (!showNativeInspector('variables')) setVariablesOpen(o => !o);
+              }}
               variablesOpen={variablesOpen}
               specs={specs}
               places={places}

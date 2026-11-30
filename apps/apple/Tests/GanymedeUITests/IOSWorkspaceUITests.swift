@@ -52,6 +52,132 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         XCTAssertFalse(app.keyboards.firstMatch.exists && app.keyboards.firstMatch.isHittable)
     }
 
+    func testIPadInspectorOutlineVariablesAndFillScreen() throws {
+        try XCTSkipUnless(isPad, "iPad-only inspector test")
+
+        let cells = [
+            markdownCell("# First Heading\n\n## Second Heading"),
+            codeCell("const answer = 42;\nconsole.log('ipad-vars-' + answer);"),
+        ]
+
+        let usesRemoteKernel: Bool
+        XCUIDevice.shared.orientation = .landscapeLeft
+        if let remote = RemoteTestConfig.fromEnvironmentIfPresent(), let serveRoot = remote.rootDir {
+            usesRemoteKernel = true
+            try writeNotebook(
+                relativePath: "ipad-inspect.ipynb",
+                in: serveRoot,
+                cells: cells,
+                kernelName: "cdp-node",
+                kernelDisplayName: "TypeScript (cdp-kernel, node)"
+            )
+            launchApp(
+                remoteURL: remote.url,
+                remoteToken: remote.token,
+                remoteName: "Lab Server"
+            )
+            waitFor(element("navigator-sidebar"), timeout: 30)
+
+            let placeMenu = element("place-menu")
+            waitFor(placeMenu, timeout: 15)
+            placeMenu.tap()
+            let machineMenuItem = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Lab Server'")).firstMatch
+            waitFor(machineMenuItem, timeout: 10)
+            machineMenuItem.tap()
+
+            let nbRow = app.collectionViews["navigator-sidebar"].buttons
+                .matching(NSPredicate(format: "label CONTAINS 'ipad-inspect'"))
+                .firstMatch
+            waitFor(nbRow, timeout: 25)
+            nbRow.tap()
+            waitForNotebookOpen(timeout: 35)
+        } else {
+            usesRemoteKernel = false
+            try writeNotebook(relativePath: "ipad-inspect.ipynb", cells: cells)
+            launchApp(openPath: "ipad-inspect.ipynb")
+            waitForNotebookOpen(timeout: 35)
+        }
+
+        let inspector = element("inspector-panel")
+        let toggle = element("inspector-toggle")
+        waitFor(toggle, timeout: 10)
+        XCTAssertFalse(inspector.exists && inspector.isHittable)
+
+        // Run markdown cell (advances to code cell) then code cell before
+        // opening the inspector column so the standalone Run pill stays in the
+        // toolbar regardless of simulator width.
+        let runButton = element("run-button")
+        waitFor(runButton, timeout: 10)
+        runButton.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        runButton.tap()
+        waitForTextInWebView("ipad-vars-42", timeout: 25)
+
+        // Open inspector via toolbar button; verify Outline shows headings (#276).
+        toggle.tap()
+        waitFor(inspector, timeout: 10)
+        let sawHeading = waitUntil(timeout: 10) {
+            inspector.buttons.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists
+                || inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists
+        }
+        XCTAssertTrue(sawHeading, "Expected Outline heading in iPad inspector")
+
+        // Switch to Variables tab and verify live variables (or unsupported message on local cdp-browser).
+        let tabPicker = element("inspector-tab-picker")
+        waitFor(tabPicker, timeout: 5)
+        let variablesTab = tabPicker.buttons["Variables"].firstMatch
+        waitFor(variablesTab, timeout: 5)
+        variablesTab.tap()
+
+        if usesRemoteKernel {
+            let sawVariable = waitUntil(timeout: 15) {
+                inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'answer'")).firstMatch.exists
+            }
+            XCTAssertTrue(sawVariable, "Expected live variable 'answer' in iPad Variables inspector")
+        } else {
+            let sawVariablesState = waitUntil(timeout: 15) {
+                inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'answer'")).firstMatch.exists
+                    || inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'can’t list variables'")).firstMatch.exists
+            }
+            XCTAssertTrue(sawVariablesState, "Expected Variables state in iPad inspector")
+        }
+
+        // Switch back to Outline and back to Variables.
+        let outlineTab = tabPicker.buttons["Outline"].firstMatch
+        waitFor(outlineTab, timeout: 5)
+        outlineTab.tap()
+        let sawHeadingAgain = waitUntil(timeout: 5) {
+            inspector.buttons.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists
+                || inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists
+        }
+        XCTAssertTrue(sawHeadingAgain, "Expected Outline heading after switching back from Variables")
+        variablesTab.tap()
+
+        // Toggle fill-screen on the iPad inspector and restore (#276).
+        let columnWidth = inspector.frame.width
+        let fillButton = element("inspector-fill-button")
+        waitFor(fillButton, timeout: 5)
+        fillButton.tap()
+        let expanded = waitUntil(timeout: 10) {
+            inspector.exists && inspector.frame.width > columnWidth + 200
+        }
+        XCTAssertTrue(expanded, "Expected iPad inspector to expand when filling the screen")
+        waitFor(element("inspector-close-button"), timeout: 5)
+
+        waitFor(fillButton, timeout: 5)
+        fillButton.tap()
+        let restored = waitUntil(timeout: 10) {
+            inspector.exists && inspector.frame.width < columnWidth + 100
+        }
+        XCTAssertTrue(restored, "Expected iPad inspector to restore from fill screen")
+
+        // Close inspector via the trailing toolbar toggle.
+        waitFor(toggle, timeout: 5)
+        toggle.tap()
+        let closed = waitUntil(timeout: 5) { !inspector.exists || !inspector.isHittable }
+        XCTAssertTrue(closed, "Expected iPad inspector to hide when closed")
+    }
+
     func testKernelBusyInterruptAndSettingsRemotesCRUD() throws {
         try writeNotebook(
             relativePath: "busy.ipynb",
