@@ -253,15 +253,22 @@ final class AppKernels: NSObject {
     /// Records the resolved notebook path `ui` currently shows, so a kernel's
     /// `device` permission prompts target the window showing its notebook (#469).
     func showing(_ notebook: String?, in ui: WKWebView) {
+        var isLent = false
         for i in hosts.indices where hosts[i].view === ui {
             hosts[i].notebook = notebook
+            isLent = true
         }
         #if os(macOS)
-        if ui.window != nil, webView.window == nil || webView.window === hostWindow {
+        if isLent, ui.window != nil, webView.window == nil || webView.window === hostWindow {
             keepInWindow()
         }
         #else
-        if ui.window != nil, webView.window == nil || webView.superview is UIWindow {
+        if Self.iosShowingShouldAttach(
+            isLent: isLent,
+            uiHasWindow: ui.window != nil,
+            webViewHasWindow: webView.window != nil,
+            webViewInFallbackWindow: webView.superview is UIWindow
+        ) {
             ui.addSubview(webView)
         }
         #endif
@@ -422,6 +429,17 @@ final class AppKernels: NSObject {
             return !webViewHasWindow || webViewInFallbackWindow
         }
         return !webViewHasWindow
+    }
+
+    /// Decision helper for iOS `showing(_:in:)` so unit tests on both platforms
+    /// verify an unlent `WKWebView` never receives `webView` (#1033).
+    nonisolated static func iosShowingShouldAttach(
+        isLent: Bool,
+        uiHasWindow: Bool,
+        webViewHasWindow: Bool,
+        webViewInFallbackWindow: Bool
+    ) -> Bool {
+        isLent && uiHasWindow && (!webViewHasWindow || webViewInFallbackWindow)
     }
 
     /// Which container iOS `keepInWindow()` attaches `webView` to (#1002):

@@ -672,6 +672,105 @@ final class ServerHostTests: XCTestCase {
         let (stillThereStatus, _) = try request(host, "GET", "/api/contents/Ganymede/a.ipynb")
         XCTAssertEqual(stillThereStatus, 200)
     }
+
+    /// When `isIdle()` flips to `false` while a liveness probe is awaiting
+    /// (for example, `open(folder:)` sets `error != nil` without bumping
+    /// `startsRequested`), `ServerResumeGate` must skip restarting and clear
+    /// its in-flight task so subsequent probes run normally (#1033).
+    @MainActor
+    func testServerResumeGateSkipsRestartWhenIdleFlipsFalseMidProbe() async {
+        final class GateProbeLatch: @unchecked Sendable {
+            private let lock = NSLock()
+            private var started = false
+            private var startedWaiter: CheckedContinuation<Void, Never>?
+            private var finishWaiter: CheckedContinuation<Bool, Never>?
+            private var pendingResult: Bool?
+            private var count = 0
+
+            var calls: Int { lock.withLock { count } }
+
+            func waitForStart() async {
+                await withCheckedContinuation { cont in
+                    let alreadyStarted = lock.withLock { () -> Bool in
+                        if started { return true }
+                        startedWaiter = cont
+                        return false
+                    }
+                    if alreadyStarted { cont.resume() }
+                }
+            }
+
+            func wait() async -> Bool {
+                await withCheckedContinuation { cont in
+                    let (startCont, buffered) = lock.withLock { () -> (CheckedContinuation<Void, Never>?, Bool?) in
+                        count += 1
+                        started = true
+                        let s = startedWaiter
+                        startedWaiter = nil
+                        if let r = pendingResult {
+                            pendingResult = nil
+                            return (s, r)
+                        }
+                        finishWaiter = cont
+                        return (s, nil)
+                    }
+                    startCont?.resume()
+                    if let buffered { cont.resume(returning: buffered) }
+                }
+            }
+
+            func finish(_ alive: Bool) {
+                let cont = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                    if let c = finishWaiter {
+                        finishWaiter = nil
+                        return c
+                    }
+                    pendingResult = alive
+                    return nil
+                }
+                cont?.resume(returning: alive)
+            }
+        }
+
+        let gate = ServerResumeGate()
+        let url = URL(string: "http://127.0.0.1:8888/")!
+        let latch = GateProbeLatch()
+        let starts = 1 // Kept constant so only the post-await `isIdle()` guard can suppress restart.
+        var idle = true
+        var restarts = 0
+
+        let task = Task { @MainActor in
+            await gate.resumeIfNeeded(
+                serverURL: { url },
+                startsRequested: { starts },
+                isIdle: { idle },
+                probe: { _ in await latch.wait() },
+                restart: { restarts += 1 }
+            )
+        }
+
+        await latch.waitForStart()
+        XCTAssertEqual(latch.calls, 1, "Pre-probe isIdle() was true, so the probe must start")
+        idle = false
+        latch.finish(false)
+        await task.value
+
+        XCTAssertEqual(restarts, 0, "Flipping isIdle() to false mid-probe must skip restarting even when startsRequested is unchanged")
+
+        // Verify `inFlight` cleared so a later dead probe while idle DOES restart.
+        idle = true
+        let secondLatch = GateProbeLatch()
+        secondLatch.finish(false)
+        await gate.resumeIfNeeded(
+            serverURL: { url },
+            startsRequested: { starts },
+            isIdle: { idle },
+            probe: { _ in await secondLatch.wait() },
+            restart: { restarts += 1 }
+        )
+        XCTAssertEqual(secondLatch.calls, 1)
+        XCTAssertEqual(restarts, 1, "Subsequent dead probe while idle must restart normally")
+    }
 }
 
 /// Answers kernel_info and shutdown requests on a background queue, as the

@@ -66,37 +66,43 @@ struct ScriptNotebookQuery: EntityStringQuery {
 
 /// Cross-platform store and resolver for recent notebooks surfaced to Shortcuts (#446).
 /// On macOS, reads `NSDocumentController.shared.recentDocumentURLs` (maintained by
-/// `Recents.shared`). On iOS, reads the paths persisted by `SpotlightSettings.sync(recents:)`
-/// so Shortcuts can list and read recent notebooks on a cold headless launch.
+/// `Recents.shared`, or `RecentNotebookStore.shared` under `UITestHarness`). On iOS,
+/// shares `RecentNotebookStore` (updated by `SpotlightSettings.sync(recents:)` and
+/// `ContentView.showNotebook(apiPath:)`) so both Notebook Intents and "Run Script on
+/// Device" read the same persisted recents store, including on a cold headless launch (#1033).
 @MainActor
 enum ScriptNotebooks {
-    static let defaultsKey = "ganymede.runner.recentNotebooks"
+    /// Unified `UserDefaults` key shared with `RecentNotebookStore` (#1033).
+    static let defaultsKey = RecentNotebookStore.defaultsKey
 
-    /// Persists recent `.ipynb` notebook URLs in recency order, deduplicated.
-    static func save(_ urls: [URL], defaults: UserDefaults = UITestHarness.defaults) {
-        var seen = Set<String>()
-        let paths = urls.compactMap { url -> String? in
-            guard url.isFileURL, url.pathExtension.lowercased() == "ipynb" else { return nil }
-            let path = url.standardizedFileURL.path
-            return seen.insert(path).inserted ? path : nil
-        }
-        defaults.set(paths, forKey: defaultsKey)
+    /// Returns the shared `RecentNotebookStore` for the app's live defaults, or an
+    /// isolated store backed by `defaults` so unit tests stay isolated from
+    /// simulator/app defaults (#1033).
+    static func recentStore(defaults: UserDefaults) -> RecentNotebookStore {
+        defaults === UITestHarness.defaults ? RecentNotebookStore.shared : RecentNotebookStore(defaults: defaults)
     }
 
-    /// Loads persisted recent notebook URLs from `defaults`.
+    /// Persists recent `.ipynb` notebook URLs in recency order, symlink-deduplicated
+    /// and capped via `RecentNotebookStore`.
+    static func save(_ urls: [URL], defaults: UserDefaults = UITestHarness.defaults) {
+        recentStore(defaults: defaults).replace(with: urls)
+    }
+
+    /// Loads persisted recent notebook URLs from `defaults` (migrating any legacy
+    /// `ganymede.runner.recentNotebooks` key on first read).
     static func load(defaults: UserDefaults = UITestHarness.defaults) -> [URL] {
-        (defaults.stringArray(forKey: defaultsKey) ?? []).map { URL(fileURLWithPath: $0) }
+        recentStore(defaults: defaults).urls
     }
 
     /// Platform default recent notebook URLs before existence filtering.
     static func defaultRecents() -> [URL] {
         #if os(macOS)
         if UITestHarness.isActive {
-            return load(defaults: UITestHarness.defaults)
+            return RecentNotebookStore.shared.urls
         }
         return NSDocumentController.shared.recentDocumentURLs
         #else
-        return load(defaults: UITestHarness.defaults)
+        return RecentNotebookStore.shared.urls
         #endif
     }
 
@@ -108,7 +114,8 @@ enum ScriptNotebooks {
             return urls.compactMap { url -> ScriptNotebookEntity? in
                 guard url.isFileURL, url.pathExtension.lowercased() == "ipynb" else { return nil }
                 let entity = ScriptNotebookEntity(url: url)
-                guard seen.insert(entity.id).inserted else { return nil }
+                let key = AppURL.resolvedURL(entity.url).path
+                guard seen.insert(key).inserted else { return nil }
                 guard FileManager.default.fileExists(atPath: entity.id) else { return nil }
                 return entity
             }
@@ -123,7 +130,8 @@ enum ScriptNotebooks {
                 let url = URL(fileURLWithPath: raw).standardizedFileURL
                 guard url.pathExtension.lowercased() == "ipynb" else { return nil }
                 let path = url.path
-                guard seen.insert(path).inserted else { return nil }
+                let key = AppURL.resolvedURL(url).path
+                guard seen.insert(key).inserted else { return nil }
                 guard FileManager.default.fileExists(atPath: path) else { return nil }
                 return ScriptNotebookEntity(id: path)
             }

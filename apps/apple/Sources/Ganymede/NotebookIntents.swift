@@ -61,12 +61,16 @@ struct NotebookQuery: EntityStringQuery {
 }
 
 /// Persists recent local notebook file URLs in `UserDefaults` on iPad and
-/// iPhone so Shortcuts (`NotebookFinder`) can offer recently opened notebooks
-/// even on a cold launch before any WebView loads (#1002).
+/// iPhone (and under `UITestHarness` on macOS) so Shortcuts (`NotebookFinder`
+/// and `ScriptNotebooks`) can offer recently opened notebooks even on a cold
+/// launch before any WebView loads (#1002, #1033).
 @MainActor
 final class RecentNotebookStore {
     static let shared = RecentNotebookStore()
     static let defaultsKey = "iosRecentNotebookPaths"
+    /// Legacy `UserDefaults` key previously written by `ScriptNotebooks` (#994);
+    /// migrated once into `defaultsKey` and removed so only one key persists (#1033).
+    static let legacyDefaultsKey = "ganymede.runner.recentNotebooks"
     static let maxEntries = 50
 
     private let defaults: UserDefaults
@@ -74,17 +78,39 @@ final class RecentNotebookStore {
 
     init(defaults: UserDefaults = UITestHarness.defaults) {
         self.defaults = defaults
-        let stored = defaults.stringArray(forKey: Self.defaultsKey) ?? []
-        urls = Self.normalize(stored.map { URL(fileURLWithPath: $0) })
+        urls = Self.loadAndMigrate(from: defaults)
+    }
+
+    private static func loadAndMigrate(from defaults: UserDefaults) -> [URL] {
+        if defaults.object(forKey: Self.defaultsKey) != nil {
+            if defaults.object(forKey: Self.legacyDefaultsKey) != nil {
+                defaults.removeObject(forKey: Self.legacyDefaultsKey)
+            }
+            let stored = defaults.stringArray(forKey: Self.defaultsKey) ?? []
+            return Self.normalize(stored.map { URL(fileURLWithPath: $0) })
+        }
+        if defaults.object(forKey: Self.legacyDefaultsKey) != nil {
+            let legacy = defaults.stringArray(forKey: Self.legacyDefaultsKey) ?? []
+            let migrated = Self.normalize(legacy.map { URL(fileURLWithPath: $0) })
+            defaults.set(migrated.map(\.path), forKey: Self.defaultsKey)
+            defaults.removeObject(forKey: Self.legacyDefaultsKey)
+            return migrated
+        }
+        return []
     }
 
     /// Replaces the stored recents list with `urls` (most recent first),
     /// keeping only `.ipynb` file URLs, deduplicated and capped at `maxEntries`.
     func replace(with urls: [URL]) {
         let cleaned = Self.normalize(urls)
-        guard cleaned != self.urls else { return }
+        let hasCanonical = defaults.object(forKey: Self.defaultsKey) != nil
+        let hasLegacy = defaults.object(forKey: Self.legacyDefaultsKey) != nil
+        guard cleaned != self.urls || !hasCanonical || hasLegacy else { return }
         self.urls = cleaned
         defaults.set(cleaned.map(\.path), forKey: Self.defaultsKey)
+        if hasLegacy {
+            defaults.removeObject(forKey: Self.legacyDefaultsKey)
+        }
     }
 
     /// Inserts `url` at the front of the recent notebooks list.

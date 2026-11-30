@@ -221,6 +221,91 @@ final class ScriptIntentTests: XCTestCase {
             first.standardizedFileURL.path,
             second.standardizedFileURL.path,
         ])
+        XCTAssertEqual(
+            defaults.stringArray(forKey: RecentNotebookStore.defaultsKey),
+            [first.standardizedFileURL.path, second.standardizedFileURL.path],
+            "ScriptNotebooks must persist under RecentNotebookStore's unified key"
+        )
+        XCTAssertNil(
+            defaults.object(forKey: RecentNotebookStore.legacyDefaultsKey),
+            "ScriptNotebooks must not write the removed legacy duplicate key"
+        )
+    }
+
+    func testUnifiedRecentNotebookPersistenceAcrossNotebookIntentsAndScriptRunner() async throws {
+        // Isolation helper matches LinkFolderStore's pattern.
+        let isolated = ScriptNotebooks.recentStore(defaults: defaults)
+        let shared = ScriptNotebooks.recentStore(defaults: UITestHarness.defaults)
+        XCTAssertFalse(isolated === RecentNotebookStore.shared, "custom defaults must not reuse RecentNotebookStore.shared")
+        XCTAssertTrue(shared === RecentNotebookStore.shared)
+        XCTAssertEqual(ScriptNotebooks.defaultsKey, RecentNotebookStore.defaultsKey)
+
+        let first = try writeFile("First.ipynb", content: "{}")
+        let second = try writeFile("Second.ipynb", content: "{}")
+        let alias = root.appendingPathComponent("FirstAlias.ipynb")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: first)
+
+        // 1) Legacy `ganymede.runner.recentNotebooks` entries migrate transparently when read via ScriptNotebooks.load.
+        defaults.set([first.path, alias.path], forKey: RecentNotebookStore.legacyDefaultsKey)
+        XCTAssertEqual(ScriptNotebooks.load(defaults: defaults).map(\.standardizedFileURL.path), [
+            first.standardizedFileURL.path,
+        ])
+        XCTAssertNil(defaults.object(forKey: RecentNotebookStore.legacyDefaultsKey))
+        XCTAssertEqual(
+            defaults.stringArray(forKey: RecentNotebookStore.defaultsKey),
+            [first.standardizedFileURL.path]
+        )
+
+        // 2) Immediate `RecentNotebookStore.note(_:)` (as called by `ContentView.showNotebook(apiPath:)`
+        //    before the web page next reports recents) is immediately visible to BOTH NotebookQuery
+        //    and ScriptNotebookQuery without writing a second UserDefaults key.
+        let store = RecentNotebookStore(defaults: defaults)
+        store.note(second)
+        XCTAssertNil(defaults.object(forKey: RecentNotebookStore.legacyDefaultsKey))
+
+        let savedIntentEnv = IntentServer.environment
+        defer {
+            IntentServer.environment = savedIntentEnv
+            NotebookFinder.clearCache()
+        }
+        let defaults = self.defaults!
+        let root = self.root!
+        NotebookFinder.clearCache()
+        IntentServer.environment = IntentServer.Environment(
+            actions: { throw NotebookActionError.badResponse("unused") },
+            serverRootFolder: { root },
+            acquireSearchRoots: { ([], .empty) },
+            recentNotebooks: { RecentNotebookStore(defaults: defaults).urls },
+            open: { _ in },
+            confirmRun: { _, _, _, _ in },
+            isIOS: true,
+            hasRemoteKernelServer: { false },
+            continueInForeground: { _, _, _ in }
+        )
+        RunScriptIntent.environment = makeEnvironment(
+            engineText: nil,
+            recentNotebooks: { ScriptNotebooks.load(defaults: defaults) }
+        )
+
+        let notebookSuggested = try await NotebookQuery().suggestedEntities()
+        let scriptSuggested = try await ScriptNotebookQuery().suggestedEntities()
+        let expected = [second.standardizedFileURL.path, first.standardizedFileURL.path]
+        XCTAssertEqual(notebookSuggested.map(\.id), expected)
+        XCTAssertEqual(scriptSuggested.map(\.id), expected)
+
+        // 3) Saving via ScriptNotebooks enforces symlink deduplication and RecentNotebookStore.maxEntries cap,
+        //    and is immediately readable from RecentNotebookStore.
+        let many = [first, alias] + (0..<(RecentNotebookStore.maxEntries + 10)).map {
+            root.appendingPathComponent("nb-\($0).ipynb")
+        }
+        ScriptNotebooks.save(many, defaults: defaults)
+        let reloaded = RecentNotebookStore(defaults: defaults)
+        XCTAssertEqual(reloaded.urls.count, RecentNotebookStore.maxEntries)
+        XCTAssertEqual(reloaded.urls.first?.standardizedFileURL.path, first.standardizedFileURL.path)
+        XCTAssertFalse(
+            reloaded.urls.contains { $0.lastPathComponent == "FirstAlias.ipynb" },
+            "Symlink alias must be deduplicated against its target"
+        )
     }
 
     func testLinkFolderStoreUsesIsolatedDefaultsWhenProvided() async throws {
@@ -280,6 +365,38 @@ final class ScriptIntentTests: XCTestCase {
 
         let resolved = try await query.entities(for: [alpha.path, missing.path, note.path, alpha.path])
         XCTAssertEqual(resolved.map(\.id), [alpha.standardizedFileURL.path])
+    }
+
+    func testScriptNotebookQueryDeduplicatesSymlinkAliasesInRecentAndEntitiesFor() async throws {
+        let first = try writeFile("Target.ipynb", content: "{}")
+        let second = try writeFile("Other.ipynb", content: "{}")
+        let alias = root.appendingPathComponent("TargetAlias.ipynb")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: first)
+
+        // Feed raw `[first, alias, second]` directly (bypassing `RecentNotebookStore`, as macOS
+        // `NSDocumentController.shared.recentDocumentURLs` does) so `ScriptNotebooks.recent()`
+        // itself must deduplicate the symlink alias against its target (#1033).
+        RunScriptIntent.environment = makeEnvironment(
+            engineText: nil,
+            recentNotebooks: { [first, alias, second] }
+        )
+
+        let query = ScriptNotebookQuery()
+        let suggested = try await query.suggestedEntities()
+        XCTAssertEqual(
+            suggested.map(\.id),
+            [first.standardizedFileURL.path, second.standardizedFileURL.path],
+            "ScriptNotebooks.recent() must deduplicate symlink aliases against their target"
+        )
+
+        // Pass `[first.path, alias.path, second.path]` directly to `entities(for:)` so
+        // `ScriptNotebooks.entities(for:)` itself must deduplicate symlink aliases (#1033).
+        let resolved = try await query.entities(for: [first.path, alias.path, second.path])
+        XCTAssertEqual(
+            resolved.map(\.id),
+            [first.standardizedFileURL.path, second.standardizedFileURL.path],
+            "ScriptNotebooks.entities(for:) must deduplicate symlink aliases against their target"
+        )
     }
 
     // MARK: RunScriptIntent.perform() end-to-end
