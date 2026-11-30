@@ -114,7 +114,7 @@ const sections: Section[] = [
     prefix: "device.widget.",
     heading: "device.widget",
     support: "widget.",
-    intro: "Widgets show what a run last published, since a widget can't run a script itself. The content is a small layout (`WidgetContent`): a title, up to six rows, a tint and a sparkline. No permission.",
+    intro: "The content is a small layout (`WidgetContent`): a title, up to six rows, a tint and a sparkline. Turn on Settings › Device › Notebook Widgets to publish; to refresh in the background, add a copy of the notebook there and enable **Refresh in Background** in Edit Widget.",
   },
   {
     iface: "Shortcuts",

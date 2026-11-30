@@ -148,7 +148,10 @@ As built so far (bridge side, #115): `device.input` and
 `device.widget.update` (`addWidgets(_:enabled:)`, `PublishedWidgets` per notebook
 and kind in a `WidgetStore`). The share extension, intents and widget
 extension are prototyped in ganymede-ui on JavaScriptCore, ahead of
-ganymede#266 (decided 2026-11-09).
+ganymede#266 (decided 2026-11-09); opt-in headless background refresh
+inside the widget extension subsequently shipped in `ganymede-ui#1005`
+with a 10-second time limit and `UserDefaultsWidgetStore(...,
+reloadsTimelines: false)`.
 
 ## Exit
 

@@ -353,7 +353,9 @@ output(result: RunOutput, options?: CallOptions): Promise<void>;
 
 Hands `result` back to whatever started this run: the share sheet's
 host app, or the Shortcut's next action. A later call replaces it.
-In a notebook there is nothing to hand it to.
+Widget background refreshes ignore `device.output()` (publish via
+`device.widget.update`), and in a notebook there is nothing to hand
+it to.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -368,7 +370,7 @@ In a notebook there is nothing to hand it to.
 | --- | --- | --- | --- |
 | no | none | no | no |
 
-Only in a run the share sheet, Shortcuts or a widget started, which also has `device.input`; a notebook has nothing to hand a result to.
+Hands a result back to the share sheet or Shortcuts, which also supply `device.input`; a notebook has nothing to hand a result to, and widgets publish through `device.widget.update`.
 
 ```ts
 const page = device.input?.url;
@@ -396,7 +398,7 @@ if (page) await device.output({ text: `Summary of ${page}: ...` });
 | `bluetooth` | `Bluetooth` | Bluetooth LE peripherals: see `Bluetooth`. |
 | `folders` | `Folders` | Folders the person picked for this notebook: see `Folders`. |
 | `widget` | `Widget` | Widgets that show what a run published: see `Widget`. |
-| `input` | `RunInput \| null` | What this run was given, when the share sheet, Shortcuts or a widget started it; `null` in a notebook. |
+| `input` | `RunInput \| null` | What this run was given, when the share sheet or Shortcuts started it; empty in a widget background refresh, and `null` in a notebook. |
 | `secrets` | `Secrets` | Named secrets in the keychain, granted per notebook and per name: see `Secrets`. |
 | `shortcuts` | `Shortcuts` | The person's Shortcuts, on iPad, iPhone and Mac: see `Shortcuts`. |
 | `vision` | `Vision` | On-device Vision OCR and barcode/QR detection: see `Vision`. |
@@ -2675,11 +2677,12 @@ const data = folders.find((f) => f.name === "Data") ?? (await device.folders.pic
 
 ## `device.widget`
 
-Widgets on the home screen, desktop or lock screen. A widget can't run
-a script itself, so it shows what a run last published: from a
-notebook or a headless run. No permission.
+Widgets on the home screen, desktop or lock screen. By default a
+widget shows what a run last published (from a notebook or a headless
+run); with opt-in background refresh enabled, the widget extension
+can also rerun an added notebook copy headless. No permission.
 
-Widgets show what a run last published, since a widget can't run a script itself. The content is a small layout (`WidgetContent`): a title, up to six rows, a tint and a sparkline. No permission.
+The content is a small layout (`WidgetContent`): a title, up to six rows, a tint and a sparkline. Turn on Settings › Device › Notebook Widgets to publish; to refresh in the background, add a copy of the notebook there and enable **Refresh in Background** in Edit Widget.
 
 ### `device.widget.update(kind, content, options?)`
 
@@ -2704,7 +2707,7 @@ what it showed, and asks the system to redraw it.
 | --- | --- | --- | --- |
 | yes | none | no | no |
 
-Stored in the app's App Group for its widgets; a widget can't run a script itself.
+Stored in the app's App Group for its widgets. By default a widget shows only what a run last published; opt-in background refresh can rerun an added notebook copy headless in the widget extension.
 
 ```ts
 await device.widget.update("weather", {

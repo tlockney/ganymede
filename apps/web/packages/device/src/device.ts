@@ -1741,7 +1741,7 @@ export interface RunFile {
   data: Uint8Array;
 }
 
-/** What a run started from the share sheet, Shortcuts or a widget was given. */
+/** What a run started from the share sheet or Shortcuts was given. */
 export interface RunInput {
   /** Shared or passed text. */
   text?: string;
@@ -1780,9 +1780,10 @@ export interface WidgetContent {
 }
 
 /**
- * Widgets on the home screen, desktop or lock screen. A widget can't run
- * a script itself, so it shows what a run last published: from a
- * notebook or a headless run. No permission.
+ * Widgets on the home screen, desktop or lock screen. By default a
+ * widget shows what a run last published (from a notebook or a headless
+ * run); with opt-in background refresh enabled, the widget extension
+ * can also rerun an added notebook copy headless. No permission.
  */
 export interface Widget {
   /**
@@ -2313,14 +2314,16 @@ export interface Device {
   /** Widgets that show what a run published: see `Widget`. */
   readonly widget: Widget;
   /**
-   * What this run was given, when the share sheet, Shortcuts or a widget
-   * started it; `null` in a notebook.
+   * What this run was given, when the share sheet or Shortcuts started it;
+   * empty in a widget background refresh, and `null` in a notebook.
    */
   readonly input: RunInput | null;
   /**
    * Hands `result` back to whatever started this run: the share sheet's
    * host app, or the Shortcut's next action. A later call replaces it.
-   * In a notebook there is nothing to hand it to.
+   * Widget background refreshes ignore `device.output()` (publish via
+   * `device.widget.update`), and in a notebook there is nothing to hand
+   * it to.
    *
    * @param result `text`, `url` and `files` (together at most 16 MiB).
    * @param options The call's `signal`. Cancel rejects `cancelled`.

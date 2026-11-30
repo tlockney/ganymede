@@ -8,11 +8,13 @@ import Glibc
 import WidgetKit
 #endif
 
-// `device.widget` (docs/phase-4.md, part 5): a widget can't run a script
-// itself, so a run publishes what it shows. `widget.update` keeps the
-// content per notebook and kind in a `WidgetStore` (the App Group's
-// UserDefaults suite, which the widget extension reads too) and asks
-// WidgetKit to redraw. The app turns it on with `DeviceBridge.addWidgets(_:enabled:)`.
+// `device.widget` (docs/phase-4.md, part 5): publishes what a widget
+// shows (by default from a notebook or other run; with opt-in background
+// refresh enabled, also from the widget extension itself with
+// `reloadsTimelines: false`). `widget.update` keeps the content per
+// notebook and kind in a `WidgetStore` (the App Group's UserDefaults
+// suite, which the widget extension reads too) and asks WidgetKit to
+// redraw. The app turns it on with `DeviceBridge.addWidgets(_:enabled:)`.
 
 /// A widget's content: what `device.widget.update` sent, checked.
 public struct WidgetContent: Codable, Equatable, Sendable {

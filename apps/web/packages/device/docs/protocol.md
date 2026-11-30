@@ -1101,31 +1101,37 @@ to 5).
 
 ### A run's input and output
 
-A context the share sheet, Shortcuts or a widget started gets
-`engine.attachRun(input) { output in ... }` before its preload runs.
-Its `hello` then lists `input` and `output`:
+A headless runner calls `engine.attachRun(input) { output in ... }`
+before its preload runs (used by the share sheet and Shortcuts; widget
+background refreshes run through `ScriptRunner` too, attaching an empty
+`RunInput()` and ignoring `result.output`, since widgets publish via
+`device.widget.update`). Its `hello` then lists `input` and `output`:
 
 | Call | Params | Result |
 | --- | --- | --- |
-| `input` | `{}` | `{ text?, url?, files: [{ name, type, data }] }`: what the run was given. The preload reads it once, as `device.input` |
-| `output` | `{ text?, url?, files: [{ name, data }] }`, at least one | `null`; Swift's `output` closure gets a `RunOutput`. A later call replaces it |
+| `input` | `{}` | `{ text?, url?, files: [{ name, type, data }] }`: what the run was given (`{ files: [] }` in a widget background refresh). The preload reads it once, as `device.input` |
+| `output` | `{ text?, url?, files: [{ name, data }] }`, at least one | `null`; Swift's `output` closure gets a `RunOutput`. A later call replaces it (ignored by widget background refreshes) |
 
-Any other context (a notebook's, the page, a remote kernel) answers both
-`unavailable`, and `device.input` is `null` there. Files cross as plain
-`{ name, type, data }` objects: an engine without a web view has no
-`File`.
+Any context without `attachRun` (a notebook's, the page, a remote
+kernel) answers both `unavailable`, and `device.input` is `null` there.
+Files cross as plain `{ name, type, data }` objects: an engine without a
+web view has no `File`.
 
 ## Widgets
 
-`device.widget.update(kind, content)` publishes what a widget shows,
-since a widget can't run a script itself. The app turns it on with
+`device.widget.update(kind, content)` publishes what a widget shows. By
+default a widget shows only what a run last published; with opt-in
+background refresh enabled, the widget extension can also rerun an added
+notebook copy headless using `DeviceBridge.addWidgets(_:enabled:)` on a
+`UserDefaultsWidgetStore(..., reloadsTimelines: false)` so a timeline
+refresh doesn't trigger a recursive reload. The app turns it on with
 `DeviceBridge.addWidgets(_:enabled:)`; the widget extension reads the same
 `UserDefaultsWidgetStore` (on the App Group suite, with
 `UserDefaultsWidgetStore.read(_:)` from its timeline provider).
 
 | Call | Params | Result |
 | --- | --- | --- |
-| `widget.update` | `{ kind, content }` | `null` once stored; WidgetKit reloads the timelines |
+| `widget.update` | `{ kind, content }` | `null` once stored; WidgetKit reloads the timelines (unless `reloadsTimelines: false` inside a widget refresh) |
 
 - `kind` is 1 to 64 ASCII letters, digits, `.`, `_` or `-`. Content is
   kept per notebook and kind, newest first, 16 per notebook; `notebookMoved`

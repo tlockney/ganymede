@@ -154,8 +154,9 @@ and interrupting the cell closes it with `cancelled`.
 > [!NOTE]
 > The table's "In the app" column says what the device package supports.
 > `device.widget` works once Settings › Device › Notebook Widgets is on,
-> and answers `unavailable` until then (see below); `device.output` works
-> only in a run with no window, such as Shortcuts' Run Script on Device.
+> and answers `unavailable` until then (see below); `device.output` hands
+> a result back only in a run with no window, such as Shortcuts' Run
+> Script on Device or the share sheet.
 
 <!-- device-table:start (generated: node scripts/device-table.mjs --write) -->
 
@@ -270,8 +271,8 @@ and interrupting the cell closes it with `cancelled`.
 - `device.bluetooth.connect(id, { timeout })`: Services, read, write, notify and RSSI; close it, or hold it with `await using`. At most 8 per kernel.
 - `device.folders.pick({ write })`: The system folder picker, which is the consent; the folder stays the notebook's until revoked in Settings. A browser would need the File System Access API, which Safari doesn't have.
 - `device.folders.list()`: A `Folder` lists, reads, writes and removes inside the folder only; reads up to 16 MiB.
-- `device.output({ text, url, files })`: Only in a run the share sheet, Shortcuts or a widget started, which also has `device.input`; a notebook has nothing to hand a result to.
-- `device.widget.update(kind, content)`: Stored in the app's App Group for its widgets; a widget can't run a script itself.
+- `device.output({ text, url, files })`: Hands a result back to the share sheet or Shortcuts, which also supply `device.input`; a notebook has nothing to hand a result to, and widgets publish through `device.widget.update`.
+- `device.widget.update(kind, content)`: Stored in the app's App Group for its widgets. By default a widget shows only what a run last published; opt-in background refresh can rerun an added notebook copy headless in the widget extension.
 - `device.shortcuts.run(name, { input })`: Through the Shortcuts app, which comes forward while it runs. On iPad and iPhone the kernel stops about 30 seconds after the app leaves the screen, so keep the Shortcut short.
 - `device.secrets.get(name)`: Shared named secrets in the keychain, this device only and never synced. Read access is granted per notebook and per name (`secrets:<name>`); names are 1 to 64 ASCII letters, digits, `.`, `_` or `-`, matched case-insensitively. Headless runs answer only with a kept read grant.
 - `device.secrets.set(name, value)`: Replaces an existing secret for every notebook that reads it; never creates a new name (only the person creates names, in Settings or `get`'s prompt). Needs separate per-name change access (`secrets.set:<name>`), which may be kept for unattended token refreshes, including headless runs. Values up to 64 KiB as UTF-8.
@@ -282,6 +283,11 @@ and interrupting the cell closes it with `cancelled`.
 - `device.on(event, handler)`: Appearance, foreground, background, battery and locale changes; an interrupt doesn't remove a handler.
 
 <!-- device-table:end -->
+
+> [!NOTE]
+> **Unreleased.** Opt-in background widget refresh is available only from a
+> build of `main` (HEAD), not in the latest release (where a widget shows
+> only what a run last published and cannot run a script itself).
 
 `writeImage` takes PNG, JPEG, GIF, HEIC or TIFF bytes (a `Uint8Array`,
 `ArrayBuffer` or `Blob`). Haptics are there only on an iPhone: iPads and

@@ -117,8 +117,8 @@ export async function installHostDevice(post: HostPost | undefined, options: Ins
     if (error.code !== "unavailable") console.error(`device: no device API, hello failed (${error.code}): ${error.message}`);
     return undefined;
   }
-  // A run from the share sheet, Shortcuts or a widget has input; a
-  // notebook's context doesn't answer input.
+  // A run with an attached run context (such as the share sheet or
+  // Shortcuts) has input; a notebook's context doesn't answer input.
   let input: RunInput | null = null;
   if (info.capabilities.includes("input")) {
     try {

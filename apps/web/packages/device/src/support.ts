@@ -547,7 +547,7 @@ export const SUPPORT = {
     headless: "yes",
     remote: "no",
     browser: "no",
-    note: "Only in a run the share sheet, Shortcuts or a widget started, which also has `device.input`; a notebook has nothing to hand a result to.",
+    note: "Hands a result back to the share sheet or Shortcuts, which also supply `device.input`; a notebook has nothing to hand a result to, and widgets publish through `device.widget.update`.",
   },
   "widget.update": {
     call: "widget.update(kind, content)",
@@ -555,7 +555,7 @@ export const SUPPORT = {
     onDevice: "yes",
     remote: "no",
     browser: "no",
-    note: "Stored in the app's App Group for its widgets; a widget can't run a script itself.",
+    note: "Stored in the app's App Group for its widgets. By default a widget shows only what a run last published; opt-in background refresh can rerun an added notebook copy headless in the widget extension.",
   },
   "shortcuts.run": {
     call: "shortcuts.run(name, { input })",
