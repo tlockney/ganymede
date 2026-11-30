@@ -536,9 +536,9 @@ struct RunningList: View {
                 }
             }
         }
-        .accessibilityIdentifier("running-list")
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .accessibilityIdentifier("running-list")
         // The page asks the server for each kernel's memory only while
         // the list shows (#241).
         .onAppear { watcher.update(page: page, visible: true) }

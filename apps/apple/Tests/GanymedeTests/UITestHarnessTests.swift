@@ -81,7 +81,7 @@ final class UITestHarnessTests: XCTestCase {
     }
     #endif
 
-    #if os(macOS)
+    #if DEBUG && os(macOS)
     func testClearMacWindowStateRemovesTransientSplitAndWindowKeys() {
         let suite = "com.ganymede-server.Ganymede.tests.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
@@ -90,17 +90,89 @@ final class UITestHarnessTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         defaults.set(["0, 0, 240, 600, YES"], forKey: "NSSplitView Subview Frames workspace-AppWindow-1, SidebarNavigationSplitView")
+        defaults.set(240, forKey: "NSSplitView.Collapsed.0.Width")
         defaults.set("12 31 1000 677 0 0 1024 768 ", forKey: "NSWindow Frame workspace-AppWindow-1")
+        defaults.set("restored", forKey: "NSWindow.AutosavedFrame")
+        defaults.set("autosaved", forKey: "NSWindowAutosaveFrame")
+        defaults.set(false, forKey: "NSWindowRestorableState")
+        defaults.set(true, forKey: "NSWindowTabbingEnabled")
+        defaults.set(true, forKey: "SwiftUI.SidebarSplitView.collapsed")
         defaults.set(true, forKey: "NSQuitAlwaysKeepsWindows")
+        defaults.set(true, forKey: "ApplePersistenceIgnoreState")
         defaults.set("keep-me", forKey: "custom.preference")
 
         UITestHarness.clearMacWindowState(standard: defaults, domainName: suite)
 
         let remaining = defaults.persistentDomain(forName: suite) ?? [:]
         XCTAssertNil(remaining["NSSplitView Subview Frames workspace-AppWindow-1, SidebarNavigationSplitView"])
+        XCTAssertNil(remaining["NSSplitView.Collapsed.0.Width"])
         XCTAssertNil(remaining["NSWindow Frame workspace-AppWindow-1"])
+        XCTAssertNil(remaining["NSWindow.AutosavedFrame"])
+        XCTAssertNil(remaining["NSWindowAutosaveFrame"])
+        XCTAssertNil(remaining["NSWindowRestorableState"])
+        XCTAssertNil(remaining["SwiftUI.SidebarSplitView.collapsed"])
         XCTAssertNil(remaining["NSQuitAlwaysKeepsWindows"])
+        XCTAssertNil(remaining["ApplePersistenceIgnoreState"])
+        XCTAssertEqual(remaining["NSWindowTabbingEnabled"] as? Bool, true)
         XCTAssertEqual(remaining["custom.preference"] as? String, "keep-me")
+    }
+
+    func testPrepareDoesNotPersistApplePersistenceIgnoreState() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("uitest-prepare-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let standardSuite = "com.ganymede-server.Ganymede.tests.standard.\(UUID().uuidString)"
+        guard let standard = UserDefaults(suiteName: standardSuite) else {
+            return XCTFail("Expected isolated standard suite defaults")
+        }
+        defer { standard.removePersistentDomain(forName: standardSuite) }
+
+        standard.set(true, forKey: "NSWindowTabbingEnabled")
+        standard.set(true, forKey: "ApplePersistenceIgnoreState")
+
+        let root = tempDir.appendingPathComponent("nb-root", isDirectory: true)
+        let freshConfig = try XCTUnwrap(UITestHarness.parse(
+            arguments: ["Ganymede", "-UITesting", "--uitest-root", root.path],
+            temporaryDirectory: tempDir
+        ))
+        guard let testDefaults = UserDefaults(suiteName: freshConfig.suiteName) else {
+            return XCTFail("Expected isolated test suite defaults")
+        }
+        defer { testDefaults.removePersistentDomain(forName: freshConfig.suiteName) }
+
+        let secrets = FileSecretStore(fileURL: freshConfig.secretsFile)
+        UITestHarness.prepare(
+            config: freshConfig,
+            defaults: testDefaults,
+            secrets: secrets,
+            standard: standard,
+            standardDomainName: standardSuite
+        )
+
+        let afterFresh = standard.persistentDomain(forName: standardSuite) ?? [:]
+        XCTAssertNil(afterFresh["ApplePersistenceIgnoreState"])
+        XCTAssertNil(afterFresh["NSQuitAlwaysKeepsWindows"])
+        XCTAssertEqual(afterFresh["NSWindowTabbingEnabled"] as? Bool, true)
+        XCTAssertNil(testDefaults.persistentDomain(forName: freshConfig.suiteName)?["ApplePersistenceIgnoreState"])
+
+        let keepStateConfig = try XCTUnwrap(UITestHarness.parse(
+            arguments: ["Ganymede", "-UITesting", "--uitest-root", root.path, "--uitest-keep-state"],
+            temporaryDirectory: tempDir
+        ))
+        UITestHarness.prepare(
+            config: keepStateConfig,
+            defaults: testDefaults,
+            secrets: secrets,
+            standard: standard,
+            standardDomainName: standardSuite
+        )
+
+        let afterKeepState = standard.persistentDomain(forName: standardSuite) ?? [:]
+        XCTAssertNil(afterKeepState["ApplePersistenceIgnoreState"])
+        XCTAssertNil(afterKeepState["NSQuitAlwaysKeepsWindows"])
+        XCTAssertEqual(afterKeepState["NSWindowTabbingEnabled"] as? Bool, true)
+        XCTAssertNil(testDefaults.persistentDomain(forName: keepStateConfig.suiteName)?["ApplePersistenceIgnoreState"])
     }
     #endif
 }

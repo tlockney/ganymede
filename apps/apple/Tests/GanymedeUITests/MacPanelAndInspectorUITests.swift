@@ -28,7 +28,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         waitForNotebookOpen(timeout: 30)
 
         let panel = element("bottom-panel")
-        XCTAssertFalse(panel.exists && panel.isHittable)
+        XCTAssertFalse(panel.exists)
 
         // ⌃` opens the bottom panel (#248).
         app.typeKey("`", modifierFlags: .control)
@@ -47,7 +47,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
 
         // ⌃` hides it, relaunching with --uitest-keep-state remembers the resized height (#248).
         app.typeKey("`", modifierFlags: .control)
-        waitUntil(timeout: 5) { !panel.exists || !panel.isHittable }
+        waitForDisappear(panel, timeout: 5)
         app.typeKey("`", modifierFlags: .control)
         waitFor(panel, timeout: 5)
 
@@ -104,7 +104,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         let inspectorToggle = element("inspector-toggle")
         let inspector = element("inspector-panel")
         waitFor(inspectorToggle, timeout: 10)
-        XCTAssertFalse(inspector.exists && inspector.isHittable)
+        XCTAssertFalse(inspector.exists)
 
         // Toggle via toolbar button and ⌥⌘0 (#892, #357).
         inspectorToggle.click()
@@ -120,12 +120,15 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         let tabPicker = element("inspector-tab-picker")
         waitFor(tabPicker, timeout: 5)
         tabPicker.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == 'Variables' OR title == 'Variables'"))
+            .matching(NSPredicate(format: "label == 'Variables' OR title == 'Variables' OR value == 'Variables'"))
             .firstMatch
             .click()
-        waitUntil(timeout: 10) {
-            inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'answer'")).firstMatch.exists
+        let foundAnswer = waitUntil(timeout: 10) {
+            inspector.staticTexts.containing(
+                NSPredicate(format: "label CONTAINS 'answer' OR value CONTAINS 'answer'")
+            ).firstMatch.exists
         }
+        XCTAssertTrue(foundAnswer, "Timed out waiting for variable 'answer' in inspector")
 
         // Fill window with Inspector via its fill button and restore from folded strip (#250).
         element("inspector-fill-button").click()
@@ -140,7 +143,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
 
         // Toggle inspector off with ⌥⌘0 (#892).
         app.typeKey("0", modifierFlags: [.command, .option])
-        waitUntil(timeout: 5) { !inspector.exists || !inspector.isHittable }
+        waitForDisappear(inspector, timeout: 5)
 
         // Open bottom panel and fill/restore via ⇧⌘↩ (#250).
         app.typeKey("`", modifierFlags: .control)

@@ -147,9 +147,9 @@ run_macos() {
 run_sim() {
   local label=$1 udid=$2
   local bundle="$result_dir/GanymedeUITests-${label}.xcresult"
-  rm -rf "$bundle"
+  rm -rf "$bundle" || return $?
   xcrun simctl boot "$udid" 2>/dev/null || true
-  xcrun simctl bootstatus "$udid" -b >/dev/null
+  xcrun simctl bootstatus "$udid" -b >/dev/null || return $?
   echo "==> Running GanymedeUITests-iOS on $label ($udid)"
   xcodebuild test "${xc_common[@]}" \
     -scheme GanymedeUITests-iOS \
@@ -158,19 +158,76 @@ run_sim() {
     ARCHS=arm64
 }
 
+run_sim_target() {
+  local label=$1 regex=$2 override=$3
+  local udid
+  if [ -n "$override" ]; then
+    udid=$override
+  else
+    udid=$(pick_device "$regex") || return $?
+  fi
+  run_sim "$label" "$udid"
+}
+
+# Multi-platform runs (`all`, `ios`) execute each target independently so a
+# failure on one platform does not skip the rest (#920). Single-platform
+# invocations (`macos`, `ipad`, `iphone`) stay strict under `set -e`.
+run_target() {
+  local name=$1
+  shift
+  local status=0
+  if "$@"; then
+    status=0
+  else
+    status=$?
+  fi
+  target_names+=("$name")
+  target_statuses+=("$status")
+  if [ "$status" -ne 0 ]; then
+    overall_status=1
+  fi
+}
+
+print_summary() {
+  local i name status result
+  echo ""
+  echo "==> XCUITest summary"
+  printf "  %-10s %-8s %s\n" "Platform" "Result" "Exit"
+  printf "  %-10s %-8s %s\n" "--------" "------" "----"
+  for i in "${!target_names[@]}"; do
+    name="${target_names[$i]}"
+    status="${target_statuses[$i]}"
+    if [ "$status" -eq 0 ]; then
+      result="PASS"
+    else
+      result="FAIL"
+    fi
+    printf "  %-10s %-8s %s\n" "$name" "$result" "$status"
+  done
+}
+
 start_remote_server
 
-if [ "$platform" = "all" ] || [ "$platform" = "macos" ]; then
-  run_macos
-fi
-
-if [ "$platform" = "all" ] || [ "$platform" = "ios" ] || [ "$platform" = "ipad" ] || [ "$platform" = "iphone" ]; then
-  if [ "$platform" != "iphone" ]; then
-    ipad_udid=${IPAD_UDID:-$(pick_device '^iPad Pro 13')}
-    run_sim "ipad" "$ipad_udid"
-  fi
-  if [ "$platform" != "ipad" ]; then
-    iphone_udid=${IPHONE_UDID:-$(pick_device '^iPhone .* Pro$')}
-    run_sim "iphone" "$iphone_udid"
-  fi
-fi
+case "$platform" in
+  macos)
+    run_macos
+    ;;
+  ipad)
+    run_sim_target "ipad" '^iPad Pro 13' "${IPAD_UDID:-}"
+    ;;
+  iphone)
+    run_sim_target "iphone" '^iPhone .* Pro$' "${IPHONE_UDID:-}"
+    ;;
+  all|ios)
+    target_names=()
+    target_statuses=()
+    overall_status=0
+    if [ "$platform" = "all" ]; then
+      run_target "macOS" run_macos
+    fi
+    run_target "iPad" run_sim_target "ipad" '^iPad Pro 13' "${IPAD_UDID:-}"
+    run_target "iPhone" run_sim_target "iphone" '^iPhone .* Pro$' "${IPHONE_UDID:-}"
+    print_summary
+    exit "$overall_status"
+    ;;
+esac

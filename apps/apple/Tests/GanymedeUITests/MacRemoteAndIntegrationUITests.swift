@@ -12,11 +12,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
 
     /// Waits until the window title or web view label reflects `substring`.
     private func waitForActiveNotebook(_ substring: String, timeout: TimeInterval = 15) {
+        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", substring, substring)
         waitUntil(timeout: timeout) {
-            let title = self.element("notebook-title")
-            let titleValue = String(describing: title.value ?? "")
-            return title.label.contains(substring) || titleValue.contains(substring)
-                || self.app.webViews.firstMatch.label.contains(substring)
+            self.elements("notebook-title").matching(predicate).firstMatch.exists
+                || self.app.webViews.matching(predicate).firstMatch.exists
         }
     }
 
@@ -218,6 +217,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         XCTAssertTrue(newTermItem.waitForExistence(timeout: 5))
         newTermItem.click()
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        // Collapse the terminal panel before opening Notebook Access and links.ipynb
+        // so the web view is not squeezed into half the window height (#920).
+        element("bottom-panel-hide").click()
+        waitForDisappear(element("bottom-panel"), timeout: 5)
 
         // Open Notebook Access dialog on the machine (#868).
         let accessItem = app.menuBars.menuBarItems["Kernel"].menuItems["Notebook Access…"]
@@ -254,10 +257,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         waitForNotebookOpen(timeout: 20)
         waitForTextInWebView("jupyter.display", timeout: 20)
         element("run-button").click()
-        let web = app.webViews.firstMatch
-        waitFor(web.links["RefusedRun"], timeout: 25)
+        let refusedRunLink = app.webViews.links["RefusedRun"].firstMatch
+        waitFor(refusedRunLink, timeout: 25)
 
-        web.links["RefusedRun"].click()
+        refusedRunLink.click()
         let refusedNotice = app.sheets.staticTexts.containing(
             NSPredicate(format: "label CONTAINS 'another computer' OR value CONTAINS 'another computer'")
         ).firstMatch
@@ -265,12 +268,16 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         app.sheets.buttons["OK"].firstMatch.click()
         waitForDisappear(refusedNotice, timeout: 5)
 
-        web.links["RefusedClimb"].click()
+        let refusedClimbLink = app.webViews.links["RefusedClimb"].firstMatch
+        waitFor(refusedClimbLink, timeout: 10)
+        refusedClimbLink.click()
         waitFor(refusedNotice, timeout: 10)
         app.sheets.buttons["OK"].firstMatch.click()
         waitForDisappear(refusedNotice, timeout: 5)
 
-        web.links["OpenTarget"].click()
+        let openTargetLink = app.webViews.links["OpenTarget"].firstMatch
+        waitFor(openTargetLink, timeout: 10)
+        openTargetLink.click()
         waitForTextInWebView("machine-target-opened", timeout: 25)
 
         // Enable "Let this machine's notebooks use this device" in Settings > Remotes (#877),
@@ -319,8 +326,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let newPlaceWin = placeMenuAfterClose.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
         waitFor(newPlaceWin, timeout: 5)
         newPlaceWin.click()
+        let placeSwitchPredicate = NSPredicate(format: "label CONTAINS 'Lab Server' OR title CONTAINS 'Lab Server'")
         waitUntil(timeout: 15) {
-            placeMenuAfterClose.label.contains("Lab Server") || self.elements("workspace-tab").count >= 2
+            self.elements("place-menu").matching(placeSwitchPredicate).firstMatch.exists
+                || self.elements("workspace-tab").count >= 2
         }
 
         // Ensure we open device-check.ipynb in the fresh machine tab/window.
@@ -337,7 +346,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             NSPredicate(format: "label CONTAINS 'A cell on Lab Server asks to use this device' OR value CONTAINS 'A cell on Lab Server asks to use this device'")
         ).firstMatch
         waitFor(deviceAlertText, timeout: 20)
-        app.buttons["OK"].firstMatch.click()
+        app.sheets.buttons["OK"].firstMatch.click()
         waitForTextInWebView("DEVICE_OK", timeout: 15)
 
         // Run second cell (clipboard.readText) and test Don't Allow prompt (#877).
@@ -346,7 +355,12 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             NSPredicate(format: "label CONTAINS 'asks to read your clipboard' OR value CONTAINS 'asks to read your clipboard'")
         ).firstMatch
         waitFor(clipPrompt, timeout: 20)
-        app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "Don't Allow", "Don’t Allow")).firstMatch.click()
+        let dontAllowTitles = ["Don't Allow", "Don’t Allow"]
+        let dontAllow = app.buttons.matching(
+            NSPredicate(format: "title IN %@ OR label IN %@", dontAllowTitles, dontAllowTitles)
+        ).firstMatch
+        waitFor(dontAllow, timeout: 5)
+        dontAllow.click()
         waitForTextInWebView("CLIP_ERR:denied", timeout: 15)
     }
 
@@ -366,8 +380,10 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         let machineChoice = placeMenu.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
         waitFor(machineChoice, timeout: 10)
         machineChoice.click()
+        let placeSwitchPredicate = NSPredicate(format: "label CONTAINS 'Lab Server' OR title CONTAINS 'Lab Server'")
         waitUntil(timeout: 15) {
-            placeMenu.label.contains("Lab Server") || self.elements("workspace-tab").count >= 2
+            self.elements("place-menu").matching(placeSwitchPredicate).firstMatch.exists
+                || self.elements("workspace-tab").count >= 2
         }
 
         // Remove the remote from Settings > Remotes so the open machine window has no active remote (#860).

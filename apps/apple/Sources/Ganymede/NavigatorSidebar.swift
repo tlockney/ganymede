@@ -166,6 +166,7 @@ struct NavigatorSidebar: View {
                     segment(item)
                 }
                 .buttonStyle(.plain)
+                .contentShape(Rectangle())
                 .foregroundStyle(shownTab == item ? AnyShapeStyle(SidebarInk()) : AnyShapeStyle(SidebarCaption()))
                 .help(item.help)
                 .accessibilityLabel(item.title)
@@ -175,7 +176,10 @@ struct NavigatorSidebar: View {
                 .accessibilityValue(item == .running ? NavigatorTab.runningValue(running) : "")
                 .accessibilityAddTraits(shownTab == item ? .isSelected : [])
                 .keyboardShortcut(item.shortcut, modifiers: NavigatorTab.shortcutModifiers(for: .mac))
-                .overlay(alignment: .topTrailing) { badge(item) }
+                .overlay(alignment: .topTrailing) {
+                    badge(item)
+                        .allowsHitTesting(false)
+                }
             }
         }
         // One tab group to VoiceOver (#873): each segment is a tab in it,
@@ -183,8 +187,15 @@ struct NavigatorSidebar: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .padding(3)
-        .background(Capsule().fill(Color.primary.opacity(0.05)))
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+        // Draw the decorative capsule border behind the buttons (and outside hit
+        // testing) so it cannot intercept pointer clicks or tooltips on macOS (#920).
+        .background(
+            ZStack {
+                Capsule().fill(Color.primary.opacity(0.05))
+                Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+            }
+            .allowsHitTesting(false)
+        )
         .padding(.horizontal, 8)
         .padding(.top, 8)
         .padding(.bottom, 6)

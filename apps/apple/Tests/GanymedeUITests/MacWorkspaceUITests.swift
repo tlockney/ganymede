@@ -34,8 +34,10 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         XCTAssertEqual(elements("workspace-tab").count, 3)
 
         // Open a terminal tab via New Tab menu in strip.
-        element("workspace-tab-new").click()
-        let newTermItem = app.menuItems["New Terminal Tab"].firstMatch
+        let newTabMenu = element("workspace-tab-new")
+        waitFor(newTabMenu, timeout: 5)
+        newTabMenu.click()
+        let newTermItem = newTabMenu.menuItems["New Terminal Tab"].firstMatch
         waitFor(newTermItem, timeout: 5)
         newTermItem.click()
         waitUntil(timeout: 10) { elements("workspace-tab").count == 4 }
@@ -158,7 +160,12 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         try openProc.run()
         openProc.waitUntilExit()
         XCTAssertEqual(openProc.terminationStatus, 0)
-        waitUntil(timeout: 15) { elements("workspace-tab").count >= 2 || app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'second-doc'")).firstMatch.exists }
+        waitUntil(timeout: 15) {
+            elements("workspace-tab").count >= 2
+                || app.staticTexts.containing(
+                    NSPredicate(format: "label CONTAINS 'second-doc' OR value CONTAINS 'second-doc'")
+                ).firstMatch.exists
+        }
     }
 }
 #endif

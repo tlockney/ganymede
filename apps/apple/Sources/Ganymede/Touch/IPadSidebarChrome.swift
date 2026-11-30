@@ -48,6 +48,7 @@ struct IPadSidebarHeader: View {
                     segment(item)
                 }
                 .buttonStyle(.plain)
+                .contentShape(Capsule())
                 .foregroundStyle(shownTab == item ? AnyShapeStyle(SidebarInk()) : AnyShapeStyle(SidebarCaption()))
                 .accessibilityLabel(item.title)
                 .accessibilityValue(item == .running ? NavigatorTab.runningValue(runningCount) : "")
@@ -75,15 +76,16 @@ struct IPadSidebarHeader: View {
         .padding(4)
         .frame(minHeight: IPadLayout.minimumTouchTarget)
         .background(
-            Capsule().fill(
-                colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05)
-            )
-        )
-        .overlay(
-            Capsule().strokeBorder(
-                colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
-                lineWidth: 0.5
-            )
+            ZStack {
+                Capsule().fill(
+                    colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05)
+                )
+                Capsule().strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
+                    lineWidth: 0.5
+                )
+            }
+            .allowsHitTesting(false)
         )
     }
 
