@@ -49,3 +49,27 @@ export function lostKernelState(msg: {
   if (execution_state === 'restarting' || execution_state === 'dead') return execution_state;
   return undefined;
 }
+
+/**
+ * Status `reason` emitted when interrupting an in-browser Pyodide kernel has
+ * to restart it because the page isn't cross-origin isolated (#295).
+ */
+export const UNISOLATED_INTERRUPT_REASON = 'interrupt_unisolated';
+
+/**
+ * Whether an iopub `status` message says interrupting Python fell back to
+ * restarting the kernel because the page isn't cross-origin isolated (#295).
+ */
+export function unisolatedInterruptRestart(msg: {
+  header: { msg_type: string };
+  content?: unknown;
+}): boolean {
+  if (msg.header.msg_type !== 'status') return false;
+  const content = msg.content;
+  if (typeof content !== 'object' || content === null) return false;
+  const { execution_state, reason } = content as {
+    execution_state?: unknown;
+    reason?: unknown;
+  };
+  return execution_state === 'restarting' && reason === UNISOLATED_INTERRUPT_REASON;
+}

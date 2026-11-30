@@ -123,6 +123,25 @@ describe('problems', () => {
     expect(stateReset(true).hint).toMatch(/Open as Notebook/);
   });
 
+  it('explains why Python restarted when an interrupt runs without cross-origin isolation (#295)', () => {
+    const notice = stateReset(false, 'unisolated');
+    expect(notice).toMatchObject({
+      kind: 'state-reset',
+      reason: 'unisolated',
+      message: 'Interrupting Python restarted the kernel.',
+      actions: ['restart-run-all'],
+    });
+    expect(notice.hint).toMatch(/cross-origin isolated/i);
+    const inJournal = stateReset(true, 'unisolated');
+    expect(inJournal).toMatchObject({
+      kind: 'state-reset',
+      reason: 'unisolated',
+      message: 'Interrupting Python restarted the kernel.',
+      actions: [],
+    });
+    expect(inJournal.hint).toMatch(/Open as Notebook/);
+  });
+
   it('offers Restart & Run All when the server restarted a lost kernel (#469)', () => {
     expect(kernelLost()).toMatchObject({
       kind: 'kernel-lost',

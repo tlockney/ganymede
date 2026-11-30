@@ -24,7 +24,10 @@ async function online(page: Page): Promise<string[]> {
     return route.fulfill({
       body: readFileSync(join(DIST, file)),
       contentType: file.endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
-      headers: { 'access-control-allow-origin': '*' },
+      headers: {
+        'access-control-allow-origin': '*',
+        'cross-origin-resource-policy': 'cross-origin',
+      },
     });
   });
   return asked;

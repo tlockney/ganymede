@@ -29,8 +29,12 @@ export type ProblemKind =
   /** Anything else the user asked for that failed. */
   | 'failed';
 
+export type StateResetReason = 'interrupt' | 'unisolated';
+
 export type Problem = {
   kind: ProblemKind;
+  /** Why a `state-reset` notice fired, so journal toggles preserve its copy. */
+  reason?: StateResetReason;
   /** What happened, in a sentence. */
   message: string;
   /** What the next step does, or what is safe; optional. */
@@ -150,16 +154,22 @@ export function kernelLost(inJournal = false): Problem {
 
 /**
  * An interrupt couldn't stop a busy cell in place, so the kernel ended its
- * runtime and starts a new one on the next cell, without the earlier
- * cells' variables (#796). Restart & Run All runs them again; it is only
- * ever the person's choice. `inJournal`: the journal view shows, which
- * runs no cells, so there is no button, only where to find it.
+ * runtime (or restarted when the page isn't cross-origin isolated, #295),
+ * without the earlier cells' variables (#796). Restart & Run All runs them
+ * again; it is only ever the person's choice. `inJournal`: the journal view
+ * shows, which runs no cells, so there is no button, only where to find it.
  */
-export function stateReset(inJournal = false): Problem {
-  const gone = 'The cell couldn’t be stopped in place, so variables from earlier cells are gone.';
+export function stateReset(inJournal = false, reason: StateResetReason = 'interrupt'): Problem {
+  const unisolated = reason === 'unisolated';
+  const gone = unisolated
+    ? 'This page isn’t cross-origin isolated, so Python couldn’t be interrupted in place and variables from earlier cells are gone.'
+    : 'The cell couldn’t be stopped in place, so variables from earlier cells are gone.';
   return {
     kind: 'state-reset',
-    message: 'Kernel state was reset by the interrupt.',
+    ...(unisolated ? { reason } : {}),
+    message: unisolated
+      ? 'Interrupting Python restarted the kernel.'
+      : 'Kernel state was reset by the interrupt.',
     hint: inJournal
       ? `${gone} Choose Open as Notebook, then Restart & Run All runs every cell again.`
       : `${gone} Restart & Run All runs every cell again.`,

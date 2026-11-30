@@ -7,8 +7,11 @@ import { PyodideKernel } from '@jupyterlite/pyodide-kernel/lib/kernel';
 import type { IPyodideWorkerKernel } from '@jupyterlite/pyodide-kernel/lib/tokens';
 import assets from 'virtual:pyodide-assets';
 import { PYODIDE_INSTALL_PACKAGES_LABEL } from './pyodide-settings';
+import coincidentWorkerUrl from './pyodide-coincident.worker?worker&url';
 
 export const PYODIDE_KERNEL_NAME = 'python';
+/** POSIX SIGINT written into Pyodide's interrupt buffer to raise `KeyboardInterrupt`. */
+export const PYODIDE_SIGINT = 2;
 
 export const PYODIDE_KERNEL_SPEC = {
   name: PYODIDE_KERNEL_NAME,
@@ -24,6 +27,22 @@ export interface PyodideAssetUrls {
   pipliteWheelUrl: string;
   pipliteAllJsonUrl: string;
   pyodideCdnAllJsonUrl: string;
+}
+
+export interface GanymedePyodideKernelOptions extends PyodideKernel.IOptions {
+  /** Whether `%pip` / `micropip` may fetch unbundled packages from the internet (#294). */
+  allowPackageInstalls?: boolean;
+  /** Same-origin `/pyodide/` URL prefix that stays allowed when internet installs are off. */
+  localPyodidePrefix?: string;
+  /** Shared interrupt buffer passed to Pyodide's `setInterruptBuffer` (#295). */
+  interruptBuffer?: Int32Array;
+}
+
+/** Whether this page can allocate a `SharedArrayBuffer` for in-place Python interrupts. */
+export function canInterruptInPlace(): boolean {
+  return (
+    globalThis.crossOriginIsolated === true && typeof globalThis.SharedArrayBuffer === 'function'
+  );
 }
 
 /** Resolves the bundled Pyodide asset paths against `baseHref` (the page URL). */
@@ -230,16 +249,16 @@ export function buildPackagePolicyScript(
   ].join('\n');
 }
 
-export interface GanymedePyodideKernelOptions extends PyodideKernel.IOptions {
-  /** Whether `%pip` / `micropip` may fetch unbundled packages from the internet (#294). */
-  allowPackageInstalls?: boolean;
-  /** Same-origin `/pyodide/` URL prefix that stays allowed when internet installs are off. */
-  localPyodidePrefix?: string;
-}
+/**
+ * Tracks each kernel's Worker created during `super(options)` (`initWorker`)
+ * without being overwritten by ES2022 class field initializers.
+ */
+const kernelWorkers = new WeakMap<GanymedePyodideKernel, Worker>();
 
 /**
- * JupyterLite's Pyodide kernel configured for this app's bundled assets (#291)
- * and user-controlled package-install policy (#294).
+ * JupyterLite's Pyodide kernel configured for this app's bundled assets (#291),
+ * user-controlled package-install policy (#294), and `SharedArrayBuffer`-backed
+ * `KeyboardInterrupt` when cross-origin isolated (#295).
  */
 export class GanymedePyodideKernel extends PyodideKernel {
   // Populated during `super(options)` via `initRemote()`; `declare` prevents
@@ -247,9 +266,20 @@ export class GanymedePyodideKernel extends PyodideKernel {
   declare private _remote: IPyodideWorkerKernel;
   private _rejectOnDispose?: () => void;
   private _policyReady: Promise<void>;
+  private _interruptBuffer: Int32Array | undefined;
+  private _executing = false;
+  private _startupComplete = false;
+  private _pendingStdin?: (value: string | undefined) => void;
 
   constructor(options: GanymedePyodideKernelOptions) {
-    super(options);
+    // Only adopt an interrupt buffer when the page is cross-origin isolated so
+    // `canInterruptInPlace` and `initWorker` never disagree on non-isolated pages.
+    const interruptBuffer = canInterruptInPlace()
+      ? (options.interruptBuffer ?? new Int32Array(new SharedArrayBuffer(4)))
+      : undefined;
+    super({ ...options, interruptBuffer } as GanymedePyodideKernelOptions);
+    this._interruptBuffer = interruptBuffer;
+
     const allowPackageInstalls = options.allowPackageInstalls ?? !options.disablePyPIFallback;
     const localPyodidePrefix =
       options.localPyodidePrefix ?? new URL('../', options.pyodideUrl).href;
@@ -260,9 +290,11 @@ export class GanymedePyodideKernel extends PyodideKernel {
     disposed.catch(() => {});
 
     this._policyReady = Promise.race([
-      super.ready.then(() =>
-        this._configurePackagePolicy(allowPackageInstalls, localPyodidePrefix),
-      ),
+      super.ready
+        .then(() => this._configurePackagePolicy(allowPackageInstalls, localPyodidePrefix))
+        .then(() => {
+          this._startupComplete = true;
+        }),
       disposed,
     ]);
     // PyodideKernel.dispose() rejects this._ready when disposed before Pyodide
@@ -271,19 +303,62 @@ export class GanymedePyodideKernel extends PyodideKernel {
     this._policyReady.catch(() => {});
   }
 
-  protected override initRemote(options: PyodideKernel.IOptions): IPyodideWorkerKernel {
+  protected override initRemote(options: GanymedePyodideKernelOptions): IPyodideWorkerKernel {
     const remote = super.initRemote(options);
     this._remote = remote;
+    if (options.interruptBuffer && canInterruptInPlace()) {
+      const interruptBuffer = options.interruptBuffer;
+      const coincidentRemote = remote as IPyodideWorkerKernel & {
+        processStdinRequest?: (content: {
+          prompt: string;
+          password: boolean;
+        }) => Promise<string | undefined>;
+      };
+      coincidentRemote.processStdinRequest = async content => {
+        // If SIGINT was already signaled before the worker's stdin RPC reached
+        // the main thread, wake the worker immediately without emitting an
+        // orphaned input prompt or waiting on a new delegate (#295).
+        if (this.isDisposed || Atomics.load(interruptBuffer, 0) !== 0) {
+          return '';
+        }
+        this.inputRequest(content, this.parentHeader);
+        return await new Promise<string | undefined>(resolve => {
+          this._pendingStdin = resolve;
+        });
+      };
+    }
     return remote;
   }
 
-  protected override initRemoteOptions(options: PyodideKernel.IOptions) {
+  /** Whether this kernel can interrupt running Python in place via `SharedArrayBuffer`. */
+  get canInterruptInPlace(): boolean {
+    return this._interruptBuffer !== undefined;
+  }
+
+  /** The shared interrupt buffer passed to `pyodide.setInterruptBuffer`, when isolated. */
+  get interruptBuffer(): Int32Array | undefined {
+    return this._interruptBuffer;
+  }
+
+  protected override initWorker(options: GanymedePyodideKernelOptions): Worker {
+    const worker =
+      options.interruptBuffer && canInterruptInPlace()
+        ? new Worker(coincidentWorkerUrl, { type: 'module' })
+        : super.initWorker(options);
+    kernelWorkers.set(this, worker);
+    return worker;
+  }
+
+  protected override initRemoteOptions(
+    options: GanymedePyodideKernelOptions,
+  ): IPyodideWorkerKernel.IOptions & { interruptBuffer?: Int32Array } {
     const remote = super.initRemoteOptions(options);
     return {
       ...remote,
       // PyodideKernel appends _pypi's allJSONUrl unconditionally; deduplicate
       // when options.pipliteUrls already carries the same bundled index URL.
       pipliteUrls: [...new Set(remote.pipliteUrls)],
+      ...(options.interruptBuffer ? { interruptBuffer: options.interruptBuffer } : {}),
     };
   }
 
@@ -291,9 +366,82 @@ export class GanymedePyodideKernel extends PyodideKernel {
     return this._policyReady;
   }
 
+  override async handleMessage(msg: KernelMessage.IMessage): Promise<void> {
+    if (this.isDisposed) return;
+    // Clear any stale interrupt left by a late click before non-stdin requests
+    // (completions, inspect, widget comms, execute) enter Python. Never clear
+    // while an execution is already in flight (e.g. an incoming `input_reply`).
+    if (!this._executing && msg.header.msg_type !== 'input_reply') {
+      this._clearInterrupt();
+    }
+    return super.handleMessage(msg);
+  }
+
+  override async executeRequest(
+    content: KernelMessage.IExecuteRequestMsg['content'],
+  ): Promise<KernelMessage.IExecuteReplyMsg['content']> {
+    await this.ready;
+    if (this.isDisposed) {
+      return { status: 'abort', execution_count: this.executionCount };
+    }
+    this._clearInterrupt();
+    this._executing = true;
+    try {
+      return await super.executeRequest(content);
+    } finally {
+      this._executing = false;
+      this._clearInterrupt();
+    }
+  }
+
+  override async inputReply(content: KernelMessage.IInputReplyMsg['content']): Promise<void> {
+    const value = 'value' in content ? content.value : undefined;
+    const resolve = this._pendingStdin;
+    this._pendingStdin = undefined;
+    resolve?.(value);
+    return super.inputReply(content);
+  }
+
+  /**
+   * Signals `SIGINT` (2) through the shared interrupt buffer so Pyodide raises
+   * `KeyboardInterrupt` in place, waking any pending `input()` call as well.
+   * Returns `false` when the kernel isn't cross-origin isolated or is disposed.
+   */
+  interrupt(): boolean {
+    if (this.isDisposed || !this._interruptBuffer) return false;
+    // Do not signal SIGINT before startup's package-policy setup finishes, so
+    // an early click cannot abort `_configurePackagePolicy` with KeyboardInterrupt.
+    if (!this._startupComplete) return true;
+    Atomics.store(this._interruptBuffer, 0, PYODIDE_SIGINT);
+    // If Python is blocked in `input()` (`Atomics.wait` in coincident), resolve
+    // the stdin delegate so the Worker wakes up and `checkInterrupt()` throws.
+    void this.inputReply({ status: 'ok', value: '' });
+    return true;
+  }
+
+  /** Terminates the underlying Worker immediately (used before fallback restart). */
+  terminateWorker(): void {
+    const worker = kernelWorkers.get(this);
+    if (!worker) return;
+    kernelWorkers.delete(this);
+    worker.terminate();
+  }
+
   override dispose(): void {
+    if (this.isDisposed) return;
+    this._clearInterrupt();
+    this._interruptBuffer = undefined;
+    kernelWorkers.delete(this);
+    // Unblock any pending stdin promise so nothing hangs after disposal.
+    void this.inputReply({ status: 'ok', value: '' });
     this._rejectOnDispose?.();
     super.dispose();
+  }
+
+  private _clearInterrupt(): void {
+    if (this._interruptBuffer) {
+      Atomics.store(this._interruptBuffer, 0, 0);
+    }
   }
 
   private async _configurePackagePolicy(
@@ -301,6 +449,9 @@ export class GanymedePyodideKernel extends PyodideKernel {
     localPyodidePrefix: string,
   ): Promise<void> {
     if (this.isDisposed) return;
+    // Defense-in-depth: ensure the interrupt buffer is zero before running the
+    // internal policy-setup snippet.
+    this._clearInterrupt();
     const code = buildPackagePolicyScript(allowPackageInstalls, localPyodidePrefix);
     const parent = {
       header: {

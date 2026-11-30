@@ -49,7 +49,13 @@ additional packages with `%pip install` or `micropip.install` from the matching
 Pyodide package index and PyPI (`pyemscripten_2026_0` and pure-Python wheels)
 when **Settings > Install Python packages from the internet** is on (the
 default); turning it off keeps Python strictly offline (`ganymede-ui:pyodide`
-in local storage). Compared with
+in local storage). Interrupting running Python cells in place
+(`KeyboardInterrupt`) uses `SharedArrayBuffer`, which requires cross-origin
+isolation (`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`, set by `npm run dev` and
+`npm run preview` and configurable on `ganymede serve` via `[static_headers]`
+in `ganymede.toml`); without cross-origin isolation, interrupting Python
+restarts the kernel and shows a notice explaining why. Compared with
 JupyterLab, the web app is the notebook alone (a file list, the running
 kernels, no terminals, consoles or extensions; the Mac, iPad and iPhone apps
 add terminals and a text editor); compared with JupyterLite, it also runs

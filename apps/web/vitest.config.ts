@@ -2,7 +2,7 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { kernelModules } from './scripts/kernel-modules.ts';
 import { kernelTypescript } from './scripts/kernel-typescript.ts';
-import { pyodideAssets } from './scripts/pyodide-assets.ts';
+import { coincidentPatch, pyodideAssets } from './scripts/pyodide-assets.ts';
 import { referenceDocs } from './scripts/reference-docs.ts';
 import { sqlPreload } from './scripts/sql-preload.ts';
 
@@ -13,6 +13,7 @@ export default defineConfig({
     react(),
     kernelModules(),
     kernelTypescript(),
+    coincidentPatch(),
     pyodideAssets(),
     referenceDocs(),
     sqlPreload(),
@@ -35,8 +36,12 @@ export default defineConfig({
     // @jupyter/web-components 0.17 is an ES module package whose icon
     // component imports `./icon.styles` with no extension, which Node
     // refuses to load. @jupyterlite/pyodide-kernel imports extensionless
-    // `./_pypi` (intercepted by pyodideAssets()). Inlined, Vite resolves both.
-    server: { deps: { inline: ['@jupyter/web-components', '@jupyterlite/pyodide-kernel'] } },
+    // `./_pypi` (handled by pyodideAssets()) and `coincident` needs the
+    // `Atomics.waitAsync` patch (handled by coincidentPatch()). Inlined, Vite
+    // transforms all three.
+    server: {
+      deps: { inline: ['@jupyter/web-components', '@jupyterlite/pyodide-kernel', 'coincident'] },
+    },
     // JupyterLab's theme variables are imported with `?inline`; process
     // them so the theme test sees the real stylesheets.
     css: { include: [/theme-(light|dark)-extension/] },

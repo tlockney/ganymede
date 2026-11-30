@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { interruptResetState, lostKernelState } from './state-reset';
+import {
+  interruptResetState,
+  lostKernelState,
+  UNISOLATED_INTERRUPT_REASON,
+  unisolatedInterruptRestart,
+} from './state-reset';
 
 /** A message as `@jupyterlab/services` hands it to `anyMessage`. */
 const msg = (msg_type: string, metadata?: unknown) => ({ header: { msg_type }, metadata });
@@ -63,5 +68,45 @@ describe('lostKernelState (#469)', () => {
     expect(
       lostKernelState(status('stream', { execution_state: 'restarting', reason: 'lost' })),
     ).toBeUndefined();
+  });
+});
+
+describe('unisolatedInterruptRestart (#295)', () => {
+  const status = (msg_type: string, content?: unknown) => ({ header: { msg_type }, content });
+
+  it('recognizes restarting status messages emitted by an unisolated Pyodide interrupt', () => {
+    expect(
+      unisolatedInterruptRestart(
+        status('status', {
+          execution_state: 'restarting',
+          reason: UNISOLATED_INTERRUPT_REASON,
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it('ignores other statuses, reasons, null content, and non-status messages', () => {
+    expect(unisolatedInterruptRestart(status('status', { execution_state: 'restarting' }))).toBe(
+      false,
+    );
+    expect(
+      unisolatedInterruptRestart(
+        status('status', { execution_state: 'restarting', reason: 'lost' }),
+      ),
+    ).toBe(false);
+    expect(
+      unisolatedInterruptRestart(
+        status('status', { execution_state: 'idle', reason: UNISOLATED_INTERRUPT_REASON }),
+      ),
+    ).toBe(false);
+    expect(unisolatedInterruptRestart(status('status', null))).toBe(false);
+    expect(
+      unisolatedInterruptRestart(
+        status('stream', {
+          execution_state: 'restarting',
+          reason: UNISOLATED_INTERRUPT_REASON,
+        }),
+      ),
+    ).toBe(false);
   });
 });

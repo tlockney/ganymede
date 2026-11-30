@@ -6,8 +6,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildPyodideCdnIndex,
   buildPyodidePlan,
+  coincidentPatch,
   ensureCachedWheel,
   normalizePackageName,
+  patchCoincidentBridge,
+  patchCoincidentIndex,
+  patchCoincidentWorker,
   pyodideAssets,
   sha256Hex,
   trimPyodideLock,
@@ -484,5 +488,29 @@ describe('pyodide-assets', () => {
       expect(result.nextArg, badUrl).toBeUndefined();
       expect(result.body, badUrl).toBeUndefined();
     }
+  });
+
+  it('patches coincident bridge, index, and worker for SharedArrayBuffer waitAsync and atomic publication (#295)', () => {
+    const plugin = coincidentPatch();
+
+    const bridgePath = join(process.cwd(), 'node_modules/coincident/esm/bridge.js');
+    const bridgeOut = plugin.transform(readFileSync(bridgePath, 'utf8'), bridgePath);
+    expect(bridgeOut?.code).toContain('Promise.resolve(res.value)');
+
+    const indexPath = join(process.cwd(), 'node_modules/coincident/esm/index.js');
+    const indexOut = plugin.transform(readFileSync(indexPath, 'utf8'), indexPath);
+    expect(indexOut?.code).toContain('Atomics.store(sb, 0, firstWord)');
+
+    const workerPath = join(
+      process.cwd(),
+      'node_modules/@jupyterlite/pyodide-kernel/lib/coincident.worker.js',
+    );
+    const workerOut = plugin.transform(readFileSync(workerPath, 'utf8'), workerPath);
+    expect(workerOut?.code).toContain('Atomics.store(S,0,V)');
+
+    expect(plugin.transform('export const x = 1;', '/tmp/other.js')).toBeUndefined();
+    expect(() => patchCoincidentBridge('const x = 1;')).toThrow(/Unexpected coincident/);
+    expect(() => patchCoincidentIndex('const x = 1;')).toThrow(/Unexpected coincident/);
+    expect(() => patchCoincidentWorker('const x = 1;')).toThrow(/Unexpected coincident/);
   });
 });

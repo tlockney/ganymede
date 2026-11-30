@@ -84,7 +84,11 @@ export type OutputLabels = IDisposable & {
  * The name's type is loose: an unrecognized output's fields are JSON.
  */
 export function isInterrupt(ename: string | PartialJSONValue | undefined): boolean {
-  return ename === 'KeyboardInterrupt' || ename === 'Interrupted';
+  return (
+    ename === 'KeyboardInterrupt' ||
+    ename === "<class 'KeyboardInterrupt'>" ||
+    ename === 'Interrupted'
+  );
 }
 
 /**

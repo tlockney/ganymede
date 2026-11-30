@@ -1,9 +1,12 @@
-import type { Contents } from '@jupyterlab/services';
+import { KernelMessage, type Contents } from '@jupyterlab/services';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildPackagePolicyScript,
+  canInterruptInPlace,
   createPyodideKernel,
+  GanymedePyodideKernel,
   PYODIDE_KERNEL_SPEC,
+  PYODIDE_SIGINT,
   resolvePyodideAssets,
 } from './pyodide-kernel';
 import {
@@ -11,6 +14,7 @@ import {
   resetPyodideSettingsFallback,
   savePyodideSettings,
 } from './pyodide-settings';
+import { UNISOLATED_INTERRUPT_REASON } from './state-reset';
 
 interface ComlinkApplyMsg {
   id?: string;
@@ -29,9 +33,63 @@ function findComlinkCall(posted: unknown[], method: string): ComlinkApplyMsg | u
   ) as ComlinkApplyMsg | undefined;
 }
 
+/** Whether a worker `execute` call is `#1036`'s internal package-policy snippet. */
+function isPackagePolicyCall(parent: unknown): boolean {
+  return (
+    typeof parent === 'object' &&
+    parent !== null &&
+    (parent as { header?: { msg_id?: string } }).header?.msg_id === 'ganymede-package-policy'
+  );
+}
+
+/** Decodes a coincident RPC postMessage envelope `{ [channel]: [id, sb, action?, args?] }`. */
+function parseCoincidentPost(data: unknown): {
+  channel: string;
+  id: number;
+  sb: Int32Array;
+  action?: string;
+  args?: unknown[];
+} | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const entries = Object.entries(data as Record<string, unknown>);
+  if (entries.length !== 1 || !Array.isArray(entries[0]![1])) return null;
+  const [channel, payload] = entries[0]!;
+  const [id, sb, action, args] = payload as [number, Int32Array, string?, unknown[]?];
+  if (typeof id !== 'number' || !(sb instanceof Int32Array)) return null;
+  return { channel, id, sb, action, args };
+}
+
+/** Replies to a coincident RPC transaction on its SharedArrayBuffer. */
+function replyCoincident(
+  sb: Int32Array,
+  pendingResults: Map<number, string>,
+  id: number,
+  result?: unknown,
+): void {
+  if (result !== undefined) {
+    const encoded = JSON.stringify(result);
+    pendingResults.set(id, encoded);
+    Atomics.store(sb, 1, encoded.length);
+  }
+  Atomics.store(sb, 0, 1);
+  Atomics.notify(sb, 0);
+}
+
+/** Completes coincident phase-2 payload transfer (tail-first + atomic publish). */
+function writeCoincidentPhase2(sb: Int32Array, payload: string): void {
+  const view = new Uint16Array(sb.buffer);
+  for (let i = 2; i < payload.length; i++) view[i] = payload.charCodeAt(i);
+  const head = new Uint16Array(2);
+  if (payload.length > 0) head[0] = payload.charCodeAt(0);
+  if (payload.length > 1) head[1] = payload.charCodeAt(1);
+  Atomics.store(sb, 0, new Int32Array(head.buffer)[0]!);
+  Atomics.notify(sb, 0);
+}
+
 describe('pyodide-kernel', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     localStorage.clear();
     resetPyodideSettingsFallback();
   });
@@ -113,6 +171,11 @@ describe('pyodide-kernel', () => {
       mountDrive: true,
     });
 
+    expect(canInterruptInPlace()).toBe(false);
+    expect(kernel.canInterruptInPlace).toBe(false);
+    expect(kernel.interruptBuffer).toBeUndefined();
+    expect(kernel.interrupt()).toBe(false);
+
     const initCall = findComlinkCall(posted, 'initialize');
     expect(initCall).toBeDefined();
     const remoteOpts = initCall!.argumentList?.[0]?.value as {
@@ -123,6 +186,7 @@ describe('pyodide-kernel', () => {
       disablePyPIFallback: boolean;
       browsingContextId: string;
       mountDrive: boolean;
+      interruptBuffer?: unknown;
       loadPyodideOptions: { lockFileURL: string; packages: string[] };
     };
     expect(remoteOpts.pyodideUrl).toMatch(/^http:\/\/localhost(?::\d+)?\/pyodide\/pyodide-314\./);
@@ -144,11 +208,52 @@ describe('pyodide-kernel', () => {
     expect(remoteOpts.disablePyPIFallback).toBe(false);
     expect(remoteOpts.browsingContextId).toBe('ctx-123');
     expect(remoteOpts.mountDrive).toBe(true);
+    expect(remoteOpts.interruptBuffer).toBeUndefined();
 
     // Disposing before Pyodide loads terminates the Worker cleanly.
     kernel.dispose();
     expect(terminated).toHaveBeenCalledTimes(1);
     expect(kernel.isDisposed).toBe(true);
+  });
+
+  it('ignores a caller-supplied interruptBuffer when not cross-origin isolated (#295)', () => {
+    const posted: unknown[] = [];
+
+    class FakeWorker extends EventTarget {
+      postMessage(data: unknown) {
+        posted.push(data);
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('crossOriginIsolated', false);
+
+    const resolved = resolvePyodideAssets();
+    const kernel = new GanymedePyodideKernel({
+      id: 'k-py-noniso-buf',
+      name: 'python',
+      location: '',
+      sendMessage: vi.fn(),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: false,
+      pyodideUrl: resolved.pyodideUrl,
+      pipliteWheelUrl: resolved.pipliteWheelUrl,
+      pipliteUrls: [resolved.pipliteAllJsonUrl],
+      disablePyPIFallback: true,
+      loadPyodideOptions: { lockFileURL: resolved.lockFileUrl, packages: [] },
+      interruptBuffer: new Int32Array(new SharedArrayBuffer(4)),
+    });
+
+    expect(kernel.canInterruptInPlace).toBe(false);
+    expect(kernel.interruptBuffer).toBeUndefined();
+    expect(kernel.interrupt()).toBe(false);
+
+    const initCall = findComlinkCall(posted, 'initialize');
+    const remoteOpts = initCall?.argumentList?.[0]?.value as { interruptBuffer?: unknown };
+    expect(remoteOpts?.interruptBuffer).toBeUndefined();
+
+    kernel.dispose();
   });
 
   it('sets disablePyPIFallback and omits the CDN index when package installs are disabled', () => {
@@ -361,6 +466,646 @@ describe('pyodide-kernel', () => {
     expect(initOpts[1]!.pipliteUrls).toHaveLength(1);
 
     parts.dispose();
+  });
+
+  it('does not abort startup package-policy setup when interrupt() is called before ready completes (#295)', async () => {
+    let finishInit: (() => void) | undefined;
+    let finishPolicy: (() => void) | undefined;
+    let bufferDuringPolicy: number | undefined;
+    let workerBuf: Int32Array | undefined;
+    const pendingResults = new Map<number, string>();
+
+    class StartupGatedWorker extends EventTarget {
+      postMessage(data: unknown) {
+        const call = parseCoincidentPost(data);
+        if (!call) return;
+        const { id, sb, action, args } = call;
+        if (!action) {
+          const payload = pendingResults.get(id) ?? '';
+          pendingResults.delete(id);
+          queueMicrotask(() => writeCoincidentPhase2(sb, payload));
+          return;
+        }
+        if (action === 'initialize') {
+          workerBuf = (args?.[0] as { interruptBuffer?: Int32Array } | undefined)?.interruptBuffer;
+          finishInit = () => queueMicrotask(() => replyCoincident(sb, pendingResults, id));
+          return;
+        }
+        if (action === 'execute' && isPackagePolicyCall(args?.[1])) {
+          bufferDuringPolicy = workerBuf ? Atomics.load(workerBuf, 0) : undefined;
+          finishPolicy = () => {
+            const seen = workerBuf ? Atomics.load(workerBuf, 0) : undefined;
+            const reply =
+              seen === PYODIDE_SIGINT
+                ? { status: 'error', ename: 'KeyboardInterrupt', evalue: '', traceback: [] }
+                : { status: 'ok', execution_count: 1 };
+            queueMicrotask(() => replyCoincident(sb, pendingResults, id, reply));
+          };
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', StartupGatedWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const kernel = createPyodideKernel({
+      id: 'k-py-startup-race',
+      name: 'python',
+      location: '',
+      sendMessage: vi.fn(),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: true,
+    });
+
+    try {
+      // Interrupt before initialize resolves: no-op (returns true, does not write SIGINT).
+      expect(kernel.interrupt()).toBe(true);
+      expect(Atomics.load(kernel.interruptBuffer!, 0)).toBe(0);
+
+      finishInit!();
+      await vi.waitFor(() => expect(finishPolicy).toBeDefined());
+      expect(bufferDuringPolicy).toBe(0);
+
+      // Interrupt while `_configurePackagePolicy` is actively running: still gated.
+      expect(kernel.interrupt()).toBe(true);
+      expect(Atomics.load(kernel.interruptBuffer!, 0)).toBe(0);
+
+      finishPolicy!();
+      await kernel.ready;
+
+      // Once startup completes, interrupt() writes SIGINT as normal.
+      expect(kernel.interrupt()).toBe(true);
+      expect(Atomics.load(kernel.interruptBuffer!, 0)).toBe(PYODIDE_SIGINT);
+    } finally {
+      kernel.dispose();
+    }
+  });
+
+  it('allocates SharedArrayBuffer(4), passes it to the coincident worker, clears around execute, and signals SIGINT on interrupt (#295)', async () => {
+    const terminated = vi.fn();
+    let workerUrl: string | URL | undefined;
+    let initRemoteOpts: Record<string, unknown> | undefined;
+    let bufferAtExecuteStart: number | undefined;
+    let finishExecute: (() => void) | undefined;
+    const pendingResults = new Map<number, string>();
+
+    class FakeCoincidentWorker extends EventTarget {
+      constructor(url: string | URL, _options?: WorkerOptions) {
+        super();
+        workerUrl = url;
+      }
+      postMessage(data: unknown) {
+        const call = parseCoincidentPost(data);
+        if (!call) return;
+        const { id, sb, action, args } = call;
+        if (!action) {
+          const payload = pendingResults.get(id) ?? '';
+          pendingResults.delete(id);
+          queueMicrotask(() => writeCoincidentPhase2(sb, payload));
+          return;
+        }
+        if (action === 'initialize') {
+          initRemoteOpts = args?.[0] as Record<string, unknown>;
+          queueMicrotask(() => replyCoincident(sb, pendingResults, id));
+          return;
+        }
+        if (action === 'execute') {
+          if (isPackagePolicyCall(args?.[1])) {
+            queueMicrotask(() =>
+              replyCoincident(sb, pendingResults, id, { status: 'ok', execution_count: 1 }),
+            );
+            return;
+          }
+          const buf = initRemoteOpts?.interruptBuffer as Int32Array | undefined;
+          bufferAtExecuteStart = buf ? Atomics.load(buf, 0) : undefined;
+          finishExecute = () =>
+            queueMicrotask(() =>
+              replyCoincident(sb, pendingResults, id, {
+                status: 'error',
+                ename: 'KeyboardInterrupt',
+                evalue: '',
+                traceback: ['KeyboardInterrupt'],
+              }),
+            );
+          return;
+        }
+        if (action === 'complete') {
+          const buf = initRemoteOpts?.interruptBuffer as Int32Array | undefined;
+          const seen = buf ? Atomics.load(buf, 0) : -1;
+          queueMicrotask(() =>
+            replyCoincident(sb, pendingResults, id, {
+              status: 'ok',
+              matches: [String(seen)],
+              cursor_start: 0,
+              cursor_end: 0,
+              metadata: {},
+            }),
+          );
+        }
+      }
+      terminate() {
+        terminated();
+      }
+    }
+
+    vi.stubGlobal('Worker', FakeCoincidentWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const kernel = createPyodideKernel({
+      id: 'k-py-iso',
+      name: 'python',
+      location: '',
+      sendMessage: vi.fn(),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: true,
+    });
+
+    await kernel.ready;
+
+    expect(canInterruptInPlace()).toBe(true);
+    expect(kernel.canInterruptInPlace).toBe(true);
+    expect(String(workerUrl)).toContain('pyodide-coincident.worker');
+    const sharedBuf = kernel.interruptBuffer;
+    expect(sharedBuf).toBeInstanceOf(Int32Array);
+    expect(sharedBuf!.buffer).toBeInstanceOf(SharedArrayBuffer);
+    expect(sharedBuf!.buffer.byteLength).toBe(4);
+    expect(Atomics.load(sharedBuf!, 0)).toBe(0);
+
+    // Worker received the exact same SharedArrayBuffer in remote initialize options.
+    const workerBuf = initRemoteOpts?.interruptBuffer as Int32Array;
+    expect(workerBuf).toBeInstanceOf(Int32Array);
+    expect(workerBuf.buffer).toBe(sharedBuf!.buffer);
+
+    // Simulate a stale SIGINT left before the next execute_request starts.
+    expect(kernel.interrupt()).toBe(true);
+    expect(Atomics.load(sharedBuf!, 0)).toBe(PYODIDE_SIGINT);
+    expect(terminated).not.toHaveBeenCalled();
+
+    // Starting executeRequest clears the stale 2 back to 0 before entering Python.
+    const execPromise = kernel.executeRequest({
+      code: 'while True: pass',
+      silent: false,
+      store_history: true,
+      allow_stdin: true,
+      stop_on_error: true,
+    });
+    await vi.waitFor(() => expect(finishExecute).toBeDefined());
+    expect(bufferAtExecuteStart).toBe(0);
+
+    // Signaling interrupt mid-execution writes 2 without terminating the Worker.
+    expect(kernel.interrupt()).toBe(true);
+    expect(Atomics.load(sharedBuf!, 0)).toBe(PYODIDE_SIGINT);
+    expect(terminated).not.toHaveBeenCalled();
+
+    // An incoming input_reply while executing does not clobber the pending interrupt.
+    const inputReplyMsg = KernelMessage.createMessage({
+      channel: 'stdin',
+      msgType: 'input_reply',
+      session: 's1',
+      content: { status: 'ok', value: 'ignored' },
+    });
+    await kernel.handleMessage(inputReplyMsg);
+    expect(Atomics.load(sharedBuf!, 0)).toBe(PYODIDE_SIGINT);
+
+    // Completing executeRequest clears the buffer back to 0 in `finally`.
+    finishExecute!();
+    const reply = await execPromise;
+    expect(reply.status).toBe('error');
+    expect(Atomics.load(sharedBuf!, 0)).toBe(0);
+
+    // Even if a late interrupt fires while idle, a subsequent non-stdin request clears it.
+    expect(kernel.interrupt()).toBe(true);
+    expect(Atomics.load(sharedBuf!, 0)).toBe(PYODIDE_SIGINT);
+    const completeMsg = KernelMessage.createMessage({
+      channel: 'shell',
+      msgType: 'complete_request',
+      session: 's1',
+      content: { code: 'x', cursor_pos: 1 },
+    });
+    await kernel.handleMessage(completeMsg);
+    expect(Atomics.load(sharedBuf!, 0)).toBe(0);
+
+    // Disposing zeroes the buffer, clears references, and terminates the Worker.
+    expect(kernel.interrupt()).toBe(true);
+    expect(Atomics.load(sharedBuf!, 0)).toBe(PYODIDE_SIGINT);
+    kernel.dispose();
+    expect(Atomics.load(sharedBuf!, 0)).toBe(0);
+    expect(kernel.canInterruptInPlace).toBe(false);
+    expect(kernel.interruptBuffer).toBeUndefined();
+    expect(kernel.interrupt()).toBe(false);
+    expect(terminated).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns empty stdin immediately without emitting input_request when interrupt() precedes processStdinRequest (#295)', async () => {
+    let channel = '';
+    let dispatchFromWorker: ((event: MessageEvent) => void) | undefined;
+    const pendingResults = new Map<number, string>();
+    const sentMessages: KernelMessage.IMessage[] = [];
+
+    class StdinRaceWorker extends EventTarget {
+      constructor() {
+        super();
+        dispatchFromWorker = event => {
+          this.dispatchEvent(event);
+        };
+      }
+      postMessage(data: unknown) {
+        const call = parseCoincidentPost(data);
+        if (!call) return;
+        channel = call.channel;
+        const { id, sb, action, args } = call;
+        if (!action) {
+          const payload = pendingResults.get(id) ?? '';
+          pendingResults.delete(id);
+          queueMicrotask(() => writeCoincidentPhase2(sb, payload));
+          return;
+        }
+        if (action === 'initialize') {
+          queueMicrotask(() => replyCoincident(sb, pendingResults, id));
+        } else if (action === 'execute' && isPackagePolicyCall(args?.[1])) {
+          queueMicrotask(() =>
+            replyCoincident(sb, pendingResults, id, { status: 'ok', execution_count: 1 }),
+          );
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', StdinRaceWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const kernel = createPyodideKernel({
+      id: 'k-py-stdin-race',
+      name: 'python',
+      location: '',
+      sendMessage: msg => sentMessages.push(msg),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: true,
+    });
+
+    try {
+      await kernel.ready;
+
+      // Interrupt arrives BEFORE the worker's `processStdinRequest` RPC hits the main thread.
+      expect(kernel.interrupt()).toBe(true);
+      expect(Atomics.load(kernel.interruptBuffer!, 0)).toBe(PYODIDE_SIGINT);
+
+      const sb = new Int32Array(new SharedArrayBuffer(8));
+      dispatchFromWorker!(
+        new MessageEvent('message', {
+          data: {
+            [channel]: [99, sb, 'processStdinRequest', [{ prompt: 'Wait: ', password: false }]],
+          },
+        }),
+      );
+
+      // Main thread immediately unlocks `sb` with `""` and emits NO orphaned `input_request`.
+      await vi.waitFor(() => expect(Atomics.load(sb, 0)).toBe(1));
+      expect(sentMessages.filter(m => m.header.msg_type === 'input_request')).toHaveLength(0);
+      const len = Atomics.load(sb, 1);
+      expect(len).toBe(2); // JSON.stringify("") === '""'
+      const sb2 = new Int32Array(new SharedArrayBuffer(len * 2 + ((len * 2) % 4)));
+      dispatchFromWorker!(new MessageEvent('message', { data: { [channel]: [99, sb2] } }));
+      await vi.waitFor(() => expect(Atomics.load(sb2, 0)).not.toBe(0));
+      const decoded = new TextDecoder('utf-16').decode(new Uint16Array(sb2.buffer).slice(0, len));
+      expect(JSON.parse(decoded)).toBe('');
+    } finally {
+      kernel.dispose();
+    }
+  });
+
+  it('interrupts an isolated Pyodide kernel in place through CdpAwareKernelClient without restarting (#295)', async () => {
+    const { createLiteParts } = await import('./lite');
+    const created: Array<{ terminated: ReturnType<typeof vi.fn<() => void>>; buf?: Int32Array }> =
+      [];
+    const pendingResults = new Map<number, string>();
+
+    class FakeIsolatedWorker extends EventTarget {
+      entry: { terminated: ReturnType<typeof vi.fn<() => void>>; buf?: Int32Array };
+      constructor() {
+        super();
+        this.entry = { terminated: vi.fn<() => void>() };
+        created.push(this.entry);
+      }
+      postMessage(data: unknown) {
+        const call = parseCoincidentPost(data);
+        if (!call) return;
+        const { id, sb, action, args } = call;
+        if (!action) {
+          const payload = pendingResults.get(id) ?? '';
+          pendingResults.delete(id);
+          queueMicrotask(() => writeCoincidentPhase2(sb, payload));
+          return;
+        }
+        if (action === 'initialize') {
+          this.entry.buf = (args?.[0] as { interruptBuffer?: Int32Array } | undefined)
+            ?.interruptBuffer;
+          queueMicrotask(() => replyCoincident(sb, pendingResults, id));
+        } else if (action === 'execute' && isPackagePolicyCall(args?.[1])) {
+          queueMicrotask(() =>
+            replyCoincident(sb, pendingResults, id, { status: 'ok', execution_count: 1 }),
+          );
+        }
+      }
+      terminate() {
+        this.entry.terminated();
+      }
+    }
+
+    vi.stubGlobal('Worker', FakeIsolatedWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const parts = await createLiteParts();
+    try {
+      const model = await parts.kernelClient.startNew({ name: 'python', location: '' });
+      const kernel = (await parts.kernelClient.getModel(model.id)) as GanymedePyodideKernel;
+      await kernel.ready;
+      expect(created).toHaveLength(1);
+      expect(created[0]!.buf).toBeInstanceOf(Int32Array);
+
+      await parts.kernelClient.interrupt(model.id);
+
+      // Same Worker stays alive; SIGINT (2) was written into the shared buffer.
+      expect(created).toHaveLength(1);
+      expect(created[0]!.terminated).not.toHaveBeenCalled();
+      expect(Atomics.load(created[0]!.buf!, 0)).toBe(PYODIDE_SIGINT);
+    } finally {
+      parts.dispose();
+    }
+  });
+
+  it('survives fast coincident worker replies that mutate SharedArrayBuffer before Atomics.waitAsync (#295)', async () => {
+    const pendingResults = new Map<number, string>();
+
+    class InstantReplyWorker extends EventTarget {
+      postMessage(data: unknown) {
+        const call = parseCoincidentPost(data);
+        if (!call) return;
+        const { id, sb, action } = call;
+        // Mutate `sb` synchronously BEFORE coincident enters `Atomics.waitAsync`,
+        // forcing `{ async: false, value: 'not-equal' }` in both RPC phases.
+        if (!action) {
+          const payload = pendingResults.get(id) ?? '';
+          pendingResults.delete(id);
+          writeCoincidentPhase2(sb, payload);
+          return;
+        }
+        if (action === 'initialize') {
+          replyCoincident(sb, pendingResults, id);
+          return;
+        }
+        if (action === 'execute') {
+          replyCoincident(sb, pendingResults, id, { status: 'ok', payload: [] });
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', InstantReplyWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const kernel = createPyodideKernel({
+      id: 'k-py-fast',
+      name: 'python',
+      location: '',
+      sendMessage: vi.fn(),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: true,
+    });
+    try {
+      await kernel.ready;
+      const reply = await kernel.executeRequest({
+        code: '1 + 1',
+        silent: false,
+        store_history: true,
+        allow_stdin: true,
+        stop_on_error: true,
+      });
+      expect(reply.status).toBe('ok');
+    } finally {
+      kernel.dispose();
+    }
+  });
+
+  it('falls back to restarting the Pyodide kernel and delivers status: restarting before restart() when interrupting an actively executing cell (#295)', async () => {
+    const { createLiteServices } = await import('./lite');
+    const created: Array<{ terminated: ReturnType<typeof vi.fn<() => void>> }> = [];
+    const events: string[] = [];
+
+    class FakeUnisolatedWorker extends EventTarget {
+      entry: { terminated: ReturnType<typeof vi.fn<() => void>> };
+      constructor() {
+        super();
+        this.entry = { terminated: vi.fn<() => void>() };
+        created.push(this.entry);
+      }
+      postMessage(data: unknown) {
+        const msg = data as ComlinkApplyMsg | null;
+        if (msg?.type === 'APPLY' && msg.id && msg.path?.[0] === 'initialize') {
+          const id = msg.id;
+          queueMicrotask(() => {
+            this.dispatchEvent(
+              new MessageEvent('message', { data: { id, type: 'RAW', value: undefined } }),
+            );
+          });
+        } else if (msg?.type === 'APPLY' && msg.id && msg.path?.[0] === 'execute') {
+          const id = msg.id;
+          // Answer only `#1036`'s package-policy setup; hang user `execute_request`
+          // to mirror a running `while True: pass` cell.
+          if (isPackagePolicyCall(msg.argumentList?.[1]?.value)) {
+            queueMicrotask(() => {
+              this.dispatchEvent(
+                new MessageEvent('message', {
+                  data: { id, type: 'RAW', value: { status: 'ok', execution_count: 1 } },
+                }),
+              );
+            });
+          } else {
+            events.push('execute:started');
+          }
+        }
+      }
+      terminate() {
+        this.entry.terminated();
+      }
+    }
+
+    vi.stubGlobal('Worker', FakeUnisolatedWorker);
+    vi.stubGlobal('crossOriginIsolated', false);
+
+    const services = await createLiteServices();
+    try {
+      const conn = await services.kernels.startNew({ name: 'python' });
+      await conn.info;
+      expect(created).toHaveLength(1);
+
+      const received: KernelMessage.IMessage[] = [];
+      let sawDisconnected = false;
+      conn.anyMessage.connect((_, { msg, direction }) => {
+        if (direction !== 'recv') return;
+        received.push(msg);
+        if (
+          msg.channel === 'iopub' &&
+          msg.header.msg_type === 'status' &&
+          (msg.content as { execution_state?: string; reason?: string }).execution_state ===
+            'restarting' &&
+          (msg.content as { execution_state?: string; reason?: string }).reason ===
+            UNISOLATED_INTERRUPT_REASON
+        ) {
+          events.push('status:restarting');
+        }
+      });
+      conn.connectionStatusChanged.connect((_, status) => {
+        if (status === 'disconnected') sawDisconnected = true;
+      });
+      conn.statusChanged.connect((_, status) => {
+        if (status === 'autorestarting') events.push('status:autorestarting');
+      });
+
+      // Start an actively executing cell that never finishes on its own.
+      const future = conn.requestExecute({ code: 'while True: pass' });
+      future.done.catch(() => {});
+      await vi.waitFor(() => expect(events).toContain('execute:started'));
+
+      // Concurrent interrupts while restarting deduplicate to one restart.
+      await Promise.all([conn.interrupt(), conn.interrupt()]);
+      events.push('restart:complete');
+
+      // Old Worker was terminated and a fresh Worker was spawned for the same kernel id.
+      expect(created).toHaveLength(2);
+      expect(created[0]!.terminated).toHaveBeenCalled();
+      expect(created[1]!.terminated).not.toHaveBeenCalled();
+
+      // Client received `status: restarting` with `parent_header: {}` and processed
+      // `autorestarting` (clearing the active future) BEFORE restart() finished.
+      const restartMsg = received.find(
+        m =>
+          m.channel === 'iopub' &&
+          m.header.msg_type === 'status' &&
+          (m.content as { execution_state?: string; reason?: string }).execution_state ===
+            'restarting' &&
+          (m.content as { execution_state?: string; reason?: string }).reason ===
+            UNISOLATED_INTERRUPT_REASON,
+      );
+      expect(restartMsg).toBeDefined();
+      expect(restartMsg!.parent_header).toEqual({});
+      expect(events.indexOf('status:restarting')).toBeLessThan(
+        events.indexOf('status:autorestarting'),
+      );
+      expect(events.indexOf('status:autorestarting')).toBeLessThan(
+        events.indexOf('restart:complete'),
+      );
+      expect(future.isDisposed).toBe(true);
+      expect(sawDisconnected).toBe(false);
+
+      // Connection reconnects cleanly to the restarted kernel.
+      await vi.waitFor(() => expect(conn.connectionStatus).toBe('connected'));
+    } finally {
+      services.dispose();
+    }
+  });
+
+  it('falls back to a connected client session when kernel.parentHeader.session is stale (#295)', async () => {
+    const { createLiteServices } = await import('./lite');
+
+    class FakeUnisolatedWorker extends EventTarget {
+      postMessage(data: unknown) {
+        const msg = data as ComlinkApplyMsg | null;
+        if (msg?.type === 'APPLY' && msg.id && msg.path?.[0] === 'initialize') {
+          const id = msg.id;
+          queueMicrotask(() => {
+            this.dispatchEvent(
+              new MessageEvent('message', { data: { id, type: 'RAW', value: undefined } }),
+            );
+          });
+        } else if (msg?.type === 'APPLY' && msg.id && msg.path?.[0] === 'execute') {
+          const id = msg.id;
+          queueMicrotask(() => {
+            this.dispatchEvent(
+              new MessageEvent('message', {
+                data: { id, type: 'RAW', value: { status: 'ok', execution_count: 1 } },
+              }),
+            );
+          });
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', FakeUnisolatedWorker);
+    vi.stubGlobal('crossOriginIsolated', false);
+
+    const services = await createLiteServices();
+    try {
+      // Client A runs a cell so `kernel.parentHeader.session` records Client A's id.
+      const connA = await services.kernels.startNew({ name: 'python' });
+      await connA.info;
+      await connA.requestExecute({ code: 'x = 1' }).done;
+
+      // Client B joins the same kernel, then Client A disconnects so its session is stale.
+      const connB = services.kernels.connectTo({ model: connA.model });
+      await connB.info;
+      connA.dispose();
+      // Let mock-socket close propagate and remove Client A from `_clients` / `_kernelClients`.
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      const receivedByB: KernelMessage.IMessage[] = [];
+      connB.anyMessage.connect((_, { msg, direction }) => {
+        if (direction === 'recv') receivedByB.push(msg);
+      });
+
+      await connB.interrupt();
+
+      // Client B still receives the unisolated restart status broadcast.
+      expect(
+        receivedByB.some(
+          m =>
+            m.channel === 'iopub' &&
+            m.header.msg_type === 'status' &&
+            (m.content as { execution_state?: string; reason?: string }).execution_state ===
+              'restarting' &&
+            (m.content as { execution_state?: string; reason?: string }).reason ===
+              UNISOLATED_INTERRUPT_REASON,
+        ),
+      ).toBe(true);
+      await vi.waitFor(() => expect(connB.connectionStatus).toBe('connected'));
+    } finally {
+      services.dispose();
+    }
+  });
+
+  it('does not resurrect a non-isolated Pyodide kernel disposed mid-interrupt (#295)', async () => {
+    const { createLiteParts } = await import('./lite');
+    const created: Array<{ terminated: ReturnType<typeof vi.fn<() => void>> }> = [];
+
+    class FakeWorker extends EventTarget {
+      entry: { terminated: ReturnType<typeof vi.fn<() => void>> };
+      constructor() {
+        super();
+        this.entry = { terminated: vi.fn<() => void>() };
+        created.push(this.entry);
+      }
+      postMessage() {}
+      terminate() {
+        this.entry.terminated();
+      }
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('crossOriginIsolated', false);
+
+    const parts = await createLiteParts();
+    const model = await parts.kernelClient.startNew({ name: 'python', location: '' });
+    expect(created).toHaveLength(1);
+
+    const interruptPromise = parts.kernelClient.interrupt(model.id);
+    // Dispose immediately while interrupt is yielding before restart().
+    parts.dispose();
+    await interruptPromise;
+
+    expect(created).toHaveLength(1);
+    expect(parts.hasKernel(model.id)).toBe(false);
   });
 
   it('terminates running Pyodide kernel Workers when createLiteParts is disposed', async () => {

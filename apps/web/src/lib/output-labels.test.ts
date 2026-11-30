@@ -113,7 +113,12 @@ describe('labelFor', () => {
       summary: 'Interrupted: Execution interrupted',
     });
     expect(isInterrupt('KeyboardInterrupt')).toBe(true);
+    expect(isInterrupt("<class 'KeyboardInterrupt'>")).toBe(true);
     expect(isInterrupt('Interrupted')).toBe(true);
+    expect(labelFor({ ...error, ename: "<class 'KeyboardInterrupt'>", evalue: '' })).toMatchObject({
+      label: 'Execution stopped',
+      kind: 'stopped',
+    });
     expect(isInterrupt('ValueError')).toBe(false);
     expect(isInterrupt(undefined)).toBe(false);
   });

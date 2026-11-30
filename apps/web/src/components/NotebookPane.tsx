@@ -91,7 +91,11 @@ import {
   stateReset,
   unreachable,
 } from '../lib/problems';
-import { interruptResetState, lostKernelState } from '../lib/state-reset';
+import {
+  interruptResetState,
+  lostKernelState,
+  unisolatedInterruptRestart,
+} from '../lib/state-reset';
 import { type RunStatus, attachRunStatus } from '../lib/run-status';
 import { ProblemNotice } from './ProblemNotice';
 import { RecoveryBanner } from './RecoveryBanner';
@@ -1324,20 +1328,28 @@ export function NotebookPane({
      */
     let waiting = false;
     let sawDown = false;
-    let lostRestart = false;
+    let restartNoticeKind: 'kernel-lost' | 'state-reset' | undefined;
     const watchVersion = (kernel: Kernel.IKernelConnection) => {
       const onMessage = (_: unknown, { msg, direction }: Kernel.IAnyMessageArgs) => {
         if (direction !== 'recv' || kernel.isDisposed) return;
         const lostState = lostKernelState(msg);
         if (lostState === 'restarting') {
           if (!waiting && kernel.status !== 'restarting' && kernel.status !== 'autorestarting') {
-            lostRestart = true;
+            restartNoticeKind = 'kernel-lost';
           }
           setNotice(kernelLost(), () => void restartRunAll.current?.());
           return;
         }
         if (lostState === 'dead') {
           endedLost.add(kernel);
+          return;
+        }
+        if (unisolatedInterruptRestart(msg)) {
+          if (!waiting && kernel.status !== 'restarting' && kernel.status !== 'autorestarting') {
+            restartNoticeKind = 'state-reset';
+          }
+          runStatus.clear();
+          setNotice(stateReset(false, 'unisolated'), () => void restartRunAll.current?.());
           return;
         }
         if (waiting) return;
@@ -1397,14 +1409,14 @@ export function NotebookPane({
       if (!kernel || kernel.isDisposed || kernel.status === 'dead') {
         unwatch();
         // Shut down or gone: there is no reset state to restore.
-        lostRestart = false;
+        restartNoticeKind = undefined;
         clearNotice('state-reset', 'kernel-lost');
         versionOf = null;
         setKernelVersion(undefined);
       } else if (versionOf !== kernel) {
         unwatch();
         // Another kernel: an earlier one's reset isn't this one's.
-        lostRestart = false;
+        restartNoticeKind = undefined;
         clearNotice('state-reset', 'kernel-lost');
         versionOf = kernel;
         replied = false;
@@ -1421,14 +1433,17 @@ export function NotebookPane({
           () => {},
         );
       } else if (restartingNow && !waiting) {
-        // A restart clears the state anyway, unless the server just
-        // restarted it after the system ended it (`lost`).
-        if (lostRestart) {
-          lostRestart = false;
+        // A restart clears the state anyway, unless it just happened because
+        // the system ended the kernel (`lost`) or an unisolated interrupt
+        // fell back to restarting it (#469, #295).
+        if (restartNoticeKind === 'kernel-lost') {
           clearNotice('state-reset');
+        } else if (restartNoticeKind === 'state-reset') {
+          clearNotice('kernel-lost');
         } else {
           clearNotice('state-reset', 'kernel-lost');
         }
+        restartNoticeKind = undefined;
         waiting = true;
         sawDown = false;
         setKernelVersion(undefined);
@@ -2957,7 +2972,7 @@ export function NotebookPane({
           problem={
             // The journal runs no cells: the notice says where Restart & Run All is.
             journal && notice.problem.kind === 'state-reset'
-              ? stateReset(true)
+              ? stateReset(true, notice.problem.reason)
               : journal && notice.problem.kind === 'kernel-lost'
                 ? kernelLost(true)
                 : notice.problem

@@ -519,6 +519,131 @@ export function buildPyodidePlan(): PyodidePlan {
   };
 }
 
+const COINCIDENT_BRIDGE_RE = /\/node_modules\/coincident\/esm\/bridge\.js(?:\?.*)?$/;
+const COINCIDENT_INDEX_RE = /\/node_modules\/coincident\/esm\/index\.js(?:\?.*)?$/;
+const COINCIDENT_WORKER_RE =
+  /\/node_modules\/@jupyterlite\/pyodide-kernel\/lib\/coincident\.worker\.js(?:\?.*)?$/;
+
+const COINCIDENT_ATOMICS_LINE = 'let {notify, wait, waitAsync} = Atomics;';
+const COINCIDENT_INDEX_PHASE2 = `                // unlock the wait lock later on
+                sb[0] = 1;
+              }
+              // no action means: get results out of the well known \`id\`
+              // wait lock automatically unlocked here as no \`0\` value would
+              // possibly ever land at index \`0\`
+              else {
+                const result = results.get(id);
+                results.delete(id);
+                // populate the SharedArrayBuffer with utf-16 chars code
+                for (let ui16a = new Uint16Array(sb.buffer), i = 0; i < result.length; i++)
+                  ui16a[i] = result.charCodeAt(i);
+              }`;
+const COINCIDENT_WORKER_PHASE2 =
+  'S[0]=1}else{let W=O.get(b);O.delete(b);for(let J=new Pe(S.buffer),d=0;d<W.length;d++)J[d]=W.charCodeAt(d)}';
+
+/**
+ * Patches `coincident@1.2.3`'s `bridge.js` so `waitAsync` always returns a
+ * `{ async: true, value: Promise }` object even when the Worker publishes the
+ * result before the main thread enters `Atomics.waitAsync` (which otherwise
+ * returns `{ async: false, value: 'not-equal' }` and crashes
+ * `coincident`'s `waitFor(...).value.then(...)`, #295).
+ */
+export function patchCoincidentBridge(code: string): string {
+  if (!code.includes(COINCIDENT_ATOMICS_LINE)) {
+    throw new Error('Unexpected coincident/esm/bridge.js format: Atomics destructuring not found');
+  }
+  return code.replace(
+    COINCIDENT_ATOMICS_LINE,
+    `${COINCIDENT_ATOMICS_LINE}
+if (waitAsync) {
+  const _nativeWaitAsync = waitAsync;
+  waitAsync = (buffer, index, value, timeout) => {
+    const res = _nativeWaitAsync(buffer, index, value, timeout);
+    return res.async ? res : { async: true, value: Promise.resolve(res.value) };
+  };
+}`,
+  );
+}
+
+/**
+ * Patches `coincident@1.2.3`'s main-thread `index.js` writer so phase 2 writes
+ * UTF-16 characters past `sb[0]` first and publishes `sb[0]` last with
+ * `Atomics.store` (release semantics), preventing a concurrent Worker
+ * `Atomics.wait(sb, 0, 0)` from waking mid-loop and reading zeroed tail bytes.
+ */
+export function patchCoincidentIndex(code: string): string {
+  if (!code.includes(COINCIDENT_INDEX_PHASE2)) {
+    throw new Error('Unexpected coincident/esm/index.js format: phase-2 writer not found');
+  }
+  return code.replace(
+    COINCIDENT_INDEX_PHASE2,
+    `                // unlock the wait lock later on with release semantics
+                if (typeof SharedArrayBuffer === 'function' && sb.buffer instanceof SharedArrayBuffer) {
+                  Atomics.store(sb, 0, 1);
+                } else {
+                  sb[0] = 1;
+                }
+              }
+              else {
+                const result = results.get(id);
+                results.delete(id);
+                // Write chars past sb[0] first, then publish sb[0] atomically
+                // so a concurrent Atomics.wait/waitAsync cannot observe torn zeros.
+                const ui16a = new Uint16Array(sb.buffer);
+                for (let i = 2; i < result.length; i++) ui16a[i] = result.charCodeAt(i);
+                const head = new Uint16Array(2);
+                if (result.length > 0) head[0] = result.charCodeAt(0);
+                if (result.length > 1) head[1] = result.charCodeAt(1);
+                const firstWord = new Int32Array(head.buffer)[0];
+                if (typeof SharedArrayBuffer === 'function' && sb.buffer instanceof SharedArrayBuffer) {
+                  Atomics.store(sb, 0, firstWord);
+                } else {
+                  sb[0] = firstWord;
+                }
+              }`,
+  );
+}
+
+/**
+ * Patches `@jupyterlite/pyodide-kernel`'s bundled `coincident.worker.js`
+ * writer with the same write-tail-first + atomic-publish fix so large Python
+ * replies (e.g. tracebacks) cannot be read mid-copy by the main thread's
+ * `Atomics.waitAsync` (#295).
+ */
+export function patchCoincidentWorker(code: string): string {
+  if (!code.includes(COINCIDENT_WORKER_PHASE2)) {
+    throw new Error('Unexpected coincident.worker.js format: phase-2 writer not found');
+  }
+  return code.replace(
+    COINCIDENT_WORKER_PHASE2,
+    'if(typeof SharedArrayBuffer==="function"&&S.buffer instanceof SharedArrayBuffer)Atomics.store(S,0,1);else S[0]=1}else{let W=O.get(b);O.delete(b);let J=new Pe(S.buffer);for(let d=2;d<W.length;d++)J[d]=W.charCodeAt(d);let H=new Pe(2);if(W.length>0)H[0]=W.charCodeAt(0);if(W.length>1)H[1]=W.charCodeAt(1);let V=new ve(H.buffer)[0];if(typeof SharedArrayBuffer==="function"&&S.buffer instanceof SharedArrayBuffer)Atomics.store(S,0,V);else S[0]=V}',
+  );
+}
+
+/**
+ * Vite plugin fixing `coincident@1.2.3`'s two SharedArrayBuffer races in both
+ * the main bundle and the bundled module worker (`worker.plugins`).
+ */
+export function coincidentPatch(): Plugin {
+  return {
+    name: 'ganymede-coincident-patch',
+    enforce: 'pre',
+    transform(code, id) {
+      const normalized = id.replace(/\\/g, '/');
+      if (COINCIDENT_BRIDGE_RE.test(normalized)) {
+        return { code: patchCoincidentBridge(code), map: null };
+      }
+      if (COINCIDENT_INDEX_RE.test(normalized)) {
+        return { code: patchCoincidentIndex(code), map: null };
+      }
+      if (COINCIDENT_WORKER_RE.test(normalized)) {
+        return { code: patchCoincidentWorker(code), map: null };
+      }
+      return undefined;
+    },
+  };
+}
+
 export function pyodideAssets(): Plugin {
   let base = '/';
   let used = false;

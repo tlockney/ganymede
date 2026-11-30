@@ -117,6 +117,10 @@ export async function fulfillDuckdbCdn(
     await route.fulfill({
       status: 200,
       contentType: entry.contentType,
+      headers: {
+        'access-control-allow-origin': '*',
+        'cross-origin-resource-policy': 'cross-origin',
+      },
       body: readFileSync(join(DUCKDB_DIST, entry.file)),
     });
   });

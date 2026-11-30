@@ -55,6 +55,11 @@
    */
   const DRIVE_TIMEOUT_MS = 30_000;
 
+  const RESPONSE_HEADERS = {
+    'Content-Type': 'application/json',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  };
+
   /** Hand the request to the page that started the kernel; wait for its answer. */
   async function relay(request, url) {
     const message = await request.json();
@@ -70,7 +75,7 @@
         if (data.browsingContextId !== message.browsingContextId || data.requestId !== requestId) {
           return;
         }
-        resolve(new Response(JSON.stringify(data.response)));
+        resolve(new Response(JSON.stringify(data.response), { headers: RESPONSE_HEADERS }));
       };
       channel.addEventListener('message', onMessage);
       if (url.pathname.endsWith('/api/drive')) {
@@ -78,7 +83,7 @@
         // does when a request fails, so the Worker isn't blocked for good.
         timer = setTimeout(() => {
           console.warn(`No answer to ${url.pathname} in ${DRIVE_TIMEOUT_MS} ms`);
-          resolve(new Response('null'));
+          resolve(new Response('null', { headers: RESPONSE_HEADERS }));
         }, DRIVE_TIMEOUT_MS);
       }
     });

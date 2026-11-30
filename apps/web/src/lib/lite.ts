@@ -2,6 +2,7 @@ import {
   ContentsManager,
   Event,
   KernelManager,
+  KernelMessage,
   KernelSpecManager,
   ServerConnection,
   ServiceManager,
@@ -21,8 +22,9 @@ import localforage from 'localforage';
 import { WebSocket } from 'mock-socket';
 import { CDP_KERNEL_SPEC, CdpBrowserKernel } from './cdp-kernel';
 import { ServiceWorkerBridge } from './lite-sw';
-import { createPyodideKernel, PYODIDE_KERNEL_SPEC } from './pyodide-kernel';
+import { createPyodideKernel, GanymedePyodideKernel, PYODIDE_KERNEL_SPEC } from './pyodide-kernel';
 import { loadPyodideSettings } from './pyodide-settings';
+import { UNISOLATED_INTERRUPT_REASON } from './state-reset';
 
 /**
  * JupyterLite's in-page server, assembled by hand.
@@ -134,6 +136,7 @@ export async function createLiteParts(
     create: async options => new CdpBrowserKernel(options),
   });
   let disposed = false;
+  let swTimedOut = false;
   const disposeController = new AbortController();
 
   kernelSpecs.register({
@@ -142,10 +145,19 @@ export async function createLiteParts(
       if (disposed) throw new Error('Lite backend has been disposed');
       // Wait briefly for the service worker to claim this page before spawning
       // the Pyodide Worker so synchronous DriveFS and stdin XHRs are intercepted.
+      // Once a wait has timed out with no controller (e.g. service workers
+      // blocked), don't stall subsequent restarts for another 5 s.
       const mountDrive =
         typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated
           ? true
-          : await waitForServiceWorker(bridge, 5_000, disposeController.signal);
+          : typeof navigator !== 'undefined' && navigator.serviceWorker?.controller
+            ? true
+            : swTimedOut
+              ? false
+              : await waitForServiceWorker(bridge, 5_000, disposeController.signal).then(ok => {
+                  if (!ok && !disposeController.signal.aborted) swTimedOut = true;
+                  return ok;
+                });
       if (disposed) throw new Error('Lite backend has been disposed');
       return createPyodideKernel({
         ...options,
@@ -178,6 +190,20 @@ export async function createLiteParts(
 /** LiteKernelClient's private map of running kernels, by id. */
 function runningKernels(client: LiteKernelClient): Map<string, unknown> {
   return (client as unknown as { _kernels: Map<string, unknown> })._kernels;
+}
+
+/** LiteKernelClient's private map of kernel message emitters, by id. */
+function kernelSends(client: LiteKernelClient): Map<string, (msg: KernelMessage.IMessage) => void> {
+  return (
+    client as unknown as {
+      _kernelSends: Map<string, (msg: KernelMessage.IMessage) => void>;
+    }
+  )._kernelSends;
+}
+
+/** LiteKernelClient's private map of connected client session ids, by kernel id. */
+function kernelClients(client: LiteKernelClient): Map<string, Set<string>> {
+  return (client as unknown as { _kernelClients: Map<string, Set<string>> })._kernelClients;
 }
 
 /**
@@ -234,13 +260,73 @@ async function browserContents(serverSettings: ServerConnection.ISettings) {
 
 /**
  * JupyterLite interrupts a kernel by cancelling its own message queue,
- * which cdp-kernel's kernel doesn't use: it gets an `interrupt_request`.
+ * which neither cdp-kernel nor running Python in Pyodide stops:
+ * - cdp-kernel gets an `interrupt_request` on its control channel.
+ * - Pyodide gets `SIGINT` (2) via `SharedArrayBuffer` when cross-origin
+ *   isolated, or falls back to restarting the kernel with a `status` notice
+ *   explaining why when the page isn't isolated (#295).
  */
 class CdpAwareKernelClient extends LiteKernelClient {
+  private _interruptRestarting = new Set<string>();
+
   async interrupt(kernelId: string): Promise<void> {
     const kernel = runningKernels(this).get(kernelId);
     if (kernel instanceof CdpBrowserKernel) {
       kernel.interrupt();
+      return;
+    }
+    if (kernel instanceof GanymedePyodideKernel) {
+      if (kernel.isDisposed) return;
+      if (kernel.interrupt()) return;
+      if (this.isRestarting(kernelId) || this._interruptRestarting.has(kernelId)) return;
+      this._interruptRestarting.add(kernelId);
+      try {
+        // Stop the runaway Worker right away so it cannot keep flooding output.
+        kernel.terminateWorker();
+        // Tell connected clients that interrupting Python requires a restart
+        // because the page isn't cross-origin isolated. `DefaultKernelConnection`
+        // responds to `execution_state: 'restarting'` by clearing in-flight
+        // futures, detaching the old socket's `onclose`, and reconnecting.
+        const send = kernelSends(this).get(kernelId);
+        // LiteKernelClient.sendMessage validates `header.session` against
+        // `_clients` before broadcasting on iopub. Verify `parentHeader.session`
+        // is still connected so a rejoined client isn't dropped after an earlier
+        // client disconnected, and emit `parentHeader: {}` so the kernel-wide
+        // status doesn't detour through an active cell's `future.handleMsg`.
+        const clients = kernelClients(this).get(kernelId);
+        const parentSession = kernel.parentHeader?.session;
+        const session =
+          parentSession && clients?.has(parentSession)
+            ? parentSession
+            : clients?.values().next().value;
+        if (send && session) {
+          send(
+            KernelMessage.createMessage({
+              channel: 'iopub',
+              msgType: 'status',
+              session,
+              parentHeader: {},
+              content: {
+                execution_state: 'restarting',
+                reason: UNISOLATED_INTERRUPT_REASON,
+              } as KernelMessage.IStatusMsg['content'],
+            }),
+          );
+        }
+        // Yield a macrotask so DefaultKernelConnection's async `_msgChain`
+        // (including any active `execute_request` future) processes the status
+        // message, calls `_clearKernelState()`, and detaches `_ws.onclose`
+        // before `kernel.dispose()` closes the old mock-socket server with code
+        // 1000. Scheduled synchronously before `_reconnect()` queues its own
+        // `setTimeout(this._createSocket, 0)` in microtasks, so `restart()`
+        // opens the replacement server before reconnect fires.
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        // Guard against shutdown or replacement while we yielded.
+        if (runningKernels(this).get(kernelId) !== kernel || kernel.isDisposed) return;
+        await this.restart(kernelId);
+      } finally {
+        this._interruptRestarting.delete(kernelId);
+      }
       return;
     }
     return super.interrupt(kernelId);
