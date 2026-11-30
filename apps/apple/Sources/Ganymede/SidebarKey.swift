@@ -111,21 +111,33 @@ struct SidebarTree {
     mutating func listed(
         _ entries: [FolderEntry], in folder: URL, keeping selection: FolderEntry?, root: URL
     ) -> FolderEntry? {
+        listed(entries, in: folder, keeping: selection, roots: [root])
+    }
+
+    /// Multi-root variant of `listed(_:in:keeping:root:)` (#465).
+    mutating func listed(
+        _ entries: [FolderEntry], in folder: URL, keeping selection: FolderEntry?, roots: Set<URL>
+    ) -> FolderEntry? {
         guard listings[folder] != entries else { return selection }
         record(entries, in: folder)
-        guard let selection, lists(selection, root: root) else { return nil }
+        guard let selection, lists(selection, roots: roots) else { return nil }
         return selection
     }
 
     /// The folder row holding `entry`, or nil for a row at the top (in
     /// `root`), one not listed, or one whose folder row is no longer listed.
     func parent(of entry: FolderEntry, root: URL) -> FolderEntry? {
-        // The root is never a parent, even if some listing had its row.
-        guard let folder = folders[entry], folder != root else { return nil }
+        parent(of: entry, roots: [root])
+    }
+
+    /// Multi-root variant of `parent(of:root:)` (#465).
+    func parent(of entry: FolderEntry, roots: Set<URL>) -> FolderEntry? {
+        // A root is never a parent, even if some listing had its row.
+        guard let folder = folders[entry], !roots.contains(folder) else { return nil }
         let parent = FolderEntry(url: folder, isDirectory: true)
         // Listed all the way up: a folder a reload dropped may still be
         // recorded as holding its rows.
-        return lists(parent, root: root) ? parent : nil
+        return lists(parent, roots: roots) ? parent : nil
     }
 
     /// Whether `entry` is still listed under `root`: its folder, and each
@@ -133,10 +145,15 @@ struct SidebarTree {
     /// dropped (a file deleted outside the app), or one inside a folder a
     /// reload dropped, is not.
     func lists(_ entry: FolderEntry, root: URL) -> Bool {
+        lists(entry, roots: [root])
+    }
+
+    /// Multi-root variant of `lists(_:root:)` (#465).
+    func lists(_ entry: FolderEntry, roots: Set<URL>) -> Bool {
         var current = entry
         var seen: Set<URL> = []
         while let folder = folders[current] {
-            if folder == root { return true }
+            if roots.contains(folder) { return true }
             // Never round a loop, however the URLs came to make one.
             guard seen.insert(folder).inserted else { return false }
             current = FolderEntry(url: folder, isDirectory: true)

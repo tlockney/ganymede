@@ -8,6 +8,8 @@ import {
   MOUNTS_EVENT_SCHEMA,
   type Mount,
   type MountEvent,
+  applyMountEvent,
+  diffMounts,
   fetchMounts,
   isValidMountName,
   mountsSettings,
@@ -346,6 +348,68 @@ describe('openMountEventsSocket', () => {
     });
     expect(() => openMountEventsSocket(settings, vi.fn())()).not.toThrow();
   });
+
+  it('retries initial handshake failures when retryInitial is set, calls onReconnect, and ignores stale socket close', () => {
+    vi.useFakeTimers();
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      WebSocket: FakeSocket as unknown as typeof WebSocket,
+    });
+    const onReconnect = vi.fn();
+    const dispose = openMountEventsSocket(settings, vi.fn(), onReconnect, globalThis, {
+      retryInitial: true,
+    });
+    expect(FakeSocket.instances).toHaveLength(1);
+    const first = FakeSocket.instances[0]!;
+    const staleFirstClose = first.onclose!;
+    // Transient initial handshake failure before open still schedules retry.
+    first.close();
+    vi.advanceTimersByTime(1_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    const second = FakeSocket.instances[1]!;
+    second.open();
+    expect(onReconnect).toHaveBeenCalledOnce();
+
+    // Delayed close callback from stale first socket must NOT detach second or spawn a third socket.
+    staleFirstClose();
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(second.onclose).not.toBeNull();
+
+    dispose();
+  });
+
+  it('calls onGiveUp when constructor throws or non-retrying socket fails before open', () => {
+    const onGiveUpThrow = vi.fn();
+    const throwing = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      WebSocket: class {
+        constructor() {
+          throw new Error('blocked');
+        }
+      } as unknown as typeof WebSocket,
+    });
+    openMountEventsSocket(throwing, vi.fn(), undefined, globalThis, {
+      retryInitial: true,
+      onGiveUp: onGiveUpThrow,
+    })();
+    expect(onGiveUpThrow).toHaveBeenCalledOnce();
+
+    const onGiveUpClosed = vi.fn();
+    const normal = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      WebSocket: FakeSocket as unknown as typeof WebSocket,
+    });
+    const dispose = openMountEventsSocket(normal, vi.fn(), undefined, globalThis, {
+      onGiveUp: onGiveUpClosed,
+    });
+    FakeSocket.instances[0]!.close();
+    expect(onGiveUpClosed).toHaveBeenCalledOnce();
+    dispose();
+  });
 });
 
 describe('useMounts', () => {
@@ -494,6 +558,82 @@ describe('useMounts', () => {
     expect(ws.closed).toBe(true);
   });
 
+  it('recovers fallback WebSocket in kernels: page mode after a transient initial handshake failure', async () => {
+    let list: Mount[] = [{ name: 'Ganymede', writable: true }];
+    let throwOnce = true;
+    class FlakySocket extends FakeSocket {
+      constructor(url: string) {
+        if (throwOnce) {
+          throwOnce = false;
+          throw new Error('transient blocked');
+        }
+        super(url);
+      }
+    }
+    const fake = fakeServices({ '': [] });
+    (fake.contents as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        wsUrl: 'ws://127.0.0.1:8888/',
+        WebSocket: FlakySocket as unknown as typeof WebSocket,
+        fetch: (async () => new Response(JSON.stringify(list), { status: 200 })) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services, {
+      kind: 'ganymede',
+      url: 'http://127.0.0.1:8888',
+      token: '',
+      kernels: 'page',
+    });
+
+    const seen: (Mount[] | null)[] = [];
+    const events: MountEvent[] = [];
+    const { unmount } = render(
+      createElement(Probe, {
+        backend,
+        onEvent: (e: MountEvent) => events.push(e),
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+    await waitFor(() => expect(seen.at(-1)).toEqual([{ name: 'Ganymede', writable: true }]));
+    // First constructor threw, clearing closeFallbackSocket so next load re-opens it.
+    expect(FakeSocket.instances).toHaveLength(0);
+
+    vi.useFakeTimers();
+    try {
+      act(() => window.dispatchEvent(new Event('focus')));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(FakeSocket.instances).toHaveLength(1);
+
+      // Initial WS closes before opening: retryInitial reconnects and reconciles.
+      list = [
+        { name: 'Ganymede', writable: true },
+        { name: 'Work', writable: true },
+      ];
+      act(() => FakeSocket.instances[0]!.close());
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(FakeSocket.instances).toHaveLength(2);
+      await act(async () => {
+        FakeSocket.instances[1]!.open();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(seen.at(-1)).toEqual([
+        { name: 'Ganymede', writable: true },
+        { name: 'Work', writable: true },
+      ]);
+      expect(events).toEqual([{ action: 'added', name: 'Work', writable: true }]);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    unmount();
+  });
+
   it('aborts in-flight fetch on backend switch and never leaks prior backend mounts', async () => {
     let resolveA!: (res: Response) => void;
     let signalA: AbortSignal | undefined;
@@ -638,5 +778,100 @@ describe('useMounts', () => {
 
     // Cleanup on unmount removes listeners cleanly.
     unmount();
+  });
+
+  it('emits synthetic removed/added events on resync after missed events and zero removals on transient errors', async () => {
+    let list: Mount[] = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ];
+    let mode: 'ok' | '500' | 'network' = 'ok';
+    let calls = 0;
+    const fake = fakeServices({ '': [] });
+    const stream = new Stream<unknown, unknown>({});
+    (fake.services as unknown as { events: { stream: typeof stream } }).events = { stream };
+    (fake.services as unknown as { serverSettings: ServerConnection.ISettings }).serverSettings =
+      ServerConnection.makeSettings({
+        baseUrl: 'http://127.0.0.1:8888/',
+        fetch: (async () => {
+          calls += 1;
+          if (mode === 'network') throw new TypeError('offline');
+          if (mode === '500') return new Response('err', { status: 500 });
+          return new Response(JSON.stringify(list), { status: 200 });
+        }) as typeof fetch,
+      });
+    const backend = fakeBackend(fake.services);
+    const seen: (Mount[] | null)[] = [];
+    const events: MountEvent[] = [];
+
+    const { unmount } = render(
+      createElement(Probe, {
+        backend,
+        onEvent: (e: MountEvent) => events.push(e),
+        onValue: (m: Mount[] | null) => seen.push(m),
+      }),
+    );
+    await waitFor(() => expect(seen.at(-1)).toHaveLength(2));
+    expect(events).toEqual([]);
+
+    // Transient 500 and network failure on resync emit ZERO synthetic removed events.
+    mode = '500';
+    act(() => window.dispatchEvent(new Event('online')));
+    await waitFor(() => expect(calls).toBe(2));
+    mode = 'network';
+    act(() => window.dispatchEvent(new Event('online')));
+    await waitFor(() => expect(calls).toBe(3));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(seen.at(-1)).toHaveLength(2);
+    expect(events).toEqual([]);
+
+    // Recovery after a missed removal emits a synthetic removed event and updates mounts.
+    mode = 'ok';
+    list = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: false },
+    ];
+    act(() => window.dispatchEvent(new Event('online')));
+    await waitFor(() =>
+      expect(seen.at(-1)).toEqual([
+        { name: 'Ganymede', writable: true },
+        { name: 'Work', writable: false },
+      ]),
+    );
+    expect(events).toEqual([
+      { action: 'removed', name: 'Notes', writable: true },
+      { action: 'added', name: 'Work', writable: false },
+    ]);
+
+    unmount();
+  });
+});
+
+describe('applyMountEvent and diffMounts', () => {
+  it('applies case-insensitive updates and computes added/removed/writability diffs', () => {
+    const start: Mount[] = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ];
+    expect(applyMountEvent(start, { action: 'removed', name: 'notes', writable: true })).toEqual([
+      { name: 'Ganymede', writable: true },
+    ]);
+    expect(applyMountEvent(start, { action: 'added', name: 'Work', writable: false })).toEqual([
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+      { name: 'Work', writable: false },
+    ]);
+    expect(
+      diffMounts(start, [
+        { name: 'Ganymede', writable: false },
+        { name: 'Work', writable: true },
+      ]),
+    ).toEqual([
+      { action: 'removed', name: 'Notes', writable: true },
+      { action: 'added', name: 'Ganymede', writable: false },
+      { action: 'added', name: 'Work', writable: true },
+    ]);
   });
 });

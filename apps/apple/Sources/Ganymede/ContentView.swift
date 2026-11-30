@@ -613,158 +613,185 @@ struct ContentView: View {
             tabController.ensureVariablesInspectionOnReload(wantsVariables: wantsVariables)
         }
         #else
+        // Broken into helper properties so SwiftUI's type checker checks each
+        // layer independently (same pattern as `macWindow` / `macPanelSync` above).
+        iOSPresentations
+        #endif
+    }
+
+    #if os(iOS)
+    /// The iPhone's navigation stack: folder list root with the notebook pushed
+    /// onto it (#209). The page lives in `phonePage` so it keeps running while
+    /// the list shows and the list can open notebooks in it.
+    private var iPhoneRoot: some View {
+        NavigationStack(path: $phonePath) {
+            sidebar(opened: { phonePath = [.notebook] })
+            .toolbar {
+                ToolbarItemGroup(placement: .navigationBarLeading) { appButtons }
+            }
+            .overlay {
+                // The server didn't start: said here, not only on
+                // the notebook screen.
+                if model.url == nil, model.error != nil {
+                    startProblem.background(Color(uiColor: .systemBackground))
+                }
+            }
+            // Keeps the page in the window while the list shows.
+            .background(ParkedPage(store: phonePage).frame(width: 1, height: 1))
+            .onAppear { phonePage.park() }
+            .navigationDestination(for: PhoneScreen.self) { _ in notebook }
+        }
+        // Another place is another page, and another list (#758).
+        .id(place)
+        .task { model.startIfNeeded() }
+        // Each start too: a quick restart can bring the same URL
+        // back without `url` being seen to go nil (#640).
+        .task(id: "\(model.serverStart) \(page?.absoluteString ?? "") \(place.mountPath)") {
+            if let url = page {
+                phonePage.load(url, page: pageModel, pageRoot: pageRoot, onOpenFile: openEditor)
+            } else {
+                // Stopped, to restart (Try Again, remotes, resume):
+                // load the new server's page.
+                phonePage.forget()
+            }
+        }
+        .onChange(of: model.mountsVersion) {
+            phonePage.update(pageRoot: pageRoot)
+        }
+    }
+
+    /// The iPad's `NavigationSplitView` and window-size sidebar auto-hiding (#208).
+    private var iPadSplitView: some View {
+        GeometryReader { window in
+            NavigationSplitView(columnVisibility: Binding(
+                get: { columns.visibility },
+                set: { visibility in
+                    let next = SidebarColumns(visibility)
+                    if next != .hidden, workspaceLayout.hidesSidebar {
+                        workspaceLayout.restore()
+                    }
+                    columns = next
+                })
+            ) {
+                sidebar(
+                    opened: {
+                        openFiles.showNotebook()
+                        workspaceLayout.noteContentOpened()
+                        // In portrait the sidebar covers the notebook:
+                        // it gets out of the way once one is opened.
+                        if portrait { columns = .hidden }
+                    },
+                    tabbed: true,
+                    showTerminal: { id in
+                        panel.selection = id
+                        panel.isShown = true
+                        workspaceLayout.notePanelVisibilityChange(shown: true)
+                        if portrait { columns = .hidden }
+                    })
+            } detail: {
+                iPadWorkspace
+            }
+            .onAppear {
+                windowSize = window.size
+                portrait = IPadLayout.shouldAutoHideSidebar(
+                    width: window.size.width, height: window.size.height)
+                if portrait, !workspaceLayout.hidesSidebar { columns = .hidden }
+            }
+            // Hide the sidebar in portrait or narrow Split View (< 600pt);
+            // back in wide landscape, restore it unless Fill Screen is on.
+            .onChange(of: window.size) { _, size in
+                windowSize = size
+                let shouldHide = IPadLayout.shouldAutoHideSidebar(
+                    width: size.width, height: size.height)
+                guard shouldHide != portrait else { return }
+                portrait = shouldHide
+                if shouldHide {
+                    columns = .hidden
+                } else if !workspaceLayout.hidesSidebar {
+                    columns = .automatic
+                }
+            }
+        }
+    }
+
+    /// The iPad's split view with its focused scene values, inspector sync,
+    /// and bottom-panel state (#208, #276, #914).
+    private var iPadRoot: some View {
+        iPadSplitView
+        // Keep ⌘, opening Settings even when Settings sits in More (#914).
+        .background {
+            Button("Settings") { settings = true }
+                .keyboardShortcut(",")
+                .buttonStyle(.plain)
+                .opacity(0)
+                .accessibilityHidden(true)
+                .frame(width: 0, height: 0)
+        }
+        // Every scene has the panel: a machine's terminals run on
+        // the machine (#858), the rest on remotes.
+        .focusedSceneValue(\.iPadPanel, IPadPanelToggle(shown: panelShown, toggle: togglePanel))
+        .focusedSceneValue(
+            \.iPadInspector,
+            IPadInspectorToggle(
+                available: iPadShowsNotebook,
+                shown: inspectorOnScreen,
+                toggle: toggleInspector
+            )
+        )
+        .focusedSceneValue(
+            \.iPadFill,
+            IPadFillToggle(filled: workspaceLayout.filled) {
+                if workspaceLayout.filled != nil {
+                    workspaceLayout.restore()
+                } else {
+                    workspaceLayout.toggleMainFill()
+                }
+            }
+        )
+        .modifier(IPadInspectorSync(
+            inspector: inspector,
+            page: pageModel,
+            showsNotebook: iPadShowsNotebook,
+            mode: inspectorMode,
+            inspectorShown: $inspectorShown,
+            inspectorTab: $inspectorTab,
+            inspectorWidth: $inspectorWidth,
+            variablesSync: $variablesSync,
+            workspaceLayout: $workspaceLayout
+        ))
+        .onChange(of: workspaceLayout.hidesSidebar) { _, hides in
+            if hides {
+                columns = .hidden
+            } else if !portrait {
+                columns = .automatic
+            }
+        }
+        .onAppear { panel.resize(to: panelHeight, available: .infinity) }
+        .onChange(of: panel.height) { _, new in panelHeight = new }
+        // However the last terminal closed, the next one opens
+        // under the notebook, not filling the screen.
+        .onChange(of: panel.terminals.isEmpty) { _, empty in
+            if empty { workspaceLayout.setPanelFills(false) }
+        }
+    }
+
+    /// The iOS scene root with shared focused values and top-level alerts.
+    private var iOSRoot: some View {
         Group {
             if isPhone {
-                // The iPhone: the folder list, and the notebook pushed onto
-                // it (#209). The page lives in `phonePage`, so it keeps
-                // running while the list shows and the list can open
-                // notebooks in it.
-                NavigationStack(path: $phonePath) {
-                    sidebar(opened: { phonePath = [.notebook] })
-                    .toolbar {
-                        ToolbarItemGroup(placement: .navigationBarLeading) { appButtons }
-                    }
-                    .overlay {
-                        // The server didn't start: said here, not only on
-                        // the notebook screen.
-                        if model.url == nil, model.error != nil {
-                            startProblem.background(Color(uiColor: .systemBackground))
-                        }
-                    }
-                    // Keeps the page in the window while the list shows.
-                    .background(ParkedPage(store: phonePage).frame(width: 1, height: 1))
-                    .onAppear { phonePage.park() }
-                    .navigationDestination(for: PhoneScreen.self) { _ in notebook }
-                }
-                // Another place is another page, and another list (#758).
-                .id(place)
-                .task { model.startIfNeeded() }
-                // Each start too: a quick restart can bring the same URL
-                // back without `url` being seen to go nil (#640).
-                .task(id: "\(model.serverStart) \(page?.absoluteString ?? "") \(place.mountPath)") {
-                    if let url = page {
-                        phonePage.load(url, page: pageModel, onOpenFile: openEditor)
-                    } else {
-                        // Stopped, to restart (Open Folder, Try Again,
-                        // remotes, resume): load the new server's page.
-                        phonePage.forget()
-                    }
-                }
+                iPhoneRoot
             } else if drawsNativeChrome {
-                // The iPad draws the sidebar and toolbar; the page shows the
-                // notebook (#208).
-                GeometryReader { window in
-                    NavigationSplitView(columnVisibility: Binding(
-                        get: { columns.visibility },
-                        set: { visibility in
-                            let next = SidebarColumns(visibility)
-                            if next != .hidden, workspaceLayout.hidesSidebar {
-                                workspaceLayout.restore()
-                            }
-                            columns = next
-                        })
-                    ) {
-                        sidebar(
-                            opened: {
-                                openFiles.showNotebook()
-                                workspaceLayout.noteContentOpened()
-                                // In portrait the sidebar covers the notebook:
-                                // it gets out of the way once one is opened.
-                                if portrait { columns = .hidden }
-                            },
-                            tabbed: true,
-                            showTerminal: { id in
-                                panel.selection = id
-                                panel.isShown = true
-                                workspaceLayout.notePanelVisibilityChange(shown: true)
-                                if portrait { columns = .hidden }
-                            })
-                    } detail: {
-                        iPadWorkspace
-                    }
-                    .onAppear {
-                        windowSize = window.size
-                        portrait = IPadLayout.shouldAutoHideSidebar(
-                            width: window.size.width, height: window.size.height)
-                        if portrait, !workspaceLayout.hidesSidebar { columns = .hidden }
-                    }
-                    // Hide the sidebar in portrait or narrow Split View (< 600pt);
-                    // back in wide landscape, restore it unless Fill Screen is on.
-                    .onChange(of: window.size) { _, size in
-                        windowSize = size
-                        let shouldHide = IPadLayout.shouldAutoHideSidebar(
-                            width: size.width, height: size.height)
-                        guard shouldHide != portrait else { return }
-                        portrait = shouldHide
-                        if shouldHide {
-                            columns = .hidden
-                        } else if !workspaceLayout.hidesSidebar {
-                            columns = .automatic
-                        }
-                    }
-                }
-                // Keep ⌘, opening Settings even when Settings sits in More (#914).
-                .background {
-                    Button("Settings") { settings = true }
-                        .keyboardShortcut(",")
-                        .buttonStyle(.plain)
-                        .opacity(0)
-                        .accessibilityHidden(true)
-                        .frame(width: 0, height: 0)
-                }
-                // Every scene has the panel: a machine's terminals run on
-                // the machine (#858), the rest on remotes.
-                .focusedSceneValue(\.iPadPanel, IPadPanelToggle(shown: panelShown, toggle: togglePanel))
-                .focusedSceneValue(
-                    \.iPadInspector,
-                    IPadInspectorToggle(
-                        available: iPadShowsNotebook,
-                        shown: inspectorOnScreen,
-                        toggle: toggleInspector
-                    )
-                )
-                .focusedSceneValue(
-                    \.iPadFill,
-                    IPadFillToggle(filled: workspaceLayout.filled) {
-                        if workspaceLayout.filled != nil {
-                            workspaceLayout.restore()
-                        } else {
-                            workspaceLayout.toggleMainFill()
-                        }
-                    }
-                )
-                .modifier(IPadInspectorSync(
-                    inspector: inspector,
-                    page: pageModel,
-                    showsNotebook: iPadShowsNotebook,
-                    mode: inspectorMode,
-                    inspectorShown: $inspectorShown,
-                    inspectorTab: $inspectorTab,
-                    inspectorWidth: $inspectorWidth,
-                    variablesSync: $variablesSync,
-                    workspaceLayout: $workspaceLayout
-                ))
-                .onChange(of: workspaceLayout.hidesSidebar) { _, hides in
-                    if hides {
-                        columns = .hidden
-                    } else if !portrait {
-                        columns = .automatic
-                    }
-                }
-                .onAppear { panel.resize(to: panelHeight, available: .infinity) }
-                .onChange(of: panel.height) { _, new in panelHeight = new }
-                // However the last terminal closed, the next one opens
-                // under the notebook, not filling the screen.
-                .onChange(of: panel.terminals.isEmpty) { _, empty in
-                    if empty { workspaceLayout.setPanelFills(false) }
-                }
+                iPadRoot
             } else {
                 NavigationStack { notebook }
             }
         }
         .focusedSceneValue(\.pageModel, pageModel)
         .focusedSceneValue(\.iPadPlace, place)
-        .focusedSceneValue(\.iPadServerFolder, place.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : "")
+        .focusedSceneValue(
+            \.iPadServerFolder,
+            place.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : MountedFolders.appFolderName
+        )
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
         // the Settings sheet, or a cover. Only one of them takes it.
@@ -786,7 +813,19 @@ struct ContentView: View {
             Color.clear.modifier(
                 SwitchSaveAlert(coordinator: model.kernelSwitchGuard, isEnabled: !settings && !coverShown)
             )
+            Color.clear.modifier(
+                SwitchSaveAlert(coordinator: model.folderRemoveGuard, isEnabled: !settings && !coverShown)
+            )
+            Color.clear.modifier(
+                FolderErrorAlert(model: model, isEnabled: !settings && !coverShown)
+            )
         }
+    }
+
+    /// Spotlight indexing, Shortcuts/deep links, server start resets, and open
+    /// text file tracking for iOS scenes.
+    private var iOSSpotlightAndLinks: some View {
+        iOSRoot
         // Spotlight (#305): the page's recents are indexed, a save updates
         // its entry, and a result opens here.
         .onChange(of: pageModel.state.recents, initial: true) { _, recents in
@@ -796,12 +835,16 @@ struct ContentView: View {
             guard recents != nil, place.indexesLocally else { return }
             SpotlightSettings.shared.sync(recents: recentFiles)
         }
+        .onChange(of: model.mountsVersion) {
+            guard pageModel.state.recents != nil, place.indexesLocally else { return }
+            SpotlightSettings.shared.sync(recents: recentFiles)
+        }
         .onChange(of: pageModel.state.dirty) { was, now in
             DocumentEffects.notifyLocalSave(
                 wasDirty: was, isDirty: now, path: pageModel.state.path,
                 in: place, pageRoot: pageRoot
             ) { url in
-                // The page's paths are from its own server's root (#883).
+                // The page's paths are from its own server's root / mounts (#883, #465).
                 SpotlightSettings.shared.saved(url)
                 _ = try? ShareNotebooks.shared()?.refresh(at: url)
             }
@@ -828,6 +871,7 @@ struct ContentView: View {
                     url,
                     root: model.serverRootFolder,
                     served: model.servedRoot,
+                    mounts: model.mountTable,
                     openFiles: { OpenTextFiles.shared.all },
                     openSettings: { tab in
                         settingsPath = SettingsTab.iosPath(for: tab)
@@ -844,7 +888,9 @@ struct ContentView: View {
         // restart isn't the new folder's.
         .onChange(of: pageModel.ready) { _, ready in
             // This device's page: a machine's is not the folder's server.
-            if ready, place.isThisDevice { links.pageReady(served: model.servedRoot, show: showNotebook) }
+            if ready, place.isThisDevice {
+                links.pageReady(served: model.servedRoot, mounts: model.mountTable, show: showNotebook)
+            }
         }
         // The page goes with its server, on every layout: commands and a
         // waiting notebook wait for the next page's state, not the old
@@ -860,15 +906,55 @@ struct ContentView: View {
         .onChange(of: model.startFailures) {
             links.startFailed(on: model.failedRoot, reason: model.error)
         }
+    }
+
+    private var iOSSettingsSheet: some View {
+        NavigationStack(path: $settingsPath) {
+            SettingsScreen(page: pageModel) { settings = false }
+        }
+        .environment(model)
+        .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
+        .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !coverShown))
+        .modifier(FolderErrorAlert(model: model, isEnabled: !coverShown))
+        .fileImporter(isPresented: $settingsPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
+    }
+
+    private func iOSTerminalCover(for request: TerminalRequest) -> some View {
+        NavigationStack {
+            TerminalWindow(target: request.target)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { terminal = nil }
+                    }
+                }
+        }
+        .environment(model)
+        .modifier(LinkAlert(links: links, grant: startGrant, change: changeFolder))
+        .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard))
+        .modifier(FolderErrorAlert(model: model, isEnabled: true))
+        .fileImporter(isPresented: $coverPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
+    }
+
+    private func iOSEditorCover(for request: EditorRequest) -> some View {
+        // A link closes nothing: an editor may have unsaved edits. Its
+        // alert, and the folder picker a grant needs, are its own.
+        NavigationStack {
+            EditorWindow(request: request) { editing = nil }
+        }
+        .modifier(LinkAlert(links: links, isEnabled: terminal == nil, grant: startGrant, change: changeFolder))
+        .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: terminal == nil))
+        .modifier(FolderErrorAlert(model: model, isEnabled: terminal == nil))
+        .fileImporter(isPresented: $coverPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
+    }
+
+    /// Top-level iOS presentations (Settings sheet, full-screen covers, folder
+    /// picker) and scene-phase lifecycle hooks.
+    private var iOSPresentations: some View {
+        iOSSpotlightAndLinks
         // Opened again from the root, not where the last visit ended.
         .sheet(isPresented: $settings, onDismiss: { settingsPath = [] }) {
-            NavigationStack(path: $settingsPath) {
-                SettingsScreen(page: pageModel) { settings = false }
-            }
-            .environment(model)
-            .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
-            .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !coverShown))
-            .fileImporter(isPresented: $settingsPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
+            iOSSettingsSheet
         }
         .onReceive(NotificationCenter.default.publisher(for: .showAppSettings)) { note in
             guard note.object as? PageModel === pageModel else { return }
@@ -876,35 +962,26 @@ struct ContentView: View {
             settings = true
         }
         .fullScreenCover(item: $terminal) { request in
-            NavigationStack {
-                TerminalWindow(target: request.target)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close") { terminal = nil }
-                        }
-                    }
-            }
-            .environment(model)
-            .modifier(LinkAlert(links: links, grant: startGrant, change: changeFolder))
-            .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard))
-            .fileImporter(isPresented: $coverPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
+            iOSTerminalCover(for: request)
         }
         .fullScreenCover(item: $editing) { request in
-            // A link closes nothing: an editor may have unsaved edits. Its
-            // alert, and the folder picker a grant needs, are its own.
-            NavigationStack {
-                EditorWindow(request: request) { editing = nil }
-            }
-            .modifier(LinkAlert(links: links, isEnabled: terminal == nil, grant: startGrant, change: changeFolder))
-            .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: terminal == nil))
-            .fileImporter(isPresented: $coverPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
+            iOSEditorCover(for: request)
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             switch pickPurpose {
             case .openFolder:
-                if case .success(let folder) = result {
-                    model.open(folder: folder)
+                switch result {
+                case .success(let folder):
+                    Task { @MainActor in
+                        _ = await model.addFolder(folder, afterDismiss: true)
+                    }
+                case .failure(let error):
+                    if (error as? CocoaError)?.code != .userCancelled {
+                        model.setFolderError(
+                            "Ganymede couldn’t add the folder: \(error.localizedDescription)",
+                            afterDismiss: true
+                        )
+                    }
                 }
             case .grantForLink:
                 linkFolderPicked(result)
@@ -927,14 +1004,16 @@ struct ContentView: View {
                 (pageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
                 Task { await model.resume() }
                 SpotlightSettings.shared.syncIfStale()
-                WidgetCleanup.pruneMissing()
+                LinkFolderStore.shared.withAccess { _ in
+                    _ = WidgetCleanup.pruneMissing()
+                }
                 if !model.pendingIntentOpens.isEmpty {
                     DispatchQueue.main.async(execute: drainPendingIntentOpensIfActive)
                 }
             }
         }
-        #endif
     }
+    #endif
 
     #if os(macOS)
     private var activePage: PageTabState? { tabController.activePage }
@@ -1607,7 +1686,20 @@ struct ContentView: View {
     ) -> some View {
         if let scope = sidebarScope {
             IPadSidebar(
-                folder: scope.folder, fileSource: scope.source, place: place, page: pageModel,
+                folder: scope.folder,
+                fileSource: scope.source,
+                mountedFolders: place.isThisDevice ? model.mountedFolders : [],
+                onAddFolder: place.isThisDevice ? {
+                    pickPurpose = .openFolder
+                    picking = true
+                } : nil,
+                onRemoveFolder: place.isThisDevice ? { mount in
+                    Task { @MainActor in
+                        _ = await model.requestRemoveFolder(mount.id, afterDismiss: true)
+                    }
+                } : nil,
+                place: place,
+                page: pageModel,
                 startFolder: machineStartFolder,
                 startFolderNotice: startFolderNotice,
                 onDismissStartFolderNotice: { startFolderNotice = nil },
@@ -1853,7 +1945,7 @@ struct ContentView: View {
             metadataTitle: pageModel.state.title,
             isMachine: place.isMachine,
             machineName: machineName,
-            folderName: model.root.lastPathComponent
+            folderName: MountedFolders.appFolderName
         )
     }
 
@@ -2072,7 +2164,7 @@ struct ContentView: View {
             metadataTitle: pageModel.state.title,
             isMachine: place.isMachine,
             machineName: machineName,
-            rootName: model.root.lastPathComponent
+            rootName: MountedFolders.appFolderName
         )
     }
 
@@ -2116,7 +2208,7 @@ struct ContentView: View {
                 pickPurpose = .openFolder
                 picking = true
             } label: {
-                Label("Open Folder", systemImage: "folder")
+                Label("Add Folder…", systemImage: "folder.badge.plus")
             }
             .accessibilityIdentifier("open-folder-button")
         }
@@ -2126,7 +2218,7 @@ struct ContentView: View {
         if drawsNativeChrome, let path = pageModel.state.path {
             return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         }
-        return place.isMachine ? (machineName ?? "Machine") : model.root.lastPathComponent
+        return place.isMachine ? (machineName ?? "Machine") : MountedFolders.appFolderName
     }
 
     /// Shows or hides the iPad's bottom panel. Shown, it leaves a filled
@@ -2155,10 +2247,10 @@ struct ContentView: View {
         }
     }
 
-    /// A Spotlight result (#305): its notebook, when it is in the folder
-    /// the server serves, opens as one picked in the sidebar would.
+    /// A Spotlight result (#305): its notebook, when it is in any mounted
+    /// folder the server serves (#465), opens as one picked in the sidebar would.
     private func openFromSpotlight(_ url: URL) {
-        guard let path = NotebookActions.apiPath(for: url, root: model.serverRootFolder) else { return }
+        guard let path = model.mountTable.virtualPath(for: url) else { return }
         showNotebook(apiPath: path)
     }
 
@@ -2176,6 +2268,7 @@ struct ContentView: View {
             url,
             root: model.serverRootFolder,
             served: model.servedRoot,
+            mounts: model.mountTable,
             documents: AppModel.documentsDirectory,
             openFiles: { OpenTextFiles.shared.all },
             show: showNotebook
@@ -2190,7 +2283,9 @@ struct ContentView: View {
         // a machine's page would look for it on the machine.
         Task { @MainActor in
             await switchPlace(.thisDevice, then: {
-                RecentNotebookStore.shared.note(model.serverRootFolder.appendingPathComponent(path))
+                if let file = model.pageRoot(for: .thisDevice).resolveFile(path) {
+                    RecentNotebookStore.shared.note(file)
+                }
                 pageModel.run("open", arg: path)
                 if isPhone {
                     // Behind a cover, if one is up: there when it closes.
@@ -2222,7 +2317,10 @@ struct ContentView: View {
 
     /// The folder picker answered for a link, wherever it was shown.
     private func linkFolderPicked(_ result: Result<URL, Error>) {
-        links.picked(result, root: model.serverRootFolder, served: model.servedRoot, openFiles: { OpenTextFiles.shared.all }, show: showNotebook)
+        links.picked(
+            result, root: model.serverRootFolder, served: model.servedRoot, mounts: model.mountTable,
+            openFiles: { OpenTextFiles.shared.all }, show: showNotebook
+        )
         showThisDeviceForParkedLink()
     }
 
@@ -2244,16 +2342,28 @@ struct ContentView: View {
     /// this device's: a folder switch restarts this device's server, and a
     /// machine's file is the machine's, through the mount (#855).
     private var openTextFiles: [String] {
-        ((editing.map { [$0] } ?? []) + openFiles.stack).compactMap(\.thisDevicePath)
+        let editor = editing?.thisDevicePath.map { [$0] } ?? []
+        return Array(Set(editor + openFiles.openThisDevicePaths)).sorted()
     }
 
-    /// The person said yes to switching folders for a link.
+    /// The person said yes to adding a granted folder (multi-root, #465) or
+    /// switching folders for a link.
     private func changeFolder(_ change: LinkOpener.FolderSwitch) {
         // The link's notebook is this device's: show this device's page, so
         // it opens in context and not in a machine's.
         Task { @MainActor in
             await switchPlace(.thisDevice, then: {
-                links.confirm(change) { model.open(folder: $0) }
+                if change.addsMount {
+                    Task { @MainActor in
+                        await links.confirmAddMount(
+                            change,
+                            addFolder: { await model.addFolder($0, reportDuplicate: false, afterDismiss: true) },
+                            show: { showNotebook(apiPath: $0) }
+                        )
+                    }
+                } else {
+                    links.confirm(change) { model.open(folder: $0) }
+                }
             })
         }
     }
@@ -2392,6 +2502,30 @@ private struct KeychainAlert: ViewModifier {
         }
     }
 }
+
+#if os(iOS)
+/// Presents `AppModel.folderError` on whichever presentation is currently
+/// active (root, Settings sheet, or terminal/editor cover) so alerts aren't
+/// occluded by covers or sheets (#465).
+private struct FolderErrorAlert: ViewModifier {
+    var model: AppModel
+    var isEnabled: Bool = true
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "Folder",
+            isPresented: Binding(
+                get: { isEnabled && model.folderError != nil },
+                set: { if !$0 { model.folderError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.folderError ?? "")
+        }
+    }
+}
+#endif
 
 #if os(macOS)
 /// The focused window's values for the menus (#740): the place, its server

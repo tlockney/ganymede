@@ -27,8 +27,15 @@ var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 struct IPadSidebar: View {
     let folder: URL
     /// Where the files are (#757). Nil: this device's disk, rooted at
-    /// `folder`, deleting for good.
+    /// `mountedFolders` (multi-root, #465) or `folder`, deleting for good.
     var fileSource: (any FileSource)?
+    /// All folders mounted on this device (#465): the app's own `Ganymede`
+    /// folder first, followed by each picked folder. Empty for machines.
+    var mountedFolders: [FolderMount] = []
+    /// Opens the folder picker to add a folder to the sidebar (#465).
+    var onAddFolder: (() -> Void)? = nil
+    /// Removes a picked folder from the sidebar and server (#465).
+    var onRemoveFolder: ((FolderMount) -> Void)? = nil
     /// The scene's place (#758): a machine's gets the Mac's gates.
     var place: Place = .thisDevice
     var page: PageModel
@@ -48,6 +55,7 @@ struct IPadSidebar: View {
     @State private var renaming: FolderEntry?
     @State private var newName = ""
     @State private var deleting: FolderEntry?
+    @State private var removingFolder: FolderMount?
     @State private var failure: String?
     /// Whether a file operation is running: one at a time, as the Mac's.
     @State private var busy = false
@@ -93,13 +101,35 @@ struct IPadSidebar: View {
         return server + "|" + String(showsJournals)
     }
 
+    /// Whether this sidebar renders multiple mounted folders on this device (#465).
+    private var isMultiRoot: Bool {
+        place.isThisDevice && !mountedFolders.isEmpty
+    }
+
+    /// Top-level local folder roots listed in Files.
+    private var rootFolders: [URL] {
+        isMultiRoot ? mountedFolders.compactMap(\.url) : [folder]
+    }
+
+    /// The primary folder (`Ganymede`) targeted by top-level `+` actions.
+    private var primaryFolder: URL {
+        guard isMultiRoot else { return folder }
+        return mountedFolders.first(where: { $0.isAppFolder })?.url
+            ?? mountedFolders.compactMap(\.url).first
+            ?? folder
+    }
+
     /// The toolbar's New menu.
     private var newMenu: some View {
         Menu {
-            Button { newNotebook(in: folder) } label: { Label("New Notebook", systemImage: "doc.badge.plus") }
+            Button { newNotebook(in: primaryFolder) } label: { Label("New Notebook", systemImage: "doc.badge.plus") }
                 .disabled(!reachable)
-            Button { newFolder(in: folder) } label: { Label("New Folder", systemImage: "folder.badge.plus") }
+            Button { newFolder(in: primaryFolder) } label: { Label("New Folder", systemImage: "folder.badge.plus") }
                 .disabled(!canChange)
+            if place.isThisDevice, let onAddFolder {
+                Divider()
+                Button { onAddFolder() } label: { Label("Add Folder…", systemImage: "folder.badge.plus") }
+            }
             // The iPhone has no File menu or welcome screen: the
             // examples are here (#414). They are copied to this
             // device's folder, so a machine has none.
@@ -129,6 +159,16 @@ struct IPadSidebar: View {
                 Button("Delete", role: .destructive) { delete(entry) }
             } message: { _ in
                 Text(deleteAlert?.message ?? "")
+            }
+            .confirmationDialog(
+                removingFolder.map { "Remove “\($0.name)” from Ganymede?" } ?? "",
+                isPresented: removingFolderShown,
+                titleVisibility: .visible,
+                presenting: removingFolder
+            ) { mount in
+                Button("Remove Folder", role: .destructive) { onRemoveFolder?(mount) }
+            } message: { mount in
+                Text("Your files stay on disk. Any kernels running in “\(mount.name)” will stop.")
             }
             .alert("Couldn't do that", isPresented: failureShown, presenting: failure) { _ in
                 Button("OK", role: .cancel) {}
@@ -174,12 +214,12 @@ struct IPadSidebar: View {
                 },
                 canOpen: { $0.canOpen(in: place) },
                 open: open,
-                parent: { tree.parent(of: $0, root: folder) },
+                parent: { tree.parent(of: $0, roots: Set(rootFolders)) },
                 select: { if filesShown { selection = $0 } }
             ))
             .onKeyPress(keys: [.upArrow, .downArrow], phases: .down) { press in
                 guard filesShown, press.modifiers.isEmpty else { return .ignored }
-                let visible = visibleFileEntries(in: folder)
+                let visible = rootFolders.flatMap { visibleFileEntries(in: $0) }
                 guard !visible.isEmpty else { return .ignored }
                 let nextIndex: Int
                 if let selection, let current = visible.firstIndex(of: selection) {
@@ -285,6 +325,13 @@ struct IPadSidebar: View {
             }
             .onChange(of: phase) { _, phase in
                 if phase == .active { generation += 1 }
+            }
+            .onChange(of: model.mountsVersion) {
+                generation += 1
+                if let selected = selection, !tree.lists(selected, roots: Set(rootFolders)) {
+                    selection = nil
+                }
+                if !query.trimmingCharacters(in: .whitespaces).isEmpty { search() }
             }
     }
 
@@ -471,7 +518,8 @@ struct IPadSidebar: View {
         }
     }
 
-    /// The folder as a tree, under the machine's offline line (#753).
+    /// The mounted folders (on this device, #465) or single machine folder as
+    /// trees, under the machine's offline line (#753).
     @ViewBuilder
     private var filesSection: some View {
         if !reachable {
@@ -481,18 +529,93 @@ struct IPadSidebar: View {
         if let startFolderNotice {
             StartFolderNoticeRow(message: startFolderNotice, dismiss: onDismissStartFolderNotice)
         }
-        Section {
-            IPadFolderContents(
-                folder: folder, source: source, actions: actions, generation: generation,
-                onError: handleRootError(_:)
-            )
-        } header: {
-            FilesSectionHeader(
-                title: MachineFolder.sectionTitle(for: folder, in: place, showFullLocalPath: false),
-                parent: MachineFolder.parentFolder(of: folder, in: place),
-                preserveCase: place.isMachine,
-                onGoUp: onChangeFolder
-            )
+        if isMultiRoot {
+            ForEach(mountedFolders) { mount in
+                Section {
+                    if let url = mount.url {
+                        IPadFolderContents(
+                            folder: url, source: source, actions: actions, generation: generation
+                        )
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(mount.unavailableReason ?? "Folder is unavailable.")
+                                .font(.caption)
+                                .foregroundStyle(SidebarCaption())
+                            if !mount.isAppFolder, onRemoveFolder != nil {
+                                Button(role: .destructive) { removingFolder = mount } label: {
+                                    Label("Remove Folder", systemImage: "folder.badge.minus")
+                                        .font(.caption)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    folderSectionHeader(for: mount)
+                }
+            }
+            if let onAddFolder {
+                Section {
+                    Button { onAddFolder() } label: {
+                        Label("Add Folder…", systemImage: "folder.badge.plus")
+                    }
+                    .accessibilityIdentifier("add-folder-button")
+                }
+            }
+        } else {
+            Section {
+                IPadFolderContents(
+                    folder: folder, source: source, actions: actions, generation: generation,
+                    onError: handleRootError(_:)
+                )
+            } header: {
+                FilesSectionHeader(
+                    title: MachineFolder.sectionTitle(for: folder, in: place, showFullLocalPath: false),
+                    parent: MachineFolder.parentFolder(of: folder, in: place),
+                    preserveCase: place.isMachine,
+                    onGoUp: onChangeFolder
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func folderSectionHeader(for mount: FolderMount) -> some View {
+        HStack(spacing: 6) {
+            Text(mount.name)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            if mount.url != nil || (!mount.isAppFolder && onRemoveFolder != nil) {
+                Menu {
+                    folderSectionMenuItems(for: mount)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.caption)
+                        .foregroundStyle(SidebarCaption())
+                }
+                .textCase(nil)
+                .accessibilityLabel("Actions for \(mount.name)")
+                .accessibilityIdentifier("folder-section-menu-\(mount.name)")
+            }
+        }
+        .contextMenu {
+            folderSectionMenuItems(for: mount)
+        }
+    }
+
+    @ViewBuilder
+    private func folderSectionMenuItems(for mount: FolderMount) -> some View {
+        if let url = mount.url {
+            Button { newNotebook(in: url) } label: { Label("New Notebook", systemImage: "doc.badge.plus") }
+                .disabled(!reachable)
+            Button { newFolder(in: url) } label: { Label("New Folder", systemImage: "folder.badge.plus") }
+                .disabled(!canChange)
+        }
+        if !mount.isAppFolder, onRemoveFolder != nil {
+            if mount.url != nil { Divider() }
+            Button(role: .destructive) { removingFolder = mount } label: {
+                Label("Remove Folder", systemImage: "folder.badge.minus")
+            }
         }
     }
 
@@ -535,7 +658,8 @@ struct IPadSidebar: View {
     // MARK: Search and Recents (#240)
 
     private func search() {
-        page.run("search", arg: PageState.searchRequest(query, in: source.serverPath(folder), contents: searchContents))
+        let dir = isMultiRoot ? "" : source.serverPath(folder)
+        page.run("search", arg: PageState.searchRequest(query, in: dir, contents: searchContents))
     }
 
     /// The notebooks opened last on this backend, as the page keeps them.
@@ -549,9 +673,18 @@ struct IPadSidebar: View {
                         page.run("open", arg: path)
                         opened()
                     } label: {
-                        Label(Self.title(path), systemImage: "clock")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                        let parent = FolderEntry.parentPath(path)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(Self.title(path), systemImage: "clock")
+                            if isMultiRoot, !parent.isEmpty {
+                                Text(parent)
+                                    .font(.caption)
+                                    .foregroundStyle(SidebarCaption())
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .listRowBackground(path == page.state.path ? IPadPalette.openRowBackground(for: colorScheme) : nil)
                 }
@@ -674,6 +807,10 @@ struct IPadSidebar: View {
         Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })
     }
 
+    private var removingFolderShown: Binding<Bool> {
+        Binding(get: { removingFolder != nil }, set: { if !$0 { removingFolder = nil } })
+    }
+
     private var failureShown: Binding<Bool> {
         Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
     }
@@ -715,10 +852,12 @@ struct IPadSidebar: View {
         return true
     }
 
-    /// The iPad's server is rooted at `folder`, so paths are relative to
-    /// it. Nothing is trashed: the delete alert says it can't be undone.
+    /// On this device, the server runs in multi-root mode over `mountedFolders`
+    /// (#465). Nothing is trashed: the delete alert says it can't be undone.
     private var source: any FileSource {
-        fileSource ?? LocalFileSource.notebookFolder(folder)
+        if let fileSource { return fileSource }
+        if isMultiRoot { return LocalFileSource.multiRoot(MountTable(folders: mountedFolders)) }
+        return LocalFileSource.notebookFolder(folder)
     }
 
     private func path(_ entry: FolderEntry) -> String {
@@ -734,7 +873,7 @@ struct IPadSidebar: View {
     /// A folder's contents listed `entries` (#791): a selected row the
     /// listing no longer has is cleared (`SidebarTree.listed`).
     private func listed(_ entries: [FolderEntry], in dir: URL) {
-        let kept = tree.listed(entries, in: dir, keeping: selection, root: folder)
+        let kept = tree.listed(entries, in: dir, keeping: selection, roots: Set(rootFolders))
         if kept != selection { selection = kept }
     }
 
@@ -766,10 +905,10 @@ struct IPadSidebar: View {
         opened()
     }
 
-    /// Copies the example notebooks into a new folder at the top and opens
-    /// the first (#414).
+    /// Copies the example notebooks into a new folder in the app's own
+    /// `Ganymede` folder and opens the first (#414, #465).
     private func openExamples() {
-        page.run("open-examples", arg: "")
+        page.run("open-examples", arg: isMultiRoot ? MountedFolders.appFolderName : "")
         opened()
     }
 
@@ -1577,14 +1716,15 @@ private struct IPadNewNotebook: View {
 
     var body: some View {
         let local = place?.isThisDevice ?? true
-        Button("New Notebook") { page?.run("new-notebook", arg: serverFolder ?? "") }
+        let defaultFolder = serverFolder ?? (local ? MountedFolders.appFolderName : "")
+        Button("New Notebook") { page?.run("new-notebook", arg: defaultFolder) }
             .keyboardShortcut("n")
             .disabled(page == nil)
         // A DuckDB prompt in the page, for the notebook folder (#679).
-        Button("New DuckDB Console") { page?.run("new-duckdb-console", arg: "") }
+        Button("New DuckDB Console") { page?.run("new-duckdb-console", arg: defaultFolder) }
             .disabled(page == nil || !local)
-        // A copy of the example notebooks in a new folder (#414).
-        Button("Open Example Notebooks") { page?.run("open-examples", arg: "") }
+        // A copy of the example notebooks in a new folder (#414, #465).
+        Button("Open Example Notebooks") { page?.run("open-examples", arg: MountedFolders.appFolderName) }
             .disabled(page == nil || !local)
     }
 }

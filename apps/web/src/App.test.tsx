@@ -15,7 +15,8 @@ import {
   readPosition,
   savePosition,
 } from './lib/journal';
-import { recentsKey } from './lib/recents';
+import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
+import { loadRecents, recentsKey } from './lib/recents';
 import {
   createMemoryLocalRecoveryStore,
   getLocalRecoveryStore,
@@ -49,7 +50,25 @@ const mocks = vi.hoisted(() => ({
   /** The last Find query the pane was given (#879). */
   findQuery: undefined as string | undefined,
   /** Stands in for the examples' copy when a test sets it. */
-  copyExamples: undefined as undefined | (() => Promise<string>),
+  copyExamples: undefined as
+    | undefined
+    | ((
+        contents: unknown,
+        dir: string,
+        specs?: unknown,
+        mounts?: readonly { name: string; writable: boolean }[] | null,
+      ) => Promise<string>),
+  /** Stands in for `addExamples` when a test sets it. */
+  addExamples: undefined as
+    | undefined
+    | ((
+        contents: unknown,
+        dir: string,
+        specs?: unknown,
+        mounts?: readonly { name: string; writable: boolean }[] | null,
+      ) => Promise<string | null>),
+  /** Last `folder` passed to `paletteEntries` (#465). */
+  paletteFolder: undefined as string | undefined,
 }));
 
 vi.mock('./lib/examples', async importOriginal => {
@@ -58,8 +77,23 @@ vi.mock('./lib/examples', async importOriginal => {
     ...real,
     copyExamples: ((...args: Parameters<typeof real.copyExamples>) =>
       mocks.copyExamples
-        ? mocks.copyExamples()
+        ? mocks.copyExamples(...args)
         : real.copyExamples(...args)) as typeof real.copyExamples,
+    addExamples: ((...args: Parameters<typeof real.addExamples>) =>
+      mocks.addExamples
+        ? mocks.addExamples(...args)
+        : real.addExamples(...args)) as typeof real.addExamples,
+  };
+});
+
+vi.mock('./lib/palette', async importOriginal => {
+  const real = await importOriginal<typeof import('./lib/palette')>();
+  return {
+    ...real,
+    paletteEntries: ((ctx: Parameters<typeof real.paletteEntries>[0]) => {
+      mocks.paletteFolder = ctx.folder;
+      return real.paletteEntries(ctx);
+    }) as typeof real.paletteEntries,
   };
 });
 
@@ -177,6 +211,8 @@ beforeEach(() => {
   mocks.loadError = false;
   mocks.findQuery = undefined;
   mocks.copyExamples = undefined;
+  mocks.addExamples = undefined;
+  mocks.paletteFolder = undefined;
   mocks.signedInHere.mockReset().mockResolvedValue(false);
   localStorage.clear();
   resetOnboardingForTests();
@@ -3631,6 +3667,452 @@ describe('remote start folder (#827)', () => {
       'Ganymede/Ganymede Tour.ipynb',
       expect.objectContaining({ type: 'notebook' }),
     );
+  });
+});
+
+describe('multi-root mounts (#465)', () => {
+  class MultiRootEventSocket {
+    static instances: MultiRootEventSocket[] = [];
+    readyState: number = WebSocket.OPEN;
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: MessageEvent) => void) | null = null;
+    onerror: ((ev: Event) => void) | null = null;
+    onclose: (() => void) | null = null;
+    constructor(public readonly url: string) {
+      MultiRootEventSocket.instances.push(this);
+    }
+    emit(payload: unknown) {
+      const ev = { data: JSON.stringify(payload) } as MessageEvent;
+      this.onmessage?.(ev);
+    }
+    close() {
+      this.readyState = WebSocket.CLOSED;
+    }
+  }
+
+  function setupMultiRootApp(url = '/?kernels=server&chrome=native') {
+    MultiRootEventSocket.instances = [];
+    const tree: Record<string, Array<{ name: string; type: 'directory' | 'notebook' }>> = {
+      '': [
+        { name: 'Ganymede', type: 'directory' },
+        { name: 'Notes', type: 'directory' },
+      ],
+      Ganymede: [{ name: 'Welcome.ipynb', type: 'notebook' }],
+      Notes: [{ name: 'Plan.ipynb', type: 'notebook' }],
+    };
+    let activeMounts = [
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ];
+    const fake = fakeServices(tree);
+    const baseGet = fake.contents.get.getMockImplementation()!;
+    fake.contents.get.mockImplementation(async (path: string) => {
+      const model = await baseGet(path);
+      return path === '' ? { ...model, writable: false } : model;
+    });
+    const newUntitled = vi.fn(async (opts?: { path?: string }) =>
+      entry({
+        name: 'Untitled.ipynb',
+        path: opts?.path ? `${opts.path}/Untitled.ipynb` : 'Untitled.ipynb',
+        type: 'notebook',
+      }),
+    );
+    fake.contents.newUntitled = newUntitled;
+
+    const settings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      fetch: vi.fn(async (input: RequestInfo | URL) => {
+        const href =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (href.includes('/api/mounts')) {
+          return new Response(JSON.stringify(activeMounts), { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      }) as unknown as typeof fetch,
+      WebSocket: MultiRootEventSocket as unknown as typeof WebSocket,
+    });
+    (fake.services as { serverSettings: ServerConnection.ISettings }).serverSettings = settings;
+    const backend = fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '' });
+    mocks.connect.mockResolvedValue(backend);
+    history.replaceState(null, '', url);
+    return {
+      fake,
+      backend,
+      tree,
+      newUntitled,
+      setActiveMounts(next: typeof activeMounts) {
+        activeMounts = next;
+      },
+    };
+  }
+
+  it('routes EmptyState, new-notebook, new-duckdb-console, open-examples, add-examples, sample, file drop, and CommandPalette to Ganymede when at virtual root', async () => {
+    const { fake, newUntitled, setActiveMounts } = setupMultiRootApp(
+      '/?kernels=server&chrome=native',
+    );
+    let copiedCall:
+      { dir: string; mounts?: readonly { name: string; writable: boolean }[] | null } | undefined;
+    let addedCall:
+      { dir: string; mounts?: readonly { name: string; writable: boolean }[] | null } | undefined;
+    mocks.copyExamples = vi.fn(
+      async (
+        _contents: unknown,
+        dir: string,
+        _specs?: unknown,
+        mounts?: readonly { name: string; writable: boolean }[] | null,
+      ) => {
+        copiedCall = { dir, mounts };
+        const target = dir || mounts?.find(m => m.writable)?.name || '';
+        return `${target}/Examples/01-welcome.ipynb`;
+      },
+    );
+    mocks.addExamples = vi.fn(
+      async (
+        _contents: unknown,
+        dir: string,
+        _specs?: unknown,
+        mounts?: readonly { name: string; writable: boolean }[] | null,
+      ) => {
+        addedCall = { dir, mounts };
+        const target = dir || mounts?.find(m => m.writable)?.name || '';
+        return `${target}/Examples`;
+      },
+    );
+    const { container } = render(<App />);
+
+    await screen.findByRole('button', { name: 'New Notebook' });
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // EmptyState receives folder={effectiveFolder} ('Ganymede'), not virtual root ''.
+    await waitFor(() =>
+      expect(screen.getByText(/Notebooks are files in the folder “Ganymede”/)).toBeInTheDocument(),
+    );
+
+    // EmptyState Open Sample Notebook copies sample into writable mount ('Ganymede').
+    await userEvent.click(screen.getByRole('button', { name: /Open Sample Notebook/ }));
+    await waitFor(() =>
+      expect(fake.contents.save).toHaveBeenCalledWith(
+        expect.stringMatching(/^Ganymede\/.*\.ipynb$/),
+        expect.anything(),
+      ),
+    );
+    expect(await window.ganymede!.command('close')).toBe(true);
+    await screen.findByRole('button', { name: 'New Notebook' });
+
+    // Window-level file drop in native chrome saves under 'Ganymede/'.
+    const validNb = JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {},
+      cells: [],
+    });
+    const dropped = new File([validNb], 'Dropped.ipynb', { type: 'application/json' });
+    if (typeof dropped.text !== 'function') {
+      Object.defineProperty(dropped, 'text', { value: async () => validNb });
+    }
+    const contentEl = container.querySelector('.content')!;
+    const dt = { types: ['Files'], files: [dropped] };
+    fireEvent.dragEnter(contentEl, { dataTransfer: dt });
+    expect(contentEl).toHaveClass('drop-active');
+    fireEvent.drop(contentEl, { dataTransfer: dt });
+    await waitFor(() =>
+      expect(fake.contents.save).toHaveBeenCalledWith('Ganymede/Dropped.ipynb', expect.anything()),
+    );
+    expect(await window.ganymede!.command('close')).toBe(true);
+
+    // new-notebook with explicit empty arg '' resolves to writable mount 'Ganymede'.
+    expect(await window.ganymede!.command('new-notebook', '')).toBe(true);
+    await waitFor(() =>
+      expect(newUntitled).toHaveBeenCalledWith({ type: 'notebook', path: 'Ganymede' }),
+    );
+    expect(await window.ganymede!.command('close')).toBe(true);
+
+    // CommandPalette receives folder: effectiveFolder ('Ganymede').
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    await waitFor(() => expect(mocks.paletteFolder).toBe('Ganymede'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    // new-duckdb-console at virtual root '' targets 'Ganymede', not read-only ''.
+    expect(await window.ganymede!.command('new-duckdb-console')).toBe(true);
+    const consoleEl = await screen.findByTestId('duck-console');
+    expect(consoleEl).toHaveAttribute('data-folder', 'Ganymede');
+
+    // open-examples with explicit empty arg '' passes active mounts to copyExamples.
+    expect(await window.ganymede!.command('open-examples', '')).toBe(true);
+    expect(copiedCall).toEqual({
+      dir: '',
+      mounts: [
+        { name: 'Ganymede', writable: true },
+        { name: 'Notes', writable: true },
+      ],
+    });
+
+    // add-examples call with empty arg passes active mounts to addExamples.
+    expect(await window.ganymede!.call('add-examples', '')).toBe('Ganymede/Examples');
+    expect(addedCall).toEqual({
+      dir: '',
+      mounts: [
+        { name: 'Ganymede', writable: true },
+        { name: 'Notes', writable: true },
+      ],
+    });
+
+    // Opening a DuckDB console inside Notes closes it when Notes is removed.
+    expect(await window.ganymede!.command('new-duckdb-console', 'Notes')).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByTestId('duck-console')).toHaveAttribute('data-folder', 'Notes'),
+    );
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    act(() => {
+      MultiRootEventSocket.instances[0]!.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+    await waitFor(() => expect(screen.queryByTestId('duck-console')).toBeNull());
+  });
+
+  it('forwards mountEvent to web Sidebar, resets folder/sidebarRoot, and prunes consoles, recovery, views, and positions on removed mount', async () => {
+    const prevRecovery = getLocalRecoveryStore();
+    const recovery = createMemoryLocalRecoveryStore();
+    setLocalRecoveryStoreForTests(recovery);
+    try {
+      const { backend, tree, setActiveMounts } = setupMultiRootApp('/?kernels=server&dir=Notes');
+      const scope = recentsKey(backend.config);
+      saveConsole(scope, {
+        id: 'c-notes',
+        name: 'Notes DB',
+        folder: 'Notes',
+        statements: ['select 1'],
+        used: 1,
+      });
+      saveConsole(scope, {
+        id: 'c-app',
+        name: 'App DB',
+        folder: 'Ganymede',
+        statements: ['select 2'],
+        used: 2,
+      });
+      chooseView(scope, 'Notes/Plan.ipynb', false);
+      savePosition(scope, 'Notes/Plan.ipynb', { cell: 'c1', offset: 2, cells: 1 });
+      await recovery.save({
+        scope,
+        path: 'Notes/Plan.ipynb',
+        content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+        reason: 'unsaved_edits',
+      });
+
+      render(<App />);
+      const files = await screen.findByRole('list', { name: 'Files' });
+      expect(await within(files).findByText('Plan')).toBeInTheDocument();
+      await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+      expect(window.location.search).toContain('dir=Notes');
+
+      // Server removes Notes: web Sidebar receives mountEvent and navigates back to virtual root,
+      // URL drops dir=Notes (setFolder + setSidebarRoot), and per-mount metadata is pruned.
+      tree[''] = tree[''].filter(i => i.name !== 'Notes');
+      delete tree.Notes;
+      setActiveMounts([{ name: 'Ganymede', writable: true }]);
+      act(() => {
+        MultiRootEventSocket.instances[0]!.emit({
+          __schema__: MOUNTS_EVENT_SCHEMA,
+          action: 'removed',
+          name: 'Notes',
+          writable: true,
+        });
+      });
+
+      await waitFor(() => expect(screen.getByText('Folders')).toBeInTheDocument());
+      expect(within(files).queryByText('Notes')).toBeNull();
+      expect(within(files).getByText('Ganymede')).toBeInTheDocument();
+      await waitFor(() => expect(window.location.search).not.toContain('dir=Notes'));
+      expect(loadConsoles(scope).map(c => c.id)).toEqual(['c-app']);
+      expect(chosenView(scope, 'Notes/Plan.ipynb')).toBeUndefined();
+      expect(readPosition(scope, 'Notes/Plan.ipynb')).toBeUndefined();
+      await waitFor(async () => {
+        expect(await recovery.get(scope, 'Notes/Plan.ipynb')).toBeUndefined();
+      });
+
+      // Server adds Projects: web Sidebar receives mountEvent and lists Projects.
+      tree[''].push({ name: 'Projects', type: 'directory' });
+      tree.Projects = [];
+      setActiveMounts([
+        { name: 'Ganymede', writable: true },
+        { name: 'Projects', writable: true },
+      ]);
+      act(() => {
+        MultiRootEventSocket.instances[0]!.emit({
+          __schema__: MOUNTS_EVENT_SCHEMA,
+          action: 'added',
+          name: 'Projects',
+          writable: true,
+        });
+      });
+      expect(await within(files).findByText('Projects')).toBeInTheDocument();
+    } finally {
+      forgetChosenViews();
+      forgetPositions();
+      setLocalRecoveryStoreForTests(prevRecovery);
+    }
+  });
+
+  it('prunes Recents, dismisses open sheets, closes notebook/console, refreshes sessions, and invalidates native search on removed mount', async () => {
+    const states: Record<string, unknown>[] = [];
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: (m: Record<string, unknown>) => states.push(m) },
+      },
+    });
+    const discard = vi.fn();
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), discard };
+    const { fake, backend, tree, setActiveMounts } = setupMultiRootApp(
+      '/?kernels=server&chrome=native&open=Notes%2FPlan.ipynb',
+    );
+    render(<App />);
+
+    await waitFor(() =>
+      expect(states.at(-1)).toMatchObject({
+        path: 'Notes/Plan.ipynb',
+        recents: ['Notes/Plan.ipynb'],
+      }),
+    );
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // Open Run with Parameters, Publish, and Notebook Access sheets for Notes/Plan.ipynb,
+    // and start an active native search.
+    mocks.loadHostGrants.mockResolvedValue({
+      path: 'Notes/Plan.ipynb',
+      grant: {},
+      defaults: { read: [''], edit_self: true, run: [] },
+    });
+    expect(await window.ganymede!.command('run-with-params')).toBe(true);
+    expect(await screen.findByRole('dialog', { name: /with Parameters/ })).toBeInTheDocument();
+    expect(await window.ganymede!.command('publish')).toBe(true);
+    expect(await screen.findByRole('dialog', { name: /Publish/ })).toBeInTheDocument();
+    expect(await window.ganymede!.command('notebook-access')).toBe(true);
+    expect(await screen.findByText(/Access for Plan\.ipynb/)).toBeInTheDocument();
+    expect(await window.ganymede!.command('search', JSON.stringify({ query: 'plan' }))).toBe(true);
+    await waitFor(
+      () =>
+        expect(states.at(-1)?.search).toMatchObject({
+          matches: [expect.objectContaining({ path: 'Notes/Plan.ipynb' })],
+        }),
+      { timeout: 3000 },
+    );
+
+    // Server removes Notes: update tree and broadcast removed event.
+    tree[''] = tree[''].filter(i => i.name !== 'Notes');
+    delete tree.Notes;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    const refreshBefore = fake.sessions.refreshRunning.mock.calls.length;
+    act(() => {
+      MultiRootEventSocket.instances[0]!.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+
+    // Notebook closed/discarded, all sheets dismissed, Recents pruned, sessions refreshed,
+    // and native search re-runs without the stale Notes match.
+    await waitFor(() => expect(states.at(-1)?.path).toBeNull());
+    expect(discard).toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: /with Parameters/ })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: /Publish/ })).toBeNull();
+    expect(screen.queryByText(/Access for Plan\.ipynb/)).toBeNull();
+    expect(loadRecents(recentsKey(backend.config))).toEqual([]);
+    await waitFor(() => expect(states.at(-1)?.recents).toEqual([]));
+    expect(fake.sessions.refreshRunning.mock.calls.length).toBeGreaterThan(refreshBefore);
+    await waitFor(
+      () =>
+        expect(states.at(-1)?.search).toMatchObject({
+          query: 'plan',
+          matches: [],
+          searching: false,
+        }),
+      { timeout: 3000 },
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it('exits a removed mount in Sidebar even when another mount is added in the same resync batch', async () => {
+    const { tree, setActiveMounts } = setupMultiRootApp('/?kernels=server');
+    render(<App />);
+    const files = await screen.findByRole('list', { name: 'Files' });
+    expect(await within(files).findByText('Notes')).toBeInTheDocument();
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // Walk into Notes and start renaming Plan so menu/rename state is active.
+    await userEvent.click(within(files).getByText('Notes'));
+    expect(await within(files).findByText('Plan')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Plan' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    expect(screen.getByRole('textbox', { name: 'New name for Plan' })).toBeInTheDocument();
+
+    // While disconnected, Notes is removed AND Work is added in a single resync diff:
+    // diffMounts emits [removed Notes, added Work] synchronously.
+    tree[''] = [
+      { name: 'Ganymede', type: 'directory' },
+      { name: 'Work', type: 'directory' },
+    ];
+    delete tree.Notes;
+    tree.Work = [{ name: 'Report.ipynb', type: 'notebook' }];
+    setActiveMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ]);
+
+    act(() => window.dispatchEvent(new Event('online')));
+
+    // Sidebar must leave deleted Notes, close inline rename, show Folders, and list Work.
+    await waitFor(() => expect(screen.getByText('Folders')).toBeInTheDocument());
+    expect(await within(files).findByText('Work')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(within(files).queryByText('Notes')).toBeNull();
+    expect(within(files).queryByText(/No such directory/)).toBeNull();
+  });
+
+  it('keeps the user inside an unrelated folder when the launch ?dir= mount is removed', async () => {
+    const { tree, setActiveMounts } = setupMultiRootApp('/?kernels=server&dir=Notes');
+    tree.Ganymede = [{ name: 'Sub', type: 'directory' }];
+    tree['Ganymede/Sub'] = [{ name: 'Deep.ipynb', type: 'notebook' }];
+
+    render(<App />);
+    const files = await screen.findByRole('list', { name: 'Files' });
+    expect(await within(files).findByText('Plan')).toBeInTheDocument();
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // Navigate out of launch mount Notes into Ganymede/Sub.
+    await userEvent.click(screen.getByRole('button', { name: 'Notes' }));
+    expect(await within(files).findByText('Ganymede')).toBeInTheDocument();
+    await userEvent.click(within(files).getByText('Ganymede'));
+    expect(await within(files).findByText('Sub')).toBeInTheDocument();
+    await userEvent.click(within(files).getByText('Sub'));
+    expect(await within(files).findByText('Deep')).toBeInTheDocument();
+
+    // Now remove the original launch mount Notes: Sidebar must stay in Ganymede/Sub.
+    tree[''] = tree[''].filter(i => i.name !== 'Notes');
+    delete tree.Notes;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    act(() => {
+      MultiRootEventSocket.instances[0]!.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(files).getByText('Deep')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sub' })).toBeInTheDocument();
   });
 });
 

@@ -194,10 +194,12 @@ struct LocalFileSource: FileSource {
     typealias DeletedHandler = @Sendable (URL, String) async -> Void
     typealias MovedHandler = @Sendable (URL, URL, String) async -> Void
 
-    /// The folder the app's server is rooted at, when it isn't `/`: the
-    /// iPad's is its notebook folder (#208), so server paths are relative
-    /// to it. Nil: the Mac's, rooted at `/`.
+    /// The folder the app's server is rooted at, when it isn't `/`: a single
+    /// notebook folder when `mounts` is nil. Nil: the Mac's, rooted at `/`.
     let root: URL?
+    /// Active named mounts on a multi-root server (iOS, #465). When set,
+    /// `serverPath(_:)` resolves local URLs to `<mount>` or `<mount>/<rel>`.
+    let mounts: MountTable?
     /// Whether `delete` removes the item for good instead of moving it to
     /// the Trash: the iPad's sidebar always has, and its alert says "This
     /// can't be undone".
@@ -207,6 +209,7 @@ struct LocalFileSource: FileSource {
 
     init(
         root: URL? = nil,
+        mounts: MountTable? = nil,
         deletesForGood: Bool = false,
         onDeleted: @escaping DeletedHandler = { url, resolved in
             await WidgetCleanup.notebookDeleted(at: url, resolvedPath: resolved)
@@ -216,15 +219,21 @@ struct LocalFileSource: FileSource {
         }
     ) {
         self.root = root
+        self.mounts = mounts
         self.deletesForGood = deletesForGood
         self.onDeleted = onDeleted
         self.onMoved = onMoved
     }
 
-    /// The iPad's and iPhone's: its server is rooted at the notebook folder,
-    /// and nothing is trashed (#757).
+    /// Single-root notebook folder source (deleting for good, #757).
     static func notebookFolder(_ folder: URL) -> LocalFileSource {
         LocalFileSource(root: folder, deletesForGood: true)
+    }
+
+    /// Multi-root iPad/iPhone source: maps each mounted folder's URLs to its
+    /// `<mount>/<rel>` API path, and deletes for good (#465).
+    static func multiRoot(_ mounts: MountTable) -> LocalFileSource {
+        LocalFileSource(root: nil, mounts: mounts, deletesForGood: true)
     }
 
     func list(_ folder: URL) async throws -> [FolderEntry] {
@@ -285,6 +294,9 @@ struct LocalFileSource: FileSource {
     }
 
     func serverPath(_ url: URL) -> String {
+        if let mounts {
+            return mounts.virtualPath(for: url) ?? ""
+        }
         guard let root else { return FolderEntry.serverPath(url) }
         return FolderEntry.serverPath(url, root: root)
     }

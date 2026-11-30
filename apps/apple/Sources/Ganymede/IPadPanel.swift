@@ -198,9 +198,52 @@ private struct IPadPanelTab: View {
 @MainActor
 @Observable
 final class IPadOpenFiles {
+    /// Active scenes' open-file stores, consulted when removing a mounted
+    /// folder so hidden dirty editor documents aren't orphaned (#465).
+    private static let instances = NSHashTable<IPadOpenFiles>.weakObjects()
+
     /// The detail area's stack of files over the notebook.
     var stack: [EditorRequest] = []
     @ObservationIgnored private var documents: [EditorRequest: EditorDocument] = [:]
+
+    init() {
+        Self.instances.add(self)
+    }
+
+    /// Visible files plus hidden cached documents with unsaved edits, for this
+    /// device only (#465).
+    var openThisDevicePaths: [String] {
+        var requests = Set(stack)
+        for (request, document) in documents where document.dirty {
+            requests.insert(request)
+        }
+        return requests.compactMap(\.thisDevicePath).sorted()
+    }
+
+    /// Every scene's visible or hidden-dirty `.thisDevice` text file paths (#465).
+    static var allOpenThisDevicePaths: [String] {
+        Array(Set(instances.allObjects.flatMap(\.openThisDevicePaths))).sorted()
+    }
+
+    /// Drops any visible or cached `.thisDevice` editor documents under `mountName`
+    /// once that folder has been detached from the server (#465).
+    func evictThisDevice(under mountName: String) {
+        stack.removeAll { request in
+            guard let path = request.thisDevicePath else { return false }
+            return FolderEntry.path(path, isAt: mountName)
+        }
+        for request in Array(documents.keys) {
+            if let path = request.thisDevicePath, FolderEntry.path(path, isAt: mountName) {
+                documents.removeValue(forKey: request)
+            }
+        }
+    }
+
+    static func evictAllThisDevice(under mountName: String) {
+        for instance in instances.allObjects {
+            instance.evictThisDevice(under: mountName)
+        }
+    }
 
     func document(for request: EditorRequest) -> EditorDocument {
         if let document = documents[request] { return document }

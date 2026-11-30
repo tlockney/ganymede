@@ -13,7 +13,8 @@ import UIKit
 /// Owns the app's server. On macOS one server, rooted at `/`, serves
 /// every window: each opens a notebook or folder by its absolute path
 /// (`WindowTarget`), so opening a file anywhere needs no restart and the
-/// page keeps one origin. On iOS it serves the chosen notebook folder.
+/// page keeps one origin. On iOS one multi-root server serves the app's own
+/// `Ganymede` folder alongside every user-picked folder (#465).
 @MainActor
 @Observable
 final class AppModel {
@@ -189,9 +190,21 @@ final class AppModel {
     static var documentsDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
-    /// A folder from the picker, readable only while its security scope
-    /// is held.
-    @ObservationIgnored private var scoped: URL?
+    /// All folders listed in the iPad/iPhone sidebar (#465): the app's own
+    /// `Ganymede` folder first, followed by every persisted picked folder.
+    private(set) var mountedFolders: [FolderMount] = []
+    /// Active multi-root mount table for server config and path translation.
+    var mountTable: MountTable { MountTable(folders: mountedFolders) }
+    /// Set when adding or removing a folder fails; shown in an alert.
+    var folderError: String?
+    /// Bumped whenever a folder mount is added or removed, so sidebars refresh.
+    private(set) var mountsVersion = 0
+    /// Coordinates saving unsaved notebooks before removing a mounted folder (#465, #808).
+    let folderRemoveGuard = SwitchSaveCoordinator()
+    /// Active security-scoped folder URLs, keyed by `FolderMount.id`. Each
+    /// scope stays held until `ganymede_server_remove_mount` finishes draining.
+    @ObservationIgnored private var activeScopes: [UUID: URL] = [:]
+    @ObservationIgnored private let folderStore: MountedFolderStore
     /// While the examples are being added to the app's folder (#463).
     @ObservationIgnored private var addingExamples: Task<Void, Never>?
     /// Bumped when they were, so every window's sidebar lists again.
@@ -244,22 +257,16 @@ final class AppModel {
         }
         sshTunnels = SSHTunnelManager(connector: MacSSHTunnelConnector())
         #else
+        let appFolder: URL
         if let uitestRoot = UITestHarness.active?.root {
-            root = uitestRoot
+            appFolder = uitestRoot
         } else {
-            // A picked folder is kept as a bookmark, since its path can change
-            // between launches; the app's Documents folder otherwise, which
-            // the Files app shows under On My iPad.
-            var stale = false
-            if let bookmark = defaults.data(forKey: Keys.bookmark),
-               let folder = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale),
-               folder.startAccessingSecurityScopedResource() {
-                root = folder
-                scoped = folder
-            } else {
-                root = Self.documentsDirectory
-            }
+            appFolder = Self.documentsDirectory
         }
+        try? FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)
+        root = appFolder
+        let folderStore = MountedFolderStore(defaults: defaults)
+        self.folderStore = folderStore
         final class WeakModelBox: @unchecked Sendable {
             weak var model: AppModel?
         }
@@ -293,6 +300,7 @@ final class AppModel {
         }
         #else
         modelBox.model = self
+        loadInitialMounts(appFolder: appFolder)
         #endif
         sshTunnels.onEndpointsChanged = { [weak self] in
             self?.syncMachines(refreshTrust: false, syncTunnels: false)
@@ -361,7 +369,6 @@ final class AppModel {
         }
         #else
         var config: [String: any Sendable] = [
-            "root_dir": Self.serverRoot(root),
             "static_dir": web.path,
             "quiet": true,
         ]
@@ -446,17 +453,51 @@ final class AppModel {
             // inversion (#192). A detached task would be escalated to
             // this main-actor task's priority as soon as it is awaited;
             // a continuation does not escalate the queue's work.
+            #if os(macOS)
             let result: Result<ServerHost, Error> = await withCheckedContinuation { done in
                 Self.serverQueue.async {
                     old?.stop()
                     done.resume(returning: Result { try AppModel.launch(launched, saved) })
                 }
             }
+            #else
+            // Stop and drain `old` BEFORE releasing vanished security-scoped
+            // resources or snapshotting `"mounts"` so queued add/remove folder
+            // operations have already settled and scopes stay live until drained (#465).
+            let result: Result<ServerHost, Error> = await MultiRootLifecycle.restart(
+                stopOld: {
+                    await withCheckedContinuation { done in
+                        Self.serverQueue.async {
+                            old?.stop()
+                            done.resume()
+                        }
+                    }
+                },
+                refreshAndSnapshot: {
+                    refreshPickedFolderAvailability()
+                    return MountedFolders.serverConfigMounts(for: mountTable)
+                },
+                launch: { mounts in
+                    var config = launched
+                    config["mounts"] = mounts
+                    return await withCheckedContinuation { done in
+                        Self.serverQueue.async {
+                            done.resume(returning: Result { try AppModel.launch(config, saved) })
+                        }
+                    }
+                }
+            )
+            #endif
             switch result {
             case .success(let host):
                 server = host
                 // Before the page loads, so its first kernel list has it.
+                #if os(macOS)
                 AppKernels.shared.notebookRoot = serverRootFolder
+                #else
+                AppKernels.shared.notebookRoot = nil
+                AppKernels.shared.mountTable = mountTable
+                #endif
                 do {
                     try AppKernels.shared.serve(host)
                 } catch {
@@ -528,6 +569,24 @@ final class AppModel {
         }
     }
 
+    #if os(iOS)
+    /// Runs `work` after any queued server lifecycle operation and returns its result.
+    private func enqueueResult<T: Sendable>(
+        _ work: @escaping @MainActor @Sendable () async -> T
+    ) async -> T {
+        let previous = queue
+        queued += 1
+        let task = Task<T, Never> { @MainActor [self] in
+            await previous?.value
+            let value = await work()
+            queued -= 1
+            return value
+        }
+        queue = Task { _ = await task.value }
+        return await task.value
+    }
+    #endif
+
     /// The page to open, saying where kernels run: the page remembers its
     /// last connection, so it is told every time. All of them are the
     /// server's: its own or a kernel server's, and the app's TypeScript
@@ -536,7 +595,12 @@ final class AppModel {
     /// `device` (#185).
     /// The page to open when a `-UITesting` `--uitest-open` notebook is asked for.
     func url(opening path: String) -> URL? {
-        serverURL.map { pageURL($0, opening: path) }
+        #if os(iOS)
+        let resolved = mountTable.resolveInitialOpenPath(path)
+        return serverURL.map { pageURL($0, opening: resolved) }
+        #else
+        return serverURL.map { pageURL($0, opening: path) }
+        #endif
     }
 
     private func pageURL(_ url: URL, opening: String? = nil) -> URL {
@@ -549,6 +613,11 @@ final class AppModel {
         // The iPad and iPhone draw the sidebar, toolbar and key commands
         // (#208, #209).
         if drawsNativeChrome { items.append(URLQueryItem(name: "chrome", value: "native")) }
+        // In multi-root mode the virtual root `""` is read-only; start the
+        // page's default folder on the app's own writable mount (#465).
+        if opening == nil || opening?.isEmpty == true {
+            items.append(URLQueryItem(name: "dir", value: MountedFolders.appFolderName))
+        }
         #endif
         parts.queryItems = (parts.queryItems ?? []) + items
         return parts.url ?? url
@@ -667,10 +736,16 @@ final class AppModel {
     }
     #endif
 
-    /// The folder a window of `place` reads its page's paths from (#883):
-    /// this Mac's own server's `root_dir`, else the app server's root.
+    /// The folder (or named multi-root mount table on iOS, #465) a window of
+    /// `place` reads its page's paths from (#883): this Mac's own server's
+    /// `root_dir`, else the app server's root / mounts.
     func pageRoot(for place: Place) -> PageRoot {
-        place.pageRoot(thisMac: thisMacRoot(for: place), server: serverRootFolder)
+        #if os(iOS)
+        if place.isThisDevice {
+            return PageRoot(url: root, mounts: mountTable)
+        }
+        #endif
+        return place.pageRoot(thisMac: thisMacRoot(for: place), server: serverRootFolder)
     }
 
     /// Checks this Mac's servers again (#883): the info files `ganymede
@@ -953,49 +1028,305 @@ final class AppModel {
         serverURL = nil
         servedRoot = nil
         servedKernels.clear()
+        #if os(iOS)
+        // Safe after `server?.stop()` has drained every mount.
+        for scope in activeScopes.values {
+            scope.stopAccessingSecurityScopedResource()
+        }
+        activeScopes = [:]
+        #endif
     }
 
-    /// Makes `folder` the notebook folder. On macOS that is only the folder
-    /// a window opened on nothing shows (the server serves everything); on
-    /// iOS the server restarts on it, shutting down its kernels.
+    /// Makes `folder` the notebook folder on macOS, or adds it as a live mount
+    /// on iOS (#465).
     func open(folder: URL) {
         #if os(macOS)
         defaults.set(folder.path, forKey: Keys.root)
         root = folder
         #else
-        // The examples' copy finishes first: the server restarts on the
-        // same port, so its remaining saves would land in `folder` (#463).
-        if let adding = addingExamples {
-            Task {
-                await adding.value
-                open(folder: folder)
-            }
-            return
+        if AppURL.isSame(folder, root) { return }
+        Task { @MainActor [weak self] in
+            _ = await self?.addFolder(folder)
         }
-        if AppURL.isSame(folder, Self.documentsDirectory) {
-            scoped?.stopAccessingSecurityScopedResource()
-            scoped = nil
-            defaults.removeObject(forKey: Keys.bookmark)
-            root = Self.documentsDirectory
-            start()
-            return
-        }
-        guard folder.startAccessingSecurityScopedResource() else {
-            error = "Ganymede was not allowed to open \(folder.lastPathComponent)."
-            // A notebook link waiting for this folder won't open (#640).
-            failedRoot = folder
-            startFailures += 1
-            return
-        }
-        scoped?.stopAccessingSecurityScopedResource()
-        scoped = folder
-        if let bookmark = try? folder.bookmarkData() {
-            defaults.set(bookmark, forKey: Keys.bookmark)
-        }
-        root = folder
-        start()
         #endif
     }
+
+    #if os(iOS)
+    /// Resolves persisted picked-folder bookmarks at launch (migrating any
+    /// legacy `rootFolderBookmark` once) beside the app's own `Ganymede` folder (#465).
+    private func loadInitialMounts(appFolder: URL) {
+        var loaded: [FolderMount] = [
+            FolderMount(
+                id: MountedFolders.appFolderID,
+                name: MountedFolders.appFolderName,
+                url: appFolder,
+                isAppFolder: true
+            ),
+        ]
+        var activeEntries = [MountTable.Entry(name: MountedFolders.appFolderName, url: appFolder)]
+        var usedNames: Set<String> = [MountedFolders.appFolderName.lowercased()]
+        let saved = folderStore.loadAndMigrate(appFolder: appFolder, legacyKey: Keys.bookmark)
+
+        for item in saved {
+            let cleanName: String
+            if MountedFolders.isValidMountName(item.name), !usedNames.contains(item.name.lowercased()) {
+                cleanName = item.name
+            } else {
+                cleanName = MountedFolders.uniqueName(from: item.name, existing: Array(usedNames))
+            }
+            usedNames.insert(cleanName.lowercased())
+
+            var stale = false
+            guard let resolved = try? URL(resolvingBookmarkData: item.bookmark, bookmarkDataIsStale: &stale) else {
+                loaded.append(FolderMount(
+                    id: item.id, name: cleanName, url: nil, isAppFolder: false,
+                    unavailableReason: "Folder couldn’t be reached."
+                ))
+                continue
+            }
+            let accessed = resolved.startAccessingSecurityScopedResource()
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir) && isDir.boolValue
+            guard exists else {
+                if accessed { resolved.stopAccessingSecurityScopedResource() }
+                loaded.append(FolderMount(
+                    id: item.id, name: cleanName, url: nil, isAppFolder: false,
+                    unavailableReason: "Folder is missing or offline."
+                ))
+                continue
+            }
+            if let overlap = MountedFolders.overlap(of: resolved, with: activeEntries) {
+                if accessed { resolved.stopAccessingSecurityScopedResource() }
+                loaded.append(FolderMount(
+                    id: item.id, name: cleanName, url: nil, isAppFolder: false,
+                    unavailableReason: overlap.message(for: cleanName)
+                ))
+                continue
+            }
+            if stale, let fresh = try? resolved.bookmarkData() {
+                folderStore.updateBookmark(fresh, for: item.id)
+            }
+            if accessed {
+                activeScopes[item.id] = resolved
+            }
+            activeEntries.append(MountTable.Entry(name: cleanName, url: resolved))
+            loaded.append(FolderMount(id: item.id, name: cleanName, url: resolved, isAppFolder: false))
+        }
+        mountedFolders = loaded
+    }
+
+    /// Re-verifies that picked folders still exist on disk before starting the
+    /// server so a vanished iCloud/external folder never blocks startup.
+    private func refreshPickedFolderAvailability() {
+        var changed = false
+        for index in mountedFolders.indices where !mountedFolders[index].isAppFolder {
+            guard let folder = mountedFolders[index].url else { continue }
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir) && isDir.boolValue
+            if !exists {
+                let id = mountedFolders[index].id
+                activeScopes.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
+                mountedFolders[index] = FolderMount(
+                    id: id,
+                    name: mountedFolders[index].name,
+                    url: nil,
+                    isAppFolder: false,
+                    unavailableReason: "Folder is missing or offline."
+                )
+                changed = true
+            }
+        }
+        if changed { mountsVersion += 1 }
+    }
+
+    /// Posts `folderError`, waiting briefly after a dismissing sheet/dialog/picker
+    /// so UIKit doesn't drop the alert during its dismissal animation (#465).
+    func setFolderError(_ message: String, afterDismiss: Bool = false) {
+        if afterDismiss {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.folderError = message
+            }
+        } else {
+            folderError = message
+        }
+    }
+
+    /// Attaches a user-picked folder as a live named mount alongside `Ganymede`
+    /// without restarting the server or stopping running kernels (#465).
+    /// Returns the assigned mount name on success, or `nil` on failure (setting
+    /// `folderError` with a clear explanation).
+    @discardableResult
+    func addFolder(_ folder: URL, reportDuplicate: Bool = true, afterDismiss: Bool = false) async -> String? {
+        guard folder.startAccessingSecurityScopedResource() else {
+            setFolderError("Ganymede wasn’t allowed to open “\(folder.lastPathComponent)”.", afterDismiss: afterDismiss)
+            return nil
+        }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
+            folder.stopAccessingSecurityScopedResource()
+            setFolderError("“\(folder.lastPathComponent)” isn’t a folder.", afterDismiss: afterDismiss)
+            return nil
+        }
+
+        if let overlap = MountedFolders.overlap(of: folder, with: mountTable.entries) {
+            folder.stopAccessingSecurityScopedResource()
+            if case .duplicate(let existingName) = overlap, !reportDuplicate {
+                return existingName
+            }
+            setFolderError(overlap.message(for: folder.lastPathComponent), afterDismiss: afterDismiss)
+            return nil
+        }
+
+        let bookmark: Data
+        do {
+            bookmark = try folder.bookmarkData()
+        } catch {
+            folder.stopAccessingSecurityScopedResource()
+            setFolderError(
+                "Ganymede couldn’t remember “\(folder.lastPathComponent)”: \(error.localizedDescription)",
+                afterDismiss: afterDismiss
+            )
+            return nil
+        }
+
+        return await enqueueResult { [self] in
+            // Re-check overlap and derive a unique name after any queued operations.
+            if let overlap = MountedFolders.overlap(of: folder, with: mountTable.entries) {
+                folder.stopAccessingSecurityScopedResource()
+                if case .duplicate(let existingName) = overlap, !reportDuplicate {
+                    return existingName
+                }
+                setFolderError(overlap.message(for: folder.lastPathComponent), afterDismiss: afterDismiss)
+                return nil
+            }
+            let name = MountedFolders.uniqueName(
+                from: folder.lastPathComponent,
+                existing: mountedFolders.map(\.name)
+            )
+            if let host = server {
+                let result: Result<Void, Error> = await withCheckedContinuation { done in
+                    Self.serverQueue.async {
+                        done.resume(returning: Result {
+                            try host.addMount(name: name, path: folder.path, readOnly: false)
+                        })
+                    }
+                }
+                if case .failure(let failure) = result {
+                    folder.stopAccessingSecurityScopedResource()
+                    setFolderError(
+                        "Ganymede couldn’t add “\(folder.lastPathComponent)”: \(failure.localizedDescription)",
+                        afterDismiss: afterDismiss
+                    )
+                    return nil
+                }
+            }
+            let id = UUID()
+            activeScopes[id] = folder
+            folderStore.add(SavedFolderMount(id: id, name: name, bookmark: bookmark))
+            mountedFolders.append(FolderMount(id: id, name: name, url: folder, isAppFolder: false))
+            AppKernels.shared.mountTable = mountTable
+            mountsVersion += 1
+            return name
+        }
+    }
+
+    /// Removes a picked folder mount from the sidebar and server (#465):
+    /// refuses if a visible or hidden dirty text file in that folder is open,
+    /// saves dirty notebooks first (prompting on failure/timeout via
+    /// `folderRemoveGuard`), re-checks after awaiting and inside the serialized
+    /// queue, drains `ganymede_server_remove_mount` off the main thread BEFORE
+    /// closing pages or evicting cached editor documents, and stops
+    /// security-scoped access ONLY AFTER `remove_mount` succeeds.
+    @discardableResult
+    func requestRemoveFolder(
+        _ id: UUID,
+        openTextFiles: [String]? = nil,
+        afterDismiss: Bool = false
+    ) async -> Bool {
+        guard let initialMount = mountedFolders.first(where: { $0.id == id && !$0.isAppFolder }) else {
+            return false
+        }
+        guard initialMount.url != nil else {
+            mountedFolders.removeAll { $0.id == id }
+            folderStore.remove(id: id)
+            mountsVersion += 1
+            return true
+        }
+        let mountName = initialMount.name
+
+        return await MultiRootLifecycle.removeFolder(
+            mountName: mountName,
+            openTextFiles: {
+                if let openTextFiles { return openTextFiles }
+                return Array(Set(OpenTextFiles.shared.all + IPadOpenFiles.allOpenThisDevicePaths)).sorted()
+            },
+            openPages: {
+                PageModel.openPages
+                    .filter { Self.isThisDevicePage($0) }
+                    .map { page in
+                        MultiRootLifecycle.RemovalPage(
+                            id: ObjectIdentifier(page),
+                            path: { page.state.path },
+                            isDirty: { page.state.dirty },
+                            displayName: { page.notebookDisplayName },
+                            save: { await page.save() },
+                            download: { await page.downloadCopy() },
+                            close: { page.run("close") }
+                        )
+                    }
+            },
+            guardDirty: { [self] targets in
+                await folderRemoveGuard.guardSwitch(
+                    targets: targets,
+                    action: .removingFolder(mountName),
+                    commit: {}
+                )
+            },
+            serialize: { [self] work in
+                await enqueueResult(work)
+            },
+            isStillMounted: { [self] in
+                mountedFolders.contains { $0.id == id && !$0.isAppFolder }
+            },
+            removeFromServer: { [self] in
+                guard let current = mountedFolders.first(where: { $0.id == id && !$0.isAppFolder }),
+                      let host = server,
+                      current.url != nil
+                else { return .success(()) }
+                let name = current.name
+                return await withCheckedContinuation { done in
+                    Self.serverQueue.async {
+                        done.resume(returning: Result {
+                            try host.removeMount(name: name)
+                        })
+                    }
+                }
+            },
+            finishCleanup: { [self] affectedPages in
+                for page in affectedPages {
+                    page.close()
+                }
+                IPadOpenFiles.evictAllThisDevice(under: mountName)
+                // Release security-scoped access ONLY after `remove_mount` finished draining.
+                activeScopes.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
+                mountedFolders.removeAll { $0.id == id }
+                folderStore.remove(id: id)
+                AppKernels.shared.mountTable = mountTable
+                mountsVersion += 1
+            },
+            onError: { [self] message in
+                setFolderError(message, afterDismiss: afterDismiss)
+            }
+        )
+    }
+
+    private static func isThisDevicePage(_ page: PageModel) -> Bool {
+        guard let url = page.webView?.url else { return true }
+        return Place.shown(by: url).isThisDevice
+    }
+    #endif
 
     /// Adds `remote`, or replaces the one with its id. `token` replaces
     /// the server's token unless nil. Restarts the server if kernels run
@@ -1456,21 +1787,20 @@ final class AppModel {
     #endif
 
     #if os(iOS)
-    /// Adds the example notebooks to the app's own folder once, the first
-    /// time it is open with the page ready (#463): on a fresh install, and
-    /// on the first launch after an update that brings this. Not to a
-    /// folder the person picked, and not again after they delete them.
+    /// Adds the example notebooks to the app's own `Ganymede` folder once, the
+    /// first time the page is ready (#463, #465): on a fresh install, and on
+    /// the first launch after an update that brings this. Always targets the
+    /// app's own `"Ganymede"` mount even when picked folders are mounted
+    /// alongside it, and never runs again after they are deleted.
     /// Every sidebar lists again when it copied them (`examplesCopied`).
     func addExamplesIfNeeded(page: PageModel) async {
-        guard scoped == nil, addingExamples == nil, !defaults.bool(forKey: Keys.examplesAdded) else {
+        guard addingExamples == nil, !defaults.bool(forKey: Keys.examplesAdded) else {
             return
         }
-        // Two iPad windows get ready together: one copy. Open Folder waits
-        // for it too (`open(folder:)`).
         let adding = Task {
             do {
                 // The folder's path, or null when an `Examples` folder is there.
-                let added = try await page.call("add-examples", arg: "")
+                let added = try await page.call("add-examples", arg: MountedFolders.appFolderName)
                 defaults.set(true, forKey: Keys.examplesAdded)
                 if added is String { examplesCopied += 1 }
             } catch {

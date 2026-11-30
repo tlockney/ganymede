@@ -87,7 +87,9 @@ struct DocumentEffects: Equatable {
         in place: Place, pageRoot: PageRoot,
         onSaved: (URL) -> Void
     ) {
-        guard wasDirty, !isDirty, place.indexesLocally, let path, !path.isEmpty else { return }
-        onSaved(pageRoot.file(path))
+        guard wasDirty, !isDirty, place.indexesLocally, let path, !path.isEmpty,
+              let url = pageRoot.resolveFile(path)
+        else { return }
+        onSaved(url)
     }
 }

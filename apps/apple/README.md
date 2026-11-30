@@ -16,8 +16,16 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
 - The app starts the server on `127.0.0.1` with a random token and this
   repo's build as the static site. On the Mac it serves the whole disk
   (`/`), and each window opens one notebook or folder by its path; on the
-  iPad it serves the notebook folder. The web view loads the URL; the
-  token becomes a login cookie.
+  iPad and iPhone it serves the app's own `Ganymede` folder alongside any
+  user-picked folders as named mounts (added and removed live without
+  restarting the server). The web view loads the URL; the token becomes a
+  login cookie.
+
+  > [!NOTE]
+  > **Unreleased.** Multi-folder named mounts on iPad and iPhone are available
+  > only from a build of `main` (HEAD), not in the latest release; the release
+  > serves one notebook folder at a time.
+
 - It reuses the last port, so the page keeps its origin and ganymede-ui
   its saved state.
 - Opened from the Finder, the app takes `PATH` from your login shell, so

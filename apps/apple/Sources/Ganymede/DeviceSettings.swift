@@ -1076,7 +1076,13 @@ struct WidgetSettings: View {
     }
 
     private func pruneAndReload() {
+        #if os(iOS)
+        LinkFolderStore.shared.withAccess { _ in
+            _ = WidgetCleanup.pruneMissing()
+        }
+        #else
         WidgetCleanup.pruneMissing()
+        #endif
         notebooks = WidgetNotebooks.shared()?.list() ?? []
     }
 

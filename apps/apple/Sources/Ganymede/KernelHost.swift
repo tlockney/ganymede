@@ -36,11 +36,22 @@ final class KernelHost: NSObject {
     /// The permission ledger's prompt (#383); the bridge holds it weakly.
     let prompter: AppLedgerPrompter
     /// What notebook paths from the UI page are under: the app server's
-    /// root folder, so the ledger keeps each notebook by its absolute path,
-    /// which stays the same across launches. Paths are used as given
-    /// without one.
+    /// root folder (single-root mode), so the ledger keeps each notebook by its
+    /// absolute path, which stays the same across launches. Paths are used as
+    /// given without one.
     var notebookRoot: URL? {
         didSet { syncShownNotebook() }
+    }
+    /// Active named mounts when the server runs in multi-root mode (iOS, #465).
+    /// Takes precedence over `notebookRoot` when non-nil.
+    var mountTable: MountTable? {
+        didSet { syncShownNotebook() }
+    }
+
+    /// Updates both `notebookRoot` and `mountTable` from a `PageRoot`.
+    func setPageRoot(_ pageRoot: PageRoot) {
+        notebookRoot = pageRoot.url
+        mountTable = pageRoot.mounts
     }
     private var attachedToDevice = false
     private var shownNotebook: String?
@@ -267,16 +278,21 @@ final class KernelHost: NSObject {
                 deleted(path)
             }
         case "declared":
-            if let path = m["path"] as? String, let declared = m["capabilities"] as? [String] {
-                askAtOpen(declared, notebook: resolve(path))
+            if let path = m["path"] as? String, let declared = m["capabilities"] as? [String],
+               let resolved = resolve(path) {
+                askAtOpen(declared, notebook: resolved)
             }
         default:
             break
         }
     }
 
-    /// A server path from the UI page as the ledger keeps it.
-    private func resolve(_ path: String) -> String {
+    /// A server path from the UI page as the ledger keeps it, or `nil` in
+    /// multi-root mode when the path does not stay inside any active mount.
+    private func resolve(_ path: String) -> String? {
+        if let mountTable {
+            return mountTable.resolveNotebookPath(path)
+        }
         guard let notebookRoot else { return path }
         let relative = path.hasPrefix("/") ? String(path.dropFirst()) : path
         return notebookRoot.appendingPathComponent(relative).standardizedFileURL.path
@@ -285,17 +301,17 @@ final class KernelHost: NSObject {
     /// A file or folder moved: every notebook at or under `old` follows,
     /// with its kept answers, its folders, its published widgets, its
     /// background-refresh copy, and its kernels. Refuses empty paths, `"/"`,
-    /// `notebookRoot` itself, and paths climbing outside `notebookRoot` so a
-    /// malformed message can never rewrite every grant or widget.
+    /// `notebookRoot` / mount roots themselves, and paths climbing outside
+    /// `notebookRoot` / active mounts so a malformed message can never rewrite
+    /// every grant or widget.
     private func moved(from rawOld: String, to rawNew: String) {
         guard !rawOld.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !rawNew.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return }
-        let old = resolve(rawOld)
-        let new = resolve(rawNew)
-        guard old != new,
-              Self.isMutablePath(old, notebookRoot: notebookRoot),
-              Self.isMutablePath(new, notebookRoot: notebookRoot)
+              !rawNew.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let old = resolve(rawOld),
+              let new = resolve(rawNew),
+              old != new,
+              Self.isMutablePath(old, notebookRoot: notebookRoot, mountTable: mountTable),
+              Self.isMutablePath(new, notebookRoot: notebookRoot, mountTable: mountTable)
         else { return }
         let rename: (String) -> String? = { path in
             if path == old { return new }
@@ -315,21 +331,30 @@ final class KernelHost: NSObject {
 
     /// A file or folder was deleted: drop its published widgets and any
     /// background-refresh copy (#494). Refuses empty paths, `"/"`, and
-    /// `notebookRoot` itself (or paths climbing outside `notebookRoot`) so a
-    /// malformed message can never wipe every widget.
+    /// `notebookRoot` / mount roots themselves (or paths climbing outside
+    /// `notebookRoot` / active mounts) so a malformed message can never wipe
+    /// every widget.
     private func deleted(_ rawPath: String) {
-        guard !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let resolved = resolve(rawPath)
-        guard Self.isMutablePath(resolved, notebookRoot: notebookRoot) else { return }
+        guard !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let resolved = resolve(rawPath),
+              Self.isMutablePath(resolved, notebookRoot: notebookRoot, mountTable: mountTable)
+        else { return }
         device.notebookDeleted(resolved)
         WidgetCleanup.copiesDeleted(path: resolved, copies: widgetCopies)
         kernels.deleted(resolved)
     }
 
-    static func isMutablePath(_ resolved: String, notebookRoot: URL?) -> Bool {
+    static func isMutablePath(_ resolved: String, notebookRoot: URL?, mountTable: MountTable? = nil) -> Bool {
         guard !resolved.isEmpty else { return false }
         let normalized = WidgetNotebooks.normalizedDarwinPath(resolved)
         if normalized == "/" { return false }
+        if let mountTable {
+            return mountTable.entries.contains { entry in
+                let mountNorm = WidgetNotebooks.normalizedDarwinPath(entry.url.standardizedFileURL.path)
+                return normalized != mountNorm
+                    && PublishedWidgets.path(normalized, isAtOrUnder: mountNorm)
+            }
+        }
         if let root = notebookRoot {
             let rootNorm = WidgetNotebooks.normalizedDarwinPath(root.standardizedFileURL.path)
             if normalized == rootNorm { return false }

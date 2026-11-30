@@ -389,6 +389,27 @@ final class ShareNotebooksTests: XCTestCase {
             _ = try? store.refresh(at: $0)
         }
         XCTAssertEqual(try store.data(for: entry), Data("v2".utf8))
+
+        // Multi-root PageRoot resolves mounted paths and ignores unknown/traversal paths (#465).
+        let mountB = folder.appendingPathComponent("MountB", isDirectory: true)
+        try FileManager.default.createDirectory(at: mountB, withIntermediateDirectories: true)
+        let mounted = mountB.appendingPathComponent("Note.ipynb")
+        try Data("m1".utf8).write(to: mounted)
+        let multiRoot = PageRoot(
+            url: root,
+            mounts: MountTable([.init(name: "Ganymede", url: root), .init(name: "Notes", url: mountB)])
+        )
+        var resolvedURLs: [URL] = []
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Unknown/Note.ipynb", in: .thisDevice, pageRoot: multiRoot) {
+            resolvedURLs.append($0)
+        }
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Notes/../Local/Saved.ipynb", in: .thisDevice, pageRoot: multiRoot) {
+            resolvedURLs.append($0)
+        }
+        DocumentEffects.notifyLocalSave(wasDirty: true, isDirty: false, path: "Notes/Note.ipynb", in: .thisDevice, pageRoot: multiRoot) {
+            resolvedURLs.append($0)
+        }
+        XCTAssertEqual(resolvedURLs.map(\.standardizedFileURL.path), [mounted.standardizedFileURL.path])
     }
 
     func testInputTakesTheFirstTextAndLinkAndEveryFile() {

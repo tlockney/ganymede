@@ -546,8 +546,16 @@ own process and shows this web app in a `WKWebView`:
   `localStorage`. On the Mac it serves `/`, and each window
   (`WindowTarget.swift`) loads the page with `?open=` a notebook's absolute
   path or `?dir=` a folder's, so any file opens without a restart. On iOS
-  it serves the chosen notebook folder. The server trades the token in the
-  URL for a login cookie.
+  it starts in multi-root mode (`"mounts"` in the server config, updated live
+  with `ganymede_server_add_mount` and `ganymede_server_remove_mount`), always
+  mounting the app's own `Ganymede` folder beside each user-picked folder. The
+  server trades the token in the URL for a login cookie.
+
+  > [!NOTE]
+  > **Unreleased.** Multi-root named mounts on iPad and iPhone are available
+  > only from a build of `main` (HEAD), not in the latest release; the release
+  > serves one chosen notebook folder at a time.
+
 - The Mac app imports the `org.jupyter.ipynb` type (`.ipynb`, conforming
   to `public.json`) and declares it as a document type it edits, so the
   Finder offers it under Open With and it can be the default app for
@@ -600,8 +608,8 @@ own process and shows this web app in a `WKWebView`:
   through a connected machine's mount), and its toolbar, `StatusBar.swift`
   (#882), `Inspector.swift` and Cell/Kernel menus drive the active tab's
   page. The iPad (#208, #914) and iPhone (#209, #915) load it this way
-  too, with sidebar paths relative to the notebook folder, where their
-  server is rooted. The iPhone's root screen is that folder list and the
+  too, with sidebar paths prefixed by their mount name (`<mount>/<relative>`)
+  across `Ganymede` and each picked folder. The iPhone's root screen is that folder list and the
   notebook is pushed onto it; its page lives in a `WebViewStore`, which
   keeps the `WKWebView` and its coordinator while the list shows, so going
   back doesn't reload the page and the list can run the page's commands.

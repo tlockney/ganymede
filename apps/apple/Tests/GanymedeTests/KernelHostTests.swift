@@ -1054,6 +1054,307 @@ final class KernelHostTests: XCTestCase {
         XCTAssertEqual(deleted, 204)
     }
 
+    /// Multi-root iOS mode (#465): `AppKernels.mountTable` and `KernelHost.setPageRoot`
+    /// resolve virtual `<mount>/<rel>` and canonical `JPY_SESSION_NAME` paths across
+    /// named mounts, move ledger/folder grants on rename, record declared capabilities
+    /// under the resolved mount path, and drop traversal/out-of-mount paths.
+    @MainActor
+    func testMultiRootResolvesMovesDeclaresAndRejectsOutOfMountPaths() async throws {
+        let server = try server()
+        defer { server.stop() }
+
+        let mountA = dir.appendingPathComponent("MountA", isDirectory: true)
+        let mountB = dir.appendingPathComponent("MountB", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: mountA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: mountB.appendingPathComponent("trips"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let tripFile = mountB.appendingPathComponent("trips/Trip.ipynb")
+        let movedFile = mountB.appendingPathComponent("travel/Trip.ipynb")
+        let newFile = mountA.appendingPathComponent("New.ipynb")
+        let outsideFile = outside.appendingPathComponent("Secret.ipynb")
+        try Data("{}".utf8).write(to: tripFile)
+        try Data("{}".utf8).write(to: newFile)
+        try Data("{}".utf8).write(to: outsideFile)
+
+        let table = MountTable([
+            .init(name: "Ganymede", url: mountA),
+            .init(name: "Notes", url: mountB),
+        ])
+
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let device = DeviceBridge(presenter: SilentPresenter(), ledger: ledger)
+        device.addPermission("location", AlwaysGranted())
+        let folderStore = MemoryFolderStore()
+        let folders = FolderGrants(store: folderStore)
+        device.addFolders(folders)
+        let kernelPrompts = RecordingPresenter()
+        let kernelLedger = PermissionLedger(store: MemoryLedgerStore())
+        let kernels = AppKernels(
+            device: DeviceBridge(presenter: kernelPrompts, ledger: kernelLedger),
+            prompts: kernelPrompts
+        )
+        kernels.notebookRoot = nil
+        kernels.mountTable = table
+
+        let prompts = RecordingPresenter()
+        let host = KernelHost(device: device, prompts: prompts, folders: folders, kernels: kernels)
+        host.setPageRoot(PageRoot(url: mountA, mounts: table))
+        let ui = uiView()
+        host.attach(to: ui)
+        host.uiWillLoad(server.url)
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
+
+        // 1. AppKernels rejects out-of-mount absolute and traversal JPY_SESSION_NAME paths,
+        //    then resolves canonical JPY_SESSION_NAME inside mount B onto mount B's given path.
+        try kernels.serve(server)
+        let registered = RegisteredKernels()
+        let outsideLaunch = String(
+            decoding: try JSONSerialization.data(withJSONObject: ["env": ["JPY_SESSION_NAME": outsideFile.path]]),
+            as: UTF8.self
+        )
+        kernels.handle(.start(kernel: "k-outside", run: 1, launch: outsideLaunch), from: registered)
+        try await waitFor(kernels.webView, "document.readyState === 'complete' && !!window.ganymedeKernelHost && window.log.includes('start:k-outside')")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(kernelLedger.notebook(for: 7), "out-of-mount absolute path must not register in ledger")
+
+        let traversalLaunch = String(
+            decoding: try JSONSerialization.data(withJSONObject: ["env": ["JPY_SESSION_NAME": "Notes/../Outside/Secret.ipynb"]]),
+            as: UTF8.self
+        )
+        kernels.handle(.start(kernel: "k-traversal", run: 1, launch: traversalLaunch), from: registered)
+        try await waitFor(kernels.webView, "window.log.includes('start:k-traversal')")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(kernelLedger.notebook(for: 7), "traversal virtual path must not register in ledger")
+
+        let canonicalTrip = FileStamp.canonical(tripFile)
+        let tripLaunch = String(
+            decoding: try JSONSerialization.data(withJSONObject: ["env": ["JPY_SESSION_NAME": canonicalTrip]]),
+            as: UTF8.self
+        )
+        kernels.handle(.start(kernel: "k1", run: 1, launch: tripLaunch), from: registered)
+        try await eventually("the multi-root kernel's notebook") { kernelLedger.notebook(for: 7) != nil }
+        XCTAssertEqual(kernelLedger.notebook(for: 7), tripFile.standardizedFileURL.path)
+
+        // 2. KernelHost `moved` translates virtual `<mount>/...` paths across mount B and updates grants.
+        ledger.record(.always, notebook: tripFile.standardizedFileURL.path, capability: "location")
+        let closedInB = mountB.appendingPathComponent("trips/Closed.ipynb").standardizedFileURL.path
+        let movedClosedInB = mountB.appendingPathComponent("travel/Closed.ipynb").standardizedFileURL.path
+        folderStore.saved = [
+            FolderGrant(id: "F1", notebook: closedInB, name: "Data", writable: false, bookmark: Data())
+        ]
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'Notes/trips', to: 'Notes/travel' }); true
+            """)
+        try await eventually("the multi-root move") { kernelLedger.notebook(for: 7) == movedFile.standardizedFileURL.path }
+        XCTAssertEqual(ledger.answer(notebook: movedFile.standardizedFileURL.path, capability: "location"), .always)
+        XCTAssertNil(ledger.answer(notebook: tripFile.standardizedFileURL.path, capability: "location"))
+        XCTAssertEqual(folders.grants.map(\.notebook), [movedClosedInB])
+
+        // 3. Out-of-mount / traversal paths in `moved` and `declared` are silently dropped;
+        //    valid `declared` in mount A prompts and records under mount A's local path.
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'Notes/travel', to: 'Notes/../Outside/travel' });
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'declared', path: 'Notes/../Outside/Secret.ipynb', capabilities: ['location'] });
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'declared', path: 'Unknown/New.ipynb', capabilities: ['location'] });
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'declared', path: 'Ganymede/New.ipynb', capabilities: ['location'] });
+            true
+            """)
+        let deadline = Date().addingTimeInterval(20)
+        while prompts.shown.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(prompts.shown.count, 1, "only the in-mount declared notebook prompts")
+        prompts.answer(.option(1))
+        XCTAssertEqual(ledger.answer(notebook: newFile.standardizedFileURL.path, capability: "location"), .deny)
+        XCTAssertNil(ledger.answer(notebook: outsideFile.standardizedFileURL.path, capability: "location"))
+        XCTAssertEqual(kernelLedger.notebook(for: 7), movedFile.standardizedFileURL.path, "traversal move ignored")
+
+        // 4. Multi-root `KernelHost.showing(notebook:)` and `syncShownNotebook()` (triggered
+        //    when `setPageRoot` arrives after `showing`) route permission prompts to the
+        //    matching window and drop out-of-mount shown paths.
+        let uiA = uiView()
+        let wA = tabbedWindow(title: "MountA", webView: uiA)
+        let hostA = KernelHost(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger), kernels: kernels)
+        hostA.setPageRoot(PageRoot(url: mountA, mounts: table))
+        wA.orderFront(nil)
+        hostA.attach(to: uiA)
+        hostA.showing(notebook: "Ganymede/New.ipynb")
+
+        let uiB = uiView()
+        let wB = tabbedWindow(title: "MountB", webView: uiB)
+        let hostB = KernelHost(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger), kernels: kernels)
+        wA.addTabbedWindow(wB, ordered: .above)
+        wB.makeKeyAndOrderFront(nil)
+        defer {
+            wB.close()
+            wA.close()
+        }
+        hostB.attach(to: uiB)
+        // Set shown notebook BEFORE `setPageRoot` to exercise `syncShownNotebook()`.
+        hostB.showing(notebook: "Notes/travel/Trip.ipynb")
+        hostB.setPageRoot(PageRoot(url: mountA, mounts: table))
+
+        kernels.prompter.askPermission("location", notebook: newFile.standardizedFileURL.path, id: 10) { _ in }
+        XCTAssertTrue(kernelPrompts.hosts.last as AnyObject? === uiA, "mount A notebook routes to uiA")
+        kernelPrompts.answer(.option(0))
+
+        kernels.prompter.askPermission("location", notebook: movedFile.standardizedFileURL.path, id: 11) { _ in }
+        XCTAssertTrue(kernelPrompts.hosts.last as AnyObject? === uiB, "mount B notebook routes to uiB via syncShownNotebook")
+        kernelPrompts.answer(.option(0))
+
+        // Out-of-mount shown path on uiA is dropped rather than matching `outsideFile`.
+        hostA.showing(notebook: "Notes/../Outside/Secret.ipynb")
+        kernels.prompter.askPermission("location", notebook: outsideFile.standardizedFileURL.path, id: 12) { _ in }
+        XCTAssertTrue(kernelPrompts.hosts.last as AnyObject? === uiB, "traversal shown path must not route to uiA")
+        kernelPrompts.answer(.option(0))
+    }
+
+    /// Multi-root iOS mode (#465 + #494): `kernelRelay` moves and deletes published
+    /// widgets and background-refresh copies inside picked mounts (not just `notebookRoot`),
+    /// while refusing mount roots, empty/root paths, and out-of-mount paths.
+    @MainActor
+    func testMultiRootKernelRelayMovesAndDeletesPublishedWidgets() async throws {
+        let server = try server()
+        defer { server.stop() }
+
+        let hostSuite = "KernelHostTests.multiRootHostWidgets.\(UUID().uuidString)"
+        let kernelSuite = "KernelHostTests.multiRootKernelWidgets.\(UUID().uuidString)"
+        let hostDefaults = try XCTUnwrap(UserDefaults(suiteName: hostSuite))
+        let kernelDefaults = try XCTUnwrap(UserDefaults(suiteName: kernelSuite))
+        defer {
+            hostDefaults.removePersistentDomain(forName: hostSuite)
+            kernelDefaults.removePersistentDomain(forName: kernelSuite)
+        }
+        let hostStore = UserDefaultsWidgetStore(defaults: hostDefaults, widgetKind: nil, reloadsTimelines: false)
+        let kernelStore = UserDefaultsWidgetStore(defaults: kernelDefaults, widgetKind: nil, reloadsTimelines: false)
+        let hostSecretStore = TestDeviceSecretStore()
+        let kernelSecretStore = TestDeviceSecretStore()
+        let hostSecrets = SharedSecrets(store: hostSecretStore, defaults: hostDefaults, gateKey: hostSuite)
+        let kernelSecrets = SharedSecrets(store: kernelSecretStore, defaults: kernelDefaults, gateKey: kernelSuite)
+
+        let copiesDir = dir.appendingPathComponent("MultiRootWidgets", isDirectory: true)
+        let copies = WidgetNotebooks(folder: copiesDir)
+        let mountA = dir.appendingPathComponent("MountA", isDirectory: true)
+        let mountB = dir.appendingPathComponent("MountB", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        let tripFile = mountB.appendingPathComponent("trips/Trip.ipynb")
+        let otherFile = mountB.appendingPathComponent("trips2/Other.ipynb")
+        let primaryFile = mountA.appendingPathComponent("Home.ipynb")
+        let outsideFile = outside.appendingPathComponent("Secret.ipynb")
+        try FileManager.default.createDirectory(at: tripFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: otherFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: mountA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        for file in [tripFile, otherFile, primaryFile, outsideFile] {
+            try Data("{\"cells\":[]}".utf8).write(to: file)
+        }
+        _ = try copies.add(tripFile)
+        _ = try copies.add(otherFile)
+
+        let table = MountTable([
+            .init(name: "Ganymede", url: mountA),
+            .init(name: "Notes", url: mountB),
+        ])
+
+        // Guard unit checks with `mountTable`: paths inside any mount are mutable;
+        // empty, "/", mount roots themselves, and out-of-mount paths are refused.
+        XCTAssertTrue(KernelHost.isMutablePath(primaryFile.standardizedFileURL.path, notebookRoot: mountA, mountTable: table))
+        XCTAssertTrue(KernelHost.isMutablePath(tripFile.standardizedFileURL.path, notebookRoot: mountA, mountTable: table))
+        XCTAssertFalse(KernelHost.isMutablePath("", notebookRoot: mountA, mountTable: table))
+        XCTAssertFalse(KernelHost.isMutablePath("/", notebookRoot: mountA, mountTable: table))
+        XCTAssertFalse(KernelHost.isMutablePath(mountA.standardizedFileURL.path, notebookRoot: mountA, mountTable: table))
+        XCTAssertFalse(KernelHost.isMutablePath(mountB.standardizedFileURL.path, notebookRoot: mountA, mountTable: table))
+        XCTAssertFalse(KernelHost.isMutablePath(outsideFile.standardizedFileURL.path, notebookRoot: mountA, mountTable: table))
+
+        let device = DeviceBridge(presenter: SilentPresenter(), ledger: PermissionLedger(store: MemoryLedgerStore()))
+        device.addWidgets(PublishedWidgets(store: hostStore), enabled: { true })
+        device.addSecrets(hostSecrets)
+        let kernelDevice = DeviceBridge(presenter: SilentPresenter(), ledger: PermissionLedger(store: MemoryLedgerStore()))
+        kernelDevice.addWidgets(PublishedWidgets(store: kernelStore), enabled: { true })
+        kernelDevice.addSecrets(kernelSecrets)
+        let kernels = AppKernels(device: kernelDevice, secrets: kernelSecrets)
+        kernels.notebookRoot = mountA
+        kernels.mountTable = table
+        let host = KernelHost(
+            device: device, prompts: SilentPresenter(),
+            folders: FolderGrants(store: MemoryFolderStore()), secrets: hostSecrets, kernels: kernels, widgetCopies: copies
+        )
+        host.setPageRoot(PageRoot(url: mountA, mounts: table))
+        let ui = uiView()
+        host.attach(to: ui)
+        host.uiWillLoad(server.url)
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
+
+        let tripPath = tripFile.standardizedFileURL.path
+        let otherPath = otherFile.standardizedFileURL.path
+        let travelPath = mountB.appendingPathComponent("travel/Trip.ipynb").standardizedFileURL.path
+        let otherNorm = WidgetNotebooks.normalizedDarwinPath(otherPath)
+        let travelNorm = WidgetNotebooks.normalizedDarwinPath(travelPath)
+
+        // Metadata-only secret tracking (zero ledger/folder grants) inside picked mount `Notes` (#465 + #1020).
+        for secrets in [hostSecrets, kernelSecrets] {
+            try await secrets.add("tok1", name: "GitHub")
+            try await secrets.replace("tok2", name: "GitHub", by: tripPath)
+            secrets.recordRead("github", notebook: tripPath)
+        }
+
+        for bridge in [device, kernelDevice] {
+            bridge.setNotebook(tripPath, for: 1)
+            bridge.setNotebook(otherPath, for: 2)
+            for owner in [1, 2] {
+                bridge.respond(
+                    to: ["id": owner, "owner": owner, "method": "widget.update", "params": ["kind": "k", "content": ["title": "T"]]]
+                ) { _ in }
+            }
+        }
+        XCTAssertEqual(Set(hostStore.load().map(\.notebook)), [tripPath, otherPath])
+        XCTAssertEqual(Set(kernelStore.load().map(\.notebook)), [tripPath, otherPath])
+
+        // Folder rename inside picked mount `Notes` updates widgets, copies, and SharedSecrets metadata across KernelHost + AppKernels.
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'Notes/trips', to: 'Notes/travel' }); true
+            """)
+        try await eventually("multi-root widget, copies, and secret metadata moved across KernelHost and AppKernels") {
+            Set(hostStore.load().map(\.notebook)) == [travelPath, otherPath]
+                && Set(kernelStore.load().map(\.notebook)) == [travelPath, otherPath]
+                && Set(copies.list().map(\.path)) == [travelNorm, otherNorm]
+                && hostDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: travelPath)) != nil
+                && kernelDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: travelPath)) != nil
+        }
+        XCTAssertNil(hostDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: tripPath)))
+        XCTAssertNil(kernelDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: tripPath)))
+        let hostSecretSummaries = try await hostSecrets.all(ledger: device.ledger)
+        let kernelSecretSummaries = try await kernelSecrets.all(ledger: kernelDevice.ledger)
+        XCTAssertEqual(hostSecretSummaries.first?.changedBy, travelPath)
+        XCTAssertEqual(kernelSecretSummaries.first?.changedBy, travelPath)
+
+        // Mount roots, unknown mounts, empty, and escaping paths must be refused for both `moved` and `deleted`.
+        _ = try await eval(ui, """
+            for (const p of ['', '   ', '/', '.', 'Ganymede', 'Notes', 'Unknown/travel', 'Notes/../Outside/travel']) {
+              webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: p, to: 'Notes/safe' });
+              webkit.messageHandlers.kernelRelay.postMessage({ op: 'moved', from: 'Notes/travel', to: p });
+              webkit.messageHandlers.kernelRelay.postMessage({ op: 'deleted', path: p });
+            }
+            true
+            """)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(Set(hostStore.load().map(\.notebook)), [travelPath, otherPath])
+        XCTAssertEqual(Set(kernelStore.load().map(\.notebook)), [travelPath, otherPath])
+        XCTAssertEqual(Set(copies.list().map(\.path)), [travelNorm, otherNorm])
+
+        // Delete inside picked mount `Notes` drops `Notes/travel` across hostStore, kernelStore, and copies; `Notes/trips2` stays.
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage({ op: 'deleted', path: 'Notes/travel' }); true
+            """)
+        try await eventually("multi-root widget and copies deleted across KernelHost and AppKernels") {
+            hostStore.load().map(\.notebook) == [otherPath]
+                && kernelStore.load().map(\.notebook) == [otherPath]
+                && copies.list().map(\.path) == [otherNorm]
+        }
+    }
+
     /// `KernelHost.systemBridge` wires shared named secrets while `deviceRemote`
     /// never exposes them, and declared `secrets:<name>` asks at open with the
     /// saved display label (#1020).

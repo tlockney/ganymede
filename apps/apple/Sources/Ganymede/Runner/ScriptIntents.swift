@@ -71,8 +71,6 @@ struct ScriptNotebookQuery: EntityStringQuery {
 @MainActor
 enum ScriptNotebooks {
     static let defaultsKey = "ganymede.runner.recentNotebooks"
-    /// Same key `AppModel` writes when the user picks a notebook folder on iOS.
-    private static let rootBookmarkKey = "rootFolderBookmark"
 
     /// Persists recent `.ipynb` notebook URLs in recency order, deduplicated.
     static func save(_ urls: [URL], defaults: UserDefaults = UITestHarness.defaults) {
@@ -148,10 +146,78 @@ enum ScriptNotebooks {
         }
     }
 
-    /// Activates security-scoped access to `url` (when given), the saved iOS
-    /// root folder, and granted link folders for the duration of an async run,
-    /// so `FileStamp.of` checks inside `PermissionLedger` / `FolderGrants` can
-    /// `stat()` the notebook throughout execution (#446).
+    /// Persisted security-scoped folder bookmarks for iOS multi-root mounts
+    /// (`MountedFolderStore`), falling back to legacy `rootFolderBookmark`
+    /// only before first-launch migration has written `mountedFolderBookmarks`
+    /// (#446, #465).
+    static func mountedFolderBookmarks(defaults: UserDefaults) -> [Data] {
+        if defaults.object(forKey: MountedFolderStore.defaultsKey) != nil {
+            return MountedFolderStore(defaults: defaults).load().map(\.bookmark)
+        }
+        if let legacy = defaults.data(forKey: MountedFolderStore.legacyBookmarkKey) {
+            return [legacy]
+        }
+        return []
+    }
+
+    /// Resolves every persisted mounted-folder bookmark in `defaults`, skipping
+    /// corrupt or temporarily offline entries without throwing (#446, #465).
+    static func resolvedMountedFolders(defaults: UserDefaults) -> [URL] {
+        mountedFolderBookmarks(defaults: defaults).compactMap { bookmark in
+            var stale = false
+            return try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
+        }
+    }
+
+    /// Activates security-scoped access for every resolved mounted folder in
+    /// `defaults` for the duration of `body` (sync), stopping access in `defer`
+    /// (#446, #465).
+    static func withMountedFolderAccess<T>(
+        defaults: UserDefaults,
+        startAccess: (URL) -> Bool = { $0.startAccessingSecurityScopedResource() },
+        stopAccess: (URL) -> Void = { $0.stopAccessingSecurityScopedResource() },
+        _ body: () throws -> T
+    ) rethrows -> T {
+        var accessed: [URL] = []
+        for folder in resolvedMountedFolders(defaults: defaults) {
+            if startAccess(folder) {
+                accessed.append(folder)
+            }
+        }
+        defer {
+            for folder in accessed.reversed() {
+                stopAccess(folder)
+            }
+        }
+        return try body()
+    }
+
+    /// Async counterpart to `withMountedFolderAccess(defaults:_:)`, keeping
+    /// security-scoped access active across suspension points (#446, #465).
+    static func withMountedFolderAccess<T>(
+        defaults: UserDefaults,
+        startAccess: (URL) -> Bool = { $0.startAccessingSecurityScopedResource() },
+        stopAccess: (URL) -> Void = { $0.stopAccessingSecurityScopedResource() },
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        var accessed: [URL] = []
+        for folder in resolvedMountedFolders(defaults: defaults) {
+            if startAccess(folder) {
+                accessed.append(folder)
+            }
+        }
+        defer {
+            for folder in accessed.reversed() {
+                stopAccess(folder)
+            }
+        }
+        return try await body()
+    }
+
+    /// Activates security-scoped access to `url` (when given), every persisted
+    /// iOS mounted folder, and granted link folders for the duration of an
+    /// async run, so `FileStamp.of` checks inside `PermissionLedger` /
+    /// `FolderGrants` can `stat()` the notebook throughout execution (#446, #465).
     static func withFolderAccess<T>(
         url: URL? = nil,
         defaults: UserDefaults,
@@ -160,36 +226,24 @@ enum ScriptNotebooks {
         let scopedURL = url?.startAccessingSecurityScopedResource() ?? false
         defer { if scopedURL { url?.stopAccessingSecurityScopedResource() } }
         #if os(iOS)
-        var stale = false
-        var rootFolder: URL?
-        if let bookmark = defaults.data(forKey: rootBookmarkKey),
-           let folder = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale),
-           folder.startAccessingSecurityScopedResource() {
-            rootFolder = folder
-        }
-        defer { rootFolder?.stopAccessingSecurityScopedResource() }
-        return try await linkFolderStore(defaults: defaults).withAccess { _ in
-            try await body()
+        return try await withMountedFolderAccess(defaults: defaults) {
+            try await linkFolderStore(defaults: defaults).withAccess { _ in
+                try await body()
+            }
         }
         #else
         return try await body()
         #endif
     }
 
-    /// Activates security-scoped access to the saved iOS root folder and granted
-    /// link folders for the duration of `body` (no-op on macOS).
+    /// Activates security-scoped access to every persisted iOS mounted folder
+    /// and granted link folders for the duration of `body` (no-op on macOS).
     private static func withFolderAccess<T>(defaults: UserDefaults, _ body: () throws -> T) rethrows -> T {
         #if os(iOS)
-        var stale = false
-        var rootFolder: URL?
-        if let bookmark = defaults.data(forKey: rootBookmarkKey),
-           let folder = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale),
-           folder.startAccessingSecurityScopedResource() {
-            rootFolder = folder
-        }
-        defer { rootFolder?.stopAccessingSecurityScopedResource() }
-        return try linkFolderStore(defaults: defaults).withAccess { _ in
-            try body()
+        return try withMountedFolderAccess(defaults: defaults) {
+            try linkFolderStore(defaults: defaults).withAccess { _ in
+                try body()
+            }
         }
         #else
         return try body()

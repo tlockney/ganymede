@@ -527,6 +527,124 @@ final class ScriptIntentTests: XCTestCase {
             }
         }
     }
+
+    // MARK: Multi-root mounted folder bookmark access (#465)
+
+    func testWithMountedFolderAccessResolvesMigratedAndMultiRootBookmarksAndCleansUp() async throws {
+        let appFolder = root.appendingPathComponent("Ganymede", isDirectory: true)
+        let notesFolder = root.appendingPathComponent("Notes", isDirectory: true)
+        let workFolder = root.appendingPathComponent("Work", isDirectory: true)
+        try FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: notesFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: workFolder, withIntermediateDirectories: true)
+
+        let notesBookmark = try notesFolder.bookmarkData()
+        let workBookmark = try workFolder.bookmarkData()
+
+        // 1. Pre-migration fallback: before `mountedFolderBookmarks` exists, legacy `rootFolderBookmark` resolves.
+        defaults.set(notesBookmark, forKey: MountedFolderStore.legacyBookmarkKey)
+        var started: [String] = []
+        var stopped: [String] = []
+        let syncResult: String = ScriptNotebooks.withMountedFolderAccess(
+            defaults: defaults,
+            startAccess: { url in
+                started.append(url.standardizedFileURL.path)
+                return true
+            },
+            stopAccess: { url in
+                stopped.append(url.standardizedFileURL.path)
+            }
+        ) {
+            XCTAssertEqual(started, [notesFolder.standardizedFileURL.path])
+            XCTAssertTrue(stopped.isEmpty)
+            return "pre-migration"
+        }
+        XCTAssertEqual(syncResult, "pre-migration")
+        XCTAssertEqual(stopped, [notesFolder.standardizedFileURL.path])
+
+        // 2. After `MountedFolderStore.loadAndMigrate` deletes `rootFolderBookmark` and a second folder is added,
+        //    both mounted folders get security-scoped access (corrupt entries skipped cleanly) across async awaits.
+        let store = MountedFolderStore(defaults: defaults)
+        var migrated = store.loadAndMigrate(appFolder: appFolder)
+        XCTAssertNil(defaults.data(forKey: MountedFolderStore.legacyBookmarkKey))
+        migrated.append(SavedFolderMount(id: UUID(), name: "Corrupt", bookmark: Data([0x00, 0x01, 0x02])))
+        migrated.append(SavedFolderMount(id: UUID(), name: "Work", bookmark: workBookmark))
+        store.save(migrated)
+
+        started = []
+        stopped = []
+        let expectedPaths = [notesFolder.standardizedFileURL.path, workFolder.standardizedFileURL.path]
+        let asyncResult = try await ScriptNotebooks.withMountedFolderAccess(
+            defaults: defaults,
+            startAccess: { url in
+                started.append(url.standardizedFileURL.path)
+                return true
+            },
+            stopAccess: { url in
+                stopped.append(url.standardizedFileURL.path)
+            }
+        ) {
+            await Task.yield()
+            XCTAssertEqual(started, expectedPaths)
+            XCTAssertTrue(stopped.isEmpty, "access must stay active across suspension points")
+            return "multi-root"
+        }
+        XCTAssertEqual(asyncResult, "multi-root")
+        XCTAssertEqual(stopped, expectedPaths.reversed())
+
+        // 3. Throwing inside `body` still releases every acquired security scope.
+        struct TestBoom: Error {}
+        started = []
+        stopped = []
+        do {
+            let _: Void = try await ScriptNotebooks.withMountedFolderAccess(
+                defaults: defaults,
+                startAccess: { url in
+                    started.append(url.standardizedFileURL.path)
+                    return true
+                },
+                stopAccess: { url in
+                    stopped.append(url.standardizedFileURL.path)
+                }
+            ) {
+                throw TestBoom()
+            }
+            XCTFail("Expected TestBoom")
+        } catch is TestBoom {
+            XCTAssertEqual(started, expectedPaths)
+            XCTAssertEqual(stopped, expectedPaths.reversed())
+        }
+
+        // 4. End-to-end query + RunScriptIntent.perform() on a notebook inside a migrated multi-root folder.
+        let engineText = try engine()
+        defaults.set(true, forKey: RunScriptIntent.enabledKey)
+        let notebookURL = workFolder.appendingPathComponent("Summary.ipynb")
+        try #"{"cells":[{"cell_type":"code","source":"return 'multi-root-ok'"}],"metadata":{}}"#
+            .write(to: notebookURL, atomically: true, encoding: .utf8)
+        ScriptNotebooks.save([notebookURL], defaults: defaults)
+        RunScriptIntent.environment = makeEnvironment(
+            engineText: engineText,
+            recentNotebooks: { ScriptNotebooks.load(defaults: self.defaults) }
+        )
+
+        let query = ScriptNotebookQuery()
+        let suggested = try await query.suggestedEntities()
+        XCTAssertEqual(suggested.map(\.id), [notebookURL.standardizedFileURL.path])
+        let resolved = try await query.entities(for: [notebookURL.standardizedFileURL.path])
+        XCTAssertEqual(resolved.map(\.id), [notebookURL.standardizedFileURL.path])
+
+        let intent = RunScriptIntent()
+        intent.notebook = resolved[0]
+        intent.timeLimit = 10
+        let intentResult = try await intent.perform()
+        let output = try XCTUnwrap(intentResult.value)
+        XCTAssertEqual(output.text, "multi-root-ok")
+
+        // 5. Once `mountedFolderBookmarks` is saved as empty, a stray legacy key is not resurrected.
+        store.save([])
+        defaults.set(notesBookmark, forKey: MountedFolderStore.legacyBookmarkKey)
+        XCTAssertTrue(ScriptNotebooks.resolvedMountedFolders(defaults: defaults).isEmpty)
+    }
 }
 
 @MainActor

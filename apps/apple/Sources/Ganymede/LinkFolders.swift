@@ -87,6 +87,70 @@ enum LinkFolders {
         }
     }
 
+    /// Multi-root variant of `resolve(_:root:granted:)` (#465): resolves
+    /// `target` against all active mounts in `mounts` plus any additional
+    /// `granted` folders. Relative `path` targets check a leading `<mount>/`
+    /// prefix first and fall back to the primary mount; `folder=` matches
+    /// either a mount's virtual name or a folder's `lastPathComponent`.
+    static func resolve(
+        _ target: Target, mounts: MountTable, granted: [URL]
+    ) throws -> (folder: URL, file: URL) {
+        let mountCandidates = mounts.entries.map {
+            (mountName: Optional($0.name), url: $0.url, path: AppURL.resolvedURL($0.url).path)
+        }
+        let grantedCandidates = granted.map {
+            (mountName: Optional<String>.none, url: $0, path: AppURL.resolvedURL($0).path)
+        }
+        let candidates = mountCandidates + grantedCandidates
+
+        switch target {
+        case .path(let path):
+            guard !path.isEmpty, !path.contains("\0"), path != "~", !path.hasPrefix("~/") else {
+                throw LinkFolderError.badPath(path)
+            }
+            let file: URL
+            if path.hasPrefix("/") {
+                file = AppURL.resolvedURL(URL(fileURLWithPath: path))
+            } else {
+                let first = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+                let mountName = first.first.map(String.init) ?? ""
+                if let entry = mounts.entry(named: mountName) {
+                    let rest = first.count > 1 ? String(first[1]) : ""
+                    let base = rest.isEmpty ? entry.url : entry.url.appendingPathComponent(rest)
+                    file = AppURL.resolvedURL(base)
+                } else if let primary = mounts.primary {
+                    file = AppURL.resolvedURL(AppURL.fileURL(path, root: primary.url, home: primary.url))
+                } else {
+                    throw LinkFolderError.notGranted
+                }
+            }
+            let holding = candidates
+                .filter { AppURL.contains(base: $0.path, file.path) }
+                .max { $0.path.count < $1.path.count }
+            guard let folder = holding else { throw LinkFolderError.notGranted }
+            return (folder.url, file)
+
+        case .inFolder(let name, let relative):
+            guard !relative.isEmpty, !relative.hasPrefix("/"), !relative.contains("\0") else {
+                throw LinkFolderError.badPath(relative)
+            }
+            var matches: [(url: URL, path: String)] = []
+            for candidate in candidates where candidate.mountName == name
+                || candidate.url.lastPathComponent == name
+                || URL(fileURLWithPath: candidate.path).lastPathComponent == name
+            {
+                if !matches.contains(where: { $0.path == candidate.path }) {
+                    matches.append((candidate.url, candidate.path))
+                }
+            }
+            guard let folder = matches.first else { throw LinkFolderError.notGranted }
+            guard matches.count == 1 else { throw LinkFolderError.ambiguousFolder(name) }
+            let file = AppURL.resolvedURL(URL(fileURLWithPath: folder.path).appendingPathComponent(relative))
+            guard AppURL.contains(base: folder.path, file.path) else { throw LinkFolderError.badPath(relative) }
+            return (folder.url, file)
+        }
+    }
+
     /// `file`'s path in `folder`, as the server rooted there takes it
     /// ("" for the folder itself), or nil when it isn't inside. Both are
     /// resolved, and `folder`'s access must be on.

@@ -224,13 +224,20 @@ final class WebViewStore {
     }()
 
     /// Loads the page off screen, if it isn't already.
-    func load(_ url: URL, page: PageModel, onOpenFile: @escaping (String) -> Void) {
+    func load(_ url: URL, page: PageModel, pageRoot: PageRoot, onOpenFile: @escaping (String) -> Void) {
         let view = webView
+        coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
         // After the view exists: setting `page` hands it the view.
         coordinator.page = page
         coordinator.onOpenFile = onOpenFile
         coordinator.load(url, in: view)
         park()
+    }
+
+    /// Updates the parked coordinator's active mount table / page root when
+    /// folders are added or removed while on the iPhone list screen (#465).
+    func update(pageRoot: PageRoot) {
+        coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
     }
 
     /// The server stopped (a restart reuses its port, so the page's URL
@@ -341,9 +348,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         self.place = place
         self.sharesName = sharesName
         self.usesDevice = usesDevice
-        // The app's own server's root, which this device's page paths are
-        // from, until the window passes its own (#883).
-        self.pageRoot = pageRoot ?? PageRoot(url: AppModel.shared.serverRootFolder)
+        // The app's own server's root (or named mounts on iOS, #465), which
+        // this device's page paths are from, until the window passes its own (#883).
+        self.pageRoot = pageRoot ?? AppModel.shared.pageRoot(for: place)
         super.init()
     }
 
@@ -371,6 +378,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         let nameBefore = place.allows(.personName, settings)
         pageRoot = root
         sharesName = name
+        if place.allows(.deviceLedger, settings) {
+            kernels.setPageRoot(root)
+        }
         guard place.allows(.personName, settings) != nameBefore,
               PersonName.name != nil, let view = webView, loaded != nil
         else { return }
@@ -549,11 +559,11 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         #endif
         // The person's name, for this server's origin only (#606).
         Self.installPageScripts(on: view, loaded: url, place: place, settings: settings)
-        // The ledger keeps notebooks by absolute path (#383): this device's,
-        // and this Mac's own server's under its `root_dir` (#883), since
-        // those notebooks are this Mac's too. A machine's aren't (#877).
+        // The ledger keeps notebooks by absolute path (#383): this device's
+        // (resolved through its named mounts on iOS, #465), and this Mac's own
+        // server's under its `root_dir` (#883). A machine's aren't (#877).
         if place.allows(.deviceLedger, settings) {
-            kernels.notebookRoot = pageRoot.url
+            kernels.setPageRoot(pageRoot)
         }
         // The page a machine's kernel calls must come from, and what it
         // asked goes when it loads again (#877). This device's windows

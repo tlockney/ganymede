@@ -487,21 +487,34 @@ enum Place: Hashable, Codable {
     }
 }
 
-/// The folder a window's page paths are under (#883). A this-Mac window's
-/// server is rooted at its `root_dir`, so a path the page names is a file
-/// under that; this device's page is rooted at the app server's root, and
-/// a machine's paths never reach this Mac's disk at all.
-struct PageRoot: Equatable {
+/// The folder (or named multi-root mount table on iOS, #465) a window's page
+/// paths are under (#883). A this-Mac window's server is rooted at its
+/// `root_dir`, so a path the page names is a file under that; this device's
+/// page is rooted at the app server's root (or its named mounts on iOS); and
+/// a machine's paths never reach this device's disk at all.
+struct PageRoot: Equatable, Sendable {
     var url: URL
+    /// Non-nil on multi-root servers (iOS), where page paths carry `<mount>/…`.
+    var mounts: MountTable? = nil
+
+    /// The file at `path`, as the page names it, or `nil` when `mounts` is set
+    /// and `path` does not stay inside any active mount.
+    func resolveFile(_ path: String) -> URL? {
+        if let mounts {
+            return mounts.fileURL(for: path)
+        }
+        return url.appendingPathComponent(path, isDirectory: false)
+    }
 
     /// The file at `path`, as the page names it.
     func file(_ path: String) -> URL {
-        url.appendingPathComponent(path, isDirectory: false)
+        resolveFile(path) ?? url.appendingPathComponent(path, isDirectory: false)
     }
 
-    /// The files at `paths`, as the page names them.
+    /// The files at `paths`, as the page names them. In multi-root mode, paths
+    /// belonging to unmounted folders or invalid mounts are omitted.
     func files(_ paths: [String]) -> [URL] {
-        paths.map(file)
+        paths.compactMap(resolveFile)
     }
 }
 

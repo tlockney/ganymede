@@ -574,6 +574,104 @@ final class ServerHostTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("/no/such/dir"), "\(error)")
         }
     }
+
+    /// Multi-root mode (`ganymede` v0.19.1, ganymede-ui#465): serves named
+    /// mounts concurrently, keeps the virtual root read-only, attaches and
+    /// detaches mounts live via FFI, rejects overlaps/duplicates, and drains
+    /// running registered kernels when a mount is removed off the main thread.
+    func testMultiRootMountsServeAddRemoveAndDrain() throws {
+        let folderA = dir.appendingPathComponent("Ganymede", isDirectory: true)
+        let folderB = dir.appendingPathComponent("Notes", isDirectory: true)
+        let folderBSub = folderB.appendingPathComponent("Sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderBSub, withIntermediateDirectories: true)
+        let emptyNb = #"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}"#
+        try emptyNb.write(to: folderA.appendingPathComponent("a.ipynb"), atomically: true, encoding: .utf8)
+        try emptyNb.write(to: folderB.appendingPathComponent("b.ipynb"), atomically: true, encoding: .utf8)
+
+        let multiConfig: [String: Any] = [
+            "mounts": [
+                ["name": "Ganymede", "path": folderA.path, "read_only": false],
+            ],
+            "static_dir": dir.appendingPathComponent("web").path,
+            "cookie_secret_file": dir.appendingPathComponent("cookie_secret").path,
+            "port": 0,
+        ]
+        let host = try ServerHost(config: multiConfig)
+        defer { host.stop() }
+
+        // Initial mount listed via both FFI and HTTP API; virtual root is read-only.
+        let initialMounts = try host.mounts()
+        XCTAssertEqual(initialMounts.map(\.name), ["Ganymede"])
+        XCTAssertEqual(initialMounts.map(\.writable), [true])
+
+        let (rootStatus, rootBody) = try request(host, "GET", "/api/contents")
+        XCTAssertEqual(rootStatus, 200, rootBody)
+        XCTAssertTrue(rootBody.contains(#""writable":false"#), rootBody)
+        XCTAssertTrue(rootBody.contains(#""name":"Ganymede""#), rootBody)
+
+        let (createAtRootStatus, _) = try request(host, "POST", "/api/contents", #"{"type":"notebook"}"#)
+        XCTAssertEqual(createAtRootStatus, 403)
+        let (deleteMountStatus, _) = try request(host, "DELETE", "/api/contents/Ganymede")
+        XCTAssertEqual(deleteMountStatus, 403)
+
+        // Attach second folder live via FFI and verify concurrent serving.
+        try host.addMount(name: "Notes", path: folderB.path)
+        XCTAssertEqual(try host.mounts().map(\.name), ["Ganymede", "Notes"])
+
+        let (mountsStatus, mountsBody) = try request(host, "GET", "/api/mounts")
+        XCTAssertEqual(mountsStatus, 200, mountsBody)
+        XCTAssertTrue(mountsBody.contains(#""name":"Ganymede""#), mountsBody)
+        XCTAssertTrue(mountsBody.contains(#""name":"Notes""#), mountsBody)
+
+        let (aStatus, aBody) = try request(host, "GET", "/api/contents/Ganymede/a.ipynb")
+        XCTAssertEqual(aStatus, 200, aBody)
+        let (bStatus, bBody) = try request(host, "GET", "/api/contents/Notes/b.ipynb")
+        XCTAssertEqual(bStatus, 200, bBody)
+
+        // Case-insensitive duplicate name and overlapping subdirectory are rejected.
+        XCTAssertThrowsError(try host.addMount(name: "notes", path: dir.path))
+        XCTAssertThrowsError(try host.addMount(name: "Sub", path: folderBSub.path))
+
+        // Start a registered in-app kernel in the second mount, then remove the
+        // mount off the main thread so drain stops the kernel without deadlock.
+        let app = FakeAppKernel()
+        try host.register(spec: ["name": "app-ts", "display_name": "TypeScript (in app)", "language": "typescript"]) {
+            event, kernels in app.handle(event, kernels)
+        }
+        let (created, session) = try request(
+            host, "POST", "/api/sessions",
+            #"{"path": "Notes/b.ipynb", "type": "notebook", "name": "b.ipynb", "kernel": {"name": "app-ts"}}"#
+        )
+        XCTAssertEqual(created, 201, session)
+        let object = try JSONSerialization.jsonObject(with: Data(session.utf8)) as? [String: Any]
+        let id = try XCTUnwrap((object?["kernel"] as? [String: Any])?["id"] as? String)
+        try eventually("kernel in second mount becomes idle") {
+            try self.request(host, "GET", "/api/kernels/\(id)").1.contains(#""execution_state":"idle""#)
+        }
+        XCTAssertTrue(AppKernels.notebook(in: app.starts[0])?.hasSuffix("b.ipynb") == true, app.starts[0])
+
+        var removeError: Error?
+        let removed = expectation(description: "removeMount drains off main thread")
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try host.removeMount(name: "Notes")
+            } catch {
+                removeError = error
+            }
+            removed.fulfill()
+        }
+        wait(for: [removed], timeout: 15)
+        XCTAssertNil(removeError)
+
+        // Removed mount's kernel stopped, its paths return 404, and Ganymede still serves.
+        XCTAssertTrue(app.stops.contains(id), "removing a mount stops its kernels")
+        XCTAssertEqual(try host.mounts().map(\.name), ["Ganymede"])
+        let (goneStatus, _) = try request(host, "GET", "/api/contents/Notes/b.ipynb")
+        XCTAssertEqual(goneStatus, 404)
+        let (stillThereStatus, _) = try request(host, "GET", "/api/contents/Ganymede/a.ipynb")
+        XCTAssertEqual(stillThereStatus, 200)
+    }
 }
 
 /// Answers kernel_info and shutdown requests on a background queue, as the

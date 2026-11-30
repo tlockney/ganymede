@@ -48,6 +48,10 @@ type Props = {
   onDirWritableChange?(writable: boolean): void;
   /** Told the server's active mounts (`null` when `/api/mounts` is unsupported). */
   onMountsChange?(mounts: readonly Mount[] | null): void;
+  /** Externally managed mounts from `App`; omit to subscribe inside `Sidebar`. */
+  mounts?: readonly Mount[] | null;
+  /** Sequenced mount add/remove events from `App` (preserves multi-event batches, #465). */
+  mountEvents?: readonly { seq: number; event: MountEvent }[];
   onConnect(): void;
   /** Opens the Settings sheet; no Settings button without it. */
   onSettings?(): void;
@@ -140,6 +144,8 @@ export function Sidebar({
   onDirChange,
   onDirWritableChange,
   onMountsChange,
+  mounts: mountsProp,
+  mountEvents,
   onConnect,
   onSettings,
   actions,
@@ -161,6 +167,8 @@ export function Sidebar({
   const [dir, setDir] = useState(root);
   const dirRef = useRef(dir);
   dirRef.current = dir;
+  const renderedDirRef = useRef(dir);
+  renderedDirRef.current = dir;
   const [items, setItems] = useState<Contents.IModel[]>([]);
   const [dirWritable, setDirWritable] = useState(true);
   const [error, setError] = useState<string>();
@@ -214,23 +222,47 @@ export function Sidebar({
 
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
+  const [mountRev, setMountRev] = useState(0);
+  const refreshedInCommit = useRef(false);
   const handleMountEvent = useCallback((event: MountEvent) => {
+    setMountRev(n => n + 1);
     if (event.action === 'removed') {
       setMenu(m => (m && within(m.item.path, event.name) ? undefined : m));
       setRenaming(r => (r && within(r, event.name) ? undefined : r));
       if (within(dirRef.current, event.name)) {
+        dirRef.current = '';
         setDir('');
         return;
       }
     }
-    if (dirRef.current === '') {
+    // If an earlier event in this same batch already queued `setDir('')`,
+    // `refreshRef.current` still closes over the old deleted `dir`; skip it
+    // and let the upcoming `dir` render effect fetch `""` once (#465).
+    if (
+      dirRef.current === renderedDirRef.current &&
+      (dirRef.current === '' || within(dirRef.current, event.name))
+    ) {
       void refreshRef.current();
     }
   }, []);
-  const mounts = useMounts(backend, handleMountEvent);
+  const ownedMounts = useMounts(mountsProp === undefined ? backend : undefined, handleMountEvent);
+  const mounts = mountsProp === undefined ? ownedMounts : mountsProp;
   const mountByName = useMemo(() => new Map((mounts ?? []).map(m => [m.name, m])), [mounts]);
   const isMultiRoot = (mounts?.length ?? 0) > 0;
   const effectiveDirWritable = dirWritable && !(dir === '' && isMultiRoot);
+
+  const lastMountEventSeq = useRef(0);
+  useEffect(() => {
+    if (!mountEvents?.length) return;
+    let processed = false;
+    for (const entry of mountEvents) {
+      if (entry.seq <= lastMountEventSeq.current) continue;
+      lastMountEventSeq.current = entry.seq;
+      processed = true;
+      handleMountEvent(entry.event);
+    }
+    if (processed) refreshedInCommit.current = true;
+  }, [mountEvents, handleMountEvent]);
 
   // Reconcile mount list changes from resyncs/reconnects (e.g. tab return or
   // missed events): if a previously active mount containing `dir` disappeared,
@@ -243,9 +275,12 @@ export function Sidebar({
   useEffect(() => {
     const prev = prevMounts.current;
     prevMounts.current = { backend, mounts };
+    const alreadyRefreshed = refreshedInCommit.current;
+    refreshedInCommit.current = false;
     if (prev.backend !== backend || prev.mounts === null || mounts === null) return;
     if (sameMounts(prev.mounts, mounts)) return;
 
+    setMountRev(n => n + 1);
     const nextNames = new Set(mounts.map(m => m.name));
     const removed = prev.mounts.map(m => m.name).filter(name => !nextNames.has(name));
     let leftDir = false;
@@ -255,6 +290,7 @@ export function Sidebar({
       if (within(dirRef.current, name)) leftDir = true;
     }
     if (leftDir) {
+      dirRef.current = '';
       setDir('');
       return;
     }
@@ -263,17 +299,27 @@ export function Sidebar({
       !!currentMount &&
       prev.mounts.find(m => m.name === currentMount)?.writable !==
         mounts.find(m => m.name === currentMount)?.writable;
-    if (dirRef.current === '' || currentMountChanged) {
+    if (!alreadyRefreshed && (dirRef.current === '' || currentMountChanged)) {
       void refreshRef.current();
     }
   }, [backend, mounts]);
 
   // The first connection starts in `root`, later ones at the server's root,
-  // where another backend's folder may not exist.
+  // where another backend's folder may not exist. Changing `root` while still
+  // on the same `services` (e.g. removing the launch `?dir=` mount after the
+  // user navigated to another folder) must not reset `dir` (#465).
   const started = useRef(false);
+  const lastServices = useRef<typeof services>(undefined);
   useEffect(() => {
-    if (!services) return;
-    setDir(started.current ? '' : root);
+    if (!services) {
+      lastServices.current = undefined;
+      return;
+    }
+    if (started.current && lastServices.current === services) return;
+    lastServices.current = services;
+    const next = started.current ? '' : root;
+    dirRef.current = next;
+    setDir(next);
     started.current = true;
   }, [services, root]);
   useEffect(() => void refresh(), [refresh]);
@@ -412,7 +458,7 @@ export function Sidebar({
   // Search in the folder shown and below it, and recently opened notebooks (#215).
   const [query, setQuery] = useState('');
   const [withContents, setWithContents] = useState(false);
-  const search = useFileSearch(services?.contents, dir, query, withContents);
+  const search = useFileSearch(services?.contents, dir, query, withContents, mountRev);
   const searching = !!query.trim() && inTab('search');
   const recents = useRecents(backend, openPath);
   // Notebooks dropped from Finder or Files are copied into this folder (#216).

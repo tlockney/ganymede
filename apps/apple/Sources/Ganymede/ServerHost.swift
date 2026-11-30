@@ -16,8 +16,20 @@ final class ServerHost: @unchecked Sendable {
         var errorDescription: String? { message }
     }
 
+    struct Mount: Codable, Equatable, Sendable {
+        let name: String
+        let path: String
+        let writable: Bool
+    }
+
     let url: URL
     private var handle: OpaquePointer?
+    /// Serializes mount attach/detach/list calls against `stop()` so `handle`
+    /// stays valid across blocking `removeMount` drains. Kept separate from
+    /// `kernels`'s lock: `ganymede_server_remove_mount` shuts down registered
+    /// kernels synchronously and their `stop`/`deliver`/`ended` callbacks
+    /// acquire `kernels`'s lock.
+    private let lifecycleLock = NSLock()
     /// Kernels the app runs and registered here (ganymede#266).
     let kernels = RegisteredKernels()
 
@@ -92,6 +104,52 @@ final class ServerHost: @unchecked Sendable {
         #if GANYMEDE_FFI_MACHINES
         _ = kernels.withHandle { handle in ganymede_server_remove_machine(handle, id) }
         #endif
+    }
+
+    /// Attaches directory `path` under virtual mount `name` on a multi-root
+    /// server (started with `"mounts"` in `config`, ganymede#1013). Callers on
+    /// iOS must start security-scoped access before calling this.
+    func addMount(name: String, path: String, readOnly: Bool = false) throws {
+        try lifecycleLock.withLock {
+            guard let handle else { throw StartError(message: "the server has stopped") }
+            var error: UnsafeMutablePointer<CChar>?
+            guard ganymede_server_add_mount(handle, name, path, readOnly ? 1 : 0, &error) != 0 else {
+                return
+            }
+            let text = error.map { String(cString: $0) } ?? "the server refused the folder"
+            ganymede_string_free(error)
+            throw StartError(message: text)
+        }
+    }
+
+    /// Detaches mount `name` from a multi-root server without disturbing other
+    /// mounts (ganymede#1013). Flushes dirty rooms, closes watchers, shuts down
+    /// the mount's sessions, kernels and terminals, and drains in-flight writes.
+    /// Blocks until done so iOS callers may safely stop security-scoped access
+    /// once it returns; call off the main thread when registered kernels need
+    /// the main thread.
+    func removeMount(name: String) throws {
+        try lifecycleLock.withLock {
+            guard let handle else { throw StartError(message: "the server has stopped") }
+            var error: UnsafeMutablePointer<CChar>?
+            guard ganymede_server_remove_mount(handle, name, &error) != 0 else {
+                return
+            }
+            let text = error.map { String(cString: $0) } ?? "the server couldn’t remove the folder"
+            ganymede_string_free(error)
+            throw StartError(message: text)
+        }
+    }
+
+    /// Active named mounts on this server, sorted by name (empty in single-root
+    /// mode or after `stop()`).
+    func mounts() -> [Mount] {
+        lifecycleLock.withLock {
+            guard let handle, let raw = ganymede_server_mounts(handle) else { return [] }
+            defer { ganymede_string_free(raw) }
+            let json = String(cString: raw)
+            return (try? JSONDecoder().decode([Mount].self, from: Data(json.utf8))) ?? []
+        }
     }
 
     typealias WriteCallback = @Sendable (String, String?, String?) -> Void
@@ -175,10 +233,12 @@ final class ServerHost: @unchecked Sendable {
     /// off the main thread a stop is quick; on it, each waits out the
     /// server's shutdown grace.
     func stop() {
-        if let handle {
-            ganymede_server_stop(handle)
-            self.handle = nil
-            kernels.close()
+        lifecycleLock.withLock {
+            if let handle {
+                ganymede_server_stop(handle)
+                self.handle = nil
+                kernels.close()
+            }
         }
     }
 

@@ -1128,4 +1128,109 @@ describe('Sidebar multi-root mounts (#465)', () => {
     expect(screen.getByText('Io')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'New Notebook' })).toBeEnabled();
   });
+
+  it('refreshes active sidebar search results when mounts are added or removed', async () => {
+    const { fake, stream, setMounts } = renderMultiRoot();
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    const searchBox = screen.getByRole('searchbox', { name: 'Search files' });
+    await userEvent.type(searchBox, 'io');
+    const results = await screen.findByRole('list', { name: 'Search results' });
+    expect(await within(results).findByText('Io')).toBeInTheDocument();
+
+    // Add a new mount containing a matching notebook while search is open.
+    fake.tree['']!.push({ name: 'Notes', type: 'directory', writable: true });
+    fake.tree.Notes = [{ name: 'Io2.ipynb', type: 'notebook', writable: true }];
+    setMounts([
+      { name: 'Archive', writable: false },
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+      { name: 'Work', writable: true },
+    ]);
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'added',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+    expect(await within(results).findByText('Io2')).toBeInTheDocument();
+
+    // Remove Work while search is open: stale Io match disappears.
+    fake.tree[''] = fake.tree['']!.filter(e => e.name !== 'Work');
+    delete fake.tree.Work;
+    setMounts([
+      { name: 'Archive', writable: false },
+      { name: 'Ganymede', writable: true },
+      { name: 'Notes', writable: true },
+    ]);
+    act(() => {
+      stream.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Work',
+        writable: true,
+      });
+    });
+    await waitFor(() => {
+      expect(results).toHaveAttribute('aria-busy', 'false');
+      expect(within(results).getByText('Io2')).toBeInTheDocument();
+      expect(within(results).queryByText('Io')).toBeNull();
+    });
+  });
+
+  it('refreshes active sidebar search results when controlled mounts change via HTTP resync', async () => {
+    const fake = fakeServices({
+      '': [
+        { name: 'Ganymede', type: 'directory', writable: true },
+        { name: 'Work', type: 'directory', writable: true },
+      ],
+      Ganymede: [],
+      Work: [{ name: 'Io.ipynb', type: 'notebook', writable: true }],
+    });
+    const origGet = fake.contents.get;
+    fake.contents.get = vi.fn(async (path: string) => {
+      const model = await origGet(path);
+      return path === '' ? { ...model, writable: false } : model;
+    });
+    const backend = fakeBackend(fake.services);
+    const props = {
+      backend,
+      connecting: false,
+      onOpen: vi.fn(),
+      onNew: vi.fn(),
+      onConnect: vi.fn(),
+    };
+    const { rerender } = render(
+      <Sidebar
+        {...props}
+        mounts={[
+          { name: 'Ganymede', writable: true },
+          { name: 'Work', writable: true },
+        ]}
+      />,
+    );
+    expect(await screen.findByText('Folders')).toBeInTheDocument();
+
+    const searchBox = screen.getByRole('searchbox', { name: 'Search files' });
+    await userEvent.type(searchBox, 'io');
+    const results = await screen.findByRole('list', { name: 'Search results' });
+    expect(await within(results).findByText('Io')).toBeInTheDocument();
+
+    // Controlled mounts prop changes without mountEvents (HTTP resync): search invalidates and finds Io2.
+    fake.tree['']!.push({ name: 'Notes', type: 'directory', writable: true });
+    fake.tree.Notes = [{ name: 'Io2.ipynb', type: 'notebook', writable: true }];
+    rerender(
+      <Sidebar
+        {...props}
+        mounts={[
+          { name: 'Ganymede', writable: true },
+          { name: 'Work', writable: true },
+          { name: 'Notes', writable: true },
+        ]}
+      />,
+    );
+    expect(await within(results).findByText('Io2')).toBeInTheDocument();
+  });
 });

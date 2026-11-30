@@ -146,6 +146,35 @@ export function sameMounts(a: readonly Mount[], b: readonly Mount[]): boolean {
   );
 }
 
+/** Applies a live mount add/remove event to an existing mount list. */
+export function applyMountEvent(mounts: readonly Mount[], event: MountEvent): Mount[] {
+  const key = event.name.toLowerCase();
+  const next = mounts.filter(m => m.name.toLowerCase() !== key);
+  if (event.action === 'added') {
+    next.push({ name: event.name, writable: event.writable });
+  }
+  return next;
+}
+
+/** Computes synthetic mount events needed to reconcile `before` with `after` after reconnect or resync. */
+export function diffMounts(before: readonly Mount[], after: readonly Mount[]): MountEvent[] {
+  const events: MountEvent[] = [];
+  const afterByName = new Map(after.map(m => [m.name, m]));
+  const beforeByName = new Map(before.map(m => [m.name, m]));
+  for (const prev of before) {
+    if (!afterByName.has(prev.name)) {
+      events.push({ action: 'removed', name: prev.name, writable: prev.writable });
+    }
+  }
+  for (const curr of after) {
+    const prev = beforeByName.get(curr.name);
+    if (!prev || prev.writable !== curr.writable) {
+      events.push({ action: 'added', name: curr.name, writable: curr.writable });
+    }
+  }
+  return events;
+}
+
 /**
  * Chooses the mount name to write into when the virtual root `""` is
  * read-only: `preferred` (`"Ganymede"` by default) if present and writable,
@@ -199,24 +228,41 @@ export async function resolveWritableRoot(
   return pickWritableMount(candidates, preferred);
 }
 
+export type MountEventsSocketOptions = {
+  /**
+   * When true, keep retrying with exponential backoff even if the very first
+   * WebSocket handshake closes before opening (safe once `GET /api/mounts`
+   * already confirmed the server supports Ganymede v0.19+ mounts).
+   */
+  retryInitial?: boolean;
+  /** Called if the socket stops trying (e.g. constructor threw or `!retryInitial` before open). */
+  onGiveUp?: () => void;
+};
+
 /**
  * Opens a direct WebSocket to `/api/events/subscribe` and forwards parsed
  * mount-change events to `onEvent`. Used when `ServiceManager`'s built-in
  * `events` stream is not connected to the Ganymede server (for example
  * `kernels: 'page'` mode).
  *
- * Fails silently without reconnecting if the endpoint never opens (e.g. 404 or
- * unavailable); if an established connection drops (such as close 1011
- * `missed events`), reconnects with capped exponential backoff and calls
- * `onReconnect` once open again.
+ * By default fails silently without reconnecting if the endpoint never opens
+ * (e.g. 404 or unavailable); with `retryInitial: true` (used after
+ * `GET /api/mounts` returned 200 OK), retries initial transient handshake
+ * failures with capped exponential backoff too. Whenever an established or
+ * retried connection opens after a drop/failure, calls `onReconnect`.
  */
 export function openMountEventsSocket(
   settings: ServerConnection.ISettings,
   onEvent: (event: MountEvent) => void,
   onReconnect?: () => void,
   timers: Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'> = globalThis,
+  options: MountEventsSocketOptions = {},
 ): () => void {
-  if (typeof settings.WebSocket !== 'function') return () => {};
+  const { retryInitial = false, onGiveUp } = options;
+  if (typeof settings.WebSocket !== 'function') {
+    onGiveUp?.();
+    return () => {};
+  }
   const wsBase = settings.wsUrl || settings.baseUrl.replace(/^http/, 'ws');
   let url = URLExt.join(wsBase, 'api/events/subscribe');
   if (settings.appendToken && settings.token) {
@@ -225,6 +271,7 @@ export function openMountEventsSocket(
 
   let disposed = false;
   let everOpened = false;
+  let needsReconnect = false;
   let failures = 0;
   let socket: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -237,18 +284,21 @@ export function openMountEventsSocket(
   };
 
   const connect = () => {
+    retryTimer = undefined;
     if (disposed) return;
     let ws: WebSocket;
     try {
       ws = new settings.WebSocket(url);
     } catch {
+      onGiveUp?.();
       return;
     }
     socket = ws;
     ws.onopen = () => {
       if (disposed || socket !== ws) return;
-      const reconnected = everOpened;
+      const reconnected = everOpened || needsReconnect;
       everOpened = true;
+      needsReconnect = false;
       failures = 0;
       if (reconnected) onReconnect?.();
     };
@@ -266,11 +316,15 @@ export function openMountEventsSocket(
       // Swallow socket errors; onclose decides whether to reconnect.
     };
     ws.onclose = () => {
-      if (socket === ws) {
-        detach(ws);
-        socket = null;
+      if (socket !== ws) return;
+      detach(ws);
+      socket = null;
+      if (disposed) return;
+      if (!everOpened && !retryInitial) {
+        onGiveUp?.();
+        return;
       }
-      if (disposed || !everOpened) return;
+      needsReconnect = true;
       const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_INITIAL_MS * 2 ** failures);
       failures += 1;
       retryTimer = timers.setTimeout(connect, delay);
@@ -333,7 +387,7 @@ export function useMounts(
     let seq = 0;
     let controller = new AbortController();
     let closeFallbackSocket: (() => void) | undefined;
-    let established = false;
+    let establishedMounts: Mount[] | null = null;
     let supported = true;
 
     // Reuse ServiceManager's existing `/api/events/subscribe` stream when
@@ -350,22 +404,41 @@ export function useMounts(
       if (stopped || current.signal.aborted || id !== seq) return null;
 
       if (result.kind === 'ok') {
-        established = true;
+        const changes =
+          establishedMounts !== null ? diffMounts(establishedMounts, result.mounts) : [];
+        establishedMounts = result.mounts;
         setState(prev =>
           prev.backend === backend && prev.mounts && sameMounts(prev.mounts, result.mounts)
             ? prev
             : { backend, mounts: result.mounts },
         );
         if (!stream && !closeFallbackSocket) {
-          closeFallbackSocket = openMountEventsSocket(settings, handleEvent, () => {
-            if (!stopped) void load();
-          });
+          let gaveUp = false;
+          const close = openMountEventsSocket(
+            settings,
+            handleEvent,
+            () => {
+              if (!stopped) void load();
+            },
+            globalThis,
+            {
+              retryInitial: true,
+              onGiveUp: () => {
+                gaveUp = true;
+                closeFallbackSocket = undefined;
+              },
+            },
+          );
+          closeFallbackSocket = gaveUp ? undefined : close;
+        }
+        for (const change of changes) {
+          onEventRef.current?.(change);
         }
         return result;
       }
 
       if (result.kind === 'unsupported') {
-        established = false;
+        establishedMounts = null;
         supported = false;
         closeFallbackSocket?.();
         closeFallbackSocket = undefined;
@@ -374,8 +447,8 @@ export function useMounts(
       }
 
       // Transient network / 5xx error: keep established mounts for this
-      // backend instead of flickering multi-root off.
-      if (!established) {
+      // backend instead of flickering multi-root off or emitting synthetic removals.
+      if (establishedMounts === null) {
         setState({ backend, mounts: null });
       }
       return result;
@@ -383,8 +456,13 @@ export function useMounts(
 
     const handleEvent = (event: MountEvent) => {
       if (stopped) return;
-      void load();
+      if (establishedMounts !== null) {
+        const next = applyMountEvent(establishedMounts, event);
+        establishedMounts = next;
+        setState({ backend, mounts: next });
+      }
       onEventRef.current?.(event);
+      void load();
     };
 
     const onReturn = () => {
@@ -401,6 +479,7 @@ export function useMounts(
     }
 
     window.addEventListener('focus', onReturn);
+    window.addEventListener('online', onReturn);
     document.addEventListener('visibilitychange', onReturn);
 
     void load();
@@ -412,6 +491,7 @@ export function useMounts(
       if (stream) stream.disconnect(onEmission);
       closeFallbackSocket?.();
       window.removeEventListener('focus', onReturn);
+      window.removeEventListener('online', onReturn);
       document.removeEventListener('visibilitychange', onReturn);
     };
   }, [backend]);

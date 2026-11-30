@@ -546,11 +546,17 @@ same name, a `folder` link asks you to use `path`, open another folder,
 or revoke one. A file in iCloud Drive that isn't on the device yet starts
 downloading, and the link says so: open it again in a moment.
 
-A notebook in a granted folder other than the open one asks first:
-Ganymede switches to that folder, which restarts its server and stops the
-kernels running in the folder it leaves. It doesn't switch while a text
-file is open for editing in any window, since the editor would save into the new
-folder: close the file first. `run` and `new` links work only on the Mac.
+> [!NOTE]
+> **Unreleased.** Multi-folder link handling (opening directly across mounted
+> folders and adding a granted folder to the sidebar without restarting) is
+> available only from a build of `main` (HEAD), not in the latest release; the
+> release switches between one folder at a time.
+
+A notebook in any folder already in your sidebar opens directly without
+restarting the server or stopping running kernels. A notebook in a granted
+folder that isn't in your sidebar yet asks before adding that folder to your
+sidebar and opening the notebook (without restarting or switching away from
+your other folders). `run` and `new` links work only on the Mac.
 The apps never open an `x-success`, `x-error` or `x-cancel` address, so a
 link to `x-callback-url/open` still opens the notebook and nothing is
 sent back; a link whose callback isn't a valid URL (a `file:` address,
@@ -891,11 +897,24 @@ keys are kept in the keychain too.
 
 ## iPad and iPhone
 
+> [!NOTE]
+> **Unreleased.** Listing multiple folders in the sidebar alongside the app's
+> own `Ganymede` folder (**Add Folder…** and **Remove Folder**) is available
+> only from a build of `main` (HEAD), not in the latest release; the release
+> opens one folder at a time.
+
 ### Notebooks and kernels
 
-- Notebooks live in the app's Documents folder, shown in the Files app
-  under On My iPad, or in a folder picked with the folder button (an
-  iCloud Drive or SMB folder works); the app keeps a bookmark to it.
+- The sidebar always shows the app's own **Ganymede** folder (shown in the
+  Files app under On My iPad or On My iPhone, where the bundled examples live)
+  alongside any folders you add with **Add Folder…** (iCloud Drive, local, or
+  SMB folders all work). Added folders are saved as bookmarks and stay in the
+  sidebar across launches; remove any added folder from its section menu
+  without touching its files on disk (removing a folder stops kernels running
+  in it, saves unsaved edits in open notebooks from that folder first, and
+  asks Keep Editing, Download a Copy, or Remove Without Saving if saving fails
+  or times out). The app's own **Ganymede**
+  folder stays in the sidebar and cannot be removed.
 - iOS does not let an app start kernel processes, so the app runs its
   own kernel: cdp-kernel's TypeScript kernel, inside the app. Its cells
   get the [device API](device.md). For other kernels, add a remote in
@@ -922,13 +941,16 @@ keys are kept in the keychain too.
   the current section in orange; tap any heading to jump straight to its
   cell.
 
-- Files lists the notebook folder as a tree; tap a folder to expand or
-  collapse it, and long-press an item to
-  rename, duplicate or delete it, or make a notebook or folder in it. A
-  dot marks notebooks whose kernel is running, and the open row carries a
-  quiet neutral highlight. Search finds files by name
-  in the folder and below it (and, switched on, in what notebooks say).
-  In Running, swipe or long-press a kernel to shut it down.
+- Files lists **Ganymede** and each folder you added as its own section tree;
+  tap a folder to expand or collapse it, use a section's `⋯` menu (or
+  long-press) to make a notebook or folder there or remove an added folder,
+  and tap **Add Folder…** at the bottom of the list (or in the `+` and `⋯`
+  menus) to add another folder. Long-press any item to rename, duplicate or
+  delete it, or make a notebook or folder in it. A dot marks notebooks whose
+  kernel is running, and the open row carries a quiet neutral highlight.
+  Search finds files by name across all mounted folders (and, switched on,
+  in what notebooks say). In Running, swipe or long-press a kernel to shut it
+  down.
 
   With a hardware keyboard, the Files tab takes the Mac's keys: ↑ and ↓
   move the selection, → and ← expand and collapse the selected folder,
@@ -952,7 +974,7 @@ keys are kept in the keychain too.
   Access while they apply, **Notebook | Journal**, the orange **Run**
   capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
   cell insertion and type, Save, Rename…, Shut Down Other Kernels,
-  Terminals, Terminal Panel, Fill the Screen, Open Folder, Keyboard
+  Terminals, Terminal Panel, Fill the Screen, Add Folder…, Keyboard
   Shortcuts and Settings), and the inspector button while a notebook is
   open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
@@ -1002,11 +1024,12 @@ agent tab joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123
 
 ### iPhone
 
-The first screen lists the notebook folder, with the same long-press
-actions and Running section as the iPad's sidebar, and the terminal,
-Settings and folder buttons. Tapping a notebook opens it, and tapping a
-folder expands or collapses it; swipe from the left edge or tap Back to
-return to the list.
+The first screen lists **Ganymede** and each folder you added as its own
+section, with the same long-press actions, **Add Folder…**, per-folder
+**Remove Folder**, and Running section as the iPad's sidebar, plus the
+terminal, Settings and folder buttons. Tapping a notebook opens it, and
+tapping a folder expands or collapses it; swipe from the left edge or tap Back
+to return to the list.
 
 - **Header:** The navigation bar shows the notebook's display title
   (`metadata.title`, else the first level-1 heading, else the file name
@@ -1061,14 +1084,15 @@ Terminals and text files cover the screen.
   `Control Notebook Kernel` and `List Notebooks`), matching the
   [Mac's Shortcuts actions](#shortcuts). The Notebook picker lists
   recently opened notebooks (persisted across launches) plus notebooks
-  in the currently open folder, the app's Documents folder, and any
+  across **Ganymede**, every folder in your sidebar, and any
   folder granted in Settings › Link Folders. `Open Notebook` opens
-  Ganymede in the foreground (asking to switch folders if the notebook
-  is in Documents or another granted folder, and triggering downloads
+  Ganymede in the foreground (opening directly when the notebook is in
+  any mounted folder, asking to add a Link Folder to your sidebar
+  without restarting if it isn't mounted yet, and triggering downloads
   for evicted iCloud Drive files). All server-backed actions — `New
 Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   `Get Notebook Outputs`, `Control Notebook Kernel` and `List Notebooks`
-  — operate only on files inside the folder Ganymede currently serves.
+  — operate on files inside any folder mounted in your sidebar.
   Because iOS stops an in-app kernel shortly after suspending the app,
   `Run Notebook`, `Run Notebook with Parameters`, `Run Cell` and
   `Control Notebook Kernel` bring Ganymede to the foreground when
@@ -1453,7 +1477,7 @@ the Places section (the iPhone) switches to this device or another
 machine, and loads that place's page. A machine's scene has terminals, in
 its panel, on the machine: the terminal button adds one there and the
 Running tab lists the panel's, as on this device. It has no Recents, Open
-Example Notebooks, New DuckDB Console, Open Folder
+Example Notebooks, New DuckDB Console, Add Folder…
 or kernel location choice. A machine's text file opens in the editor over
 the notebook, as this device's do, read and saved through the machine's
 mount; switching place closes it, saving on the way, so it is never left

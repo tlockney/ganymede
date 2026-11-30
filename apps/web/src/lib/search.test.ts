@@ -330,4 +330,44 @@ describe('useFileSearch', () => {
     await waitFor(() => expect(result.current.error).toMatch(/No such directory/));
     expect(result.current.searching).toBe(false);
   });
+
+  it('invalidates cached tree and re-runs active search when mount revision bumps (#465)', async () => {
+    const tree: Record<string, Array<{ name: string; type: 'directory' | 'notebook' }>> = {
+      '': [
+        { name: 'Ganymede', type: 'directory' },
+        { name: 'Notes', type: 'directory' },
+      ],
+      Ganymede: [{ name: 'Welcome.ipynb', type: 'notebook' }],
+      Notes: [{ name: 'plan.ipynb', type: 'notebook' }],
+    };
+    const fake = fakeServices(tree);
+    const contents = fake.services.contents as Contents.IManager;
+    const { result, rerender } = renderHook(
+      ({ q, rev }) => useFileSearch(contents, '', q, false, rev),
+      { initialProps: { q: 'plan', rev: 0 } },
+    );
+
+    await waitFor(() =>
+      expect(result.current.matches.map(m => m.item.path)).toEqual(['Notes/plan.ipynb']),
+    );
+
+    // Mount added on the server (no contents.fileChanged event): bumping revision re-lists.
+    tree[''].push({ name: 'Work', type: 'directory' });
+    tree.Work = [{ name: 'plan-q4.ipynb', type: 'notebook' }];
+    rerender({ q: 'plan', rev: 1 });
+    await waitFor(() =>
+      expect(result.current.matches.map(m => m.item.path)).toEqual([
+        'Notes/plan.ipynb',
+        'Work/plan-q4.ipynb',
+      ]),
+    );
+
+    // Mount removed on the server: bumping revision drops removed mount's matches.
+    tree[''] = tree[''].filter(i => i.name !== 'Notes');
+    delete tree.Notes;
+    rerender({ q: 'plan', rev: 2 });
+    await waitFor(() =>
+      expect(result.current.matches.map(m => m.item.path)).toEqual(['Work/plan-q4.ipynb']),
+    );
+  });
 });

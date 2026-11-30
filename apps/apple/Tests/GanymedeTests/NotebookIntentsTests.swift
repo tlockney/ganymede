@@ -1485,4 +1485,76 @@ final class NotebookIntentsTests: XCTestCase {
         XCTAssertFalse(String(localized: NotebookActionError.foregroundRequired.localizedStringResource).isEmpty)
         XCTAssertFalse(String(localized: AppURLError.cancelled.localizedStringResource).isEmpty)
     }
+
+    // MARK: Multi-root iOS App Intents (#465, #1002)
+
+    func testMultiRootIntentServerPathURLAndOpenIntentAcrossMountedFolders() throws {
+        let appDocs = root.appendingPathComponent("Ganymede", isDirectory: true)
+        let notes = root.appendingPathComponent("Notes", isDirectory: true)
+        let vault = root.appendingPathComponent("Vault", isDirectory: true)
+        let outside = root.appendingPathComponent("Outside", isDirectory: true)
+        for dir in [appDocs, notes, vault, outside] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let inDocs = try writeNotebookFile("Welcome.ipynb", under: appDocs)
+        let inNotes = try writeNotebookFile("trips/Plan.ipynb", under: notes)
+        let inVault = try writeNotebookFile("Granted.ipynb", under: vault)
+        let inOutside = try writeNotebookFile("Hidden.ipynb", under: outside)
+
+        let table = MountTable([
+            .init(name: MountedFolders.appFolderName, url: appDocs),
+            .init(name: "Notes", url: notes),
+        ])
+        IntentServer.environment.serverRootFolder = { appDocs }
+        IntentServer.environment.mountTable = { table }
+
+        // 1) `IntentServer.path(_:)` translates mount roots and nested files across all mounts,
+        //    and rejects out-of-mount files with `outsideServer`.
+        XCTAssertEqual(try IntentServer.path(appDocs), "Ganymede")
+        XCTAssertEqual(try IntentServer.path(inDocs), "Ganymede/Welcome.ipynb")
+        XCTAssertEqual(try IntentServer.path(notes), "Notes")
+        XCTAssertEqual(try IntentServer.path(inNotes), "Notes/trips/Plan.ipynb")
+        XCTAssertThrowsError(try IntentServer.path(inOutside)) { error in
+            XCTAssertEqual(error as? NotebookActionError, .outsideServer(inOutside.path))
+        }
+
+        // 2) `IntentServer.url(_:)` maps virtual `<mount>/<rel>` API paths back onto each mount's URL.
+        XCTAssertTrue(AppURL.isSame(IntentServer.url("Ganymede/Welcome.ipynb"), inDocs))
+        XCTAssertTrue(AppURL.isSame(IntentServer.url("Notes/trips/Plan.ipynb"), inNotes))
+
+        // 3) `LinkOpener.openIntent(..., mounts: table, ...)` opens directly across all mounted
+        //    folders, asks to add a granted folder as a mount, and uses `notebookFailureTitle` on errors.
+        let storeSuite = "NotebookIntentsTests-multiroot-\(UUID().uuidString)"
+        let storeDefaults = try XCTUnwrap(UserDefaults(suiteName: storeSuite))
+        defer { storeDefaults.removePersistentDomain(forName: storeSuite) }
+        let store = LinkFolderStore(defaults: storeDefaults)
+        try store.add(vault)
+        let opener = LinkOpener(store: store)
+
+        var shown: [String] = []
+        opener.openIntent(inDocs, root: appDocs, served: appDocs, mounts: table, documents: appDocs, openFiles: { [] }) {
+            shown.append($0)
+        }
+        opener.openIntent(inNotes, root: appDocs, served: appDocs, mounts: table, documents: appDocs, openFiles: { [] }) {
+            shown.append($0)
+        }
+        XCTAssertEqual(shown, ["Ganymede/Welcome.ipynb", "Notes/trips/Plan.ipynb"])
+        XCTAssertNil(opener.notice)
+
+        // Granted unmounted folder asks to add the mount (`addsMount == true`), even if a text file is open.
+        opener.openIntent(inVault, root: appDocs, served: appDocs, mounts: table, documents: appDocs, openFiles: { ["edit.md"] }) { _ in }
+        guard case .switchFolder(let addMount)? = opener.notice?.action else {
+            return XCTFail("Expected switchFolder(addsMount: true) notice for granted unmounted folder")
+        }
+        XCTAssertTrue(addMount.addsMount)
+        XCTAssertEqual(addMount.apiPath, "Granted.ipynb")
+
+        // Missing file inside a mount fails with the notebook-specific error title.
+        let missing = notes.appendingPathComponent("Missing.ipynb")
+        opener.openIntent(missing, root: appDocs, served: appDocs, mounts: table, documents: appDocs, openFiles: { [] }) { _ in }
+        guard case .dismiss? = opener.notice?.action else {
+            return XCTFail("Expected dismiss error for missing notebook")
+        }
+        XCTAssertEqual(opener.notice?.title, LinkOpener.notebookFailureTitle)
+    }
 }

@@ -327,7 +327,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
         }
         if place.isThisDevice {
             Button(action: onOpenFolder) {
-                Label("Open Folder", systemImage: "folder")
+                Label("Add Folder…", systemImage: "folder.badge.plus")
             }
         }
     }

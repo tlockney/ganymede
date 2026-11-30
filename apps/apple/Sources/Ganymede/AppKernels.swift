@@ -101,8 +101,12 @@ final class AppKernels: NSObject {
     #endif
 
     /// What notebook paths in `launch` are under when relative: the app
-    /// server's root folder. The ledger keeps each notebook by absolute path.
+    /// server's root folder (single-root mode). The ledger keeps each notebook
+    /// by absolute path.
     var notebookRoot: URL?
+    /// Active named mounts when the embedded server runs in multi-root mode
+    /// (iOS, #465). Takes precedence over `notebookRoot` when non-nil.
+    var mountTable: MountTable?
     /// Each kernel's notebook, as an absolute path, and its `device` owner
     /// in the kernel page. The bridge needs both to know whose call is whose.
     private var notebooks: [String: String] = [:]
@@ -462,9 +466,8 @@ final class AppKernels: NSObject {
             let byKernel = open.filter { $0.state.kernelID == kernel }
             if let match = preferredPage(in: byKernel)?.webView { return match }
         }
-        if let notebook {
-            let resolved = resolve(notebook)
-            let byPath = open.filter { $0.state.path.map(resolve) == resolved }
+        if let notebook, let resolved = resolve(notebook) {
+            let byPath = open.filter { $0.state.path.flatMap(resolve) == resolved }
             if let match = preferredPage(in: byPath)?.webView { return match }
             let byLent = hosts.compactMap { entry -> WKWebView? in
                 guard let view = entry.view, entry.notebook == resolved, isLiveHostView(view) else { return nil }
@@ -538,7 +541,12 @@ final class AppKernels: NSObject {
             lastRun += 1
             runs[kernel] = Run(number: lastRun, server: server, serverRun: serverRun)
             updateActivity()
-            notebooks[kernel] = Self.notebook(in: launch).map { Self.resolve($0, under: root ?? notebookRoot) }
+            notebooks[kernel] = Self.notebook(in: launch).flatMap { path in
+                if let root {
+                    return Self.resolve(path, under: root)
+                }
+                return self.resolve(path)
+            }
             tellBridge(kernel)
             var start: [String: Any] = ["kernel": kernel, "op": "start", "run": lastRun]
             start["params"] = Self.params(in: launch)
@@ -744,9 +752,13 @@ final class AppKernels: NSObject {
         device.notebookDeleted(path)
     }
 
-    /// A notebook path from the server as the ledger keeps it.
-    private func resolve(_ path: String) -> String {
-        Self.resolve(path, under: notebookRoot)
+    /// A notebook path from the server as the ledger keeps it, or `nil` in
+    /// multi-root mode when the path does not lie inside any active mount.
+    private func resolve(_ path: String) -> String? {
+        if let mountTable {
+            return mountTable.resolveNotebookPath(path)
+        }
+        return Self.resolve(path, under: notebookRoot)
     }
 
     /// `path` under `root` as the ledger keeps it: joined to `root` when

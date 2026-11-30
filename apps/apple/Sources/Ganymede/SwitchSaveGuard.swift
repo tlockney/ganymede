@@ -19,22 +19,50 @@ enum UnsavedSwitchDecision: Equatable {
     case switchWithoutSaving
 }
 
-/// An unsaved notebook whose save blocked a place or kernel switch (#808).
+/// What action was blocked by an unsaved notebook (#808, #465).
+enum BlockedSwitchAction: Equatable {
+    case switching
+    case removingFolder(String)
+}
+
+/// An unsaved notebook whose save blocked a place/kernel switch or folder
+/// removal (#808, #465).
 struct BlockedSwitchPrompt: Identifiable, Equatable {
     let id: UUID
     let attempt: Int
     let notebookName: String
     let timedOut: Bool
+    var action: BlockedSwitchAction = .switching
 
     var title: String {
-        "Save “\(notebookName)” before switching?"
+        switch action {
+        case .switching:
+            "Save “\(notebookName)” before switching?"
+        case .removingFolder(let folder):
+            "Save “\(notebookName)” before removing “\(folder)”?"
+        }
     }
 
     var message: String {
-        if timedOut {
-            return "The server didn’t answer in time. Switching closes it, and its unsaved edits would be lost. Keep editing to try again."
+        switch action {
+        case .switching:
+            if timedOut {
+                return "The server didn’t answer in time. Switching closes it, and its unsaved edits would be lost. Keep editing to try again."
+            }
+            return "Couldn’t save “\(notebookName)”. Switching closes it, and its unsaved edits would be lost. Keep editing to see why and try again."
+        case .removingFolder(let folder):
+            if timedOut {
+                return "The server didn’t answer in time. Removing “\(folder)” closes this notebook, and its unsaved edits would be lost. Keep editing to try again."
+            }
+            return "Couldn’t save “\(notebookName)”. Removing “\(folder)” closes this notebook, and its unsaved edits would be lost. Keep editing to see why and try again."
         }
-        return "Couldn’t save “\(notebookName)”. Switching closes it, and its unsaved edits would be lost. Keep editing to see why and try again."
+    }
+
+    var discardButtonTitle: String {
+        switch action {
+        case .switching: "Switch Without Saving"
+        case .removingFolder: "Remove Without Saving"
+        }
     }
 }
 
@@ -94,6 +122,7 @@ final class SwitchSaveCoordinator {
     @discardableResult
     func guardSwitch(
         targets: [SwitchSaveTarget],
+        action: BlockedSwitchAction = .switching,
         askChoice: (@MainActor (BlockedSwitchPrompt) async -> UnsavedSwitchDecision)? = nil,
         onCancel: @MainActor () -> Void = {},
         commit: @MainActor () -> Void
@@ -126,7 +155,8 @@ final class SwitchSaveCoordinator {
                 id: UUID(),
                 attempt: myAttempt,
                 notebookName: failing?.name() ?? "the notebook",
-                timedOut: outcome == .timedOut
+                timedOut: outcome == .timedOut,
+                action: action
             )
             let decision: UnsavedSwitchDecision
             if let askChoice {
@@ -221,7 +251,7 @@ struct SwitchSaveAlert: ViewModifier {
             ),
             presenting: isEnabled ? coordinator.prompt : nil
         ) { prompt in
-            Button("Switch Without Saving", role: .destructive) {
+            Button(prompt.discardButtonTitle, role: .destructive) {
                 coordinator.decide(.switchWithoutSaving, promptID: prompt.id)
             }
             Button("Download a Copy") {

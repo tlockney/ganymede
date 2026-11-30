@@ -354,6 +354,9 @@ enum IntentServer {
     struct Environment {
         var actions: @MainActor () async throws -> NotebookActions
         var serverRootFolder: @MainActor () -> URL
+        /// Non-nil on multi-root iOS servers (#465), translating local URLs to
+        /// and from virtual `<mount>/<rel>` API paths across all mounted folders.
+        var mountTable: @MainActor () -> MountTable? = { nil }
         var acquireSearchRoots: @MainActor () -> (roots: [URL], scope: ScopedAccess)
         var recentNotebooks: @MainActor () -> [URL]
         var open: @MainActor (URL) -> Void
@@ -376,6 +379,12 @@ enum IntentServer {
     }
 
     static func path(_ url: URL) throws -> String {
+        if let mounts = environment.mountTable() {
+            guard let path = mounts.virtualPath(for: url) else {
+                throw NotebookActionError.outsideServer(url.path)
+            }
+            return path
+        }
         guard let path = NotebookActions.apiPath(for: url, root: environment.serverRootFolder()) else {
             throw NotebookActionError.outsideServer(url.path)
         }
@@ -383,7 +392,10 @@ enum IntentServer {
     }
 
     static func url(_ path: String) -> URL {
-        environment.serverRootFolder().appendingPathComponent(path)
+        if let mounts = environment.mountTable(), let resolved = mounts.fileURL(for: path) {
+            return resolved
+        }
+        return environment.serverRootFolder().appendingPathComponent(path)
     }
 
     /// The folder a Shortcuts folder parameter names.
@@ -518,10 +530,12 @@ extension IntentServer.Environment {
     static let live = Self(
         actions: { NotebookActions(server: try await AppModel.shared.readyServer()) },
         serverRootFolder: { AppModel.shared.serverRootFolder },
+        mountTable: { AppModel.shared.mountTable },
         acquireSearchRoots: {
+            let mounted = AppModel.shared.mountTable.entries.map(\.url)
             let (granted, scope) = LinkFolderStore.shared.acquireAccess()
             let roots = NotebookFinder.uniqueRoots(
-                [AppModel.shared.serverRootFolder, AppModel.documentsDirectory] + granted
+                mounted + [AppModel.documentsDirectory] + granted
             )
             return (roots, scope)
         },

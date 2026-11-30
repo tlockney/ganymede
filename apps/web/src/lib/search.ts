@@ -214,16 +214,26 @@ export function useFileSearch(
   dir: string,
   query: string,
   withContents: boolean,
+  revision = 0,
 ): SearchState {
   const [state, setState] = useState<SearchState>(IDLE);
   const tree = useRef<{ key: string; listing: Promise<Listing>; abort(): void }>(undefined);
   const cache = useRef<SourceCache>(new Map());
-  // Bumped when a file is added, renamed or deleted, so the search re-runs.
+  // Bumped when a file is added, renamed, deleted, or a mount changes (#465).
   const [changes, setChanges] = useState(0);
+  const lastRevision = useRef(revision);
   const forget = useCallback(() => {
     tree.current?.abort();
     tree.current = undefined;
   }, []);
+
+  useEffect(() => {
+    if (lastRevision.current === revision) return;
+    lastRevision.current = revision;
+    forget();
+    cache.current.clear();
+    setChanges(n => n + 1);
+  }, [revision, forget]);
 
   useEffect(() => {
     if (!contents) return;

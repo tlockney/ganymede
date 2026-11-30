@@ -105,7 +105,15 @@ import { VariablesPanel } from './components/VariablesPanel';
 import { useKernelMemory } from './lib/kernel-usage';
 import { nodeAt, useVariables } from './lib/useVariables';
 import { copyIntoFolder, useFileDrop } from './lib/file-drop';
-import { type Mount, fetchMounts, mountsSettings, resolveWritableRoot } from './lib/mounts';
+import {
+  type Mount,
+  type MountEvent,
+  fetchMounts,
+  mountsSettings,
+  pickWritableMount,
+  resolveWritableRoot,
+  useMounts,
+} from './lib/mounts';
 import { copySample } from './lib/sample';
 import { pendingHandoffs } from './lib/rename';
 import { SERVER_TIMEOUT_MS } from './lib/server-request';
@@ -210,15 +218,65 @@ export function App() {
   const [folder, setFolder] = useState(launch.dir);
   /** Whether `folder` accepts new files/notebooks (`listing.writable`). */
   const [folderWritable, setFolderWritable] = useState(true);
-  /** Latest mounts reported by the sidebar for the active backend. */
-  const mountsState = useRef<{ backend?: Backend; mounts: readonly Mount[] | null }>({
-    mounts: null,
-  });
   /** Why the last New Notebook failed, until dismissed or the next one. */
   const [newError, setNewError] = useState<string>();
   const [backend, setBackend] = useState<Backend>();
   const backendRef = useRef(backend);
   backendRef.current = backend;
+  /**
+   * A move of the console's folder, or one it is in, keeps the console and
+   * moves it along; a delete closes it, as it closes an open data file.
+   */
+  const followFolder = useCallback((from: string, to: string | null) => {
+    // The view chosen for a notebook goes with it.
+    const b = backendRef.current;
+    if (b) {
+      const scope = recentsKey(b.config);
+      moveChosenViews(scope, from, to);
+      movePositions(scope, from, to);
+      // The recent consoles in it follow, as the one shown does (#735).
+      moveConsoleFolders(scope, from, to);
+      const localRecovery = getLocalRecoveryStore();
+      if (to === null) void localRecovery.removeUnder(scope, from);
+      else void localRecovery.moveUnder(scope, from, to);
+    }
+    setDuckFolder(f =>
+      f === undefined || !within(f, from) ? f : to === null ? undefined : to + f.slice(from.length),
+    );
+  }, []);
+  const [mountEvents, setMountEvents] = useState<Array<{ seq: number; event: MountEvent }>>([]);
+  const mounts = useMounts(backend, event => {
+    setMountEvents(prev => {
+      const nextSeq = (prev.at(-1)?.seq ?? 0) + 1;
+      return [...prev.slice(-63), { seq: nextSeq, event }];
+    });
+    if (event.action === 'removed') {
+      if (within(openPathRef.current, event.name)) {
+        closeTry.current++;
+        setBlockedClose(undefined);
+        controllerRef.current?.discard();
+        setOpenPath(undefined);
+      }
+      followFolder(event.name, null);
+      setFolder(f => (within(f, event.name) ? '' : f));
+      setSidebarRoot(r => (within(r, event.name) ? '' : r));
+      setRunFor(r => (r && within(r.path, event.name) ? undefined : r));
+      setPublishFor(p => (p && within(p.path, event.name) ? undefined : p));
+      setAccessFor(a => (a && within(a.path, event.name) ? undefined : a));
+      const b = backendRef.current;
+      if (b) {
+        forgetRecent(recentsKey(b.config), event.name);
+        void b.services.sessions.refreshRunning().catch(() => undefined);
+      }
+    }
+  });
+  const mountsState = useRef<{ backend?: Backend; mounts: readonly Mount[] | null }>({
+    backend,
+    mounts,
+  });
+  mountsState.current = { backend, mounts };
+  const nativeWritableFolder = folder || (pickWritableMount(mounts) ?? '');
+  const effectiveFolder = native ? nativeWritableFolder : folder;
   const [error, setError] = useState<string>();
   const [connecting, setConnecting] = useState(false);
   // Never open at the start: with nothing saved, the start screen offers
@@ -270,27 +328,6 @@ export function App() {
     },
     [setOpenPath],
   );
-  /**
-   * A move of the console's folder, or one it is in, keeps the console and
-   * moves it along; a delete closes it, as it closes an open data file.
-   */
-  const followFolder = useCallback((from: string, to: string | null) => {
-    // The view chosen for a notebook goes with it.
-    const b = backendRef.current;
-    if (b) {
-      const scope = recentsKey(b.config);
-      moveChosenViews(scope, from, to);
-      movePositions(scope, from, to);
-      // The recent consoles in it follow, as the one shown does (#735).
-      moveConsoleFolders(scope, from, to);
-      const localRecovery = getLocalRecoveryStore();
-      if (to === null) void localRecovery.removeUnder(scope, from);
-      else void localRecovery.moveUnder(scope, from, to);
-    }
-    setDuckFolder(f =>
-      f === undefined || !within(f, from) ? f : to === null ? undefined : to + f.slice(from.length),
-    );
-  }, []);
   // Not if another notebook was opened while it renamed.
   // A run going on keeps going through a rename or move (of the notebook
   // or a folder it's in): its sheet and parameters follow the name.
@@ -576,16 +613,17 @@ export function App() {
     /** Resolves true once the new notebook opens, false if it wasn't created. */
     async (dir: string): Promise<boolean> => {
       if (!backend) return false;
+      const targetDir = dir || (pickWritableMount(mountsState.current.mounts) ?? '');
       return guardClose(async () => {
         if (backendRef.current !== backend) return false;
         setNewError(undefined);
         const { services } = backend;
         let model;
         try {
-          model = await services.contents.newUntitled({ type: 'notebook', path: dir });
+          model = await services.contents.newUntitled({ type: 'notebook', path: targetDir });
         } catch (e) {
           // Said, not dropped: a click that does nothing reads as a dead button.
-          const where = dir ? `“${dir.split('/').pop()}”` : 'this folder';
+          const where = targetDir ? `“${targetDir.split('/').pop()}”` : 'this folder';
           setNewError(
             `Couldn’t create a notebook in ${where}: ${e instanceof Error ? e.message : String(e)}`,
           );
@@ -619,12 +657,6 @@ export function App() {
     [backend, guardClose, revealPath],
   );
 
-  const handleMountsChange = useCallback(
-    (mounts: readonly Mount[] | null) => {
-      mountsState.current = { backend, mounts };
-    },
-    [backend],
-  );
   const resolveMountsFor = useCallback(
     async (b: Backend): Promise<readonly Mount[] | null | undefined> => {
       if (mountsState.current.backend === b && mountsState.current.mounts !== null) {
@@ -668,10 +700,10 @@ export function App() {
   );
 
   // A notebook dropped on the window from Finder or Files is copied into
-  // the sidebar's folder and opened (#216).
+  // the sidebar's folder (or default writable mount in native multi-root mode) and opened (#216, #465).
   const drop = useFileDrop({
     contents: backend?.services.contents,
-    dir: folder,
+    dir: effectiveFolder,
     writable: folderWritable,
     onCopied: paths => void openNotebook(paths[0]),
     onError: setNewError,
@@ -778,14 +810,15 @@ export function App() {
         if (!backend) return false;
         // The app opens a console tab, with a new engine, and this page's
         // own content stays (#729).
-        if (canOpenTabs()) {
-          openTab({ console: 'duckdb', folder: clean(arg ?? folder) });
-          return true;
-        }
-        // A notebook open goes the way another notebook's opening takes it.
         {
+          const rawDir = clean(arg ?? folder);
+          const dir = rawDir || (pickWritableMount(mountsState.current.mounts) ?? '');
+          if (canOpenTabs()) {
+            openTab({ console: 'duckdb', folder: dir });
+            return true;
+          }
+          // A notebook open goes the way another notebook's opening takes it.
           const currentBackend = backend;
-          const dir = clean(arg ?? folder);
           return guardClose(() => {
             if (backendRef.current !== currentBackend) return false;
             showConsole(startConsole(recentsKey(currentBackend.config), undefined, dir), dir);
@@ -1204,6 +1237,7 @@ export function App() {
     nativeSearch.dir ?? '',
     nativeSearch.query,
     !!nativeSearch.contents,
+    mountEvents.at(-1)?.seq ?? 0,
   );
   // The hook's state belongs to the last request until its effect has
   // seen this one: until then this is searching, not the old matches
@@ -1397,7 +1431,7 @@ export function App() {
             onNew={dir => void newNotebook(dir).then(opened => opened && afterPick())}
             onDirChange={setFolder}
             onDirWritableChange={setFolderWritable}
-            onMountsChange={handleMountsChange}
+            mounts={mounts}
             outline={shown?.outline}
             onOutline={item => {
               shown?.goToCell(item.cell);
@@ -1406,6 +1440,7 @@ export function App() {
             onClose={sidebarFloats ? () => setSidebarOpen(false) : undefined}
             onConnect={openConnect}
             onSettings={openSettings}
+            mountEvents={mountEvents}
             actions={
               backend &&
               fileActions({
@@ -1501,7 +1536,7 @@ export function App() {
                 // asks whether this server has us signed in: otherwise the
                 // first frames show Connect…, then the welcome.
                 connecting={connecting || probing || (!!config && !backend && !error)}
-                onNew={() => void newNotebook(folder)}
+                onNew={() => void newNotebook(effectiveFolder)}
                 canCreate={folderWritable}
                 canCreateTitle={
                   folder === ''
@@ -1525,7 +1560,7 @@ export function App() {
                   pendingStart.current = { kind: 'open', file };
                   setConfig({ kind: 'browser' });
                 }}
-                folder={folder}
+                folder={effectiveFolder}
                 onShowFolder={native || sidebarOpen ? undefined : () => setSidebarOpen(true)}
                 onOpenSample={
                   backend &&
@@ -1533,9 +1568,9 @@ export function App() {
                     const { contents, kernelspecs } = backend.services;
                     let target = folder;
                     if (folder === '') {
-                      const mounts = await resolveMountsFor(backend);
+                      const resolvedMounts = await resolveMountsFor(backend);
                       if (backendRef.current !== backend) return;
-                      const picked = await resolveWritableRoot(contents, mounts);
+                      const picked = await resolveWritableRoot(contents, resolvedMounts);
                       if (backendRef.current !== backend) return;
                       if (picked === null) {
                         throw new Error('No writable folder is available for the sample notebook.');
@@ -1656,7 +1691,7 @@ export function App() {
         <CommandPalette
           entries={paletteEntries({
             path: shown?.path,
-            folder,
+            folder: effectiveFolder,
             kernels: Object.values(specs?.kernelspecs ?? {}).flatMap(k =>
               k ? [{ name: k.name, displayName: k.display_name, device: offersDevice(k) }] : [],
             ),
@@ -1683,7 +1718,7 @@ export function App() {
       {settingsOpen && <SettingsSheet onClose={closeSettings} />}
       {accessFor && backend && (
         <HostAccessSheet
-          key={accessFor.path}
+          key={`access:${accessFor.path}`}
           name={accessFor.name}
           wants={accessFor.wants}
           load={() => loadHostGrants(backend, accessFor.path)}
@@ -1693,7 +1728,7 @@ export function App() {
       )}
       {publishFor && (
         <PublishSheet
-          key={publishFor.path}
+          key={`publish:${publishFor.path}`}
           name={publishFor.name}
           publish={async opts => {
             // The notebook it was opened for, not one opened since.
