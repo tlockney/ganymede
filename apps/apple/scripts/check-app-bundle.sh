@@ -16,11 +16,37 @@ fail() {
 [[ -d "$app" ]] || fail "no app bundle"
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" || true; }
 
+require_glob_file() {
+  local msg=$1
+  shift
+  local match
+  for match; do
+    [[ -f "$match" ]] && return 0
+  done
+  fail "$msg"
+}
+
+# Bundled web UI, offline cell API reference (#423), kernel host, and offline
+# Pyodide runtime (#292, #1068). Shared between macOS (Contents/Resources/web)
+# and flat iOS (web) bundles so both stay in sync.
+check_web_bundle() {
+  local rel=$1
+  local web=$app/$rel
+  [[ -f "$web/index.html" ]] || fail "$rel/index.html is missing"
+  [[ -f "$web/reference.html" ]] || fail "$rel/reference.html is missing"
+  [[ -f "$web/kernel.html" ]] || fail "$rel/kernel.html is missing"
+  shopt -s nullglob
+  require_glob_file "$rel/pyodide/ is missing pyodide.mjs" "$web"/pyodide/pyodide-*/pyodide.mjs
+  require_glob_file "$rel/pyodide/ is missing pyodide.asm.wasm" "$web"/pyodide/pyodide-*/pyodide.asm.wasm
+  require_glob_file "$rel/pyodide/ is missing pyodide-lock.json" "$web"/pyodide/pyodide-*/pyodide-lock.json
+  require_glob_file "$rel/pyodide/ is missing pypi all.json" "$web"/pyodide/pypi-*/all.json
+  require_glob_file "$rel/pyodide/ is missing piplite wheel" "$web"/pyodide/pypi-*/piplite-*.whl
+  shopt -u nullglob
+}
+
 if [[ ! -d "$app/Contents" && -f "$app/Info.plist" ]]; then
   # Flat iOS/iPadOS app bundle (Ganymede-iOS).
-  # Bundled web UI and offline cell API reference (#423).
-  [[ -f "$app/web/index.html" ]] || fail "web/index.html is missing"
-  [[ -f "$app/web/reference.html" ]] || fail "web/reference.html is missing"
+  check_web_bundle web
   # Share extension (#449) and notebook widget extension (#436).
   plugins=$app/PlugIns
   for ext in GanymedeShare:com.apple.share-services GanymedeWidgets:com.apple.widgetkit-extension; do
@@ -35,11 +61,7 @@ if [[ ! -d "$app/Contents" && -f "$app/Info.plist" ]]; then
   exit 0
 fi
 
-# Bundled web UI and offline cell API reference (#423).
-[[ -f "$app/Contents/Resources/web/index.html" ]] ||
-  fail "Contents/Resources/web/index.html is missing"
-[[ -f "$app/Contents/Resources/web/reference.html" ]] ||
-  fail "Contents/Resources/web/reference.html is missing"
+check_web_bundle Contents/Resources/web
 
 # Finder can open notebooks with it (#130).
 [[ "$(plist "$app/Contents/Info.plist" UTImportedTypeDeclarations:0:UTTypeIdentifier)" == org.jupyter.ipynb ]] ||
@@ -58,22 +80,6 @@ done
   fail "GanymedeQuickLook.appex has no quicklook/preview.html"
 [[ ! -e "$plugins/GanymedeQuickLook.appex/Contents/Resources/quicklook/pyodide" ]] ||
   fail "GanymedeQuickLook.appex must not bundle pyodide/"
-# The bundled web app's kernel host and offline Pyodide runtime (#292).
-web=$app/Contents/Resources/web
-[[ -f "$web/kernel.html" ]] ||
-  fail "Contents/Resources/web/kernel.html is missing"
-shopt -s nullglob
-pyodide_mjs=("$web"/pyodide/pyodide-*/pyodide.mjs)
-pyodide_wasm=("$web"/pyodide/pyodide-*/pyodide.asm.wasm)
-pyodide_lock=("$web"/pyodide/pyodide-*/pyodide-lock.json)
-piplite_index=("$web"/pyodide/pypi-*/all.json)
-piplite_whl=("$web"/pyodide/pypi-*/piplite-*.whl)
-shopt -u nullglob
-(( ${#pyodide_mjs[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing pyodide.mjs"
-(( ${#pyodide_wasm[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing pyodide.asm.wasm"
-(( ${#pyodide_lock[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing pyodide-lock.json"
-(( ${#piplite_index[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing pypi all.json"
-(( ${#piplite_whl[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing piplite wheel"
 # The widget extension's headless runner engine (#494).
 [[ -f "$plugins/GanymedeWidgets.appex/Contents/Resources/runner/engine.js" ]] ||
   fail "GanymedeWidgets.appex has no runner/engine.js"
