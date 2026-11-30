@@ -298,14 +298,16 @@ final class ScriptRunnerTests: XCTestCase {
     func testFetchFastFailsOnOversizedContentLengthWithoutDownloadingBody() async throws {
         let id = UUID().uuidString
         let tracker = CountingStreamTracker()
+        let gate = CountingStreamGate()
         CountingStreamURLProtocol.register(
             id: id,
             config: .init(
                 statusCode: 200,
                 contentLength: DeviceBridge.maxBinaryBytes + 1,
                 chunks: Array(repeating: Data(repeating: 0x41, count: 64 * 1024), count: 4),
-                chunkDelayMs: 10,
-                tracker: tracker
+                chunkDelayMs: 0,
+                tracker: tracker,
+                gate: gate
             )
         )
         defer { CountingStreamURLProtocol.unregister(id: id) }
@@ -313,9 +315,16 @@ final class ScriptRunnerTests: XCTestCase {
         let session = makeCountingSession()
         defer { session.invalidateAndCancel() }
 
-        let reply = await ScriptRunner.fetch(#"{"url": "https://stream.test/\#(id)"}"#, session: session)
+        let reply = await ScriptRunner.fetch(
+            #"{"url": "https://stream.test/\#(id)"}"#,
+            session: session,
+            observer: gate.observer
+        )
         let json = try parseReply(reply)
         XCTAssertEqual(json["error"] as? String, "the response is over 16 MiB")
+        let stopped = await tracker.waitUntilStopped()
+        XCTAssertTrue(stopped, "Oversized Content-Length must cancel the in-flight stream")
+        XCTAssertFalse(gate.fellBackToTimeout, "Gate must be woken by stopLoading(), not fallback timeout")
         XCTAssertEqual(tracker.bytesProduced, 0, "Oversized Content-Length must abort before reading any body bytes")
     }
 
@@ -344,6 +353,7 @@ final class ScriptRunnerTests: XCTestCase {
             config: .init(statusCode: 204, contentLength: oversized, chunks: [], chunkDelayMs: 0, tracker: CountingStreamTracker())
         )
         let bad304Tracker = CountingStreamTracker()
+        let bad304Gate = CountingStreamGate()
         let bad304Chunks = 32
         CountingStreamURLProtocol.register(
             id: bad304ID,
@@ -351,8 +361,9 @@ final class ScriptRunnerTests: XCTestCase {
                 statusCode: 304,
                 contentLength: oversized,
                 chunks: Array(repeating: Data(repeating: 0x41, count: 512), count: bad304Chunks),
-                chunkDelayMs: 5,
-                tracker: bad304Tracker
+                chunkDelayMs: 0,
+                tracker: bad304Tracker,
+                gate: bad304Gate
             )
         )
         defer {
@@ -392,17 +403,25 @@ final class ScriptRunnerTests: XCTestCase {
 
         // Even for a 304, if a misbehaving server actually streams body bytes
         // exceeding the cap, `didReceive chunk:` still cancels it early.
-        let bad304Reply = await ScriptRunner.fetch(#"{"url": "https://stream.test/\#(bad304ID)"}"#, session: session, maxBytes: 1024)
+        let bad304Reply = await ScriptRunner.fetch(
+            #"{"url": "https://stream.test/\#(bad304ID)"}"#,
+            session: session,
+            maxBytes: 1024,
+            observer: bad304Gate.observer
+        )
         let bad304JSON = try parseReply(bad304Reply)
         XCTAssertEqual(bad304JSON["error"] as? String, "the response is over 1024 bytes")
         let bad304Stopped = await bad304Tracker.waitUntilStopped()
         XCTAssertTrue(bad304Stopped, "Misbehaving 304 stream exceeding maxBytes must be cancelled")
+        XCTAssertFalse(bad304Gate.fellBackToTimeout, "Gate must be woken by delegate acceptance and stopLoading(), not fallback timeout")
+        XCTAssertEqual(bad304Tracker.bytesProduced, 3 * 512, "Misbehaving 304 stream must stop right after crossing maxBytes")
         XCTAssertLessThan(bad304Tracker.bytesProduced, bad304Chunks * 512)
     }
 
     func testFetchStreamsChunkedResponseAndCancelsAt16MiBCap() async throws {
         let id = UUID().uuidString
         let tracker = CountingStreamTracker()
+        let gate = CountingStreamGate()
         // Unknown Content-Length (chunked stream): 32 chunks of 1 MiB (32 MiB total).
         // Streamed fetch must cancel right after exceeding 16 MiB instead of downloading all 32 MiB.
         let oneMiB = 1024 * 1024
@@ -412,8 +431,9 @@ final class ScriptRunnerTests: XCTestCase {
                 statusCode: 200,
                 contentLength: nil,
                 chunks: Array(repeating: Data(repeating: 0x41, count: oneMiB), count: 32),
-                chunkDelayMs: 5,
-                tracker: tracker
+                chunkDelayMs: 0,
+                tracker: tracker,
+                gate: gate
             )
         )
         defer { CountingStreamURLProtocol.unregister(id: id) }
@@ -421,16 +441,20 @@ final class ScriptRunnerTests: XCTestCase {
         let session = makeCountingSession()
         defer { session.invalidateAndCancel() }
 
-        let reply = await ScriptRunner.fetch(#"{"url": "https://stream.test/\#(id)"}"#, session: session)
+        let reply = await ScriptRunner.fetch(
+            #"{"url": "https://stream.test/\#(id)"}"#,
+            session: session,
+            observer: gate.observer
+        )
         let json = try parseReply(reply)
         XCTAssertEqual(json["error"] as? String, "the response is over 16 MiB")
         let stopped = await tracker.waitUntilStopped()
         XCTAssertTrue(stopped, "Exceeding 16 MiB must cancel the in-flight stream")
-        XCTAssertGreaterThan(tracker.bytesProduced, DeviceBridge.maxBinaryBytes)
-        XCTAssertLessThanOrEqual(
+        XCTAssertFalse(gate.fellBackToTimeout, "Gate must be woken by delegate acceptance and stopLoading(), not fallback timeout")
+        XCTAssertEqual(
             tracker.bytesProduced,
-            DeviceBridge.maxBinaryBytes + 2 * oneMiB,
-            "Streamed fetch must stop right after exceeding 16 MiB instead of downloading the remaining chunks"
+            DeviceBridge.maxBinaryBytes + oneMiB,
+            "Streamed fetch must stop right after the first chunk that exceeds 16 MiB instead of downloading the remaining chunks"
         )
     }
 
@@ -451,9 +475,7 @@ final class ScriptRunnerTests: XCTestCase {
 
         let overID = UUID().uuidString
         let overTracker = CountingStreamTracker()
-        // Queue enough trailing chunks (32 × 257 = 8,224 bytes) with a small
-        // delay so `cancel()` deterministically stops the stream before all
-        // chunks can finish on both macOS and iOS Simulator.
+        let overGate = CountingStreamGate()
         let overChunks = 32
         CountingStreamURLProtocol.register(
             id: overID,
@@ -461,8 +483,9 @@ final class ScriptRunnerTests: XCTestCase {
                 statusCode: 200,
                 contentLength: nil,
                 chunks: Array(repeating: Data(repeating: 0x41, count: 257), count: overChunks),
-                chunkDelayMs: 5,
-                tracker: overTracker
+                chunkDelayMs: 0,
+                tracker: overTracker,
+                gate: overGate
             )
         )
         defer { CountingStreamURLProtocol.unregister(id: overID) }
@@ -477,11 +500,18 @@ final class ScriptRunnerTests: XCTestCase {
         let decoded = Data(base64Encoded: try XCTUnwrap(okJSON["body"] as? String))
         XCTAssertEqual(decoded?.count, 1024)
 
-        let overReply = await ScriptRunner.fetch(#"{"url": "https://stream.test/\#(overID)"}"#, session: session, maxBytes: 1024)
+        let overReply = await ScriptRunner.fetch(
+            #"{"url": "https://stream.test/\#(overID)"}"#,
+            session: session,
+            maxBytes: 1024,
+            observer: overGate.observer
+        )
         let overJSON = try parseReply(overReply)
         XCTAssertEqual(overJSON["error"] as? String, "the response is over 1024 bytes")
         let overStopped = await overTracker.waitUntilStopped()
         XCTAssertTrue(overStopped, "Exceeding maxBytes must cancel the in-flight stream")
+        XCTAssertFalse(overGate.fellBackToTimeout, "Gate must be woken by delegate acceptance and stopLoading(), not fallback timeout")
+        XCTAssertEqual(overTracker.bytesProduced, 4 * 257, "Cancellation must stop emitting trailing chunks right after crossing maxBytes")
         XCTAssertLessThan(overTracker.bytesProduced, overChunks * 257, "Cancellation must stop emitting trailing chunks")
     }
 
@@ -635,7 +665,7 @@ private final class CountingStreamTracker: @unchecked Sendable {
 
     /// Waits for CFNetwork's asynchronous `URLProtocol.stopLoading()` callback
     /// up to `timeout`, returning `true` once observed.
-    func waitUntilStopped(timeout: Duration = .seconds(2)) async -> Bool {
+    func waitUntilStopped(timeout: Duration = .seconds(5)) async -> Bool {
         if stopLoadingCalled { return true }
         return await withCheckedContinuation { continuation in
             let id = UUID()
@@ -666,6 +696,115 @@ private final class CountingStreamTracker: @unchecked Sendable {
     }
 }
 
+/// Demand-driven gate that paces `CountingStreamURLProtocol` against
+/// `BoundedFetchDelegate`'s acceptance callbacks instead of fixed timers.
+///
+/// Chunk `0` waits until `onResponseAllowed` (or `stopLoading()`), and chunk
+/// `i + 1` waits until `onBytesAccepted` reaches the cumulative bytes already
+/// emitted (or `stopLoading()`). A generous `fallbackTimeout` drains the
+/// stream if production code stops cancelling so broken guards fail cleanly
+/// instead of hanging (#1037).
+private final class CountingStreamGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var responseAllowed = false
+    private var bytesAccepted = 0
+    private var stopped = false
+    private var releasedByFallback = false
+    private var waiterToken = 0
+    private var pendingRequiredBytes = 0
+    private var pendingResume: (() -> Void)?
+    private var pendingTimeout: DispatchWorkItem?
+    private let fallbackTimeout: TimeInterval
+
+    init(fallbackTimeout: TimeInterval = 5.0) {
+        self.fallbackTimeout = fallbackTimeout
+    }
+
+    var fellBackToTimeout: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return releasedByFallback
+    }
+
+    var observer: ScriptRunner.FetchObserver {
+        ScriptRunner.FetchObserver(
+            onResponseAllowed: { [weak self] in self?.markResponseAllowed() },
+            onBytesAccepted: { [weak self] total in self?.markBytesAccepted(total) }
+        )
+    }
+
+    func markResponseAllowed() {
+        let resume = unlockIfReady { responseAllowed = true }
+        resume?()
+    }
+
+    func markBytesAccepted(_ totalBytes: Int) {
+        let resume = unlockIfReady { bytesAccepted = max(bytesAccepted, totalBytes) }
+        resume?()
+    }
+
+    func markStopped() {
+        let resume = unlockIfReady { stopped = true }
+        resume?()
+    }
+
+    func waitUntilReady(
+        bytesEmitted: Int,
+        on queue: DispatchQueue,
+        then action: @escaping () -> Void
+    ) {
+        lock.lock()
+        if isReadyLocked(for: bytesEmitted) {
+            lock.unlock()
+            queue.async(execute: action)
+            return
+        }
+        waiterToken += 1
+        let token = waiterToken
+        pendingRequiredBytes = bytesEmitted
+        pendingResume = { queue.async(execute: action) }
+        let timeoutWork = DispatchWorkItem { [weak self] in
+            self?.fireFallbackTimeout(token: token)
+        }
+        pendingTimeout = timeoutWork
+        let delay = fallbackTimeout
+        lock.unlock()
+        queue.asyncAfter(deadline: .now() + delay, execute: timeoutWork)
+    }
+
+    private func isReadyLocked(for requiredBytes: Int) -> Bool {
+        stopped || releasedByFallback || (responseAllowed && bytesAccepted >= requiredBytes)
+    }
+
+    private func unlockIfReady(_ mutate: () -> Void) -> (() -> Void)? {
+        lock.lock()
+        mutate()
+        guard let resume = pendingResume, isReadyLocked(for: pendingRequiredBytes) else {
+            lock.unlock()
+            return nil
+        }
+        pendingResume = nil
+        let timeout = pendingTimeout
+        pendingTimeout = nil
+        lock.unlock()
+        timeout?.cancel()
+        return resume
+    }
+
+    private func fireFallbackTimeout(token: Int) {
+        lock.lock()
+        guard waiterToken == token, let resume = pendingResume else {
+            lock.unlock()
+            return
+        }
+        releasedByFallback = true
+        pendingResume = nil
+        pendingTimeout = nil
+        lock.unlock()
+        resume()
+    }
+}
+
 private final class CountingStreamURLProtocol: URLProtocol {
     struct Config: Sendable {
         var statusCode: Int
@@ -674,6 +813,7 @@ private final class CountingStreamURLProtocol: URLProtocol {
         var chunkDelayMs: Int
         var redirectLocation: String?
         var tracker: CountingStreamTracker
+        var gate: CountingStreamGate?
     }
 
     private static let registryLock = NSLock()
@@ -703,6 +843,7 @@ private final class CountingStreamURLProtocol: URLProtocol {
     private var stopped = false
     private let streamQueue = DispatchQueue(label: "CountingStreamURLProtocol.stream")
     private var activeTracker: CountingStreamTracker?
+    private var activeGate: CountingStreamGate?
 
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host == "stream.test"
@@ -723,7 +864,16 @@ private final class CountingStreamURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
+        stopLock.lock()
+        if stopped {
+            stopLock.unlock()
+            config.gate?.markStopped()
+            config.tracker.markStopped()
+            return
+        }
         activeTracker = config.tracker
+        activeGate = config.gate
+        stopLock.unlock()
 
         if let location = config.redirectLocation, let target = URL(string: location) {
             let redirect = HTTPURLResponse(
@@ -748,42 +898,45 @@ private final class CountingStreamURLProtocol: URLProtocol {
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
 
-        let chunks = config.chunks
-        func emit(_ index: Int) {
-            guard !isStopped else { return }
-            guard index < chunks.count else {
-                client?.urlProtocolDidFinishLoading(self)
-                return
-            }
-            let chunk = chunks[index]
-            config.tracker.recordChunk(size: chunk.count)
-            client?.urlProtocol(self, didLoad: chunk)
-            if config.chunkDelayMs > 0 {
-                streamQueue.asyncAfter(deadline: .now() + .milliseconds(config.chunkDelayMs)) {
-                    emit(index + 1)
-                }
-            } else {
-                streamQueue.async {
-                    emit(index + 1)
-                }
-            }
-        }
+        scheduleChunk(at: 0, bytesEmitted: 0, config: config)
+    }
 
-        if config.chunkDelayMs > 0 {
-            streamQueue.asyncAfter(deadline: .now() + .milliseconds(config.chunkDelayMs)) {
-                emit(0)
+    private func scheduleChunk(at index: Int, bytesEmitted: Int, config: Config) {
+        guard !isStopped else { return }
+        if let gate = config.gate {
+            gate.waitUntilReady(bytesEmitted: bytesEmitted, on: streamQueue) { [weak self] in
+                self?.emitChunk(at: index, bytesEmitted: bytesEmitted, config: config)
+            }
+        } else if config.chunkDelayMs > 0 {
+            streamQueue.asyncAfter(deadline: .now() + .milliseconds(config.chunkDelayMs)) { [weak self] in
+                self?.emitChunk(at: index, bytesEmitted: bytesEmitted, config: config)
             }
         } else {
-            streamQueue.async {
-                emit(0)
+            streamQueue.async { [weak self] in
+                self?.emitChunk(at: index, bytesEmitted: bytesEmitted, config: config)
             }
         }
+    }
+
+    private func emitChunk(at index: Int, bytesEmitted: Int, config: Config) {
+        guard !isStopped else { return }
+        guard index < config.chunks.count else {
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let chunk = config.chunks[index]
+        config.tracker.recordChunk(size: chunk.count)
+        client?.urlProtocol(self, didLoad: chunk)
+        scheduleChunk(at: index + 1, bytesEmitted: bytesEmitted + chunk.count, config: config)
     }
 
     override func stopLoading() {
         stopLock.lock()
         stopped = true
+        let tracker = activeTracker
+        let gate = activeGate
         stopLock.unlock()
-        activeTracker?.markStopped()
+        gate?.markStopped()
+        tracker?.markStopped()
     }
 }
