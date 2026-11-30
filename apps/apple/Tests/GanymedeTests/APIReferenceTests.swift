@@ -827,6 +827,142 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertFalse(state.dismissingAPIReference)
     }
 
+    func testIOSSheetCoordinatorIdleDismissLeavesFlagsCleanAndDoesNotBlockPresentation() {
+        // Calling dismissSettings() when idle must not arm dismissingSettings or block later presentations.
+        var idleSettings = IOSSheetCoordinator()
+        idleSettings.dismissSettings()
+        XCTAssertFalse(idleSettings.settings)
+        XCTAssertFalse(idleSettings.dismissingSettings, "idle dismissSettings must leave dismissingSettings clean")
+        XCTAssertFalse(idleSettings.apiReference)
+        XCTAssertFalse(idleSettings.dismissingAPIReference)
+        XCTAssertFalse(idleSettings.pendingSettings)
+        XCTAssertFalse(idleSettings.pendingAPIReference)
+
+        idleSettings.requestSettings(coverShown: false)
+        XCTAssertTrue(idleSettings.settings, "idle dismissSettings must not block subsequent requestSettings")
+        XCTAssertFalse(idleSettings.pendingSettings)
+        XCTAssertFalse(idleSettings.dismissingSettings)
+
+        idleSettings.dismissSettings()
+        idleSettings.settingsDismissed(coverShown: false)
+        idleSettings.dismissSettings()
+        XCTAssertFalse(idleSettings.dismissingSettings, "repeated idle dismissSettings after dismissal must stay clean")
+        idleSettings.requestAPIReference(coverShown: false)
+        XCTAssertTrue(idleSettings.apiReference, "idle dismissSettings must not block subsequent requestAPIReference")
+        XCTAssertFalse(idleSettings.pendingAPIReference)
+
+        // Calling dismissSettings() while only API Reference is open leaves API Reference active and flags clean.
+        idleSettings.dismissSettings()
+        XCTAssertTrue(idleSettings.apiReference)
+        XCTAssertFalse(idleSettings.settings)
+        XCTAssertFalse(idleSettings.dismissingSettings)
+        XCTAssertFalse(idleSettings.dismissingAPIReference)
+
+        // Calling dismissAPIReference() when idle must not arm dismissingAPIReference or block later presentations.
+        var idleAPIReference = IOSSheetCoordinator()
+        idleAPIReference.dismissAPIReference()
+        XCTAssertFalse(idleAPIReference.apiReference)
+        XCTAssertFalse(idleAPIReference.dismissingAPIReference, "idle dismissAPIReference must leave dismissingAPIReference clean")
+        XCTAssertFalse(idleAPIReference.settings)
+        XCTAssertFalse(idleAPIReference.dismissingSettings)
+        XCTAssertFalse(idleAPIReference.pendingSettings)
+        XCTAssertFalse(idleAPIReference.pendingAPIReference)
+
+        idleAPIReference.requestAPIReference(coverShown: false)
+        XCTAssertTrue(idleAPIReference.apiReference, "idle dismissAPIReference must not block subsequent requestAPIReference")
+        XCTAssertFalse(idleAPIReference.pendingAPIReference)
+        XCTAssertFalse(idleAPIReference.dismissingAPIReference)
+
+        idleAPIReference.dismissAPIReference()
+        idleAPIReference.apiReferenceDismissed(coverShown: false)
+        idleAPIReference.dismissAPIReference()
+        XCTAssertFalse(idleAPIReference.dismissingAPIReference, "repeated idle dismissAPIReference after dismissal must stay clean")
+        idleAPIReference.requestSettings(coverShown: false)
+        XCTAssertTrue(idleAPIReference.settings, "idle dismissAPIReference must not block subsequent requestSettings")
+        XCTAssertFalse(idleAPIReference.pendingSettings)
+
+        // Calling dismissAPIReference() while only Settings is open leaves Settings active and flags clean.
+        idleAPIReference.dismissAPIReference()
+        XCTAssertTrue(idleAPIReference.settings)
+        XCTAssertFalse(idleAPIReference.apiReference)
+        XCTAssertFalse(idleAPIReference.dismissingAPIReference)
+        XCTAssertFalse(idleAPIReference.dismissingSettings)
+    }
+
+    func testIOSSheetCoordinatorIgnoresOutOfOrderDismissWhileOppositeSheetIsDismissingOrPresented() {
+        // 1. Out-of-order settingsDismissed while API Reference is still dismissing must not present Settings early.
+        var dismissingAPI = IOSSheetCoordinator()
+        dismissingAPI.requestAPIReference(coverShown: false)
+        dismissingAPI.requestSettings(coverShown: false)
+        XCTAssertTrue(dismissingAPI.dismissingAPIReference)
+        XCTAssertTrue(dismissingAPI.pendingSettings)
+        XCTAssertFalse(dismissingAPI.settings)
+        XCTAssertFalse(dismissingAPI.apiReference)
+
+        dismissingAPI.settingsDismissed(coverShown: false)
+        XCTAssertFalse(dismissingAPI.settings, "out-of-order settingsDismissed must not present Settings while API Reference is dismissing")
+        XCTAssertFalse(dismissingAPI.apiReference)
+        XCTAssertTrue(dismissingAPI.dismissingAPIReference)
+        XCTAssertTrue(dismissingAPI.pendingSettings, "pendingSettings must stay queued until API Reference finishes dismissing")
+
+        dismissingAPI.apiReferenceDismissed(coverShown: false)
+        XCTAssertTrue(dismissingAPI.settings)
+        XCTAssertFalse(dismissingAPI.dismissingAPIReference)
+        XCTAssertFalse(dismissingAPI.pendingSettings)
+
+        // 2. Out-of-order apiReferenceDismissed while Settings is still dismissing must not present API Reference early.
+        var dismissingSettings = IOSSheetCoordinator()
+        dismissingSettings.requestSettings(coverShown: false)
+        dismissingSettings.requestAPIReference(coverShown: false)
+        XCTAssertTrue(dismissingSettings.dismissingSettings)
+        XCTAssertTrue(dismissingSettings.pendingAPIReference)
+        XCTAssertFalse(dismissingSettings.settings)
+        XCTAssertFalse(dismissingSettings.apiReference)
+
+        dismissingSettings.apiReferenceDismissed(coverShown: false)
+        XCTAssertFalse(dismissingSettings.apiReference, "out-of-order apiReferenceDismissed must not present API Reference while Settings is dismissing")
+        XCTAssertFalse(dismissingSettings.settings)
+        XCTAssertTrue(dismissingSettings.dismissingSettings)
+        XCTAssertTrue(dismissingSettings.pendingAPIReference, "pendingAPIReference must stay queued until Settings finishes dismissing")
+
+        dismissingSettings.settingsDismissed(coverShown: false)
+        XCTAssertTrue(dismissingSettings.apiReference)
+        XCTAssertFalse(dismissingSettings.dismissingSettings)
+        XCTAssertFalse(dismissingSettings.pendingAPIReference)
+
+        // 3. Out-of-order settingsDismissed while API Reference is presented must not overlap sheets.
+        var presentingAPI = IOSSheetCoordinator()
+        presentingAPI.requestAPIReference(coverShown: false)
+        presentingAPI.pendingSettings = true
+        presentingAPI.settingsDismissed(coverShown: false)
+        XCTAssertTrue(presentingAPI.apiReference)
+        XCTAssertFalse(presentingAPI.settings, "out-of-order settingsDismissed must not present Settings while API Reference is presented")
+        XCTAssertTrue(presentingAPI.pendingSettings)
+        XCTAssertFalse(presentingAPI.dismissingSettings)
+
+        presentingAPI.dismissAPIReference()
+        presentingAPI.apiReferenceDismissed(coverShown: false)
+        XCTAssertFalse(presentingAPI.apiReference)
+        XCTAssertTrue(presentingAPI.settings)
+        XCTAssertFalse(presentingAPI.pendingSettings)
+
+        // 4. Out-of-order apiReferenceDismissed while Settings is presented must not overlap sheets.
+        var presentingSettings = IOSSheetCoordinator()
+        presentingSettings.requestSettings(coverShown: false)
+        presentingSettings.pendingAPIReference = true
+        presentingSettings.apiReferenceDismissed(coverShown: false)
+        XCTAssertTrue(presentingSettings.settings)
+        XCTAssertFalse(presentingSettings.apiReference, "out-of-order apiReferenceDismissed must not present API Reference while Settings is presented")
+        XCTAssertTrue(presentingSettings.pendingAPIReference)
+        XCTAssertFalse(presentingSettings.dismissingAPIReference)
+
+        presentingSettings.dismissSettings()
+        presentingSettings.settingsDismissed(coverShown: false)
+        XCTAssertFalse(presentingSettings.settings)
+        XCTAssertTrue(presentingSettings.apiReference)
+        XCTAssertFalse(presentingSettings.pendingAPIReference)
+    }
+
     // MARK: - Theme sync bridge
 
     func testAppThemeBridgeScriptsIncludeCuratedThemeAndAppearance() {
