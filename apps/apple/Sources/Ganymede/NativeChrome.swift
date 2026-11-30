@@ -1019,7 +1019,6 @@ struct KernelPicker: View {
     var panel: PanelController?
     var place: Place = .thisDevice
     var header: HeaderStatus?
-    @State private var shown = false
     @State private var popover = KernelPopoverPresenter()
     @State private var model = KernelPopoverModel()
 
@@ -1031,16 +1030,15 @@ struct KernelPicker: View {
 
     var body: some View {
         Button {
-            if shown {
-                popover.close()
-            } else {
-                syncModel()
-                popover.show(model: model) { shown = false }
-                shown = true
+            if !popover.isShown { syncModel() }
+            popover.toggle { dismiss in
+                KernelPopoverHost(model: model, dismiss: dismiss)
+                    .appTheme()
+                    .uitestEnvironment()
             }
         } label: {
             chip
-                .background(KernelPopoverAnchorReader { popover.anchorView = $0 })
+                .background(KernelPopoverAnchorReader { popover.registerAnchor($0) })
         }
         .help(header?.full ?? page.state.kernelVersionLine ?? "The notebook's kernel")
         .accessibilityLabel(chipText)
@@ -1145,131 +1143,6 @@ private final class KernelPopoverModel {
     var panel: PanelController?
     var place: Place = .thisDevice
     var header: HeaderStatus?
-}
-
-/// Hosts `KernelPopover` in an `NSPopover` owned by `KernelPicker` so it stays
-/// open across toolbar status changes, uses native popover presentation, and
-/// avoids `.nonactivatingPanel` event-loop stalls under UI testing (#892, #919).
-@MainActor
-private final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
-    weak var anchorView: NSView?
-    private var popover: NSPopover?
-    private var monitor: Any?
-    private var closeObserver: NSObjectProtocol?
-    private var onClose: (() -> Void)?
-
-    func show(model: KernelPopoverModel, onClose: @escaping () -> Void) {
-        close()
-        guard let anchor = anchorView, let parent = anchor.window else { return }
-        self.onClose = onClose
-
-        let root = KernelPopoverHost(model: model) { [weak self] in
-            self?.close()
-        }
-        .appTheme()
-        .uitestEnvironment()
-
-        let hostingController = NSHostingController(rootView: root)
-        hostingController.sizingOptions = .preferredContentSize
-
-        let popover = NSPopover()
-        popover.behavior = .applicationDefined
-        popover.animates = !UITestHarness.isActive
-        popover.delegate = self
-        popover.contentViewController = hostingController
-        self.popover = popover
-
-        let edge: NSRectEdge = anchor.isFlipped ? .maxY : .minY
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
-
-        closeObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: parent,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.close() }
-        }
-
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self, let popover = self.popover, popover.isShown else { return event }
-                if event.type == .keyDown, event.keyCode == 53 {
-                    self.close()
-                    return nil
-                }
-                if event.type == .leftMouseDown || event.type == .rightMouseDown {
-                    if let popWindow = popover.contentViewController?.view.window,
-                       event.window === popWindow {
-                        return event
-                    }
-                    if let anchor = self.anchorView, event.window === anchor.window {
-                        let pt = anchor.convert(event.locationInWindow, from: nil)
-                        if anchor.bounds.contains(pt) {
-                            return event
-                        }
-                    }
-                    self.close()
-                }
-                return event
-            }
-        }
-    }
-
-    func close() {
-        let current = popover
-        cleanup()
-        if let current {
-            if current.isShown {
-                current.close()
-            }
-            current.contentViewController = nil
-        }
-    }
-
-    nonisolated func popoverDidClose(_ notification: Notification) {
-        MainActor.assumeIsolated {
-            cleanup()
-        }
-    }
-
-    private func cleanup() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-        }
-        if let closeObserver {
-            NotificationCenter.default.removeObserver(closeObserver)
-            self.closeObserver = nil
-        }
-        popover = nil
-        let callback = onClose
-        onClose = nil
-        callback?()
-    }
-}
-
-private struct KernelPopoverAnchorReader: NSViewRepresentable {
-    let onView: (NSView) -> Void
-
-    func makeNSView(context: Context) -> AnchorView {
-        let view = AnchorView()
-        view.onView = onView
-        return view
-    }
-
-    func updateNSView(_ nsView: AnchorView, context: Context) {
-        nsView.onView = onView
-        onView(nsView)
-    }
-
-    final class AnchorView: NSView {
-        var onView: ((NSView) -> Void)?
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            onView?(self)
-        }
-    }
 }
 
 private struct KernelPopoverHost: View {
