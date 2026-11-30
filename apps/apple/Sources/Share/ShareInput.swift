@@ -103,11 +103,11 @@ enum ShareInput {
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             if provider.canLoadObject(ofClass: URL.self),
                let url = await loadURL(from: provider),
-               url.scheme != nil {
+               let scheme = url.scheme, !scheme.isEmpty {
                 return url.isFileURL ? file(at: url, budget: budget) : .link(url)
             }
             if let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL,
-               url.scheme != nil {
+               let scheme = url.scheme, !scheme.isEmpty {
                 return url.isFileURL ? file(at: url, budget: budget) : .link(url)
             }
         }

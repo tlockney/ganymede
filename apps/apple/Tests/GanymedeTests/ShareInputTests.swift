@@ -323,7 +323,33 @@ final class ShareInputTests: XCTestCase {
         )
         XCTAssertTrue(rejectedRelative.isEmpty, "scheme-less URLs must be rejected, got \(rejectedRelative)")
 
-        // If a provider carries both a scheme-less public.url and plainText, it falls through to .text.
+        // Leading-colon strings parse in Foundation with url.scheme == Optional("") rather than nil;
+        // both loadObject(ofClass: URL.self) and the loadItem fallback must reject empty-scheme URLs.
+        for emptyScheme in [":noscheme", "://host"] {
+            let parsed = try XCTUnwrap(URL(string: emptyScheme))
+            XCTAssertEqual(parsed.scheme, "", "expected Foundation to parse \(emptyScheme) with an empty scheme")
+
+            let emptySchemeDataProvider = NSItemProvider()
+            emptySchemeDataProvider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { completion in
+                completion(Data(emptyScheme.utf8), nil)
+                return nil
+            }
+            let emptySchemeFallbackProvider = LoadItemOnlyProvider(
+                typeIdentifier: UTType.url.identifier,
+                item: parsed as NSURL,
+                allowLoadObject: false
+            )
+            let rejectedEmptyScheme = await ShareInput.load(
+                [emptySchemeDataProvider, emptySchemeFallbackProvider],
+                budget: 1024
+            )
+            XCTAssertTrue(
+                rejectedEmptyScheme.isEmpty,
+                "empty-scheme URL \(emptyScheme) must be rejected, got \(rejectedEmptyScheme)"
+            )
+        }
+
+        // If a provider carries both a scheme-less or empty-scheme public.url and plainText, it falls through to .text.
         let urlAndTextProvider = NSItemProvider()
         urlAndTextProvider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { completion in
             completion(Data("just-text".utf8), nil)
@@ -332,8 +358,16 @@ final class ShareInputTests: XCTestCase {
         urlAndTextProvider.registerItem(forTypeIdentifier: UTType.plainText.identifier) { completion, _, _ in
             completion?("just-text" as NSString, nil)
         }
-        let textFallback = await ShareInput.load([urlAndTextProvider], budget: 1024)
-        XCTAssertEqual(textFallback, [.text("just-text")])
+        let emptySchemeAndTextProvider = NSItemProvider()
+        emptySchemeAndTextProvider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { completion in
+            completion(Data(":noscheme".utf8), nil)
+            return nil
+        }
+        emptySchemeAndTextProvider.registerItem(forTypeIdentifier: UTType.plainText.identifier) { completion, _, _ in
+            completion?(":noscheme" as NSString, nil)
+        }
+        let textFallback = await ShareInput.load([urlAndTextProvider, emptySchemeAndTextProvider], budget: 1024)
+        XCTAssertEqual(textFallback, [.text("just-text"), .text(":noscheme")])
     }
 
     func testLoadsFileRepresentationWithinBudgetBeforeTempFileIsRemoved() async throws {
@@ -502,6 +536,26 @@ final class ShareInputTests: XCTestCase {
         let fileURLLoadItemProvider = LoadItemOnlyProvider(typeIdentifier: UTType.image.identifier, item: plistFile as NSURL)
         let fileURLItems = await ShareInput.load([fileURLLoadItemProvider], budget: 1024 * 1024)
         XCTAssertTrue(fileURLItems.isEmpty, "non-image bplist00 file:// URL from loadItem under public.image must be rejected")
+
+        // Unlike .overBudget, a .rejected file:// URL from loadItem continues to subsequent registered types.
+        let multiTypeFileURLLoadItemProvider = CountingFileRepresentationProvider(
+            fileRepresentations: [:],
+            loadItems: [
+                UTType.image.identifier: plistFile as NSURL,
+                UTType.pdf.identifier: pdfPayload as NSData,
+            ],
+            typeOrder: [UTType.image.identifier, UTType.pdf.identifier]
+        )
+        multiTypeFileURLLoadItemProvider.suggestedName = "url-fallback"
+        let multiTypeFileURLItems = await ShareInput.load([multiTypeFileURLLoadItemProvider], budget: 1024 * 1024)
+        XCTAssertEqual(
+            multiTypeFileURLItems,
+            [.file(name: "url-fallback.pdf", type: "application/pdf", data: pdfPayload)]
+        )
+        XCTAssertEqual(multiTypeFileURLLoadItemProvider.fileRepresentationCalls(for: UTType.image.identifier), 1)
+        XCTAssertEqual(multiTypeFileURLLoadItemProvider.fileRepresentationCalls(for: UTType.pdf.identifier), 1)
+        XCTAssertEqual(multiTypeFileURLLoadItemProvider.loadItemCalls(for: UTType.image.identifier), 1)
+        XCTAssertEqual(multiTypeFileURLLoadItemProvider.loadItemCalls(for: UTType.pdf.identifier), 1)
 
         // LoadItemOnlyProvider returning a file:// URL to a valid raw TIFF under UTType.image re-encodes to PNG.
         let img = try makeTestImage(width: 16, height: 16, noisy: false)
