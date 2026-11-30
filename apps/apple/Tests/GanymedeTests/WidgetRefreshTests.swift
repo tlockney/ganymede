@@ -780,4 +780,95 @@ final class WidgetRefreshTests: XCTestCase {
         }
         XCTAssertEqual(widget.content.title, "Cached")
     }
+
+    func testResolveTimelineWiresSecretsWithAlwaysOnlyLedger() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defaults.set(true, forKey: AppGroup.widgetsKey)
+        let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+        let copies = WidgetNotebooks(folder: folder.appendingPathComponent("Widgets", isDirectory: true))
+        let secretStore = WidgetTestSecretStore()
+        let sharedSecrets = SharedSecrets(store: secretStore, defaults: defaults, gateKey: suite)
+        try await sharedSecrets.add("ghp_widget", name: "GitHub")
+        secretStore.readCalls = 0
+
+        let ledgerStore = MemoryLedgerStore()
+        let bridge = WidgetRefresher.makeBridge(defaults: defaults, ledgerStore: ledgerStore, secrets: sharedSecrets)
+        for method in [
+            "secrets.get",
+            "secrets.set",
+            "secrets.delete",
+            "secrets.list",
+            "secrets.authorizationStatus",
+            "secrets.requestAuthorization",
+        ] {
+            XCTAssertTrue(bridge.capabilities.contains(method), "WidgetRefresher.makeBridge should register \(method)")
+        }
+
+        let nb = try writeNotebook("TokenWidget.ipynb", code: """
+        const token = await device.secrets.get("github");
+        await device.widget.update("gh", { title: token ?? "missing" });
+        """)
+        let nbPath = nb.standardizedFileURL.path
+        try publish(store, notebook: nbPath, kind: "gh", title: "Cached")
+        _ = try copies.add(nb)
+
+        let bundled = try engine()
+        let selection = WidgetState.id(notebook: nbPath, kind: "gh")
+
+        // Without a kept Always read grant: fails headless, keeps cached widget, never reads secret store.
+        let denied = await WidgetRefresher.resolveTimeline(
+            defaults: defaults,
+            selection: selection,
+            refreshInBackground: true,
+            interval: .hourly,
+            notebooks: copies,
+            ledgerStore: ledgerStore,
+            secrets: sharedSecrets,
+            engine: { bundled }
+        )
+        XCTAssertTrue(denied.ranBackgroundRefresh)
+        XCTAssertNotNil(denied.refreshError)
+        XCTAssertEqual(secretStore.readCalls, 0)
+        guard case let .shown(cached) = denied.state else {
+            return XCTFail("cached widget must remain shown when secret is denied headless")
+        }
+        XCTAssertEqual(cached.content.title, "Cached")
+
+        // With a kept Always read grant: reads secret headless and publishes fresh widget content.
+        PermissionLedger(store: ledgerStore).record(.always, notebook: nbPath, capability: "secrets:github")
+        let allowed = await WidgetRefresher.resolveTimeline(
+            defaults: defaults,
+            selection: selection,
+            refreshInBackground: true,
+            interval: .hourly,
+            notebooks: copies,
+            ledgerStore: ledgerStore,
+            secrets: sharedSecrets,
+            engine: { bundled }
+        )
+        XCTAssertTrue(allowed.ranBackgroundRefresh)
+        XCTAssertNil(allowed.refreshError)
+        XCTAssertEqual(secretStore.readCalls, 1)
+        XCTAssertNotNil(defaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: nbPath)))
+        guard case let .shown(fresh) = allowed.state else {
+            return XCTFail("expected refreshed widget with secret value")
+        }
+        XCTAssertEqual(fresh.content.title, "ghp_widget")
+    }
+}
+
+@MainActor
+private final class WidgetTestSecretStore: DeviceSecretStore {
+    var storage: [String: (value: String, label: String?)] = [:]
+    var readCalls = 0
+    func read(_ account: String) async throws -> String? {
+        readCalls += 1
+        return storage[account]?.value
+    }
+    func write(_ value: String, to account: String, label: String) async throws {
+        storage[account] = (value, storage[account]?.label ?? label)
+    }
+    func delete(_ account: String) async throws -> Bool { storage.removeValue(forKey: account) != nil }
+    func accounts() async throws -> [String] { Array(storage.keys) }
+    func items() async throws -> [StoredSecret] { storage.map { StoredSecret(account: $0.key, label: $0.value.label) } }
 }

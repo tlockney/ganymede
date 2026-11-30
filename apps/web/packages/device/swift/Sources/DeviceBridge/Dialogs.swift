@@ -59,6 +59,11 @@ public enum Dialog: Equatable, Sendable {
     /// text of the cell's, so its words are the app's, naming the asker the
     /// remote handler was given.
     case clipboardRead
+    /// A secret read prompt for an unsaved secret (docs/secrets.md): shows a
+    /// secure text field alongside action buttons (e.g. "Save and Allow Once",
+    /// "Save and Always Allow", "Don't Allow") so the person can enter a
+    /// credential without it passing through cell source or output.
+    case secretPrompt(title: String, message: String, placeholder: String?, options: [String], cancel: String?, destructive: Int?)
 
     /// Why a dialog call's params were refused. Its description is the
     /// reply's message.
@@ -366,6 +371,9 @@ public enum DialogResult: Equatable, Sendable {
     case confirmed
     case text(String)
     case option(Int)
+    /// An option chosen on a dialog that also carries a text field (such as
+    /// `Dialog.secretPrompt`).
+    case optionText(Int, String)
     case date(Date)
     /// The share sheet's person picked where to send the items.
     case shared
@@ -702,6 +710,21 @@ public struct SystemDialogPresenter: DialogPresenter {
             // Escape is the safer answer here as everywhere.
             alert.addButton(withTitle: "Don't Allow").keyEquivalent = "\u{1b}"
             answer = { $0.rawValue == first ? .confirmed : .dismissed }
+        case let .secretPrompt(title, message, placeholder, options, cancel, destructive):
+            Self.text(alert, Dialog.words(title: title, message: message, asker: asker))
+            let field = NSSecureTextField()
+            field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+            field.placeholderString = placeholder
+            alert.accessoryView = field
+            for (index, option) in options.enumerated() {
+                alert.addButton(withTitle: option).hasDestructiveAction = index == destructive
+            }
+            alert.addButton(withTitle: cancel ?? "Cancel")
+            alert.window.initialFirstResponder = field
+            answer = { response in
+                let index = response.rawValue - first
+                return options.indices.contains(index) ? .optionText(index, field.stringValue) : .dismissed
+            }
         }
         alert.beginSheetModal(for: window) { response in
             done(answer(response))
@@ -821,6 +844,20 @@ public struct SystemDialogPresenter: DialogPresenter {
                 title: nil, message: Dialog.clipboardAsk(asker), preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "Don't Allow", style: .cancel) { _ in done(.dismissed) })
             alert.addAction(UIAlertAction(title: "Allow", style: .default) { _ in done(.confirmed) })
+            controller = alert
+        case let .secretPrompt(title, message, placeholder, options, cancel, destructive):
+            let words = Dialog.words(title: title, message: message, asker: asker)
+            let alert = UIAlertController(title: words.title, message: words.message, preferredStyle: .alert)
+            alert.addTextField { field in
+                field.placeholder = placeholder
+                field.isSecureTextEntry = true
+            }
+            for (index, option) in options.enumerated() {
+                alert.addAction(UIAlertAction(title: option, style: index == destructive ? .destructive : .default) { [weak alert] _ in
+                    done(.optionText(index, alert?.textFields?.first?.text ?? ""))
+                })
+            }
+            alert.addAction(UIAlertAction(title: cancel ?? "Cancel", style: .cancel) { _ in done(.dismissed) })
             controller = alert
         }
         let consent = consentFlow

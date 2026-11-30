@@ -40,6 +40,11 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
     /// Methods whose ledger answer is narrower than their namespace
     /// (`setLedgerCapability`): the capability the ledger keys each call by.
     private var ledgerCapabilities: [String: @MainActor ([String: Any]) -> String] = [:]
+    /// Methods whose handler runs its own ledger check and prompting (such as
+    /// `secrets.*`, which need existence checks, "Enter it now" secure entry,
+    /// non-kept deletes, and prompt-free `list`), while still belonging to
+    /// their permission namespace for `capabilities` and headless filtering.
+    var customAuthMethods: Set<String> = []
     /// The namespace whose permission each streaming method needs.
     private var streamPermissions: [String: String] = [:]
     /// Dialogs a namespace adds (`addPermissionedDialog`, `addDialog`):
@@ -56,11 +61,23 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
     /// What notebooks published for widgets (`addWidgets`), so a moved
     /// notebook keeps them.
     var publishedWidgets: PublishedWidgets?
-    /// The secrets notebooks saved (`addSecrets`), so a moved notebook
-    /// keeps them.
-    var notebookSecrets: NotebookSecrets?
+    /// Shared named secrets (`addSecrets`), so a moved notebook's read times
+    /// follow its rename.
+    var sharedSecrets: SharedSecrets?
+    /// Shared state for an in-flight "Enter it now" prompt save so concurrent
+    /// waiters share one Keychain write and attempt `.always` recording once.
+    @MainActor
+    final class PendingPromptSave {
+        let task: Task<Void, Error>
+        var recordedAlways = false
+        init(task: Task<Void, Error>) { self.task = task }
+    }
+
+    /// In-flight "Enter it now" saves keyed by prompt id, so concurrent calls
+    /// that joined the same prompt share one Keychain write.
+    var pendingPromptSaves: [Int: PendingPromptSave] = [:]
     private let requests = PermissionRequests()
-    private let ledgerRequests = LedgerRequests()
+    let ledgerRequests = LedgerRequests()
     private let appVersion: String
 
     public init(
@@ -118,8 +135,7 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
         ledger.move(from: old, to: new)
         folderGrants?.move(from: old, to: new)
         publishedWidgets?.move(from: old, to: new)
-        // Kept until it applies, when the keychain is locked now.
-        notebookSecrets?.move(from: old, to: new)
+        sharedSecrets?.move(from: old, to: new)
         ledgerRequests.move(from: old, to: new, prompter: ledgerPrompter)
     }
 
@@ -139,10 +155,23 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
     /// the ones this app has and the ledger has no answer for, so the app
     /// can ask when the notebook opens.
     /// A namespace whose calls are keyed narrower (`setLedgerCapability`)
-    /// is left out: "Allow" for it would grant no call.
+    /// is left out: "Allow" for it would grant no call. Per-secret read
+    /// declarations (`secrets:<name>`) are normalized to lowercase and let
+    /// through when `secrets` is registered and not denied as a whole.
     public func undecided(_ declared: [String], notebook: String) -> [String] {
         let narrowed = narrowedNamespaces
-        return ledger.undecided(declared.filter { permissions[$0] != nil && !narrowed.contains($0) }, notebook: notebook)
+        let secretsAvailable = permissions["secrets"] != nil
+            && ledger.answer(notebook: notebook, capability: "secrets") != .deny
+        let supported: [String] = declared.compactMap { entry in
+            if permissions[entry] != nil, !narrowed.contains(entry) {
+                return entry
+            }
+            if secretsAvailable, let name = Self.declaredSecretName(entry) {
+                return Self.secretReadCapability(name)
+            }
+            return nil
+        }
+        return ledger.undecided(supported, notebook: notebook)
     }
 
     /// Namespaces some method keys its ledger answers narrower than
@@ -242,7 +271,7 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
     public func userContentController(
         _ controller: WKUserContentController,
         didReceive message: WKScriptMessage,
-        replyHandler: @escaping (Any?, String?) -> Void
+        replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
     ) {
         // The kernel page has no frames of its own; anything else posting
         // here is not the kernel host.
@@ -405,7 +434,7 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
                 streams.stop { $0 == owner }
                 cancelPending { $0 == owner }
             }
-            return ["result": hello()]
+            return ["result": hello(owner: owner)]
         case "clipboard.readText":
             return ["result": clipboard.readText() ?? NSNull()]
         case "clipboard.writeText":
@@ -523,13 +552,48 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
             + addedDialogs.filter { $0.value.permission.map { permissions[$0] != nil } ?? true }.keys.sorted()
     }
 
-    private func hello() -> [String: Any] {
+    /// The methods this bridge answers for `owner`, taking headless kept-grant
+    /// filtering into account when `headless` is true.
+    public func capabilities(for owner: Int, headless: Bool = false) -> [String] {
+        let all = capabilities
+        guard headless else { return all }
+        let people = personMethods
+        return all.filter { allowsHeadless($0, for: owner, people: people) }
+    }
+
+    /// Whether a headless run for `owner` may call `method` now.
+    func allowsHeadless(_ method: String, for owner: Int, people: Set<String>? = nil) -> Bool {
+        let blocked = people ?? personMethods
+        if blocked.contains(method) || method.hasSuffix(".requestAuthorization") { return false }
+        guard let namespace = permissionNamespace(method) else { return true }
+        return hasKeptAccess(namespace, for: owner) && isAuthorized(namespace)
+    }
+
+    /// Whether `owner`'s notebook has a kept "always" for `namespace` (or, for
+    /// `secrets`, at least one kept per-name read or change "always" without a
+    /// kept namespace-wide deny).
+    func hasKeptAccess(_ namespace: String, for owner: Int) -> Bool {
+        guard let notebook = ledger.notebook(for: owner) else { return false }
+        if ledger.answer(notebook: notebook, capability: namespace) == .deny { return false }
+        if namespace == "secrets" {
+            return ledger.grants.contains { grant in
+                guard grant.notebook == notebook, grant.answer == .always else { return false }
+                switch Self.secretCapability(grant.capability) {
+                case .read, .set: return true
+                case .delete, nil: return false
+                }
+            }
+        }
+        return ledger.answer(notebook: notebook, capability: namespace) == .always
+    }
+
+    private func hello(owner: Int) -> [String: Any] {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         var reply: [String: Any] = [
             "platform": Self.platform,
             "appVersion": appVersion,
             "osVersion": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
-            "capabilities": capabilities,
+            "capabilities": capabilities(for: owner),
         ]
         reply["model"] = Self.model
         return reply
@@ -656,9 +720,13 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
                 }
             }
         } else if let entry = methods[method] {
-            let capability = ledgerCapabilities[method]?(params)
-            authorize(method, entry.permission, capability: capability, call: token, owner: owner) { [weak self] in
-                self?.run(entry.handler, params, call: token, owner: owner)
+            if customAuthMethods.contains(method) {
+                run(entry.handler, params, call: token, owner: owner)
+            } else {
+                let capability = ledgerCapabilities[method]?(params)
+                authorize(method, entry.permission, capability: capability, call: token, owner: owner) { [weak self] in
+                    self?.run(entry.handler, params, call: token, owner: owner)
+                }
             }
         } else {
             authorize(method, streamPermissions[method], call: token, owner: owner) { [weak self] in

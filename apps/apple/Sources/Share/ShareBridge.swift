@@ -5,7 +5,7 @@ import DeviceBridge
 /// need no window. No notifications, folders or host events.
 enum ShareBridge {
     @MainActor
-    static func make(ledgerStore: LedgerStore? = nil) -> DeviceBridge {
+    static func make(ledgerStore: LedgerStore? = nil, secrets: SharedSecrets? = nil) -> DeviceBridge {
         let bridge = DeviceBridge(ledger: PermissionLedger(store: ledgerStore ?? AppGroup.ledgerStore()))
         bridge.addLocation()
         bridge.addMaps()
@@ -14,6 +14,7 @@ enum ShareBridge {
         bridge.addReminders()
         bridge.addCalendar()
         bridge.addVision()
+        bridge.addSecrets(secrets ?? AppGroup.sharedSecrets())
         return bridge
     }
 }

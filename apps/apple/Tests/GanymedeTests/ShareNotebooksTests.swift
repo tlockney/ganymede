@@ -461,6 +461,30 @@ final class ShareNotebooksTests: XCTestCase {
     func testNoGroupInATestBundle() {
         XCTAssertNil(AppGroup.id)
         XCTAssertNil(AppGroup.ledgerStore())
+        XCTAssertNil(AppGroup.keychainAccessGroup)
+    }
+
+    func testKeychainAccessGroupRequiresTeamPrefix() {
+        XCTAssertNil(AppGroup.usableKeychainGroup(nil))
+        XCTAssertNil(AppGroup.usableKeychainGroup(""))
+        XCTAssertNil(AppGroup.usableKeychainGroup("ganymede.device"))
+        XCTAssertEqual(AppGroup.usableKeychainGroup("ABCDE12345.ganymede.device"), "ABCDE12345.ganymede.device")
+    }
+
+    @MainActor
+    func testShareBridgeAndShareModelRegisterSecrets() {
+        let bridge = ShareBridge.make(ledgerStore: MemoryLedgerStore())
+        for method in [
+            "secrets.get",
+            "secrets.set",
+            "secrets.delete",
+            "secrets.list",
+            "secrets.authorizationStatus",
+            "secrets.requestAuthorization",
+        ] {
+            XCTAssertTrue(bridge.capabilities.contains(method), "ShareBridge.make should register \(method)")
+            XCTAssertTrue(ShareModel.bridge.capabilities.contains(method), "ShareModel.bridge should register \(method)")
+        }
     }
 
     /// #1012: The Share extension's `ShareBridge.make` (used by `ShareModel.bridge`)

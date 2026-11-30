@@ -53,19 +53,16 @@ public final class EngineDevice {
     public func allows(_ method: String) -> Bool {
         guard headless else { return true }
         guard let bridge else { return false }
-        return allows(method, bridge, people: bridge.personMethods)
+        return bridge.allowsHeadless(method, for: owner)
     }
 
     private func allows(_ method: String, _ bridge: DeviceBridge, people: Set<String>) -> Bool {
-        if people.contains(method) || method.hasSuffix(".requestAuthorization") { return false }
-        guard let namespace = bridge.permissionNamespace(method) else { return true }
-        return keptAlways(namespace, bridge) && bridge.isAuthorized(namespace)
+        bridge.allowsHeadless(method, for: owner, people: people)
     }
 
     /// Whether the context's notebook has a kept "always" for `namespace`.
     private func keptAlways(_ namespace: String, _ bridge: DeviceBridge) -> Bool {
-        guard let notebook = bridge.ledger.notebook(for: owner) else { return false }
-        return bridge.ledger.answer(notebook: notebook, capability: namespace) == .always
+        bridge.hasKeptAccess(namespace, for: owner)
     }
 
     /// Makes this context a run the share sheet, Shortcuts or a widget

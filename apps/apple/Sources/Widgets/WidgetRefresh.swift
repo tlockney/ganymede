@@ -58,12 +58,14 @@ enum WidgetRefresher {
 
     /// The widget extension's headless bridge: "always only" permission ledger
     /// (no `ledgerPrompter`, identical to `ShareModel.bridge`), the non-UI
-    /// device namespaces, and `device.widget.update` writing straight to the
-    /// App Group defaults WITHOUT reloading timelines (avoiding a recursive
-    /// timeline reload loop inside `timeline(for:in:)`).
+    /// device namespaces including shared named `device.secrets` (#1020), and
+    /// `device.widget.update` writing straight to the App Group defaults WITHOUT
+    /// reloading timelines (avoiding a recursive timeline reload loop inside
+    /// `timeline(for:in:)`).
     static func makeBridge(
         defaults: UserDefaults,
         ledgerStore: LedgerStore? = nil,
+        secrets: SharedSecrets? = nil,
         widgetsKey: String = AppGroup.widgetsKey,
         enabled: (@MainActor () -> Bool)? = nil,
         widgetReloader: (@MainActor () -> Void)? = nil
@@ -73,6 +75,7 @@ enum WidgetRefresher {
         bridge.addMotion()
         bridge.addContacts()
         bridge.addReminders()
+        bridge.addSecrets(secrets ?? AppGroup.sharedSecrets())
         let store = UserDefaultsWidgetStore(
             defaults: defaults,
             widgetKind: nil,
@@ -127,6 +130,7 @@ enum WidgetRefresher {
         interval: WidgetRefreshInterval = .hourly,
         notebooks: WidgetNotebooks?,
         ledgerStore: LedgerStore? = nil,
+        secrets: SharedSecrets? = nil,
         now: Date = Date(),
         timeLimit: TimeInterval = timeLimit,
         widgetReloader: (@MainActor () -> Void)? = nil,
@@ -161,6 +165,7 @@ enum WidgetRefresher {
                 let bridge = makeBridge(
                     defaults: defaults,
                     ledgerStore: ledgerStore ?? AppGroup.ledgerStore(),
+                    secrets: secrets,
                     enabled: { enabled ?? defaults.bool(forKey: AppGroup.widgetsKey) },
                     widgetReloader: widgetReloader
                 )

@@ -7,10 +7,10 @@ import Foundation
 /// kept per notebook (UserDefaults, shared by every window's bridge and
 /// Settings) until revoked in Settings › Device.
 ///
-/// The prompt is an action sheet through ganymede-device's
-/// `SystemDialogPresenter`: a sheet on the notebook's window on the Mac,
-/// an alert-style sheet on the iPad and iPhone. One shows at a time; the
-/// rest wait in order.
+/// The prompt is an action sheet (or secure-field alert for an unsaved
+/// secret) through ganymede-device's `SystemDialogPresenter`: a sheet on
+/// the notebook's window on the Mac, an alert or action sheet on the iPad
+/// and iPhone. One shows at a time; the rest wait in order.
 @MainActor
 final class AppLedgerPrompter: LedgerPrompter {
     private let presenter: DialogPresenter
@@ -44,14 +44,23 @@ final class AppLedgerPrompter: LedgerPrompter {
     private var nextOpenID = -1
     /// Where "Don’t Allow Any Shortcuts" keeps its deny for `shortcuts`.
     private let ledger: PermissionLedger
+    /// Optional shared secrets index used to look up first-saved labels for
+    /// open-time `secrets:<name>` declarations.
+    private let secrets: SharedSecrets?
 
     /// `host`: the view whose window the prompt shows on.
     /// `presenter`: the system's when nil. Made here, not as a default
     /// argument: defaults are evaluated outside the main actor.
     /// `ledger`: the app's, on the App Group store, when nil.
-    init(presenter: DialogPresenter? = nil, ledger: PermissionLedger? = nil, host: @escaping () -> DialogHost?) {
+    init(
+        presenter: DialogPresenter? = nil,
+        ledger: PermissionLedger? = nil,
+        secrets: SharedSecrets? = nil,
+        host: @escaping () -> DialogHost?
+    ) {
         self.presenter = presenter ?? SystemDialogPresenter()
         self.ledger = ledger ?? PermissionLedger(store: AppGroup.ledgerStore())
+        self.secrets = secrets
         self.host = host
     }
 
@@ -80,14 +89,107 @@ final class AppLedgerPrompter: LedgerPrompter {
         })
     }
 
+    func askSecretPermission(
+        _ capability: String,
+        notebook: String,
+        context: SecretPromptContext,
+        id: Int,
+        answer: @escaping @MainActor (SecretPromptOutcome) -> Void
+    ) {
+        let heading = Self.title(capability, notebook: notebook, secretLabel: context.label)
+        let safeLabel = Self.quotable(context.label)
+        switch context.kind {
+        case .read(exists: true):
+            let dialog = Dialog.actionSheet(
+                title: heading,
+                message: "Always Allow lets this notebook read it until the notebook changes outside Ganymede or you revoke it in Settings › Device.",
+                options: ["Allow Once", "Always Allow", "Don’t Allow", "Don’t Allow Any Secrets"],
+                cancel: "Cancel",
+                destructive: 2
+            )
+            enqueue(Ask(id: id, notebook: notebook, dialog: dialog) { result in
+                switch result {
+                case .option(0): answer(SecretPromptOutcome(answer: .once))
+                case .option(1): answer(SecretPromptOutcome(answer: .always))
+                case .option(2): answer(SecretPromptOutcome(answer: .deny))
+                case .option(3): answer(SecretPromptOutcome(answer: .deny, denyAllSecrets: true))
+                default: answer(SecretPromptOutcome(answer: nil))
+                }
+            })
+
+        case .read(exists: false):
+            let dialog = Dialog.secretPrompt(
+                title: heading,
+                message: "No secret named “\(safeLabel)” is saved on this device.",
+                placeholder: "Enter secret value",
+                options: ["Save and Allow Once", "Save and Always Allow", "Don’t Allow"],
+                cancel: "Cancel",
+                destructive: 2
+            )
+            enqueue(Ask(id: id, notebook: notebook, dialog: dialog) { result in
+                switch result {
+                case let .optionText(0, text):
+                    answer(SecretPromptOutcome(answer: .once, enteredValue: text.isEmpty ? nil : text))
+                case let .optionText(1, text):
+                    answer(SecretPromptOutcome(answer: .always, enteredValue: text.isEmpty ? nil : text))
+                case .optionText(2, _):
+                    answer(SecretPromptOutcome(answer: .deny))
+                case .option(0):
+                    answer(SecretPromptOutcome(answer: .once))
+                case .option(1):
+                    answer(SecretPromptOutcome(answer: .always))
+                case .option(2):
+                    answer(SecretPromptOutcome(answer: .deny))
+                default:
+                    answer(SecretPromptOutcome(answer: nil))
+                }
+            })
+
+        case let .replace(readers):
+            let dialog = Dialog.actionSheet(
+                title: heading,
+                message: Self.readersMessage(readers, replacing: true),
+                options: ["Allow Once", "Always Allow", "Don’t Allow"],
+                cancel: "Cancel",
+                destructive: 2
+            )
+            enqueue(Ask(id: id, notebook: notebook, dialog: dialog) { result in
+                switch result {
+                case .option(0): answer(SecretPromptOutcome(answer: .once))
+                case .option(1): answer(SecretPromptOutcome(answer: .always))
+                case .option(2): answer(SecretPromptOutcome(answer: .deny))
+                default: answer(SecretPromptOutcome(answer: nil))
+                }
+            })
+
+        case let .delete(readers):
+            let dialog = Dialog.actionSheet(
+                title: heading,
+                message: Self.readersMessage(readers, replacing: false),
+                options: ["Allow Once", "Don’t Allow"],
+                cancel: "Cancel",
+                destructive: 1
+            )
+            enqueue(Ask(id: id, notebook: notebook, dialog: dialog) { result in
+                switch result {
+                case .option(0): answer(SecretPromptOutcome(answer: .once))
+                // Don't Allow on delete refuses this call only and keeps nothing
+                // in the ledger (docs/secrets.md), so it answers nil.
+                default: answer(SecretPromptOutcome(answer: nil))
+                }
+            })
+        }
+    }
+
     /// At open, for a capability the notebook declares
     /// (`metadata.ganymede.device`) and nothing has decided: allow or deny
     /// from now on, or leave it for the first call to ask.
     func askAtOpen(_ capability: String, notebook: String, answer: @escaping @MainActor (LedgerAnswer?) -> Void) {
         let id = nextOpenID
         nextOpenID -= 1
+        let secretLabel = DeviceBridge.secretCapability(capability).flatMap { secrets?.label(for: $0.name) }
         let dialog = Dialog.actionSheet(
-            title: Self.title(capability, notebook: notebook),
+            title: Self.title(capability, notebook: notebook, secretLabel: secretLabel),
             message: "The notebook says it uses this. You can change your answer in Settings › Device.",
             options: ["Allow", "Don’t Allow"],
             cancel: "Not Now", destructive: 1)
@@ -143,13 +245,44 @@ final class AppLedgerPrompter: LedgerPrompter {
     }
 
     /// “Untitled.ipynb” wants to use your location; “Log.ipynb” wants to
-    /// run the Shortcut “Daily”.
-    static func title(_ capability: String, notebook: String) -> String {
-        let name = URL(fileURLWithPath: notebook).lastPathComponent
+    /// run the Shortcut “Daily”; “Report.ipynb” wants to read the secret “GitHub”.
+    static func title(_ capability: String, notebook: String, secretLabel: String? = nil) -> String {
+        let name = quotable(URL(fileURLWithPath: notebook).lastPathComponent)
         if let shortcut = DeviceBridge.shortcutName(capability) {
             return "“\(name)” wants to run the Shortcut “\(quotable(shortcut))”"
         }
+        if let secret = DeviceBridge.secretCapability(capability) {
+            let shown = quotable(secretLabel ?? secret.name)
+            switch secret {
+            case .read:
+                return "“\(name)” wants to read the secret “\(shown)”"
+            case .set:
+                return "“\(name)” wants to replace the secret “\(shown)”"
+            case .delete:
+                return "“\(name)” wants to delete the secret “\(shown)”"
+            }
+        }
         return "“\(name)” wants to use \(describe(capability))"
+    }
+
+    /// Names the other notebooks allowed to read a secret being replaced or
+    /// deleted (docs/secrets.md).
+    static func readersMessage(_ readers: [String], replacing: Bool) -> String {
+        let names = readers.map { quotable(URL(fileURLWithPath: $0).lastPathComponent) }
+        guard !names.isEmpty else { return "No other notebook reads it." }
+        let list: String
+        switch names.count {
+        case 1:
+            list = names[0]
+        case 2:
+            list = "\(names[0]) and \(names[1])"
+        default:
+            list = names.dropLast().joined(separator: ", ") + " and \(names.last!)"
+        }
+        if names.count == 1 {
+            return replacing ? "\(list) reads it and will get the new value." : "\(list) reads it."
+        }
+        return replacing ? "\(list) read it and will get the new value." : "\(list) read it."
     }
 
     /// A name the notebook chose, safe inside the title's quotes: on one
@@ -178,6 +311,7 @@ final class AppLedgerPrompter: LedgerPrompter {
         // declared capabilities. Running one asks again for that Shortcut
         // (ui#587), so this only matters as a deny.
         case "shortcuts": "your Shortcuts"
+        case "secrets": "your secrets"
         default: capability
         }
     }

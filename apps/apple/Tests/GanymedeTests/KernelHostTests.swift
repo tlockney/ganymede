@@ -1054,6 +1054,162 @@ final class KernelHostTests: XCTestCase {
         XCTAssertEqual(deleted, 204)
     }
 
+    /// `KernelHost.systemBridge` wires shared named secrets while `deviceRemote`
+    /// never exposes them, and declared `secrets:<name>` asks at open with the
+    /// saved display label (#1020).
+    @MainActor
+    func testSystemBridgeWiresSecretsWhileRemoteExcludesThemAndDeclarationsPromptAtOpen() async throws {
+        let secretStore = TestDeviceSecretStore()
+        let suite = "KernelHostTests-secrets-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sharedSecrets = SharedSecrets(store: secretStore, defaults: defaults, gateKey: suite)
+        try await sharedSecrets.add("ghp_tok", name: "GitHub")
+
+        let system = KernelHost.systemBridge(folders: FolderGrants(store: MemoryFolderStore()), secrets: sharedSecrets)
+        for method in ["secrets.get", "secrets.set", "secrets.delete", "secrets.list", "secrets.authorizationStatus", "secrets.requestAuthorization"] {
+            XCTAssertTrue(system.capabilities.contains(method), "systemBridge should register \(method)")
+        }
+        let remoteReply: [String: Any] = await withCheckedContinuation { done in
+            system.respondRemote(to: ["id": 1, "owner": 1, "method": "secrets.get", "params": ["name": "github"]]) {
+                done.resume(returning: $0)
+            }
+        }
+        XCTAssertEqual((remoteReply["error"] as? [String: Any])?["code"] as? String, "unavailable")
+
+        let server = try server()
+        defer { server.stop() }
+        let store = MemoryLedgerStore()
+        let ledger = PermissionLedger(store: store)
+        let device = DeviceBridge(presenter: SilentPresenter(), ledger: ledger)
+        device.addSecrets(sharedSecrets)
+        let prompts = RecordingPresenter()
+        let host = KernelHost(
+            device: device,
+            prompts: prompts,
+            folders: FolderGrants(store: MemoryFolderStore()),
+            secrets: sharedSecrets,
+            kernels: AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: PermissionLedger(store: MemoryLedgerStore())))
+        )
+        host.notebookRoot = URL(fileURLWithPath: "/root", isDirectory: true)
+        let ui = uiView()
+        host.attach(to: ui)
+        host.uiWillLoad(server.url)
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
+
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage(
+              { op: 'declared', path: 'Report.ipynb', capabilities: ['secrets', 'secrets:GitHub'] }); true
+            """)
+        try await eventually("the declared secret prompt") { !prompts.shown.isEmpty }
+        XCTAssertEqual(prompts.shown.count, 1, "bare 'secrets' asks nothing; 'secrets:GitHub' asks once")
+        if case let .actionSheet(title, _, _, _, _) = prompts.shown[0] {
+            XCTAssertEqual(title, "“Report.ipynb” wants to read the secret “GitHub”")
+        } else {
+            XCTFail("expected open-time action sheet")
+        }
+        prompts.answer(.option(0))
+        XCTAssertEqual(ledger.answer(notebook: "/root/Report.ipynb", capability: "secrets:github"), .always)
+
+        // Record a read timestamp, then rename the folder via kernelRelay and verify it follows.
+        sharedSecrets.recordRead("github", notebook: "/root/Report.ipynb")
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage(
+              { op: 'moved', from: 'Report.ipynb', to: 'Renamed.ipynb' }); true
+            """)
+        try await eventually("secret grant and read timestamp moved") {
+            ledger.answer(notebook: "/root/Renamed.ipynb", capability: "secrets:github") == .always
+        }
+        XCTAssertNil(defaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: "/root/Report.ipynb")))
+        XCTAssertNotNil(defaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: "/root/Renamed.ipynb")))
+    }
+
+    /// Renaming a file or parent folder moves `SharedSecrets` metadata (read
+    /// timestamps and `changedBy`) even when the notebook has NO kept ledger or
+    /// folder grants, through both `KernelHost` and `AppKernels` (#1020).
+    @MainActor
+    func testRenameMovesMetadataOnlyNotebooksAndAppKernelsWiresSecrets() async throws {
+        // 1. Default AppKernels() wires secrets on its default systemBridge.
+        let defaultKernels = AppKernels()
+        for method in ["secrets.get", "secrets.set", "secrets.delete", "secrets.list"] {
+            XCTAssertTrue(defaultKernels.device.capabilities.contains(method), "AppKernels() should register \(method)")
+        }
+
+        // 2. AppKernels(secrets:) with default device: nil wires secrets and moves
+        // metadata-only notebooks (no ledger grant, no folder grant, no running kernel)
+        // on both file and folder renames.
+        let appStore = TestDeviceSecretStore()
+        let appSuite = "KernelHostTests-appkernels-meta-\(UUID().uuidString)"
+        let appDefaults = try XCTUnwrap(UserDefaults(suiteName: appSuite))
+        defer { appDefaults.removePersistentDomain(forName: appSuite) }
+        let appSecrets = SharedSecrets(store: appStore, defaults: appDefaults, gateKey: appSuite)
+        try await appSecrets.add("tok1", name: "GitHub")
+        try await appSecrets.replace("tok2", name: "GitHub", by: "/root/Team/OnceOnly.ipynb")
+        appSecrets.recordRead("github", notebook: "/root/Team/OnceOnly.ipynb")
+
+        let appKernels = AppKernels(folders: FolderGrants(store: MemoryFolderStore()), secrets: appSecrets)
+        XCTAssertTrue(appKernels.device.ledger.grants.isEmpty, "notebook must have no ledger grants")
+        XCTAssertTrue(appKernels.device.capabilities.contains("secrets.get"))
+
+        // Parent folder rename via AppKernels.moved.
+        appKernels.moved(from: "/root/Team", to: "/root/Org")
+        XCTAssertNil(appDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: "/root/Team/OnceOnly.ipynb")))
+        XCTAssertNotNil(appDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: "/root/Org/OnceOnly.ipynb")))
+        let afterFolder = try await appSecrets.all(ledger: appKernels.device.ledger)
+        XCTAssertEqual(afterFolder.first?.changedBy, "/root/Org/OnceOnly.ipynb")
+
+        // Direct notebook rename via AppKernels.moved.
+        appKernels.moved(from: "/root/Org/OnceOnly.ipynb", to: "/root/Org/Moved.ipynb")
+        XCTAssertNil(appDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: "/root/Org/OnceOnly.ipynb")))
+        XCTAssertNotNil(appDefaults.object(forKey: SharedSecrets.readKey(for: "github", notebook: "/root/Org/Moved.ipynb")))
+        let afterFile = try await appSecrets.all(ledger: appKernels.device.ledger)
+        XCTAssertEqual(afterFile.first?.changedBy, "/root/Org/Moved.ipynb")
+
+        // 3. KernelHost.moved (via kernelRelay) also moves metadata-only notebooks on folder rename
+        // when the notebook has ZERO ledger grants and ZERO folder grants.
+        let hostStore = TestDeviceSecretStore()
+        let hostSuite = "KernelHostTests-host-meta-\(UUID().uuidString)"
+        let hostDefaults = try XCTUnwrap(UserDefaults(suiteName: hostSuite))
+        defer { hostDefaults.removePersistentDomain(forName: hostSuite) }
+        let hostSecrets = SharedSecrets(store: hostStore, defaults: hostDefaults, gateKey: hostSuite)
+        try await hostSecrets.add("s1", name: "Stripe")
+        try await hostSecrets.replace("s2", name: "Stripe", by: "/root/OldFolder/Once.ipynb")
+        hostSecrets.recordRead("stripe", notebook: "/root/OldFolder/Once.ipynb")
+
+        let server = try server()
+        defer { server.stop() }
+        let hostLedger = PermissionLedger(store: MemoryLedgerStore())
+        let hostDevice = DeviceBridge(presenter: SilentPresenter(), ledger: hostLedger)
+        hostDevice.addSecrets(hostSecrets)
+        let host = KernelHost(
+            device: hostDevice,
+            prompts: SilentPresenter(),
+            folders: FolderGrants(store: MemoryFolderStore()),
+            secrets: hostSecrets,
+            kernels: AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: PermissionLedger(store: MemoryLedgerStore())))
+        )
+        host.notebookRoot = URL(fileURLWithPath: "/root", isDirectory: true)
+        XCTAssertTrue(hostLedger.grants.isEmpty, "notebook must have no ledger grants")
+
+        let ui = uiView()
+        host.attach(to: ui)
+        host.uiWillLoad(server.url)
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
+
+        _ = try await eval(ui, """
+            webkit.messageHandlers.kernelRelay.postMessage(
+              { op: 'moved', from: 'OldFolder', to: 'NewFolder' }); true
+            """)
+        try await eventually("KernelHost moved metadata-only secret read key") {
+            hostDefaults.object(forKey: SharedSecrets.readKey(for: "stripe", notebook: "/root/NewFolder/Once.ipynb")) != nil
+        }
+        XCTAssertNil(hostDefaults.object(forKey: SharedSecrets.readKey(for: "stripe", notebook: "/root/OldFolder/Once.ipynb")))
+        let hostSummary = try await hostSecrets.all(ledger: hostLedger)
+        XCTAssertEqual(hostSummary.first?.changedBy, "/root/NewFolder/Once.ipynb")
+    }
+
     /// `kernelRelay` moves published widgets and background-refresh copies on
     /// rename (even without ledger/folder grants), drops them on delete with a
     /// strict `/` boundary across both `KernelHost` and `AppKernels`, and
@@ -1255,6 +1411,18 @@ final class KernelHostTests: XCTestCase {
         let error = try XCTUnwrap(remoteCall?["error"] as? [String: Any])
         XCTAssertEqual(error["code"] as? String, "unavailable")
     }
+}
+
+@MainActor
+private final class TestDeviceSecretStore: DeviceSecretStore {
+    var storage: [String: (value: String, label: String?)] = [:]
+    func read(_ account: String) async throws -> String? { storage[account]?.value }
+    func write(_ value: String, to account: String, label: String) async throws {
+        storage[account] = (value, storage[account]?.label ?? label)
+    }
+    func delete(_ account: String) async throws -> Bool { storage.removeValue(forKey: account) != nil }
+    func accounts() async throws -> [String] { Array(storage.keys) }
+    func items() async throws -> [StoredSecret] { storage.map { StoredSecret(account: $0.key, label: $0.value.label) } }
 }
 
 /// A system permission that is already granted.

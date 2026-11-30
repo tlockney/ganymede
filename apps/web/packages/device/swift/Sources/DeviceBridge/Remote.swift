@@ -156,7 +156,7 @@ private final class RemoteHandler: NSObject, WKScriptMessageHandlerWithReply {
     func userContentController(
         _ controller: WKUserContentController,
         didReceive message: WKScriptMessage,
-        replyHandler: @escaping (Any?, String?) -> Void
+        replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
     ) {
         // Output frames get the page's handlers too; only the page itself
         // may call.

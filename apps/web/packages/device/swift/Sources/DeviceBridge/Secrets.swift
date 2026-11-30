@@ -1,26 +1,54 @@
 import Foundation
 import Security
 
-// `device.secrets` (docs/protocol.md, "Secrets"): strings a notebook keeps
-// in the keychain, on this device only. Each is a generic password under
-// service `ganymede.device.secrets`, account `<notebook path>\0<name>`, so
-// a notebook sees only its own; `notebookMoved` re-keys them. There is no
-// system permission, so the ledger's prompt (capability `secrets`) is the
-// only consent. The app turns it on with `DeviceBridge.addSecrets()`, and
-// a Settings screen lists and deletes them through `NotebookSecrets`.
+// `device.secrets` (docs/secrets.md, docs/protocol.md "Secrets"): one shared
+// set of named secrets in the keychain, on this device only, with read and
+// change access granted per notebook and per name through the ledger.
+// Each item is a generic password under service `ganymede.device.secrets`,
+// account the lowercase secret name, label `Ganymede secret “<label>”` with
+// the spelling first saved. Nothing about a notebook lives in the keychain;
+// metadata (saved/changed timestamps, last changer) and per-notebook read
+// timestamps sit in the App Group's UserDefaults.
+
+/// One secret item's account and display label as reported by `SecretStore.items()`.
+public struct StoredSecret: Hashable, Sendable {
+    /// Lowercase secret name (`kSecAttrAccount`).
+    public let account: String
+    /// First-saved display label extracted from `kSecAttrLabel`, when present.
+    public let label: String?
+
+    public init(account: String, label: String? = nil) {
+        self.account = account
+        self.label = label
+    }
+}
 
 /// Where secrets live, behind a protocol so tests needn't touch the
-/// keychain. An account is `<notebook>\0<name>`. Calls are asynchronous so
-/// implementations (such as `KeychainSecretStore`) run off the main actor.
+/// keychain. Accounts are lowercase ASCII secret names. Calls are
+/// asynchronous so implementations (such as `KeychainSecretStore`) run off
+/// the main actor.
 public protocol SecretStore: Sendable {
     /// The value, or nil when there is none.
     func read(_ account: String) async throws -> String?
-    /// Saves `value`, in place of what the account held.
-    func write(_ value: String, to account: String) async throws
+    /// Saves `value` under `account`. `label` is set on creation and left
+    /// alone when replacing an existing item so the first spelling survives.
+    func write(_ value: String, to account: String, label: String) async throws
     /// Whether there was one to delete.
     func delete(_ account: String) async throws -> Bool
     /// Every account the store holds.
     func accounts() async throws -> [String]
+    /// Every item the store holds, with its display label when available.
+    func items() async throws -> [StoredSecret]
+}
+
+/// Unambiguous alias for `SecretStore` when a consumer module defines its own
+/// `SecretStore` protocol (since the `DeviceBridge` class shadows the module name).
+public typealias DeviceSecretStore = SecretStore
+
+public extension SecretStore {
+    func items() async throws -> [StoredSecret] {
+        try await accounts().map { StoredSecret(account: $0, label: nil) }
+    }
 }
 
 /// A secret store that can't be reached now: before the device's first
@@ -30,30 +58,99 @@ public struct SecretStoreLocked: Error, Sendable {
     public init() {}
 }
 
-/// One notebook's secret, as a Settings screen lists it: never the value.
-public struct NotebookSecret: Hashable, Sendable {
+/// A parsed per-secret ledger capability: `secrets:<name>`,
+/// `secrets.set:<name>`, or `secrets.delete:<name>`.
+public enum SecretCapability: Equatable, Sendable {
+    case read(String)
+    case set(String)
+    case delete(String)
+
+    /// The lowercase secret name this capability refers to.
+    public var name: String {
+        switch self {
+        case let .read(name), let .set(name), let .delete(name): return name
+        }
+    }
+}
+
+/// Why a secret is flagged "Unused" in Settings › Device (docs/secrets.md).
+public enum SecretUnusedReason: Equatable, Sendable {
+    /// Nothing has read it for more than 90 days since this date.
+    case unreadSince(Date)
+    /// No notebook currently has access and it was saved or last read more
+    /// than 30 days ago.
+    case noNotebookAccess
+    /// Never read (saved more than 90 days ago, or an orphaned keychain item
+    /// with no index entry, such as after an iOS app reinstall).
+    case neverRead
+}
+
+/// One notebook's access to a shared secret, for Settings › Device.
+public struct SecretNotebookAccess: Hashable, Sendable {
     public let notebook: String
-    public let name: String
+    public let canRead: Bool
+    public let canChange: Bool
+    public let lastRead: Date?
+
+    public var notebookName: String {
+        URL(fileURLWithPath: notebook).lastPathComponent
+    }
+
+    public init(notebook: String, canRead: Bool, canChange: Bool, lastRead: Date?) {
+        self.notebook = notebook
+        self.canRead = canRead
+        self.canChange = canChange
+        self.lastRead = lastRead
+    }
+}
+
+/// One shared secret as Settings › Device lists it: never the value.
+public struct SecretSummary: Equatable, Sendable, Identifiable {
+    public var id: String { account }
+    /// Lowercase keychain account name.
+    public let account: String
+    /// First-saved display label.
+    public let label: String
+    public let savedAt: Date?
+    public let changedAt: Date?
+    /// Notebook path or `"Settings"` that last saved or changed the value.
+    public let changedBy: String?
+    /// Most recent read across any notebook, or nil if never read.
+    public let lastRead: Date?
+    public let allowedNotebooks: [SecretNotebookAccess]
+    public let unusedReason: SecretUnusedReason?
+
+    public init(
+        account: String,
+        label: String,
+        savedAt: Date?,
+        changedAt: Date?,
+        changedBy: String?,
+        lastRead: Date?,
+        allowedNotebooks: [SecretNotebookAccess],
+        unusedReason: SecretUnusedReason?
+    ) {
+        self.account = account
+        self.label = label
+        self.savedAt = savedAt
+        self.changedAt = changedAt
+        self.changedBy = changedBy
+        self.lastRead = lastRead
+        self.allowedNotebooks = allowedNotebooks
+        self.unusedReason = unusedReason
+    }
 }
 
 /// A FIFO asynchronous lock on the main actor. Operations wait their turn in
 /// submission order without blocking the main thread, and instances sharing
-/// the same `pendingKey` share one gate (even across separate
-/// `UserDefaults(suiteName:)` handles to the same suite) so bridge calls,
-/// background renames, and Settings listings cannot interleave.
+/// the same `gateKey` share one gate so bridge calls and Settings edits
+/// cannot interleave.
 @MainActor
 private final class SerialGate {
     @MainActor
     private final class Waiter {
         var onGrant: (() -> Void)?
         var onCancel: (() -> Void)?
-    }
-
-    @MainActor
-    private final class QueuedCall {
-        var cancelled = false
-        var task: Task<Void, Never>?
-        let waiter = Waiter()
     }
 
     private final class WeakGate {
@@ -63,102 +160,22 @@ private final class SerialGate {
 
     private static var registry: [String: WeakGate] = [:]
 
-    static func shared(for pendingKey: String) -> SerialGate {
+    static func shared(for gateKey: String) -> SerialGate {
         registry = registry.filter { $0.value.value != nil }
-        if let existing = registry[pendingKey]?.value { return existing }
+        if let existing = registry[gateKey]?.value { return existing }
         let gate = SerialGate()
-        registry[pendingKey] = WeakGate(gate)
+        registry[gateKey] = WeakGate(gate)
         return gate
     }
 
     private var locked = false
     private var waiters: [Waiter] = []
-    /// Incremented by `forgetPendingMoves()` so an in-flight `settle` sees
-    /// the reset and stops mutating the pending list.
-    var generation = 0
 
     func withLock<T>(_ body: @MainActor () async throws -> T) async throws -> T {
         try await acquire()
         defer { release() }
         try Task.checkCancellation()
         return try await body()
-    }
-
-    /// Reserves a FIFO slot synchronously on the main actor, then runs `body`
-    /// in an uncancelled task once earlier operations finish.
-    func enqueueUncancelled(_ body: @escaping @MainActor () async -> Void) {
-        if !locked {
-            locked = true
-            Task { @MainActor in
-                defer { self.release() }
-                await body()
-            }
-            return
-        }
-        let waiter = Waiter()
-        waiter.onGrant = {
-            Task { @MainActor in
-                defer { self.release() }
-                await body()
-            }
-        }
-        waiters.append(waiter)
-    }
-
-    /// Reserves a FIFO slot synchronously on the main actor and runs `body`
-    /// once earlier operations finish, reporting the outcome to `done` unless
-    /// cancelled. Cancelling while queued removes the waiter before `body`
-    /// runs; cancelling while active cancels the task and suppresses `done`.
-    func enqueue(
-        _ body: @escaping @MainActor () async throws -> Any,
-        done: @escaping @MainActor (Result<Any, Error>) -> Void
-    ) -> () -> Void {
-        let call = QueuedCall()
-        let start: @MainActor () -> Void = {
-            if call.cancelled {
-                self.release()
-                return
-            }
-            call.task = Task { @MainActor in
-                defer { self.release() }
-                guard !call.cancelled, !Task.isCancelled else { return }
-                do {
-                    let value = try await body()
-                    guard !call.cancelled, !Task.isCancelled else { return }
-                    done(.success(value))
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard !call.cancelled, !Task.isCancelled else { return }
-                    done(.failure(error))
-                }
-            }
-        }
-        if !locked {
-            locked = true
-            start()
-        } else {
-            call.waiter.onGrant = start
-            waiters.append(call.waiter)
-        }
-        return {
-            MainActor.assumeIsolated {
-                self.cancelQueued(call)
-            }
-        }
-    }
-
-    private func cancelQueued(_ call: QueuedCall) {
-        guard !call.cancelled else { return }
-        call.cancelled = true
-        if call.waiter.onGrant != nil {
-            call.waiter.onGrant = nil
-            call.waiter.onCancel = nil
-            if let index = waiters.firstIndex(where: { $0 === call.waiter }) {
-                waiters.remove(at: index)
-            }
-        }
-        call.task?.cancel()
     }
 
     private func acquire() async throws {
@@ -209,246 +226,480 @@ private final class SerialGate {
     }
 }
 
-/// The secrets notebooks saved. Instances on one store share them, as
-/// `FolderGrants` do: each read goes to the store, serialized per `pendingKey`
-/// so renames and calls cannot interleave.
+/// Shared named secrets and their metadata index (docs/secrets.md).
+/// Instances backed by the same keychain and UserDefaults suite share state
+/// and serialize mutations per `gateKey`.
 @MainActor
-public final class NotebookSecrets {
+public final class SharedSecrets {
+    /// Prefix for per-secret metadata dictionaries (`<prefix><lower-name>`).
+    nonisolated public static let metaKeyPrefix = "ganymede.device.secrets.meta."
+    /// Prefix for per-notebook read timestamps (`<prefix><lower-name>\u{1F}<notebook>`).
+    nonisolated public static let readKeyPrefix = "ganymede.device.secrets.read."
+    /// Separates `<lower-name>` from `<notebook>` in read-time keys.
+    nonisolated public static let unitSeparator = "\u{1F}"
+    /// Minimum interval between UserDefaults rewrites for one notebook's reads
+    /// of one secret (1 hour).
+    nonisolated public static let readUpdateInterval: TimeInterval = 3600
+    /// Unread threshold for flagging a secret as Unused (90 days).
+    nonisolated public static let unusedUnreadInterval: TimeInterval = 90 * 86_400
+    /// No-allowed-notebook threshold for flagging a secret as Unused (30 days).
+    nonisolated public static let unusedNoAccessInterval: TimeInterval = 30 * 86_400
+    /// Actor recorded in metadata when a secret is saved or changed in Settings
+    /// or via the "Enter it now" prompt.
+    nonisolated public static let settingsActor = "Settings"
+
     private let store: SecretStore
     private let defaults: UserDefaults
-    private let pendingKey: String
     private let gate: SerialGate
+    private let now: @MainActor () -> Date
 
-    /// `defaults` keeps renames the keychain couldn't apply yet (it was
-    /// locked, or refused), so they survive a relaunch.
-    public init(store: SecretStore? = nil, defaults: UserDefaults = .standard, pendingKey: String = "ganymede.device.secrets.pendingMoves") {
+    public init(
+        store: SecretStore? = nil,
+        defaults: UserDefaults = .standard,
+        gateKey: String = "ganymede.device.secrets",
+        now: @escaping @MainActor () -> Date = Date.init
+    ) {
         self.store = store ?? KeychainSecretStore()
         self.defaults = defaults
-        self.pendingKey = pendingKey
-        self.gate = SerialGate.shared(for: pendingKey)
+        self.gate = SerialGate.shared(for: gateKey)
+        self.now = now
     }
 
-    /// Renames not applied yet, oldest first.
-    public var pendingMoves: [(from: String, to: String)] {
-        (defaults.array(forKey: pendingKey) as? [[String]] ?? []).compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
+    // MARK: Index keys
+
+    public static func metaKey(for lowerName: String) -> String {
+        metaKeyPrefix + lowerName
     }
 
-    private func savePending(_ moves: [(from: String, to: String)]) {
-        if moves.isEmpty {
-            defaults.removeObject(forKey: pendingKey)
-        } else {
-            defaults.set(moves.map { [$0.from, $0.to] }, forKey: pendingKey)
+    public static func readKey(for lowerName: String, notebook: String) -> String {
+        readKeyPrefix + lowerName + unitSeparator + notebook
+    }
+
+    private static func splitReadKey(_ key: String) -> (account: String, notebook: String)? {
+        guard key.hasPrefix(readKeyPrefix) else { return nil }
+        let rest = key.dropFirst(readKeyPrefix.count)
+        guard let cut = rest.firstIndex(of: Character(unitSeparator)) else { return nil }
+        let account = String(rest[..<cut])
+        let notebook = String(rest[rest.index(after: cut)...])
+        guard !account.isEmpty, !notebook.isEmpty else { return nil }
+        return (account, notebook)
+    }
+
+    private struct Meta {
+        var label: String?
+        var savedAt: Date?
+        var changedAt: Date?
+        var changedBy: String?
+
+        var dictionary: [String: Any] {
+            var dict: [String: Any] = [:]
+            if let label { dict["label"] = label }
+            if let savedAt { dict["savedAt"] = savedAt }
+            if let changedAt { dict["changedAt"] = changedAt }
+            if let changedBy { dict["changedBy"] = changedBy }
+            return dict
+        }
+
+        static func from(_ object: Any?) -> Meta? {
+            guard let dict = object as? [String: Any] else { return nil }
+            return Meta(
+                label: dict["label"] as? String,
+                savedAt: dict["savedAt"] as? Date,
+                changedAt: dict["changedAt"] as? Date,
+                changedBy: dict["changedBy"] as? String
+            )
         }
     }
 
-    /// Applies the pending renames, in order. Every secrets call does this
-    /// first, for its own notebook: it throws when a rename from or to that
-    /// notebook's path still can't apply, so a notebook never reads under a
-    /// path another's secrets haven't left. A stuck rename blocks only the
-    /// two paths it names (and renames chained on them), not every notebook.
-    public func settle(for notebook: String? = nil) async throws {
-        try await gate.withLock {
-            try await self.runUncancelledSettle(for: notebook)
-        }
+    private func loadMeta(for lowerName: String) -> Meta? {
+        Meta.from(defaults.dictionary(forKey: Self.metaKey(for: lowerName)))
     }
 
-    /// Drops renames that can't apply, for a Settings screen when the
-    /// keychain keeps refusing one (not merely locked): the secrets stay
-    /// under the old path, where Settings lists them to delete.
-    public func forgetPendingMoves() {
-        gate.generation += 1
-        savePending([])
+    private func saveMeta(_ meta: Meta, for lowerName: String) {
+        defaults.set(meta.dictionary, forKey: Self.metaKey(for: lowerName))
     }
 
-    static func account(_ notebook: String, _ name: String) -> String { "\(notebook)\0\(name)" }
-
-    static func split(_ account: String) -> NotebookSecret? {
-        guard let cut = account.firstIndex(of: "\0") else { return nil }
-        return NotebookSecret(notebook: String(account[..<cut]), name: String(account[account.index(after: cut)...]))
+    /// The first-saved display label for `name` from the local index, if known.
+    public func label(for name: String) -> String? {
+        loadMeta(for: name.lowercased())?.label
     }
 
-    /// Every secret's notebook and name, for a Settings screen. Settles any
-    /// pending renames that can apply first (leaving stuck ones in
-    /// `pendingMoves`), then lists the store's accounts.
-    public func all() async throws -> [NotebookSecret] {
-        try await gate.withLock {
-            _ = await self.runUncancelledSettle()
-            try Task.checkCancellation()
-            return try await self.store.accounts()
-                .compactMap(Self.split)
-                .sorted { ($0.notebook, $0.name) < ($1.notebook, $1.name) }
-        }
+    /// When `name` was last changed according to the local index, if known.
+    public func changedAt(for name: String) -> Date? {
+        loadMeta(for: name.lowercased())?.changedAt
     }
 
-    /// `notebook`'s names, sorted.
-    public func names(for notebook: String) async throws -> [String] {
-        try await gate.withLock {
-            try await self.namesUnlocked(for: notebook)
-        }
-    }
-
-    public func value(_ name: String, notebook: String) async throws -> String? {
-        try await gate.withLock {
-            try await self.valueUnlocked(name, notebook: notebook)
-        }
-    }
-
-    public func save(_ value: String, name: String, notebook: String) async throws {
-        try await gate.withLock {
-            try await self.saveUnlocked(value, name: name, notebook: notebook)
-        }
-    }
-
-    /// Deletes one; whether it was there.
-    @discardableResult
-    public func delete(_ name: String, notebook: String) async throws -> Bool {
-        try await gate.withLock {
-            try await self.deleteUnlocked(name, notebook: notebook)
-        }
-    }
-
-    /// Deletes every one of `notebook`'s secrets.
-    public func delete(notebook: String) async throws {
-        try await gate.withLock {
-            try await self.runUncancelledSettle(for: notebook)
-            try Task.checkCancellation()
-            for name in try await self.namesUnlocked(for: notebook) {
-                try Task.checkCancellation()
-                _ = try await self.deleteUnlocked(name, notebook: notebook)
+    /// Every notebook path referenced in read-time keys or last-changer metadata,
+    /// so folder renames move them even if ledger grants were already moved.
+    public func trackedNotebooks() -> Set<String> {
+        var paths: Set<String> = []
+        for (key, value) in defaults.dictionaryRepresentation() {
+            if let (_, notebook) = Self.splitReadKey(key) {
+                paths.insert(notebook)
+            } else if key.hasPrefix(Self.metaKeyPrefix),
+                      let meta = Meta.from(value),
+                      let actor = meta.changedBy,
+                      actor != Self.settingsActor {
+                paths.insert(actor)
             }
         }
+        return paths
     }
 
-    /// A notebook was renamed or moved: its secrets follow. The rename is
-    /// recorded synchronously in `pendingMoves` and applied off the main
-    /// actor in FIFO order; if the keychain refuses now (locked before the
-    /// first unlock), it stays pending and applies on the next secrets call
-    /// or `settle()`, until which those calls fail.
-    public func move(from old: String, to new: String) {
-        guard old != new else { return }
-        savePending(pendingMoves + [(old, new)])
-        gate.enqueueUncancelled {
-            _ = await self.settlePendingUnlocked()
+    /// Computes why a secret is flagged "Unused", or nil if still active.
+    public static func unusedReason(
+        savedAt: Date?,
+        lastRead: Date?,
+        hasAllowedNotebook: Bool,
+        now: Date
+    ) -> SecretUnusedReason? {
+        // Keychain item with no index entry (e.g. survived iOS app reinstall).
+        if savedAt == nil && lastRead == nil {
+            return .neverRead
+        }
+        if !hasAllowedNotebook {
+            if let reference = lastRead ?? savedAt, now.timeIntervalSince(reference) > unusedNoAccessInterval {
+                return .noNotebookAccess
+            }
+        }
+        if let lastRead {
+            if now.timeIntervalSince(lastRead) > unusedUnreadInterval {
+                return .unreadSince(lastRead)
+            }
+        } else if let savedAt, now.timeIntervalSince(savedAt) > unusedUnreadInterval {
+            return .neverRead
+        }
+        return nil
+    }
+
+    // MARK: Operations
+
+    /// Adds a new secret from Settings. Fails if the name/value is invalid or
+    /// a secret with the same case-insensitive name already exists.
+    public func add(_ value: String, name: String) async throws {
+        try DeviceBridge.validateSecretName(name, method: "secrets.add")
+        try DeviceBridge.validateSecretValue(value, method: "secrets.add")
+        let account = name.lowercased()
+        try await gate.withLock {
+            if try await self.store.read(account) != nil {
+                let existing = self.loadMeta(for: account)?.label ?? name
+                throw DeviceCallError("failed", "a secret named “\(existing)” already exists")
+            }
+            try await self.store.write(value, to: account, label: name)
+            let timestamp = self.now()
+            self.saveMeta(
+                Meta(label: name, savedAt: timestamp, changedAt: timestamp, changedBy: Self.settingsActor),
+                for: account
+            )
         }
     }
 
-    /// Reserves a FIFO slot synchronously on the main actor, resolves the
-    /// caller's current notebook before and after settling (since a rename or
-    /// notebook clear may arrive while queued or mid-settle), settles pending
-    /// renames without aborting mid-move on cancellation, and then runs `body`
-    /// if still uncancelled.
-    func enqueueSettled(
-        notebook currentNotebook: @escaping @MainActor () -> String?,
-        noNotebookError: @escaping () -> DeviceCallError,
-        _ body: @escaping @MainActor (String) async throws -> Any,
-        done: @escaping @MainActor (Result<Any, Error>) -> Void
-    ) -> () -> Void {
-        gate.enqueue({
-            while true {
-                guard let notebook = currentNotebook() else { throw noNotebookError() }
-                let failures = await self.runUncancelledSettle()
-                try Task.checkCancellation()
-                guard let afterSettle = currentNotebook() else { throw noNotebookError() }
-                if let failure = failures[afterSettle] { throw failure }
-                if afterSettle != notebook, !self.pendingMoves.isEmpty { continue }
-                return try await body(afterSettle)
+    /// Replaces an existing secret's value (from Settings or `device.secrets.set`).
+    /// Fails with `"no secret named “<name>”: add it in Settings › Device"` if
+    /// no secret with that name exists.
+    public func replace(_ value: String, name: String, by actor: String = settingsActor) async throws {
+        try await replace(value, name: name, resolveActor: { actor })
+    }
+
+    func replace(_ value: String, name: String, resolveActor: @escaping @MainActor () -> String?) async throws {
+        try DeviceBridge.validateSecretName(name, method: "secrets.set")
+        try DeviceBridge.validateSecretValue(value, method: "secrets.set")
+        let account = name.lowercased()
+        try await gate.withLock {
+            guard try await self.store.read(account) != nil else {
+                throw DeviceCallError("failed", "no secret named “\(name)”: add it in Settings › Device")
             }
-        }, done: done)
-    }
-
-    func namesUnlocked(for notebook: String) async throws -> [String] {
-        try await store.accounts().compactMap(Self.split).filter { $0.notebook == notebook }.map(\.name).sorted()
-    }
-
-    func valueUnlocked(_ name: String, notebook: String) async throws -> String? {
-        try await store.read(Self.account(notebook, name))
-    }
-
-    func saveUnlocked(_ value: String, name: String, notebook: String) async throws {
-        try await store.write(value, to: Self.account(notebook, name))
-    }
-
-    @discardableResult
-    func deleteUnlocked(_ name: String, notebook: String) async throws -> Bool {
-        try await store.delete(Self.account(notebook, name))
-    }
-
-    /// Runs `settlePendingUnlocked` in an uncancelled task so cancelling a
-    /// caller never aborts a multi-step rename halfway through `applyUnlocked`.
-    @discardableResult
-    private func runUncancelledSettle() async -> [String: Error] {
-        await Task { @MainActor in
-            await self.settlePendingUnlocked()
-        }.value
-    }
-
-    private func runUncancelledSettle(for notebook: String?) async throws {
-        let failures = await runUncancelledSettle()
-        if let notebook, let failure = failures[notebook] { throw failure }
-    }
-
-    /// Applies pending moves one at a time, removing each from `defaults` as
-    /// soon as it succeeds so new moves appended while `applyUnlocked` is
-    /// awaiting are preserved. If `forgetPendingMoves()` bumps `gate.generation`
-    /// mid-apply, the pre-forget move is discarded without editing `defaults`
-    /// and settling restarts under the new generation so any moves queued
-    /// afterward still settle before the active caller touches the store.
-    @discardableResult
-    private func settlePendingUnlocked() async -> [String: Error] {
-        var startGeneration = gate.generation
-        var cursor = 0
-        var blocked: Set<String> = []
-        var failures: [String: Error] = [:]
-        while true {
-            if gate.generation != startGeneration {
-                startGeneration = gate.generation
-                cursor = 0
-                blocked = []
-                failures = [:]
+            let existingMeta = self.loadMeta(for: account)
+            let displayLabel: String
+            if let metaLabel = existingMeta?.label {
+                displayLabel = metaLabel
+            } else {
+                let items = try await self.store.items()
+                displayLabel = items.first { $0.account == account }?.label ?? name
             }
-            let moves = pendingMoves
-            guard cursor < moves.count else { break }
-            let move = moves[cursor]
-            if blocked.contains(move.from) || blocked.contains(move.to) {
-                let cause = failures[move.from] ?? failures[move.to]
-                blocked.formUnion([move.from, move.to])
-                if let cause {
-                    failures[move.from] = failures[move.from] ?? cause
-                    failures[move.to] = failures[move.to] ?? cause
+            try await self.store.write(value, to: account, label: displayLabel)
+            let timestamp = self.now()
+            let currentActor = resolveActor() ?? Self.settingsActor
+            self.saveMeta(
+                Meta(
+                    label: displayLabel,
+                    savedAt: existingMeta?.savedAt ?? timestamp,
+                    changedAt: timestamp,
+                    changedBy: currentActor
+                ),
+                for: account
+            )
+        }
+    }
+
+    /// Saves a value entered by the person in `get`'s "Enter it now" prompt.
+    /// Creates the secret if missing (keeping `name` as the first-saved label),
+    /// or replaces preserving existing label/savedAt if it appeared meanwhile.
+    func saveFromPrompt(_ value: String, name: String) async throws {
+        try DeviceBridge.validateSecretName(name, method: "secrets.get")
+        try DeviceBridge.validateSecretValue(value, method: "secrets.get")
+        let account = name.lowercased()
+        try await gate.withLock {
+            let existingMeta = self.loadMeta(for: account)
+            let exists = try await self.store.read(account) != nil
+            let displayLabel: String
+            if exists, let metaLabel = existingMeta?.label {
+                displayLabel = metaLabel
+            } else if exists {
+                let items = try await self.store.items()
+                displayLabel = items.first { $0.account == account }?.label ?? name
+            } else {
+                displayLabel = name
+            }
+            try await self.store.write(value, to: account, label: displayLabel)
+            let timestamp = self.now()
+            self.saveMeta(
+                Meta(
+                    label: displayLabel,
+                    savedAt: exists ? (existingMeta?.savedAt ?? timestamp) : timestamp,
+                    changedAt: timestamp,
+                    changedBy: Self.settingsActor
+                ),
+                for: account
+            )
+        }
+    }
+
+    /// Checks whether `rawName` exists in the keychain and returns its display
+    /// label (first-saved spelling if known, else `rawName`), for prompt setup.
+    func lookupForPrompt(_ rawName: String) async throws -> (exists: Bool, label: String) {
+        let account = rawName.lowercased()
+        return try await gate.withLock {
+            let exists = try await self.store.read(account) != nil
+            if let metaLabel = self.loadMeta(for: account)?.label {
+                return (exists, metaLabel)
+            }
+            if exists {
+                let items = try await self.store.items()
+                if let storedLabel = items.first(where: { $0.account == account })?.label {
+                    return (true, storedLabel)
                 }
-                cursor += 1
-                continue
             }
-            do {
-                try await applyUnlocked(from: move.from, to: move.to)
-                if gate.generation != startGeneration { continue }
-                var current = pendingMoves
-                if cursor < current.count, current[cursor].from == move.from, current[cursor].to == move.to {
-                    current.remove(at: cursor)
-                    savePending(current)
-                } else {
+            return (exists, rawName)
+        }
+    }
+
+    /// Reads a secret for `notebook` and records its read timestamp (throttled
+    /// to at most once an hour) when the secret exists.
+    public func value(_ name: String, reader notebook: String) async throws -> String? {
+        try await value(name, resolveReader: { notebook })
+    }
+
+    func value(_ name: String, resolveReader: @escaping @MainActor () -> String?) async throws -> String? {
+        let account = name.lowercased()
+        return try await gate.withLock {
+            guard let secret = try await self.store.read(account) else { return nil }
+            if let notebook = resolveReader() {
+                self.recordReadUnlocked(account, notebook: notebook, at: self.now())
+            }
+            return secret
+        }
+    }
+
+    /// Reads a secret's value for Settings' Reveal (after device authentication);
+    /// does not count as a notebook read.
+    public func reveal(_ name: String) async throws -> String? {
+        let account = name.lowercased()
+        return try await gate.withLock {
+            try await self.store.read(account)
+        }
+    }
+
+    /// Deletes a secret from the keychain and removes all of its index keys.
+    /// When `ledger` is given, also revokes kept `always` read/change grants
+    /// for that secret across all notebooks (leaving `deny` answers intact) so
+    /// re-adding the same name later never silently re-grants access.
+    /// Returns whether there was a keychain item to delete.
+    @discardableResult
+    public func delete(_ name: String, revokingIn ledger: PermissionLedger? = nil) async throws -> Bool {
+        let account = name.lowercased()
+        return try await gate.withLock {
+            let existed = try await self.store.delete(account)
+            self.removeIndexKeysUnlocked(for: account)
+            if let ledger {
+                ledger.revokeAlways(capability: DeviceBridge.secretReadCapability(account))
+                ledger.revokeAlways(capability: DeviceBridge.secretSetCapability(account))
+            }
+            return existed
+        }
+    }
+
+    /// Names of existing secrets `notebook` has a kept read "always" for, sorted.
+    public func allowedNames(for notebook: String, ledger: PermissionLedger) async throws -> [String] {
+        try await gate.withLock {
+            try await self.allowedNamesUnlocked(for: notebook, ledger: ledger)
+        }
+    }
+
+    private func allowedNamesUnlocked(for notebook: String, ledger: PermissionLedger) async throws -> [String] {
+        if ledger.answer(notebook: notebook, capability: "secrets") == .deny {
+            return []
+        }
+        let items = try await store.items()
+        let byAccount = Dictionary(items.map { ($0.account, $0) }, uniquingKeysWith: { first, second in
+            first.label != nil ? first : second
+        })
+        var allowed: [String] = []
+        var seen: Set<String> = []
+        for grant in ledger.grants where grant.notebook == notebook && grant.answer == .always {
+            guard case let .read(account) = DeviceBridge.secretCapability(grant.capability),
+                  seen.insert(account).inserted,
+                  let item = byAccount[account]
+            else { continue }
+            let display = loadMeta(for: account)?.label ?? item.label ?? account
+            allowed.append(display)
+        }
+        return allowed.sorted { lhs, rhs in
+            let order = lhs.localizedCaseInsensitiveCompare(rhs)
+            return order == .orderedSame ? lhs < rhs : order == .orderedAscending
+        }
+    }
+
+    /// Lists every secret in the keychain with metadata, allowed notebooks,
+    /// last-read timestamps, and Unused flagging for Settings › Device.
+    /// Reconciles the UserDefaults index against the keychain (dropping stale
+    /// index keys for items no longer in the keychain).
+    public func all(ledger: PermissionLedger, now overrideNow: Date? = nil) async throws -> [SecretSummary] {
+        try await gate.withLock {
+            let items = try await self.store.items()
+            let current = overrideNow ?? self.now()
+            let byAccount = Dictionary(items.map { ($0.account, $0) }, uniquingKeysWith: { first, second in
+                first.label != nil ? first : second
+            })
+
+            // Drop orphan index entries that have no keychain item.
+            let snapshot = self.defaults.dictionaryRepresentation()
+            var readTimesByAccount: [String: [String: Date]] = [:]
+            var metaByAccount: [String: Meta] = [:]
+            for (key, value) in snapshot {
+                if key.hasPrefix(Self.metaKeyPrefix) {
+                    let account = String(key.dropFirst(Self.metaKeyPrefix.count))
+                    if byAccount[account] == nil {
+                        self.defaults.removeObject(forKey: key)
+                    } else if let meta = Meta.from(value) {
+                        metaByAccount[account] = meta
+                    }
+                } else if let (account, notebook) = Self.splitReadKey(key) {
+                    if byAccount[account] == nil {
+                        self.defaults.removeObject(forKey: key)
+                    } else if let date = value as? Date {
+                        var map = readTimesByAccount[account] ?? [:]
+                        if let existing = map[notebook], existing > date {
+                            map[notebook] = existing
+                        } else {
+                            map[notebook] = date
+                        }
+                        readTimesByAccount[account] = map
+                    }
+                }
+            }
+
+            // Collect per-secret notebook grants from the ledger (filtering out
+            // notebooks that denied the whole `secrets` namespace).
+            let grants = ledger.grants
+            let deniedAll = Set(grants.compactMap { $0.capability == "secrets" && $0.answer == .deny ? $0.notebook : nil })
+            var readAccess: [String: Set<String>] = [:]
+            var changeAccess: [String: Set<String>] = [:]
+            for grant in grants where grant.answer == .always && !deniedAll.contains(grant.notebook) {
+                switch DeviceBridge.secretCapability(grant.capability) {
+                case let .read(account):
+                    readAccess[account, default: []].insert(grant.notebook)
+                case let .set(account):
+                    changeAccess[account, default: []].insert(grant.notebook)
+                case .delete, nil:
                     break
                 }
-            } catch {
-                if gate.generation != startGeneration { continue }
-                blocked.formUnion([move.from, move.to])
-                failures[move.from] = failures[move.from] ?? error
-                failures[move.to] = failures[move.to] ?? error
-                cursor += 1
+            }
+
+            let summaries = byAccount.values.map { item -> SecretSummary in
+                let account = item.account
+                let meta = metaByAccount[account]
+                let label = meta?.label ?? item.label ?? account
+                let readTimes = readTimesByAccount[account] ?? [:]
+                let lastRead = readTimes.values.max()
+                let readers = readAccess[account] ?? []
+                let changers = changeAccess[account] ?? []
+                let notebooks = readers.union(changers).sorted().map { notebook in
+                    SecretNotebookAccess(
+                        notebook: notebook,
+                        canRead: readers.contains(notebook),
+                        canChange: changers.contains(notebook),
+                        lastRead: readTimes[notebook]
+                    )
+                }
+                let reason = Self.unusedReason(
+                    savedAt: meta?.savedAt,
+                    lastRead: lastRead,
+                    hasAllowedNotebook: !notebooks.isEmpty,
+                    now: current
+                )
+                return SecretSummary(
+                    account: account,
+                    label: label,
+                    savedAt: meta?.savedAt,
+                    changedAt: meta?.changedAt,
+                    changedBy: meta?.changedBy,
+                    lastRead: lastRead,
+                    allowedNotebooks: notebooks,
+                    unusedReason: reason
+                )
+            }
+
+            return summaries.sorted { lhs, rhs in
+                let lhsUnused = lhs.unusedReason != nil
+                let rhsUnused = rhs.unusedReason != nil
+                if lhsUnused != rhsUnused { return lhsUnused }
+                let order = lhs.label.localizedCaseInsensitiveCompare(rhs.label)
+                return order == .orderedSame ? lhs.account < rhs.account : order == .orderedAscending
             }
         }
-        return failures
     }
 
-    /// One the new path already has keeps the new path's value. Safe to
-    /// run again after a failure part way.
-    private func applyUnlocked(from old: String, to new: String) async throws {
+    /// Records a notebook's read of `lowerName`, throttled to at most once an
+    /// hour and always keeping the later of the stored and new dates.
+    public func recordRead(_ name: String, notebook: String, at date: Date? = nil) {
+        recordReadUnlocked(name.lowercased(), notebook: notebook, at: date ?? now())
+    }
+
+    private func recordReadUnlocked(_ lowerName: String, notebook: String, at date: Date) {
+        let key = Self.readKey(for: lowerName, notebook: notebook)
+        if let existing = defaults.object(forKey: key) as? Date {
+            if date <= existing { return }
+            if date.timeIntervalSince(existing) < Self.readUpdateInterval { return }
+        }
+        defaults.set(date, forKey: key)
+    }
+
+    /// A notebook was renamed or moved: its read-time keys and any last-changer
+    /// metadata follow its new path. Nothing in the keychain changes.
+    public func move(from old: String, to new: String) {
         guard old != new else { return }
-        for name in try await namesUnlocked(for: old) {
-            if try await valueUnlocked(name, notebook: new) == nil, let value = try await valueUnlocked(name, notebook: old) {
-                try await saveUnlocked(value, name: name, notebook: new)
+        let snapshot = defaults.dictionaryRepresentation()
+        for (key, value) in snapshot {
+            if let (account, notebook) = Self.splitReadKey(key), notebook == old {
+                defaults.removeObject(forKey: key)
+                if let date = value as? Date {
+                    let destination = Self.readKey(for: account, notebook: new)
+                    defaults.set(date, forKey: destination)
+                }
+            } else if key.hasPrefix(Self.metaKeyPrefix), var meta = Meta.from(value), meta.changedBy == old {
+                let account = String(key.dropFirst(Self.metaKeyPrefix.count))
+                meta.changedBy = new
+                saveMeta(meta, for: account)
             }
-            _ = try await deleteUnlocked(name, notebook: old)
+        }
+    }
+
+    private func removeIndexKeysUnlocked(for account: String) {
+        defaults.removeObject(forKey: Self.metaKey(for: account))
+        let prefix = Self.readKeyPrefix + account + Self.unitSeparator
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            defaults.removeObject(forKey: key)
         }
     }
 }
@@ -457,16 +708,28 @@ public final class NotebookSecrets {
 /// first unlock since it started (so a headless run can read them while
 /// the device is locked), never synced. On the Mac the queries use the
 /// data protection keychain, where those classes apply. `accessGroup`
-/// shares them with the app's extensions; the app and each extension need
-/// `keychain-access-groups` with it, or every call fails. All `SecItem*`
-/// calls run on a serial background queue off the main actor.
+/// shares them with the app's extensions. All `SecItem*` calls run on a
+/// serial background queue off the main actor.
 public struct KeychainSecretStore: SecretStore {
     public static let service = "ganymede.device.secrets"
     public let accessGroup: String?
 
+    private static let labelPrefix = "Ganymede secret “"
+    private static let labelSuffix = "”"
+
+    static func keychainLabel(_ label: String) -> String {
+        "\(labelPrefix)\(label)\(labelSuffix)"
+    }
+
+    static func parseKeychainLabel(_ raw: String) -> String? {
+        guard raw.hasPrefix(labelPrefix), raw.hasSuffix(labelSuffix) else { return nil }
+        let inner = String(raw.dropFirst(labelPrefix.count).dropLast(labelSuffix.count))
+        return inner.isEmpty ? nil : inner
+    }
+
     /// Low-level `SecItem*` entry points, injectable in tests so the store's
-    /// background queue, query flags, and error mapping can be verified
-    /// without a signed keychain entitlement.
+    /// background queue, query flags, label handling, and error mapping can be
+    /// verified without a signed keychain entitlement.
     struct Operations: Sendable {
         let copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
         let add: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
@@ -550,13 +813,16 @@ public struct KeychainSecretStore: SecretStore {
         }
     }
 
-    public func write(_ value: String, to account: String) async throws {
+    public func write(_ value: String, to account: String, label: String) async throws {
         try await run {
             let data = Data(value.utf8)
+            // Update never changes `kSecAttrLabel`, so a replace keeps the
+            // first-saved display spelling.
             let status = self.ops.update(self.query(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
             if status != errSecItemNotFound { return try self.check(status) }
             var item = self.query(account)
             item[kSecValueData as String] = data
+            item[kSecAttrLabel as String] = Self.keychainLabel(label)
             item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             try self.check(self.ops.add(item as CFDictionary, nil))
         }
@@ -572,6 +838,10 @@ public struct KeychainSecretStore: SecretStore {
     }
 
     public func accounts() async throws -> [String] {
+        try await items().map(\.account)
+    }
+
+    public func items() async throws -> [StoredSecret] {
         try await run {
             var query = self.query()
             query[kSecReturnAttributes as String] = true
@@ -580,100 +850,613 @@ public struct KeychainSecretStore: SecretStore {
             let status = self.ops.copyMatching(query as CFDictionary, &result)
             if status == errSecItemNotFound { return [] }
             try self.check(status)
-            return (result as? [[String: Any]] ?? []).compactMap { $0[kSecAttrAccount as String] as? String }
+            return (result as? [[String: Any]] ?? []).compactMap { dict in
+                guard let account = dict[kSecAttrAccount as String] as? String else { return nil }
+                let label = (dict[kSecAttrLabel as String] as? String).flatMap(Self.parseKeychainLabel)
+                return StoredSecret(account: account, label: label)
+            }
         }
     }
 }
 
+/// Tracks cancellation across the async keychain lookup, ledger prompt, and
+/// post-prompt keychain operation of one `secrets.*` bridge call.
+@MainActor
+private final class SecretCallHandle {
+    var cancelled = false
+    var task: Task<Void, Never>?
+    var promptCallID: Int?
+}
+
 extension DeviceBridge {
     /// The longest secret value, in UTF-8 bytes.
-    static let maxSecretBytes = 64 * 1024
+    public static let maxSecretBytes = 64 * 1024
 
-    /// Turns on `device.secrets`: `secrets.get`, `set`, `delete` and
-    /// `list`, under capability `secrets`, which has no system permission.
-    /// `secrets` keeps them; the default is the keychain, which a Settings
-    /// screen's `NotebookSecrets()` shares.
-    public func addSecrets(_ secrets: NotebookSecrets? = nil) {
-        let secrets = secrets ?? NotebookSecrets()
-        notebookSecrets = secrets
-        addPermission("secrets", LedgerOnlyPermission())
-        func run(
-            _ method: String,
-            _ context: CallContext,
-            reply: @escaping MethodReply,
-            prepare: () throws -> (@MainActor (String) async throws -> Any)
-        ) -> (() -> Void)? {
-            let noNotebook = { DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs") }
-            let work: @MainActor (String) async throws -> Any
-            do {
-                guard context.notebook != nil else { throw noNotebook() }
-                work = try prepare()
-            } catch {
-                reply(.failure(error as? DeviceCallError ?? DeviceCallError("failed", "\(method): \(error.localizedDescription)")))
-                return nil
-            }
-            // A rename not applied yet goes first, so no notebook reads
-            // under a path another's secrets haven't left. Re-read the
-            // kernel's notebook once this call reaches the front of the queue,
-            // since a rename may have arrived or the notebook may have been
-            // cleared while it waited.
-            let owner = context.owner
-            return secrets.enqueueSettled(
-                notebook: { [weak self] in self?.ledger.notebook(for: owner) },
-                noNotebookError: noNotebook,
-                work
-            ) { result in
-                switch result {
-                case let .success(value):
-                    reply(.success(value))
-                case let .failure(error) where error is SecretStoreLocked:
-                    reply(.failure(DeviceCallError("unavailable", "\(method): the keychain is locked until the device is first unlocked")))
-                case let .failure(error):
-                    reply(.failure(error as? DeviceCallError ?? DeviceCallError("failed", "\(method): \(error.localizedDescription)")))
-                }
-            }
+    private static let secretReadPrefix = "secrets:"
+    private static let secretSetPrefix = "secrets.set:"
+    private static let secretDeletePrefix = "secrets.delete:"
+
+    /// Whether `name` is 1 to 64 ASCII letters, digits, `.`, `_` or `-`.
+    public static func isValidSecretName(_ name: String) -> Bool {
+        let utf8 = name.utf8
+        guard (1...64).contains(utf8.count) else { return false }
+        return utf8.allSatisfy { byte in
+            (byte >= 0x41 && byte <= 0x5A) // A-Z
+                || (byte >= 0x61 && byte <= 0x7A) // a-z
+                || (byte >= 0x30 && byte <= 0x39) // 0-9
+                || byte == 0x2E // .
+                || byte == 0x5F // _
+                || byte == 0x2D // -
         }
-        addMethod("secrets.get", permission: "secrets", check: { _ = try Self.secretName("secrets.get", $0) }, contextHandler: { params, context, reply in
-            run("secrets.get", context, reply: reply) {
-                let name = try Self.secretName("secrets.get", params)
-                return { notebook in
-                    let value = try await secrets.valueUnlocked(name, notebook: notebook)
-                    return value.map { $0 as Any } ?? NSNull()
-                }
-            }
+    }
+
+    /// Ledger capability for reading `name`: `secrets:<lower-name>`.
+    public static func secretReadCapability(_ name: String) -> String {
+        secretReadPrefix + name.lowercased()
+    }
+
+    /// Ledger capability for replacing `name`: `secrets.set:<lower-name>`.
+    public static func secretSetCapability(_ name: String) -> String {
+        secretSetPrefix + name.lowercased()
+    }
+
+    /// Ledger capability for deleting `name`: `secrets.delete:<lower-name>`.
+    public static func secretDeleteCapability(_ name: String) -> String {
+        secretDeletePrefix + name.lowercased()
+    }
+
+    /// Parses a per-secret ledger capability (`secrets:<name>`,
+    /// `secrets.set:<name>`, `secrets.delete:<name>`), returning nil for
+    /// anything else or an invalid secret name.
+    public static func secretCapability(_ capability: String) -> SecretCapability? {
+        if capability.hasPrefix(secretReadPrefix) {
+            let name = String(capability.dropFirst(secretReadPrefix.count))
+            guard isValidSecretName(name), name == name.lowercased() else { return nil }
+            return .read(name)
+        }
+        if capability.hasPrefix(secretSetPrefix) {
+            let name = String(capability.dropFirst(secretSetPrefix.count))
+            guard isValidSecretName(name), name == name.lowercased() else { return nil }
+            return .set(name)
+        }
+        if capability.hasPrefix(secretDeletePrefix) {
+            let name = String(capability.dropFirst(secretDeletePrefix.count))
+            guard isValidSecretName(name), name == name.lowercased() else { return nil }
+            return .delete(name)
+        }
+        return nil
+    }
+
+    /// Parses a notebook's declared `metadata.ganymede.device` entry of the
+    /// form `secrets:<name>` (accepting mixed case and validating the ASCII
+    /// name rule); returns the valid name, or nil for anything else.
+    static func declaredSecretName(_ entry: String) -> String? {
+        guard entry.hasPrefix(secretReadPrefix) else { return nil }
+        let name = String(entry.dropFirst(secretReadPrefix.count))
+        return isValidSecretName(name) ? name : nil
+    }
+
+    /// Turns on `device.secrets`: `secrets.get`, `set`, `delete` and `list`,
+    /// backed by shared named secrets in `secrets` with per-notebook, per-name
+    /// ledger capabilities (`secrets:<name>`, `secrets.set:<name>`,
+    /// `secrets.delete:<name>`).
+    public func addSecrets(_ secrets: SharedSecrets? = nil) {
+        let secrets = secrets ?? SharedSecrets()
+        sharedSecrets = secrets
+        addPermission("secrets", LedgerOnlyPermission())
+        setLedgerCapability("secrets.get") { Self.secretReadCapability(($0["name"] as? String) ?? "") }
+        setLedgerCapability("secrets.set") { Self.secretSetCapability(($0["name"] as? String) ?? "") }
+        setLedgerCapability("secrets.delete") { Self.secretDeleteCapability(($0["name"] as? String) ?? "") }
+        customAuthMethods.formUnion(["secrets.get", "secrets.set", "secrets.delete", "secrets.list"])
+
+        addMethod("secrets.get", permission: "secrets", check: { _ = try Self.secretName("secrets.get", $0) }, contextHandler: { [weak self] params, context, reply in
+            self?.handleSecretGet(params, context: context, secrets: secrets, reply: reply)
         })
-        addMethod("secrets.set", permission: "secrets", check: { _ = try Self.secretValue($0) }, contextHandler: { params, context, reply in
-            run("secrets.set", context, reply: reply) {
-                let name = try Self.secretName("secrets.set", params)
-                let value = try Self.secretValue(params)
-                return { notebook in
-                    try await secrets.saveUnlocked(value, name: name, notebook: notebook)
-                    return NSNull()
-                }
-            }
+        addMethod("secrets.set", permission: "secrets", check: { _ = try Self.secretValue($0) }, contextHandler: { [weak self] params, context, reply in
+            self?.handleSecretSet(params, context: context, secrets: secrets, reply: reply)
         })
-        addMethod("secrets.delete", permission: "secrets", check: { _ = try Self.secretName("secrets.delete", $0) }, contextHandler: { params, context, reply in
-            run("secrets.delete", context, reply: reply) {
-                let name = try Self.secretName("secrets.delete", params)
-                return { notebook in
-                    try await secrets.deleteUnlocked(name, notebook: notebook)
-                }
-            }
+        addMethod("secrets.delete", permission: "secrets", check: { _ = try Self.secretName("secrets.delete", $0) }, contextHandler: { [weak self] params, context, reply in
+            self?.handleSecretDelete(params, context: context, secrets: secrets, reply: reply)
         })
-        addMethod("secrets.list", permission: "secrets", contextHandler: { _, context, reply in
-            run("secrets.list", context, reply: reply) {
-                return { notebook in
-                    try await secrets.namesUnlocked(for: notebook)
-                }
-            }
+        addMethod("secrets.list", permission: "secrets", contextHandler: { [weak self] _, context, reply in
+            self?.handleSecretList(context: context, secrets: secrets, reply: reply)
         })
     }
 
-    static func secretName(_ method: String, _ params: [String: Any]) throws -> String {
-        // UTF-16 code units, as the cell's `name.length` counts them.
-        guard let name = params["name"] as? String, (1...128).contains(name.utf16.count), !name.contains("\0") else {
-            throw DeviceCallError("failed", "\(method) needs a name of 1 to 128 characters, without NUL")
+    private func mapSecretError(_ method: String, _ error: Error) -> DeviceCallError {
+        if error is SecretStoreLocked {
+            return DeviceCallError("unavailable", "\(method): the keychain is locked until the device is first unlocked")
         }
+        return error as? DeviceCallError ?? DeviceCallError("failed", "\(method): \(error.localizedDescription)")
+    }
+
+    /// Other notebooks currently allowed to read `lowerName` (excluding
+    /// `notebook` and any notebook with a kept deny for `secrets`).
+    private func otherSecretReaders(of lowerName: String, excluding notebook: String) -> [String] {
+        let cap = Self.secretReadCapability(lowerName)
+        let grants = ledger.grants
+        let deniedAll = Set(grants.compactMap { $0.capability == "secrets" && $0.answer == .deny ? $0.notebook : nil })
+        var readers: Set<String> = []
+        for grant in grants where grant.capability == cap && grant.answer == .always {
+            if grant.notebook != notebook && !deniedAll.contains(grant.notebook) {
+                readers.insert(grant.notebook)
+            }
+        }
+        return readers.sorted()
+    }
+
+    private func makeCancel(_ handle: SecretCallHandle) -> () -> Void {
+        { [weak self] in
+            MainActor.assumeIsolated {
+                guard !handle.cancelled else { return }
+                handle.cancelled = true
+                handle.task?.cancel()
+                if let callID = handle.promptCallID {
+                    handle.promptCallID = nil
+                    self?.ledgerRequests.cancel(callID, prompter: self?.ledgerPrompter)
+                }
+            }
+        }
+    }
+
+    private func handleSecretGet(
+        _ params: [String: Any],
+        context: CallContext,
+        secrets: SharedSecrets,
+        reply: @escaping MethodReply
+    ) -> (() -> Void)? {
+        let method = "secrets.get"
+        let rawName: String
+        do {
+            rawName = try Self.secretName(method, params)
+        } catch {
+            reply(.failure(mapSecretError(method, error)))
+            return nil
+        }
+        let owner = context.owner
+        guard let notebook = ledger.notebook(for: owner) else {
+            reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+            return nil
+        }
+        if ledger.answer(notebook: notebook, capability: "secrets") == .deny {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) isn't allowed secrets (revoke it in Settings)")))
+            return nil
+        }
+        let lower = rawName.lowercased()
+        let capability = Self.secretReadCapability(lower)
+        let existingAnswer = ledger.answer(notebook: notebook, capability: capability)
+        if existingAnswer == .deny {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) isn't allowed \(capability) (revoke it in Settings)")))
+            return nil
+        }
+
+        let handle = SecretCallHandle()
+        let performRead: @MainActor () -> Void = { [weak self] in
+            guard let self, !handle.cancelled else { return }
+            handle.task = Task { @MainActor in
+                do {
+                    guard self.ledger.notebook(for: owner) != nil else {
+                        if !handle.cancelled {
+                            reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+                        }
+                        return
+                    }
+                    let value = try await secrets.value(lower, resolveReader: { self.ledger.notebook(for: owner) })
+                    guard !handle.cancelled, !Task.isCancelled else { return }
+                    reply(.success(value.map { $0 as Any } ?? NSNull()))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !handle.cancelled, !Task.isCancelled else { return }
+                    reply(.failure(self.mapSecretError(method, error)))
+                }
+            }
+        }
+
+        if existingAnswer == .always {
+            performRead()
+            return makeCancel(handle)
+        }
+
+        guard ledgerPrompter != nil else {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) has no \(capability) grant, and no one can be asked")))
+            return nil
+        }
+
+        // Check existence and display label off the main actor so the prompt
+        // shows the first-saved spelling or offers "Enter it now" when unsaved.
+        // The notebook receives no reply until the person answers, so it learns
+        // nothing about existence without a yes.
+        handle.task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let (exists, displayLabel) = try await secrets.lookupForPrompt(rawName)
+                guard !handle.cancelled, !Task.isCancelled else { return }
+                guard let currentNotebook = self.ledger.notebook(for: owner) else {
+                    reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+                    return
+                }
+                if self.ledger.answer(notebook: currentNotebook, capability: "secrets") == .deny {
+                    reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) isn't allowed secrets (revoke it in Settings)")))
+                    return
+                }
+                switch self.ledger.answer(notebook: currentNotebook, capability: capability) {
+                case .always?:
+                    performRead()
+                    return
+                case .deny?:
+                    reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) isn't allowed \(capability) (revoke it in Settings)")))
+                    return
+                default:
+                    break
+                }
+                guard let prompter = self.ledgerPrompter else {
+                    reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) has no \(capability) grant, and no one can be asked")))
+                    return
+                }
+                let seen = self.ledger.currentStamp(ofNotebook: currentNotebook)
+                let callID = context.call ?? 0
+                handle.promptCallID = callID
+                let promptContext = SecretPromptContext(label: displayLabel, kind: .read(exists: exists))
+                self.ledgerRequests.askSecret(
+                    capability,
+                    notebook: currentNotebook,
+                    context: promptContext,
+                    seen: seen,
+                    call: callID,
+                    prompter: prompter,
+                    record: { [weak self] outcome, promptNotebook in
+                        guard let self else { return }
+                        if outcome.denyAllSecrets {
+                            self.ledger.record(.deny, notebook: promptNotebook, capability: "secrets", unlessChangedSince: seen)
+                        } else if outcome.enteredValue == nil,
+                                  let answer = outcome.answer, answer == .always || answer == .deny {
+                            // For "Enter it now", `.always` is recorded only after
+                            // `saveFromPrompt` succeeds so a failed save never keeps
+                            // a grant for an unsaved secret.
+                            self.ledger.record(answer, notebook: promptNotebook, capability: capability, unlessChangedSince: seen)
+                        }
+                    },
+                    done: { [weak self] outcome, resolution in
+                        guard let self, !handle.cancelled else { return }
+                        handle.promptCallID = nil
+                        guard outcome.answer == .once || outcome.answer == .always else {
+                            reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) wasn't allowed \(capability)")))
+                            return
+                        }
+                        if let entered = outcome.enteredValue {
+                            let save: PendingPromptSave
+                            if let existing = self.pendingPromptSaves[resolution.id] {
+                                save = existing
+                            } else {
+                                let saveName = resolution.label
+                                let task = Task<Void, Error> { @MainActor [weak bridge = self] in
+                                    defer { bridge?.pendingPromptSaves[resolution.id] = nil }
+                                    try await secrets.saveFromPrompt(entered, name: saveName)
+                                }
+                                let created = PendingPromptSave(task: task)
+                                self.pendingPromptSaves[resolution.id] = created
+                                save = created
+                            }
+                            handle.task = Task { @MainActor in
+                                do {
+                                    try await save.task.value
+                                    guard !handle.cancelled, !Task.isCancelled else { return }
+                                    guard let activeNotebook = self.ledger.notebook(for: owner) else {
+                                        reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+                                        return
+                                    }
+                                    // Always check against the opening prompt's file stamp
+                                    // (`resolution.seen`), and attempt persistence at most
+                                    // once across coalesced waiters so a waiter joining after
+                                    // an external edit can never bypass `unlessChangedSince`.
+                                    if outcome.answer == .always, !save.recordedAlways {
+                                        save.recordedAlways = true
+                                        if self.ledger.answer(notebook: activeNotebook, capability: capability) == nil {
+                                            self.ledger.record(
+                                                .always,
+                                                notebook: activeNotebook,
+                                                capability: capability,
+                                                unlessChangedSince: resolution.seen
+                                            )
+                                        }
+                                    }
+                                    secrets.recordRead(lower, notebook: activeNotebook)
+                                    reply(.success(entered))
+                                } catch is CancellationError {
+                                    return
+                                } catch {
+                                    guard !handle.cancelled, !Task.isCancelled else { return }
+                                    reply(.failure(self.mapSecretError(method, error)))
+                                }
+                            }
+                        } else {
+                            performRead()
+                        }
+                    }
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !handle.cancelled, !Task.isCancelled else { return }
+                reply(.failure(self.mapSecretError(method, error)))
+            }
+        }
+        return makeCancel(handle)
+    }
+
+    private func handleSecretSet(
+        _ params: [String: Any],
+        context: CallContext,
+        secrets: SharedSecrets,
+        reply: @escaping MethodReply
+    ) -> (() -> Void)? {
+        let method = "secrets.set"
+        let rawName: String
+        let value: String
+        do {
+            rawName = try Self.secretName(method, params)
+            value = try Self.secretValue(params)
+        } catch {
+            reply(.failure(mapSecretError(method, error)))
+            return nil
+        }
+        let owner = context.owner
+        guard let notebook = ledger.notebook(for: owner) else {
+            reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+            return nil
+        }
+        if ledger.answer(notebook: notebook, capability: "secrets") == .deny {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) isn't allowed secrets (revoke it in Settings)")))
+            return nil
+        }
+        let lower = rawName.lowercased()
+        let capability = Self.secretSetCapability(lower)
+        let existingAnswer = ledger.answer(notebook: notebook, capability: capability)
+        if existingAnswer == .deny {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) isn't allowed \(capability) (revoke it in Settings)")))
+            return nil
+        }
+
+        let handle = SecretCallHandle()
+        let performReplace: @MainActor () -> Void = { [weak self] in
+            guard let self, !handle.cancelled else { return }
+            handle.task = Task { @MainActor in
+                do {
+                    guard let currentNotebook = self.ledger.notebook(for: owner) else {
+                        if !handle.cancelled {
+                            reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+                        }
+                        return
+                    }
+                    try await secrets.replace(value, name: rawName, resolveActor: { self.ledger.notebook(for: owner) ?? currentNotebook })
+                    guard !handle.cancelled, !Task.isCancelled else { return }
+                    reply(.success(NSNull()))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !handle.cancelled, !Task.isCancelled else { return }
+                    reply(.failure(self.mapSecretError(method, error)))
+                }
+            }
+        }
+
+        if existingAnswer == .always {
+            performReplace()
+            return makeCancel(handle)
+        }
+
+        // Check whether a prompt can be shown BEFORE looking up existence so a
+        // headless run with no `secrets.set:<name>` grant cannot probe which
+        // secret names exist in the Keychain.
+        guard ledgerPrompter != nil else {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) has no \(capability) grant, and no one can be asked")))
+            return nil
+        }
+
+        // `set` replaces an existing secret only: fail `failed` before any
+        // prompt if no secret by that name exists (docs/secrets.md, decision 2).
+        handle.task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let (exists, displayLabel) = try await secrets.lookupForPrompt(rawName)
+                guard !handle.cancelled, !Task.isCancelled else { return }
+                guard let currentNotebook = self.ledger.notebook(for: owner) else {
+                    reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+                    return
+                }
+                if self.ledger.answer(notebook: currentNotebook, capability: "secrets") == .deny {
+                    reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) isn't allowed secrets (revoke it in Settings)")))
+                    return
+                }
+                switch self.ledger.answer(notebook: currentNotebook, capability: capability) {
+                case .always?:
+                    performReplace()
+                    return
+                case .deny?:
+                    reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) isn't allowed \(capability) (revoke it in Settings)")))
+                    return
+                default:
+                    break
+                }
+                guard let prompter = self.ledgerPrompter else {
+                    reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) has no \(capability) grant, and no one can be asked")))
+                    return
+                }
+                guard exists else {
+                    reply(.failure(DeviceCallError("failed", "no secret named “\(rawName)”: add it in Settings › Device")))
+                    return
+                }
+                let readers = self.otherSecretReaders(of: lower, excluding: currentNotebook)
+                let seen = self.ledger.currentStamp(ofNotebook: currentNotebook)
+                let callID = context.call ?? 0
+                handle.promptCallID = callID
+                let promptContext = SecretPromptContext(label: displayLabel, kind: .replace(readers: readers))
+                self.ledgerRequests.askSecret(
+                    capability,
+                    notebook: currentNotebook,
+                    context: promptContext,
+                    seen: seen,
+                    call: callID,
+                    prompter: prompter,
+                    record: { [weak self] outcome, promptNotebook in
+                        guard let self else { return }
+                        if let answer = outcome.answer, answer == .always || answer == .deny {
+                            self.ledger.record(answer, notebook: promptNotebook, capability: capability, unlessChangedSince: seen)
+                        }
+                    },
+                    done: { outcome, _ in
+                        guard !handle.cancelled else { return }
+                        handle.promptCallID = nil
+                        if outcome.answer == .once || outcome.answer == .always {
+                            performReplace()
+                        } else {
+                            reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) wasn't allowed \(capability)")))
+                        }
+                    }
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !handle.cancelled, !Task.isCancelled else { return }
+                reply(.failure(self.mapSecretError(method, error)))
+            }
+        }
+        return makeCancel(handle)
+    }
+
+    private func handleSecretDelete(
+        _ params: [String: Any],
+        context: CallContext,
+        secrets: SharedSecrets,
+        reply: @escaping MethodReply
+    ) -> (() -> Void)? {
+        let method = "secrets.delete"
+        let rawName: String
+        do {
+            rawName = try Self.secretName(method, params)
+        } catch {
+            reply(.failure(mapSecretError(method, error)))
+            return nil
+        }
+        let owner = context.owner
+        guard let notebook = ledger.notebook(for: owner) else {
+            reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+            return nil
+        }
+        if ledger.answer(notebook: notebook, capability: "secrets") == .deny {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) isn't allowed secrets (revoke it in Settings)")))
+            return nil
+        }
+        // Delete is never kept: headless runs always fail `denied`, and
+        // windowed runs always ask.
+        guard let prompter = ledgerPrompter else {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) cannot delete secrets without a prompt")))
+            return nil
+        }
+        let lower = rawName.lowercased()
+        let capability = Self.secretDeleteCapability(lower)
+        let displayLabel = secrets.label(for: lower) ?? rawName
+        let readers = otherSecretReaders(of: lower, excluding: notebook)
+        let handle = SecretCallHandle()
+        let callID = context.call ?? 0
+        handle.promptCallID = callID
+        let promptContext = SecretPromptContext(label: displayLabel, kind: .delete(readers: readers))
+        ledgerRequests.askSecret(
+            capability,
+            notebook: notebook,
+            context: promptContext,
+            seen: nil,
+            call: callID,
+            prompter: prompter,
+            record: { _, _ in
+                // Nothing about delete is ever kept in the ledger (docs/secrets.md).
+            },
+            done: { [weak self] outcome, _ in
+                guard let self, !handle.cancelled else { return }
+                handle.promptCallID = nil
+                guard outcome.answer == .once || outcome.answer == .always else {
+                    reply(.failure(DeviceCallError("denied", "\(method): \(notebook) wasn't allowed \(capability)")))
+                    return
+                }
+                handle.task = Task { @MainActor in
+                    do {
+                        let existed = try await secrets.delete(lower, revokingIn: self.ledger)
+                        guard !handle.cancelled, !Task.isCancelled else { return }
+                        reply(.success(existed))
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        guard !handle.cancelled, !Task.isCancelled else { return }
+                        reply(.failure(self.mapSecretError(method, error)))
+                    }
+                }
+            }
+        )
+        return makeCancel(handle)
+    }
+
+    private func handleSecretList(
+        context: CallContext,
+        secrets: SharedSecrets,
+        reply: @escaping MethodReply
+    ) -> (() -> Void)? {
+        let method = "secrets.list"
+        let owner = context.owner
+        guard let notebook = ledger.notebook(for: owner) else {
+            reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+            return nil
+        }
+        if ledger.answer(notebook: notebook, capability: "secrets") == .deny {
+            reply(.failure(DeviceCallError("denied", "\(method): \(notebook) isn't allowed secrets (revoke it in Settings)")))
+            return nil
+        }
+        let handle = SecretCallHandle()
+        handle.task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                guard let currentNotebook = self.ledger.notebook(for: owner) else {
+                    if !handle.cancelled {
+                        reply(.failure(DeviceCallError("denied", "\(method): the app hasn't said which notebook this kernel runs")))
+                    }
+                    return
+                }
+                if self.ledger.answer(notebook: currentNotebook, capability: "secrets") == .deny {
+                    if !handle.cancelled {
+                        reply(.failure(DeviceCallError("denied", "\(method): \(currentNotebook) isn't allowed secrets (revoke it in Settings)")))
+                    }
+                    return
+                }
+                let names = try await secrets.allowedNames(for: currentNotebook, ledger: self.ledger)
+                guard !handle.cancelled, !Task.isCancelled else { return }
+                reply(.success(names))
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !handle.cancelled, !Task.isCancelled else { return }
+                reply(.failure(self.mapSecretError(method, error)))
+            }
+        }
+        return makeCancel(handle)
+    }
+
+    static func validateSecretName(_ name: String, method: String) throws {
+        guard isValidSecretName(name) else {
+            throw DeviceCallError("failed", "\(method) needs a name of 1 to 64 ASCII letters, digits, '.', '_' or '-'")
+        }
+    }
+
+    static func validateSecretValue(_ value: String, method: String) throws {
+        guard value.utf8.count <= maxSecretBytes else {
+            throw DeviceCallError("failed", "\(method): the value is over \(maxSecretBytes) bytes")
+        }
+    }
+
+    static func secretName(_ method: String, _ params: [String: Any]) throws -> String {
+        guard let name = params["name"] as? String else {
+            throw DeviceCallError("failed", "\(method) needs a name of 1 to 64 ASCII letters, digits, '.', '_' or '-'")
+        }
+        try validateSecretName(name, method: method)
         return name
     }
 
@@ -683,9 +1466,7 @@ extension DeviceBridge {
         guard let value = params["value"] as? String else {
             throw DeviceCallError("failed", "secrets.set: the value must be a string")
         }
-        guard value.utf8.count <= maxSecretBytes else {
-            throw DeviceCallError("failed", "secrets.set: the value is over \(maxSecretBytes) bytes")
-        }
+        try validateSecretValue(value, method: "secrets.set")
         return value
     }
 }

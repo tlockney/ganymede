@@ -52,6 +52,40 @@ enum AppGroup {
     /// The notebook widget's kind, which the app asks WidgetKit to reload.
     static let widgetKind = "NotebookWidget"
 
+    /// The keychain access group shared by the app and its extensions
+    /// (docs/secrets.md), or nil in unsigned/test builds with no team.
+    /// On iOS this is `$(AppIdentifierPrefix)ganymede.device` (from
+    /// `keychain-access-groups`); on macOS it reuses the team-prefixed App
+    /// Group (`<TeamID>.com.ganymede-server.Ganymede`), which Developer ID
+    /// builds can carry without an embedded provisioning profile.
+    static var keychainAccessGroup: String? {
+        #if os(macOS)
+        return id
+        #else
+        return usableKeychainGroup(Bundle.main.object(forInfoDictionaryKey: "GanymedeKeychainGroup") as? String)
+        #endif
+    }
+
+    /// `id` if it carries a real team prefix (not empty, and not bare
+    /// `ganymede.device` from an empty `$(AppIdentifierPrefix)` in unsigned CI
+    /// builds).
+    static func usableKeychainGroup(_ id: String?) -> String? {
+        guard let id, !id.isEmpty, !id.hasPrefix("ganymede.") else { return nil }
+        return id
+    }
+
+    /// The shared named secrets store backed by the shared keychain access
+    /// group and App Group defaults (falling back to `.standard` without a
+    /// group, as in unsigned builds and unit tests).
+    @MainActor
+    static func sharedSecrets() -> SharedSecrets {
+        SharedSecrets(
+            store: KeychainSecretStore(accessGroup: keychainAccessGroup),
+            defaults: defaults() ?? .standard,
+            gateKey: id ?? "ganymede.device.secrets"
+        )
+    }
+
     /// The permission ledger's store, shared with the extensions: the
     /// group's defaults, holding a copy of the app's own answers from
     /// before the group (#449). Nil without a group, which leaves the

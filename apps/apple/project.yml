@@ -216,7 +216,9 @@ targets:
         # the App Sandbox does not allow; distribution is Developer ID.
         com.apple.security.app-sandbox: false
         # Shared with the share extension (#449): team-prefixed, which a
-        # Developer ID build can use without a provisioning profile.
+        # Developer ID build can use without a provisioning profile. Also acts
+        # as the shared keychain access group on macOS (`keychain-access-groups`
+        # requires a provisioning profile on macOS Developer ID builds).
         com.apple.security.application-groups:
           - $(TeamIdentifierPrefix)com.ganymede-server.Ganymede
         # The hardened runtime's resource access, for the device API's
@@ -395,6 +397,7 @@ targets:
       path: build/Info-Share-iOS.plist
       properties:
         GanymedeAppGroup: group.com.ganymede-server.Ganymede
+        GanymedeKeychainGroup: $(AppIdentifierPrefix)ganymede.device
         CFBundleDisplayName: Run a Notebook
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -417,6 +420,8 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.com.ganymede-server.Ganymede
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)ganymede.device
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede.Share
@@ -478,6 +483,7 @@ targets:
       path: build/Info-Widgets-iOS.plist
       properties:
         GanymedeAppGroup: group.com.ganymede-server.Ganymede
+        GanymedeKeychainGroup: $(AppIdentifierPrefix)ganymede.device
         CFBundleDisplayName: Ganymede
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -492,6 +498,8 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.com.ganymede-server.Ganymede
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)ganymede.device
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede.Widgets
@@ -558,6 +566,7 @@ targets:
             CFBundleURLSchemes:
               - ganymede
         GanymedeAppGroup: group.com.ganymede-server.Ganymede
+        GanymedeKeychainGroup: $(AppIdentifierPrefix)ganymede.device
         CFBundleDisplayName: Ganymede
         # XcodeGen writes 1.0 and 1 otherwise; release-app.sh sets these.
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -593,6 +602,7 @@ targets:
         NSCalendarsFullAccessUsageDescription: A notebook asked to use your calendars.
         NSBluetoothAlwaysUsageDescription: A notebook asked to use Bluetooth.
         NSCameraUsageDescription: A notebook asked to take a photo.
+        NSFaceIDUsageDescription: Authenticate to view a saved secret in Settings.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     entitlements:
@@ -601,6 +611,8 @@ targets:
         # Shared with the share extension (#449), registered for the team.
         com.apple.security.application-groups:
           - group.com.ganymede-server.Ganymede
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)ganymede.device
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede

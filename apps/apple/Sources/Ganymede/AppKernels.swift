@@ -54,8 +54,9 @@ final class AppKernels: NSObject {
 
     let webView: WKWebView
     /// ganymede-device's `device` handler, for cells.
-    private let device: DeviceBridge
+    let device: DeviceBridge
     private let folders: FolderGrants
+    private let secrets: SharedSecrets
     /// Offered share-sheet notebooks, updated alongside the ledger on rename (#476).
     private let shareNotebooks: ShareNotebooks?
     /// The permission ledger's prompt (#383); the bridge holds it weakly.
@@ -118,6 +119,7 @@ final class AppKernels: NSObject {
         device: DeviceBridge? = nil,
         prompts: DialogPresenter? = nil,
         folders: FolderGrants? = nil,
+        secrets: SharedSecrets? = nil,
         shareNotebooks: ShareNotebooks? = nil,
         maxLostRestarts: Int = 3,
         lostRestartWindow: TimeInterval = 300,
@@ -140,10 +142,12 @@ final class AppKernels: NSObject {
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.kernelStore)
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         let folders = folders ?? FolderGrants()
+        let secrets = secrets ?? AppGroup.sharedSecrets()
         self.folders = folders
+        self.secrets = secrets
         self.shareNotebooks = shareNotebooks ?? ShareNotebooks.shared()
-        self.device = device ?? KernelHost.systemBridge(folders: folders)
-        prompter = AppLedgerPrompter(presenter: prompts, host: { nil })
+        self.device = device ?? KernelHost.systemBridge(folders: folders, secrets: secrets)
+        prompter = AppLedgerPrompter(presenter: prompts, ledger: self.device.ledger, secrets: secrets, host: { nil })
         super.init()
         if self.device.dialogHost == nil {
             self.device.dialogHost = { [weak self] owner in
@@ -719,6 +723,7 @@ final class AppKernels: NSObject {
         }
         let paths = Set(device.ledger.grants.map(\.notebook))
             .union(folders.grants.map(\.notebook))
+            .union(secrets.trackedNotebooks())
             .union(device.publishedWidgetNotebooks)
             .union(notebooks.values)
         for path in paths.sorted() {

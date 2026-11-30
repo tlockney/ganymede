@@ -809,11 +809,18 @@ and lists the kernels installed there. Remotes keeps a list of remotes:
 Jupyter or Ganymede servers, SSH hosts, or both; tokens are kept in the
 keychain. Agent turns the optional agent on and picks its provider, model
 and API key, with a test. Shortcuts lists the notebook's keyboard
-shortcuts and rebinds them. Device lists and revokes per-notebook
+shortcuts and rebinds them. Device manages shared named secrets
+(`device.secrets`), lists and revokes per-notebook
 [device API](device.md) permissions, granted folders and Shortcuts, and
 controls the experimental Share Sheet, Shortcuts script runner and
 Notebook Widgets toggles. Developer settings stay hidden until General's
 **Show Developer Settings** is on ([Developer settings](#developer-settings)).
+
+> [!NOTE]
+> **Unreleased.** Settings › Device › Secrets (adding, changing, revealing
+> behind device authentication, deleting, and cleaning up unused secrets)
+> is available only from a build of `main` (HEAD), not in the latest
+> release.
 
 #### Shared `ganymede.toml` settings
 
@@ -1140,19 +1147,19 @@ Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   answers carry over; if you edit the file outside the app, add it again to
   update it. As with Run Script on Device, it can't show a prompt, so a
   permissioned call works only if the notebook was allowed with Always;
-  location, maps, motion, contacts, reminders, calendar and vision are the
-  namespaces it has. The time limit is 20 seconds, and on iPhone and iPad a
-  run stops waiting early if the extension runs low on memory (as with the
-  time limit, JavaScriptCore has no public API to interrupt a tight loop on
-  its worker thread).
+  location, maps, motion, contacts, reminders, calendar, vision and secrets
+  are the namespaces it has. The time limit is 20 seconds, and on iPhone
+  and iPad a run stops waiting early if the extension runs low on memory
+  (as with the time limit, JavaScriptCore has no public API to interrupt a
+  tight loop on its worker thread).
 
   > [!NOTE]
-  > **Unreleased.** `device.calendar`, `device.maps` and `device.vision` in
-  > the share sheet, automatic copy refresh on save, path tracking across
-  > renames and moves, `UIImage`/`NSImage` encoding, size-checked temporary
-  > file loading, and the iOS low-memory guard are available only from a
-  > build of `main` (HEAD), not in the latest release (in the latest release,
-  > add a notebook again to update its copy).
+  > **Unreleased.** `device.calendar`, `device.maps`, `device.vision` and
+  > `device.secrets` in the share sheet, automatic copy refresh on save,
+  > path tracking across renames and moves, `UIImage`/`NSImage` encoding,
+  > size-checked temporary file loading, and the iOS low-memory guard are
+  > available only from a build of `main` (HEAD), not in the latest release
+  > (in the latest release, add a notebook again to update its copy).
 
 - **Notebook widgets** (home screen, iPhone/iPad lock screen, and desktop on
   Mac; experimental, off until Settings › Device › Notebook Widgets): a cell
@@ -1182,7 +1189,7 @@ Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   **Refresh in Background** (with your chosen interval) in Edit Widget. The
   widget extension runs that App Group copy in the headless `ScriptRunner`
   with a 10-second time limit and the same "Always only" permission ledger
-  rule as the share sheet (location, motion, contacts, reminders and
+  rule as the share sheet (location, motion, contacts, reminders, secrets and
   `device.widget.update`); add the notebook again in Settings to update its
   copy. The switch applies at once, including to notebooks already open:
   while it is off, `device.widget.update` fails `unavailable` and background

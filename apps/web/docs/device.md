@@ -16,8 +16,9 @@ the TypeScript package, the app's Swift side, the
 Today it covers device details, the clipboard (text and images), haptics,
 opening URLs, dialogs, share, Quick Look, file and photo pickers, saving
 files and photos, sounds, notifications, location, maps, motion, contacts,
-camera, reminders, calendar, Bluetooth LE, Vision (OCR and barcodes), persistent
-folders, widgets, Shortcuts, and host events (`device.on`).
+camera, reminders, calendar, Bluetooth LE, Vision (OCR and barcodes),
+persistent folders, widgets, Shortcuts, shared named secrets, and host
+events (`device.on`).
 
 > [!IMPORTANT]
 > **macOS and iOS only, for now.** Only Ganymede's Mac, iPad and iPhone
@@ -152,17 +153,9 @@ and interrupting the cell closes it with `cancelled`.
 
 > [!NOTE]
 > The table's "In the app" column says what the device package supports.
-> The apps don't register `device.secrets` yet, so there it answers
-> `unavailable` despite its "yes"; `device.widget` works once Settings ›
-> Device › Notebook Widgets is on, and answers `unavailable` until then
-> (see below); `device.output` works only in a run with no window,
-> such as Shortcuts' Run Script on Device.
->
-> The `device.secrets` rows describe the shared named secrets model (one
-> keychain item per name, granted per notebook and per name), whose
-> Swift bridge and Settings UI are still to come; the
-> [design note](https://github.com/tlockney/ganymede-ui/blob/main/packages/device/docs/secrets.md)
-> has the details.
+> `device.widget` works once Settings › Device › Notebook Widgets is on,
+> and answers `unavailable` until then (see below); `device.output` works
+> only in a run with no window, such as Shortcuts' Run Script on Device.
 
 <!-- device-table:start (generated: node scripts/device-table.mjs --write) -->
 
@@ -492,6 +485,64 @@ if (photo) {
   console.log(text, blocks.length, codes);
 }
 ```
+
+### Secrets
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`device.secrets` keeps named credentials (such as API tokens) in this
+device's keychain, never synced to iCloud. Secrets are shared by name
+across notebooks, with read and change access granted separately per
+notebook and per name:
+
+- **Names and values.** A name is 1 to 64 ASCII letters, digits, `.`, `_`
+  and `-`, matched without regard to case (`"GitHub"` and `"github"` are
+  one secret; the first-saved spelling is kept as the display label).
+  Values are strings up to 64 KiB as UTF-8.
+- **Reading (`device.secrets.get(name)`).** Asks for read access on first
+  use (**Allow Once**, **Always Allow**, **Don’t Allow**, or **Don’t
+  Allow Any Secrets**). When the name isn't saved yet and the call runs
+  in a window, the prompt also offers a secure field so you can enter and
+  save the credential directly into the keychain without putting it in
+  cell source or output.
+- **Replacing (`device.secrets.set(name, value)`).** Only replaces an
+  existing secret; calling `set` for a name that hasn't been saved fails
+  `failed` before prompting. Only you create names (in Settings › Device
+  or in `get`'s prompt). Change access is granted separately from read
+  access and its prompt names the other notebooks allowed to read that
+  secret; **Always Allow** lets a notebook rotate an OAuth token
+  unattended.
+- **Deleting (`device.secrets.delete(name)`).** Removes the keychain item
+  for every notebook. It always asks (**Allow Once** or **Don’t Allow**,
+  never kept), so it always fails `denied` in a headless run.
+- **Listing (`device.secrets.list()`).** Never prompts; returns sorted
+  names that currently exist and that this notebook has a kept read
+  **Always Allow** for.
+- **Declaring upfront.** A notebook can list `"secrets:<name>"` in
+  `metadata.ganymede.device` (for example `["secrets:github"]`) so the
+  app asks for read access when you open it; a bare `"secrets"` entry and
+  `device.secrets.requestAuthorization()` ask nothing.
+- **Settings › Device › Secrets.** Add, replace, or delete secrets,
+  review which notebooks have access and when each last read a secret,
+  revoke access per notebook, reveal a value behind device authentication
+  (Touch ID, Face ID, or passcode), and clean up secrets flagged
+  **Unused** (unread for 90 days, or no notebook allowed for 30 days).
+- **On-device only.** Remote kernels and browsers never receive
+  `device.secrets`. Headless runs (Shortcuts, the share sheet and widget
+  background refreshes) use only kept **Always Allow** grants.
+
+```ts
+const token = await device.secrets.get('github');
+if (!token) console.log("Add a secret named 'github' in Settings › Device");
+```
+
+Note two limits: printing a secret in a cell saves it into the notebook's
+`.ipynb` output like any other output; and as with the rest of the
+ledger, access is keyed by what the notebook page tells the bridge each
+kernel runs, so script in a trusted notebook's output could use another
+notebook's grants.
 
 ## Permissions and the ledger
 

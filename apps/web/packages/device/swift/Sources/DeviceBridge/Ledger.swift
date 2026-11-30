@@ -86,6 +86,46 @@ public struct UserDefaultsLedgerStore: LedgerStore {
     }
 }
 
+/// Context for a secret permission prompt (docs/secrets.md).
+public struct SecretPromptContext: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        /// Reading a secret; when `exists` is false in a window, the prompt
+        /// offers a secure field ("Enter it now") so the person can save it
+        /// without passing the value through cell source or output.
+        case read(exists: Bool)
+        /// Replacing an existing secret; `readers` lists other notebooks
+        /// currently allowed to read it.
+        case replace(readers: [String])
+        /// Deleting a secret; `readers` lists other notebooks currently
+        /// allowed to read it.
+        case delete(readers: [String])
+    }
+
+    /// The secret's display label (first-saved spelling, or the requested name when unsaved).
+    public let label: String
+    public let kind: Kind
+
+    public init(label: String, kind: Kind) {
+        self.label = label
+        self.kind = kind
+    }
+}
+
+/// What the person answered a secret prompt (docs/secrets.md).
+public struct SecretPromptOutcome: Equatable, Sendable {
+    public let answer: LedgerAnswer?
+    /// A value entered in the "Enter it now" secure field for an unsaved secret.
+    public let enteredValue: String?
+    /// Whether the person chose "Don't Allow Any Secrets" (a kept deny for `secrets`).
+    public let denyAllSecrets: Bool
+
+    public init(answer: LedgerAnswer?, enteredValue: String? = nil, denyAllSecrets: Bool = false) {
+        self.answer = answer
+        self.enteredValue = enteredValue
+        self.denyAllSecrets = denyAllSecrets
+    }
+}
+
 /// Shows the app's prompt. The app implements it: a sheet over the
 /// notebook naming it and the capability, with once, always and deny.
 @MainActor
@@ -93,9 +133,33 @@ public protocol LedgerPrompter: AnyObject {
     /// Ask whether `notebook` may use `capability`; call `answer` once,
     /// nil when dismissed. `id` names the prompt for `dismissPermission`.
     func askPermission(_ capability: String, notebook: String, id: Int, answer: @escaping @MainActor (LedgerAnswer?) -> Void)
+    /// Ask a secret prompt with its display label and extra context (whether
+    /// it exists for "Enter it now", or which other notebooks read it).
+    /// Implementations that do not override this fall back to `askPermission`.
+    func askSecretPermission(
+        _ capability: String,
+        notebook: String,
+        context: SecretPromptContext,
+        id: Int,
+        answer: @escaping @MainActor (SecretPromptOutcome) -> Void
+    )
     /// Close prompt `id` unanswered: every call waiting on it was cancelled.
     /// Its `answer` is then ignored.
     func dismissPermission(_ id: Int)
+}
+
+public extension LedgerPrompter {
+    func askSecretPermission(
+        _ capability: String,
+        notebook: String,
+        context: SecretPromptContext,
+        id: Int,
+        answer: @escaping @MainActor (SecretPromptOutcome) -> Void
+    ) {
+        askPermission(capability, notebook: notebook, id: id) { ledgerAnswer in
+            answer(SecretPromptOutcome(answer: ledgerAnswer))
+        }
+    }
 }
 
 /// The kept answers, and the notebook each kernel runs.
@@ -230,6 +294,17 @@ public final class PermissionLedger {
         store.save(rows)
     }
 
+    /// Forgets every kept `always` answer for `capability` across all
+    /// notebooks, leaving kept `deny` answers intact. Used when a shared
+    /// secret is deleted so re-adding the same name later never silently
+    /// re-grants access to previously allowed notebooks.
+    public func revokeAlways(capability: String) {
+        var rows = kept
+        let before = rows.count
+        rows.removeAll { $0.capability == capability && $0.answer == .always }
+        if rows.count != before { store.save(rows) }
+    }
+
     /// Kernel `owner` runs `notebook` (a path), or none.
     public func setNotebook(_ notebook: String?, for owner: Int) {
         notebooks[owner] = notebook
@@ -272,6 +347,15 @@ public final class PermissionLedger {
     }
 }
 
+/// Immutable prompt metadata captured once when a secret prompt opens, so
+/// concurrent waiters joining later share the opening prompt's file stamp
+/// (`seen`) and display spelling (`label`).
+struct SecretPromptResolution {
+    let id: Int
+    let seen: String?
+    let label: String
+}
+
 /// The app prompts showing, one per (notebook, capability), so calls that
 /// come while one is up wait on it.
 @MainActor
@@ -281,12 +365,19 @@ final class LedgerRequests {
         /// The notebook asked about; follows a rename while the prompt is up.
         var notebook: String
         let capability: String
-        var waiters: [(call: Int, done: @MainActor (LedgerAnswer?) -> Void)] = []
+        /// The file stamp captured when this prompt opened (never overwritten
+        /// by later waiters joining after an external file modification).
+        let seen: String?
+        /// The secret display label shown in this prompt (if any).
+        let label: String
+        var waiters: [(call: Int, done: @MainActor (SecretPromptOutcome, SecretPromptResolution) -> Void)] = []
 
-        init(id: Int, notebook: String, capability: String) {
+        init(id: Int, notebook: String, capability: String, seen: String? = nil, label: String = "") {
             self.id = id
             self.notebook = notebook
             self.capability = capability
+            self.seen = seen
+            self.label = label
         }
     }
 
@@ -303,18 +394,47 @@ final class LedgerRequests {
         done: @escaping @MainActor (LedgerAnswer?) -> Void
     ) {
         if let prompt = prompts.values.first(where: { $0.notebook == notebook && $0.capability == capability }) {
-            prompt.waiters.append((call, done))
+            prompt.waiters.append((call, { outcome, _ in done(outcome.answer) }))
             return
         }
         let prompt = Prompt(id: nextID, notebook: notebook, capability: capability)
         nextID += 1
-        prompt.waiters.append((call, done))
+        prompt.waiters.append((call, { outcome, _ in done(outcome.answer) }))
         prompts[prompt.id] = prompt
         prompter.askPermission(capability, notebook: notebook, id: prompt.id) { [weak self, weak prompt] answer in
             guard let self, let prompt, self.prompts[prompt.id] === prompt else { return }
             self.prompts[prompt.id] = nil
             if let answer { record(answer, prompt.notebook) }
-            for waiter in prompt.waiters { waiter.done(answer) }
+            let outcome = SecretPromptOutcome(answer: answer)
+            let resolution = SecretPromptResolution(id: prompt.id, seen: prompt.seen, label: prompt.label)
+            for waiter in prompt.waiters { waiter.done(outcome, resolution) }
+        }
+    }
+
+    /// Asks a secret prompt through `prompter`, or joins the prompt already up
+    /// for `(notebook, capability)`; `record` runs once under the prompt's
+    /// current notebook before waiters receive the `SecretPromptOutcome` and
+    /// the opening prompt's `SecretPromptResolution` (`id`, original `seen`
+    /// file stamp, and display `label`).
+    func askSecret(
+        _ capability: String, notebook: String, context: SecretPromptContext, seen: String?, call: Int, prompter: LedgerPrompter,
+        record: @escaping @MainActor (_ outcome: SecretPromptOutcome, _ notebook: String) -> Void,
+        done: @escaping @MainActor (SecretPromptOutcome, SecretPromptResolution) -> Void
+    ) {
+        if let prompt = prompts.values.first(where: { $0.notebook == notebook && $0.capability == capability }) {
+            prompt.waiters.append((call, done))
+            return
+        }
+        let prompt = Prompt(id: nextID, notebook: notebook, capability: capability, seen: seen, label: context.label)
+        nextID += 1
+        prompt.waiters.append((call, done))
+        prompts[prompt.id] = prompt
+        prompter.askSecretPermission(capability, notebook: notebook, context: context, id: prompt.id) { [weak self, weak prompt] outcome in
+            guard let self, let prompt, self.prompts[prompt.id] === prompt else { return }
+            self.prompts[prompt.id] = nil
+            record(outcome, prompt.notebook)
+            let resolution = SecretPromptResolution(id: prompt.id, seen: prompt.seen, label: prompt.label)
+            for waiter in prompt.waiters { waiter.done(outcome, resolution) }
         }
     }
 
