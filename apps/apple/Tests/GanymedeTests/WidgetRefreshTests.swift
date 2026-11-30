@@ -5,6 +5,11 @@ import XCTest
 // path normalization, and deleted/renamed notebook cleanup (#494).
 @MainActor
 final class WidgetRefreshTests: XCTestCase {
+    /// Generous `ScriptRunner` time limit for non-timeout tests so cold
+    /// JavaScriptCore startup under iOS Simulator CI CPU spikes does not
+    /// trip the 10-second production `WidgetRefresher.timeLimit` (#1045).
+    private static let testTimeLimit: TimeInterval = 30
+
     private var folder: URL!
 
     override func setUpWithError() throws {
@@ -564,6 +569,7 @@ final class WidgetRefreshTests: XCTestCase {
             notebooks: copies,
             ledgerStore: MemoryLedgerStore(),
             now: fixedNow,
+            timeLimit: Self.testTimeLimit,
             widgetReloader: { timelineReloads += 1 },
             engine: { bundled }
         )
@@ -639,6 +645,7 @@ final class WidgetRefreshTests: XCTestCase {
             interval: .hourly,
             notebooks: copies,
             ledgerStore: ledgerStore,
+            timeLimit: Self.testTimeLimit,
             engine: { bundled }
         )
         XCTAssertTrue(outcome.ranBackgroundRefresh)
@@ -691,10 +698,12 @@ final class WidgetRefreshTests: XCTestCase {
             interval: .hourly,
             notebooks: copies,
             ledgerStore: MemoryLedgerStore(),
+            timeLimit: Self.testTimeLimit,
             engine: { bundled }
         )
         XCTAssertTrue(corrupt.ranBackgroundRefresh)
-        XCTAssertNotNil(corrupt.refreshError)
+        let corruptError = try XCTUnwrap(corrupt.refreshError)
+        XCTAssertFalse(corruptError.contains("took longer than"), "corrupt notebook should fail parsing, not time out: \(corruptError)")
         if case let .shown(w) = corrupt.state { XCTAssertEqual(w.content.title, "Cached") } else { XCTFail("cached") }
 
         // Master switch toggled off during async run: resolves to `.off` and `.never`.
@@ -738,11 +747,13 @@ final class WidgetRefreshTests: XCTestCase {
             notebooks: copies,
             ledgerStore: MemoryLedgerStore(),
             now: fixedNow,
+            timeLimit: Self.testTimeLimit,
             engine: { bundled }
         )
 
         XCTAssertTrue(outcome.ranBackgroundRefresh)
-        XCTAssertNotNil(outcome.refreshError, "permissioned call without Always grant must fail headless")
+        let error = try XCTUnwrap(outcome.refreshError, "permissioned call without Always grant must fail headless")
+        XCTAssertFalse(error.contains("took longer than"), "expected headless permission denial, not timeout: \(error)")
         XCTAssertEqual(outcome.policy, .after(fixedNow.addingTimeInterval(3600)))
         guard case let .shown(widget) = outcome.state else {
             return XCTFail("cached widget must remain shown after a failed refresh")
@@ -760,7 +771,7 @@ final class WidgetRefreshTests: XCTestCase {
         try publish(store, notebook: nbPath, kind: "slow", title: "Cached")
         _ = try copies.add(nb)
 
-        XCTAssertLessThanOrEqual(WidgetRefresher.timeLimit, 10)
+        XCTAssertEqual(WidgetRefresher.timeLimit, 10, "production widget refresh timeLimit must stay at 10 seconds")
         let bundled = try engine()
         let outcome = await WidgetRefresher.resolveTimeline(
             defaults: defaults,
@@ -824,10 +835,12 @@ final class WidgetRefreshTests: XCTestCase {
             notebooks: copies,
             ledgerStore: ledgerStore,
             secrets: sharedSecrets,
+            timeLimit: Self.testTimeLimit,
             engine: { bundled }
         )
         XCTAssertTrue(denied.ranBackgroundRefresh)
-        XCTAssertNotNil(denied.refreshError)
+        let deniedError = try XCTUnwrap(denied.refreshError, "secret read without Always grant must fail headless")
+        XCTAssertFalse(deniedError.contains("took longer than"), "expected headless secret denial, not timeout: \(deniedError)")
         XCTAssertEqual(secretStore.readCalls, 0)
         guard case let .shown(cached) = denied.state else {
             return XCTFail("cached widget must remain shown when secret is denied headless")
@@ -844,6 +857,7 @@ final class WidgetRefreshTests: XCTestCase {
             notebooks: copies,
             ledgerStore: ledgerStore,
             secrets: sharedSecrets,
+            timeLimit: Self.testTimeLimit,
             engine: { bundled }
         )
         XCTAssertTrue(allowed.ranBackgroundRefresh)
