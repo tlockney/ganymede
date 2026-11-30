@@ -54,10 +54,12 @@ enum AppGroup {
 
     /// The keychain access group shared by the app and its extensions
     /// (docs/secrets.md), or nil in unsigned/test builds with no team.
-    /// On iOS this is `$(AppIdentifierPrefix)ganymede.device` (from
-    /// `keychain-access-groups`); on macOS it reuses the team-prefixed App
-    /// Group (`<TeamID>.com.ganymede-server.Ganymede`), which Developer ID
-    /// builds can carry without an embedded provisioning profile.
+    /// On iOS this is `$(AppIdentifierPrefix)ganymede.device` (explicitly
+    /// targeted via `kSecAttrAccessGroup`; the main iOS app lists its own
+    /// bundle identifier first in `keychain-access-groups` so app-private
+    /// `Keychain` items stay isolated from extensions, #1041). On macOS it
+    /// reuses the team-prefixed App Group (`<TeamID>.com.ganymede-server.Ganymede`),
+    /// which Developer ID builds can carry without an embedded provisioning profile.
     static var keychainAccessGroup: String? {
         #if os(macOS)
         return id

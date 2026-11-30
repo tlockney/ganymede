@@ -2,8 +2,12 @@ import Foundation
 import os
 import Security
 
-/// One generic-password item per key in the app's keychain: where remote
-/// servers' tokens are kept, rather than in UserDefaults.
+/// One generic-password item per key in the app's private keychain: where
+/// remote servers' tokens, SSH keys, the MCP token, and Agent API keys are
+/// kept, rather than in UserDefaults. Queries intentionally omit
+/// `kSecAttrAccessGroup` so on iOS items default to the first entry of
+/// `keychain-access-groups` (`$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`),
+/// staying isolated from app extensions that only share `ganymede.device` (#1041).
 enum Keychain {
     private static let service = "com.ganymede-server.Ganymede"
     private static let log = Logger(subsystem: service, category: "keychain")

@@ -146,17 +146,46 @@ xcodebuild archive -project "$apple/Ganymede.xcodeproj" -scheme Ganymede-iOS \
 # Symbols for crash reports (#318).
 "$apple/scripts/sentry-dsyms.sh" "$archive"
 
-plist="$archive/Products/Applications/Ganymede.app/Info.plist"
+app="$archive/Products/Applications/Ganymede.app"
+plist="$app/Info.plist"
 shown=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
 [[ "$shown" == "$VERSION" ]] || fail "CFBundleShortVersionString is $shown, not $VERSION"
 # actool records an iOS app icon under CFBundleIcons, not the top-level
 # CFBundleIconName a Mac app has.
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist" > /dev/null ||
   fail "the app has no icon (CFBundleIcons), which App Store Connect rejects"
-[[ -d "$archive/Products/Applications/Ganymede.app/PlugIns/GanymedeShare.appex" ]] ||
+[[ -d "$app/PlugIns/GanymedeShare.appex" ]] ||
   fail "the share extension isn't in the app (#449)"
-[[ -d "$archive/Products/Applications/Ganymede.app/PlugIns/GanymedeWidgets.appex" ]] ||
+[[ -d "$app/PlugIns/GanymedeWidgets.appex" ]] ||
   fail "the notebook widget isn't in the app (#436)"
+
+# App-private Keychain items omitting kSecAttrAccessGroup write to
+# keychain-access-groups:0, so the app's own application-identifier must come
+# first before the shared ganymede.device group (#1041).
+app_entitlements="$work/app-entitlements.plist"
+codesign -d --entitlements - --xml "$app" > "$app_entitlements" 2> /dev/null ||
+  fail "couldn't read entitlements from $app"
+app_id=$(/usr/libexec/PlistBuddy -c 'Print :application-identifier' "$app_entitlements" 2> /dev/null || true)
+[[ "$app_id" == *".$bundle_id" ]] ||
+  fail "application-identifier is '$app_id', expected *.$bundle_id"
+app_prefix=${app_id%"$bundle_id"}
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$app_entitlements" 2> /dev/null || true)" == "$app_id" ]] ||
+  fail "keychain-access-groups:0 is not $app_id (#1041)"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$app_entitlements" 2> /dev/null || true)" == "${app_prefix}ganymede.device" ]] ||
+  fail "keychain-access-groups:1 is not ${app_prefix}ganymede.device (#1041)"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :GanymedeKeychainGroup' "$plist" 2> /dev/null || true)" == "${app_prefix}ganymede.device" ]] ||
+  fail "GanymedeKeychainGroup is not ${app_prefix}ganymede.device (#1041)"
+for ext in GanymedeShare GanymedeWidgets; do
+  ext_entitlements="$work/$ext-entitlements.plist"
+  codesign -d --entitlements - --xml "$app/PlugIns/$ext.appex" > "$ext_entitlements" 2> /dev/null ||
+    fail "couldn't read entitlements from $ext.appex"
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$ext_entitlements" 2> /dev/null || true)" == "${app_prefix}ganymede.device" ]] ||
+    fail "$ext.appex keychain-access-groups:0 is not ${app_prefix}ganymede.device (#1041)"
+  if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups' "$ext_entitlements" 2> /dev/null |
+    grep -qxE "[[:space:]]*${app_id//./\\.}"; then
+    fail "$ext.appex must not include the app's private keychain group $app_id (#1041)"
+  fi
+done
 
 # Export re-signs for App Store distribution. With destination `upload`
 # it also sends the build to App Store Connect, which processes it for

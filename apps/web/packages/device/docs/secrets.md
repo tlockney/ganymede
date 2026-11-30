@@ -146,7 +146,10 @@ One generic password per name:
   applies; it needs a signed app.
 - `kSecAttrAccessGroup` `<team>.ganymede.device`, shared with the app's
   extensions ([phase-4.md](phase-4.md), part 2), with
-  `keychain-access-groups` on the app and each extension.
+  `keychain-access-groups` on the app and each extension (the iOS app
+  lists `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)` first so
+  app-private `Keychain` items omitting `kSecAttrAccessGroup` stay
+  isolated from extensions).
 
 `KeychainSecretStore` changes in two ways: the account is the
 lowercase name, and the store takes a label when it creates an item.

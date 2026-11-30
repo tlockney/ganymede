@@ -611,7 +611,12 @@ targets:
         # Shared with the share extension (#449), registered for the team.
         com.apple.security.application-groups:
           - group.com.ganymede-server.Ganymede
+        # List the app's own bundle identifier first so app-private Keychain
+        # items that omit kSecAttrAccessGroup (SSH keys, remote tokens, MCP
+        # token, Agent API keys) stay isolated from app extensions (#1041).
+        # device.secrets explicitly targets ganymede.device via GanymedeKeychainGroup.
         keychain-access-groups:
+          - $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
           - $(AppIdentifierPrefix)ganymede.device
     settings:
       base:

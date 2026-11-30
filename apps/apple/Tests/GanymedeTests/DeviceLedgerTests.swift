@@ -242,6 +242,82 @@ final class DeviceLedgerTests: XCTestCase {
     }
     #endif
 
+    /// #1041: On iOS, `Ganymede-iOS` must list its own bundle identifier before
+    /// `ganymede.device` in `keychain-access-groups` so app-private `Keychain.set`
+    /// items omitting `kSecAttrAccessGroup` stay isolated from app extensions,
+    /// while `device.secrets` explicitly targets `GanymedeKeychainGroup`.
+    func testKeychainAccessGroupsIsolateAppPrivateItems() throws {
+        let build = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // GanymedeTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // apple
+            .appendingPathComponent("build")
+
+        func loadPlist(_ name: String) throws -> [String: Any] {
+            let data = try Data(contentsOf: build.appendingPathComponent(name))
+            return try XCTUnwrap(
+                PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                name
+            )
+        }
+
+        let appPrivateGroup = "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)"
+        let sharedDeviceGroup = "$(AppIdentifierPrefix)ganymede.device"
+
+        // Main iOS app: app-private bundle identifier must be index 0 (the default
+        // write group when kSecAttrAccessGroup is omitted), before the shared group.
+        let iosEntitlements = try loadPlist("Ganymede-iOS.entitlements")
+        let iosGroups = try XCTUnwrap(
+            iosEntitlements["keychain-access-groups"] as? [String],
+            "Ganymede-iOS.entitlements missing keychain-access-groups"
+        )
+        XCTAssertEqual(
+            iosGroups,
+            [appPrivateGroup, sharedDeviceGroup],
+            "Ganymede-iOS must list $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER) first before $(AppIdentifierPrefix)ganymede.device"
+        )
+
+        // iOS extensions: must only share ganymede.device, never the main app's private group.
+        for file in ["GanymedeShare-iOS.entitlements", "GanymedeWidgets-iOS.entitlements"] {
+            let entitlements = try loadPlist(file)
+            let groups = try XCTUnwrap(
+                entitlements["keychain-access-groups"] as? [String],
+                "\(file) missing keychain-access-groups"
+            )
+            XCTAssertEqual(groups, [sharedDeviceGroup], "\(file) should only list the shared device secrets group")
+            XCTAssertFalse(groups.contains(appPrivateGroup), "\(file) must not share the main app's private group")
+            XCTAssertFalse(
+                groups.contains { $0.hasSuffix(".com.ganymede-server.Ganymede") },
+                "\(file) must not reference the main app's bundle identifier"
+            )
+        }
+
+        // All three iOS Info.plists must explicitly target the shared group for device.secrets.
+        for file in ["Info-iOS.plist", "Info-Share-iOS.plist", "Info-Widgets-iOS.plist"] {
+            let info = try loadPlist(file)
+            XCTAssertEqual(
+                info["GanymedeKeychainGroup"] as? String,
+                sharedDeviceGroup,
+                "\(file) must set GanymedeKeychainGroup to \(sharedDeviceGroup)"
+            )
+        }
+
+        // macOS Developer ID builds ship without a provisioning profile and must not
+        // declare keychain-access-groups (they reuse com.apple.security.application-groups).
+        let macEntitlements = try loadPlist("Ganymede.entitlements")
+        XCTAssertNil(
+            macEntitlements["keychain-access-groups"],
+            "Ganymede.entitlements (macOS Developer ID) must not declare keychain-access-groups"
+        )
+        let macAppGroups = try XCTUnwrap(
+            macEntitlements["com.apple.security.application-groups"] as? [String],
+            "Ganymede.entitlements missing com.apple.security.application-groups"
+        )
+        let macInfo = try loadPlist("Info.plist")
+        let macInfoGroup = try XCTUnwrap(macInfo["GanymedeAppGroup"] as? String, "Info.plist missing GanymedeAppGroup")
+        XCTAssertEqual(macAppGroups, [macInfoGroup])
+    }
+
     // MARK: Shared named secrets prompts & Settings (docs/secrets.md)
 
     func testSecretPromptsTitlesMessagesAndOptions() {
