@@ -62,8 +62,14 @@ struct SettingsScreen: View {
                 }
             }
             ShowDeveloperSettingsSection()
-            // The website and docs, in Safari (#409).
+            // The bundled offline API reference (#423) and online docs (#409).
             Section("Help") {
+                NavigationLink {
+                    APIReferenceScreen(done: done)
+                } label: {
+                    Label(APIReferenceResources.title, systemImage: "books.vertical")
+                }
+                .accessibilityIdentifier("settings-api-reference")
                 ForEach(HelpLink.allCases, id: \.self) { link in
                     Link(destination: link.url) {
                         Label(link.title, systemImage: link.systemImage)

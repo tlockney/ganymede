@@ -17,8 +17,24 @@ extension FocusedValues {
     @Entry var iPadPlace: Place?
     /// The iPad's scene's current server folder, for File › New Notebook (#827).
     @Entry var iPadServerFolder: String?
+    /// Opens the offline cell API reference sheet in the focused iOS scene (#423).
+    var showAPIReference: APIReferenceAction? {
+        get { self[APIReferenceActionKey.self] }
+        set { self[APIReferenceActionKey.self] = newValue }
+    }
     #endif
 }
+
+#if os(iOS)
+/// Focused scene action for Help › API Reference in the iPadOS menu bar (#423).
+struct APIReferenceAction {
+    var open: () -> Void
+}
+
+private struct APIReferenceActionKey: FocusedValueKey {
+    typealias Value = APIReferenceAction
+}
+#endif
 
 #if os(macOS)
 /// The front window's place and its folder as its own server knows it (a

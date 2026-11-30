@@ -82,6 +82,7 @@ struct GanymedeApp: App {
                 }
             }
             CommandGroup(replacing: .help) {
+                APIReferenceCommand()
                 Button("Keyboard Shortcuts") {
                     SettingsOpener.show(.shortcuts)
                 }
@@ -89,6 +90,17 @@ struct GanymedeApp: App {
                 HelpLinkCommands()
             }
         }
+        // Offline cell API reference (#423): single auxiliary window opened
+        // from Help › API Reference. Placed before the final WindowGroup so
+        // its `.saveItem` commands stay authoritative (#622).
+        Window(APIReferenceResources.title, id: APIReferenceResources.windowID) {
+            APIReferenceWindow()
+                .settingsOpener()
+                .appTheme()
+                .uitestEnvironment()
+        }
+        .defaultSize(width: 960, height: 720)
+        .handlesExternalEvents(matching: [])
         // Terminals and text files open as tabs of the front window (#247).
         WindowGroup("Terminal", for: TerminalRequest.self) { $request in
             TerminalWindow(target: request?.target ?? .local(folder: nil), handoff: request?.id)
@@ -157,12 +169,14 @@ struct GanymedeApp: App {
         WindowGroup("Terminal", for: TerminalRequest.self) { $request in
             TerminalScene(request: request)
                 .environment(model)
+                .apiReferencePresenter()
                 .appTheme()
                 .uitestEnvironment()
         }
         .handlesExternalEvents(matching: [])
         WindowGroup("Editor", for: EditorRequest.self) { $request in
             EditorScene(request: request)
+                .apiReferencePresenter()
                 .appTheme()
                 .uitestEnvironment()
         }

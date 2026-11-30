@@ -158,6 +158,7 @@ shown=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
   fail "the share extension isn't in the app (#449)"
 [[ -d "$app/PlugIns/GanymedeWidgets.appex" ]] ||
   fail "the notebook widget isn't in the app (#436)"
+"$apple/scripts/check-app-bundle.sh" "$archive/Products/Applications/Ganymede.app"
 
 # App-private Keychain items omitting kSecAttrAccessGroup write to
 # keychain-access-groups:0, so the app's own application-identifier must come

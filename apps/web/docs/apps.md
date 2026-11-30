@@ -208,8 +208,15 @@ Settings > Remotes.
 - View > Command Palette… (⇧⌘P) finds and runs the notebook, cell and
   kernel commands by name. [Keyboard shortcuts](shortcuts.md) lists the
   rest.
-- Help > Ganymede Website, Ganymede Documentation and Apps Guide open
-  ganymede-server.com, its docs and this page in the browser.
+- Help > API Reference opens the bundled cell API reference (for `device`, and
+  for `jupyter` and widgets once their packages include the generated docs) in
+  a dedicated window, completely offline and synced with your chosen theme and
+  appearance. Help > Ganymede Website, Ganymede Documentation and Apps Guide
+  open ganymede-server.com, its docs and this page in the browser.
+
+  > [!NOTE]
+  > **Unreleased.** Help > API Reference (bundled offline cell API reference)
+  > is available only from a build of `main` (HEAD), not in the latest release.
 
 ### Kernels
 
@@ -1196,8 +1203,17 @@ Notebook`, `Run Notebook`, `Run Notebook with Parameters`, `Run Cell`,
   as on the Mac. With a keyboard, ⌘+, ⌘− and ⌘0 change the size. On a touch
   screen a cell being edited stays at 16 points or more, so iOS doesn't
   zoom the page.
-- **Help**: Settings > Help, and the iPad menu bar's Help menu,
-  open ganymede-server.com, its docs and this page in Safari.
+- **Help**: Settings > Help > API Reference, and Help > API Reference in the
+  iPad menu bar, open the bundled cell API reference in-app, offline and synced
+  with your chosen theme and appearance. The other links under Settings > Help
+  and the iPad Help menu open ganymede-server.com, its docs and this page in
+  Safari.
+
+  > [!NOTE]
+  > **Unreleased.** Settings > Help > API Reference and the iPad menu bar's
+  > Help > API Reference are available only from a build of `main` (HEAD), not
+  > in the latest release.
+
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app
   generates or imports (Settings > SSH key; copy the public key into

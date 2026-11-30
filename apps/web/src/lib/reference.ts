@@ -15,6 +15,16 @@ import {
 } from '@jupyterlab/codemirror';
 import { createMarkdownParser } from '@jupyterlab/markedparser-extension';
 import { highlightTree } from '@lezer/highlight';
+import {
+  DEFAULT_THEME_ID,
+  PAGE_TOKEN_CSS_VARS,
+  THEME_STORAGE_KEY as APP_THEME_STORAGE_KEY,
+  catalogTheme,
+  normalizeThemeSetting,
+  resolveColorScheme,
+  themePageVariables,
+  type ThemeSetting,
+} from './app-theme';
 
 export interface ReferencePage {
   readonly id: string;
@@ -563,10 +573,22 @@ function readStoredTheme(win: Window): string | null {
   }
 }
 
+function readStoredAppTheme(win: Window): ThemeSetting | null {
+  try {
+    const raw = win.localStorage.getItem(APP_THEME_STORAGE_KEY);
+    if (!raw) return null;
+    return normalizeThemeSetting(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Keeps the reference page's JupyterLab and Ganymede theme variables in sync
- * with `?theme=`, `localStorage['ganymede-theme']`, `ganymede-theme` events,
- * and `prefers-color-scheme`.
+ * with the Apple app's `window.ganymedeTheme` / `window.ganymedeSetTheme` bridge
+ * (#856), browser `localStorage['ganymede-ui:theme']`, `?theme=`,
+ * `localStorage['ganymede-theme']`, `ganymede-theme` events, and
+ * `prefers-color-scheme`.
  */
 export function installReferenceTheme(
   doc: Document,
@@ -580,27 +602,77 @@ export function installReferenceTheme(
   doc.head.prepend(style);
 
   let eventOverride: ThemeChoice | null = null;
+  const previousSetTheme = win.ganymedeSetTheme;
 
   const apply = () => {
     const prefersDark = mq?.matches ?? false;
-    const { resolved } =
-      eventOverride !== null
-        ? {
-            resolved: (eventOverride === 'auto'
-              ? prefersDark
-                ? 'dark'
-                : 'light'
-              : eventOverride) as ResolvedTheme,
-          }
-        : resolveReferenceTheme({
-            search: win.location.search,
-            stored: readStoredTheme(win),
-            prefersDark,
-          });
+    const appTheme =
+      win.ganymedeTheme !== undefined ? normalizeThemeSetting(win.ganymedeTheme) : null;
+    const storedAppTheme = appTheme === null ? readStoredAppTheme(win) : null;
 
+    let resolved: ResolvedTheme;
+    let followsSystem: boolean;
+    if (eventOverride !== null) {
+      resolved = eventOverride === 'auto' ? (prefersDark ? 'dark' : 'light') : eventOverride;
+      followsSystem = eventOverride === 'auto';
+    } else if (appTheme !== null) {
+      resolved = resolveColorScheme(appTheme.appearance, prefersDark);
+      followsSystem = appTheme.appearance === 'system';
+    } else {
+      const fromQuery = win.location.search
+        ? parseThemeValue(new URLSearchParams(win.location.search).get('theme'))
+        : null;
+      const fromLegacyStorage = parseThemeValue(readStoredTheme(win));
+      if (fromQuery !== null || fromLegacyStorage !== null) {
+        const legacy = resolveReferenceTheme({
+          search: win.location.search,
+          stored: readStoredTheme(win),
+          prefersDark,
+        });
+        resolved = legacy.resolved;
+        followsSystem = legacy.choice === 'auto';
+      } else if (storedAppTheme !== null) {
+        resolved = resolveColorScheme(storedAppTheme.appearance, prefersDark);
+        followsSystem = storedAppTheme.appearance === 'system';
+      } else {
+        resolved = prefersDark ? 'dark' : 'light';
+        followsSystem = true;
+      }
+    }
+
+    const themeId = appTheme?.theme ?? storedAppTheme?.theme ?? DEFAULT_THEME_ID;
+    const root = doc.documentElement;
     style.textContent = resolved === 'dark' ? stylesheets.dark : stylesheets.light;
-    doc.documentElement.dataset.theme = resolved;
-    doc.documentElement.style.colorScheme = resolved;
+    root.dataset.theme = resolved;
+    root.dataset.scheme = resolved;
+    root.dataset.appTheme = themeId;
+    root.style.colorScheme = resolved;
+
+    const vars = themePageVariables(themeId, resolved);
+    for (const [cssVar, val] of Object.entries(vars)) {
+      root.style.setProperty(cssVar, val);
+    }
+    if (vars['--editor-number']) {
+      root.style.setProperty('--jp-mirror-editor-number-color', vars['--editor-number']);
+    }
+
+    const entry = catalogTheme(themeId);
+    if (entry) {
+      const resolvedBg = entry[resolved].page.windowBg;
+      for (const meta of Array.from(
+        doc.head.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'),
+      )) {
+        const media = meta.getAttribute('media') ?? '';
+        if (followsSystem) {
+          if (media.includes('dark')) meta.content = entry.dark.page.windowBg;
+          else if (media.includes('light')) meta.content = entry.light.page.windowBg;
+          else meta.content = resolvedBg;
+        } else {
+          meta.content = resolvedBg;
+        }
+      }
+    }
+
     doc.body.dataset.jpThemeLight = String(resolved === 'light');
     doc.body.dataset.jpThemeName = resolved === 'dark' ? 'JupyterLab Dark' : 'JupyterLab Light';
   };
@@ -615,10 +687,20 @@ export function installReferenceTheme(
     }
   };
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === THEME_STORAGE_KEY) {
+    if (
+      event.key === null ||
+      event.key === THEME_STORAGE_KEY ||
+      event.key === APP_THEME_STORAGE_KEY
+    ) {
       eventOverride = null;
       apply();
     }
+  };
+
+  win.ganymedeSetTheme = value => {
+    win.ganymedeTheme = value;
+    eventOverride = null;
+    apply();
   };
 
   apply();
@@ -631,6 +713,15 @@ export function installReferenceTheme(
       mq?.removeEventListener('change', onSchemeChange);
       win.removeEventListener('ganymede-theme', onThemeEvent);
       win.removeEventListener('storage', onStorage);
+      if (previousSetTheme === undefined) delete win.ganymedeSetTheme;
+      else win.ganymedeSetTheme = previousSetTheme;
+      const root = doc.documentElement;
+      delete root.dataset.appTheme;
+      delete root.dataset.scheme;
+      for (const [, cssVar] of PAGE_TOKEN_CSS_VARS) {
+        root.style.removeProperty(cssVar);
+      }
+      root.style.removeProperty('--jp-mirror-editor-number-color');
       style.remove();
     },
   };

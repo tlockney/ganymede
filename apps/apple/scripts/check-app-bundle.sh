@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Checks what the Mac app bundle must carry, whatever its configuration:
-# ci.yml runs it on the Debug build its tests ran, and release-app.sh on
-# the archived Release build before re-signing and notarizing it
-# (main-build.yml and release.yml, #549). PlistBuddy's own errors stay
-# on stderr, so a failure says whether the file or the key is missing.
+# Checks what the Mac or iOS app bundle must carry, whatever its configuration:
+# ci.yml runs it on the Debug macOS and iOS Simulator builds its tests ran,
+# release-app.sh on the archived Mac Release build before re-signing and
+# notarizing it (main-build.yml and release.yml, #549), and release-ios.sh on
+# the archived iOS Release build before export (#423). PlistBuddy's own errors
+# stay on stderr, so a failure says whether the file or the key is missing.
 #
 #   apple/scripts/check-app-bundle.sh path/to/Ganymede.app
 set -euo pipefail
@@ -14,6 +15,31 @@ fail() {
 }
 [[ -d "$app" ]] || fail "no app bundle"
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" || true; }
+
+if [[ ! -d "$app/Contents" && -f "$app/Info.plist" ]]; then
+  # Flat iOS/iPadOS app bundle (Ganymede-iOS).
+  # Bundled web UI and offline cell API reference (#423).
+  [[ -f "$app/web/index.html" ]] || fail "web/index.html is missing"
+  [[ -f "$app/web/reference.html" ]] || fail "web/reference.html is missing"
+  # Share extension (#449) and notebook widget extension (#436).
+  plugins=$app/PlugIns
+  for ext in GanymedeShare:com.apple.share-services GanymedeWidgets:com.apple.widgetkit-extension; do
+    name=${ext%%:*}
+    point=${ext#*:}
+    [[ "$(plist "$plugins/$name.appex/Info.plist" NSExtension:NSExtensionPointIdentifier)" == "$point" ]] ||
+      fail "$name.appex is missing or isn't a $point extension"
+  done
+  [[ -f "$plugins/GanymedeWidgets.appex/runner/engine.js" ]] ||
+    fail "GanymedeWidgets.appex has no runner/engine.js"
+  echo "iOS app bundle checks passed: $app"
+  exit 0
+fi
+
+# Bundled web UI and offline cell API reference (#423).
+[[ -f "$app/Contents/Resources/web/index.html" ]] ||
+  fail "Contents/Resources/web/index.html is missing"
+[[ -f "$app/Contents/Resources/web/reference.html" ]] ||
+  fail "Contents/Resources/web/reference.html is missing"
 
 # Finder can open notebooks with it (#130).
 [[ "$(plist "$app/Contents/Info.plist" UTImportedTypeDeclarations:0:UTTypeIdentifier)" == org.jupyter.ipynb ]] ||

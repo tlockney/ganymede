@@ -1611,8 +1611,25 @@ struct IPadCommands: Commands {
             IPadPageButton("Restart & Run All", "restart-run-all") { $0.editsCells }
             IPadPageButton("Shut Down Other Kernels", "shutdown-others") { !$0.otherSessions.isEmpty }
         }
-        // The iPadOS 26 menu bar's Help menu (#409).
-        CommandGroup(replacing: .help) { HelpLinkCommands() }
+        // The iPadOS 26 menu bar's Help menu (#409, #423).
+        CommandGroup(replacing: .help) {
+            IPadAPIReferenceButton()
+            Divider()
+            HelpLinkCommands()
+        }
+    }
+}
+
+/// Help › API Reference (#423): opens the offline cell API reference in-app
+/// in the focused iPad scene.
+private struct IPadAPIReferenceButton: View {
+    @FocusedValue(\.showAPIReference) private var showAPIReference
+
+    var body: some View {
+        Button(APIReferenceResources.title) {
+            showAPIReference?.open()
+        }
+        .disabled(showAPIReference == nil)
     }
 }
 

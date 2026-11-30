@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorLanguageRegistry } from '@jupyterlab/codemirror';
 import bundledPages from 'virtual:reference-docs';
+import { catalogTheme, THEME_STORAGE_KEY as APP_THEME_STORAGE_KEY } from './app-theme';
 import {
   classifyReferenceHref,
   extractMarkdownHeadings,
@@ -322,6 +323,175 @@ describe('theme resolution and live sync', () => {
     window.dispatchEvent(new CustomEvent('ganymede-theme', { detail: 'light' }));
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(document.body.dataset.jpThemeLight).toBe('true');
+  });
+
+  it('syncs curated themes and appearance overrides via window.ganymedeTheme and window.ganymedeSetTheme', () => {
+    let matches = false;
+    const listeners = new Set<() => void>();
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      media =>
+        ({
+          media,
+          get matches() {
+            return matches;
+          },
+          addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+          removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+          addListener() {},
+          removeListener() {},
+          dispatchEvent: () => true,
+          onchange: null,
+        }) as unknown as MediaQueryList,
+    );
+
+    window.ganymedeTheme = { theme: 'nord', appearance: 'dark' };
+    cleanups.push(() => {
+      delete window.ganymedeTheme;
+    });
+
+    const handle = installReferenceTheme(document, window, {
+      light: ':root { --jp-test: light; }',
+      dark: ':root { --jp-test: dark; }',
+    });
+    cleanups.push(() => handle.dispose());
+
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.scheme).toBe('dark');
+    expect(document.documentElement.dataset.appTheme).toBe('nord');
+    expect(document.body.dataset.jpThemeName).toBe('JupyterLab Dark');
+    expect(document.documentElement.style.getPropertyValue('--window-bg')).toBe(
+      catalogTheme('nord')!.dark.page.windowBg,
+    );
+
+    // Live switch to Solarized Light from the Apple app bridge.
+    window.ganymedeSetTheme?.({ theme: 'solarized', appearance: 'light' });
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(document.documentElement.dataset.appTheme).toBe('solarized');
+    expect(document.body.dataset.jpThemeLight).toBe('true');
+    expect(document.documentElement.style.getPropertyValue('--window-bg')).toBe(
+      catalogTheme('solarized')!.light.page.windowBg,
+    );
+
+    // Switch appearance back to System and toggle prefers-color-scheme.
+    window.ganymedeSetTheme?.({ theme: 'tahoe', appearance: 'system' });
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(document.documentElement.dataset.appTheme).toBe('tahoe');
+    matches = true;
+    for (const fn of listeners) fn();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.appTheme).toBe('tahoe');
+  });
+
+  it('picks up browser curated theme from localStorage[ganymede-ui:theme] and reacts to storage events', () => {
+    window.localStorage.setItem(
+      APP_THEME_STORAGE_KEY,
+      JSON.stringify({ theme: 'solarized', appearance: 'dark' }),
+    );
+    cleanups.push(() => window.localStorage.removeItem(APP_THEME_STORAGE_KEY));
+
+    const handle = installReferenceTheme(document, window, {
+      light: ':root { --jp-test: light; }',
+      dark: ':root { --jp-test: dark; }',
+    });
+    cleanups.push(() => handle.dispose());
+
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.appTheme).toBe('solarized');
+    expect(document.documentElement.style.getPropertyValue('--window-bg')).toBe(
+      catalogTheme('solarized')!.dark.page.windowBg,
+    );
+    expect(document.documentElement.style.getPropertyValue('--jp-mirror-editor-number-color')).toBe(
+      catalogTheme('solarized')!.dark.page.editorNumber,
+    );
+
+    // Cross-tab update via StorageEvent on ganymede-ui:theme updates theme & editor-number token.
+    window.localStorage.setItem(
+      APP_THEME_STORAGE_KEY,
+      JSON.stringify({ theme: 'nord', appearance: 'light' }),
+    );
+    window.dispatchEvent(new StorageEvent('storage', { key: APP_THEME_STORAGE_KEY }));
+
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(document.documentElement.dataset.appTheme).toBe('nord');
+    expect(document.documentElement.style.getPropertyValue('--window-bg')).toBe(
+      catalogTheme('nord')!.light.page.windowBg,
+    );
+    expect(document.documentElement.style.getPropertyValue('--jp-mirror-editor-number-color')).toBe(
+      catalogTheme('nord')!.light.page.editorNumber,
+    );
+  });
+
+  it('syncs meta[name=theme-color] for system and forced appearances and cleans up on dispose()', () => {
+    const lightMeta = document.createElement('meta');
+    lightMeta.name = 'theme-color';
+    lightMeta.setAttribute('media', '(prefers-color-scheme: light)');
+    lightMeta.content = '#000000';
+    const darkMeta = document.createElement('meta');
+    darkMeta.name = 'theme-color';
+    darkMeta.setAttribute('media', '(prefers-color-scheme: dark)');
+    darkMeta.content = '#000000';
+    const plainMeta = document.createElement('meta');
+    plainMeta.name = 'theme-color';
+    plainMeta.content = '#000000';
+    document.head.append(lightMeta, darkMeta, plainMeta);
+    cleanups.push(() => {
+      lightMeta.remove();
+      darkMeta.remove();
+      plainMeta.remove();
+    });
+
+    const previousSetter = vi.fn();
+    window.ganymedeSetTheme = previousSetter;
+    window.ganymedeTheme = { theme: 'nord', appearance: 'system' };
+    cleanups.push(() => {
+      delete window.ganymedeTheme;
+      delete window.ganymedeSetTheme;
+    });
+
+    const handle = installReferenceTheme(document, window, {
+      light: ':root { --jp-test: light; }',
+      dark: ':root { --jp-test: dark; }',
+    });
+
+    expect(window.ganymedeSetTheme).not.toBe(previousSetter);
+    // System appearance: light/dark media metas each take their matching variant bg.
+    expect(lightMeta.content).toBe(catalogTheme('nord')!.light.page.windowBg);
+    expect(darkMeta.content).toBe(catalogTheme('nord')!.dark.page.windowBg);
+    expect(plainMeta.content).toBe(catalogTheme('nord')!.light.page.windowBg);
+    expect(document.documentElement.style.getPropertyValue('--jp-mirror-editor-number-color')).toBe(
+      catalogTheme('nord')!.light.page.editorNumber,
+    );
+
+    // Forced appearance: every theme-color meta takes the forced variant bg.
+    window.ganymedeSetTheme?.({ theme: 'solarized', appearance: 'dark' });
+    expect(lightMeta.content).toBe(catalogTheme('solarized')!.dark.page.windowBg);
+    expect(darkMeta.content).toBe(catalogTheme('solarized')!.dark.page.windowBg);
+    expect(plainMeta.content).toBe(catalogTheme('solarized')!.dark.page.windowBg);
+    expect(document.documentElement.style.getPropertyValue('--jp-mirror-editor-number-color')).toBe(
+      catalogTheme('solarized')!.dark.page.editorNumber,
+    );
+
+    // dispose() restores prior ganymedeSetTheme and strips inline tokens and data attributes.
+    handle.dispose();
+    expect(window.ganymedeSetTheme).toBe(previousSetter);
+    expect(document.documentElement.dataset.appTheme).toBeUndefined();
+    expect(document.documentElement.dataset.scheme).toBeUndefined();
+    expect(document.documentElement.style.getPropertyValue('--window-bg')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('--jp-mirror-editor-number-color')).toBe(
+      '',
+    );
+    expect(document.head.querySelector('style[data-reference-theme]')).toBeNull();
+
+    // When no prior ganymedeSetTheme existed, dispose() deletes the property cleanly.
+    delete window.ganymedeSetTheme;
+    const second = installReferenceTheme(document, window, {
+      light: ':root { --jp-test: light; }',
+      dark: ':root { --jp-test: dark; }',
+    });
+    expect(window.ganymedeSetTheme).toBeTypeOf('function');
+    second.dispose();
+    expect(window.ganymedeSetTheme).toBeUndefined();
+    expect('ganymedeSetTheme' in window).toBe(false);
   });
 });
 

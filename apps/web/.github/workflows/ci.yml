@@ -262,3 +262,5 @@ jobs:
           xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
             -destination "id=$udid" -derivedDataPath apple/build/DerivedData \
             -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+      - name: Check the iOS app bundle
+        run: apple/scripts/check-app-bundle.sh apple/build/DerivedData/Build/Products/Debug-iphonesimulator/Ganymede.app

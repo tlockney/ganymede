@@ -30,7 +30,7 @@
   --red: #ff3b30;
   --ready: #3d6fd6;
   --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
-  --jp-mirror-editor-number-color: #1c00cf;
+  --jp-mirror-editor-number-color: var(--editor-number, #1c00cf);
   color-scheme: light;
 }
 
@@ -62,7 +62,7 @@
   --red: #ff453a;
   --ready: #8fb3ff;
   --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
-  --jp-mirror-editor-number-color: #d9c97c;
+  --jp-mirror-editor-number-color: var(--editor-number, #d9c97c);
   color-scheme: dark;
 }
 
