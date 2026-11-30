@@ -26,10 +26,12 @@ MapKit (`MKLocalSearch`, `MKDirections`, `MKDirections.calculateETA`):
   and single delivery. Verified `searchResult` checks errors before empty
   item arrays so `items: []` paired with throttling/server/network errors fails
   cleanly instead of returning `[]`.
-- **App wiring (`apple/Sources/Ganymede/KernelHost.swift`, `apple/Sources/Share/ShareViewController.swift`)**:
+- **App wiring (`apple/Sources/Ganymede/KernelHost.swift`, `apple/Sources/Share/ShareBridge.swift`)**:
   Registered `bridge.addMaps()` in `KernelHost.systemBridge` (covering Mac,
-  iPad, iPhone kernels and Shortcuts headless runs) and `ShareModel.bridge`,
-  keeping `deviceRemote` strictly excluded.
+  iPad, iPhone kernels and Shortcuts headless runs) and `ShareBridge.make`
+  (used by `ShareModel.bridge` in the Share extension), keeping `deviceRemote`
+  strictly excluded.
 - **Tests**: Added `packages/device/test/maps.test.ts`,
-  `packages/device/swift/Tests/DeviceBridgeTests/MapsTests.swift`, and
-  `KernelHostTests.testSystemBridgeExposesMapsAndRemoteExcludesIt`.
+  `packages/device/swift/Tests/DeviceBridgeTests/MapsTests.swift`,
+  `KernelHostTests.testSystemBridgeExposesMapsAndRemoteExcludesIt`, and
+  `ShareNotebooksTests.testShareBridgeExposesMapsForHeadlessRuns`.
