@@ -1730,6 +1730,35 @@ describe('NotebookPane', () => {
       },
     );
 
+    it('surfaces starting when kernel.status is unknown but the session model reports execution_state starting (#292)', async () => {
+      const { latest, session } = await running();
+      const k = session.session!.kernel;
+      k.status = 'unknown';
+      (session.session as { model?: unknown }).model = { kernel: { execution_state: 'starting' } };
+      act(() => session.statusChanged.emit('unknown'));
+      await waitFor(() => expect(latest()?.status).toBe('starting'));
+
+      // Once the model no longer reports starting, unknown stays unknown.
+      (session.session as { model?: unknown }).model = { kernel: { execution_state: 'unknown' } };
+      act(() => session.statusChanged.emit('unknown'));
+      await waitFor(() => expect(latest()?.status).toBe('unknown'));
+    });
+
+    it.each(['starting', 'initializing'])(
+      'surfaces starting before a session exists while kernelDisplayStatus is %s (#292)',
+      async displayStatus => {
+        const { latest, session } = await running();
+        session.session = null;
+        (session as { kernelDisplayStatus?: string }).kernelDisplayStatus = displayStatus;
+        act(() => session.statusChanged.emit(displayStatus));
+        await waitFor(() => expect(latest()?.status).toBe('starting'));
+
+        (session as { kernelDisplayStatus?: string }).kernelDisplayStatus = '';
+        act(() => session.statusChanged.emit(''));
+        await waitFor(() => expect(latest()?.status).toBe('none'));
+      },
+    );
+
     it('listens for busy changes once, even after the status effect runs again (#655)', async () => {
       const { latest, session, unmount } = await running();
       // `joined` changed while the notebook opened, so the effect has run

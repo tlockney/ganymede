@@ -756,10 +756,11 @@ final class NotebookIntentsTests: XCTestCase {
         XCTAssertTrue(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: false, kernelName: nil))
         XCTAssertTrue(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: false, kernelName: "python3"))
 
-        // iOS with remote server stays in background except for in-app cdp-browser kernels.
+        // iOS with remote server stays in background except for in-app kernels (cdp-browser, python).
         XCTAssertFalse(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: true, kernelName: nil))
         XCTAssertFalse(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: true, kernelName: "python3"))
         XCTAssertTrue(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: true, kernelName: AppKernels.inAppKernelName))
+        XCTAssertTrue(IntentExecutionPolicy.requiresForeground(isIOS: true, hasRemoteKernelServer: true, kernelName: AppKernels.pyodideKernelName))
 
         let pyURL = try writeNotebookFile("py.ipynb", kernelName: "python3")
         let inAppURL = try writeNotebookFile("ts.ipynb", kernelName: AppKernels.inAppKernelName)

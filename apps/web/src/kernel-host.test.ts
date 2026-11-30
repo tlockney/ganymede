@@ -7,6 +7,13 @@ type Listener = (channel: string, msg: unknown) => void;
 const mocks = vi.hoisted(() => ({
   kernels: [] as { send: ReturnType<typeof vi.fn>; listener?: Listener; close(): void }[],
   options: [] as Record<string, unknown>[],
+  pyodideKernels: [] as {
+    send: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    listener?: Listener;
+    close(): void;
+  }[],
+  pyodideOptions: [] as Record<string, unknown>[],
 }));
 
 vi.mock('@tlockney/cdp-kernel/browser/worker?worker&url', () => ({ default: '/worker.js' }));
@@ -26,6 +33,25 @@ vi.mock('@tlockney/cdp-kernel/browser', async importOriginal => ({
       },
     };
     mocks.kernels.push(kernel);
+    return kernel;
+  },
+}));
+vi.mock('./lib/pyodide-host', () => ({
+  startPyodideHostKernel: (options: Record<string, unknown>) => {
+    mocks.pyodideOptions.push(options);
+    let close!: () => void;
+    const kernel = {
+      send: vi.fn(),
+      stop: vi.fn(),
+      listener: undefined as Listener | undefined,
+      close: () => close(),
+      closed: new Promise<void>(r => (close = r)),
+      onMessage(l: Listener) {
+        kernel.listener = l;
+        return () => {};
+      },
+    };
+    mocks.pyodideKernels.push(kernel);
     return kernel;
   },
 }));
@@ -284,5 +310,68 @@ describe('kernel host page', () => {
     kernel2.close();
     await Promise.resolve();
     expect(terminated).toEqual([runtimeWorker, tsWorker, w2]);
+  });
+
+  it('starts a Pyodide kernel for name: "python" through the same relay without device or DuckDB preload (#292)', async () => {
+    const got: FromKernel[] = [];
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        kernelHost: { postMessage: (m: FromKernel) => got.push(m) },
+        device: { postMessage: async () => ({}) },
+      },
+    });
+    vi.mocked(noteKernelRequest).mockClear();
+
+    deliver({
+      kernel: 'py-1',
+      op: 'start',
+      run: 20,
+      name: 'python',
+      location: 'Ganymede/trips',
+      params: '{"city":"Paris"}',
+      allowPackageInstalls: false,
+      contents: { baseUrl: 'http://127.0.0.1:8888/', token: 'tok' },
+    });
+
+    const py = mocks.pyodideKernels.at(-1)!;
+    expect(mocks.pyodideOptions.at(-1)).toEqual({
+      id: 'py-1',
+      location: 'Ganymede/trips',
+      params: '{"city":"Paris"}',
+      allowPackageInstalls: false,
+      contents: { baseUrl: 'http://127.0.0.1:8888/', token: 'tok' },
+    });
+    // No device owner message is posted for Python kernels.
+    expect(got).toEqual([]);
+
+    deliver({
+      kernel: 'py-1',
+      op: 'send',
+      channel: 'shell',
+      json: json({ header: { msg_type: 'comm_msg' }, buffers: ['AQI='] }),
+    });
+    expect(vi.mocked(noteKernelRequest)).not.toHaveBeenCalled();
+    const [channel, decoded] = py.send.mock.calls[0]!;
+    expect(channel).toBe('shell');
+    expect([...new Uint8Array((decoded as { buffers: ArrayBuffer[] }).buffers[0]!)]).toEqual([
+      1, 2,
+    ]);
+
+    py.listener!('iopub', { header: { msg_type: 'comm_msg' }, buffers: [new Uint8Array([3, 4])] });
+    expect(got).toEqual([
+      {
+        kernel: 'py-1',
+        run: 20,
+        op: 'message',
+        channel: 'iopub',
+        json: json({ header: { msg_type: 'comm_msg' }, buffers: ['AwQ='] }),
+      },
+    ]);
+
+    deliver({ kernel: 'py-1', op: 'stop' });
+    expect(py.stop).toHaveBeenCalledOnce();
+    // Late messages after stop are dropped.
+    py.listener!('iopub', { header: { msg_type: 'status' } });
+    expect(got).toHaveLength(1);
   });
 });

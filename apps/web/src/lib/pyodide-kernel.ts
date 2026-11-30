@@ -6,6 +6,7 @@ import type { IKernel } from '@jupyterlite/services';
 import { PyodideKernel } from '@jupyterlite/pyodide-kernel/lib/kernel';
 import type { IPyodideWorkerKernel } from '@jupyterlite/pyodide-kernel/lib/tokens';
 import assets from 'virtual:pyodide-assets';
+import { decodeCoincidentMessage, encodeCoincidentMessage } from './coincident-buffers';
 import { PYODIDE_INSTALL_PACKAGES_LABEL } from './pyodide-settings';
 import coincidentWorkerUrl from './pyodide-coincident.worker?worker&url';
 
@@ -36,6 +37,260 @@ export interface GanymedePyodideKernelOptions extends PyodideKernel.IOptions {
   localPyodidePrefix?: string;
   /** Shared interrupt buffer passed to Pyodide's `setInterruptBuffer` (#295). */
   interruptBuffer?: Int32Array;
+  /**
+   * Notebook folder path relative to `/drive` (e.g. `""` or `"Ganymede/trips"`),
+   * applied safely with `JSON.stringify` instead of upstream's `location` string
+   * interpolation (#292).
+   */
+  initialDirectory?: string;
+  /** Run parameters (`GANYMEDE_PARAMS` JSON text) exposed in `os.environ` (#292). */
+  params?: string;
+  /** Called when a caller awaits `ready` before Pyodide finishes loading (#292). */
+  onWaitingForReady?: () => void;
+}
+
+export interface WrapDriveContentsOptions {
+  /**
+   * Server contents folder to chroot `/drive` into (e.g. `"Users/alice/trips"`
+   * on macOS or `"Ganymede/trips"` on iOS). Every DriveFS request is resolved
+   * strictly beneath `root`, and returned `Contents.IModel.path` values have
+   * `root` stripped so Python sees `/drive` as the notebook's folder and can
+   * never access parent or sibling directories (#292, #557).
+   */
+  root?: string;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i;
+
+/**
+ * Validates and normalizes a path arriving from JupyterLite's `DriveFS` before
+ * it ever reaches `@jupyterlab/services`'s `ContentsManager` (whose `URLExt.join`
+ * collapses `..` segments out of `/api/contents/` into arbitrary `/api/*`
+ * routes, #292, #557).
+ *
+ * Allows at most one leading `/` because `DriveFS.normalizePath('/drive/foo')`
+ * strips `/drive` and produces `'/foo'` (and `''` for `'/drive'`), and always
+ * returns a clean relative path with no leading or trailing slash.
+ */
+export function validateSafeDrivePath(
+  rawPath: string,
+  options: { allowEmpty?: boolean; allowLeadingSlash?: boolean } = {},
+): string {
+  const { allowEmpty = true, allowLeadingSlash = true } = options;
+  if (typeof rawPath !== 'string') {
+    throw new Error('Invalid DriveFS path: expected a string');
+  }
+  if (hasControlChar(rawPath)) {
+    throw new Error('Invalid DriveFS path: control character not allowed');
+  }
+  if (rawPath.includes('\\')) {
+    throw new Error('Invalid DriveFS path: backslash not allowed');
+  }
+  if (rawPath.startsWith('//')) {
+    throw new Error('Invalid DriveFS path: empty leading segment not allowed');
+  }
+  if (rawPath.startsWith('/') && !allowLeadingSlash) {
+    throw new Error('Invalid DriveFS path: leading slash not allowed');
+  }
+  const stripped = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
+  if (stripped === '') {
+    if (!allowEmpty) {
+      throw new Error('Invalid DriveFS path: path must not be empty');
+    }
+    return '';
+  }
+  const segments = stripped.split('/');
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
+    if (seg === '' || seg === '.' || seg === '..') {
+      throw new Error(`Invalid DriveFS path segment: ${JSON.stringify(seg)}`);
+    }
+    if (i === 0 && (seg.includes(':') || /%3a/i.test(seg))) {
+      throw new Error(`Invalid DriveFS drive prefix in path: ${JSON.stringify(rawPath)}`);
+    }
+    if (ENCODED_TRAVERSAL_RE.test(seg)) {
+      throw new Error(`Invalid DriveFS path: encoded traversal in ${JSON.stringify(rawPath)}`);
+    }
+  }
+  return segments.join('/');
+}
+
+/**
+ * Validates a non-empty confined root folder (e.g. `"Users/alice/trips"` or
+ * `"Ganymede/trips"`). Returns `null` when empty, leading/trailing-slash, or
+ * unsafe so DriveFS is never mounted on `/` or an invalid location (#292, #557).
+ */
+export function normalizeConfinedRoot(rawRoot: string | undefined): string | null {
+  if (!rawRoot || typeof rawRoot !== 'string') return null;
+  try {
+    return validateSafeDrivePath(rawRoot, {
+      allowEmpty: false,
+      allowLeadingSlash: false,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function validateCheckpointId(checkpointID: string): string {
+  if (
+    typeof checkpointID !== 'string' ||
+    checkpointID.length === 0 ||
+    checkpointID.includes('/') ||
+    checkpointID.includes('\\') ||
+    checkpointID === '.' ||
+    checkpointID === '..' ||
+    hasControlChar(checkpointID) ||
+    ENCODED_TRAVERSAL_RE.test(checkpointID)
+  ) {
+    throw new Error('Invalid checkpoint id');
+  }
+  return checkpointID;
+}
+
+function stripConfinedRoot(model: Contents.IModel, root: string): Contents.IModel {
+  if (!model || typeof model !== 'object') return model;
+  const prefix = `${root}/`;
+  const relativize = (p: string): string => {
+    if (p === root) return '';
+    if (p.startsWith(prefix)) return p.slice(prefix.length);
+    return p;
+  };
+  const nextPath = typeof model.path === 'string' ? relativize(model.path) : model.path;
+  if (model.type === 'directory' && Array.isArray(model.content)) {
+    return {
+      ...model,
+      path: nextPath,
+      content: model.content.map(entry =>
+        entry && typeof entry === 'object' && typeof entry.path === 'string'
+          ? { ...entry, path: relativize(entry.path) }
+          : entry,
+      ),
+    };
+  }
+  return { ...model, path: nextPath };
+}
+
+/**
+ * Wraps a stock `Contents.IManager` for JupyterLite's `DriveContentsProcessor`:
+ * - Validates every path-taking method (`get`, `getDownloadUrl`, `newUntitled`,
+ *   `delete`, `rename`, `overwrite`, `save`, `copy`, checkpoints) against `.` /
+ *   `..` segments, encoded traversal, backslashes, control bytes, empty
+ *   segments, and `:` drive prefixes so DriveFS can never escape `/api/contents/`.
+ * - When `options.root` is set, chroots `/drive` strictly beneath `root` and
+ *   strips `root` from returned `Contents.IModel` paths (#292, #557).
+ * - Normalizes `DriveContentsProcessor.mknod` empty file writes and `format: 'json'`
+ *   file saves for Ganymede's contents API.
+ */
+export function wrapDriveContents(
+  contents: Contents.IManager,
+  options: WrapDriveContentsOptions = {},
+): Contents.IManager {
+  let root: string | undefined;
+  if (options.root !== undefined) {
+    const normalized = normalizeConfinedRoot(options.root);
+    if (!normalized) {
+      throw new Error(`Invalid confined DriveFS root: ${JSON.stringify(options.root)}`);
+    }
+    root = normalized;
+  }
+
+  const resolve = (rawPath: string, allowRoot = true): string => {
+    const rel = validateSafeDrivePath(rawPath, { allowEmpty: allowRoot });
+    if (root === undefined) return rel;
+    const joined = rel ? `${root}/${rel}` : root;
+    if (joined !== root && !joined.startsWith(`${root}/`)) {
+      throw new Error(`Path escapes confined root: ${JSON.stringify(rawPath)}`);
+    }
+    return joined;
+  };
+
+  const mapModel = (model: Contents.IModel): Contents.IModel =>
+    root !== undefined ? stripConfinedRoot(model, root) : model;
+
+  return new Proxy(contents, {
+    get(target, prop) {
+      switch (prop) {
+        case 'get':
+          return async (localPath: string, fetchOptions?: Contents.IFetchOptions) =>
+            mapModel(await target.get(resolve(localPath, true), fetchOptions));
+        case 'getDownloadUrl':
+          return async (localPath: string) => target.getDownloadUrl(resolve(localPath, false));
+        case 'newUntitled':
+          return async (createOptions?: Contents.ICreateOptions) => {
+            const dir = resolve(createOptions?.path ?? '', true);
+            return mapModel(await target.newUntitled({ ...createOptions, path: dir }));
+          };
+        case 'delete':
+          return async (localPath: string) => target.delete(resolve(localPath, false));
+        case 'rename':
+          return async (oldPath: string, newPath: string) =>
+            mapModel(await target.rename(resolve(oldPath, false), resolve(newPath, false)));
+        case 'overwrite':
+          return target.overwrite
+            ? async (oldPath: string, newPath: string) =>
+                mapModel(await target.overwrite!(resolve(oldPath, false), resolve(newPath, false)))
+            : undefined;
+        case 'save':
+          return async (
+            localPath: string,
+            saveOptions?: Partial<Contents.IModel> & Partial<Contents.IContentProvisionOptions>,
+          ) => {
+            const resolved = resolve(localPath, false);
+            let nextOptions = saveOptions;
+            if (nextOptions) {
+              // Strip caller-supplied `path` so the PUT payload cannot diverge from `resolved`.
+              const { path: _ignoredPath, ...rest } = nextOptions;
+              nextOptions = rest;
+              if (nextOptions.type === 'file') {
+                if (nextOptions.content === undefined) {
+                  nextOptions = {
+                    ...nextOptions,
+                    content: '',
+                    format: nextOptions.format ?? 'text',
+                  };
+                } else if (nextOptions.format === 'json') {
+                  nextOptions = {
+                    ...nextOptions,
+                    content:
+                      typeof nextOptions.content === 'string'
+                        ? nextOptions.content
+                        : JSON.stringify(nextOptions.content),
+                    format: 'text',
+                  };
+                }
+              }
+            }
+            return mapModel(await target.save(resolved, nextOptions));
+          };
+        case 'copy':
+          return async (localPath: string, toDir: string) =>
+            mapModel(await target.copy(resolve(localPath, false), resolve(toDir, true)));
+        case 'createCheckpoint':
+          return async (localPath: string) => target.createCheckpoint(resolve(localPath, false));
+        case 'listCheckpoints':
+          return async (localPath: string) => target.listCheckpoints(resolve(localPath, false));
+        case 'restoreCheckpoint':
+          return async (localPath: string, checkpointID: string) =>
+            target.restoreCheckpoint(resolve(localPath, false), validateCheckpointId(checkpointID));
+        case 'deleteCheckpoint':
+          return async (localPath: string, checkpointID: string) =>
+            target.deleteCheckpoint(resolve(localPath, false), validateCheckpointId(checkpointID));
+        default: {
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+      }
+    },
+  });
 }
 
 /** Whether this page can allocate a `SharedArrayBuffer` for in-place Python interrupts. */
@@ -73,13 +328,40 @@ export function resolvePyodideAssets(
  * - Restores IPython's `execution_count` and input history so the first user
  *   cell sees a clean `In [1]` and empty namespace.
  */
+export interface PackagePolicyScriptOptions {
+  /** Folder relative to `/drive` to `os.chdir` into when `mountDrive` is true. */
+  initialDirectory?: string;
+  mountDrive?: boolean;
+  /** `GANYMEDE_PARAMS` JSON text to expose in `os.environ`, when provided. */
+  params?: string;
+}
+
 export function buildPackagePolicyScript(
   allowPackageInstalls: boolean,
   localPyodidePrefix: string,
+  extra: PackagePolicyScriptOptions = {},
 ): string {
   const pyAllow = allowPackageInstalls ? 'True' : 'False';
   const pySetting = JSON.stringify(PYODIDE_INSTALL_PACKAGES_LABEL);
   const pyPrefix = JSON.stringify(localPyodidePrefix);
+  const envLines: string[] = [];
+  if (extra.mountDrive && extra.initialDirectory) {
+    const cleaned = extra.initialDirectory.replace(/^\/+/, '');
+    if (cleaned) {
+      envLines.push(
+        '    import os as _os',
+        `    _target = "/drive/" + ${JSON.stringify(cleaned)}`,
+        '    if _os.path.isdir(_target):',
+        '        _os.chdir(_target)',
+      );
+    }
+  }
+  if (extra.params !== undefined) {
+    envLines.push(
+      '    import os as _os',
+      `    _os.environ["GANYMEDE_PARAMS"] = ${JSON.stringify(extra.params)}`,
+    );
+  }
 
   return [
     'def _ganymede_setup_package_policy():',
@@ -219,6 +501,7 @@ export function buildPackagePolicyScript(
     '        )',
     '    _pl._query_package = _ganymede_query_package',
     '    _mp_index.query_package = _ganymede_query_package',
+    ...envLines,
     '    ip = get_ipython()',
     '    if ip is not None:',
     '        ip.execution_count = 1',
@@ -270,6 +553,7 @@ export class GanymedePyodideKernel extends PyodideKernel {
   private _executing = false;
   private _startupComplete = false;
   private _pendingStdin?: (value: string | undefined) => void;
+  private _onWaitingForReady?: () => void;
 
   constructor(options: GanymedePyodideKernelOptions) {
     // Only adopt an interrupt buffer when the page is cross-origin isolated so
@@ -277,12 +561,23 @@ export class GanymedePyodideKernel extends PyodideKernel {
     const interruptBuffer = canInterruptInPlace()
       ? (options.interruptBuffer ?? new Int32Array(new SharedArrayBuffer(4)))
       : undefined;
-    super({ ...options, interruptBuffer } as GanymedePyodideKernelOptions);
+    const superOptions: GanymedePyodideKernelOptions = {
+      ...options,
+      interruptBuffer,
+      ...(options.initialDirectory !== undefined ? { location: '' } : {}),
+    };
+    super(superOptions);
     this._interruptBuffer = interruptBuffer;
+    this._onWaitingForReady = options.onWaitingForReady;
 
     const allowPackageInstalls = options.allowPackageInstalls ?? !options.disablePyPIFallback;
     const localPyodidePrefix =
       options.localPyodidePrefix ?? new URL('../', options.pyodideUrl).href;
+    const startupExtra: PackagePolicyScriptOptions = {
+      initialDirectory: options.initialDirectory,
+      mountDrive: Boolean(options.mountDrive),
+      params: options.params,
+    };
 
     const disposed = new Promise<never>((_, reject) => {
       this._rejectOnDispose = () => reject(new Error(`${this.id} was disposed`));
@@ -291,7 +586,9 @@ export class GanymedePyodideKernel extends PyodideKernel {
 
     this._policyReady = Promise.race([
       super.ready
-        .then(() => this._configurePackagePolicy(allowPackageInstalls, localPyodidePrefix))
+        .then(() =>
+          this._configurePackagePolicy(allowPackageInstalls, localPyodidePrefix, startupExtra),
+        )
         .then(() => {
           this._startupComplete = true;
         }),
@@ -309,10 +606,20 @@ export class GanymedePyodideKernel extends PyodideKernel {
     if (options.interruptBuffer && canInterruptInPlace()) {
       const interruptBuffer = options.interruptBuffer;
       const coincidentRemote = remote as IPyodideWorkerKernel & {
+        processWorkerMessage?: (msg: unknown) => void;
         processStdinRequest?: (content: {
           prompt: string;
           password: boolean;
         }) => Promise<string | undefined>;
+      };
+      // `coincident`'s Proxy `get` trap creates a worker-bound RPC stub rather
+      // than returning the previously assigned handler, so invoke `PyodideKernel`'s
+      // `_processWorkerMessage` directly after decoding tagged binary buffers (#292).
+      const processWorkerMessage = (
+        this as unknown as { _processWorkerMessage(msg: unknown): void }
+      )._processWorkerMessage.bind(this);
+      coincidentRemote.processWorkerMessage = msg => {
+        processWorkerMessage(decodeCoincidentMessage(msg));
       };
       coincidentRemote.processStdinRequest = async content => {
         // If SIGINT was already signaled before the worker's stdin RPC reached
@@ -340,6 +647,11 @@ export class GanymedePyodideKernel extends PyodideKernel {
     return this._interruptBuffer;
   }
 
+  /** Whether Pyodide bootstrap and Ganymede's startup script have completed. */
+  get isReady(): boolean {
+    return this._startupComplete;
+  }
+
   protected override initWorker(options: GanymedePyodideKernelOptions): Worker {
     const worker =
       options.interruptBuffer && canInterruptInPlace()
@@ -363,6 +675,9 @@ export class GanymedePyodideKernel extends PyodideKernel {
   }
 
   override get ready(): Promise<void> {
+    if (!this._startupComplete && !this.isDisposed) {
+      this._onWaitingForReady?.();
+    }
     return this._policyReady;
   }
 
@@ -375,6 +690,11 @@ export class GanymedePyodideKernel extends PyodideKernel {
       this._clearInterrupt();
     }
     return super.handleMessage(msg);
+  }
+
+  override async kernelInfoRequest(): Promise<KernelMessage.IInfoReplyMsg['content']> {
+    await this.ready;
+    return super.kernelInfoRequest();
   }
 
   override async executeRequest(
@@ -392,6 +712,36 @@ export class GanymedePyodideKernel extends PyodideKernel {
       this._executing = false;
       this._clearInterrupt();
     }
+  }
+
+  override async commOpen(msg: KernelMessage.ICommOpenMsg): Promise<void> {
+    if (this.canInterruptInPlace) {
+      return await this._remote.commOpen(
+        encodeCoincidentMessage(msg),
+        encodeCoincidentMessage(this.parent),
+      );
+    }
+    return await super.commOpen(msg);
+  }
+
+  override async commMsg(msg: KernelMessage.ICommMsgMsg): Promise<void> {
+    if (this.canInterruptInPlace) {
+      return await this._remote.commMsg(
+        encodeCoincidentMessage(msg),
+        encodeCoincidentMessage(this.parent),
+      );
+    }
+    return await super.commMsg(msg);
+  }
+
+  override async commClose(msg: KernelMessage.ICommCloseMsg): Promise<void> {
+    if (this.canInterruptInPlace) {
+      return await this._remote.commClose(
+        encodeCoincidentMessage(msg),
+        encodeCoincidentMessage(this.parent),
+      );
+    }
+    return await super.commClose(msg);
   }
 
   override async inputReply(content: KernelMessage.IInputReplyMsg['content']): Promise<void> {
@@ -447,12 +797,13 @@ export class GanymedePyodideKernel extends PyodideKernel {
   private async _configurePackagePolicy(
     allowPackageInstalls: boolean,
     localPyodidePrefix: string,
+    extra: PackagePolicyScriptOptions,
   ): Promise<void> {
     if (this.isDisposed) return;
     // Defense-in-depth: ensure the interrupt buffer is zero before running the
     // internal policy-setup snippet.
     this._clearInterrupt();
-    const code = buildPackagePolicyScript(allowPackageInstalls, localPyodidePrefix);
+    const code = buildPackagePolicyScript(allowPackageInstalls, localPyodidePrefix, extra);
     const parent = {
       header: {
         msg_id: 'ganymede-package-policy',
@@ -488,6 +839,9 @@ export function createPyodideKernel(
     browsingContextId?: string;
     mountDrive: boolean;
     allowPackageInstalls?: boolean;
+    initialDirectory?: string;
+    params?: string;
+    onWaitingForReady?: () => void;
   },
 ): GanymedePyodideKernel {
   const allowPackageInstalls = options.allowPackageInstalls ?? true;

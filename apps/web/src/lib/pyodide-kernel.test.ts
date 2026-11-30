@@ -427,6 +427,15 @@ describe('pyodide-kernel', () => {
 
     const on = buildPackagePolicyScript(true, 'http://127.0.0.1:4173/pyodide/');
     expect(on).toContain('allow_internet = True');
+
+    const withDir = buildPackagePolicyScript(true, 'http://127.0.0.1:4173/pyodide/', {
+      mountDrive: true,
+      initialDirectory: 'Ganymede/quote "dir"',
+      params: '{"x":1}',
+    });
+    expect(withDir).toContain('_target = "/drive/" + "Ganymede/quote \\"dir\\""');
+    expect(withDir).toContain('_os.chdir(_target)');
+    expect(withDir).toContain('_os.environ["GANYMEDE_PARAMS"] = "{\\"x\\":1}"');
   });
 
   it('reads Pyodide package-install setting on start and applies changes on kernel restart', async () => {
@@ -1187,6 +1196,229 @@ describe('pyodide-kernel', () => {
     } finally {
       if (prevSw) Object.defineProperty(navigator, 'serviceWorker', prevSw);
       else delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+    }
+  });
+
+  it('encodes incoming UI -> Python binary buffers in comm_open, comm_msg, and comm_close across coincident JSON (#292)', async () => {
+    const { decodeCoincidentMessage } = await import('./coincident-buffers');
+    const pendingResults = new Map<number, string>();
+    const commCalls: Array<{ action: string; wireMsg: unknown }> = [];
+
+    class CommCoincidentWorker extends EventTarget {
+      postMessage(data: unknown) {
+        const call = parseCoincidentPost(data);
+        if (!call) return;
+        const { id, sb, action, args } = call;
+        if (!action) {
+          const payload = pendingResults.get(id) ?? '';
+          pendingResults.delete(id);
+          queueMicrotask(() => writeCoincidentPhase2(sb, payload));
+          return;
+        }
+        if (action === 'initialize') {
+          queueMicrotask(() => replyCoincident(sb, pendingResults, id));
+          return;
+        }
+        if (action === 'execute' && isPackagePolicyCall(args?.[1])) {
+          queueMicrotask(() =>
+            replyCoincident(sb, pendingResults, id, { status: 'ok', execution_count: 1 }),
+          );
+          return;
+        }
+        if (action === 'commOpen' || action === 'commMsg' || action === 'commClose') {
+          // Simulate coincident's JSON serializer across the Worker boundary.
+          commCalls.push({ action, wireMsg: JSON.parse(JSON.stringify(args?.[0])) });
+          queueMicrotask(() => replyCoincident(sb, pendingResults, id));
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', CommCoincidentWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const kernel = createPyodideKernel({
+      id: 'k-py-comm-in',
+      name: 'python',
+      location: '',
+      sendMessage: vi.fn(),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: false,
+    });
+    try {
+      await kernel.ready;
+
+      const openBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xfe]);
+      const msgBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01]);
+      const closeBytes = new Uint8Array([0xca, 0xfe, 0xba, 0xbe]);
+
+      await kernel.handleMessage(
+        KernelMessage.createMessage({
+          channel: 'shell',
+          msgType: 'comm_open',
+          session: 's1',
+          content: { comm_id: 'c-1', target_name: 'jupyter.widget', data: {} },
+          buffers: [openBytes],
+        }),
+      );
+      await kernel.handleMessage(
+        KernelMessage.createMessage({
+          channel: 'shell',
+          msgType: 'comm_msg',
+          session: 's1',
+          content: { comm_id: 'c-1', data: { method: 'update' } },
+          buffers: [msgBytes],
+        }),
+      );
+      await kernel.handleMessage(
+        KernelMessage.createMessage({
+          channel: 'shell',
+          msgType: 'comm_close',
+          session: 's1',
+          content: { comm_id: 'c-1', data: {} },
+          buffers: [closeBytes],
+        }),
+      );
+
+      expect(commCalls.map(c => c.action)).toEqual(['commOpen', 'commMsg', 'commClose']);
+      const expected = [openBytes, msgBytes, closeBytes];
+      commCalls.forEach((call, idx) => {
+        const decoded = decodeCoincidentMessage(call.wireMsg) as { buffers: unknown[] };
+        expect(decoded.buffers).toHaveLength(1);
+        expect(decoded.buffers[0]).toBeInstanceOf(Uint8Array);
+        expect([...(decoded.buffers[0] as Uint8Array)]).toEqual([...expected[idx]!]);
+      });
+    } finally {
+      kernel.dispose();
+    }
+  });
+
+  it('createLiteParts wraps custom ContentsManager for DriveFS and emits status: starting while Pyodide boots (#292)', async () => {
+    const { createLiteServices } = await import('./lite');
+    let channel = '';
+    let dispatchFromWorker: ((event: MessageEvent) => void) | undefined;
+    let finishInit: (() => void) | undefined;
+    const pendingResults = new Map<number, string>();
+
+    class BootAndDriveWorker extends EventTarget {
+      constructor() {
+        super();
+        dispatchFromWorker = event => this.dispatchEvent(event);
+      }
+      postMessage(data: unknown) {
+        const call = parseCoincidentPost(data);
+        if (!call) return;
+        channel = call.channel;
+        const { id, sb, action, args } = call;
+        if (!action) {
+          const payload = pendingResults.get(id) ?? '';
+          pendingResults.delete(id);
+          queueMicrotask(() => writeCoincidentPhase2(sb, payload));
+          return;
+        }
+        if (action === 'initialize') {
+          finishInit = () => queueMicrotask(() => replyCoincident(sb, pendingResults, id));
+        } else if (action === 'execute' && isPackagePolicyCall(args?.[1])) {
+          queueMicrotask(() =>
+            replyCoincident(sb, pendingResults, id, { status: 'ok', execution_count: 1 }),
+          );
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', BootAndDriveWorker);
+    vi.stubGlobal('crossOriginIsolated', true);
+
+    const saveSpy = vi.fn(async (path: string, opts?: Partial<Contents.IModel>) => ({
+      name: path,
+      path,
+      type: 'file',
+      format: opts?.format ?? 'text',
+      content: opts?.content ?? '',
+      created: '',
+      last_modified: '',
+      mimetype: null,
+      writable: true,
+    }));
+    const getSpy = vi.fn(async () => {
+      throw new Error('should not be called');
+    });
+    const customContents = {
+      save: saveSpy,
+      get: getSpy,
+      delete: vi.fn(),
+      rename: vi.fn(),
+      newUntitled: vi.fn(),
+      copy: vi.fn(),
+      createCheckpoint: vi.fn(),
+      listCheckpoints: vi.fn(),
+      restoreCheckpoint: vi.fn(),
+      deleteCheckpoint: vi.fn(),
+      getDownloadUrl: vi.fn(),
+      dispose: vi.fn(),
+      isDisposed: false,
+      fileChanged: { connect: vi.fn(), disconnect: vi.fn() },
+    } as unknown as import('@jupyterlab/services').ContentsManager;
+
+    const services = await createLiteServices({ contents: customContents });
+    try {
+      const conn = await services.kernels.startNew({ name: 'python' });
+      const statuses: string[] = [];
+      conn.anyMessage.connect((_, { msg, direction }) => {
+        if (direction === 'recv' && msg.channel === 'iopub' && msg.header.msg_type === 'status') {
+          statuses.push((msg.content as { execution_state: string }).execution_state);
+        }
+      });
+
+      // Before `initialize` resolves, awaiting `conn.info` triggers `onWaitingForReady` -> `status: starting`.
+      const infoPromise = conn.info;
+      await vi.waitFor(() => expect(statuses).toContain('starting'));
+      expect(finishInit).toBeDefined();
+
+      // DriveFS mknod on the wrapped custom contents fills empty text content instead of omitting it.
+      const sbMknod = new Int32Array(new SharedArrayBuffer(8));
+      dispatchFromWorker!(
+        new MessageEvent('message', {
+          data: {
+            [channel]: [
+              77,
+              sbMknod,
+              'processDriveRequest',
+              [{ method: 'mknod', path: '/notes.txt', data: { mode: 33188 } }],
+            ],
+          },
+        }),
+      );
+      await vi.waitFor(() => expect(Atomics.load(sbMknod, 0)).toBe(1));
+      expect(saveSpy).toHaveBeenCalledWith('notes.txt', {
+        type: 'file',
+        content: '',
+        format: 'text',
+      });
+
+      // DriveFS traversal request is blocked by `wrapDriveContents` and never reaches `customContents.get`.
+      const sbEscape = new Int32Array(new SharedArrayBuffer(8));
+      dispatchFromWorker!(
+        new MessageEvent('message', {
+          data: {
+            [channel]: [
+              78,
+              sbEscape,
+              'processDriveRequest',
+              [{ method: 'get', path: '../kernels' }],
+            ],
+          },
+        }),
+      );
+      await vi.waitFor(() => expect(Atomics.load(sbEscape, 0)).toBe(1));
+      expect(getSpy).not.toHaveBeenCalled();
+
+      // Finish Pyodide boot and confirm `conn.info` settles cleanly.
+      finishInit!();
+      await infoPromise;
+    } finally {
+      services.dispose();
     }
   });
 });

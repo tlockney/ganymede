@@ -292,7 +292,7 @@ struct HeaderStatus: Equatable {
         locations: KernelLocations, kernel: String?
     ) -> (savedOn: String, runsOn: String) {
         let remote = place.allows(.kernelLocation) && locations.selected != nil
-            && kernel != AppKernels.inAppKernelName
+            && !AppKernels.isInAppKernel(kernel)
         return places(
             machineName: machineName, isMachine: place.isMachine,
             deviceName: deviceName, kernelLocation: remote ? locations.title : nil)

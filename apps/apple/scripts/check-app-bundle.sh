@@ -56,6 +56,24 @@ done
 # The Quick Look preview's page (#135).
 [[ -f "$plugins/GanymedeQuickLook.appex/Contents/Resources/quicklook/preview.html" ]] ||
   fail "GanymedeQuickLook.appex has no quicklook/preview.html"
+[[ ! -e "$plugins/GanymedeQuickLook.appex/Contents/Resources/quicklook/pyodide" ]] ||
+  fail "GanymedeQuickLook.appex must not bundle pyodide/"
+# The bundled web app's kernel host and offline Pyodide runtime (#292).
+web=$app/Contents/Resources/web
+[[ -f "$web/kernel.html" ]] ||
+  fail "Contents/Resources/web/kernel.html is missing"
+shopt -s nullglob
+pyodide_mjs=("$web"/pyodide/pyodide-*/pyodide.mjs)
+pyodide_wasm=("$web"/pyodide/pyodide-*/pyodide.asm.wasm)
+pyodide_lock=("$web"/pyodide/pyodide-*/pyodide-lock.json)
+piplite_index=("$web"/pyodide/pypi-*/all.json)
+piplite_whl=("$web"/pyodide/pypi-*/piplite-*.whl)
+shopt -u nullglob
+(( ${#pyodide_mjs[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing pyodide.mjs"
+(( ${#pyodide_wasm[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing pyodide.asm.wasm"
+(( ${#pyodide_lock[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing pyodide-lock.json"
+(( ${#piplite_index[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing pypi all.json"
+(( ${#piplite_whl[@]} > 0 )) || fail "Contents/Resources/web/pyodide/ is missing piplite wheel"
 # The widget extension's headless runner engine (#494).
 [[ -f "$plugins/GanymedeWidgets.appex/Contents/Resources/runner/engine.js" ]] ||
   fail "GanymedeWidgets.appex has no runner/engine.js"

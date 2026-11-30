@@ -278,11 +278,11 @@ extension AppURLError: CustomLocalizedStringResourceConvertible {
 /// to the foreground (#1002, #301).
 enum IntentExecutionPolicy {
     /// On macOS, intents always run in the background (with an offscreen host
-    /// window for the in-app kernel). On iOS, an in-app kernel dies ~30s after
+    /// window for the in-app kernels). On iOS, an in-app kernel dies ~30s after
     /// suspension, so running on-device requires the foreground; when a remote
     /// kernel server is configured, remote kernels can run in the background
-    /// while notebooks explicitly targeting the in-app kernel (`cdp-browser`)
-    /// still require the foreground.
+    /// while notebooks explicitly targeting an in-app kernel (`cdp-browser` or
+    /// `python`) still require the foreground.
     static func requiresForeground(
         isIOS: Bool,
         hasRemoteKernelServer: Bool,
@@ -290,7 +290,7 @@ enum IntentExecutionPolicy {
     ) -> Bool {
         guard isIOS else { return false }
         if !hasRemoteKernelServer { return true }
-        return kernelName == AppKernels.inAppKernelName
+        return AppKernels.isInAppKernel(kernelName)
     }
 
     /// Reads `metadata.kernelspec.name` from a local notebook file, if readable.

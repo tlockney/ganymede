@@ -623,10 +623,17 @@ own process and shows this web app in a `WKWebView`:
   (`com.ganymede-server.Ganymede.server`) via `SMAppService` (#912), and
   when verified (`BackgroundServerRouting.swift`, `ThisMacVerifier`),
   local notebooks route through the background server while
-  `KernelProviderClient.swift` registers the app's in-app TypeScript
-  kernel over its Unix provider socket (#951, #954). `MenuBar.swift`
-  provides the macOS `MenuBarExtra` with server status, running kernel
-  controls and recent executions (#933, #955).
+  `KernelProviderClient.swift` registers the app's in-app kernels
+  (`cdp-browser` and `python`, one provider socket per spec so each
+  connection stamps its own kernelspec on `start` and isolates per-spec
+  registration refusals) over its Unix provider socket (#951, #954, #292).
+  `MenuBar.swift` provides the macOS `MenuBarExtra` with server status,
+  running kernel controls and recent executions (#933, #955).
+
+  > [!NOTE]
+  > **Unreleased.** Registering `python` (Pyodide) alongside `cdp-browser`
+  > over per-spec provider sockets is available only from a build of `main`
+  > (HEAD); the latest release registers `cdp-browser` alone.
 
 - `WebView.swift` handles what a browser would: links to other hosts open
   in the default browser, downloads ask where to save (the share sheet on
@@ -649,12 +656,13 @@ Where kernels run:
 | This device                         | Kernelspecs installed on the Mac                        | The app's own   |
 | A remote with a server              | That server, through Ganymede's gateway (`gateway_url`) | Same            |
 
-Both apps also run their own TypeScript kernel, as a kernel of their
-server: the page opens with `?kernels=server` and sees one server with
-one list of kernels, so the execute endpoint, kernel lifetime and the
-kernel list cover the app's kernel as they do any other. The kernel runs
-in a hidden web view, the only place cells can reach the app's bridges,
-such as ganymede-device's `device` (#185).
+Both apps also run their own in-app kernels — TypeScript (`cdp-browser`,
+whose cells reach the app's bridges such as ganymede-device's `device`,
+#185) and Python (`python`, via Pyodide) — as kernels of their server: the
+page opens with `?kernels=server` and sees one server with one list of
+kernels, so the execute endpoint, kernel lifetime and the kernel list
+cover the app's kernels as they do any other. Both run in a hidden web
+view.
 
 Settings keep a list of remotes (`Remote.swift`): each has a name, an
 optional Jupyter or Ganymede server (its token in the keychain), and
@@ -663,30 +671,66 @@ remote with a server can be chosen for kernels. The single kernel server
 setting of earlier versions moves to the first remote on launch.
 
 iOS does not let an app launch processes, so without a kernel server the
-iPad's in-process Ganymede has only the app's own kernel. With a kernel
+iPad's in-process Ganymede has only the app's own kernels. With a kernel
 server set, Ganymede forwards kernel requests to it, and lists the app's
-kernel after that server's. Notebooks stay on the device either way. On
+kernels after that server's. Notebooks stay on the device either way. On
 the Mac, an app opened from the Finder takes `PATH` from the login shell
 (`LoginShell.swift`) so kernelspecs that run `node`, `deno` or `python3`
 start.
 
-`AppKernels.swift` registers the app's kernelspec, `cdp-browser`, with
-the embedded server through ganymede-ffi's `ganymede_kernel_register`
-(Ganymede's
+`AppKernels.swift` registers the app's kernelspecs — `cdp-browser`
+("TypeScript (cdp-kernel, in app)") and `python` ("Python (Pyodide, in
+app)") — with the embedded server through ganymede-ffi's
+`ganymede_kernel_register` (Ganymede's
 [in-app kernel design](https://github.com/tlockney/ganymede/blob/main/docs/in-app-kernel.md),
-ganymede#266) each time the server starts. The server then starts,
-messages, interrupts (over the control channel), restarts and stops the
+ganymede#266) each time the server starts (and with a verified Mac
+background server over its kernel provider socket). The server then starts,
+messages, interrupts (over the control channel), restarts and stops each
 kernel like any other, through callbacks on its own threads; Swift takes
 each to the main thread and on to one hidden web view for the whole app,
 on `kernel.html` (`src/kernel-host.ts`), loaded from the server when the
-first kernel starts. That page runs each kernel with cdp-kernel's browser
-build, cells in a Worker, and posts what the kernel sends to
+first kernel starts.
+
+> [!NOTE]
+> **Unreleased.** Running Pyodide (`python`) inside `kernel.html`,
+> cross-origin isolation headers for `/kernel.html` and `/assets/*`, and the
+> native Pyodide package-install setting are available only from a build of
+> `main` (HEAD), not in the latest release.
+
+`src/kernel-host.ts` serves both kernel kinds through one `HostKernel`
+wrapper keyed by the `start` message's `name` (`cdp-browser` or `python`):
+cdp-kernel's browser build for TypeScript, and `startPyodideHostKernel`
+(`src/lib/pyodide-host.ts`) for Python. Both post what the kernel sends to
 `webkit.messageHandlers.kernelHost`; Swift hands it to the server with
 `ganymede_kernel_deliver`. Messages cross as Jupyter JSON strings, binary
-buffers as base64 (`src/lib/kernel-relay.ts`). Swift takes only main-frame
-messages from the server's origin. A restart keeps the kernel id, so each
-start gets a run number, which the page puts on everything it sends:
-a late message from the run before is dropped.
+buffers as base64 (`src/lib/kernel-relay.ts`); `pyodide-coincident.worker.ts`
+and `src/lib/coincident-buffers.ts` preserve binary widget buffers across
+`coincident`'s JSON-serialized worker RPC in both directions. Swift takes
+only main-frame messages from the server's origin. A restart keeps the
+kernel id, so each start gets a run number, which the page puts on
+everything it sends: a late message from the run before is dropped.
+
+The Apple apps merge `AppKernels.staticHeaders` into the embedded server's
+`static_headers` (`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp` on `/kernel.html`, and
+`Cross-Origin-Embedder-Policy: require-corp` on `/assets/*`), so
+`kernel.html` and its module Workers are cross-origin isolated while
+`index.html` stays un-isolated for notebook outputs and iframes. Cross-origin
+isolation gives Pyodide `SharedArrayBuffer` for in-place `SIGINT` interrupts
+and lets `coincident` bridge `input()` and DriveFS (`open()`) directly to
+`kernel.html` without a service worker. For `python` starts, `AppKernels`
+computes the notebook folder's contents-API path (`location`, respecting
+`MountTable` on iOS and the embedded server's root on macOS), passes the
+native **Install Python packages from the internet** setting
+(`PyodideSettings.swift`, also observed live by `WebView.swift` so open
+pages' `window.ganymedePyodideInstallPackages` stays in sync), and passes
+the embedded server's `baseUrl` and `token` only when `location` resolves
+to a non-empty folder. `makeHostContentsManager` builds a confined
+`ContentsManager` with `Authorization: token …`, `credentials: 'omit'`, a
+chrooted `wrapDriveContents` proxy, and a URL-checking `fetch` wrapper so
+`/drive` never exposes macOS's `/` root, traversal segments can never reach
+other `/api/*` endpoints, and WebKit never stores the server's `Set-Cookie`
+login cookie in `kernel.html`'s data store (#557).
 
 Since #557 the kernel web view has its own data store, so the notebook
 page's service worker never controls `kernel.html`. The page and its

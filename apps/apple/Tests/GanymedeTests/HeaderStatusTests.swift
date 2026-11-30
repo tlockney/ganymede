@@ -266,8 +266,10 @@ final class HeaderStatusTests: XCTestCase {
         XCTAssertEqual(places(.thisDevice, remote, "python3"), "This iPad / Studio Mac")
         XCTAssertEqual(places(.thisDevice, remote, nil), "This iPad / Studio Mac")
         XCTAssertEqual(places(.thisDevice, remote, AppKernels.inAppKernelName), "This iPad / This iPad")
+        XCTAssertEqual(places(.thisDevice, remote, AppKernels.pyodideKernelName), "This iPad / This iPad")
         XCTAssertEqual(places(.machine("m1"), remote, "python3"), "mini / mini")
         XCTAssertEqual(AppKernels.inAppKernelName, "cdp-browser")
+        XCTAssertEqual(AppKernels.pyodideKernelName, "python")
     }
 
     func testSaveAttentionTakesPrecedenceOverReadOnly() {

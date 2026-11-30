@@ -56,6 +56,7 @@ final class KernelHostTests: XCTestCase {
         <script>
           const post = m => webkit.messageHandlers.kernelHost.postMessage(m);
           window.log = [];
+          window.starts = [];
           const runs = {};
           const send = (kernel, channel, parent, type, content) => post({
             kernel, run: runs[kernel], op: 'message', channel,
@@ -69,8 +70,11 @@ final class KernelHostTests: XCTestCase {
             deliver(m) {
               window.log.push(m.op + ':' + m.kernel);
               if (m.op === 'start') {
+                window.starts.push(m);
                 runs[m.kernel] = m.run;
-                post({ kernel: m.kernel, op: 'owner', owner: 7 });
+                if ((m.name ?? 'cdp-browser') !== 'python') {
+                  post({ kernel: m.kernel, op: 'owner', owner: 7 });
+                }
               } else if (m.op === 'stop') {
                 delete runs[m.kernel];
               } else if (m.op === 'send') {
@@ -1722,6 +1726,316 @@ final class KernelHostTests: XCTestCase {
         bridge.respondRemote(to: ["id": 1, "owner": 1, "method": "maps.search", "params": ["query": "coffee"]]) { remoteCall = $0 }
         let error = try XCTUnwrap(remoteCall?["error"] as? [String: Any])
         XCTAssertEqual(error["code"] as? String, "unavailable")
+    }
+
+    /// Registers both cdp-browser and Pyodide (`python`), passes Pyodide's
+    /// start options (`name`, `allowPackageInstalls`, `location`, `contents`),
+    /// cross-origin isolates `kernel.html` and `/assets/*` module Workers via
+    /// `AppKernels.staticHeaders` while leaving `index.html` un-isolated, and
+    /// verifies that token-authenticated `credentials: 'omit'` API fetches
+    /// never leak a login cookie into `kernel.html`'s data store (#292, #557).
+    @MainActor
+    func testRegistersPyodideCrossOriginIsolatesKernelWebViewAndPreservesCookieIsolation() async throws {
+        let assetsDir = dir.appendingPathComponent("web/assets")
+        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        try """
+        self.postMessage({
+          isolated: self.crossOriginIsolated === true,
+          hasSAB: typeof SharedArrayBuffer === 'function',
+        });
+        """.write(to: assetsDir.appendingPathComponent("check-worker.js"), atomically: true, encoding: .utf8)
+
+        let tripsDir = dir.appendingPathComponent("trips")
+        try FileManager.default.createDirectory(at: tripsDir, withIntermediateDirectories: true)
+
+        var cfg: [String: any Sendable] = [
+            "root_dir": dir.path,
+            "static_dir": dir.appendingPathComponent("web").path,
+            "cookie_secret_file": dir.appendingPathComponent("cookie_secret").path,
+            "port": 0,
+        ]
+        AppKernels.mergeStaticHeaders(into: &cfg)
+        let server = try ServerHost(config: cfg)
+        defer { server.stop() }
+
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let kernels = AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger))
+        kernels.notebookRoot = dir
+        kernels.allowPackageInstalls = { false }
+        try kernels.serve(server)
+        let ui = uiView()
+        kernels.lend(ui)
+
+        // UI page stays un-isolated so notebook HTML/iframes/images work unrestricted.
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "location.protocol === 'http:' && location.search === '' && document.readyState === 'complete'")
+        let uiIsolated = try await eval(ui, "window.crossOriginIsolated === true") as? Bool
+        XCTAssertEqual(uiIsolated, false)
+
+        // Both in-app kernelspecs are registered, with cdp-browser first and python second.
+        let (listed, specsRaw) = try await request(server, "GET", "/api/kernelspecs")
+        XCTAssertEqual(listed, 200)
+        let specsJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(specsRaw.utf8)) as? [String: Any])
+        let kernelspecs = try XCTUnwrap(specsJSON["kernelspecs"] as? [String: Any])
+        let pyEntry = try XCTUnwrap(kernelspecs[AppKernels.pyodideKernelName] as? [String: Any])
+        let pySpec = try XCTUnwrap(pyEntry["spec"] as? [String: Any])
+        XCTAssertEqual(pySpec["display_name"] as? String, "Python (Pyodide, in app)")
+        XCTAssertEqual(pySpec["language"] as? String, "python")
+        let pyCaps = (pySpec["metadata"] as? [String: Any])?["capabilities"] as? [String: Any]
+        XCTAssertNil(pyCaps?["device"])
+
+        // Start a Python session inside trips/ and verify start options delivered to kernel.html.
+        let (created, session) = try await request(
+            server, "POST", "/api/sessions",
+            #"{"path": "trips/Py.ipynb", "type": "notebook", "name": "trips/Py.ipynb", "kernel": {"name": "python"}}"#)
+        XCTAssertEqual(created, 201, session)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(session.utf8)) as? [String: Any])
+        let id = try XCTUnwrap((obj["kernel"] as? [String: Any])?["id"] as? String)
+        try await eventually("python kernel idle") {
+            try await self.request(server, "GET", "/api/kernels/\(id)").1.contains(#""execution_state":"idle""#)
+        }
+
+        let startInfo = try await kernels.webView.callAsyncJavaScript(
+            "return window.starts.find(s => s.kernel === id) ?? null",
+            arguments: ["id": id],
+            in: nil,
+            contentWorld: .page
+        ) as? [String: Any]
+        let start = try XCTUnwrap(startInfo)
+        XCTAssertEqual(start["name"] as? String, "python")
+        XCTAssertEqual(start["allowPackageInstalls"] as? Bool, false)
+        XCTAssertEqual(start["location"] as? String, "trips")
+        let contents = try XCTUnwrap(start["contents"] as? [String: Any])
+        let baseUrl = try XCTUnwrap(contents["baseUrl"] as? String)
+        let token = try XCTUnwrap(contents["token"] as? String)
+        XCTAssertTrue(baseUrl.hasPrefix("http://127.0.0.1:"))
+        XCTAssertFalse(token.isEmpty)
+
+        // kernel.html AND its /assets/* module Worker are cross-origin isolated with SharedArrayBuffer.
+        let pageIsolated = try await eval(
+            kernels.webView,
+            "window.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function'"
+        ) as? Bool
+        XCTAssertEqual(pageIsolated, true)
+
+        let workerResult = try await kernels.webView.callAsyncJavaScript("""
+            return await new Promise((resolve, reject) => {
+              const w = new Worker('/assets/check-worker.js', { type: 'module' });
+              w.onmessage = e => { w.terminate(); resolve(e.data); };
+              w.onerror = e => { w.terminate(); reject(e.message || 'worker error'); };
+            });
+            """, contentWorld: .page) as? [String: Any]
+        XCTAssertEqual(workerResult?["isolated"] as? Bool, true)
+        XCTAssertEqual(workerResult?["hasSAB"] as? Bool, true)
+
+        // Security invariant (#557): Pyodide's token-authenticated fetch with
+        // `credentials: 'omit'` succeeds, yet leaves NO login cookie in
+        // kernel.html's WKWebsiteDataStore so unauthenticated fetches and
+        // kernel WebSockets stay refused.
+        let fetchResult = try await kernels.webView.callAsyncJavaScript("""
+            const authed = await fetch(baseUrl + 'api/contents/trips', {
+              credentials: 'omit',
+              headers: { Authorization: 'token ' + token },
+            });
+            const unauthed = await fetch('/api/contents/');
+            const socket = await new Promise(done => {
+              const ws = new WebSocket(`ws://${location.host}/api/kernels/${id}/channels`);
+              ws.onopen = () => { ws.close(); done('open'); };
+              ws.onerror = () => done('refused');
+              ws.onclose = () => done('refused');
+            });
+            return { authed: authed.status, unauthed: unauthed.status, socket };
+            """,
+            arguments: ["baseUrl": baseUrl, "token": token, "id": id],
+            in: nil,
+            contentWorld: .page
+        ) as? [String: Any]
+        XCTAssertEqual(fetchResult?["authed"] as? Int, 200)
+        XCTAssertEqual(fetchResult?["unauthed"] as? Int, 403)
+        XCTAssertEqual(fetchResult?["socket"] as? String, "refused")
+        let cookies = await kernels.webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+        XCTAssertFalse(
+            cookies.contains { $0.name.hasPrefix("username-") && $0.portList?.contains(NSNumber(value: server.url.port ?? 0)) != false },
+            "kernel web view must never store a login cookie: \(cookies.map(\.name))"
+        )
+
+        let (deleted, _) = try await request(server, "DELETE", "/api/kernels/\(id)")
+        XCTAssertEqual(deleted, 204)
+
+        // Start a Python session directly at the server root (`location == ""`) and
+        // verify AppKernels withholds `start["contents"]` (and its token) (#292, #557).
+        let (rootCreated, rootSession) = try await request(
+            server, "POST", "/api/sessions",
+            #"{"path": "RootPy.ipynb", "type": "notebook", "name": "RootPy.ipynb", "kernel": {"name": "python"}}"#)
+        XCTAssertEqual(rootCreated, 201, rootSession)
+        let rootObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(rootSession.utf8)) as? [String: Any])
+        let rootID = try XCTUnwrap((rootObj["kernel"] as? [String: Any])?["id"] as? String)
+        try await eventually("root python kernel idle") {
+            try await self.request(server, "GET", "/api/kernels/\(rootID)").1.contains(#""execution_state":"idle""#)
+        }
+        let rootStartInfo = try await kernels.webView.callAsyncJavaScript(
+            "return window.starts.find(s => s.kernel === id) ?? null",
+            arguments: ["id": rootID],
+            in: nil,
+            contentWorld: .page
+        ) as? [String: Any]
+        let rootStart = try XCTUnwrap(rootStartInfo)
+        XCTAssertEqual(rootStart["name"] as? String, "python")
+        XCTAssertEqual(rootStart["location"] as? String, "")
+        XCTAssertNil(rootStart["contents"], "AppKernels must withhold contents/token when location is empty")
+        let (rootDeleted, _) = try await request(server, "DELETE", "/api/kernels/\(rootID)")
+        XCTAssertEqual(rootDeleted, 204)
+    }
+
+    func testContentsLocationMapsSingleRootSymlinksAndMultiRootMounts() throws {
+        // 1. Mac root `/` strips the leading slash.
+        let macRoot = URL(fileURLWithPath: "/", isDirectory: true)
+        let macLaunch = #"{"kernelspec":"python","cwd":"/Users/alice/work","env":{}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: macLaunch, mountTable: nil, contentsRoot: macRoot),
+            "Users/alice/work"
+        )
+        // Background server with a narrower launchRoot still maps relative to embedded `/` root.
+        let bgLaunch = #"{"kernelspec":"python","cwd":"/Users/alice/work/sub","env":{}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: bgLaunch,
+                mountTable: nil,
+                contentsRoot: macRoot,
+                launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
+            ),
+            "Users/alice/work/sub"
+        )
+        // Background server `ProviderKernel::start` omits `cwd` and sends only `JPY_SESSION_NAME`.
+        let bgTopLevelSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: bgTopLevelSession,
+                mountTable: nil,
+                contentsRoot: macRoot,
+                launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
+            ),
+            "Users/alice"
+        )
+        let bgNestedSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"trips/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: bgNestedSession,
+                mountTable: nil,
+                contentsRoot: macRoot,
+                launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
+            ),
+            "Users/alice/trips"
+        )
+        // Standalone kernel launch (neither `cwd` nor `JPY_SESSION_NAME`) falls back to `launchRoot`.
+        let standaloneLaunch = #"{"kernelspec":"python","env":{}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: standaloneLaunch,
+                mountTable: nil,
+                contentsRoot: macRoot,
+                launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
+            ),
+            "Users/alice"
+        )
+        // Notebook directly at filesystem root `/` (no launchRoot) yields "" so DriveFS refuses to mount `/`.
+        let fsRootSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: fsRootSession,
+                mountTable: nil,
+                contentsRoot: macRoot
+            ),
+            ""
+        )
+        // Traversal in a relative JPY_SESSION_NAME cannot escape `launchRoot`.
+        let bgEscapeSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"../../etc/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(
+                in: bgEscapeSession,
+                mountTable: nil,
+                contentsRoot: macRoot,
+                launchRoot: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
+            ),
+            ""
+        )
+
+        // 2. Single-root temp dir handles canonical `/private/var` vs `/var`.
+        let sub = dir.appendingPathComponent("alpha/beta", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let canonicalSub = AppKernels.canonicalPath(sub)
+        let subLaunch = try String(
+            decoding: JSONSerialization.data(withJSONObject: ["kernelspec": "python", "cwd": canonicalSub]),
+            as: UTF8.self
+        )
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: subLaunch, mountTable: nil, contentsRoot: dir),
+            "alpha/beta"
+        )
+        // Root itself maps to "".
+        let rootLaunch = try String(
+            decoding: JSONSerialization.data(withJSONObject: ["kernelspec": "python", "cwd": AppKernels.canonicalPath(dir)]),
+            as: UTF8.self
+        )
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: rootLaunch, mountTable: nil, contentsRoot: dir),
+            ""
+        )
+
+        // 3. Multi-root MountTable (iOS #465) maps into virtual `<mount>/<rel>` paths.
+        let appDocs = dir.appendingPathComponent("Docs", isDirectory: true)
+        let picked = dir.appendingPathComponent("Picked", isDirectory: true)
+        let trips = appDocs.appendingPathComponent("trips", isDirectory: true)
+        try FileManager.default.createDirectory(at: trips, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: picked, withIntermediateDirectories: true)
+        let table = MountTable([
+            .init(name: "Ganymede", url: appDocs),
+            .init(name: "Work", url: picked),
+        ])
+        let iosTrips = try String(
+            decoding: JSONSerialization.data(withJSONObject: ["kernelspec": "python", "cwd": AppKernels.canonicalPath(trips)]),
+            as: UTF8.self
+        )
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosTrips, mountTable: table, contentsRoot: nil),
+            "Ganymede/trips"
+        )
+        let iosPicked = try String(
+            decoding: JSONSerialization.data(withJSONObject: ["kernelspec": "python", "cwd": AppKernels.canonicalPath(picked)]),
+            as: UTF8.self
+        )
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosPicked, mountTable: table, contentsRoot: nil),
+            "Work"
+        )
+        // Outside all mounts falls back cleanly to "".
+        let outside = #"{"kernelspec":"python","cwd":"/etc","env":{}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: outside, mountTable: table, contentsRoot: nil),
+            ""
+        )
+        // iOS `JPY_SESSION_NAME`-only fallback keeps virtual `<mount>` and `<mount>/<sub>` paths intact.
+        let iosTopSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"Ganymede/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosTopSession, mountTable: table, contentsRoot: nil),
+            "Ganymede"
+        )
+        let iosNestedSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"Work/sub/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosNestedSession, mountTable: table, contentsRoot: nil),
+            "Work/sub"
+        )
+        // Unknown mounts and traversal in relative iOS session names return "" so no token is sent.
+        let iosUnknownSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"Unknown/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosUnknownSession, mountTable: table, contentsRoot: nil),
+            ""
+        )
+        let iosEscapeSession = #"{"kernelspec":"python","env":{"JPY_SESSION_NAME":"../escape/Demo.ipynb"}}"#
+        XCTAssertEqual(
+            AppKernels.contentsLocation(in: iosEscapeSession, mountTable: table, contentsRoot: nil),
+            ""
+        )
     }
 }
 

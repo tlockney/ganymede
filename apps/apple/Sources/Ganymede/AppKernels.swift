@@ -7,11 +7,12 @@ import UIKit
 #endif
 
 /// The kernels the app runs itself, as kernels of its own server
-/// (ganymede#266): cdp-kernel's TypeScript kernel in a hidden web view
-/// (`kernel.html`, `src/kernel-host.ts`), registered with the embedded
-/// server, which starts, messages and stops them like any kernel. The
-/// notebook page reaches them through the server's ordinary API, so the
-/// execute endpoint, kernel lifetime and the kernel list cover them too.
+/// (ganymede#266): cdp-kernel's TypeScript kernel and Pyodide's Python kernel
+/// (#292) in a hidden web view (`kernel.html`, `src/kernel-host.ts`),
+/// registered with the embedded server, which starts, messages and stops them
+/// like any kernel. The notebook page reaches them through the server's
+/// ordinary API, so the execute endpoint, kernel lifetime and the kernel list
+/// cover them too.
 ///
 /// One kernel web view serves the whole app: kernels belong to the server,
 /// not to a window, so they outlive a window's reload. Only this web view
@@ -28,13 +29,28 @@ final class AppKernels: NSObject {
 
     static let hostHandler = "kernelHost"
 
-    /// The in-app kernel's name: it runs in this app whichever server the
-    /// other kernels run on (the header's "Runs on", #812).
+    /// The in-app TypeScript kernel's name: it runs in this app whichever
+    /// server the other kernels run on (the header's "Runs on", #812).
     nonisolated static let inAppKernelName = "cdp-browser"
 
-    /// The kernelspec the app registers: the TypeScript kernel the notebook
-    /// page used to run itself, under the same name. Interrupts go over the
-    /// control channel, which the server sets for every registered kernel.
+    /// The in-app Pyodide Python kernel's name (#292).
+    nonisolated static let pyodideKernelName = "python"
+
+    /// Every kernelspec name run inside `AppKernels`'s hidden web view, in
+    /// registration order (TypeScript first so it remains the fallback default
+    /// when no server kernels are installed, #292).
+    nonisolated static let inAppKernelNames = [inAppKernelName, pyodideKernelName]
+
+    /// Whether `name` is an in-app kernel served by this app's kernel web view.
+    nonisolated static func isInAppKernel(_ name: String?) -> Bool {
+        guard let name else { return false }
+        let lowered = name.lowercased()
+        return inAppKernelNames.contains(lowered)
+    }
+
+    /// The TypeScript kernelspec the app registers: cdp-kernel's browser
+    /// kernel. Interrupts go over the control channel, which the server sets
+    /// for every registered kernel.
     static let spec: [String: Any] = [
         "name": inAppKernelName,
         "display_name": "TypeScript (cdp-kernel, in app)",
@@ -43,14 +59,80 @@ final class AppKernels: NSObject {
         "metadata": ["capabilities": ["device": true]],
     ]
 
-    /// Display-only kernelspec fields sent over the background server's
-    /// kernel provider socket (#941): omits `argv` and `env`.
+    /// The Python kernelspec the app registers: Pyodide running in the kernel
+    /// web view's Web Worker (#292), on Mac as well as iPad and iPhone.
+    static let pyodideSpec: [String: Any] = [
+        "name": pyodideKernelName,
+        "display_name": "Python (Pyodide, in app)",
+        "language": "python",
+        "argv": [] as [String],
+        "metadata": [:] as [String: Any],
+    ]
+
+    /// All kernelspecs registered with the embedded server.
+    static let specs: [[String: Any]] = [spec, pyodideSpec]
+
+    /// Display-only TypeScript kernelspec fields sent over the background
+    /// server's kernel provider socket (#941): omits `argv` and `env`.
     nonisolated static let providerSpec: [String: Any] = [
         "name": inAppKernelName,
         "display_name": "TypeScript (cdp-kernel, in app)",
         "language": "typescript",
         "metadata": ["capabilities": ["device": true]],
     ]
+
+    /// Display-only Pyodide kernelspec fields sent over the background
+    /// server's kernel provider socket (#292, #941).
+    nonisolated static let pyodideProviderSpec: [String: Any] = [
+        "name": pyodideKernelName,
+        "display_name": "Python (Pyodide, in app)",
+        "language": "python",
+        "metadata": [:] as [String: Any],
+    ]
+
+    /// All display-only kernelspecs registered with a background server.
+    nonisolated static let providerSpecs: [[String: Any]] = [providerSpec, pyodideProviderSpec]
+
+    /// Static response headers for the embedded server (`static_headers`,
+    /// ganymede#1015 / #292): cross-origin isolates `kernel.html` and its
+    /// module Workers so Pyodide gets `SharedArrayBuffer` for in-place
+    /// `KeyboardInterrupt` and synchronous DriveFS / `input()` without a
+    /// service worker, while leaving `index.html` un-isolated.
+    nonisolated static let staticHeaders: [String: [String: String]] = [
+        "/kernel.html": [
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Cross-Origin-Embedder-Policy": "require-corp",
+        ],
+        "/assets/*": [
+            "Cross-Origin-Embedder-Policy": "require-corp",
+        ],
+    ]
+
+    /// Merges `AppKernels.staticHeaders` into a server config dictionary while
+    /// preserving any user-configured `static_headers` entries in `ganymede.toml`.
+    /// Removes case-insensitive matches for each required header name before
+    /// inserting so a user's lowercase key (e.g. `cross-origin-embedder-policy`)
+    /// cannot sort after uppercase keys in `ganymede-server`'s `BTreeMap` and
+    /// overwrite COOP/COEP (#292).
+    nonisolated static func mergeStaticHeaders(
+        into config: inout [String: any Sendable]
+    ) {
+        var headers = (config["static_headers"] as? [String: any Sendable]) ?? [:]
+        for (path, required) in staticHeaders {
+            var existing = (headers[path] as? [String: any Sendable])
+                ?? (headers[path] as? [String: String])
+                ?? [:]
+            for (name, value) in required {
+                let lowered = name.lowercased()
+                for key in Array(existing.keys) where key.lowercased() == lowered && key != name {
+                    existing.removeValue(forKey: key)
+                }
+                existing[name] = value
+            }
+            headers[path] = existing
+        }
+        config["static_headers"] = headers
+    }
 
     let webView: WKWebView
     /// ganymede-device's `device` handler, for cells.
@@ -93,6 +175,9 @@ final class AppKernels: NSObject {
     private var losses: [String: [Date]] = [:]
     /// Called on the main actor when `maxLostRestarts` stops a restart.
     var onLostRestartLimit: ((String) -> Void)?
+    /// Whether newly started Pyodide kernels may install packages from the
+    /// internet (#294); overridable in unit tests.
+    var allowPackageInstalls: @MainActor () -> Bool = { PyodideSettings.allowPackageInstalls() }
     #if os(macOS)
     /// Offscreen host window keeping the kernel web view scheduled when all
     /// Mac notebook windows close while kernels remain running (#469).
@@ -138,11 +223,12 @@ final class AppKernels: NSObject {
         // Its own store, so not the notebook pages' login cookie (#557):
         // cells run on the server's origin, and with the cookie their
         // `fetch` and `WebSocket` could read any file and drive any kernel,
-        // whatever the notebook's grant. The page makes no API calls
-        // (`kernelPageURL`), and the server serves static files without it.
-        // Persistent, so modules cells import stay in its disk cache across
-        // launches and offline; the server sets no cookie in it, since the
-        // page loads without the token.
+        // whatever the notebook's grant. `kernel.html` loads without the token
+        // (`kernelPageURL`), and Pyodide's DriveFS authenticates its confined
+        // `/api/contents/<folder>` requests with `Authorization: token …` and
+        // `credentials: 'omit'` so WebKit never stores a login cookie in this
+        // store. Persistent, so modules cells import stay in its disk cache
+        // across launches and offline.
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.kernelStore)
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         let folders = folders ?? FolderGrants()
@@ -194,7 +280,7 @@ final class AppKernels: NSObject {
         #endif
     }
 
-    /// Registers the app's kernel with `server`, before its page loads.
+    /// Registers the app's kernels with `server`, before its page loads.
     /// A server started on another port has another origin, so the kernel
     /// page loads again from it at the next start.
     func serve(_ server: ServerHost) throws {
@@ -202,11 +288,13 @@ final class AppKernels: NSObject {
             unload()
         }
         serverURL = server.url
-        try server.register(spec: Self.spec) { [weak self] event, kernels in
-            // In order: the server's calls for one kernel come in order,
-            // and the main queue keeps it.
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.handle(event, from: kernels) }
+        for spec in Self.specs {
+            try server.register(spec: spec) { [weak self] event, kernels in
+                // In order: the server's calls for one kernel come in order,
+                // and the main queue keeps it.
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.handle(event, from: kernels) }
+                }
             }
         }
         if !pending.isEmpty && !loaded {
@@ -367,7 +455,7 @@ final class AppKernels: NSObject {
         } else if runningActivity == nil {
             runningActivity = ProcessInfo.processInfo.beginActivity(
                 options: .userInitiatedAllowingIdleSystemSleep,
-                reason: "Running in-app TypeScript kernels"
+                reason: "Running in-app kernels"
             )
         }
     }
@@ -566,8 +654,30 @@ final class AppKernels: NSObject {
                 return self.resolve(path)
             }
             tellBridge(kernel)
-            var start: [String: Any] = ["kernel": kernel, "op": "start", "run": lastRun]
+            let name = Self.kernelspecName(in: launch)
+            var start: [String: Any] = [
+                "kernel": kernel,
+                "op": "start",
+                "run": lastRun,
+                "name": name,
+            ]
             start["params"] = Self.params(in: launch)
+            if name == Self.pyodideKernelName {
+                start["allowPackageInstalls"] = allowPackageInstalls()
+                let location = Self.contentsLocation(
+                    in: launch,
+                    mountTable: mountTable,
+                    contentsRoot: notebookRoot,
+                    launchRoot: root
+                )
+                start["location"] = location
+                // Only pass the embedded server's contents settings (and token)
+                // when the notebook resolves to a non-empty folder so DriveFS
+                // never mounts macOS's `/` root or iOS's unmounted root (#292, #557).
+                if !location.isEmpty, let serverURL, let contents = Self.contentsSettings(for: serverURL) {
+                    start["contents"] = contents
+                }
+            }
             toPage(start)
         case .send(let kernel, let channel, let message):
             guard runs[kernel]?.server === server else { return }
@@ -596,6 +706,112 @@ final class AppKernels: NSObject {
             toPage(["kernel": kernel, "op": "stop"])
         }
         updateActivity()
+    }
+
+    /// `kernelspec` in a start's launch JSON (ganymede-ffi#266), falling back
+    /// to `inAppKernelName` when omitted.
+    nonisolated static func kernelspecName(in launch: String) -> String {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(launch.utf8)) as? [String: Any],
+              let name = object["kernelspec"] as? String, !name.isEmpty
+        else { return inAppKernelName }
+        return name.lowercased()
+    }
+
+    /// `cwd` in a start's launch JSON, when present and non-empty.
+    nonisolated static func cwd(in launch: String) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(launch.utf8)) as? [String: Any],
+              let path = object["cwd"] as? String, !path.isEmpty
+        else { return nil }
+        return path
+    }
+
+    /// Computes the folder path relative to the embedded server's contents API
+    /// root for Pyodide's DriveFS working directory (#292):
+    /// - In multi-root mode (iOS, #465), maps the notebook's OS folder through
+    ///   `mountTable.virtualPath(for:)` (e.g. `"Ganymede/trips"` or `"Picked"`).
+    /// - In single-root mode (macOS), strips `contentsRoot` (the embedded
+    ///   server's root, `"/"` on Mac) after canonicalization so symlinks like
+    ///   `/var` → `/private/var` still resolve cleanly.
+    nonisolated static func contentsLocation(
+        in launch: String,
+        mountTable: MountTable?,
+        contentsRoot: URL?,
+        launchRoot: URL? = nil
+    ) -> String {
+        var folder: String?
+        if let dir = cwd(in: launch) {
+            folder = dir
+        } else if let nb = notebook(in: launch) {
+            let parent = (nb as NSString).deletingLastPathComponent
+            if parent != "." && !parent.isEmpty {
+                folder = parent
+            } else if let base = launchRoot ?? (mountTable == nil ? contentsRoot : nil) {
+                folder = base.standardizedFileURL.path
+            }
+        } else if let base = launchRoot {
+            folder = base.standardizedFileURL.path
+        }
+        guard var target = folder, !target.isEmpty else { return "" }
+        if !target.hasPrefix("/"), let base = launchRoot ?? (mountTable == nil ? contentsRoot : nil) {
+            let resolvedBase = AppURL.resolvedURL(base).path
+            let candidate = base.appendingPathComponent(target, isDirectory: true).standardizedFileURL
+            guard AppURL.contains(base: resolvedBase, AppURL.resolvedURL(candidate).path) else {
+                return ""
+            }
+            target = candidate.path
+        }
+        if let mountTable {
+            if target.hasPrefix("/") {
+                return mountTable.virtualPath(for: URL(fileURLWithPath: target, isDirectory: true)) ?? ""
+            }
+            let trimmed = target.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard let resolved = mountTable.fileURL(for: trimmed) else { return "" }
+            return mountTable.virtualPath(for: resolved) ?? ""
+        }
+        guard let contentsRoot else {
+            return target.hasPrefix("/") ? "" : target.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        guard target.hasPrefix("/") else {
+            return target.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        let targetURL = URL(fileURLWithPath: target, isDirectory: true)
+        let candidates = [
+            (canonicalPath(targetURL), canonicalPath(contentsRoot)),
+            (targetURL.standardizedFileURL.path, contentsRoot.standardizedFileURL.path),
+        ]
+        for (path, rootPath) in candidates {
+            if rootPath == "/" {
+                return path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            }
+            if path == rootPath {
+                return ""
+            }
+            let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+            if path.hasPrefix(prefix) {
+                return String(path.dropFirst(prefix.count))
+            }
+        }
+        return ""
+    }
+
+    /// In-process server `baseUrl` and `token` given to Pyodide's `ContentsManager`
+    /// (#292). Sent inside the `start` payload only for `python` kernels; the
+    /// kernel page authenticates via `Authorization: token …` with
+    /// `credentials: 'omit'` so no login cookie is ever stored (#557).
+    nonisolated static func contentsSettings(for server: URL) -> [String: String]? {
+        guard var parts = URLComponents(url: server, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        let token = parts.queryItems?.first(where: { $0.name == "token" })?.value
+        parts.path = "/"
+        parts.query = nil
+        parts.fragment = nil
+        guard let baseUrl = parts.url?.absoluteString else { return nil }
+        var result = ["baseUrl": baseUrl]
+        if let token, !token.isEmpty {
+            result["token"] = token
+        }
+        return result
     }
 
     /// `env.JPY_SESSION_NAME` in a start's launch JSON: the notebook's path.
@@ -637,11 +853,11 @@ final class AppKernels: NSObject {
             "window.ganymedeKernelHost?.deliver(m)", arguments: ["m": message], in: nil, in: .page)
     }
 
-    /// kernel.html on the server, with no query. The page makes no API
-    /// calls (its messages go through here), and the server serves static
-    /// files without the token. Loading it without the token is also what
-    /// keeps the server from setting the login cookie in the kernel web
-    /// view's data store (#557).
+    /// kernel.html on the server, with no query. Loading without the token is
+    /// what keeps the server from setting the login cookie in the kernel web
+    /// view's data store (#557); Pyodide's DriveFS later sends its confined
+    /// `/api/contents/<folder>` requests with `Authorization: token …` and
+    /// `credentials: 'omit'` so no cookie is ever stored.
     nonisolated static func kernelPageURL(_ server: URL) -> URL {
         guard var parts = URLComponents(url: server, resolvingAgainstBaseURL: false) else { return server }
         parts.path = "/kernel.html"

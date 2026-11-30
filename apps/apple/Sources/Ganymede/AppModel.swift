@@ -88,8 +88,8 @@ final class AppModel {
     /// Drives the Mac menu bar extra (#924): background server status and
     /// running kernels.
     let menuBar = MenuBarController()
-    /// Registers the in-app TypeScript kernel (`AppKernels`) with any verified
-    /// background server that advertises `kernel_providers_socket` (#941).
+    /// Registers the in-app kernels (`AppKernels`) with any verified
+    /// background server that advertises `kernel_providers_socket` (#941, #292).
     @ObservationIgnored private let kernelProviders = KernelProviderManager()
     /// All verified bundled servers found on this Mac (#924), whether or not
     /// added as a remote.
@@ -377,6 +377,7 @@ final class AppModel {
             "static_dir": web.path,
             "quiet": true,
         ]
+        AppKernels.mergeStaticHeaders(into: &config)
         if let remote = kernelRemote {
             config.merge(Remote.gatewayServerConfig(for: remote, token: token(for: remote.id))) { $1 }
         }

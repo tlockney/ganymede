@@ -42,16 +42,21 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
   that runs the bundled `ganymede` CLI as a persistent background server;
   when enabled and verified, local notebooks route through it while the
   embedded server serves the UI bundle and machine mounts.
-- The in-app TypeScript kernel is cdp-kernel in a Worker in a hidden web
-  view, registered with the app's server as one of its kernels
-  (`AppKernels.swift`, ganymede#266): the page reaches it through the
-  server's API like any other kernel, and it keeps running across a
-  window's reload — and, on the Mac, in an invisible offscreen host
-  window when all notebook windows close. Repeated `lost` terminations
-  are capped so a crashing kernel stops cleanly rather than looping, and
-  `device` permission prompts route to the window showing the calling
-  kernel's notebook. Its cells get the `device` API (see
-  [docs/device.md](../docs/device.md)).
+- The in-app TypeScript (`cdp-browser`) and Python (`python`, Pyodide)
+  kernels run in Web Workers inside a hidden web view (`kernel.html`),
+  registered with the app's server as its kernels
+  (`AppKernels.swift`, ganymede#266, ganymede-ui#292): the page reaches
+  them through the server's API like any other kernel, and they keep
+  running across a window's reload — and, on the Mac, in an invisible
+  offscreen host window when all notebook windows close. Repeated `lost`
+  terminations are capped so a crashing kernel stops cleanly rather than
+  looping, and `device` permission prompts route to the window showing the
+  calling kernel's notebook. TypeScript cells get the `device` API (see
+  [docs/device.md](../docs/device.md)); Pyodide gets cross-origin isolation
+  (`static_headers` on `/kernel.html` and `/assets/*`) for in-place
+  `SharedArrayBuffer` interrupts and direct `ContentsManager` DriveFS
+  access (`credentials: 'omit'`, keeping `kernel.html` free of login
+  cookies).
 
 - Not sandboxed on the Mac: the App Sandbox does not allow launching
   kernels. Releases are signed with a Developer ID and notarized instead

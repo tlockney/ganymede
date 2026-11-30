@@ -435,6 +435,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private let kernels = KernelHost()
     private var codeFontObserver: CodeFontObserver?
     private var themeObserver: ThemeObserver?
+    private var pyodideSettingsObserver: PyodideSettingsObserver?
     private var activeDownloadWaiter: DownloadWaiter?
     #if os(iOS)
     /// Where each download is written before the share sheet offers it.
@@ -477,19 +478,13 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private static func installPageScripts(
         on view: WKWebView, loaded: URL?, place: Place, settings: PlaceSettings
     ) {
-        let scripts = view.configuration.userContentController
-        scripts.removeAllUserScripts()
-        // The page's error reports follow the app's choice (#318, #319).
-        scripts.addUserScript(CrashReports.shared.pageScript)
-        // The UI theme and appearance (#856), before the page loads.
-        scripts.addUserScript(ThemeStore.shared.pageScript)
-        // The code font (#354), before the page loads.
-        scripts.addUserScript(CodeFont.pageScript)
-        // The person's name for the notebook rooms (#606): a machine's
-        // window only when its remote's setting says so (#842).
-        if let script = PersonName.pageScript(for: loaded, place: place, settings: settings) {
-            scripts.addUserScript(script)
-        }
+        PageScripts.install(
+            on: view,
+            loaded: loaded,
+            place: place,
+            settings: settings,
+            extraScripts: [CrashReports.shared.pageScript]
+        )
     }
 
     /// `keepRunning`: the page runs at full speed while it isn't visible
@@ -529,6 +524,13 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             guard let view, let self else { return }
             Self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
             view.evaluateJavaScript(ThemeStore.shared.updateScript, completionHandler: nil)
+        }
+        // In-app Pyodide package-install policy (#292, #294): reinstall
+        // scripts for future reloads and keep open pages' window flag in sync.
+        pyodideSettingsObserver = observePyodideSettings { [weak self, weak view] in
+            guard let view, let self else { return }
+            Self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
+            view.evaluateJavaScript(PyodideSettings.updateScript(), completionHandler: nil)
         }
         let handlers = view.configuration.userContentController
         // The page's sidebar opens text files in the app's editor (#122).

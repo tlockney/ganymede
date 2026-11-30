@@ -37,6 +37,13 @@ async function setup(pageKernels: Set<string> = new Set()) {
       default: 'cdp-browser',
       kernelspecs: {
         'cdp-browser': spec('cdp-browser', 'TypeScript (cdp-kernel)'),
+        python: {
+          name: 'python',
+          display_name: 'Python (Pyodide)',
+          language: 'python',
+          argv: [],
+          resources: {},
+        },
         javascript: spec('javascript', 'JavaScript (Web Worker)'),
       },
     }),
@@ -46,27 +53,58 @@ async function setup(pageKernels: Set<string> = new Set()) {
 }
 
 describe('MixedKernelSpecClient', () => {
-  it("adds the page's cdp-kernel spec, marked as in the app, and no other", async () => {
+  it("adds the page's cdp-kernel and Pyodide specs, marked as in the app, and no other", async () => {
     const { owners, merged } = await setup();
     expect(merged.default).toBe('cdp-node');
     expect(Object.keys(merged.kernelspecs).sort()).toEqual([
       'cdp-browser',
       'cdp-node',
       'javascript',
+      'python',
     ]);
     expect(merged.kernelspecs['cdp-browser']!.display_name).toBe('TypeScript (cdp-kernel, in app)');
+    expect(merged.kernelspecs.python!.display_name).toBe('Python (Pyodide, in app)');
     // The page's Web Worker kernel stays out; the server's keeps its name.
     expect(merged.kernelspecs.javascript!.display_name).toBe('JavaScript (Node)');
-    expect([...owners.pageSpecs]).toEqual(['cdp-browser']);
+    expect([...owners.pageSpecs].sort()).toEqual(['cdp-browser', 'python']);
     // Marked, so the header can say it runs here (#801); the server's aren't.
     expect(isPageSpec(merged.kernelspecs['cdp-browser'])).toBe(true);
+    expect(isPageSpec(merged.kernelspecs.python)).toBe(true);
     expect(isPageSpec(merged.kernelspecs['cdp-node'])).toBe(false);
+  });
+
+  it("keeps a server's python3 as default and skips page python if the server already has python", async () => {
+    const owners = new Owners({ hasKernel: () => false });
+    const specs = new MixedKernelSpecClient(
+      settings,
+      specClient({
+        default: 'python3',
+        kernelspecs: {
+          python3: { ...spec('python3', 'Python 3 (ipykernel)'), language: 'python' },
+          python: { ...spec('python', 'Python (server)'), language: 'python' },
+        },
+      }),
+      specClient({
+        default: 'cdp-browser',
+        kernelspecs: {
+          'cdp-browser': spec('cdp-browser', 'TypeScript (cdp-kernel)'),
+          python: { ...spec('python', 'Python (Pyodide)'), language: 'python' },
+        },
+      }),
+      owners,
+    );
+    const merged = await specs.get();
+    expect(merged.default).toBe('python3');
+    expect(merged.kernelspecs.python!.display_name).toBe('Python (server)');
+    expect(isPageSpec(merged.kernelspecs.python)).toBe(false);
+    expect([...owners.pageSpecs]).toEqual(['cdp-browser']);
   });
 });
 
 describe('inApp', () => {
   it('marks a display name', () => {
     expect(inApp('TypeScript (cdp-kernel)')).toBe('TypeScript (cdp-kernel, in app)');
+    expect(inApp('Python (Pyodide)')).toBe('Python (Pyodide, in app)');
     expect(inApp('Deno')).toBe('Deno (in app)');
   });
 });

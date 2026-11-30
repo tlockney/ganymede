@@ -20,6 +20,7 @@ struct RemotesView<Extra: View>: View {
         Form {
             #if os(iOS)
             KernelLocationSection()
+            PyodideSettingsSection()
             InstalledKernelsSection()
             #endif
             Section {
@@ -276,13 +277,14 @@ struct KernelLocationSection: View {
 
     #if os(iOS)
     private static let thisDevice = "This device"
-    private static let footer = "On this device, notebooks run TypeScript kernels. On a remote, notebooks stay here and "
-        + "their kernels run on its server, such as `ganymede serve --ip 0.0.0.0` on your Mac. "
+    private static let footer = "On this device, notebooks run in-app TypeScript and Python (Pyodide) kernels. "
+        + "On a remote, notebooks stay here and their kernels run on its server, such as "
+        + "`ganymede serve --ip 0.0.0.0` on your Mac. "
         + "Add remotes below. Running kernels are shut down when this changes."
     #else
     private static let thisDevice = "This Mac"
-    private static let footer = "On this Mac, notebooks use the kernels installed here, and TypeScript kernels "
-        + "that run in the notebook window. On a remote, notebooks stay here and their kernels run on its "
+    private static let footer = "On this Mac, notebooks use the kernels installed here, along with in-app "
+        + "TypeScript and Python (Pyodide) kernels. On a remote, notebooks stay here and their kernels run on its "
         + "server; add one in Remotes. Running kernels are shut down when this changes."
     #endif
 }

@@ -1,10 +1,11 @@
 /**
- * The Apple apps run cdp-kernel's browser kernels in a hidden web view of
- * their own (`kernel.html`, `src/kernel-host.ts`) and register them with
- * the app's server (ganymede#266), so this page reaches them through the
- * server's API like any kernel. Only that web view gets the native
- * `device` bridge, so no output, widget or Markdown rendered here can
- * reach it. Swift carries the kernel page's messages to the server:
+ * The Apple apps run in-app kernels — cdp-kernel's TypeScript kernel and
+ * Pyodide's Python kernel (#292) — in a hidden web view of their own
+ * (`kernel.html`, `src/kernel-host.ts`) and register them with the app's
+ * server (ganymede#266), so this page reaches them through the server's API
+ * like any kernel. Only that web view gets the native `device` bridge, so no
+ * output, widget or Markdown rendered here can reach it. Swift carries the
+ * kernel page's messages to the server:
  *
  *   server → Swift → ganymedeKernelHost.deliver(m) in the kernel page
  *   kernel page → webkit.messageHandlers.kernelHost → Swift → server
@@ -18,6 +19,17 @@ export const RELAY_HANDLER = 'kernelRelay';
 export const HOST_HANDLER = 'kernelHost';
 
 /**
+ * In-process server connection details given to a Pyodide kernel so Python's
+ * `open()` reads and writes the notebook's folder through DriveFS (#292).
+ * Authenticated with a header and `credentials: 'omit'` so the kernel web view
+ * never acquires a login cookie (#557).
+ */
+export type KernelContentsConfig = {
+  baseUrl: string;
+  token?: string;
+};
+
+/**
  * From the server, through Swift, to the kernel page. Each start has a run
  * number, which the kernel page puts on what it sends back: a restart
  * reuses the kernel id, and Swift drops what an earlier run sends late.
@@ -29,8 +41,14 @@ export type ToKernel =
       op: 'start';
       run: number;
       /**
+       * Kernelspec name (`'cdp-browser'` or `'python'`, #292). Defaults to
+       * `'cdp-browser'` when omitted.
+       */
+      name?: string;
+      /**
        * The run's parameters (`GANYMEDE_PARAMS` in the server's launch),
-       * as a JSON object's text: what cells read as `jupyter.params`.
+       * as a JSON object's text: what cells read as `jupyter.params` (or
+       * `os.environ["GANYMEDE_PARAMS"]` in Python).
        */
       params?: string;
       /**
@@ -38,6 +56,17 @@ export type ToKernel =
        * from PyPI and the Pyodide package index (#294); defaults to `true`.
        */
       allowPackageInstalls?: boolean;
+      /**
+       * Notebook folder path relative to the server's contents root (for
+       * example `""` or `"Ganymede/trips"`), used as Pyodide's working
+       * directory under `/drive` (#292).
+       */
+      location?: string;
+      /**
+       * Server contents API settings for a Pyodide kernel's DriveFS (#292).
+       * Never sent to cdp-kernel and never persisted in cookies (#557).
+       */
+      contents?: KernelContentsConfig;
     }
   | { kernel: string; op: 'send'; channel: string; json: string }
   | { kernel: string; op: 'stop' };

@@ -73,7 +73,7 @@ async function chooseKernel(
   const items = await openKernels(page);
   const item =
     which === 'page'
-      ? items.filter({ hasText: 'in app' })
+      ? items.filter({ hasText: 'TypeScript (cdp-kernel, in app)' })
       : items
           .filter({ hasNotText: 'in app' })
           .filter({ hasText: kernelMenuItemPattern(serverDisplayName) });
@@ -106,9 +106,11 @@ test("lists the server's kernels and the page's, and moves between them", async 
   await expect(page.locator('.jp-Cell').first()).toBeVisible({ timeout: 60_000 });
   await waitForReady(page);
 
-  // At least the configured server kernel plus the in-app kernel in the list.
+  // At least the configured server kernel plus both in-app kernels (TypeScript and Pyodide).
   const items = await openKernels(page);
-  await expect(items.filter({ hasText: 'in app' })).toHaveCount(1);
+  await expect(items.filter({ hasText: 'in app' })).toHaveCount(2);
+  await expect(items.filter({ hasText: 'TypeScript (cdp-kernel, in app)' })).toHaveCount(1);
+  await expect(items.filter({ hasText: 'Python (Pyodide, in app)' })).toHaveCount(1);
   const serverItems = items.filter({ hasNotText: 'in app' });
   await expect.poll(() => serverItems.count()).toBeGreaterThanOrEqual(1);
   await expect(

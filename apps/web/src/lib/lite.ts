@@ -22,7 +22,12 @@ import localforage from 'localforage';
 import { WebSocket } from 'mock-socket';
 import { CDP_KERNEL_SPEC, CdpBrowserKernel } from './cdp-kernel';
 import { ServiceWorkerBridge } from './lite-sw';
-import { createPyodideKernel, GanymedePyodideKernel, PYODIDE_KERNEL_SPEC } from './pyodide-kernel';
+import {
+  createPyodideKernel,
+  GanymedePyodideKernel,
+  PYODIDE_KERNEL_SPEC,
+  wrapDriveContents,
+} from './pyodide-kernel';
 import { loadPyodideSettings } from './pyodide-settings';
 import { UNISOLATED_INTERRUPT_REASON } from './state-reset';
 
@@ -106,6 +111,7 @@ export async function createLiteParts(
   });
 
   const contents = options.contents ?? (await browserContents(serverSettings));
+  const driveContents = options.contents ? wrapDriveContents(options.contents) : contents;
 
   const kernelSpecs = new KernelSpecs();
   const kernelClient = new CdpAwareKernelClient({ kernelSpecs, serverSettings });
@@ -114,7 +120,7 @@ export async function createLiteParts(
   // worker (see lite-sw.ts). Set up in the background: kernels that never
   // use it shouldn't wait for it.
   const bridge = new ServiceWorkerBridge({
-    contents,
+    contents: driveContents,
     handleStdin: msg => kernelClient.handleStdin(msg),
   });
   bridge.ready.catch(err => console.info('Kernel file access is off:', err));
@@ -161,10 +167,25 @@ export async function createLiteParts(
       if (disposed) throw new Error('Lite backend has been disposed');
       return createPyodideKernel({
         ...options,
-        contentsManager: contents,
+        contentsManager: driveContents,
         browsingContextId: bridge.browsingContextId,
         mountDrive,
         allowPackageInstalls: loadPyodideSettings().allowPackageInstalls,
+        onWaitingForReady: () => {
+          const send = kernelSends(kernelClient).get(options.id);
+          const session = kernelClients(kernelClient).get(options.id)?.values().next().value;
+          if (send && session) {
+            send(
+              KernelMessage.createMessage({
+                channel: 'iopub',
+                msgType: 'status',
+                session,
+                parentHeader: {},
+                content: { execution_state: 'starting' },
+              }),
+            );
+          }
+        },
       });
     },
   });

@@ -1367,15 +1367,25 @@ export function NotebookPane({
     };
     const update = () => {
       const kernel = session.session?.kernel;
+      const initialState = (
+        session.session?.model?.kernel as { execution_state?: string } | undefined
+      )?.execution_state;
+      const kernelStatus: Kernel.Status =
+        kernel?.status === 'unknown' && initialState === 'starting'
+          ? 'starting'
+          : (kernel?.status ?? 'unknown');
       const next: KernelState = !joined
         ? 'connecting'
         : !session.session
-          ? 'none'
+          ? session.kernelDisplayStatus === 'starting' ||
+            session.kernelDisplayStatus === 'initializing'
+            ? 'starting'
+            : 'none'
           : // A dead kernel disposes itself, which also closes its connection.
             kernel?.status === 'dead'
             ? 'dead'
             : kernel?.connectionStatus === 'connected'
-              ? busyWhileRunning(kernel.status, runStatus.busy)
+              ? busyWhileRunning(kernelStatus, runStatus.busy)
               : 'connecting';
       setStatus(next);
       if (kernel && next === 'dead') {

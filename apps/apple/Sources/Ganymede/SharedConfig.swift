@@ -409,6 +409,10 @@ enum SharedConfig {
         }
         config["host"] = host
 
+        // Cross-origin isolate `/kernel.html` and its module Workers so in-app
+        // Pyodide gets `SharedArrayBuffer` for interrupts and DriveFS (#292).
+        AppKernels.mergeStaticHeaders(into: &config)
+
         return (config, readError)
     }
 

@@ -16,6 +16,7 @@ import { WebSocket as PageSocket } from 'mock-socket';
 import { CDP_KERNEL_NAME } from './cdp-kernel';
 import { PAGE_SPEC_KEY } from './kernel-device';
 import { createLiteParts, type LiteParts } from './lite';
+import { PYODIDE_KERNEL_NAME } from './pyodide-kernel';
 
 /**
  * A Ganymede server's kernels and this page's, side by side (#185).
@@ -94,8 +95,12 @@ export async function createMixedServices(
 
 type Side = 'server' | 'page';
 
-/** The page's kernel specs that join the server's: cdp-kernel, for `device`. */
-export const PAGE_SPECS: ReadonlySet<string> = new Set([CDP_KERNEL_NAME]);
+/**
+ * The page's kernel specs that join the server's: cdp-kernel (TypeScript, for
+ * `device`) and Pyodide (Python, #292). Any spec name the server already offers
+ * is skipped so the server's kernel keeps that name.
+ */
+export const PAGE_SPECS: ReadonlySet<string> = new Set([CDP_KERNEL_NAME, PYODIDE_KERNEL_NAME]);
 
 /** Which side owns a kernel spec, a kernel, or a session. */
 export class Owners {

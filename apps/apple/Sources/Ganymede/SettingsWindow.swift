@@ -538,11 +538,12 @@ private struct AppearanceSettings: View {
     }
 }
 
-/// Kernels: where they run, and the kernels installed there (#206, #332).
+/// Kernels: where they run, the kernels installed there, and in-app Pyodide settings (#206, #332, #292).
 private struct KernelSettings: View {
     var body: some View {
         Form {
             KernelLocationSection()
+            PyodideSettingsSection()
             InstalledKernelsSection()
         }
         .formStyle(.grouped)
