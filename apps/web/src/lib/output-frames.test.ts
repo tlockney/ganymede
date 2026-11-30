@@ -270,6 +270,124 @@ describe('output frames', () => {
     }
   });
 
+  it('resyncs theme on frame load when scheme or text color changed before load (#1046)', async () => {
+    document.documentElement.dataset.theme = 'ganymede';
+    document.documentElement.dataset.scheme = 'light';
+    document.documentElement.style.setProperty('--text', '#1d1d1f');
+    const renderDetached = async (html: string) => {
+      // Render into a detached node (as JupyterLab's OutputArea does): jsdom
+      // fires `load` synchronously when an iframe is appended to `document.body`,
+      // which would consume the `{ once: true }` listener before we simulate a
+      // theme change arriving mid-load.
+      const renderer = rendermime.createRenderer('text/html');
+      renderers.push(renderer);
+      await renderer.renderModel(new MimeModel({ data: { 'text/html': html }, trusted: true }));
+      return renderer.node.querySelector('iframe')!;
+    };
+    try {
+      // Scheme and text color change before load.
+      const frame = await renderDetached('<p>Loading output</p>');
+      const postMessage = vi.fn();
+      Object.defineProperty(frame, 'contentWindow', {
+        configurable: true,
+        value: { postMessage },
+      });
+
+      document.documentElement.style.setProperty('--text', '#eee8d5');
+      document.documentElement.dataset.theme = 'solarized';
+      document.documentElement.dataset.scheme = 'dark';
+      // Dispatch load synchronously before the MutationObserver microtask fires.
+      frame.dispatchEvent(new Event('load'));
+
+      expect(frame.style.colorScheme).toBe('dark');
+      expect(postMessage).toHaveBeenCalledTimes(1);
+      expect(postMessage).toHaveBeenCalledWith(
+        { ganymedeFrame: 'theme', color: '#eee8d5', scheme: 'dark' },
+        '*',
+      );
+
+      // Flush the queued observer microtask, then confirm the { once: true } load listener won't fire again.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      postMessage.mockClear();
+      frame.dispatchEvent(new Event('load'));
+      expect(postMessage).not.toHaveBeenCalled();
+
+      // Same-polarity switch (only --text changes while scheme stays dark) after the observer fires
+      // still resyncs when the frame finishes loading.
+      const colorFrame = await renderDetached('<p>Dark theme switch while loading</p>');
+      const postMessageColor = vi.fn();
+      Object.defineProperty(colorFrame, 'contentWindow', {
+        configurable: true,
+        value: { postMessage: postMessageColor },
+      });
+
+      document.documentElement.style.setProperty('--text', '#eceff4');
+      document.documentElement.dataset.theme = 'nord';
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // Clear the observer's earlier message (which an unloading frame could miss) and fire load.
+      postMessageColor.mockClear();
+
+      colorFrame.dispatchEvent(new Event('load'));
+      expect(colorFrame.style.colorScheme).toBe('dark');
+      expect(postMessageColor).toHaveBeenCalledTimes(1);
+      expect(postMessageColor).toHaveBeenCalledWith(
+        { ganymedeFrame: 'theme', color: '#eceff4', scheme: 'dark' },
+        '*',
+      );
+    } finally {
+      document.documentElement.style.removeProperty('--text');
+      delete document.documentElement.dataset.theme;
+      delete document.documentElement.dataset.scheme;
+    }
+  });
+
+  it('skips load-time theme resync when nothing changed or the frame was forgotten (#1046)', async () => {
+    document.documentElement.dataset.theme = 'ganymede';
+    document.documentElement.dataset.scheme = 'light';
+    document.documentElement.style.setProperty('--text', '#1d1d1f');
+    try {
+      // Unchanged theme/scheme at load does not post a redundant message (rendered
+      // detached so the `{ once: true }` load listener is still armed at dispatch).
+      const unchangedRenderer = rendermime.createRenderer('text/html');
+      renderers.push(unchangedRenderer);
+      await unchangedRenderer.renderModel(
+        new MimeModel({ data: { 'text/html': '<p>Unchanged</p>' }, trusted: true }),
+      );
+      const unchangedFrame = unchangedRenderer.node.querySelector('iframe')!;
+      const postMessageUnchanged = vi.fn();
+      Object.defineProperty(unchangedFrame, 'contentWindow', {
+        configurable: true,
+        value: { postMessage: postMessageUnchanged },
+      });
+
+      unchangedFrame.dispatchEvent(new Event('load'));
+      expect(postMessageUnchanged).not.toHaveBeenCalled();
+
+      // Forgotten/disposed frame before load does not post even if the theme changed.
+      const forgottenRenderer = rendermime.createRenderer('text/html');
+      await forgottenRenderer.renderModel(
+        new MimeModel({ data: { 'text/html': '<p>Disposed before load</p>' }, trusted: true }),
+      );
+      const forgottenFrame = forgottenRenderer.node.querySelector('iframe')!;
+      const postMessageForgotten = vi.fn();
+      Object.defineProperty(forgottenFrame, 'contentWindow', {
+        configurable: true,
+        value: { postMessage: postMessageForgotten },
+      });
+      forgottenRenderer.dispose();
+
+      document.documentElement.style.setProperty('--text', '#eee8d5');
+      document.documentElement.dataset.theme = 'solarized';
+      document.documentElement.dataset.scheme = 'dark';
+      forgottenFrame.dispatchEvent(new Event('load'));
+      expect(postMessageForgotten).not.toHaveBeenCalled();
+    } finally {
+      document.documentElement.style.removeProperty('--text');
+      delete document.documentElement.dataset.theme;
+      delete document.documentElement.dataset.scheme;
+    }
+  });
+
   it('frameDocument bootstrap script applies parent theme messages and ignores non-parent sources (#856)', () => {
     document.documentElement.dataset.scheme = 'light';
     document.documentElement.style.setProperty('--text', '#1d1d1f');
