@@ -280,3 +280,165 @@ test.describe('at 720px, a touch screen', () => {
     await expect(count.locator('xpath=..')).toBeVisible();
   });
 });
+
+test('a long code line stays inside the card’s right margin, expanded and collapsed (#1074)', async ({
+  page,
+}) => {
+  await newBrowserNotebook(page);
+  const cell = page.locator('.jp-CodeCell').first();
+  await cell.locator('.cm-content').click();
+  // Unbroken identifier (no spaces or hyphens) well wider than the 1064px column.
+  await page.keyboard.insertText(`const ${'a'.repeat(240)} = 1;\n1;`);
+  await page.keyboard.press('Escape');
+
+  const desktop = await cell.evaluate(el => {
+    const card = el.getBoundingClientRect();
+    const wrapper = el.querySelector<HTMLElement>(':scope > .jp-Cell-inputWrapper')!;
+    const area = el.querySelector<HTMLElement>('.jp-InputArea')!;
+    const scroller = el.querySelector<HTMLElement>('.cm-scroller')!;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const midY = scrollerRect.top + scrollerRect.height / 2;
+    const padRight = parseFloat(getComputedStyle(wrapper).paddingRight);
+    // Probe inside the 6px flex-overflow intrusion zone (3px past the content box edge).
+    const marginHit = document.elementFromPoint(card.right - padRight + 2, midY);
+    const outsideHit = document.elementFromPoint(card.right + 3, midY);
+    return {
+      padRight,
+      areaInset: Math.round((card.right - area.getBoundingClientRect().right) * 10) / 10,
+      scrollerInset: Math.round((card.right - scrollerRect.right) * 10) / 10,
+      scrollable: scroller.scrollWidth > scroller.clientWidth,
+      marginHitsEditor: Boolean(marginHit?.closest('.jp-InputArea')),
+      outsideHitsCell: Boolean(outsideHit?.closest('.jp-CodeCell')),
+    };
+  });
+  expect(desktop.padRight).toBe(14);
+  expect(desktop.areaInset).toBeGreaterThanOrEqual(desktop.padRight - 1);
+  expect(desktop.scrollerInset).toBeGreaterThanOrEqual(desktop.padRight - 1);
+  expect(desktop.scrollable).toBe(true);
+  expect(desktop.marginHitsEditor).toBe(false);
+  expect(desktop.outsideHitsCell).toBe(false);
+
+  // Collapse the code cell: its first-line placeholder must stay inside the card too.
+  await cell.hover();
+  await cell.getByRole('button', { name: 'Collapse Code' }).click();
+  await expect(cell.locator('.jp-InputPlaceholder')).toBeVisible();
+  const collapsed = await cell.evaluate(el => {
+    const card = el.getBoundingClientRect();
+    const wrapper = el.querySelector<HTMLElement>(':scope > .jp-Cell-inputWrapper')!;
+    const placeholder = el.querySelector<HTMLElement>('.jp-InputPlaceholder')!;
+    const content = el.querySelector<HTMLElement>('.jp-Placeholder-content')!;
+    const contentRect = content.getBoundingClientRect();
+    const midY = contentRect.top + contentRect.height / 2;
+    const padRight = parseFloat(getComputedStyle(wrapper).paddingRight);
+    const marginHit = document.elementFromPoint(card.right - padRight + 2, midY);
+    const outsideHit = document.elementFromPoint(card.right + 3, midY);
+    return {
+      padRight,
+      placeholderInset:
+        Math.round((card.right - placeholder.getBoundingClientRect().right) * 10) / 10,
+      contentInset: Math.round((card.right - contentRect.right) * 10) / 10,
+      marginHitsPlaceholder: Boolean(marginHit?.closest('.jp-InputPlaceholder')),
+      outsideHitsPlaceholder: Boolean(outsideHit?.closest('.jp-InputPlaceholder')),
+    };
+  });
+  expect(collapsed.placeholderInset).toBeGreaterThanOrEqual(collapsed.padRight - 1);
+  expect(collapsed.contentInset).toBeGreaterThanOrEqual(collapsed.padRight - 1);
+  expect(collapsed.marginHitsPlaceholder).toBe(false);
+  expect(collapsed.outsideHitsPlaceholder).toBe(false);
+});
+
+test.describe('at 680px, a narrow window', () => {
+  test.use({ viewport: { width: 680, height: 820 } });
+
+  test('a long code line does not overflow past the card border in touch or desktop mode (#1074)', async ({
+    page,
+  }) => {
+    await newBrowserNotebook(page);
+    const cell = page.locator('.jp-CodeCell').first();
+    await cell.locator('.cm-content').click();
+    await page.keyboard.insertText(`const ${'a'.repeat(240)} = 1;\n1;`);
+    await page.keyboard.press('Escape');
+
+    const checkExpanded = () =>
+      cell.evaluate(el => {
+        const card = el.getBoundingClientRect();
+        const wrapper = el.querySelector<HTMLElement>(':scope > .jp-Cell-inputWrapper')!;
+        const area = el.querySelector<HTMLElement>('.jp-InputArea')!;
+        const scroller = el.querySelector<HTMLElement>('.cm-scroller')!;
+        const scrollerRect = scroller.getBoundingClientRect();
+        const midY = scrollerRect.top + scrollerRect.height / 2;
+        const padRight = parseFloat(getComputedStyle(wrapper).paddingRight);
+        const marginHit =
+          padRight > 0 ? document.elementFromPoint(card.right - padRight + 2, midY) : null;
+        const outsideHit = document.elementFromPoint(card.right + 3, midY);
+        return {
+          padRight,
+          areaOverflow: Math.round((area.getBoundingClientRect().right - card.right) * 10) / 10,
+          scrollerOverflow: Math.round((scrollerRect.right - card.right) * 10) / 10,
+          scrollable: scroller.scrollWidth > scroller.clientWidth,
+          marginHitsEditor: Boolean(marginHit?.closest('.jp-InputArea')),
+          outsideHitsEditor: Boolean(outsideHit?.closest('.jp-InputArea')),
+        };
+      });
+
+    // Narrow browser window (touch-ui active, padding-right: 0): stays flush inside the card.
+    await expect(page.locator('.touch-ui')).toHaveCount(1);
+    const narrowTouch = await checkExpanded();
+    expect(narrowTouch.padRight).toBe(0);
+    expect(narrowTouch.areaOverflow).toBeLessThanOrEqual(0);
+    expect(narrowTouch.scrollerOverflow).toBeLessThanOrEqual(0);
+    expect(narrowTouch.scrollable).toBe(true);
+    expect(narrowTouch.outsideHitsEditor).toBe(false);
+
+    // Narrow Mac native web view beside its sidebar (no touch-ui): keeps the 14px right margin.
+    await page.evaluate(() => document.documentElement.classList.remove('touch-ui'));
+    const narrowDesktop = await checkExpanded();
+    expect(narrowDesktop.padRight).toBe(14);
+    expect(narrowDesktop.areaOverflow).toBeLessThanOrEqual(-13);
+    expect(narrowDesktop.scrollerOverflow).toBeLessThanOrEqual(-13);
+    expect(narrowDesktop.scrollable).toBe(true);
+    expect(narrowDesktop.marginHitsEditor).toBe(false);
+    expect(narrowDesktop.outsideHitsEditor).toBe(false);
+
+    // Collapse the cell and verify placeholder bounds + hit-testing in both modes at 680px.
+    await cell.hover();
+    await cell.getByRole('button', { name: 'Collapse Code' }).click();
+    await expect(cell.locator('.jp-InputPlaceholder')).toBeVisible();
+
+    const checkCollapsed = () =>
+      cell.evaluate(el => {
+        const card = el.getBoundingClientRect();
+        const wrapper = el.querySelector<HTMLElement>(':scope > .jp-Cell-inputWrapper')!;
+        const placeholder = el.querySelector<HTMLElement>('.jp-InputPlaceholder')!;
+        const content = el.querySelector<HTMLElement>('.jp-Placeholder-content')!;
+        const contentRect = content.getBoundingClientRect();
+        const midY = contentRect.top + contentRect.height / 2;
+        const padRight = parseFloat(getComputedStyle(wrapper).paddingRight);
+        const marginHit =
+          padRight > 0 ? document.elementFromPoint(card.right - padRight + 2, midY) : null;
+        const outsideHit = document.elementFromPoint(card.right + 3, midY);
+        return {
+          padRight,
+          placeholderOverflow:
+            Math.round((placeholder.getBoundingClientRect().right - card.right) * 10) / 10,
+          contentOverflow: Math.round((contentRect.right - card.right) * 10) / 10,
+          marginHitsPlaceholder: Boolean(marginHit?.closest('.jp-InputPlaceholder')),
+          outsideHitsPlaceholder: Boolean(outsideHit?.closest('.jp-InputPlaceholder')),
+        };
+      });
+
+    const collapsedDesktop = await checkCollapsed();
+    expect(collapsedDesktop.padRight).toBe(14);
+    expect(collapsedDesktop.placeholderOverflow).toBeLessThanOrEqual(-13);
+    expect(collapsedDesktop.contentOverflow).toBeLessThanOrEqual(-13);
+    expect(collapsedDesktop.marginHitsPlaceholder).toBe(false);
+    expect(collapsedDesktop.outsideHitsPlaceholder).toBe(false);
+
+    await page.evaluate(() => document.documentElement.classList.add('touch-ui'));
+    const collapsedTouch = await checkCollapsed();
+    expect(collapsedTouch.padRight).toBe(0);
+    expect(collapsedTouch.placeholderOverflow).toBeLessThanOrEqual(0);
+    expect(collapsedTouch.contentOverflow).toBeLessThanOrEqual(0);
+    expect(collapsedTouch.outsideHitsPlaceholder).toBe(false);
+  });
+});

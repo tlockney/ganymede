@@ -406,10 +406,14 @@
  * cell is and it doesn't move as the cell changes state. JupyterLab puts it
  * in the cell's input area, which the card's padding insets and which clips
  * what leaves it: `top` takes back the padding, and the area stops
- * clipping. Half, not more, so its middle stays on the edge whether its
- * buttons make it 30px tall or 50. */
+ * clipping. With `overflow: visible` and JupyterLab's `width: 100%`,
+ * `min-width: 0` lets the area shrink beside `.jp-InputCollapser` instead
+ * of overflowing `.jp-Cell-inputWrapper` when a code line is wide (#1074).
+ * Half, not more, so its middle stays on the edge whether its buttons make
+ * it 30px tall or 50. */
 .notebook-page .jp-InputArea {
   position: static;
+  min-width: 0;
   overflow: visible;
 }
 
@@ -779,8 +783,10 @@
   }
 
   /* Nor does the code give up a column to the capsule above it: it is in the
-   * line above, and a phone's editor has every pixel (#852). */
-  .notebook-page .jp-CodeCell > .jp-Cell-inputWrapper {
+   * line above, and a phone's editor has every pixel (#852). Scoped to
+   * `.touch-ui` so a narrow desktop Mac web view beside its native sidebar
+   * keeps the card's right padding (#1074). */
+  .touch-ui .notebook-page .jp-CodeCell > .jp-Cell-inputWrapper {
     padding-right: 0;
   }
 
@@ -1239,6 +1245,17 @@
     background: var(--control-bg-hover);
     color: var(--text);
   }
+}
+
+/* Collapsed placeholders (#1074): let the placeholder shrink beside
+ * `.jp-Collapser` and clip its content inside the card when a collapsed
+ * cell's first line is wider than the card. */
+.notebook-page .jp-Placeholder {
+  min-width: 0;
+}
+
+.notebook-page .jp-Placeholder-content {
+  overflow: hidden;
 }
 
 /* The collapsed code: its first line, dimmed, as a row to click open. */
