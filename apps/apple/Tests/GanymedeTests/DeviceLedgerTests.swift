@@ -303,19 +303,43 @@ final class DeviceLedgerTests: XCTestCase {
         }
 
         // macOS Developer ID builds ship without a provisioning profile and must not
-        // declare keychain-access-groups (they reuse com.apple.security.application-groups).
-        let macEntitlements = try loadPlist("Ganymede.entitlements")
-        XCTAssertNil(
-            macEntitlements["keychain-access-groups"],
-            "Ganymede.entitlements (macOS Developer ID) must not declare keychain-access-groups"
-        )
-        let macAppGroups = try XCTUnwrap(
-            macEntitlements["com.apple.security.application-groups"] as? [String],
-            "Ganymede.entitlements missing com.apple.security.application-groups"
-        )
-        let macInfo = try loadPlist("Info.plist")
-        let macInfoGroup = try XCTUnwrap(macInfo["GanymedeAppGroup"] as? String, "Info.plist missing GanymedeAppGroup")
-        XCTAssertEqual(macAppGroups, [macInfoGroup])
+        // declare keychain-access-groups or GanymedeKeychainGroup (they reuse
+        // com.apple.security.application-groups via GanymedeAppGroup).
+        let macExpectedAppGroup = "$(TeamIdentifierPrefix)com.ganymede-server.Ganymede"
+        for (entitlementsFile, infoFile) in [
+            ("Ganymede.entitlements", "Info.plist"),
+            ("GanymedeShare.entitlements", "Info-Share.plist"),
+            ("GanymedeWidgets.entitlements", "Info-Widgets.plist"),
+        ] {
+            let macEntitlements = try loadPlist(entitlementsFile)
+            XCTAssertNil(
+                macEntitlements["keychain-access-groups"],
+                "\(entitlementsFile) (macOS Developer ID) must not declare keychain-access-groups"
+            )
+            let macAppGroups = try XCTUnwrap(
+                macEntitlements["com.apple.security.application-groups"] as? [String],
+                "\(entitlementsFile) missing com.apple.security.application-groups"
+            )
+            let macInfo = try loadPlist(infoFile)
+            XCTAssertNil(
+                macInfo["GanymedeKeychainGroup"],
+                "\(infoFile) (macOS Developer ID) must not declare GanymedeKeychainGroup"
+            )
+            let macInfoGroup = try XCTUnwrap(
+                macInfo["GanymedeAppGroup"] as? String,
+                "\(infoFile) missing GanymedeAppGroup"
+            )
+            XCTAssertEqual(
+                macInfoGroup,
+                macExpectedAppGroup,
+                "\(infoFile) GanymedeAppGroup must use the team-prefixed Developer ID App Group"
+            )
+            XCTAssertEqual(
+                macAppGroups,
+                [macInfoGroup],
+                "\(entitlementsFile) com.apple.security.application-groups must match \(infoFile) GanymedeAppGroup"
+            )
+        }
     }
 
     // MARK: Shared named secrets prompts & Settings (docs/secrets.md)

@@ -167,8 +167,8 @@ app_entitlements="$work/app-entitlements.plist"
 codesign -d --entitlements - --xml "$app" > "$app_entitlements" 2> /dev/null ||
   fail "couldn't read entitlements from $app"
 app_id=$(/usr/libexec/PlistBuddy -c 'Print :application-identifier' "$app_entitlements" 2> /dev/null || true)
-[[ "$app_id" == *".$bundle_id" ]] ||
-  fail "application-identifier is '$app_id', expected *.$bundle_id"
+[[ "$app_id" == ?*."$bundle_id" ]] ||
+  fail "application-identifier is '$app_id', expected ?*.$bundle_id"
 app_prefix=${app_id%"$bundle_id"}
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$app_entitlements" 2> /dev/null || true)" == "$app_id" ]] ||
   fail "keychain-access-groups:0 is not $app_id (#1041)"
@@ -177,8 +177,9 @@ app_prefix=${app_id%"$bundle_id"}
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :GanymedeKeychainGroup' "$plist" 2> /dev/null || true)" == "${app_prefix}ganymede.device" ]] ||
   fail "GanymedeKeychainGroup is not ${app_prefix}ganymede.device (#1041)"
 for ext in GanymedeShare GanymedeWidgets; do
+  ext_appex="$app/PlugIns/$ext.appex"
   ext_entitlements="$work/$ext-entitlements.plist"
-  codesign -d --entitlements - --xml "$app/PlugIns/$ext.appex" > "$ext_entitlements" 2> /dev/null ||
+  codesign -d --entitlements - --xml "$ext_appex" > "$ext_entitlements" 2> /dev/null ||
     fail "couldn't read entitlements from $ext.appex"
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$ext_entitlements" 2> /dev/null || true)" == "${app_prefix}ganymede.device" ]] ||
     fail "$ext.appex keychain-access-groups:0 is not ${app_prefix}ganymede.device (#1041)"
@@ -186,13 +187,18 @@ for ext in GanymedeShare GanymedeWidgets; do
     grep -qxE "[[:space:]]*${app_id//./\\.}"; then
     fail "$ext.appex must not include the app's private keychain group $app_id (#1041)"
   fi
+  if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$ext_entitlements" > /dev/null 2>&1; then
+    fail "$ext.appex must only list ${app_prefix}ganymede.device in keychain-access-groups (#1041, #1065)"
+  fi
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :GanymedeKeychainGroup' "$ext_appex/Info.plist" 2> /dev/null || true)" == "${app_prefix}ganymede.device" ]] ||
+    fail "$ext.appex GanymedeKeychainGroup is not ${app_prefix}ganymede.device (#1041, #1065)"
 done
 
 # Export re-signs for App Store distribution. With destination `upload`
 # it also sends the build to App Store Connect, which processes it for
 # TestFlight; internal testing only, since external testing needs App
 # Review (#188).
-if ((upload)); then destination=upload; else destination=export; fi
+if ((upload)); then destination=upload; else destination="export"; fi
 cat > "$work/ExportOptions.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
