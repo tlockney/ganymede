@@ -4114,6 +4114,45 @@ describe('multi-root mounts (#465)', () => {
     expect(within(files).getByText('Deep')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Sub' })).toBeInTheDocument();
   });
+
+  it('closes an open notebook and DuckDB console in browser mode when their mount disappears on resync (#1048)', async () => {
+    const discard = vi.fn();
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), discard };
+    const { tree, setActiveMounts } = setupMultiRootApp('/?kernels=server&open=Notes%2FPlan.ipynb');
+
+    render(<App />);
+    expect(await screen.findByTestId('pane')).toHaveTextContent('Notes/Plan.ipynb');
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+
+    // Remove Notes without a live event and trigger a resync (diffMounts synthetic removal).
+    tree[''] = tree[''].filter(i => i.name !== 'Notes');
+    delete tree.Notes;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    act(() => window.dispatchEvent(new Event('online')));
+
+    await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+    expect(discard).toHaveBeenCalled();
+
+    // Open a DuckDB console under a mount in browser mode, then remove that mount via resync.
+    tree[''].push({ name: 'Work', type: 'directory' });
+    tree.Work = [];
+    setActiveMounts([
+      { name: 'Ganymede', writable: true },
+      { name: 'Work', writable: true },
+    ]);
+    act(() => window.dispatchEvent(new Event('online')));
+    const files = await screen.findByRole('list', { name: 'Files' });
+    expect(await within(files).findByText('Work')).toBeInTheDocument();
+    expect(await window.ganymede!.command('new-duckdb-console', 'Work')).toBe(true);
+    expect(await screen.findByTestId('duck-console')).toHaveAttribute('data-folder', 'Work');
+
+    tree[''] = tree[''].filter(i => i.name !== 'Work');
+    delete tree.Work;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    act(() => window.dispatchEvent(new Event('online')));
+
+    await waitFor(() => expect(screen.queryByTestId('duck-console')).toBeNull());
+  });
 });
 
 describe('ConnectSheet capabilities gating (#706)', () => {
