@@ -102,18 +102,35 @@ fi
 capture_ios_sim() {
   local label=$1 udid=$2
   local sim_res="$work/${label}-screenshots.xcresult"
+  local was_booted=0 status=0
+  if xcrun simctl list devices booted 2>/dev/null | grep -Fq "$udid"; then
+    was_booted=1
+  fi
   xcrun simctl boot "$udid" 2>/dev/null || true
-  xcrun simctl bootstatus "$udid" -b >/dev/null
+  if ! xcrun simctl bootstatus "$udid" -b >/dev/null; then
+    status=$?
+    if [ "$was_booted" -eq 0 ]; then
+      xcrun simctl shutdown "$udid" 2>/dev/null || true
+    fi
+    return "$status"
+  fi
   xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged \
     --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
   echo "==> Capturing $label light + dark screenshots ($udid)"
   xcodebuild test "${xc_common[@]}" \
     -scheme GanymedeUITests-iOS \
     -testPlan ScreenshotUITests-iOS \
-    -destination "id=$udid" \
+    -destination "platform=iOS Simulator,id=$udid" \
+    -destination-timeout 180 \
     -resultBundlePath "$sim_res" \
-    ARCHS=arm64
+    ARCHS=arm64 || status=$?
   xcrun simctl status_bar "$udid" clear || true
+  if [ "$was_booted" -eq 0 ]; then
+    xcrun simctl shutdown "$udid" 2>/dev/null || true
+  fi
+  if [ "$status" -ne 0 ]; then
+    return "$status"
+  fi
   export_pngs "$sim_res" "$out_dir"
 }
 

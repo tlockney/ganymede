@@ -147,15 +147,32 @@ run_macos() {
 run_sim() {
   local label=$1 udid=$2
   local bundle="$result_dir/GanymedeUITests-${label}.xcresult"
+  local was_booted=0 status=0
   rm -rf "$bundle" || return $?
+  if xcrun simctl list devices booted 2>/dev/null | grep -Fq "$udid"; then
+    was_booted=1
+  fi
   xcrun simctl boot "$udid" 2>/dev/null || true
-  xcrun simctl bootstatus "$udid" -b >/dev/null || return $?
+  if ! xcrun simctl bootstatus "$udid" -b >/dev/null; then
+    status=$?
+    if [ "$was_booted" -eq 0 ]; then
+      xcrun simctl shutdown "$udid" 2>/dev/null || true
+    fi
+    return "$status"
+  fi
   echo "==> Running GanymedeUITests-iOS on $label ($udid)"
   xcodebuild test "${xc_common[@]}" \
     -scheme GanymedeUITests-iOS \
-    -destination "id=$udid" \
+    -destination "platform=iOS Simulator,id=$udid" \
+    -destination-timeout 180 \
     -resultBundlePath "$bundle" \
-    ARCHS=arm64
+    ARCHS=arm64 || status=$?
+  # Shut down simulators we booted so back-to-back iPad -> iPhone runs do not
+  # exhaust CI memory or stall CoreSimulatorService enumeration (#920).
+  if [ "$was_booted" -eq 0 ]; then
+    xcrun simctl shutdown "$udid" 2>/dev/null || true
+  fi
+  return "$status"
 }
 
 run_sim_target() {

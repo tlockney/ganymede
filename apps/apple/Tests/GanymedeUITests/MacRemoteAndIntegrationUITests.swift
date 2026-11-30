@@ -356,11 +356,16 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         ).firstMatch
         waitFor(clipPrompt, timeout: 20)
         let dontAllowTitles = ["Don't Allow", "Don’t Allow"]
-        let dontAllow = app.buttons.matching(
-            NSPredicate(format: "title IN %@ OR label IN %@", dontAllowTitles, dontAllowTitles)
-        ).firstMatch
-        waitFor(dontAllow, timeout: 5)
-        dontAllow.click()
+        let dontAllowPredicate = NSPredicate(
+            format: "title IN %@ OR label IN %@", dontAllowTitles, dontAllowTitles
+        )
+        let sheetDontAllow = app.sheets.buttons.matching(dontAllowPredicate).firstMatch
+        let dialogDontAllow = app.dialogs.buttons.matching(dontAllowPredicate).firstMatch
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { sheetDontAllow.exists || dialogDontAllow.exists },
+            "Timed out waiting for Don't Allow button in sheet or dialog"
+        )
+        (sheetDontAllow.exists ? sheetDontAllow : dialogDontAllow).click()
         waitForTextInWebView("CLIP_ERR:denied", timeout: 15)
     }
 
