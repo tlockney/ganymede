@@ -1,0 +1,16 @@
+## 2026-11-29, native header save states (#1030)
+
+Mirrors #1004's **Saving**, **Offline edits**, and **Save unconfirmed** document save states across the macOS, iPad, and iPhone native headers, popovers/menus, and Mac status bar (follow-up to #1004; Refs #808):
+
+- **`PageState` decoding & save enablement ([`apple/Sources/Ganymede/PageState.swift`](../../apple/Sources/Ganymede/PageState.swift)):**
+  - Added optional `saving`, `offlineEdits`, and `saveUnconfirmed` booleans (`Bool?`, matching `locked`, `readOnly`, and `saveAttention`), preserving backward compatibility when omitted or `null` from older pages.
+  - Added `PageState.canSave` (`hasNotebook && readOnly != true && (dirty || saveUnconfirmed == true)`) so iPad and iPhone `More -> Save` keeps unconfirmed saves retryable even when `dirty` is `false` while respecting `readOnly`.
+- **Header status formatting, precedence, and popover/menu actions ([`apple/Sources/Ganymede/HeaderStatus.swift`](../../apple/Sources/Ganymede/HeaderStatus.swift)):**
+  - Extended `HeaderStatus` with `saving`, `offlineEdits`, and `saveUnconfirmed` (defaulting to `false` in `HeaderStatus.make`), rendering `Saving`, `Offline edits`, and `Save unconfirmed` in `saveNote`, `save`, `full`, and `short` with exact `src/lib/header-status.ts` precedence:
+    `locked` > `saveAttention` > `offlineEdits` > `saving` > `saveUnconfirmed` > `readOnly` > `dirty` > `Saved`.
+  - Split `saveNeedsAttention` (`locked || saveAttention || offlineEdits || (!saving && saveUnconfirmed)`, matching `statusEmphasized` in `src/components/Toolbar.tsx`) from `needsAttention` (`kernelMissing || saveNeedsAttention`) so `Saving` (including retrying an unconfirmed save) stays calm and a missing kernel does not color an `Edited` save note red.
+  - Added `saveDetail` and `saveMenuAction` (`SaveMenuAction.reviewRecovery` and `.retrySave(disabled: readOnly || saving)`) following `locked > saveAttention > offlineEdits > saveUnconfirmed` precedence.
+- **Native chrome & status bar ([`StatusBarState.swift`](../../apple/Sources/Ganymede/StatusBarState.swift), [`StatusBar.swift`](../../apple/Sources/Ganymede/StatusBar.swift), [`NativeChrome.swift`](../../apple/Sources/Ganymede/NativeChrome.swift), [`IPadChrome.swift`](../../apple/Sources/Ganymede/IPadChrome.swift), [`IPadToolbar.swift`](../../apple/Sources/Ganymede/Touch/IPadToolbar.swift), [`PhoneHeader.swift`](../../apple/Sources/Ganymede/Touch/PhoneHeader.swift)):**
+  - Wired `saveNeedsAttention` warning emphasis into the Mac toolbar `saveNote`, Mac `StatusBar`, iPad `IPadRedesignedToolbar` `titleStack`, and iPhone `PhoneHeaderTitle`.
+  - Wired `saveDetail` and `saveMenuAction` into the Mac `KernelPopover`, iPad `IPadKernelChipMenu` (split into `runSection`, `fileSection`, and `kernelSection` helpers to keep Swift type-checking fast), fallback `NotebookStatusMenu`, and iPhone `PhoneKernelChip`.
+- **Tests & docs:** Expanded `PageStateTests`, `HeaderStatusTests`, `StatusBarTests`, `IPadChromeTests`, `PhoneChromeTests`, and `PlaceTests` to match `src/lib/header-status.test.ts` precedence and backward-compatible decoding; documented the native save states with `**Unreleased.**` notes in [`docs/apps.md`](../apps.md) and [`docs/architecture.md`](../architecture.md).

@@ -566,6 +566,15 @@ final class PlaceTests: XCTestCase {
         header.dirty = false
         XCTAssertEqual(
             WindowTarget.subtitle(header: header, machineName: "mini"), "Locked: changed on disk")
+        header.locked = false
+        header.saving = true
+        XCTAssertEqual(WindowTarget.subtitle(header: header, machineName: "mini"), "Saving")
+        header.offlineEdits = true
+        XCTAssertEqual(WindowTarget.subtitle(header: header, machineName: "mini"), "Offline edits")
+        header.offlineEdits = false
+        header.saving = false
+        header.saveUnconfirmed = true
+        XCTAssertEqual(WindowTarget.subtitle(header: header, machineName: "mini"), "Save unconfirmed")
         // Without a notebook, a machine's window says where it is.
         XCTAssertEqual(WindowTarget.subtitle(header: nil, machineName: "mini"), "on mini")
         XCTAssertEqual(WindowTarget.subtitle(header: nil, machineName: ""), "")

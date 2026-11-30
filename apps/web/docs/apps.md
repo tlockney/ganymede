@@ -153,8 +153,15 @@ Settings > Remotes.
   doing — Idle, Running, Starting, Restarting, Stopping, Stopped, or
   Connecting while it reaches a kernel that runs on a remote. Under the title, when there
   is something to say, it says where the notebook stands: "Edited" with
-  unsaved changes, and "Locked: changed on disk" while the file changed
-  under you. A saved file adds nothing there; the kernel button's help and
+  unsaved changes, "Saving" while a save is in flight, "Offline edits"
+  while disconnected with unsaved or local-recovery edits, "Save
+  unconfirmed" when a save timed out or dropped before confirmation (until
+  a later save confirms), "Save needs attention" when a room save failed
+  or has a recovery copy, "Read-only" when another server owns the
+  notebook, and "Locked: changed on disk" while the file changed under
+  you. Warning states highlight in red and show details (with Retry Save
+  or Review Recovery Copies… where applicable) in the kernel popover. A
+  saved file adds nothing there; the kernel button's help and
   popover say where it is saved. A kernel that isn't installed reads "julia
   not installed · Choose Kernel" beside a warning triangle. The button's
   mark is a solid blue dot while the kernel waits, a small spinner while
@@ -164,6 +171,12 @@ Settings > Remotes.
   Log, where kernels run and the kernels to change to, and hovering it
   shows the whole status line. A console's or a folder's window keeps the
   system's own title, with the kernel's button beside it.
+
+  > [!NOTE]
+  > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+  > states (and Retry Save in the kernel popover) are available only from a
+  > build of `main` (HEAD), not in the latest release.
+
 - The toolbar's controls stay in one order, so none moves under the
   pointer: the title and the kernel's button; Trust and Notebook Access, which
   are there only while they apply; Notebook | Journal, the notebook's two
@@ -315,7 +328,8 @@ a notebook.
 
 A slim bar under the page in a Mac notebook window shows the notebook's
 save state on the left — `Saved on This Mac` (or the machine's name),
-`Edited`, `Locked: changed on disk`, `Save needs attention`, or
+`Edited`, `Saving`, `Offline edits`, `Save unconfirmed`,
+`Locked: changed on disk`, `Save needs attention`, or
 `Read-only` — and the running kernel's
 package and version (`cdp-kernel 0.17.0 · node 24.11.0`) and memory
 usage on the right when available. View > Show Status Bar (`⌘/`) toggles
@@ -323,6 +337,11 @@ it and remembers your choice across launches. Tabs without an open
 notebook — consoles, folders, data files, and a machine tab with no
 notebook open — leave the bar empty so switching tabs keeps the
 page at one height.
+
+> [!NOTE]
+> **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+> states in the Mac status bar are available only from a build of `main`
+> (HEAD), not in the latest release.
 
 ### Filling the window
 
@@ -980,8 +999,13 @@ keys are kept in the keychain too.
 - The navigation bar matches the page surface and shows the notebook's
   display title (`metadata.title`, first level-1 heading, or file name
   without its date) beside a **kernel chip** (`dot · language · runs on`,
-  such as `TypeScript · Studio Mac`); tapping the chip opens the file
-  path, kernel version, kernel switcher and Where Kernels Run. At full
+  such as `TypeScript · Studio Mac`). At full width, a compact save note
+  appears under the title when there is something to say (`Edited`,
+  `Saving`, `Offline edits`, `Save unconfirmed`, `Save needs attention`,
+  `Read-only`, or `Locked: changed on disk`), highlighting warning states
+  in red; tapping the chip opens the file path, save state, warning
+  details (with **Retry Save** or **Review Recovery Copies…** where
+  applicable), kernel version, kernel switcher and Where Kernels Run. At full
   width the trailing controls stay in a fixed order: Trust and Notebook
   Access while they apply, **Notebook | Journal**, the orange **Run**
   capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
@@ -994,6 +1018,14 @@ keys are kept in the keychain too.
   stays visible and Share moves into **⋯**. With a keyboard, hold ⌘ to see
   the commands: New Notebook ⌘N, Save ⌘S, Run All ⇧⌘↩, Interrupt ⌘.,
   Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
+
+  > [!NOTE]
+  > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+  > states, red warning emphasis for non-locked save warnings under the
+  > title, and the save state, warning details, **Retry Save**, and
+  > **Review Recovery Copies…** items in the iPad kernel chip menu are
+  > available only from a build of `main` (HEAD), not in the latest
+  > release.
 
 - A text file opens over the notebook, one at a time; Close (which asks to
   save) or opening a notebook from the sidebar goes back to it, saving
@@ -1045,16 +1077,25 @@ to return to the list.
 
 - **Header:** The navigation bar shows the notebook's display title
   (`metadata.title`, else the first level-1 heading, else the file name
-  without a leading date prefix), with a compact save/lock note when
-  edited or locked, and the **⋯** menu at the top right keeping every
+  without a leading date prefix), with a compact save note when edited,
+  saving, offline, unconfirmed, read-only, needing attention, or locked,
+  and the **⋯** menu at the top right keeping every
   action (View as Journal / Open as Notebook, Insert Code or Markdown
   Cell, Cell Type, Shut Down Other Kernels, Save, Rename…, Share, Trust
   Notebook, Notebook Access…, Keyboard Shortcuts and Settings). Under it,
   a subtle navy-to-orange gradient strip holds the compact **kernel
   chip** (`● TS · This iPhone` or `Studio Mac`, opening the file path,
+  save state, warning details and any recovery or retry action,
   kernel version, kernel switcher and Where Kernels Run, with VoiceOver
   reading the full status line) beside the **Notebook | Journal**
   switcher.
+
+  > [!NOTE]
+  > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+  > states, along with warning details, **Retry Save**, and **Review
+  > Recovery Copies…** in the kernel chip menu, are available only from a
+  > build of `main` (HEAD), not in the latest release.
+
 - **Floating glass bottom bar:** In Notebook mode, one floating glass
   capsule holds the **Outline** button, a **`< 3 / 14 >` cell stepper**
   (stepping cells with previous/next buttons and showing the current

@@ -2,13 +2,20 @@
 import SwiftUI
 
 /// The iPhone navigation bar's principal title (#915): display title in
-/// `TitleText`, with a compact save/lock note only when there is something to
-/// say (`Edited`, `Locked: changed on disk`) or `"on <machine>"` without a
-/// notebook.
+/// `TitleText`, with a compact save note only when there is something to
+/// say (`Edited`, `Saving`, `Offline edits`, `Save unconfirmed`,
+/// `Save needs attention`, `Locked: changed on disk`, `Read-only`) or
+/// `"on <machine>"` without a notebook.
 struct PhoneHeaderTitle: View {
     let title: String
     let header: HeaderStatus?
     let machineName: String?
+
+    private var saveNoteStyle: AnyShapeStyle {
+        header?.saveNeedsAttention == true
+            ? AnyShapeStyle(Color.red)
+            : AnyShapeStyle(SidebarCaption())
+    }
 
     var body: some View {
         VStack(spacing: 1) {
@@ -19,7 +26,7 @@ struct PhoneHeaderTitle: View {
             if let saveNote = header?.saveNote {
                 Text(saveNote)
                     .font(.caption2)
-                    .foregroundStyle(header?.needsAttention == true ? AnyShapeStyle(Color.red) : AnyShapeStyle(SidebarCaption()))
+                    .foregroundStyle(saveNoteStyle)
                     .lineLimit(1)
             } else if header == nil, let machineName, !machineName.isEmpty {
                 Text("on \(machineName)")
@@ -160,6 +167,15 @@ struct PhoneKernelChip: View {
             Section("File") {
                 Text(path)
                 Text(header.save)
+                if let detail = header.saveDetail {
+                    Text(detail)
+                }
+                if let action = header.saveMenuAction {
+                    Button(action.title) {
+                        page.run(action.command)
+                    }
+                    .disabled(action.isDisabled)
+                }
             }
         }
     }

@@ -56,6 +56,53 @@ final class StatusBarTests: XCTestCase {
             "Edited · Locked: changed on disk")
     }
 
+    func testDocumentSaveStatesAndWarningEmphasis() {
+        let saved = notebookState()
+        let savedContent = StatusBarContent.make(header: header(for: saved), state: saved)
+        XCTAssertFalse(savedContent.saveNeedsAttention)
+
+        var saving = notebookState(dirty: true)
+        saving.saving = true
+        let savingContent = StatusBarContent.make(header: header(for: saving), state: saving)
+        XCTAssertEqual(savingContent.save, "Saving")
+        XCTAssertFalse(savingContent.saveNeedsAttention)
+
+        var offline = notebookState(dirty: true)
+        offline.offlineEdits = true
+        let offlineContent = StatusBarContent.make(header: header(for: offline), state: offline)
+        XCTAssertEqual(offlineContent.save, "Offline edits")
+        XCTAssertTrue(offlineContent.saveNeedsAttention)
+
+        var unconfirmed = notebookState(dirty: false)
+        unconfirmed.saveUnconfirmed = true
+        let unconfirmedContent = StatusBarContent.make(header: header(for: unconfirmed), state: unconfirmed)
+        XCTAssertEqual(unconfirmedContent.save, "Save unconfirmed")
+        XCTAssertTrue(unconfirmedContent.saveNeedsAttention)
+
+        // Retrying an unconfirmed save stays calm until it settles.
+        var retrying = unconfirmed
+        retrying.saving = true
+        let retryingContent = StatusBarContent.make(header: header(for: retrying), state: retrying)
+        XCTAssertEqual(retryingContent.save, "Saving")
+        XCTAssertFalse(retryingContent.saveNeedsAttention)
+
+        var attention = notebookState(dirty: false)
+        attention.saveAttention = true
+        let attentionContent = StatusBarContent.make(header: header(for: attention), state: attention)
+        XCTAssertEqual(attentionContent.save, "Save needs attention")
+        XCTAssertTrue(attentionContent.saveNeedsAttention)
+
+        let locked = notebookState(locked: true)
+        XCTAssertTrue(StatusBarContent.make(header: header(for: locked), state: locked).saveNeedsAttention)
+
+        // A missing kernel does not turn a calm save state red in the status bar.
+        var missingKernel = notebookState(dirty: true)
+        missingKernel.kernelMissing = true
+        let missingContent = StatusBarContent.make(header: header(for: missingKernel), state: missingKernel)
+        XCTAssertEqual(missingContent.save, "Edited")
+        XCTAssertFalse(missingContent.saveNeedsAttention)
+    }
+
     func testOmitsUnknownVersionAndMemory() {
         let noVersion = notebookState(version: nil)
         let noVersionContent = StatusBarContent.make(header: header(for: noVersion), state: noVersion)

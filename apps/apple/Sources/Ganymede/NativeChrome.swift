@@ -743,14 +743,20 @@ struct NotebookToolbar: ToolbarContent {
     /// region, so it appears and goes without moving the groups to its right.
     var update: AppUpdater.Available?
 
+    private var saveNoteStyle: AnyShapeStyle {
+        header?.saveNeedsAttention == true ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary)
+    }
+
     var body: some ToolbarContent {
         // The title, and beside it the kernel's own button (#867): a
         // notebook window's toolbar has no system title or subtitle
         // (`.toolbar(removing: .title)` in `ContentView`), so this item
         // draws the title, with the save part under it only where there is
-        // something to say ("Edited", "Locked: changed on disk"). The
-        // kernel's state is on its button, not repeated here, and the full
-        // status line stays in the button's help and popover.
+        // something to say ("Edited", "Saving", "Offline edits",
+        // "Save unconfirmed", "Save needs attention",
+        // "Locked: changed on disk", "Read-only"). The kernel's state is on
+        // its button, not repeated here, and the full status line stays in
+        // the button's help and popover.
         if let title {
             ToolbarItem(placement: .navigation) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -764,7 +770,7 @@ struct NotebookToolbar: ToolbarContent {
                     if let note = header?.saveNote {
                         Text(note)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(saveNoteStyle)
                             .lineLimit(1)
                     }
                 }
@@ -1321,11 +1327,18 @@ private struct KernelPopover: View {
             }
         }
         if header != nil || page.state.path != nil {
-            if page.state.saveAttention == true {
-                Button("Review Recovery Copies…") {
-                    page.run("review-recovery")
+            if let detail = header?.saveDetail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let action = header?.saveMenuAction {
+                Button(action.title) {
+                    page.run(action.command)
                     dismiss()
                 }
+                .disabled(action.isDisabled)
             }
             Divider()
         }

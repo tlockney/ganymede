@@ -108,6 +108,44 @@ final class PhoneChromeTests: XCTestCase {
         XCTAssertEqual(missingChip.buttonAccessibilityLabel, missing.full)
     }
 
+    func testCompactKernelChipMirrorsDocumentSaveStates() {
+        let saving = HeaderStatus(
+            savedOn: "This iPhone", runsOn: "Studio Mac", dirty: true, locked: false,
+            kernel: "TypeScript", language: "typescript", kernelMissing: false,
+            status: "idle", saving: true)
+        let savingChip = PhoneKernelChipState.make(header: saving)
+        XCTAssertEqual(savingChip.saveNote, "Saving")
+        XCTAssertFalse(savingChip.needsAttention)
+        XCTAssertEqual(savingChip.buttonAccessibilityLabel, "Saving · Runs on Studio Mac · TypeScript")
+
+        let offline = HeaderStatus(
+            savedOn: "This iPhone", runsOn: "Studio Mac", dirty: true, locked: false,
+            kernel: "TypeScript", language: "typescript", kernelMissing: false,
+            status: "idle", offlineEdits: true)
+        let offlineChip = PhoneKernelChipState.make(header: offline)
+        XCTAssertEqual(offlineChip.saveNote, "Offline edits")
+        XCTAssertTrue(offlineChip.needsAttention)
+        XCTAssertEqual(offlineChip.buttonAccessibilityLabel, "Offline edits · Runs on Studio Mac · TypeScript")
+
+        let unconfirmed = HeaderStatus(
+            savedOn: "This iPhone", runsOn: "Studio Mac", dirty: false, locked: false,
+            kernel: "TypeScript", language: "typescript", kernelMissing: false,
+            status: "idle", saveUnconfirmed: true)
+        let unconfirmedChip = PhoneKernelChipState.make(header: unconfirmed)
+        XCTAssertEqual(unconfirmedChip.saveNote, "Save unconfirmed")
+        XCTAssertTrue(unconfirmedChip.needsAttention)
+        XCTAssertEqual(unconfirmedChip.buttonAccessibilityLabel, "Save unconfirmed · Runs on Studio Mac · TypeScript")
+
+        let retrying = HeaderStatus(
+            savedOn: "This iPhone", runsOn: "Studio Mac", dirty: false, locked: false,
+            kernel: "TypeScript", language: "typescript", kernelMissing: false,
+            status: "idle", saving: true, saveUnconfirmed: true)
+        let retryingChip = PhoneKernelChipState.make(header: retrying)
+        XCTAssertEqual(retryingChip.saveNote, "Saving")
+        XCTAssertFalse(retryingChip.needsAttention)
+        XCTAssertEqual(retryingChip.buttonAccessibilityLabel, "Saving · Runs on Studio Mac · TypeScript")
+    }
+
     func testShortLanguageFallsBackCleanly() {
         XCTAssertEqual(PhoneKernelChipState.shortLanguage("javascript", fallbackKernel: nil), "JS")
         XCTAssertEqual(PhoneKernelChipState.shortLanguage("sql", fallbackKernel: nil), "SQL")

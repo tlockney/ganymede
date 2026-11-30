@@ -25,16 +25,28 @@ struct HeaderStatus: Equatable {
     var status: String?
     /// Room save failed or a server recovery copy needs review (#831).
     var saveAttention: Bool = false
+    /// A save write is currently in flight (#808, #1030).
+    var saving: Bool = false
+    /// Offline/disconnected with unsaved or local-recovery edits not yet synced (#808, #1030).
+    var offlineEdits: Bool = false
+    /// A save attempt timed out or dropped before confirmation, until a later save succeeds (#808, #1030).
+    var saveUnconfirmed: Bool = false
 
-    /// The save part: Saved on <place>, Edited, Locked, or Save needs attention.
+    /// The save part: Saved on <place>, Edited, Read-only, Save unconfirmed,
+    /// Saving, Offline edits, Save needs attention, or Locked.
     var save: String { saveNote ?? "Saved on \(savedOn)" }
 
     /// The save part beside the Mac toolbar's chip (#867): only what
-    /// "Saved on …" doesn't say, as "Edited", "Locked: changed on disk",
-    /// or "Save needs attention", and nothing while the file is saved.
+    /// "Saved on …" doesn't say, matching `src/lib/header-status.ts`
+    /// precedence (`locked > saveAttention > offlineEdits > saving >
+    /// saveUnconfirmed > readOnly > dirty > Saved`), and nothing while the
+    /// file is saved.
     var saveNote: String? {
         if locked { return dirty ? "Edited · Locked: changed on disk" : "Locked: changed on disk" }
         if saveAttention { return dirty ? "Edited · Save needs attention" : "Save needs attention" }
+        if offlineEdits { return "Offline edits" }
+        if saving { return "Saving" }
+        if saveUnconfirmed { return "Save unconfirmed" }
         if readOnly { return "Read-only" }
         return dirty ? "Edited" : nil
     }
@@ -147,7 +159,7 @@ struct HeaderStatus: Equatable {
         }
     }
 
-    /// The iPhone's form: the save state as one word, then where it runs,
+    /// The iPhone's form: the compact save state, then where it runs,
     /// with no kernel, so a long name doesn't push the runs part out.
     var short: String {
         let word: String
@@ -155,6 +167,12 @@ struct HeaderStatus: Equatable {
             word = dirty ? "Edited · Locked" : "Locked"
         } else if saveAttention {
             word = dirty ? "Edited · Attention" : "Needs attention"
+        } else if offlineEdits {
+            word = "Offline edits"
+        } else if saving {
+            word = "Saving"
+        } else if saveUnconfirmed {
+            word = "Save unconfirmed"
         } else if readOnly {
             word = "Read-only"
         } else {
@@ -164,9 +182,71 @@ struct HeaderStatus: Equatable {
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// Whether the line is drawn as a warning: a missing kernel, a file
-    /// that changed on disk, or a save needing attention.
-    var needsAttention: Bool { kernelMissing || locked || saveAttention }
+    /// Whether the save state itself is drawn as a warning: a file that
+    /// changed on disk, a save needing attention, offline edits, or an
+    /// unconfirmed save while no retry save is in flight (#808, #1030).
+    /// Matches `statusEmphasized` in `src/components/Toolbar.tsx`.
+    var saveNeedsAttention: Bool {
+        locked || saveAttention || offlineEdits || (!saving && saveUnconfirmed)
+    }
+
+    /// Whether the line is drawn as a warning: a missing kernel, or a save
+    /// state needing attention (`locked`, `saveAttention`, `offlineEdits`,
+    /// or an unconfirmed save while not retrying).
+    var needsAttention: Bool { kernelMissing || saveNeedsAttention }
+
+    /// Contextual action offered in the status popover or File menu for the
+    /// highest-precedence save warning (#831, #808, #1030).
+    enum SaveMenuAction: Equatable {
+        /// Opens the recovery copies review sheet (`review-recovery`).
+        case reviewRecovery
+        /// Retries an unconfirmed save (`save`); disabled while read-only or saving.
+        case retrySave(disabled: Bool)
+
+        var title: String {
+            switch self {
+            case .reviewRecovery: "Review Recovery Copies…"
+            case .retrySave: "Retry Save"
+            }
+        }
+
+        var command: String {
+            switch self {
+            case .reviewRecovery: "review-recovery"
+            case .retrySave: "save"
+            }
+        }
+
+        var isDisabled: Bool {
+            switch self {
+            case .reviewRecovery: false
+            case .retrySave(let disabled): disabled
+            }
+        }
+    }
+
+    /// Explanation shown in the status popover/menu's File section under
+    /// `save` / `full` for the active save warning, matching
+    /// `src/components/Toolbar.tsx` precedence
+    /// (`locked > saveAttention > offlineEdits > saveUnconfirmed`).
+    var saveDetail: String? {
+        if locked { return "The file changed on disk since it was opened or last saved." }
+        if saveAttention { return "A room save failed or a recovery copy needs review." }
+        if offlineEdits { return "Changes are not yet synced to the server." }
+        if saveUnconfirmed { return "The server did not confirm the last save." }
+        return nil
+    }
+
+    /// The action offered in the status popover/menu's File section, matching
+    /// `src/components/Toolbar.tsx` precedence so higher-precedence states
+    /// (`locked`, `saveAttention`, `offlineEdits`) never offer Retry Save.
+    var saveMenuAction: SaveMenuAction? {
+        if locked { return nil }
+        if saveAttention { return .reviewRecovery }
+        if offlineEdits { return nil }
+        if saveUnconfirmed { return .retrySave(disabled: readOnly || saving) }
+        return nil
+    }
 
     /// The line for the page's state and the window's place; nil when no
     /// notebook is open (a data file or a console has no kernel or save state).
@@ -182,7 +262,10 @@ struct HeaderStatus: Equatable {
             language: state.kernelLanguage,
             kernelMissing: state.kernelMissing,
             status: state.status,
-            saveAttention: state.saveAttention ?? false
+            saveAttention: state.saveAttention ?? false,
+            saving: state.saving ?? false,
+            offlineEdits: state.offlineEdits ?? false,
+            saveUnconfirmed: state.saveUnconfirmed ?? false
         )
     }
 

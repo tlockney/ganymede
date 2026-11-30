@@ -5,6 +5,7 @@ import Foundation
 /// cover its formatting and visibility without a window.
 struct StatusBarContent: Equatable {
     var save: String?
+    var saveNeedsAttention: Bool = false
     var version: String?
     var memory: String?
 
@@ -44,6 +45,7 @@ struct StatusBarContent: Equatable {
         }
         return StatusBarContent(
             save: header?.save,
+            saveNeedsAttention: header?.saveNeedsAttention ?? false,
             version: version,
             memory: memory
         )

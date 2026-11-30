@@ -5,12 +5,16 @@ import XCTest
 final class HeaderStatusTests: XCTestCase {
     private func status(
         savedOn: String = "This Mac", runsOn: String? = "This Mac", dirty: Bool = false,
-        locked: Bool = false, kernel: String? = "TypeScript", language: String? = nil,
-        missing: Bool = false, state: String? = "idle"
+        locked: Bool = false, readOnly: Bool = false, kernel: String? = "TypeScript",
+        language: String? = nil, missing: Bool = false, state: String? = "idle",
+        saveAttention: Bool = false, saving: Bool = false, offlineEdits: Bool = false,
+        saveUnconfirmed: Bool = false
     ) -> HeaderStatus {
         HeaderStatus(
             savedOn: savedOn, runsOn: runsOn, dirty: dirty, locked: locked,
-            kernel: kernel, language: language, kernelMissing: missing, status: state)
+            readOnly: readOnly, kernel: kernel, language: language, kernelMissing: missing,
+            status: state, saveAttention: saveAttention, saving: saving,
+            offlineEdits: offlineEdits, saveUnconfirmed: saveUnconfirmed)
     }
 
     func testNamesWhereItIsSavedAndRuns() {
@@ -275,5 +279,215 @@ final class HeaderStatusTests: XCTestCase {
         XCTAssertEqual(status?.saveNote, "Save needs attention")
         XCTAssertEqual(status?.short, "Needs attention · Runs on This Mac")
         XCTAssertEqual(status?.needsAttention, true)
+    }
+
+    func testDocumentSaveStatesSavingOfflineEditsAndSaveUnconfirmed() {
+        let saving = status(dirty: true, saving: true)
+        XCTAssertEqual(saving.saveNote, "Saving")
+        XCTAssertEqual(saving.save, "Saving")
+        XCTAssertEqual(saving.full, "Saving · Runs on This Mac · TypeScript")
+        XCTAssertEqual(saving.short, "Saving · Runs on This Mac")
+        XCTAssertFalse(saving.saveNeedsAttention)
+        XCTAssertFalse(saving.needsAttention)
+        XCTAssertNil(saving.saveDetail)
+        XCTAssertNil(saving.saveMenuAction)
+
+        let offline = status(dirty: true, offlineEdits: true)
+        XCTAssertEqual(offline.saveNote, "Offline edits")
+        XCTAssertEqual(offline.save, "Offline edits")
+        XCTAssertEqual(offline.full, "Offline edits · Runs on This Mac · TypeScript")
+        XCTAssertEqual(offline.short, "Offline edits · Runs on This Mac")
+        XCTAssertTrue(offline.saveNeedsAttention)
+        XCTAssertTrue(offline.needsAttention)
+        XCTAssertEqual(
+            offline.saveDetail,
+            "Changes are not yet synced to the server.")
+        XCTAssertNil(offline.saveMenuAction)
+
+        let unconfirmed = status(dirty: true, saveUnconfirmed: true)
+        XCTAssertEqual(unconfirmed.saveNote, "Save unconfirmed")
+        XCTAssertEqual(unconfirmed.save, "Save unconfirmed")
+        XCTAssertEqual(unconfirmed.full, "Save unconfirmed · Runs on This Mac · TypeScript")
+        XCTAssertEqual(unconfirmed.short, "Save unconfirmed · Runs on This Mac")
+        XCTAssertTrue(unconfirmed.saveNeedsAttention)
+        XCTAssertTrue(unconfirmed.needsAttention)
+        XCTAssertEqual(
+            unconfirmed.saveDetail,
+            "The server did not confirm the last save.")
+        XCTAssertEqual(unconfirmed.saveMenuAction, .retrySave(disabled: false))
+        XCTAssertEqual(unconfirmed.saveMenuAction?.title, "Retry Save")
+        XCTAssertEqual(unconfirmed.saveMenuAction?.command, "save")
+        XCTAssertEqual(unconfirmed.saveMenuAction?.isDisabled, false)
+
+        // Retrying an unconfirmed save shows calm Saving while keeping Retry Save disabled in the menu.
+        let retrying = status(dirty: false, saving: true, saveUnconfirmed: true)
+        XCTAssertEqual(retrying.saveNote, "Saving")
+        XCTAssertEqual(retrying.short, "Saving · Runs on This Mac")
+        XCTAssertFalse(retrying.saveNeedsAttention)
+        XCTAssertFalse(retrying.needsAttention)
+        XCTAssertEqual(
+            retrying.saveDetail,
+            "The server did not confirm the last save.")
+        XCTAssertEqual(retrying.saveMenuAction, .retrySave(disabled: true))
+        XCTAssertEqual(retrying.saveMenuAction?.isDisabled, true)
+
+        // Unconfirmed save on a read-only file still disables Retry Save.
+        let readOnlyUnconfirmed = status(readOnly: true, saveUnconfirmed: true)
+        XCTAssertEqual(readOnlyUnconfirmed.saveMenuAction, .retrySave(disabled: true))
+    }
+
+    /// Mirrors `src/lib/header-status.test.ts` exact precedence:
+    /// `locked > saveAttention > offlineEdits > saving > saveUnconfirmed > readOnly > dirty > Saved`.
+    func testDocumentSaveStatePrecedenceMatchesWebHeaderStatus() {
+        // 1. locked beats everything
+        let allOn = status(
+            dirty: true, locked: true, readOnly: true, saveAttention: true,
+            saving: true, offlineEdits: true, saveUnconfirmed: true)
+        XCTAssertEqual(allOn.saveNote, "Edited · Locked: changed on disk")
+        XCTAssertEqual(allOn.full, "Edited · Locked: changed on disk · Runs on This Mac · TypeScript")
+        XCTAssertEqual(allOn.short, "Edited · Locked · Runs on This Mac")
+        XCTAssertTrue(allOn.saveNeedsAttention)
+        XCTAssertTrue(allOn.needsAttention)
+        XCTAssertEqual(
+            allOn.saveDetail,
+            "The file changed on disk since it was opened or last saved.")
+        XCTAssertNil(allOn.saveMenuAction, "locked takes precedence over recovery and retry actions")
+
+        // 2. saveAttention beats offlineEdits, saving, saveUnconfirmed, readOnly, dirty
+        let attentionAll = status(
+            dirty: true, readOnly: true, saveAttention: true,
+            saving: true, offlineEdits: true, saveUnconfirmed: true)
+        XCTAssertEqual(attentionAll.saveNote, "Edited · Save needs attention")
+        XCTAssertEqual(attentionAll.full, "Edited · Save needs attention · Runs on This Mac · TypeScript")
+        XCTAssertEqual(attentionAll.short, "Edited · Attention · Runs on This Mac")
+        XCTAssertTrue(attentionAll.saveNeedsAttention)
+        XCTAssertTrue(attentionAll.needsAttention)
+        XCTAssertEqual(attentionAll.saveDetail, "A room save failed or a recovery copy needs review.")
+        XCTAssertEqual(attentionAll.saveMenuAction, .reviewRecovery)
+        XCTAssertEqual(attentionAll.saveMenuAction?.title, "Review Recovery Copies…")
+        XCTAssertEqual(attentionAll.saveMenuAction?.command, "review-recovery")
+        XCTAssertEqual(attentionAll.saveMenuAction?.isDisabled, false)
+
+        let attentionClean = status(
+            dirty: false, readOnly: true, saveAttention: true,
+            saving: true, offlineEdits: true, saveUnconfirmed: true)
+        XCTAssertEqual(attentionClean.short, "Needs attention · Runs on This Mac")
+
+        // 3. offlineEdits beats saving, saveUnconfirmed, readOnly, dirty
+        let offlineAll = status(
+            dirty: true, readOnly: true, saving: true, offlineEdits: true, saveUnconfirmed: true)
+        XCTAssertEqual(offlineAll.saveNote, "Offline edits")
+        XCTAssertEqual(offlineAll.full, "Offline edits · Runs on This Mac · TypeScript")
+        XCTAssertEqual(offlineAll.short, "Offline edits · Runs on This Mac")
+        XCTAssertTrue(offlineAll.saveNeedsAttention, "offlineEdits stays emphasized even if saving is set")
+        XCTAssertTrue(offlineAll.needsAttention)
+        XCTAssertEqual(
+            offlineAll.saveDetail,
+            "Changes are not yet synced to the server.")
+        XCTAssertNil(offlineAll.saveMenuAction)
+
+        // 4. saving beats saveUnconfirmed, readOnly, dirty
+        let savingAll = status(dirty: true, readOnly: true, saving: true, saveUnconfirmed: true)
+        XCTAssertEqual(savingAll.saveNote, "Saving")
+        XCTAssertEqual(savingAll.full, "Saving · Runs on This Mac · TypeScript")
+        XCTAssertEqual(savingAll.short, "Saving · Runs on This Mac")
+        XCTAssertFalse(savingAll.saveNeedsAttention, "retrying an unconfirmed save shows calm Saving")
+        XCTAssertFalse(savingAll.needsAttention)
+
+        // 5. saveUnconfirmed beats readOnly and dirty
+        let unconfirmedAll = status(dirty: true, readOnly: true, saveUnconfirmed: true)
+        XCTAssertEqual(unconfirmedAll.saveNote, "Save unconfirmed")
+        XCTAssertEqual(unconfirmedAll.full, "Save unconfirmed · Runs on This Mac · TypeScript")
+        XCTAssertEqual(unconfirmedAll.short, "Save unconfirmed · Runs on This Mac")
+        XCTAssertTrue(unconfirmedAll.saveNeedsAttention)
+        XCTAssertTrue(unconfirmedAll.needsAttention)
+
+        // 6. readOnly beats dirty
+        let readOnlyDirty = status(dirty: true, readOnly: true)
+        XCTAssertEqual(readOnlyDirty.saveNote, "Read-only")
+        XCTAssertEqual(readOnlyDirty.full, "Read-only · Runs on This Mac · TypeScript")
+        XCTAssertEqual(readOnlyDirty.short, "Read-only · Runs on This Mac")
+        XCTAssertFalse(readOnlyDirty.saveNeedsAttention)
+        XCTAssertFalse(readOnlyDirty.needsAttention)
+
+        // 7. dirty beats Saved
+        let dirtyOnly = status(dirty: true)
+        XCTAssertEqual(dirtyOnly.saveNote, "Edited")
+        XCTAssertEqual(dirtyOnly.full, "Edited · Runs on This Mac · TypeScript")
+        XCTAssertEqual(dirtyOnly.short, "Edited · Runs on This Mac")
+        XCTAssertFalse(dirtyOnly.saveNeedsAttention)
+        XCTAssertFalse(dirtyOnly.needsAttention)
+
+        // 8. Saved
+        let clean = status()
+        XCTAssertNil(clean.saveNote)
+        XCTAssertEqual(clean.save, "Saved on This Mac")
+        XCTAssertEqual(clean.full, "Saved on This Mac · Runs on This Mac · TypeScript")
+        XCTAssertEqual(clean.short, "Saved · Runs on This Mac")
+        XCTAssertFalse(clean.saveNeedsAttention)
+        XCTAssertFalse(clean.needsAttention)
+    }
+
+    func testSaveNeedsAttentionIsSeparateFromMissingKernel() {
+        let missingEdited = status(dirty: true, kernel: "julia", missing: true)
+        XCTAssertTrue(missingEdited.needsAttention)
+        XCTAssertFalse(missingEdited.saveNeedsAttention)
+        XCTAssertEqual(missingEdited.saveNote, "Edited")
+
+        let missingRetrying = status(kernel: "julia", missing: true, saving: true, saveUnconfirmed: true)
+        XCTAssertTrue(missingRetrying.needsAttention)
+        XCTAssertFalse(missingRetrying.saveNeedsAttention)
+        XCTAssertEqual(missingRetrying.saveNote, "Saving")
+
+        let missingOffline = status(kernel: "julia", missing: true, offlineEdits: true)
+        XCTAssertTrue(missingOffline.needsAttention)
+        XCTAssertTrue(missingOffline.saveNeedsAttention)
+    }
+
+    func testMakeDefaultsOmittedDocumentSaveStatesAndMirrorsDecodedValues() throws {
+        var body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+        ]
+        let omittedState = try XCTUnwrap(PageState(body: body))
+        let omittedHeader = try XCTUnwrap(
+            HeaderStatus.make(state: omittedState, savedOn: "This Mac", runsOn: "This Mac"))
+        XCTAssertFalse(omittedHeader.saving)
+        XCTAssertFalse(omittedHeader.offlineEdits)
+        XCTAssertFalse(omittedHeader.saveUnconfirmed)
+        XCTAssertNil(omittedHeader.saveNote)
+        XCTAssertEqual(omittedHeader.save, "Saved on This Mac")
+
+        body["saving"] = true
+        let savingHeader = try XCTUnwrap(
+            HeaderStatus.make(
+                state: try XCTUnwrap(PageState(body: body)),
+                savedOn: "This Mac", runsOn: "This Mac"))
+        XCTAssertTrue(savingHeader.saving)
+        XCTAssertEqual(savingHeader.saveNote, "Saving")
+        XCTAssertEqual(savingHeader.short, "Saving · Runs on This Mac")
+        XCTAssertFalse(savingHeader.needsAttention)
+
+        body["saving"] = false
+        body["saveUnconfirmed"] = true
+        let unconfirmedHeader = try XCTUnwrap(
+            HeaderStatus.make(
+                state: try XCTUnwrap(PageState(body: body)),
+                savedOn: "This Mac", runsOn: "This Mac"))
+        XCTAssertTrue(unconfirmedHeader.saveUnconfirmed)
+        XCTAssertEqual(unconfirmedHeader.saveNote, "Save unconfirmed")
+        XCTAssertEqual(unconfirmedHeader.short, "Save unconfirmed · Runs on This Mac")
+        XCTAssertTrue(unconfirmedHeader.needsAttention)
+
+        body["offlineEdits"] = true
+        let offlineHeader = try XCTUnwrap(
+            HeaderStatus.make(
+                state: try XCTUnwrap(PageState(body: body)),
+                savedOn: "This Mac", runsOn: "This Mac"))
+        XCTAssertTrue(offlineHeader.offlineEdits)
+        XCTAssertEqual(offlineHeader.saveNote, "Offline edits")
+        XCTAssertEqual(offlineHeader.short, "Offline edits · Runs on This Mac")
+        XCTAssertTrue(offlineHeader.needsAttention)
     }
 }

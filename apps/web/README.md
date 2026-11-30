@@ -84,8 +84,17 @@ button beside it: "Python · This Mac · Idle" — the notebook's language,
 where its kernel runs and what it is doing, behind a solid blue dot while
 the kernel waits and a small spinner while it works. Click it to change
 or restart the kernel. Under the title it says "Edited" with
-unsaved changes, or "Locked: changed on disk" while the file changed under
-you; a saved file adds nothing there.
+unsaved changes, "Saving" while a save is in flight, "Offline edits"
+while disconnected with unsaved or local-recovery edits, "Save
+unconfirmed" when a save timed out or dropped before confirmation, "Save
+needs attention" when a room save failed or has a recovery copy,
+"Read-only" when another server owns the notebook, or "Locked: changed on
+disk" while the file changed under you; a saved file adds nothing there.
+
+> [!NOTE]
+> **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
+> states under the Mac app's title are available only from a build of
+> `main` (HEAD), not in the latest release.
 
 ## Run
 

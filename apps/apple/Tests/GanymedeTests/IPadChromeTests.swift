@@ -99,6 +99,52 @@ final class IPadChromeTests: XCTestCase {
         XCTAssertEqual(missing.dotLabel, "Kernel not installed")
     }
 
+    func testKernelChipDisplayReflectsDocumentSaveStates() {
+        let saving = HeaderStatus(
+            savedOn: "This iPad", runsOn: "This iPad", dirty: true, locked: false,
+            kernel: "TypeScript", language: "typescript", kernelMissing: false,
+            status: "idle", saving: true)
+        XCTAssertEqual(
+            IPadLayout.kernelChipDisplay(width: 900, header: saving),
+            .full(text: "TypeScript · This iPad", saveNote: "Saving")
+        )
+        XCTAssertFalse(saving.needsAttention)
+        XCTAssertFalse(saving.saveNeedsAttention)
+
+        let offline = HeaderStatus(
+            savedOn: "This iPad", runsOn: "Studio Mac", dirty: true, locked: false,
+            kernel: "TypeScript", language: "typescript", kernelMissing: false,
+            status: "idle", offlineEdits: true)
+        XCTAssertEqual(
+            IPadLayout.kernelChipDisplay(width: 900, header: offline),
+            .full(text: "TypeScript · Studio Mac", saveNote: "Offline edits")
+        )
+        XCTAssertTrue(offline.needsAttention)
+        XCTAssertTrue(offline.saveNeedsAttention)
+
+        let unconfirmed = HeaderStatus(
+            savedOn: "This iPad", runsOn: "Studio Mac", dirty: false, locked: false,
+            kernel: "TypeScript", language: "typescript", kernelMissing: false,
+            status: "idle", saveUnconfirmed: true)
+        XCTAssertEqual(
+            IPadLayout.kernelChipDisplay(width: 900, header: unconfirmed),
+            .full(text: "TypeScript · Studio Mac", saveNote: "Save unconfirmed")
+        )
+        XCTAssertTrue(unconfirmed.needsAttention)
+        XCTAssertTrue(unconfirmed.saveNeedsAttention)
+
+        let retrying = HeaderStatus(
+            savedOn: "This iPad", runsOn: "Studio Mac", dirty: false, locked: false,
+            kernel: "TypeScript", language: "typescript", kernelMissing: false,
+            status: "idle", saving: true, saveUnconfirmed: true)
+        XCTAssertEqual(
+            IPadLayout.kernelChipDisplay(width: 900, header: retrying),
+            .full(text: "TypeScript · Studio Mac", saveNote: "Saving")
+        )
+        XCTAssertFalse(retrying.needsAttention)
+        XCTAssertFalse(retrying.saveNeedsAttention)
+    }
+
     // MARK: - Display Title & Inline Outline
 
     func testDisplayTitlePrefersMetadataThenStripsDatePrefix() {

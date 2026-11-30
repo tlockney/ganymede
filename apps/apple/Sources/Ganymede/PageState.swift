@@ -280,6 +280,15 @@ struct PageState: Decodable, Equatable {
     var readOnly: Bool?
     /// Room save failed or a server recovery copy needs review (#831).
     var saveAttention: Bool?
+    /// A save write is currently in flight (#808, #1030); absent from a page
+    /// older than #1004.
+    var saving: Bool?
+    /// Offline/disconnected with unsaved or local-recovery edits not yet
+    /// synced (#808, #1030); absent from a page older than #1004.
+    var offlineEdits: Bool?
+    /// A save attempt timed out or dropped before confirmation, until a later
+    /// save succeeds (#808, #1030); absent from a page older than #1004.
+    var saveUnconfirmed: Bool?
     var trusted = true
     /// Whether Notebook Access works on this backend; absent before #479.
     var hostGrants: Bool?
@@ -363,6 +372,10 @@ struct PageState: Decodable, Equatable {
 
     /// A notebook is open: what the notebook menus and toolbar act on.
     var hasNotebook: Bool { path != nil && !showsData }
+
+    /// Whether the open notebook has unsaved edits or an unconfirmed save
+    /// that can be saved (#808, #1030).
+    var canSave: Bool { hasNotebook && readOnly != true && (dirty || saveUnconfirmed == true) }
 
     /// File > Rename… has something to name: the notebook (when writable), or the console (#735, #839).
     var canRename: Bool { (hasNotebook && readOnly != true) || console != nil }

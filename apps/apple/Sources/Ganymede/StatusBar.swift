@@ -13,6 +13,12 @@ struct StatusBar: View {
     var page: PageModel?
     @State private var watcher = PageMemoryWatcher()
 
+    private var saveStyle: AnyShapeStyle {
+        content.saveNeedsAttention
+            ? AnyShapeStyle(Color.red)
+            : AnyShapeStyle(ThemeColor(.statusBarText))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Divider()
@@ -21,6 +27,7 @@ struct StatusBar: View {
                 if active {
                     if let save = content.save {
                         Text(save)
+                            .foregroundStyle(saveStyle)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .help("Notebook save state")

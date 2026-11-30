@@ -636,6 +636,74 @@ final class PageStateTests: XCTestCase {
         XCTAssertEqual(PageState(body: body)?.saveAttention, true)
     }
 
+    func testDecodesOptionalDocumentSaveStates() throws {
+        var body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+        ]
+        // Backward-compatible with pages older than #1004 that omit the fields.
+        let omitted = try XCTUnwrap(PageState(body: body))
+        XCTAssertNil(omitted.saving)
+        XCTAssertNil(omitted.offlineEdits)
+        XCTAssertNil(omitted.saveUnconfirmed)
+
+        // Explicit nulls also decode cleanly as nil.
+        body["saving"] = NSNull()
+        body["offlineEdits"] = NSNull()
+        body["saveUnconfirmed"] = NSNull()
+        let nulls = try XCTUnwrap(PageState(body: body))
+        XCTAssertNil(nulls.saving)
+        XCTAssertNil(nulls.offlineEdits)
+        XCTAssertNil(nulls.saveUnconfirmed)
+
+        // Explicit booleans decode to their exact values.
+        body["saving"] = false
+        body["offlineEdits"] = false
+        body["saveUnconfirmed"] = false
+        let allFalse = try XCTUnwrap(PageState(body: body))
+        XCTAssertEqual(allFalse.saving, false)
+        XCTAssertEqual(allFalse.offlineEdits, false)
+        XCTAssertEqual(allFalse.saveUnconfirmed, false)
+
+        body["saving"] = true
+        body["offlineEdits"] = true
+        body["saveUnconfirmed"] = true
+        let allTrue = try XCTUnwrap(PageState(body: body))
+        XCTAssertEqual(allTrue.saving, true)
+        XCTAssertEqual(allTrue.offlineEdits, true)
+        XCTAssertEqual(allTrue.saveUnconfirmed, true)
+    }
+
+    func testCanSaveIncludesDirtyAndUnconfirmedSaveAndRespectsReadOnly() {
+        var state = PageState()
+        XCTAssertFalse(state.canSave, "no notebook open")
+
+        state.path = "data/moons.csv"
+        state.dirty = true
+        XCTAssertFalse(state.canSave, "data file is not a notebook")
+
+        state.path = "Io.ipynb"
+        state.dirty = false
+        XCTAssertFalse(state.canSave, "clean notebook")
+
+        state.dirty = true
+        XCTAssertTrue(state.canSave, "dirty notebook")
+
+        state.dirty = false
+        state.saveUnconfirmed = true
+        XCTAssertTrue(state.canSave, "unconfirmed save stays retryable even when dirty is false")
+
+        state.saving = true
+        XCTAssertTrue(state.canSave, "explicit Save remains enabled to queue behind in-flight save")
+
+        state.readOnly = true
+        XCTAssertFalse(state.canSave, "read-only notebook cannot save")
+
+        state.dirty = true
+        XCTAssertFalse(state.canSave, "read-only overrides dirty too")
+    }
+
     func testLiveMarkdownToggleTitle() throws {
         var state = PageState()
         XCTAssertNil(state.liveMarkdown)

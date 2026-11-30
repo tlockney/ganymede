@@ -142,7 +142,9 @@ in-flight (`saving`) and unconfirmed (`SaveUnconfirmed` timeout or
 mid-save drop, cleared on the next confirmed save) states to
 `NotebookPane`, which pairs them with room/browser offline state to
 surface `Saving`, `Offline edits`, and `Save unconfirmed` in
-`header-status.ts`, `Toolbar`, and `PageState`.
+`header-status.ts`, `Toolbar`, and `PageState`, mirrored natively in
+`PageState.swift`, `HeaderStatus.swift`, and `StatusBarState.swift` across
+the Mac, iPad, and iPhone chrome.
 
 > [!NOTE]
 > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`

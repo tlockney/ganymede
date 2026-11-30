@@ -164,7 +164,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
             if !isCompact, let note = header?.saveNote {
                 Text(note)
                     .font(.caption2)
-                    .foregroundStyle(header?.locked == true ? Color.red : Color.secondary)
+                    .foregroundStyle(header?.saveNeedsAttention == true ? Color.red : Color.secondary)
                     .lineLimit(1)
             } else if header == nil, let machineName, !machineName.isEmpty {
                 Text("on \(machineName)")
@@ -264,7 +264,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
         Button { page.run("save") } label: {
             Label("Save", systemImage: "square.and.arrow.down")
         }
-        .disabled(!page.state.dirty)
+        .disabled(!page.state.canSave)
         Button(action: onRename) {
             Label("Rename…", systemImage: "pencil")
         }
@@ -354,51 +354,10 @@ struct IPadKernelChipMenu: View {
     var body: some View {
         Menu {
             if compact {
-                Section("Run") {
-                    Button {
-                        if page.state.editsCells { page.run("run") }
-                    } label: {
-                        Label("Run Cell", systemImage: "play.fill")
-                    }
-                    .disabled(!page.state.editsCells)
-                    Button {
-                        page.run("interrupt")
-                    } label: {
-                        Label("Interrupt", systemImage: "stop.fill")
-                    }
-                    .disabled(!page.state.isBusy)
-                    RunMenuItems(page: page)
-                }
+                runSection
             }
-            if let path = page.state.path {
-                Section("File") {
-                    Text(path)
-                }
-            }
-            Section("Kernel") {
-                if let version = page.state.kernelVersionLine {
-                    Text(version)
-                }
-                ForEach(page.state.kernels, id: \.name) { kernel in
-                    Button {
-                        page.run("change-kernel", arg: kernel.name)
-                    } label: {
-                        if kernel.name == page.state.kernel {
-                            Label(kernel.pickerName, systemImage: "checkmark")
-                        } else {
-                            Text(kernel.pickerName)
-                        }
-                    }
-                    .accessibilityLabel(kernel.pickerLabel)
-                }
-                if let line = page.state.notAnswering(machine: machine) {
-                    Text(line).font(.caption).foregroundStyle(.secondary)
-                }
-                if place.allows(.kernelLocation), AppModel.shared.kernelLocations.hasRemotes {
-                    KernelLocationPicker(running: page.state.sessions.count)
-                        .pickerStyle(.inline)
-                }
-            }
+            fileSection
+            kernelSection
         } label: {
             chipLabel
         }
@@ -406,6 +365,70 @@ struct IPadKernelChipMenu: View {
         .accessibilityValue(header.dotLabel)
         .accessibilityIdentifier("kernel-chip")
         .accessibilityHint(compact ? "Runs cells and shows the file and the kernel" : "Shows the file and the kernel")
+    }
+
+    private var runSection: some View {
+        Section("Run") {
+            Button {
+                if page.state.editsCells { page.run("run") }
+            } label: {
+                Label("Run Cell", systemImage: "play.fill")
+            }
+            .disabled(!page.state.editsCells)
+            Button {
+                page.run("interrupt")
+            } label: {
+                Label("Interrupt", systemImage: "stop.fill")
+            }
+            .disabled(!page.state.isBusy)
+            RunMenuItems(page: page)
+        }
+    }
+
+    @ViewBuilder
+    private var fileSection: some View {
+        if let path = page.state.path {
+            Section("File") {
+                Text(path)
+                Text(header.save)
+                if let detail = header.saveDetail {
+                    Text(detail)
+                }
+                if let action = header.saveMenuAction {
+                    Button(action.title) {
+                        page.run(action.command)
+                    }
+                    .disabled(action.isDisabled)
+                }
+            }
+        }
+    }
+
+    private var kernelSection: some View {
+        Section("Kernel") {
+            if let version = page.state.kernelVersionLine {
+                Text(version)
+            }
+            ForEach(page.state.kernels, id: \.name) { kernel in
+                Button {
+                    page.run("change-kernel", arg: kernel.name)
+                } label: {
+                    if kernel.name == page.state.kernel {
+                        Label(kernel.pickerName, systemImage: "checkmark")
+                    } else {
+                        Text(kernel.pickerName)
+                    }
+                }
+                .accessibilityLabel(kernel.pickerLabel)
+            }
+            if let line = page.state.notAnswering(machine: machine) {
+                Text(line).font(.caption).foregroundStyle(.secondary)
+            }
+            if place.allows(.kernelLocation), AppModel.shared.kernelLocations.hasRemotes {
+                KernelLocationPicker(running: page.state.sessions.count)
+                    .pickerStyle(.inline)
+            }
+        }
     }
 
     @ViewBuilder
