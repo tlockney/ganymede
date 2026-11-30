@@ -540,6 +540,52 @@ final class ScriptRunnerTests: XCTestCase {
         XCTAssertTrue(error.contains("http or https"), "Expected http/https error, got: \(error)")
     }
 
+    func testScriptRunnerEnforcesSingleUse() async throws {
+        let bridge = DeviceBridge()
+        let widgetStore = RunnerMemoryWidgetStore()
+        bridge.addWidgets(PublishedWidgets(store: widgetStore), enabled: { true })
+        let started = AsyncSignal()
+        widgetStore.onSave = { _ in started.signal() }
+
+        let starts = AtomicCounter()
+        let runner = try ScriptRunner(
+            bridge: bridge,
+            notebook: "/tmp/single-use.ipynb",
+            timeLimit: 15,
+            engine: engine(),
+            onRuntimeStart: { starts.increment() }
+        )
+
+        let firstTask = Task { @MainActor in
+            defer { started.signal() }
+            return await runner.run(
+                .script("setTimeout(() => {}, 60000); await device.widget.update('probe', { title: 'running' }); await new Promise(() => {});")
+            )
+        }
+        await started.wait()
+        XCTAssertEqual(starts.value, 1)
+        XCTAssertGreaterThan(runner.activeTimerCount, 0)
+
+        // Concurrent second call must fail cleanly without starting a second runtime
+        // or disturbing the active run's timers.
+        let concurrent = await runner.run(.script("return 'second'"))
+        XCTAssertEqual(concurrent.error, "ScriptRunner is single-use; create a new instance for each run")
+        XCTAssertNil(concurrent.value)
+        XCTAssertEqual(starts.value, 1)
+        XCTAssertGreaterThan(runner.activeTimerCount, 0)
+
+        firstTask.cancel()
+        let firstResult = await firstTask.value
+        XCTAssertEqual(firstResult.error, "the run was cancelled")
+        XCTAssertEqual(runner.activeTimerCount, 0)
+
+        // Sequential reuse after completion must also fail cleanly.
+        let sequential = await runner.run(.script("return 'third'"))
+        XCTAssertEqual(sequential.error, "ScriptRunner is single-use; create a new instance for each run")
+        XCTAssertNil(sequential.value)
+        XCTAssertEqual(starts.value, 1)
+    }
+
     func testNotebookLanguagePicksJavaScript() throws {
         let notebook = #"{"cells": [], "metadata": {"language_info": {"name": "JavaScript"}}}"#
         XCTAssertEqual(try ScriptSource.notebook(Data(notebook.utf8)).language, "javascript")

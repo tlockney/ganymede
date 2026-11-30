@@ -58,6 +58,9 @@ struct ScriptResult: Equatable {
     var error: String?
 }
 
+/// Single-use headless runner for a script or notebook. Allocate a fresh
+/// instance for each run; per-run timers, `URLSession`, and `JSContext` state
+/// live in `RunState` and `JSRuntime`.
 @MainActor
 final class ScriptRunner {
     struct Failure: Error, CustomStringConvertible {
@@ -72,10 +75,11 @@ final class ScriptRunner {
     private let engineSource: String
     private let sessionConfiguration: URLSessionConfiguration
     private let onRuntimeStart: (@Sendable () -> Void)?
-    private var lastState: RunState?
+    private var hasRun = false
+    private var runState: RunState?
 
-    /// Timers from the current or most recent run that have not been cancelled.
-    var activeTimerCount: Int { lastState?.activeTimerCount ?? 0 }
+    /// Timers from this runner's run that have not been cancelled.
+    var activeTimerCount: Int { runState?.activeTimerCount ?? 0 }
 
     /// `notebook` is the path that keys the ledger, folders and secrets,
     /// as `setNotebook` does for a kernel; `engine` is the bundle's text.
@@ -104,6 +108,10 @@ final class ScriptRunner {
     }
 
     func run(_ source: ScriptSource) async -> ScriptResult {
+        guard !hasRun else {
+            return ScriptResult(error: "ScriptRunner is single-use; create a new instance for each run")
+        }
+        hasRun = true
         var result = ScriptResult()
         let device = bridge.engineDevice(headless: true)
         bridge.setNotebook(notebook, for: device.owner)
@@ -113,7 +121,7 @@ final class ScriptRunner {
         // `invalidateAndCancel()` are synchronized under one lock.
         let session = URLSession(configuration: sessionConfiguration)
         let state = RunState(session: session)
-        lastState = state
+        runState = state
         // Dedicated serial queue for this run's JSVirtualMachine / JSContext:
         // every JSC call stays serialized off the main thread so a tight loop
         // cannot freeze the app (#446).

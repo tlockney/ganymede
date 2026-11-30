@@ -131,6 +131,12 @@ final class ShareInputTests: XCTestCase {
             timeLimit: 15,
             engine: engine
         )
+        var activeTimersBeforeCancel = 0
+        clipboard.onWrite = {
+            if activeTimersBeforeCancel == 0 {
+                activeTimersBeforeCancel = runner.activeTimerCount
+            }
+        }
         let started = Date()
         var runnerResult: ScriptResult?
         let result = await guardWatcher.run {
@@ -142,11 +148,12 @@ final class ShareInputTests: XCTestCase {
         }
         let elapsed = Date().timeIntervalSince(started)
         XCTAssertTrue(lowTriggered.value, "interval should have fired before memory drop")
+        XCTAssertGreaterThan(activeTimersBeforeCancel, 0, "activeTimerCount must report live timers before cancellation")
         XCTAssertEqual(result.error, ShareMemoryGuard.lowMemoryError)
         XCTAssertLessThan(elapsed, 8.0, "memory guard must cut off well before the 15-second time limit")
 
         // Verify ScriptRunner.run itself exited immediately via Task cancellation
-        // (and ran its defer to invalidate all scheduled timers), rather than staying suspended until timeLimit.
+        // (calling RunState.stop() to cancel all scheduled timers), rather than staying suspended until timeLimit.
         let deadline = Date().addingTimeInterval(2.0)
         while runnerResult == nil, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -165,8 +172,8 @@ final class ShareInputTests: XCTestCase {
 
     @MainActor
     func testScriptRunnerExitsImmediatelyWhenTaskAlreadyCancelled() async {
-        // Empty engine would fail with "the engine bundle didn't load" if JSContext
-        // startup were not skipped by the up-front Task.isCancelled guard.
+        // Empty engine would fail with "the engine bundle didn't load" if JSRuntime
+        // startup were not skipped by `onCancel` + `CompletionGate.attach`.
         let runner = ScriptRunner(
             bridge: DeviceBridge(),
             notebook: "/tmp/share-cancel-test.ipynb",
@@ -267,6 +274,66 @@ final class ShareInputTests: XCTestCase {
         let oversizedTextProvider = LoadItemOnlyProvider(typeIdentifier: UTType.plainText.identifier, item: oversizedText as NSData)
         let rejectedText = await ShareInput.load([oversizedTextProvider], budget: 1024)
         XCTAssertTrue(rejectedText.isEmpty, "plainText Data exceeding 16 MiB must be rejected")
+    }
+
+    func testURLFallbackWhenCanLoadObjectIsFalseAndRejectsSchemelessURLs() async throws {
+        // UTType.url provider whose canLoadObject(ofClass: URL.self) returns false
+        // must fall back to loadItem(forTypeIdentifier: UTType.url.identifier).
+        let fallbackURL = URL(string: "https://fallback.example/path")!
+        let fallbackWebProvider = LoadItemOnlyProvider(
+            typeIdentifier: UTType.url.identifier,
+            item: fallbackURL as NSURL,
+            allowLoadObject: false
+        )
+        XCTAssertFalse(fallbackWebProvider.canLoadObject(ofClass: URL.self))
+
+        let localFile = folder.appendingPathComponent("fallback-file.txt")
+        try Data("from-url-fallback".utf8).write(to: localFile)
+        let fallbackFileProvider = LoadItemOnlyProvider(
+            typeIdentifier: UTType.url.identifier,
+            item: localFile as NSURL,
+            allowLoadObject: false
+        )
+
+        let fallbackItems = await ShareInput.load([fallbackWebProvider, fallbackFileProvider], budget: 1024)
+        XCTAssertEqual(fallbackItems, [
+            .link(fallbackURL),
+            .file(name: "fallback-file.txt", type: "text/plain", data: Data("from-url-fallback".utf8)),
+        ])
+
+        // Scheme-less relative strings under UTType.url must be rejected (not become .link or raw .file),
+        // whether loaded via loadObject(ofClass: URL.self) or the loadItem fallback.
+        let relativeDataProvider = NSItemProvider()
+        relativeDataProvider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { completion in
+            completion(Data("just-text".utf8), nil)
+            return nil
+        }
+        let relativeURLItemProvider = NSItemProvider(
+            item: URL(string: "relative/path")! as NSURL,
+            typeIdentifier: UTType.url.identifier
+        )
+        let relativeFallbackProvider = LoadItemOnlyProvider(
+            typeIdentifier: UTType.url.identifier,
+            item: URL(string: "just-text")! as NSURL,
+            allowLoadObject: false
+        )
+        let rejectedRelative = await ShareInput.load(
+            [relativeDataProvider, relativeURLItemProvider, relativeFallbackProvider],
+            budget: 1024
+        )
+        XCTAssertTrue(rejectedRelative.isEmpty, "scheme-less URLs must be rejected, got \(rejectedRelative)")
+
+        // If a provider carries both a scheme-less public.url and plainText, it falls through to .text.
+        let urlAndTextProvider = NSItemProvider()
+        urlAndTextProvider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { completion in
+            completion(Data("just-text".utf8), nil)
+            return nil
+        }
+        urlAndTextProvider.registerItem(forTypeIdentifier: UTType.plainText.identifier) { completion, _, _ in
+            completion?("just-text" as NSString, nil)
+        }
+        let textFallback = await ShareInput.load([urlAndTextProvider], budget: 1024)
+        XCTAssertEqual(textFallback, [.text("just-text")])
     }
 
     func testLoadsFileRepresentationWithinBudgetBeforeTempFileIsRemoved() async throws {
@@ -397,23 +464,76 @@ final class ShareInputTests: XCTestCase {
         let plistFile = folder.appendingPathComponent("bad.img")
         try notAnImage.write(to: plistFile)
 
-        // Non-image bplist00 from loadFileRepresentation must be skipped, not returned as image data.
-        let fileProvider = NSItemProvider()
-        fileProvider.registerFileRepresentation(
-            forTypeIdentifier: UTType.image.identifier,
-            fileOptions: [],
-            visibility: .all
-        ) { completion in
-            completion(plistFile, false, nil)
-            return nil
-        }
+        // Non-image bplist00 from loadFileRepresentation must be rejected without retrying loadItem on the same typeID.
+        let fileProvider = CountingFileRepresentationProvider(
+            fileRepresentations: [UTType.image.identifier: plistFile],
+            typeOrder: [UTType.image.identifier]
+        )
         let fileItems = await ShareInput.load([fileProvider], budget: 1024 * 1024)
         XCTAssertTrue(fileItems.isEmpty, "non-image bplist00 under public.image must be rejected")
+        XCTAssertEqual(fileProvider.fileRepresentationCalls(for: UTType.image.identifier), 1)
+        XCTAssertEqual(
+            fileProvider.loadItemCalls(for: UTType.image.identifier),
+            0,
+            ".rejected file representation must skip loadItem on the rejected typeID"
+        )
 
-        // Non-image bplist00 from loadItem fallback must also be rejected.
+        // Unlike .overBudget, .rejected still lets other registered types on the same provider load.
+        let pdfPayload = Data("%PDF-1.4\nfallback\n".utf8)
+        let multiTypeProvider = CountingFileRepresentationProvider(
+            fileRepresentations: [UTType.image.identifier: plistFile],
+            loadItems: [UTType.pdf.identifier: pdfPayload as NSData],
+            typeOrder: [UTType.image.identifier, UTType.pdf.identifier]
+        )
+        multiTypeProvider.suggestedName = "fallback"
+        let multiTypeItems = await ShareInput.load([multiTypeProvider], budget: 1024 * 1024)
+        XCTAssertEqual(multiTypeItems, [.file(name: "fallback.pdf", type: "application/pdf", data: pdfPayload)])
+        XCTAssertEqual(multiTypeProvider.fileRepresentationCalls(for: UTType.image.identifier), 1)
+        XCTAssertEqual(multiTypeProvider.loadItemCalls(for: UTType.image.identifier), 0)
+        XCTAssertEqual(multiTypeProvider.loadItemCalls(for: UTType.pdf.identifier), 1)
+
+        // Non-image bplist00 Data from loadItem fallback must also be rejected.
         let loadItemProvider = LoadItemOnlyProvider(typeIdentifier: UTType.image.identifier, item: notAnImage as NSData)
         let loadItems = await ShareInput.load([loadItemProvider], budget: 1024 * 1024)
         XCTAssertTrue(loadItems.isEmpty, "non-image bplist00 from loadItem under public.image must be rejected")
+
+        // LoadItemOnlyProvider returning a file:// URL pointing to a non-image bplist00 under UTType.image
+        // must route through loadFile and reject it rather than returning raw bytes via file(at:).
+        let fileURLLoadItemProvider = LoadItemOnlyProvider(typeIdentifier: UTType.image.identifier, item: plistFile as NSURL)
+        let fileURLItems = await ShareInput.load([fileURLLoadItemProvider], budget: 1024 * 1024)
+        XCTAssertTrue(fileURLItems.isEmpty, "non-image bplist00 file:// URL from loadItem under public.image must be rejected")
+
+        // LoadItemOnlyProvider returning a file:// URL to a valid raw TIFF under UTType.image re-encodes to PNG.
+        let img = try makeTestImage(width: 16, height: 16, noisy: false)
+        let tiffFile = folder.appendingPathComponent("load-item-tiff.img")
+        try makeTIFFData(from: img).write(to: tiffFile)
+        let tiffURLProvider = LoadItemOnlyProvider(typeIdentifier: UTType.image.identifier, item: tiffFile as NSURL)
+        tiffURLProvider.suggestedName = "from-url.tiff"
+        let tiffURLItems = await ShareInput.load([tiffURLProvider], budget: 1024 * 1024)
+        guard case let .file(tName, tType, tData) = tiffURLItems.first else {
+            return XCTFail("expected re-encoded PNG from loadItem file:// URL TIFF, got \(tiffURLItems)")
+        }
+        XCTAssertEqual(tName, "from-url.png")
+        XCTAssertEqual(tType, "image/png")
+        XCTAssertTrue(tData.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+
+        // Over-budget file:// URL from loadItem stops immediately without trying subsequent types.
+        let hugeFile = folder.appendingPathComponent("huge-load-item.bin")
+        FileManager.default.createFile(atPath: hugeFile.path, contents: nil)
+        let hugeHandle = try FileHandle(forWritingTo: hugeFile)
+        try hugeHandle.truncate(atOffset: 100 * 1024 * 1024)
+        try hugeHandle.close()
+        let overBudgetURLProvider = CountingFileRepresentationProvider(
+            fileRepresentations: [:],
+            loadItems: [
+                UTType.image.identifier: hugeFile as NSURL,
+                UTType.pdf.identifier: pdfPayload as NSData,
+            ],
+            typeOrder: [UTType.image.identifier, UTType.pdf.identifier]
+        )
+        let overBudgetItems = await ShareInput.load([overBudgetURLProvider], budget: 1024)
+        XCTAssertTrue(overBudgetItems.isEmpty, "over-budget file:// URL from loadItem must stop immediately")
+        XCTAssertEqual(overBudgetURLProvider.loadItemCalls(for: UTType.pdf.identifier), 0)
     }
 
     func testReencodesRawTIFFFileRepresentationUnderJPEGTypeAndCompressesOversizedTIFF() async throws {
@@ -811,14 +931,20 @@ final class ShareInputTests: XCTestCase {
 private final class LoadItemOnlyProvider: NSItemProvider, @unchecked Sendable {
     private let typeID: String
     private let storedItem: any NSSecureCoding
+    private let allowLoadObject: Bool
 
-    init(typeIdentifier: String, item: any NSSecureCoding) {
+    init(typeIdentifier: String, item: any NSSecureCoding, allowLoadObject: Bool = true) {
         self.typeID = typeIdentifier
         self.storedItem = item
+        self.allowLoadObject = allowLoadObject
         super.init()
         registerItem(forTypeIdentifier: typeIdentifier) { completion, _, _ in
             completion?(item, nil)
         }
+    }
+
+    override func canLoadObject(ofClass aClass: any NSItemProviderReading.Type) -> Bool {
+        allowLoadObject ? super.canLoadObject(ofClass: aClass) : false
     }
 
     override func loadFileRepresentation(
@@ -836,6 +962,72 @@ private final class LoadItemOnlyProvider: NSItemProvider, @unchecked Sendable {
     ) {
         if typeIdentifier == typeID {
             completionHandler?(storedItem, nil)
+        } else {
+            completionHandler?(nil, CocoaError(.fileNoSuchFile))
+        }
+    }
+}
+
+/// Provider that records per-type `loadFileRepresentation` and `loadItem` call
+/// counts to verify `.rejected` and `.overBudget` control flow.
+private final class CountingFileRepresentationProvider: NSItemProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var fileRepCounts: [String: Int] = [:]
+    private var loadItemCounts: [String: Int] = [:]
+    private let fileURLs: [String: URL]
+    private let fallbackItems: [String: any NSSecureCoding]
+
+    init(
+        fileRepresentations: [String: URL],
+        loadItems: [String: any NSSecureCoding] = [:],
+        typeOrder: [String]
+    ) {
+        self.fileURLs = fileRepresentations
+        self.fallbackItems = loadItems
+        super.init()
+        for typeID in typeOrder {
+            if let fileURL = fileRepresentations[typeID] {
+                registerFileRepresentation(forTypeIdentifier: typeID, fileOptions: [], visibility: .all) { completion in
+                    completion(fileURL, false, nil)
+                    return nil
+                }
+            } else if let item = loadItems[typeID] {
+                registerItem(forTypeIdentifier: typeID) { completion, _, _ in
+                    completion?(item, nil)
+                }
+            }
+        }
+    }
+
+    func fileRepresentationCalls(for typeID: String) -> Int {
+        lock.withLock { fileRepCounts[typeID, default: 0] }
+    }
+
+    func loadItemCalls(for typeID: String) -> Int {
+        lock.withLock { loadItemCounts[typeID, default: 0] }
+    }
+
+    override func loadFileRepresentation(
+        forTypeIdentifier typeIdentifier: String,
+        completionHandler: @escaping @Sendable (URL?, (any Error)?) -> Void
+    ) -> Progress {
+        lock.withLock { fileRepCounts[typeIdentifier, default: 0] += 1 }
+        if let url = fileURLs[typeIdentifier] {
+            completionHandler(url, nil)
+        } else {
+            completionHandler(nil, CocoaError(.fileNoSuchFile))
+        }
+        return Progress()
+    }
+
+    override func loadItem(
+        forTypeIdentifier typeIdentifier: String,
+        options: [AnyHashable: Any]? = nil,
+        completionHandler: NSItemProvider.CompletionHandler? = nil
+    ) {
+        lock.withLock { loadItemCounts[typeIdentifier, default: 0] += 1 }
+        if let item = fallbackItems[typeIdentifier] {
+            completionHandler?(item, nil)
         } else {
             completionHandler?(nil, CocoaError(.fileNoSuchFile))
         }
@@ -904,9 +1096,13 @@ private final class LockedCounter: @unchecked Sendable {
 private final class CountingClipboard: Clipboard {
     nonisolated let counter = LockedCounter()
     nonisolated var writes: Int { counter.value }
+    var onWrite: (() -> Void)?
 
     func readText() -> String? { nil }
-    func writeText(_ text: String) { counter.increment() }
+    func writeText(_ text: String) {
+        onWrite?()
+        counter.increment()
+    }
     func readImage() -> Data? { nil }
     func writeImage(_ data: Data) -> Bool { false }
 }

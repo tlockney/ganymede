@@ -102,10 +102,12 @@ enum ShareInput {
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             if provider.canLoadObject(ofClass: URL.self),
-               let url = await loadURL(from: provider) {
+               let url = await loadURL(from: provider),
+               url.scheme != nil {
                 return url.isFileURL ? file(at: url, budget: budget) : .link(url)
             }
-            if let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL {
+            if let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL,
+               url.scheme != nil {
                 return url.isFileURL ? file(at: url, budget: budget) : .link(url)
             }
         }
@@ -122,13 +124,16 @@ enum ShareInput {
         }
 
         let canLoadImage = provider.canLoadObject(ofClass: PlatformImage.self)
+        let nonURLTypes = provider.registeredTypeIdentifiers.filter {
+            UTType($0)?.conforms(to: .url) != true
+        }
 
         // Load non-URL items through `loadFileRepresentation` first so the
         // temporary file's size is checked before reading its bytes into RAM.
         // Stop immediately on `.overBudget` so we never fall back to loading an
         // oversized attachment into memory via another representation or `loadItem`.
         var rejectedTypes: Set<String> = []
-        for typeID in provider.registeredTypeIdentifiers {
+        for typeID in nonURLTypes {
             switch await fileRepresentation(
                 from: provider,
                 typeIdentifier: typeID,
@@ -144,7 +149,7 @@ enum ShareInput {
 
         // Fall back to `loadItem` for providers without a file representation
         // (such as in-memory `UIImage` / `NSImage` or raw `Data`).
-        for typeID in provider.registeredTypeIdentifiers where !rejectedTypes.contains(typeID) {
+        for typeID in nonURLTypes where !rejectedTypes.contains(typeID) {
             guard let loaded = try? await provider.loadItem(forTypeIdentifier: typeID) else { continue }
             let type = UTType(typeID)
             let isImageType = type?.conforms(to: .image) == true || canLoadImage
