@@ -995,6 +995,7 @@ struct ContentView: View {
         NavigationStack {
             EditorWindow(request: request) { editing = nil }
         }
+        .environment(model)
         .modifier(LinkAlert(links: links, isEnabled: terminal == nil, grant: startGrant, change: changeFolder))
         .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: terminal == nil))
         .modifier(FolderErrorAlert(model: model, isEnabled: terminal == nil))

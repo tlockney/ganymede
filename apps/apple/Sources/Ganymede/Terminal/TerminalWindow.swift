@@ -404,6 +404,7 @@ struct TerminalScene: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .auxiliarySceneTunnelLifecycle(model: model)
     }
 }
 #endif

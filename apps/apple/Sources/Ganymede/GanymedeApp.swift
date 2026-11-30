@@ -176,6 +176,7 @@ struct GanymedeApp: App {
         .handlesExternalEvents(matching: [])
         WindowGroup("Editor", for: EditorRequest.self) { $request in
             EditorScene(request: request)
+                .environment(model)
                 .apiReferencePresenter()
                 .appTheme()
                 .uitestEnvironment()

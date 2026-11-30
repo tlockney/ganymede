@@ -1802,6 +1802,51 @@ final class AppModel {
         tunnelLifecycle.sceneBecameActive()
     }
 
+    /// Foreground activation for auxiliary iPad scenes (`TerminalScene`,
+    /// `EditorScene`): cancels pending background tunnel teardown, resumes
+    /// paused SSH tunnels, ensures the local server is started if cold-launched
+    /// directly into an auxiliary scene, and probes/restarts the local server if
+    /// iOS closed its socket while suspended (#707, #1002, #1035, #1066).
+    func auxiliarySceneBecameActive() {
+        tunnelLifecycle.auxiliarySceneBecameActive(
+            startServerIfNeeded: { [self] in startIfNeeded() },
+            resumeServerIfNeeded: { [self] in await resumeServerIfNeeded() }
+        )
+    }
+
+    /// Requests pausing shared SSH tunnels when a scene without a notebook save
+    /// pass (such as an iPad auxiliary `TerminalScene` or `EditorScene`) enters
+    /// `.background` (#1066).
+    func sceneEnteredBackground() {
+        tunnelLifecycle.sceneEnteredBackground()
+    }
+
+    /// Runs an asynchronous background save (such as a dirty `EditorWindow`
+    /// document) while holding off shared SSH tunnel suspension until it
+    /// completes, times out, or iOS expires the background task (#707, #1066).
+    func runBackgroundSave(
+        name: String,
+        timeout: Duration = .seconds(4),
+        save: @escaping @MainActor () async -> Void
+    ) {
+        tunnelLifecycle.runBackgroundSave(
+            timeout: timeout,
+            beginTask: { onExpire in
+                var taskID: UIBackgroundTaskIdentifier = .invalid
+                taskID = UIApplication.shared.beginBackgroundTask(withName: name) {
+                    Task { @MainActor in onExpire() }
+                }
+                return {
+                    if taskID != .invalid {
+                        UIApplication.shared.endBackgroundTask(taskID)
+                        taskID = .invalid
+                    }
+                }
+            },
+            save: save
+        )
+    }
+
     /// iOS may close the server's socket while the app is suspended.
     /// Probes the running embedded server and restarts it if it no longer
     /// answers, without activating foreground scenes or resuming SSH tunnels

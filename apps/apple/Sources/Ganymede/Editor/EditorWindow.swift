@@ -10,7 +10,7 @@ struct EditorWindow: View {
     private let ownWindow: Bool
     #endif
     #if os(iOS)
-    @Environment(\.scenePhase) private var phase
+    @Environment(AppModel.self) private var model
     /// Shown on iPhone, where the editor covers the notebook: closes it.
     var onClose: (() -> Void)?
     @State private var confirmingClose = false
@@ -119,11 +119,10 @@ struct EditorWindow: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        // iOS may end a scene in the background without asking, so the
-        // edits are saved on the way there.
-        .onChange(of: phase) { _, phase in
-            if phase == .background { Task { await document.save() } }
-        }
+        // iOS may end a scene in the background without asking, so dirty
+        // edits are saved on the way there while holding off shared SSH tunnel
+        // teardown until the save completes or times out (#1066).
+        .editorBackgroundSave(document: document, model: model)
         .confirmationDialog(
             "Save the changes to “\(document.name)”?", isPresented: $confirmingClose, titleVisibility: .visible
         ) {
@@ -178,6 +177,7 @@ private struct OwnEditorWindow: ViewModifier {
 #else
 /// An editor in its own scene, beside the notebook on iPad.
 struct EditorScene: View {
+    @Environment(AppModel.self) private var model
     let request: EditorRequest?
     /// This window, in `OpenTextFiles` (#640).
     @State private var windowID = UUID()
@@ -193,6 +193,7 @@ struct EditorScene: View {
         }
         .onAppear { OpenTextFiles.shared.set(request?.thisDevicePath.map { [$0] } ?? [], for: windowID) }
         .onDisappear { OpenTextFiles.shared.set([], for: windowID) }
+        .auxiliarySceneTunnelLifecycle(model: model)
     }
 }
 #endif
