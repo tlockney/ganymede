@@ -37,7 +37,9 @@ enum Journals {
         var id: String { path }
     }
 
-    /// What a rooms request came to. `unsupported`: an older server answered 404.
+    /// What a rooms request came to. `unsupported`: a server without the rooms
+    /// list (stock `jupyter_server` or Ganymede older than ganymede#893)
+    /// answered 404, 405, or 501.
     enum Result: Equatable {
         case rooms([Room])
         case unsupported
@@ -148,13 +150,13 @@ enum Journals {
         return "\(round(Double(hours) / 24)) d ago"
     }
 
-    /// What the tab says in place of rows (#758, shared by the Mac's and the
-    /// iPad's): why there are none; nil while the first answer is awaited or
-    /// when there are `journalCount` rows to show.
+    /// What the tab says in place of rows (#758, #706, shared by the Mac's and
+    /// the iPad's): why there are none; nil while the first answer is awaited
+    /// or when there are `journalCount` rows to show.
     static func statusMessage(_ result: Result?, journalCount: Int) -> String? {
         switch result {
         case nil: nil
-        case .unsupported?: "This server is too old to list journals."
+        case .unsupported?: "Journals aren’t available on this server."
         case .error(let text)?: "Couldn’t list journals: \(text)"
         case .rooms?: journalCount == 0 ? "No journals yet. A notebook an agent works in shows here." : nil
         }
@@ -175,7 +177,8 @@ enum Journals {
 
     typealias Send = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
-    /// Fetches the rooms; 404 means a server older than ganymede#893.
+    /// Fetches the rooms; 404, 405, or 501 means a server without the rooms list
+    /// (stock `jupyter_server` or Ganymede older than ganymede#893).
     static func fetch(
         place: Place, server: URL,
         send: Send = { try await URLSession.shared.data(for: $0) }
@@ -194,10 +197,13 @@ enum Journals {
     static func result(status: Int, body: Data) -> Result {
         if status == 404 {
             // The mount's own 404 for a machine it hasn't mounted (yet) isn't
-            // an older server, and may be fixed by a reconnect: keep asking.
+            // an unsupported server, and may be fixed by a reconnect: keep asking.
             if FileSourceError.isNotMounted(body: body) {
                 return .error("This machine isn’t mounted.")
             }
+            return .unsupported
+        }
+        if status == 405 || status == 501 {
             return .unsupported
         }
         guard (200..<300).contains(status) else { return .error("The server answered \(status).") }

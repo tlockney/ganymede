@@ -99,7 +99,7 @@ struct IPadSidebar: View {
     /// checker in `body`.
     private var journalsPollID: String {
         let server: String = model.serverURL?.absoluteString ?? ""
-        return server + "|" + String(showsJournals)
+        return server + "|" + place.mountPath + "|" + String(showsJournals)
     }
 
     /// Whether this sidebar renders multiple mounted folders on this device (#465).
@@ -363,9 +363,10 @@ struct IPadSidebar: View {
     }
 
     /// Asks the place's server for its rooms every few seconds while they
-    /// show, and not again once it says it is too old; cancelled when the
-    /// tab hides or the server (its address and token) changes.
+    /// show, and not again once it says journals aren't available; cancelled
+    /// when the tab hides or the server (its address and token) changes.
     private func pollJournals() async {
+        journals = nil
         guard showsJournals, let server = model.serverURL else { return }
         while !Task.isCancelled {
             let answer = await Journals.fetch(place: place, server: server)

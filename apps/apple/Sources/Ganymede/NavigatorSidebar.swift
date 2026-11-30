@@ -606,9 +606,13 @@ private struct JournalsNavigator: View {
         .scrollContentBackground(.hidden)
         .accessibilityIdentifier("journals-navigator")
         .overlay { status(journals) }
-        // Starts when the tab shows, and is cancelled when it hides or the
-        // server (its address and token) changes.
-        .task(id: model.serverURL) { await poll() }
+        // Starts when the tab shows, and restarts when the place or server
+        // (its address and token) changes.
+        .task(id: pollID) { await poll() }
+    }
+
+    private var pollID: String {
+        "\(model.serverURL?.absoluteString ?? "")|\(place.mountPath)"
     }
 
     @ViewBuilder
@@ -639,8 +643,9 @@ private struct JournalsNavigator: View {
         }
     }
 
-    /// An older server won't start answering, so it is not asked again.
+    /// A server without the rooms list won't start answering, so it is not asked again.
     private func poll() async {
+        result = nil
         guard let server = model.serverURL else { return }
         while !Task.isCancelled {
             let answer = await Journals.fetch(place: place, server: server)

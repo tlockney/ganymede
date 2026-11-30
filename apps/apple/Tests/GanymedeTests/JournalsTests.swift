@@ -78,17 +78,21 @@ final class JournalsTests: XCTestCase {
         XCTAssertNil(Journals.roomsURL(place: .machine("../x"), server: server))
     }
 
-    func testA404MeansAnOlderServerAndOtherFailuresAreReported() async {
+    func testA404Or405Or501MeansUnsupportedAndOtherFailuresAreReported() async {
         XCTAssertEqual(Journals.result(status: 404, body: Data()), .unsupported)
+        XCTAssertEqual(Journals.result(status: 405, body: Data()), .unsupported)
+        XCTAssertEqual(Journals.result(status: 501, body: Data()), .unsupported)
         XCTAssertEqual(Journals.result(status: 502, body: Data()), .error("The server answered 502."))
         let ok = Journals.result(status: 200, body: Data(#"{"rooms":[{"path":"a.ipynb","clients":[]}]}"#.utf8))
         XCTAssertEqual(ok, .rooms([room("a.ipynb")]))
-        let answer = await Journals.fetch(place: .machine(id), server: server, send: { request in
-            XCTAssertEqual(request.url?.path, "/machines/\(self.id)/api/collaboration/rooms")
-            let response = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
-            return (Data(), response)
-        })
-        XCTAssertEqual(answer, .unsupported)
+        for status in [404, 405, 501] {
+            let answer = await Journals.fetch(place: .machine(id), server: server, send: { request in
+                XCTAssertEqual(request.url?.path, "/machines/\(self.id)/api/collaboration/rooms")
+                let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+                return (Data(), response)
+            })
+            XCTAssertEqual(answer, .unsupported, "status \(status) should map to .unsupported")
+        }
     }
 
     func testStatusSaysRunningOrWhenItLastChanged() {
@@ -128,7 +132,7 @@ final class JournalsTests: XCTestCase {
     func testTheTabSaysWhyItHasNoRows() {
         XCTAssertNil(Journals.statusMessage(nil, journalCount: 0), "still asking")
         XCTAssertEqual(
-            Journals.statusMessage(.unsupported, journalCount: 0), "This server is too old to list journals.")
+            Journals.statusMessage(.unsupported, journalCount: 0), "Journals aren’t available on this server.")
         XCTAssertEqual(
             Journals.statusMessage(.error("The server answered 500."), journalCount: 0),
             "Couldn’t list journals: The server answered 500.")

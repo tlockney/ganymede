@@ -39,6 +39,10 @@ struct RemotesView<Extra: View>: View {
             extra
         }
         .formStyle(.grouped)
+        .task(id: remotesProbeKey) {
+            guard editing == nil else { return }
+            model.syncRemoteCapabilities(startProbing: true)
+        }
         .sheet(item: $editing) { remote in
             RemoteEditor(remote: remote, isNew: model.remote(remote.id) == nil)
                 .environment(model)
@@ -61,50 +65,35 @@ struct RemotesView<Extra: View>: View {
         #endif
     }
 
+    private var remotesProbeKey: String {
+        let items = model.remotes.map { remote in
+            let tunnelPort: Int
+            if remote.usesSSHTunnel, case .connected(let port) = model.sshTunnels.status(for: remote.id) {
+                tunnelPort = port
+            } else {
+                tunnelPort = 0
+            }
+            return "\(remote.id.uuidString)|\(remote.serverURL)|\(remote.usesSSHTunnel)|\(tunnelPort)"
+        }
+        let localServer = model.serverURL?.absoluteString ?? ""
+        return items.joined(separator: "\n") + "|\(localServer)|\(editing == nil)"
+    }
+
     private func row(_ remote: Remote) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(remote.title)
-                Text(summary(remote))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if remote.usesSSHTunnel {
-                    let status = model.sshTunnels.status(for: remote.id)
-                    HStack(spacing: 6) {
-                        Text(status.summary)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                        if case .reconnecting = status {
-                            Button("Retry") {
-                                model.sshTunnels.retryNow(remoteID: remote.id)
-                            }
-                            .font(.caption2)
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                }
-            }
-            Spacer()
-            Button("Edit") { editing = remote }
-                .buttonStyle(.borderless)
-            #if os(macOS)
-            Button(role: .destructive) {
-                removing = remote
-            } label: {
-                Image(systemName: "minus.circle")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Remove \(remote.title)")
-            .help("Remove \(remote.title)")
-            #endif
+        let endpoint = model.server(of: remote.id)
+        let capabilities = endpoint.flatMap {
+            model.remoteCapabilities.capabilities(for: remote.id, matching: $0)
         }
-        #if os(iOS)
-        .swipeActions {
-            Button("Remove", role: .destructive) { removing = remote }
-        }
-        #endif
+        let tunnelStatus = remote.usesSSHTunnel ? model.sshTunnels.status(for: remote.id) : nil
+        return RemoteRow(
+            remote: remote,
+            summary: summary(remote),
+            tunnelStatus: tunnelStatus,
+            capabilities: capabilities,
+            onRetryTunnel: { model.sshTunnels.retryNow(remoteID: remote.id) },
+            onEdit: { editing = remote },
+            onRemove: { removing = remote }
+        )
     }
 
     private func summary(_ remote: Remote) -> String {
@@ -117,6 +106,89 @@ struct RemotesView<Extra: View>: View {
             parts.append("ssh \(user)\(ssh.host)\(port)\(tunnelSuffix)")
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// One remote row in Settings › Remotes, showing its detected server kind badge
+/// and any capability limitation note (#706).
+private struct RemoteRow: View {
+    let remote: Remote
+    let summary: String
+    let tunnelStatus: SSHTunnelStatus?
+    let capabilities: ServerCapabilities?
+    let onRetryTunnel: () -> Void
+    let onEdit: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(remote.title)
+                    if let badge = capabilities?.kindBadge {
+                        ServerKindBadge(title: badge)
+                    }
+                }
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let tunnelStatus {
+                    HStack(spacing: 6) {
+                        Text(tunnelStatus.summary)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        if case .reconnecting = tunnelStatus {
+                            Button("Retry", action: onRetryTunnel)
+                                .font(.caption2)
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                if let note = capabilities?.rowNote {
+                    Text(note)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("remote-capability-note")
+                }
+            }
+            Spacer()
+            Button("Edit", action: onEdit)
+                .buttonStyle(.borderless)
+            #if os(macOS)
+            Button(role: .destructive, action: onRemove) {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Remove \(remote.title)")
+            .help("Remove \(remote.title)")
+            #endif
+        }
+        #if os(iOS)
+        .swipeActions {
+            Button("Remove", role: .destructive, action: onRemove)
+        }
+        #endif
+    }
+}
+
+/// Compact capsule badge labeling a detected server kind ("Ganymede" or
+/// "Jupyter Server") in Settings › Remotes (#706).
+private struct ServerKindBadge: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Color.primary.opacity(0.08)))
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("remote-server-kind-badge")
     }
 }
 
@@ -246,6 +318,10 @@ struct RemoteEditor: View {
     /// Server URLs saved before, most recent first (#731).
     @State private var recentURLs = RecentHosts.load()
     @State private var saving = false
+    /// On-demand capability probe state for the remote being edited (#706).
+    @State private var probeTask: Task<Void, Never>?
+    @State private var probedEndpoint: ServerEndpoint?
+    @State private var probeState: RemoteCapabilityState?
     let isNew: Bool
 
     init(remote: Remote, isNew: Bool) {
@@ -335,6 +411,18 @@ struct RemoteEditor: View {
                 } footer: {
                     Text(serverFooter)
                 }
+                if hasDirectURL || (useSSH && viaSSHTunnel) {
+                    RemoteCapabilitiesSection(
+                        state: displayedProbeState,
+                        canCheck: currentProbeTarget != nil,
+                        waitingForTunnel: waitingForTunnel,
+                        onCheck: {
+                            if let target = currentProbeTarget {
+                                runProbe(for: target)
+                            }
+                        }
+                    )
+                }
                 Section {
                     Toggle("Connect with SSH", isOn: $useSSH)
                     if useSSH {
@@ -410,12 +498,81 @@ struct RemoteEditor: View {
         #endif
         .onAppear {
             token = isNew ? "" : model.token(for: remote.id)
+            if !isNew, let target = currentProbeTarget {
+                let existingState = model.remoteCapabilities.state(for: remote.id, matching: target.endpoint)
+                switch existingState {
+                case .probing?:
+                    break
+                case .detected(let caps)? where caps.serverKind != .unknown:
+                    break
+                default:
+                    runProbe(for: target)
+                }
+            }
+        }
+        .onDisappear {
+            probeTask?.cancel()
+            probeTask = nil
         }
         #if os(macOS)
         .task {
             peers = await AppTailnet.loadPeers()
         }
         #endif
+    }
+
+    /// Active endpoint to probe for the current editor state, or nil when
+    /// no valid direct URL or connected saved SSH tunnel is available (#706).
+    private var currentProbeTarget: RemoteProbeTarget? {
+        if useSSH && viaSSHTunnel {
+            guard !isNew,
+                  let existing = model.remote(remote.id),
+                  existing.usesSSHTunnel,
+                  SSHTunnelConfig(remote: edited) == SSHTunnelConfig(remote: existing)
+            else { return nil }
+            return model.probeTarget(for: remote.id)
+        }
+        guard hasDirectURL,
+              let endpoint = ServerEndpoint(string: remote.serverURL, token: token)
+        else { return nil }
+        let trimmedURL = remote.serverURL.trimmingCharacters(in: .whitespaces)
+        let matchesSaved = !isNew
+            && model.remote(remote.id).map { !$0.usesSSHTunnel && $0.serverURL == trimmedURL } == true
+            && token == model.token(for: remote.id)
+        let fallback = matchesSaved ? model.localServer?.mounted(machine: remote.id.uuidString) : nil
+        return RemoteProbeTarget(endpoint: endpoint, fallbackMounted: fallback)
+    }
+
+    private var waitingForTunnel: Bool {
+        useSSH && viaSSHTunnel && currentProbeTarget == nil
+    }
+
+    private var displayedProbeState: RemoteCapabilityState? {
+        guard let target = currentProbeTarget else { return nil }
+        if probedEndpoint == target.endpoint { return probeState }
+        if !isNew {
+            return model.remoteCapabilities.state(for: remote.id, matching: target.endpoint)
+        }
+        return nil
+    }
+
+    private func runProbe(for target: RemoteProbeTarget) {
+        probeTask?.cancel()
+        probedEndpoint = target.endpoint
+        probeState = .probing
+        let remoteID = remote.id
+        let isExisting = !isNew
+        probeTask = Task { @MainActor in
+            let caps = await ServerCapabilities.probe(
+                endpoint: target.endpoint,
+                fallbackMounted: target.fallbackMounted
+            )
+            guard !Task.isCancelled, probedEndpoint == target.endpoint else { return }
+            probeState = .detected(caps)
+            if isExisting, model.probeTarget(for: remoteID)?.endpoint == target.endpoint {
+                model.remoteCapabilities.record(caps, for: remoteID, target: target)
+            }
+        }
     }
 
     /// Saves the remote and moves kernels to it, or back to this device,
@@ -428,6 +585,12 @@ struct RemoteEditor: View {
         let apply: @MainActor () -> Void = {
             if current && !wanted { model.useForKernels(nil) }
             model.save(saved, token: token)
+            if let caps = probeState?.capabilities,
+               let probed = probedEndpoint,
+               let savedTarget = model.probeTarget(for: saved.id),
+               savedTarget.endpoint == probed {
+                model.remoteCapabilities.record(caps, for: saved.id, target: savedTarget)
+            }
             if saved.hasServer { RecentHosts.record(saved.serverURL) }
             if wanted && !current { model.useForKernels(saved.id) }
         }
@@ -567,6 +730,83 @@ struct RemoteEditor: View {
             result.startFolder = startFolder.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return result
+    }
+}
+
+/// Detected server kind and capability rows inside `RemoteEditor` (#706).
+private struct RemoteCapabilitiesSection: View {
+    let state: RemoteCapabilityState?
+    let canCheck: Bool
+    let waitingForTunnel: Bool
+    let onCheck: () -> Void
+
+    var body: some View {
+        Section {
+            serverRow
+            if let caps = state?.capabilities {
+                ForEach(caps.detailRows) { item in
+                    LabeledContent(item.title, value: item.value)
+                        .accessibilityIdentifier("remote-capability-\(item.id)")
+                }
+            }
+            if let note = footerNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("remote-capabilities-note")
+            }
+            if canCheck {
+                Button(checkButtonTitle, action: onCheck)
+                    .disabled(state == .probing)
+                    .accessibilityIdentifier("remote-check-server-button")
+            }
+        } header: {
+            Text("Server Capabilities")
+        }
+    }
+
+    private var serverRow: some View {
+        LabeledContent("Server") {
+            switch state {
+            case .probing?:
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Checking…")
+                        .foregroundStyle(.secondary)
+                }
+            case .detected(let caps)?:
+                if let name = caps.kindBadge {
+                    Text(name)
+                        .accessibilityIdentifier("remote-editor-server-kind")
+                } else {
+                    Text("Unavailable")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("remote-editor-server-kind")
+                }
+            case nil:
+                Text(waitingForTunnel ? "Waiting for tunnel" : "Not checked")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var footerNote: String? {
+        if waitingForTunnel {
+            return "Connect the SSH tunnel to detect what this server supports."
+        }
+        if state?.capabilities?.serverKind == .unknown {
+            return "Couldn’t detect server capabilities. Check the server address, token, and network connection."
+        }
+        return state?.capabilities?.detailNote
+    }
+
+    private var checkButtonTitle: String {
+        switch state {
+        case nil: "Check Server"
+        case .probing?: "Checking…"
+        case .detected?: "Check Again"
+        }
     }
 }
 

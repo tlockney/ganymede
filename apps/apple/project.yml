@@ -664,6 +664,7 @@ targets:
       - path: Sources/Ganymede/ThisMacChecks.swift
       - path: Sources/Ganymede/Journals.swift
       - path: Sources/Ganymede/Remote.swift
+      - path: Sources/Ganymede/ServerCapabilities.swift
       - path: Sources/Ganymede/AgentKeys.swift
       - path: Sources/Ganymede/DocumentMessage.swift
       - path: Sources/Ganymede/DocumentWindow.swift
@@ -795,6 +796,7 @@ targets:
       - path: Sources/Ganymede/ThisMacChecks.swift
       - path: Sources/Ganymede/Journals.swift
       - path: Sources/Ganymede/Remote.swift
+      - path: Sources/Ganymede/ServerCapabilities.swift
       - path: Sources/Ganymede/AgentKeys.swift
       - path: Sources/Ganymede/DocumentMessage.swift
       - path: Sources/Ganymede/DocumentWindow.swift

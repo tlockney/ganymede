@@ -130,8 +130,9 @@ hidden, its tab and its expanded folders across launches.
   this window's place: the notebook, the agent's name and "running" while
   the agent is in it, otherwise when it last wrote ("2 min ago"). Click
   one to open it, or right-click to open it in a new tab. The server is
-  asked every 5 seconds while the tab shows; an older server's 404
-  (before ganymede#893) says it is too old to list journals.
+  asked every 5 seconds while the tab shows; a server without the rooms
+  list (a standard Jupyter server or Ganymede before ganymede#893) says
+  journals aren't available on that server.
 
 The foot of the sidebar names the window's folder: its name, over the
 folder it is in and the place, as "moons" over "~/notes · This Mac" (the
@@ -1371,6 +1372,30 @@ token:
   background (after saving open notebook edits) and reconnecting when it
   returns to the foreground.
 
+### Standard Jupyter servers
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+A connected machine can also run a standard `jupyter_server` instead of
+`ganymede serve`, authenticated with a token (`Authorization: token`):
+
+- **Capability detection in Settings › Remotes.** On Mac, iPad and iPhone,
+  Settings › Remotes probes each machine with lightweight, read-only GET
+  requests (honoring custom base paths, tokens, and connected SSH tunnels,
+  never following HTTP redirects) and labels it **Ganymede** or **Jupyter
+  Server**. Opening **Edit** shows the detected server kind and whether
+  live editing, journals, and kernel memory usage are available, with a
+  **Check Server** / **Check Again** button.
+- **Graceful degradation.** Without `jupyter-collaboration`, notebooks
+  open and save directly through the contents API with a quiet notice in
+  the notebook pane and a note in Settings › Remotes. Without Ganymede's
+  rooms list (`/api/collaboration/rooms`), the native **Journals** tab
+  says journals aren't available on that server and stops polling. Without
+  `jupyter-resource-usage`, kernel memory is omitted quietly in the
+  Running list, kernel popover, and status bar.
+
 ### Places and windows
 
 - **Places.** On the Mac and iPad the top of the sidebar names the place
@@ -1430,8 +1455,9 @@ token:
   own: the same path on this device and on a machine stay apart.
 - **Journals** lists the notebooks an agent is in on that machine now, or
   last changed: the agent's name, "running" while it is there, otherwise
-  when it last wrote. Picking one opens the notebook. It needs a machine
-  whose Ganymede lists open rooms (ganymede#893); an older one says so.
+  when it last wrote. Picking one opens the notebook. It needs a Ganymede
+  server that lists open rooms (ganymede#893); a standard Jupyter server
+  or older Ganymede says journals aren't available on that server.
   On the Mac this is the native sidebar's Journals tab.
 - **Your name.** With each edit you make in a machine's notebook, your
   Mac account's name goes to that machine's rooms, so the agents and
