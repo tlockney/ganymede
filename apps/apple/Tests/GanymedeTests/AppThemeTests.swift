@@ -3,6 +3,8 @@ import SwiftUI
 import XCTest
 #if os(macOS)
 import AppKit
+#else
+import UIKit
 #endif
 
 /// Shared helpers for loading `public/themes/catalog.json` inside unit tests
@@ -298,6 +300,167 @@ final class AppThemeTests: XCTestCase {
         XCTAssertEqual(actualLight.greenComponent, expectedLight.green, accuracy: 0.002)
         XCTAssertEqual(actualLight.blueComponent, expectedLight.blue, accuracy: 0.002)
         XCTAssertEqual(actualLight.alphaComponent, expectedLight.alpha, accuracy: 0.002)
+    }
+
+    @MainActor
+    func testAppearanceOverrideResetsToSystemWithoutPinningWindowAppearance() throws {
+        XCTAssertNil(AppAppearance.system.nsAppearance)
+        XCTAssertEqual(AppAppearance.light.nsAppearance?.name, .aqua)
+        XCTAssertEqual(AppAppearance.dark.nsAppearance?.name, .darkAqua)
+
+        let themes = try ThemeTestSupport.loadCatalog()
+        let suite = "AppThemeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let app = NSApplication.shared
+        let previousAppAppearance = app.appearance
+        let previousSnapshot = AppTheme.currentThemeSnapshot
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            app.appearance = previousAppAppearance
+            AppTheme.setThemeSnapshot(previousSnapshot)
+        }
+
+        let store = ThemeStore(defaults: defaults, catalog: themes, updatesGlobalSnapshot: true)
+        app.appearance = nil
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let hosting = NSHostingView(rootView: Text("Settings").appTheme(store: store))
+        hosting.frame = NSRect(x: 0, y: 0, width: 320, height: 240)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let systemEffectiveName = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        XCTAssertNil(app.appearance)
+        XCTAssertNil(window.appearance)
+
+        // System -> Light updates NSApp.appearance without pinning window.appearance.
+        store.setting.appearance = .light
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(app.appearance?.name, .aqua)
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), .aqua)
+
+        // Light -> System clears NSApp.appearance so the window returns to the system appearance.
+        store.setting.appearance = .system
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(app.appearance)
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), systemEffectiveName)
+
+        // System -> Dark -> System behaves identically.
+        store.setting.appearance = .dark
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(app.appearance?.name, .darkAqua)
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), .darkAqua)
+
+        store.setting.appearance = .system
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(app.appearance)
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), systemEffectiveName)
+    }
+    #else
+    @MainActor
+    func testAppearanceOverrideResetsWindowAndChildHostingControllerToSystem() throws {
+        XCTAssertEqual(AppAppearance.system.uiUserInterfaceStyle, .unspecified)
+        XCTAssertEqual(AppAppearance.light.uiUserInterfaceStyle, .light)
+        XCTAssertEqual(AppAppearance.dark.uiUserInterfaceStyle, .dark)
+
+        let themes = try ThemeTestSupport.loadCatalog()
+        let suite = "AppThemeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = ThemeStore(defaults: defaults, catalog: themes, updatesGlobalSnapshot: false)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 768, height: 1024))
+        // GanymedeTests-iOS is a hostless test bundle with no UIApplication or
+        // UIWindowScene, so UIViewController.present(_:animated:) leaves the
+        // presented view detached (`view.window == nil`). Host both the main
+        // `.appTheme(store:)` controller and a second Settings hosting
+        // controller in a common container under the live UIWindow to verify
+        // trait propagation across System -> Light -> System and System ->
+        // Dark -> System; live `.sheet` presentation on iPad/iPhone is covered
+        // by the by-hand verification item on #273.
+        let container = UIViewController()
+        window.rootViewController = container
+        window.isHidden = false
+        window.layoutIfNeeded()
+
+        let hosting = UIHostingController(rootView: Text("Main").appTheme(store: store))
+        let child = UIHostingController(rootView: Text("Settings"))
+        for controller in [hosting, child] {
+            container.addChild(controller)
+            controller.view.frame = container.view.bounds
+            container.view.addSubview(controller.view)
+            controller.didMove(toParent: container)
+        }
+        defer {
+            for controller in [child, hosting] {
+                controller.willMove(toParent: nil)
+                controller.view.removeFromSuperview()
+                controller.removeFromParent()
+            }
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        window.updateTraitsIfNeeded()
+        container.updateTraitsIfNeeded()
+        hosting.updateTraitsIfNeeded()
+        child.updateTraitsIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(hosting.view.window === window)
+        XCTAssertTrue(child.view.window === window)
+        let systemStyle = window.traitCollection.userInterfaceStyle
+        XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, systemStyle)
+        XCTAssertEqual(child.traitCollection.userInterfaceStyle, systemStyle)
+
+        func applyAndVerify(
+            _ appearance: AppAppearance,
+            expectedOverride: UIUserInterfaceStyle,
+            expectedTrait: UIUserInterfaceStyle
+        ) {
+            store.setting.appearance = appearance
+            store.applyAppearance(to: [window])
+            window.updateTraitsIfNeeded()
+            container.updateTraitsIfNeeded()
+            hosting.updateTraitsIfNeeded()
+            child.updateTraitsIfNeeded()
+            window.layoutIfNeeded()
+            hosting.view.layoutIfNeeded()
+            child.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            window.updateTraitsIfNeeded()
+            container.updateTraitsIfNeeded()
+            hosting.updateTraitsIfNeeded()
+            child.updateTraitsIfNeeded()
+            XCTAssertEqual(window.overrideUserInterfaceStyle, expectedOverride)
+            XCTAssertEqual(hosting.overrideUserInterfaceStyle, .unspecified)
+            XCTAssertEqual(child.overrideUserInterfaceStyle, .unspecified)
+            XCTAssertEqual(window.traitCollection.userInterfaceStyle, expectedTrait)
+            XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, expectedTrait)
+            XCTAssertEqual(child.traitCollection.userInterfaceStyle, expectedTrait)
+        }
+
+        // System -> Light -> System
+        applyAndVerify(.light, expectedOverride: .light, expectedTrait: .light)
+        applyAndVerify(.system, expectedOverride: .unspecified, expectedTrait: systemStyle)
+
+        // System -> Dark -> System (covers the opposite polarity on a Light simulator)
+        applyAndVerify(.dark, expectedOverride: .dark, expectedTrait: .dark)
+        applyAndVerify(.system, expectedOverride: .unspecified, expectedTrait: systemStyle)
     }
     #endif
 }

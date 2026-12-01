@@ -31,6 +31,24 @@ enum AppAppearance: String, Codable, CaseIterable, Identifiable, Sendable {
         case .dark: .dark
         }
     }
+
+    #if os(macOS)
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+    #else
+    var uiUserInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: .unspecified
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+    #endif
 }
 
 /// Persisted theme and appearance selection, matching `ThemeSetting` in
@@ -595,34 +613,38 @@ final class ThemeStore {
     /// Applies the saved Light/Dark/System appearance to `NSApp` (macOS) or
     /// connected `UIWindow`s (iOS), yielding to `-UITesting --uitest-appearance`.
     func applyAppearance() {
+        guard updatesGlobalSnapshot else { return }
         if UITestHarness.preferredColorScheme != nil {
             UITestHarness.applyAppearance()
             return
         }
         #if os(macOS)
-        switch setting.appearance {
-        case .system:
-            NSApp?.appearance = nil
-        case .light:
-            NSApp?.appearance = NSAppearance(named: .aqua)
-        case .dark:
-            NSApp?.appearance = NSAppearance(named: .darkAqua)
+        let target = setting.appearance.nsAppearance
+        if let app = NSApp, app.appearance?.name != target?.name {
+            app.appearance = target
         }
         #else
-        let style: UIUserInterfaceStyle = switch setting.appearance {
-        case .system: .unspecified
-        case .light: .light
-        case .dark: .dark
-        }
+        let style = setting.appearance.uiUserInterfaceStyle
         UIWindow.appearance().overrideUserInterfaceStyle = style
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows {
-                window.overrideUserInterfaceStyle = style
-            }
+            applyAppearance(to: windowScene.windows)
         }
         #endif
     }
+
+    #if !os(macOS)
+    /// Applies the effective appearance override to the given `UIWindow`s
+    /// (shared by `applyAppearance()` and unit tests).
+    func applyAppearance(to windows: [UIWindow]) {
+        let style = UITestHarness.preferredColorScheme.map {
+            $0 == .dark ? UIUserInterfaceStyle.dark : .light
+        } ?? setting.appearance.uiUserInterfaceStyle
+        for window in windows where window.overrideUserInterfaceStyle != style {
+            window.overrideUserInterfaceStyle = style
+        }
+    }
+    #endif
 }
 
 extension Notification.Name {
@@ -677,27 +699,33 @@ struct ThemeColor: ShapeStyle {
 }
 
 extension View {
-    /// Injects the live `CatalogTheme`, tint color, and preferred color scheme
-    /// (yielding to `UITestHarness.preferredColorScheme`) into a root scene (#856).
-    func appTheme() -> some View {
-        modifier(AppThemeModifier())
+    /// Injects the live `CatalogTheme` and tint color into a root scene (#856).
+    ///
+    /// Appearance overrides are applied at the AppKit/UIKit layer via
+    /// `ThemeStore.applyAppearance()` rather than `.preferredColorScheme(_:)`:
+    /// passing `nil` back to `.preferredColorScheme(_:)` after `.light`/`.dark`
+    /// fails to reset macOS `Settings` windows and iOS sheets to the system
+    /// appearance.
+    func appTheme(store: ThemeStore? = nil) -> some View {
+        modifier(AppThemeModifier(store: store))
     }
 }
 
 private struct AppThemeModifier: ViewModifier {
-    @Environment(\.colorScheme) private var systemColorScheme
-    private var store: ThemeStore { ThemeStore.shared }
+    @Environment(\.colorScheme) private var colorScheme
+    var store: ThemeStore?
 
     func body(content: Content) -> some View {
-        let theme = store.currentTheme
-        let scheme = UITestHarness.preferredColorScheme ?? store.setting.appearance.preferredColorScheme
-        let resolvedScheme = scheme ?? systemColorScheme
+        let activeStore = store ?? .shared
+        let theme = activeStore.currentTheme
+        let resolvedScheme = UITestHarness.preferredColorScheme
+            ?? activeStore.setting.appearance.preferredColorScheme
+            ?? colorScheme
         content
             .tint(theme.color(.accentColor, for: resolvedScheme))
             .environment(\.appTheme, theme)
-            .preferredColorScheme(scheme)
             .onAppear {
-                store.applyAppearance()
+                activeStore.applyAppearance()
             }
     }
 }
@@ -734,12 +762,14 @@ final class NotebookSurfaceTracker {
 /// Theme and appearance picker for Mac `Settings › Appearance` and iPad/iPhone
 /// `Settings › Appearance`, displayed above `CodeFontSettings` (#856).
 struct ThemeSettings: View {
-    @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.colorScheme) private var colorScheme
 
     private var store: ThemeStore { ThemeStore.shared }
 
     private var previewScheme: ColorScheme {
-        store.setting.appearance.preferredColorScheme ?? systemColorScheme
+        UITestHarness.preferredColorScheme
+            ?? store.setting.appearance.preferredColorScheme
+            ?? colorScheme
     }
 
     private var appearanceBinding: Binding<AppAppearance> {
