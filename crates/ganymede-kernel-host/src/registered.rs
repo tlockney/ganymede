@@ -124,6 +124,7 @@ struct State {
 struct Running {
     id: String,
     app: Arc<dyn AppKernel>,
+    origin: Origin,
     /// Messages from the app, in the order it delivered them. Unbounded,
     /// so delivering never blocks the app's thread.
     from_app: mpsc::UnboundedSender<(Channel, Message)>,
@@ -398,6 +399,7 @@ impl Provisioner for RegisteredKernels {
         let running = Arc::new(Running {
             id: id.clone(),
             app: app.clone(),
+            origin,
             from_app,
             from_app_rx: Mutex::new(Some(rx)),
             ended: watch::channel(None).0,
@@ -617,6 +619,9 @@ impl KernelProcess for Process {
         if self.run.end(Ended::Stopped) {
             self.run.app.stop(&self.run.id);
         }
+    }
+    fn is_provider(&self) -> bool {
+        self.run.origin == Origin::Provider
     }
     fn exit_reason(&self) -> Option<&'static str> {
         let ended = *self.run.ended.borrow();

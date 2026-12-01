@@ -118,6 +118,18 @@ impl McpState {
         self
     }
 
+    /// Non-secret live MCP mode reported by `GET /api/status` (#1059):
+    /// `"read_only"`, `"edit_only"`, or `"full"`.
+    pub fn mode_str(&self) -> &'static str {
+        if self.opts.read_only {
+            "read_only"
+        } else if self.opts.no_execute {
+            "edit_only"
+        } else {
+            "full"
+        }
+    }
+
     /// Override the capacity and idle lifetime of sessionless (`2026-07-28`)
     /// client state; for tests.
     #[doc(hidden)]

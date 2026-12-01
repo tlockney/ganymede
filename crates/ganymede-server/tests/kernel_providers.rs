@@ -531,6 +531,7 @@ async fn the_socket_is_named_in_the_info_file() {
         mounts: None,
         page: "",
         kernel_providers_socket: Some(&path),
+        role: None,
     };
     assert_eq!(
         info.to_json()["kernel_providers_socket"],
@@ -1663,4 +1664,196 @@ async fn dropping_the_listener_closes_live_connections() {
         frame.is_none(),
         "a frame after the listener went away: {frame:?}"
     );
+}
+
+/// `/api/kernels` and `/api/sessions` emit `"provider": true` only for kernels
+/// backed by `[kernel_providers]` (`Origin::Provider`), omitting the key for
+/// both fallback/OS kernels and embedded `Origin::App` kernels (#1059).
+#[tokio::test]
+async fn kernel_and_session_models_mark_only_provider_kernels() {
+    use ganymede_kernel_host::testing::{FakeKernel, ReplyOrder};
+    use ganymede_kernel_host::{attach, in_process_pair, AppKernel, Origin};
+    use ganymede_protocol::ConnectionInfo;
+
+    struct FallbackProvisioner;
+    #[async_trait]
+    impl Provisioner for FallbackProvisioner {
+        async fn launch(
+            &self,
+            _: &Kernelspec,
+            _: LaunchOptions,
+        ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+            Ok(attach(ConnectionInfo::new_tcp(
+                "127.0.0.1",
+                [1, 2, 3, 4, 5],
+            )))
+        }
+    }
+
+    struct FallbackTransports;
+    #[async_trait]
+    impl TransportFactory for FallbackTransports {
+        async fn connect(
+            &self,
+            _: &LaunchedKernel,
+        ) -> ganymede_kernel_host::Result<KernelTransport> {
+            let (host, side) = in_process_pair(256);
+            FakeKernel::spawn(side, ReplyOrder::IdleThenReply);
+            Ok(host)
+        }
+    }
+
+    struct EmbeddedAppKernel {
+        registered: Arc<RegisteredKernels>,
+    }
+    impl AppKernel for EmbeddedAppKernel {
+        fn start(
+            &self,
+            _kernel_id: &str,
+            _spec: &Kernelspec,
+            _opts: &LaunchOptions,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn send(&self, kernel_id: &str, channel: Channel, msg: &Message) {
+            if channel == Channel::Shell && msg.msg_type() == "kernel_info_request" {
+                let info = ganymede_kernel_host::testing::kernel_info();
+                let _ = self.registered.deliver(
+                    kernel_id,
+                    Channel::Shell,
+                    Message::reply_to(msg, "kernel_info_reply", &info),
+                );
+                let _ = self.registered.deliver(
+                    kernel_id,
+                    Channel::IoPub,
+                    Message::reply_to(msg, "status", &json!({"execution_state": "idle"})),
+                );
+            }
+        }
+        fn stop(&self, _kernel_id: &str) {}
+    }
+
+    let _serial = serial().await;
+    let dir = tempfile::tempdir().unwrap();
+    let registered = Arc::new(RegisteredKernels::new());
+    registered.set_fallback(
+        Arc::new(StaticKernelspecs(vec![spec("os-python")])),
+        Arc::new(FallbackProvisioner),
+        Arc::new(FallbackTransports),
+    );
+    registered
+        .register(spec("embedded-ts"), Origin::App, || {
+            Arc::new(EmbeddedAppKernel {
+                registered: registered.clone(),
+            })
+        })
+        .unwrap();
+
+    let kernels = Arc::new(KernelManager::new(
+        registered.clone(),
+        registered.clone(),
+        registered.clone(),
+        KernelManagerConfig {
+            root_dir: dir.path().into(),
+            default_kernel: Some("os-python".into()),
+            startup_timeout: Duration::from_secs(5),
+            ..Default::default()
+        },
+    ));
+    let app = build_router(state(dir.path(), &registered, kernels.clone()));
+    let listener = kernel_providers::start(
+        true,
+        false,
+        Some(TOKEN),
+        Timing::default(),
+        registered.clone(),
+        &BTreeMap::new(),
+    )
+    .expect("the socket opens");
+
+    let mut fake = Fake::connect(listener.path()).await;
+    fake.register(json!({
+        "name": "cdp-browser",
+        "display_name": "Browser",
+        "language": "typescript",
+    }))
+    .await;
+    let log = Frames::default();
+    let mute = Arc::new(AtomicBool::new(false));
+    let serving = tokio::spawn(serve(fake, log, mute));
+
+    // Create one session for each origin: provider, OS fallback, and embedded App.
+    let (code, prov_sess) = call(
+        &app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"path": "prov.ipynb", "type": "notebook", "kernel": {"name": "cdp-browser"}})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{prov_sess}");
+    assert_eq!(prov_sess["kernel"]["provider"], json!(true));
+    let prov_id = prov_sess["kernel"]["id"].as_str().unwrap().to_string();
+
+    let (code, os_sess) = call(
+        &app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"path": "os.ipynb", "type": "notebook", "kernel": {"name": "os-python"}})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{os_sess}");
+    assert!(
+        os_sess["kernel"].get("provider").is_none(),
+        "OS kernel must omit provider: {os_sess}"
+    );
+    let os_id = os_sess["kernel"]["id"].as_str().unwrap().to_string();
+
+    let (code, emb_sess) = call(
+        &app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"path": "emb.ipynb", "type": "notebook", "kernel": {"name": "embedded-ts"}})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{emb_sess}");
+    assert!(
+        emb_sess["kernel"].get("provider").is_none(),
+        "embedded App kernel must omit provider: {emb_sess}"
+    );
+    let emb_id = emb_sess["kernel"]["id"].as_str().unwrap().to_string();
+
+    // Verify GET /api/kernels.
+    let (code, listed_kernels) = call(&app, "GET", "/api/kernels", None).await;
+    assert_eq!(code, StatusCode::OK);
+    let by_id = |arr: &Value, id: &str| {
+        arr.as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_id(&listed_kernels, &prov_id)["provider"], json!(true));
+    assert!(by_id(&listed_kernels, &os_id).get("provider").is_none());
+    assert!(by_id(&listed_kernels, &emb_id).get("provider").is_none());
+
+    // Verify GET /api/sessions.
+    let (code, listed_sessions) = call(&app, "GET", "/api/sessions", None).await;
+    assert_eq!(code, StatusCode::OK);
+    let sess_by_kernel = |id: &str| {
+        listed_sessions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["kernel"]["id"] == id)
+            .unwrap()["kernel"]
+            .clone()
+    };
+    assert_eq!(sess_by_kernel(&prov_id)["provider"], json!(true));
+    assert!(sess_by_kernel(&os_id).get("provider").is_none());
+    assert!(sess_by_kernel(&emb_id).get("provider").is_none());
+
+    kernels.shutdown_all().await;
+    drop(listener);
+    let _ = serving.await;
 }

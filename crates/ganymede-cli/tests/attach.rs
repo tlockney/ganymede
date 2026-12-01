@@ -569,3 +569,49 @@ fn mcp_attaches_with_clear_message_supports_mcp_token_and_handles_disabled_and_m
     assert!(err.contains("MCP is not enabled"), "{err}");
     assert!(!err.contains("attached to running Ganymede"), "{err}");
 }
+
+#[test]
+fn serve_role_flag_writes_role_in_info_file_and_omits_when_unset() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+
+    // Without `--role`, `jpserver-<pid>.json` omits `"role"`.
+    let (plain_server, _base1) = start_server(root.path(), state.path(), "tok-plain", &[]);
+    let plain_path = state
+        .path()
+        .join("runtime")
+        .join(format!("jpserver-{}.json", plain_server.0.id()));
+    let plain_json: Value = serde_json::from_slice(&std::fs::read(&plain_path).unwrap()).unwrap();
+    assert!(
+        plain_json.get("role").is_none(),
+        "plain server must omit role: {plain_json}"
+    );
+
+    // With `--role background`, `jpserver-<pid>.json` records `"role": "background"`.
+    let (bg_server, _base2) = start_server(
+        root.path(),
+        state.path(),
+        "tok-bg",
+        &["--own-server", "--role", "background"],
+    );
+    let bg_path = state
+        .path()
+        .join("runtime")
+        .join(format!("jpserver-{}.json", bg_server.0.id()));
+    let bg_json: Value = serde_json::from_slice(&std::fs::read(&bg_path).unwrap()).unwrap();
+    assert_eq!(bg_json["role"], "background");
+
+    drop(bg_server);
+    drop(plain_server);
+
+    // Invalid roles fail CLI parsing cleanly.
+    for bad in ["", "bad/role", "has space", &"a".repeat(65)] {
+        let out = ganymede(&["serve", "--role", bad, "--port", "0"])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "role {bad:?} should be rejected by CLI parser"
+        );
+    }
+}

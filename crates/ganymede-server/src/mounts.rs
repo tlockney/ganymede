@@ -514,6 +514,7 @@ mod tests {
                 mounts: Some(&initial_mounts),
                 page: "",
                 kernel_providers_socket: None,
+                role: None,
             },
         ));
         let info_path = runtime

@@ -79,6 +79,7 @@ same name in snake case, except where the last column says otherwise.
 | `--mcp` | Serve notebook tools for coding agents at `/mcp`, behind the token; see [Agents over MCP](mcp.md). | `mcp_enabled` |
 | `--check-for-updates` | Check GitHub once at start, then once a day, for a newer release, and report it at `GET /api/update`; see [Security](security.md#update-check). Off by default. A build of `main` is not checked. | `check_for_updates` |
 | `--path-from-login-shell` | Take `PATH` from the user's login shell (`$SHELL -l -c 'printf %s "$PATH"'`, fallback `/bin/zsh` on macOS and `/bin/sh` elsewhere, 5 s timeout) at start so kernels inherit it, for services launched with a minimal `PATH` such as launchd. Unix only (ignored with a warning on Windows). Off by default. | `path_from_login_shell` |
+| `--role <role>` | Optional server role tag (`[A-Za-z0-9_-]{1,64}`, e.g. `background`) written as `"role"` in `jpserver-<pid>.json` so managed service instances are distinguishable from manually started servers. CLI-only; omitted from the info file when unset. | |
 | `--own-server` | `serve` and `ui`: start a dedicated server even when a running Ganymede server already covers the target folder; see [Attaching to a running server](#attaching-to-a-running-server). | |
 | `--config <file>` | The config file to read. Default: `ganymede.toml` in Ganymede's config dir, if it exists; see [Config file](#config-file). | |
 | `--log-level`, `--log-file` | See [Logging](#logging). | `log_file` |
@@ -86,6 +87,10 @@ same name in snake case, except where the last column says otherwise.
 `serve` prints the URL, with its token, as the only line on stdout.
 [Security](security.md) covers what `--ip 0.0.0.0` and `--token ""`
 expose.
+
+> [!NOTE]
+> **Unreleased.** `--role <role>` (and `"role"` in `jpserver-<pid>.json`) is
+> available only from a build of `main` (HEAD), not in the latest release.
 
 ## Command flags
 
@@ -722,7 +727,9 @@ version whose API Ganymede matches (as `GET /api` reports), and
 auth is off. In multi-root mode, `mounts` (`[{"name", "path"}]`) is
 written in place of `root_dir` so legacy single-root auto-discovery does
 not attach with a misleading root; when `[kernel_providers] enabled =
-true`, `kernel_providers_socket` names the Unix socket path. Beside it,
+true`, `kernel_providers_socket` names the Unix socket path; and when
+`--role <role>` is passed, `role` records the server's role tag (omitted
+when unset). Beside it,
 `jpserver-<pid>-open.html` redirects a browser to
 the server with the token. Both are readable only by you, since they hold
 the token, and are removed when the server stops; a file left by a server

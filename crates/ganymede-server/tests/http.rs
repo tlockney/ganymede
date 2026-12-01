@@ -15428,3 +15428,101 @@ mod execution_history_tests {
         assert!(list[0]["finished_at"].is_string());
     }
 }
+
+/// `GET /api/status` keeps all standard Jupyter fields while adding
+/// non-secret `ganymede_version`, all four `mcp_mode` values, and the
+/// `tailscale` runtime summary (#1059).
+#[tokio::test]
+async fn api_status_reports_version_mcp_modes_and_tailscale_without_secrets() {
+    use ganymede_server::mcp::{McpOptions, McpState};
+    use ganymede_server::tailscale::WhoIs;
+
+    let cases: &[(&str, Option<McpOptions>, &[&str], bool)] = &[
+        ("off", None, &[], false),
+        (
+            "read_only",
+            Some(McpOptions {
+                read_only: true,
+                no_execute: false,
+                images: false,
+                outputs_dir: None,
+            }),
+            &["alice@example.com"],
+            false,
+        ),
+        (
+            "read_only",
+            Some(McpOptions {
+                read_only: true,
+                no_execute: true,
+                images: false,
+                outputs_dir: None,
+            }),
+            &[],
+            false,
+        ),
+        (
+            "edit_only",
+            Some(McpOptions {
+                read_only: false,
+                no_execute: true,
+                images: false,
+                outputs_dir: None,
+            }),
+            &["alice@example.com", "bob@example.com"],
+            true,
+        ),
+        (
+            "full",
+            Some(McpOptions {
+                read_only: false,
+                no_execute: false,
+                images: true,
+                outputs_dir: None,
+            }),
+            &["tag:agent"],
+            true,
+        ),
+    ];
+
+    for (expected_mode, mcp_opts, allow, whois) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = state(dir.path());
+        let mcp_secret = "super-secret-mcp-token-never-expose";
+        st.mcp = mcp_opts
+            .clone()
+            .map(|opts| Arc::new(McpState::new(opts).with_token(Some(mcp_secret.into()))));
+        st.tailnet_allow = allow.iter().map(|s| (*s).to_string()).collect();
+        st.tailnet_whois = whois.then(|| Arc::new(WhoIs::new(None, "100.64.0.1".parse().unwrap())));
+
+        let app = build_router(st);
+        let (code, body) = call(&app, "GET", "/api/status", None, Some(TOKEN)).await;
+        assert_eq!(code, StatusCode::OK, "mode={expected_mode}");
+
+        // Standard Jupyter StatusModel keys remain intact.
+        assert!(body["started"].is_string());
+        assert!(body["last_activity"].is_string());
+        assert_eq!(body["connections"], 0);
+        assert_eq!(body["kernels"], 0);
+
+        // New non-secret Ganymede metadata.
+        assert_eq!(body["ganymede_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(body["mcp_mode"], *expected_mode);
+        assert_eq!(
+            body["tailscale"],
+            json!({
+                "enabled": !allow.is_empty(),
+                "allow_count": allow.len(),
+                "whois": *whois,
+            })
+        );
+
+        // No secrets or individual tailnet login strings ever appear in /api/status.
+        let raw = body.to_string();
+        assert!(!raw.contains(TOKEN), "server token leaked: {raw}");
+        assert!(!raw.contains(mcp_secret), "mcp_token leaked: {raw}");
+        for login in *allow {
+            assert!(!raw.contains(login), "tailscale login leaked: {raw}");
+        }
+    }
+}
