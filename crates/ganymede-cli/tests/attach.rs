@@ -604,14 +604,19 @@ fn serve_role_flag_writes_role_in_info_file_and_omits_when_unset() {
     drop(bg_server);
     drop(plain_server);
 
-    // Invalid roles fail CLI parsing cleanly.
-    for bad in ["", "bad/role", "has space", &"a".repeat(65)] {
-        let out = ganymede(&["serve", "--role", bad, "--port", "0"])
-            .output()
-            .unwrap();
+    // Invalid roles fail CLI parsing cleanly before starting a server.
+    for bad in ["", "bad/role", "has space", "café", &"a".repeat(65)] {
+        let mut cmd = ganymede(&["serve", "--role", bad, "--port", "0"]);
+        isolate(&mut cmd, state.path());
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             !out.status.success(),
             "role {bad:?} should be rejected by CLI parser"
+        );
+        assert!(
+            stderr.to_ascii_lowercase().contains("role"),
+            "expected role validation error for {bad:?}, got: {stderr}"
         );
     }
 }

@@ -511,7 +511,7 @@ server runs no process for, an in-process one or one on a gateway, gets
 ## List recent executions
 
 These routes are Ganymede extensions (`jupyter_server` answers them 404,
-while `/api/kernels` keeps `jupyter_server`'s exact response shape). Each
+keeping execution history separate from `/api/kernels`). Each
 running kernel keeps a bounded ring buffer of its last 50 executions —
 whether started over the kernel websocket, through
 `/api/kernels/{id}/execute`, via MCP, or via `/api/notebooks/run`. Both

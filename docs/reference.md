@@ -736,6 +736,11 @@ the token, and are removed when the server stops; a file left by a server
 that was killed names a process that is gone, which `jupyter server list`
 checks and cleans up. A server embedded in an app writes neither.
 
+> [!NOTE]
+> **Unreleased.** The optional `role` key in `jpserver-<pid>.json` (set via
+> `--role <role>`) is available only from a build of `main` (HEAD), not in
+> the latest release.
+
 From ganymede-ui 0.11.0 on, the Mac app writes `jpserver-<pid>.json`
 (no open page), and from 0.19.0 on it writes the file whenever its
 embedded server is running. Its `token` is `mcp_token` while MCP is on

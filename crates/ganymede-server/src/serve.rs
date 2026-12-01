@@ -2339,9 +2339,13 @@ mod tests {
         use super::{parse_role, Config};
         assert_eq!(parse_role("background").unwrap(), "background");
         assert_eq!(parse_role("launchd_bg-1").unwrap(), "launchd_bg-1");
+        let max_len = "a".repeat(64);
+        assert_eq!(parse_role(&max_len).unwrap(), max_len);
         assert!(parse_role("").is_err());
         assert!(parse_role("bad/slash").is_err());
         assert!(parse_role("bad space").is_err());
+        assert!(parse_role("café").is_err());
+        assert!(parse_role("日本語").is_err());
         assert!(parse_role(&"x".repeat(65)).is_err());
         assert!(
             Config::from_toml("role = \"background\"\n").is_err(),
