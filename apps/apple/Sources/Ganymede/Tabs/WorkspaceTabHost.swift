@@ -8,7 +8,7 @@ import SwiftUI
 struct WorkspaceTabHost: View {
     var controller: WorkspaceTabController
     let onOpenFile: (String, Place) -> Void
-    let onOpenTabRequest: (TabRequest) -> Void
+    let onOpenTabRequest: (TabRequest, Place) -> Void
     var onInspector: (InspectorTab) -> Void = { _ in }
 
     @State private var hostWindow = WeakWindow()
@@ -160,29 +160,26 @@ struct WorkspaceTabHost: View {
         return true
     }
 
-    private func openNewNotebookInWindow(serverFolder: String) -> Bool {
+    private func openNewNotebookInWindow(serverFolder: String?) -> Bool {
         let model = AppModel.shared
-        let basePlace = controller.activePage.map { $0.place(using: { model.place(for: $0) }) } ?? .thisDevice
-        let baseFolder = controller.activePage?.sidebarRoot
-            ?? controller.activeEditor?.sidebarRoot
-            ?? controller.activeTerminal?.sidebarRoot
-            ?? model.root
-        let nextTarget = model.routeLocalTarget(
-            WindowTarget.newTab(
-                place: basePlace, folder: baseFolder, root: model.root,
-                startFolder: model.startFolder(for: basePlace))
+        let destination = controller.resolveNewNotebookDestination(
+            requestedFolder: serverFolder,
+            defaultRoot: model.root,
+            placeResolver: { model.place(for: $0) },
+            startFolder: { model.startFolder(for: $0) },
+            routeLocal: { model.routeLocalTarget($0) }
         )
-        let resolvedPlace = model.place(for: nextTarget)
+        let resolvedPlace = model.place(for: destination.target)
         let machineName = resolvedPlace.machineID.flatMap(model.machineName(_:))
         let id = controller.addPageTab(
-            target: nextTarget,
+            target: destination.target,
             place: resolvedPlace,
             machineName: machineName,
             thisMacRoot: model.thisMacRoot(for: resolvedPlace)?.path,
             reuseExisting: false
         )
         if let page = controller.sessions.first(where: { $0.id == id })?.pageTab?.page {
-            page.run("new-notebook", arg: serverFolder)
+            page.run("new-notebook", arg: destination.serverFolder)
         }
         return true
     }
@@ -252,7 +249,7 @@ private struct TerminalTabSurface: View {
 private struct PageTabContentView: View {
     let tab: PageTabState
     let onOpenFile: (String, Place) -> Void
-    let onOpenTabRequest: (TabRequest) -> Void
+    let onOpenTabRequest: (TabRequest, Place) -> Void
     let onInspector: (InspectorTab) -> Void
     let onSyncDescriptor: (Place, String?) -> Void
 
@@ -316,7 +313,7 @@ private struct PageTabContentView: View {
                         },
                         document: tab.document,
                         page: tab.page,
-                        onOpenTab: onOpenTabRequest,
+                        onOpenTab: { request in onOpenTabRequest(request, place) },
                         onOpenFile: { path in onOpenFile(path, place) },
                         onInspector: onInspector,
                         place: place,

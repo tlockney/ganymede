@@ -377,6 +377,9 @@ final class WorkspaceTabController {
     @ObservationIgnored private(set) weak var hostWindow: NSWindow?
     @ObservationIgnored var didPositionHandoff = false
     @ObservationIgnored private var closeGuard: WorkspaceWindowCloseGuard?
+    /// Most-recently-visited tab order (oldest to newest, excluding `selectedID`),
+    /// so closing the active tab returns to the last tab the user was on.
+    @ObservationIgnored private var selectionHistory: [UUID] = []
     @ObservationIgnored private(set) weak var inspectedVariablesPage: PageModel?
     @ObservationIgnored private(set) weak var inspectedAgentPage: PageModel?
     @ObservationIgnored private let pageDocumentFactory: @MainActor () -> PageDocument
@@ -479,6 +482,71 @@ final class WorkspaceTabController {
         activePage?.page.webView
     }
 
+    /// Resolves the active tab's `Place` across page, editor, and terminal tabs,
+    /// including machine-scoped sidebars for local background-server tabs (#954).
+    func activePlace(using placeResolver: (WindowTarget) -> Place) -> Place {
+        if let activePage {
+            return activePage.place(using: placeResolver)
+        }
+        if let machine = activeEditor?.request.machine,
+           let target = WindowTarget.machine(machine, path: "/", isFolder: true) {
+            return placeResolver(target)
+        }
+        if case .server(let id, _) = activeTerminal?.target,
+           let target = WindowTarget.machine(id.uuidString, path: "/", isFolder: true) {
+            return placeResolver(target)
+        }
+        if let sidebarRoot = activeEditor?.sidebarRoot ?? activeTerminal?.sidebarRoot,
+           let location = FolderEntry.machineLocation(sidebarRoot),
+           let target = WindowTarget.machine(location.id, path: "/", isFolder: true) {
+            return placeResolver(target)
+        }
+        return .thisDevice
+    }
+
+    struct NewNotebookDestination: Equatable {
+        let target: WindowTarget
+        let serverFolder: String
+    }
+
+    /// Resolves the target and server-relative folder for opening a new
+    /// notebook tab in this window when `New Notebook` (`⌘N`) runs without a
+    /// focused page (from an editor/terminal tab or a non-workspace window
+    /// such as Settings).
+    func resolveNewNotebookDestination(
+        requestedFolder: String?,
+        defaultRoot: URL,
+        placeResolver: (WindowTarget) -> Place,
+        startFolder: (Place) -> String?,
+        routeLocal: (WindowTarget) -> WindowTarget
+    ) -> NewNotebookDestination {
+        let basePlace = activePlace(using: placeResolver)
+        let baseFolder = activePage?.sidebarRoot
+            ?? activeEditor?.sidebarRoot
+            ?? activeTerminal?.sidebarRoot
+            ?? defaultRoot
+        let rawTarget = WindowTarget.newTab(
+            place: basePlace,
+            folder: baseFolder,
+            root: defaultRoot,
+            startFolder: startFolder(basePlace)
+        )
+        let routedTarget = routeLocal(rawTarget)
+        let serverFolder: String
+        if routedTarget != rawTarget {
+            // `routeLocal` rerouted a local `.folder` onto the background
+            // server's mount (`.machineFolder`), whose root differs from `/`.
+            serverFolder = FolderEntry.serverPath(routedTarget.folder)
+        } else if !FolderEntry.isLocation(baseFolder, in: basePlace) {
+            serverFolder = FolderEntry.serverPath(routedTarget.folder)
+        } else if let requestedFolder {
+            serverFolder = requestedFolder
+        } else {
+            serverFolder = FolderEntry.serverPath(baseFolder)
+        }
+        return NewNotebookDestination(target: routedTarget, serverFolder: serverFolder)
+    }
+
     var descriptors: [WorkspaceTabDescriptor] {
         sessions.map(\.descriptor)
     }
@@ -509,6 +577,11 @@ final class WorkspaceTabController {
     func select(_ id: UUID) {
         guard sessions.contains(where: { $0.id == id }) else { return }
         if selectedID != id {
+            let previous = selectedID
+            selectionHistory.removeAll { $0 == previous || $0 == id }
+            if sessions.contains(where: { $0.id == previous }) {
+                selectionHistory.append(previous)
+            }
             selectedID = id
         }
         syncWindowDocumentAttachments()
@@ -666,6 +739,7 @@ final class WorkspaceTabController {
         }
         sessions = restored
         selectedID = restored[tabSet.clampedSelectedIndex].id
+        selectionHistory.removeAll()
         syncWindowDocumentAttachments()
     }
 
@@ -888,8 +962,16 @@ final class WorkspaceTabController {
         if let window = hostWindow {
             detachSessionDocument(removed, from: window)
         }
+        selectionHistory.removeAll { $0 == id }
         if selectedID == id, !sessions.isEmpty {
-            selectedID = sessions[min(index, sessions.count - 1)].id
+            if let lastVisited = selectionHistory.last(where: { candidate in
+                sessions.contains(where: { $0.id == candidate })
+            }) {
+                selectionHistory.removeAll { $0 == lastVisited }
+                selectedID = lastVisited
+            } else {
+                selectedID = sessions[min(index, sessions.count - 1)].id
+            }
         }
         syncWindowDocumentAttachments()
         return removed

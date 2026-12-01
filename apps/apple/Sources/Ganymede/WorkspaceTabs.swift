@@ -39,7 +39,7 @@ enum WorkspaceTabs {
         var openTab: @MainActor (WindowTarget, Bool) -> Bool
         var openEditor: @MainActor (EditorRequest) -> Bool
         var openTerminal: @MainActor (TerminalRequest) -> Bool
-        var newNotebook: @MainActor (String) -> Bool
+        var newNotebook: @MainActor (String?) -> Bool
 
         init(
             closeActiveTab: @escaping @MainActor () -> Bool,
@@ -49,7 +49,7 @@ enum WorkspaceTabs {
             openTab: (@MainActor (WindowTarget, Bool) -> Bool)? = nil,
             openEditor: @escaping @MainActor (EditorRequest) -> Bool = { _ in false },
             openTerminal: @escaping @MainActor (TerminalRequest) -> Bool = { _ in false },
-            newNotebook: @escaping @MainActor (String) -> Bool = { _ in false }
+            newNotebook: @escaping @MainActor (String?) -> Bool = { _ in false }
         ) {
             self.closeActiveTab = closeActiveTab
             self.openNewTab = openNewTab
@@ -237,13 +237,26 @@ enum WorkspaceTabs {
         return false
     }
 
-    /// A new notebook window asked for by File › New Tab or New Window: what
-    /// it shows (a folder here, or a machine's), and whether it opens
-    /// as a window of its own.
+    /// A new notebook window asked for by File › New Tab, New Window, or New
+    /// Notebook (when no window is open): what it shows (a folder here, or a
+    /// machine's), whether it opens as a window of its own, and an optional
+    /// server folder in which to create a new notebook once connected.
     struct Request: Equatable {
         var id = UUID()
         var target: WindowTarget
         var alone: Bool
+        var newNotebookFolder: String? = nil
+
+        /// Target and server-relative folder to apply on window appear,
+        /// keeping `newNotebookFolder` aligned if `ContentView.init` rerouted
+        /// `target` onto the background server.
+        func resolvedAppearance(loaded: WindowTarget) -> (target: WindowTarget, newNotebookFolder: String?) {
+            guard let folder = newNotebookFolder else {
+                return (loaded, nil)
+            }
+            let resolvedFolder = loaded != target ? FolderEntry.serverPath(loaded.folder) : folder
+            return (loaded, resolvedFolder)
+        }
     }
 
     /// The request the next notebook window opened on nothing takes. It
@@ -255,15 +268,26 @@ enum WorkspaceTabs {
 
     /// Opens `target` as a new tab of the front workspace window or, when
     /// `alone` is true (or no workspace window is open), as a window of its own.
-    static func open(target: WindowTarget, alone: Bool, with openWindow: (String) -> Void) {
+    static func open(
+        target: WindowTarget,
+        alone: Bool,
+        newNotebookFolder: String? = nil,
+        with openWindow: (String) -> Void
+    ) {
         if !alone,
            let host = frontCustomHostWindow(),
-           let box = customHosts.object(forKey: host),
-           box.actions.openNewTab(target) {
-            host.makeKeyAndOrderFront(nil)
-            return
+           let box = customHosts.object(forKey: host) {
+            if let folder = newNotebookFolder {
+                if box.actions.newNotebook(folder) {
+                    host.makeKeyAndOrderFront(nil)
+                    return
+                }
+            } else if box.actions.openNewTab(target) {
+                host.makeKeyAndOrderFront(nil)
+                return
+            }
         }
-        let request = Request(target: target, alone: alone)
+        let request = Request(target: target, alone: alone, newNotebookFolder: newNotebookFolder)
         pending = request
         openWindow(sceneID)
         Task { @MainActor in
@@ -358,10 +382,11 @@ enum WorkspaceTabs {
         fallback(request)
     }
 
-    /// Opens a new notebook in `folderPath` in the front workspace window when
-    /// no `.page` tab is currently focused, or falls back otherwise.
+    /// Opens a new notebook in `folderPath` (or the host window's active folder
+    /// when `nil`) in the front workspace window when no `.page` tab is
+    /// currently focused, or falls back otherwise.
     static func newNotebook(
-        in folderPath: String,
+        in folderPath: String?,
         preferredWindow: NSWindow? = nil,
         fallback: () -> Void
     ) {

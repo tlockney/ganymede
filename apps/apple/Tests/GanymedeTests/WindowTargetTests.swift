@@ -337,6 +337,42 @@ final class WindowTargetTests: XCTestCase {
             TabRequest.duckdbConsole(folder: "Users/me/work").target(root: root))
     }
 
+    func testOpenTabRequestResolvesByPlaceAndGuardsMachinePaths() {
+        let root = URL(fileURLWithPath: "/", isDirectory: true)
+        let machineID = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+
+        XCTAssertEqual(
+            TabRequest.file(path: "Users/me/Untitled.ipynb").target(root: root, place: .thisDevice),
+            .file(URL(fileURLWithPath: "/Users/me/Untitled.ipynb"))
+        )
+        XCTAssertEqual(
+            TabRequest.file(path: "Untitled.ipynb").target(
+                root: URL(fileURLWithPath: "/Users/me/Notebooks", isDirectory: true),
+                place: .thisMac(ThisMacServers.backgroundMountID)
+            ),
+            .file(URL(fileURLWithPath: "/Users/me/Notebooks/Untitled.ipynb"))
+        )
+        XCTAssertEqual(
+            TabRequest.file(path: "notes/Untitled.ipynb").target(root: root, place: .machine(machineID)),
+            .machineFile(machine: machineID, path: "/notes/Untitled.ipynb")
+        )
+        XCTAssertEqual(
+            TabRequest.file(path: "notes/Untitled.ipynb").target(root: root, place: .thisMac(machineID)),
+            .machineFile(machine: machineID, path: "/notes/Untitled.ipynb")
+        )
+        XCTAssertNil(
+            TabRequest.file(path: "../escape.ipynb").target(root: root, place: .machine(machineID)),
+            "machine openTab requests reject climbing paths"
+        )
+        XCTAssertNil(
+            TabRequest.duckdbConsole(folder: "notes").target(root: root, place: .machine(machineID)),
+            "DuckDB console tabs are local-only"
+        )
+        XCTAssertNotNil(
+            TabRequest.duckdbConsole(folder: "Users/me").target(root: root, place: .thisDevice)
+        )
+    }
+
     // MARK: File guard on metadata title (#871)
 
     func testShownTitleGuardsFileTargetsByFileName() throws {

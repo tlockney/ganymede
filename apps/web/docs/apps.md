@@ -66,18 +66,21 @@ On first launch the app asks once whether to send crash reports
   - `Show All Tabs` (`⇧⌘\`) opens an in-window visual tab-grid overlay with
     search filtering, arrow-key navigation, dirty/kernel badges, tab close
     buttons and a `+` New Tab menu.
-- File > Close (⌘W) closes the active tab; closing the last one leaves the
-  app running and opens a new window on its folder, with New Notebook.
+- File > Close (⌘W) closes the active tab and returns to the most recently
+  active remaining tab; closing the last tab leaves the app running and opens
+  a new window on its folder, with New Notebook.
   Closing that window leaves the app with no window; click its Dock icon or
   choose File > New Tab for one. Ganymede uses its in-window tabs whatever
   System Settings > Desktop & Dock > "Prefer tabs when opening documents"
   says, and restores each window's ordered tabs, active tab and per-tab
   sidebar folders across relaunch (reopening terminal tabs as fresh shells on
   their saved target).
-- File > New Notebook (⌘N) makes a notebook in the window's folder, New
-  Tab (⌘T) opens another tab, New Window (⌥⌘N) a window of its own, and
-  Rename… renames the open notebook (saving it first; its kernel keeps
-  running).
+- File > New Notebook (⌘N) makes a notebook in the window's folder — reusing
+  an empty start-screen tab or opening a new tab when the current tab already
+  shows a notebook, data file, console, editor or terminal (and opening a new
+  window when none is open). New Tab (⌘T) opens another tab, New Window
+  (⌥⌘N) a window of its own, and Rename… renames the open notebook (saving it
+  first; its kernel keeps running).
 - Downloads from the page (links with a `download` attribute, files an
   output offers) ask where to save, starting in Downloads.
 - Quitting shuts every kernel down.

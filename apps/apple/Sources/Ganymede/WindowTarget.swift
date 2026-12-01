@@ -518,6 +518,22 @@ enum TabRequest: Equatable {
             return .console(folder: url.standardizedFileURL, id: session ?? id)
         }
     }
+
+    /// The window target for `place`: local places resolve under `root`; a
+    /// connected machine opens `.machineFile` on that machine (rejecting any
+    /// climbing path) and never opens a local DuckDB console tab.
+    func target(root: URL, place: Place, id: UUID = UUID()) -> WindowTarget? {
+        if place.isLocalPlace {
+            return target(root: root, id: id)
+        }
+        guard let machineID = place.machineID else { return nil }
+        switch self {
+        case .file(let path):
+            return WindowTarget.machine(machineID, path: path, isFolder: false)
+        case .duckdbConsole:
+            return nil
+        }
+    }
 }
 
 extension WindowTarget {

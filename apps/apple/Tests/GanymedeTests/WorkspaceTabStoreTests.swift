@@ -613,5 +613,278 @@ final class WorkspaceTabStoreTests: XCTestCase {
         WorkspaceTabs.unregisterController(controller, for: spy)
         controller.detachAll(from: spy)
     }
+
+    func testClosingActiveTabReturnsToMostRecentlyActiveTab() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let u1 = root.appendingPathComponent("Untitled.ipynb")
+        let u2 = root.appendingPathComponent("Untitled2.ipynb")
+        let u3 = root.appendingPathComponent("Untitled3.ipynb")
+
+        // Repeated Cmd-N tabs followed by Cmd-W step back through previous tabs.
+        let controller = WorkspaceTabController(target: .file(u1), root: root)
+        let id1 = controller.sessions[0].id
+        let id2 = controller.addPageTab(target: .file(u2), place: .thisDevice, machineName: nil)
+        let id3 = controller.addPageTab(target: .file(u3), place: .thisDevice, machineName: nil)
+        XCTAssertEqual(controller.selectedID, id3)
+
+        controller.closeTab(id3)
+        XCTAssertEqual(controller.selectedID, id2, "closing Untitled3 returns to Untitled2")
+
+        controller.closeTab(id2)
+        XCTAssertEqual(controller.selectedID, id1, "closing Untitled2 returns to Untitled")
+
+        // When a terminal sits to the right of document tabs, closing a new
+        // document tab returns to the previous notebook rather than jumping
+        // right into the terminal tab.
+        let termID = controller.addTerminalTab(target: .local(folder: root), sidebarRoot: root)
+        controller.select(id1)
+        let id2Again = controller.addPageTab(target: .file(u2), place: .thisDevice, machineName: nil)
+        XCTAssertEqual(controller.sessions.map(\.id), [id1, id2Again, termID])
+        XCTAssertEqual(controller.selectedID, id2Again)
+
+        controller.closeTab(id2Again)
+        XCTAssertEqual(controller.selectedID, id1, "returns to prior notebook, not adjacent terminal")
+
+        // Returning to a non-adjacent tab after opening a new tab from it.
+        let id3Again = controller.addPageTab(target: .file(u3), place: .thisDevice, machineName: nil)
+        controller.select(termID)
+        let id4 = controller.addPageTab(
+            target: .file(root.appendingPathComponent("Untitled4.ipynb")),
+            place: .thisDevice,
+            machineName: nil
+        )
+        controller.closeTab(id4)
+        XCTAssertEqual(controller.selectedID, termID, "returns to the tab active before opening the new tab")
+
+        // Closing a background tab drops it from history without shifting focus.
+        controller.closeTab(id3Again)
+        XCTAssertEqual(controller.selectedID, termID)
+
+        // Revisiting tabs deduplicates history so closing steps back in MRU order:
+        // A -> B -> C -> A -> B -> close B -> A -> close A -> C.
+        let a = root.appendingPathComponent("A.ipynb")
+        let b = root.appendingPathComponent("B.ipynb")
+        let c = root.appendingPathComponent("C.ipynb")
+        let mru = WorkspaceTabController(target: .file(a), root: root)
+        let idA = mru.sessions[0].id
+        let idB = mru.addPageTab(target: .file(b), place: .thisDevice, machineName: nil)
+        let idC = mru.addPageTab(target: .file(c), place: .thisDevice, machineName: nil)
+        mru.select(idA)
+        mru.select(idB)
+
+        mru.closeTab(idB)
+        XCTAssertEqual(mru.selectedID, idA, "closing B returns to most recently active A")
+        mru.closeTab(idA)
+        XCTAssertEqual(mru.selectedID, idC, "closing A steps back to C without duplicate B")
+    }
+
+    func testClosingActiveTabFallsBackToAdjacentWhenHistoryIsEmpty() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let a = root.appendingPathComponent("A.ipynb")
+        let b = root.appendingPathComponent("B.ipynb")
+        let c = root.appendingPathComponent("C.ipynb")
+
+        let controller = WorkspaceTabController(target: .file(a), root: root)
+        let restored = RestorableTabSet(
+            tabs: [
+                .page(target: .file(a), sidebarRoot: root.path),
+                .page(target: .file(b), sidebarRoot: root.path),
+                .page(target: .file(c), sidebarRoot: root.path),
+            ],
+            selectedIndex: 1
+        )
+        controller.restore(
+            from: restored,
+            placeResolver: { $0.place },
+            machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil },
+            fallbackRoot: root
+        )
+        let idA = controller.sessions[0].id
+        let idB = controller.sessions[1].id
+        let idC = controller.sessions[2].id
+        XCTAssertEqual(controller.selectedID, idB)
+
+        controller.closeTab(idB)
+        XCTAssertEqual(controller.selectedID, idC, "empty history falls back to right neighbor")
+        controller.closeTab(idC)
+        XCTAssertEqual(controller.selectedID, idA, "closing last tab in strip falls back to left neighbor")
+    }
+
+    func testActivePlaceResolvesPageEditorTerminalAndBackgroundServerSidebar() throws {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let machineID = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let machineUUID = try XCTUnwrap(UUID(uuidString: machineID))
+        let bgID = ThisMacServers.backgroundMountID
+        let bgSidebar = try XCTUnwrap(FolderEntry.machineURL(bgID, path: "Notebooks"))
+
+        let resolve: (WindowTarget) -> Place = { target in
+            if target.place.machineID == bgID {
+                return .thisMac(bgID)
+            }
+            return target.place
+        }
+
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        XCTAssertEqual(controller.activePlace(using: resolve), .thisDevice)
+
+        let machinePage = try XCTUnwrap(WindowTarget.machine(machineID, path: "/notes", isFolder: true))
+        _ = controller.addPageTab(target: machinePage, place: .machine(machineID), machineName: "mini")
+        XCTAssertEqual(controller.activePlace(using: resolve), .machine(machineID))
+
+        _ = controller.addEditorTab(
+            request: EditorRequest(path: "/Users/tester/Notebooks/readme.md", machine: nil),
+            machineName: nil,
+            sidebarRoot: root
+        )
+        XCTAssertEqual(controller.activePlace(using: resolve), .thisDevice)
+
+        _ = controller.addEditorTab(
+            request: EditorRequest(path: "notes/readme.md", machine: machineID),
+            machineName: "mini",
+            sidebarRoot: root
+        )
+        XCTAssertEqual(
+            controller.activePlace(using: resolve),
+            .machine(machineID),
+            "machine editor resolves its machine place even with a local sidebarRoot"
+        )
+
+        _ = controller.addEditorTab(
+            request: EditorRequest(path: "/Users/tester/Notebooks/bg.md", machine: nil),
+            machineName: nil,
+            sidebarRoot: bgSidebar
+        )
+        XCTAssertEqual(
+            controller.activePlace(using: resolve),
+            .thisMac(bgID),
+            "local editor with background-server sidebarRoot resolves .thisMac"
+        )
+
+        _ = controller.addTerminalTab(target: .local(folder: root), sidebarRoot: root)
+        XCTAssertEqual(controller.activePlace(using: resolve), .thisDevice)
+
+        _ = controller.addTerminalTab(
+            target: .server(machineUUID, folder: "notes"),
+            sidebarRoot: root
+        )
+        XCTAssertEqual(
+            controller.activePlace(using: resolve),
+            .machine(machineID),
+            "remote server terminal resolves its machine place even with a local sidebarRoot"
+        )
+
+        _ = controller.addTerminalTab(target: .local(folder: root), sidebarRoot: bgSidebar)
+        XCTAssertEqual(controller.activePlace(using: resolve), .thisMac(bgID))
+    }
+
+    func testResolveNewNotebookDestinationHandlesRoutingMismatchAndNilFolder() throws {
+        let defaultRoot = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let proj = defaultRoot.appendingPathComponent("proj", isDirectory: true)
+        let machineID = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let bgID = ThisMacServers.backgroundMountID
+
+        let resolvePlace: (WindowTarget) -> Place = { target in
+            if target.place.machineID == bgID { return .thisMac(bgID) }
+            return target.place
+        }
+        let noRoute: (WindowTarget) -> WindowTarget = { $0 }
+        let routeToBackground: (WindowTarget) -> WindowTarget = { target in
+            if case .folder(let url) = target,
+               let rel = NotebookActions.apiPath(for: url, root: defaultRoot),
+               let routed = WindowTarget.machine(bgID, path: rel, isFolder: true) {
+                return routed
+            }
+            return target
+        }
+
+        // 1. Local terminal tab rerouted onto the background server replaces
+        //    the caller's `/`-relative serverFolder with the background server's
+        //    root-relative path.
+        let rerouteController = WorkspaceTabController(target: .folder(defaultRoot), root: defaultRoot)
+        _ = rerouteController.addTerminalTab(target: .local(folder: proj), sidebarRoot: proj)
+        let rerouted = rerouteController.resolveNewNotebookDestination(
+            requestedFolder: "Users/tester/Notebooks/proj",
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { _ in nil },
+            routeLocal: routeToBackground
+        )
+        XCTAssertEqual(rerouted.target, .machineFolder(machine: bgID, path: "/proj"))
+        XCTAssertEqual(rerouted.serverFolder, "proj")
+
+        // 2. Local terminal tab without rerouting preserves an explicit
+        //    same-place requestedFolder.
+        let explicit = rerouteController.resolveNewNotebookDestination(
+            requestedFolder: "Users/tester/Notebooks/custom",
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { _ in nil },
+            routeLocal: noRoute
+        )
+        XCTAssertEqual(explicit.target, .folder(proj))
+        XCTAssertEqual(explicit.serverFolder, "Users/tester/Notebooks/custom")
+
+        // 3. Machine editor with a mismatched local sidebarRoot ignores the
+        //    mismatched path and falls back to the machine's start folder.
+        let mismatchController = WorkspaceTabController(target: .folder(defaultRoot), root: defaultRoot)
+        _ = mismatchController.addEditorTab(
+            request: EditorRequest(path: "notes/readme.md", machine: machineID),
+            machineName: "mini",
+            sidebarRoot: defaultRoot
+        )
+        let mismatched = mismatchController.resolveNewNotebookDestination(
+            requestedFolder: "Users/tester/Notebooks",
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { $0 == .machine(machineID) ? "notes" : nil },
+            routeLocal: noRoute
+        )
+        XCTAssertEqual(mismatched.target, .machineFolder(machine: machineID, path: "/notes"))
+        XCTAssertEqual(mismatched.serverFolder, "notes")
+
+        // 4. Non-workspace window (e.g. Settings) passes nil requestedFolder;
+        //    a connected-machine host derives the folder from its own sidebarRoot.
+        let machineTarget = try XCTUnwrap(WindowTarget.machine(machineID, path: "/notes/sub", isFolder: true))
+        let machineController = WorkspaceTabController(target: machineTarget, root: defaultRoot)
+        let fromSettings = machineController.resolveNewNotebookDestination(
+            requestedFolder: nil,
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { $0 == .machine(machineID) ? "notes" : nil },
+            routeLocal: noRoute
+        )
+        XCTAssertEqual(fromSettings.target, .machineFolder(machine: machineID, path: "/notes"))
+        XCTAssertEqual(fromSettings.serverFolder, "notes/sub")
+
+        // 5. Local editor tab with a subdirectory sidebarRoot (distinct from
+        //    defaultRoot) uses activeEditor?.sidebarRoot both when kept local
+        //    and when rerouted onto the background server.
+        let editorController = WorkspaceTabController(target: .folder(defaultRoot), root: defaultRoot)
+        _ = editorController.addEditorTab(
+            request: EditorRequest(path: proj.appendingPathComponent("notes.md").path, machine: nil),
+            machineName: nil,
+            sidebarRoot: proj
+        )
+        let editorLocal = editorController.resolveNewNotebookDestination(
+            requestedFolder: nil,
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { _ in nil },
+            routeLocal: noRoute
+        )
+        XCTAssertEqual(editorLocal.target, .folder(proj))
+        XCTAssertEqual(editorLocal.serverFolder, "Users/tester/Notebooks/proj")
+
+        let editorRerouted = editorController.resolveNewNotebookDestination(
+            requestedFolder: nil,
+            defaultRoot: defaultRoot,
+            placeResolver: resolvePlace,
+            startFolder: { _ in nil },
+            routeLocal: routeToBackground
+        )
+        XCTAssertEqual(editorRerouted.target, .machineFolder(machine: bgID, path: "/proj"))
+        XCTAssertEqual(editorRerouted.serverFolder, "proj")
+    }
 }
 #endif

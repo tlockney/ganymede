@@ -382,11 +382,18 @@ struct ContentView: View {
                 target = activePage.target
             }
         } else if let request {
+            let isFirstAppear = !didRestoreTabs
             WorkspaceTabs.take(request)
             didRestoreTabs = true
-            if let initialTab = tabController.sessions.first?.pageTab, target == nil {
-                target = request.target
-                initialTab.target = request.target
+            if let initialTab = tabController.sessions.first?.pageTab {
+                let resolved = request.resolvedAppearance(loaded: initialTab.loaded)
+                if target == nil {
+                    target = resolved.target
+                    initialTab.target = resolved.target
+                }
+                if isFirstAppear, let folder = resolved.newNotebookFolder {
+                    initialTab.page.run("new-notebook", arg: folder)
+                }
             }
         } else if !didRestoreTabs {
             UITestHarness.markInitialOpenConsumed()
@@ -1193,18 +1200,7 @@ struct ContentView: View {
     private var restorableSnapshot: String { tabController.restorableTabSet.encoded() }
 
     private var activePlace: Place {
-        if let activePage {
-            return activePage.place(using: { model.place(for: $0) })
-        }
-        if let machine = activeEditor?.request.machine,
-           let target = WindowTarget.machine(machine, path: "/", isFolder: true) {
-            return model.place(for: target)
-        }
-        if case .server(let id, _) = activeTerminal?.target,
-           let target = WindowTarget.machine(id.uuidString, path: "/", isFolder: true) {
-            return model.place(for: target)
-        }
-        return .thisDevice
+        tabController.activePlace(using: { model.place(for: $0) })
     }
 
     private var activeSidebarRoot: URL {
@@ -1633,16 +1629,13 @@ struct ContentView: View {
     }
 
     /// The page asks for a tab (`openTab`): a notebook or data file, or a
-    /// new DuckDB console. Local windows resolve paths against their active
-    /// root (embedded `/` or the background server's `root_dir`, #954).
-    private func openTab(_ request: TabRequest) {
-        let next: WindowTarget
-        if activePlace.isLocalPlace {
-            let base = request.target(root: model.pageRoot(for: activePlace).url)
-            next = model.routeLocalTarget(base)
-        } else {
-            next = request.target(root: model.serverRootFolder)
-        }
+    /// new DuckDB console. Local places resolve paths against their active
+    /// root (embedded `/` or the background server's `root_dir`, #954); a
+    /// connected machine opens its own `.machineFile` target.
+    private func openTab(_ request: TabRequest, in place: Place) {
+        let root = place.isLocalPlace ? model.pageRoot(for: place).url : model.serverRootFolder
+        guard let base = request.target(root: root, place: place) else { return }
+        let next = place.isLocalPlace ? model.routeLocalTarget(base) : base
         WorkspaceTabs.openOrFocusTab(next, preferredWindow: tabController.hostWindow) {
             openWindow(value: $0)
         }

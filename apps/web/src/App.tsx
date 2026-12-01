@@ -690,7 +690,13 @@ export function App() {
     async (dir: string): Promise<boolean> => {
       if (!backend) return false;
       const targetDir = dir || (pickWritableMount(mountsState.current.mounts) ?? '');
-      return guardClose(async () => {
+      // On apps with tabs (`openTab`), open a new notebook in its own tab
+      // whenever this tab already shows a notebook, data file, or console; only
+      // an empty start-screen tab is reused in place.
+      const opensInNewTab = () =>
+        canOpenTabs() &&
+        (consoleTab || !!openPathRef.current || duckFolderRef.current !== undefined);
+      const createAndOpen = async (): Promise<boolean> => {
         if (backendRef.current !== backend) return false;
         setNewError(undefined);
         const { services } = backend;
@@ -726,11 +732,23 @@ export function App() {
         } catch (e) {
           console.warn(`Couldn’t set the kernel of ${model.path}:`, e);
         }
-        revealPath(model.path);
+        if (backendRef.current !== backend) return false;
+        if (opensInNewTab()) {
+          openTab({ path: model.path });
+        } else {
+          // Claim the empty tab synchronously so a second rapid Cmd-N before
+          // React commits opens a new tab instead of replacing this one.
+          openPathRef.current = model.path;
+          revealPath(model.path);
+        }
         return true;
-      });
+      };
+      // Opening in a new tab leaves the open notebook untouched, so don't
+      // force-save or prompt to close it first.
+      if (opensInNewTab()) return createAndOpen();
+      return guardClose(createAndOpen);
     },
-    [backend, guardClose, revealPath],
+    [backend, consoleTab, guardClose, revealPath],
   );
 
   const resolveMountsFor = useCallback(

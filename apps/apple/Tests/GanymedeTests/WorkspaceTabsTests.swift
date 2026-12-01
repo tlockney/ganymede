@@ -77,8 +77,58 @@ final class WorkspaceTabsTests: XCTestCase {
         let request = WorkspaceTabs.pending
         XCTAssertEqual(request?.target, .folder(folder))
         XCTAssertEqual(request?.alone, true)
+        XCTAssertNil(request?.newNotebookFolder)
         WorkspaceTabs.take(request!)
         XCTAssertNil(WorkspaceTabs.pending, "taken by the window it opened")
+    }
+
+    func testNewNotebookWindowRequestCarriesServerFolder() {
+        var opened: [String] = []
+        let folder = URL(fileURLWithPath: "/tmp/moons")
+        WorkspaceTabs.open(target: .folder(folder), alone: true, newNotebookFolder: "tmp/moons") {
+            opened.append($0)
+        }
+        XCTAssertEqual(opened, [WorkspaceTabs.sceneID])
+        let request = WorkspaceTabs.pending
+        XCTAssertEqual(request?.target, .folder(folder))
+        XCTAssertEqual(request?.alone, true)
+        XCTAssertEqual(request?.newNotebookFolder, "tmp/moons")
+        WorkspaceTabs.take(request!)
+        XCTAssertNil(WorkspaceTabs.pending)
+    }
+
+    func testRequestResolvedAppearanceAlignsReroutedTargetAndFolder() throws {
+        let localFolder = URL(fileURLWithPath: "/Users/tester/Notebooks/proj", isDirectory: true)
+        let reroutedTarget = try XCTUnwrap(
+            WindowTarget.machine(ThisMacServers.backgroundMountID, path: "/proj", isFolder: true)
+        )
+
+        // When ContentView.init reroutes target onto the background server,
+        // resolvedAppearance aligns both target and newNotebookFolder.
+        let reroutedRequest = WorkspaceTabs.Request(
+            target: .folder(localFolder),
+            alone: true,
+            newNotebookFolder: "Users/tester/Notebooks/proj"
+        )
+        let rerouted = reroutedRequest.resolvedAppearance(loaded: reroutedTarget)
+        XCTAssertEqual(rerouted.target, reroutedTarget)
+        XCTAssertEqual(rerouted.newNotebookFolder, "proj")
+
+        // When loaded matches target, the explicit newNotebookFolder is preserved.
+        let steadyRequest = WorkspaceTabs.Request(
+            target: .folder(localFolder),
+            alone: true,
+            newNotebookFolder: "Users/tester/Notebooks/proj/sub"
+        )
+        let steady = steadyRequest.resolvedAppearance(loaded: .folder(localFolder))
+        XCTAssertEqual(steady.target, .folder(localFolder))
+        XCTAssertEqual(steady.newNotebookFolder, "Users/tester/Notebooks/proj/sub")
+
+        // Normal window requests without newNotebookFolder keep nil folder even if rerouted.
+        let plainRequest = WorkspaceTabs.Request(target: .folder(localFolder), alone: true)
+        let plain = plainRequest.resolvedAppearance(loaded: reroutedTarget)
+        XCTAssertEqual(plain.target, reroutedTarget)
+        XCTAssertNil(plain.newNotebookFolder)
     }
 
     func testNewTabRoutesIntoRegisteredFrontHostWindow() {
@@ -108,6 +158,50 @@ final class WorkspaceTabsTests: XCTestCase {
         WorkspaceTabs.open(target: .folder(folder), alone: false) { openedWindows.append($0) }
         XCTAssertEqual(openedTabs, [.folder(folder)])
         XCTAssertTrue(openedWindows.isEmpty)
+    }
+
+    func testNewNotebookOpenRoutesIntoRegisteredFrontHostWindowWhenNotAlone() {
+        let host = window()
+        let folder = URL(fileURLWithPath: "/tmp/moons")
+        var openedTabs: [WindowTarget] = []
+        var newNotebookFolders: [String?] = []
+        var openedWindows: [String] = []
+        WorkspaceTabs.registerCustomTabHost(
+            for: host,
+            actions: WorkspaceTabs.CustomTabActions(
+                closeActiveTab: { false },
+                openNewTab: { target in
+                    openedTabs.append(target)
+                    return true
+                },
+                selectNextTab: {},
+                selectPreviousTab: {},
+                newNotebook: { serverFolder in
+                    newNotebookFolders.append(serverFolder)
+                    return true
+                }
+            )
+        )
+        let controller = WorkspaceTabController(target: .folder(folder), root: folder)
+        WorkspaceTabs.registerController(controller, for: host)
+        defer {
+            WorkspaceTabs.unregisterCustomTabHost(for: host)
+            WorkspaceTabs.unregisterController(controller, for: host)
+        }
+
+        WorkspaceTabs.open(target: .folder(folder), alone: false, newNotebookFolder: "tmp/moons") {
+            openedWindows.append($0)
+        }
+        XCTAssertEqual(newNotebookFolders, ["tmp/moons"])
+        XCTAssertTrue(openedTabs.isEmpty)
+        XCTAssertTrue(openedWindows.isEmpty)
+
+        // Passing nil folder (e.g. from a non-workspace window like Settings)
+        // forwards nil to the front host so it resolves its own active folder.
+        var fellBack = false
+        WorkspaceTabs.newNotebook(in: nil) { fellBack = true }
+        XCTAssertEqual(newNotebookFolders, ["tmp/moons", nil])
+        XCTAssertFalse(fellBack)
     }
 
     func testAnUntakenRequestLapses() {
