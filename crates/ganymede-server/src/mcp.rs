@@ -20,7 +20,8 @@
 //! is given instead. Images are sent as image content only with
 //! `--images`.
 //!
-//! Cells an agent writes carry `metadata.ganymede.agent = {"by", "mode",
+//! Notebooks created with `notebook_open` carry `metadata.ganymede.journal =
+//! true`. Cells an agent writes carry `metadata.ganymede.agent = {"by", "mode",
 //! "at"}`: `by` is the client's name, `mode` is `executed` (ran in the
 //! kernel), `recorded` (a step that ran elsewhere) or `note`. Scratch runs
 //! (`cell_run` with `record: false`) run in the kernel, sharing its state,
@@ -2876,10 +2877,13 @@ impl Notebooks {
             .kernelspecs()
             .map_err(|e| err(e.message))?;
         let name = kernel.unwrap_or(&specs.default);
-        let mut metadata = json!({});
+        let mut metadata = json!({"ganymede": {"journal": true}});
         if let Some(spec) = specs.kernelspecs.get(name) {
-            metadata = json!({"kernelspec": {"display_name": spec.spec.display_name,
-                "language": spec.spec.language, "name": name}});
+            metadata["kernelspec"] = json!({
+                "display_name": spec.spec.display_name,
+                "language": spec.spec.language,
+                "name": name,
+            });
         } else if kernel.is_some() {
             return Err(err(format!("no kernel named {name}")));
         }
