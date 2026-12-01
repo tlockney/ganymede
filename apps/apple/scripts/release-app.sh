@@ -125,6 +125,15 @@ for helper in "$sparkle"/Versions/B/XPCServices/*.xpc "$sparkle/Versions/B/Autou
   if [[ -e "$helper" ]]; then sign "$helper"; fi
 done
 sign "$sparkle"
+# The persistent menu bar helper app (#1092): signed innermost with this
+# identity, hardened runtime, timestamp, and its entitlements before sealing
+# the enclosing app.
+menubar_app="$app/Contents/Helpers/GanymedeMenuBar.app"
+[[ -d "$menubar_app" ]] || {
+  echo "::error::Contents/Helpers/GanymedeMenuBar.app is not in the app" >&2
+  exit 1
+}
+sign "$menubar_app"
 # The bundled command line tool (#686), when bootstrap.sh had one: signed
 # with this identity, a stable identifier (#912) and the timestamp, before
 # the app seals it in.

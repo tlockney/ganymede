@@ -756,23 +756,58 @@ naming the reason.
 
 ### Menu bar
 
-The Mac app puts a Ganymede item in the system menu bar so you can check on
-the server and open or quit the app even when no window is open:
+> [!NOTE]
+> **Unreleased.** The standalone persistent menu bar helper
+> (`GanymedeMenuBar.app`), status-badge icon, Start/Restart/Stop Server
+> controls, **Other Servers** subtrees, **Quit Menu Bar**, and Settings ›
+> General › **Show Ganymede in the menu bar** toggle are available only from a
+> build of `main` (HEAD); the latest release shows an in-app menu bar item only
+> while `Ganymede.app` is open.
 
-- **Open Window** brings an open Ganymede window to the front, or opens a
-  new one on your default folder when none is open.
-- **Settings…** opens the Settings window.
-- **Server** reports whether the background LaunchAgent or the embedded
-  server is running, along with MCP mode and Tailnet sharing status.
-- **Running Kernels** lists active kernels (notebook, kernel name and
-  execution state) from the running server, refreshed automatically. Each
-  kernel's submenu offers **Interrupt**, **Restart**, and **Shut Down**,
-  refreshing immediately and showing any error inline.
+Ganymede ships a dedicated, lightweight menu bar helper app
+(`GanymedeMenuBar.app`, `LSUIElement = true`) bundled inside `Ganymede.app`
+at `Contents/Helpers/GanymedeMenuBar.app` and managed by `launchd` via
+`SMAppService` (`com.ganymede-server.Ganymede.menubar`,
+`LimitLoadToSessionType: Aqua`, `RunAtLoad`, `KeepAlive`). Because it runs outside `Ganymede.app`, it
+starts at login and stays in the menu bar after you quit `Ganymede.app` (`⌘Q`)
+with no Dock icon. On first launch of a build that bundles it, `Ganymede.app`
+registers the helper automatically and replaces any outdated running helper
+after an app update; Settings › General › **Show Ganymede in the menu bar** and
+**Quit Menu Bar** stay synchronized.
+
+The menu bar icon shows a status badge (with distinct shapes when
+Differentiate Without Color is enabled and full VoiceOver status values): a
+green dot when the background server is running idle, an accent dot when any
+kernel is busy, an amber triangle when approval is needed or an error occurred,
+a hollow ring when the background server is stopped while other local Ganymede
+servers are active, and a plain outline icon when all servers are stopped.
+
+- **Open Ganymede** brings an open Ganymede window to the front, opens a new
+  window when none is visible, or launches `Ganymede.app`.
+- **Settings…** opens Ganymede's Settings window (`ganymede://settings`).
+- **Background Server** reports status and provides **Start Server**,
+  **Restart Server**, **Stop Server** (prompting for confirmation whenever one
+  or more kernels are running on it), **Open Login Items…** (when approval is
+  needed), **View Server Log**, and MCP/Tailnet summary lines.
+- **Running Kernels** lists active non-in-app OS kernels on the primary
+  background server (excluding in-app WebView kernels such as `cdp-browser` and
+  Pyodide `python`), refreshed automatically and on menu open. Each kernel's
+  submenu offers **Open Notebook** (`ganymede://open?path=...`), **Interrupt**,
+  **Restart**, and **Shut Down**.
 - **Recent Executions** lists recent cell runs (`GET /api/executions`:
-  notebook, status, actor when known, and duration) from Ganymede servers
-  that expose execution history; servers without `/api/executions` omit
-  this section.
-- **Quit Ganymede** quits the app.
+  notebook, status, actor when known, and duration) from Ganymede servers that
+  expose execution history; servers without `/api/executions` omit this
+  section.
+- **Other Servers (N)** (hidden when empty) lists every other live local
+  Ganymede server discovered in `~/Library/Jupyter/runtime/` (for example,
+  manual CLI `ganymede serve`, Homebrew/`cargo` installs, or version-mismatched
+  bundled helpers) with its folder, port, version badge, per-kernel submenu,
+  **Open in Browser**, and **Stop Server** (`SIGTERM` after socket-ownership
+  re-verification, prompting when kernels are running).
+- **Quit Ganymede** (shown only while `Ganymede.app` is running) quits the main
+  app cleanly while leaving the menu bar helper and background server running.
+- **Quit Menu Bar** unregisters `com.ganymede-server.Ganymede.menubar` cleanly
+  (leaving the background server running) and updates Settings › General.
 
 ### Agents over MCP
 

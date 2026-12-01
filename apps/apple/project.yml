@@ -108,9 +108,14 @@ targets:
         buildPhase: resources
       # The app icon, in macOS's grid (#281; scripts/mac-icon.py).
       - path: Resources/macOS
-      # The LaunchAgent plist registered by Settings › General (#912),
+      # The LaunchAgent plists registered by Settings › General (#912, #1092),
       # copied into Contents/Library/LaunchAgents.
       - path: LaunchAgents/com.ganymede-server.Ganymede.server.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
+      - path: LaunchAgents/com.ganymede-server.Ganymede.menubar.plist
         buildPhase:
           copyFiles:
             destination: wrapper
@@ -133,6 +138,13 @@ targets:
       - package: TreeSitterTOML
       - package: TreeSitterTypeScript
       - package: TreeSitterYAML
+      # Persistent menu bar helper app (#1092), embedded in Contents/Helpers.
+      - target: GanymedeMenuBar
+        embed: true
+        codeSign: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
       # Quick Look preview and Finder thumbnails for notebooks (#135),
       # embedded in Contents/PlugIns.
       - target: GanymedeQuickLook
@@ -271,6 +283,52 @@ targets:
         SPARKLE_FEED_URL: ''
         SPARKLE_MAIN_FEED_URL: ''
         SPARKLE_PUBLIC_ED_KEY: ''
+  # Standalone persistent menu bar helper app (#1089, #1092): LSUIElement = true,
+  # managed by launchd via com.ganymede-server.Ganymede.menubar.plist. Zero
+  # third-party packages and no GanymedeFFI, WebKit, SwiftUI, SwiftTerm,
+  # Sparkle, Sentry, or TreeSitter dependencies.
+  GanymedeMenuBar:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/MenuBar
+      - path: Sources/Ganymede/ServerEndpoint.swift
+      - path: Sources/Ganymede/ThisMacTypes.swift
+      - path: Sources/Ganymede/AppMCP.swift
+      - path: Sources/Ganymede/AppTailnet.swift
+      - path: Sources/Ganymede/CommandLineTool.swift
+      - path: Sources/Ganymede/BackgroundServer.swift
+      - path: Sources/Ganymede/ServiceControl.swift
+      - path: Sources/Ganymede/ThisMacVerifier.swift
+      - path: Sources/Ganymede/MenuBarDiscovery.swift
+      - path: Sources/Ganymede/MenuBar.swift
+      - path: Sources/Ganymede/MenuBarTree.swift
+    info:
+      path: build/Info-MenuBar.plist
+      properties:
+        CFBundleDisplayName: Ganymede Menu Bar
+        GanymedeAppGroup: $(TeamIdentifierPrefix)com.ganymede-server.Ganymede
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSHumanReadableCopyright: MIT License
+        ITSAppUsesNonExemptEncryption: false
+        LSUIElement: true
+        NSSupportsAutomaticTermination: false
+        NSSupportsSuddenTermination: false
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: build/GanymedeMenuBar.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+        com.apple.security.application-groups:
+          - $(TeamIdentifierPrefix)com.ganymede-server.Ganymede
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede.MenuBar
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GANYMEDE_MENUBAR
   # Quick Look's preview of a notebook (#135): ganymede-ui's notebook view
   # from `npm run build:quicklook`, read-only, no server or kernel.
   GanymedeQuickLook:
@@ -660,15 +718,20 @@ targets:
       - path: Sources/Ganymede/StatusBarState.swift
       - path: Sources/Ganymede/UITestHarness.swift
       # Places: connected machines (#701).
+      - path: Sources/Ganymede/ServerEndpoint.swift
+      - path: Sources/Ganymede/ThisMacTypes.swift
       - path: Sources/Ganymede/Place.swift
       - path: Sources/Ganymede/PlaceReachability.swift
       # What checks a server is this Mac's own (#883), and the lifecycle of
       # those checks; plus the optional LaunchAgent background server (#912)
-      # and Mac menu bar extra (#924).
+      # and persistent Mac menu bar helper (#924, #1091, #1092).
       - path: Sources/Ganymede/BackgroundServer.swift
       - path: Sources/Ganymede/BackgroundServerRouting.swift
+      - path: Sources/Ganymede/ServiceControl.swift
+      - path: Sources/Ganymede/MenuBarAgent.swift
       - path: Sources/Ganymede/MenuBar.swift
       - path: Sources/Ganymede/MenuBarDiscovery.swift
+      - path: Sources/Ganymede/MenuBarTree.swift
       - path: Sources/Ganymede/KernelProviderClient.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift
       - path: Sources/Ganymede/ThisMacChecks.swift
@@ -800,15 +863,20 @@ targets:
       - path: Sources/Ganymede/HeaderStatus.swift
       - path: Sources/Ganymede/StatusBarState.swift
       - path: Sources/Ganymede/UITestHarness.swift
+      - path: Sources/Ganymede/ServerEndpoint.swift
+      - path: Sources/Ganymede/ThisMacTypes.swift
       - path: Sources/Ganymede/Place.swift
       - path: Sources/Ganymede/PlaceReachability.swift
       # What checks a server is this Mac's own (#883), and the lifecycle of
       # those checks; plus the optional LaunchAgent background server (#912)
-      # and Mac menu bar extra (#924).
+      # and persistent Mac menu bar helper (#924, #1091, #1092).
       - path: Sources/Ganymede/BackgroundServer.swift
       - path: Sources/Ganymede/BackgroundServerRouting.swift
+      - path: Sources/Ganymede/ServiceControl.swift
+      - path: Sources/Ganymede/MenuBarAgent.swift
       - path: Sources/Ganymede/MenuBar.swift
       - path: Sources/Ganymede/MenuBarDiscovery.swift
+      - path: Sources/Ganymede/MenuBarTree.swift
       - path: Sources/Ganymede/KernelProviderClient.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift
       - path: Sources/Ganymede/ThisMacChecks.swift
@@ -946,6 +1014,10 @@ schemes:
         GanymedeTests: [test]
     test:
       targets: [GanymedeTests]
+  GanymedeMenuBar:
+    build:
+      targets:
+        GanymedeMenuBar: all
   Ganymede-iOS:
     build:
       targets:

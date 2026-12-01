@@ -300,6 +300,30 @@ enum SharedConfig {
         }
     }
 
+    /// Read-only view of `ganymede.toml` settings without performing migration
+    /// writes (#1092). Used by headless `Ganymede --service-control status` so
+    /// the standalone menu bar helper reads the migrated MCP mode without
+    /// linking `GanymedeFFI` or mutating config files on status queries.
+    static func readOnlySettings(
+        defaults: UserDefaults = .standard,
+        store: any GanymedeConfigStore = SystemGanymedeConfigStore()
+    ) -> Settings {
+        do {
+            let file = try store.read()
+            var loaded = settings(from: file)
+            if !defaults.bool(forKey: migratedKey) {
+                applyUnmigratedFallbacks(to: &loaded, file: file, defaults: defaults)
+            }
+            return loaded
+        } catch {
+            var fallback = Settings()
+            if !defaults.bool(forKey: migratedKey) {
+                applyUnmigratedFallbacks(to: &fallback, file: [:], defaults: defaults)
+            }
+            return fallback
+        }
+    }
+
     private static func applyUnmigratedFallbacks(
         to result: inout Settings,
         file: [String: Any],

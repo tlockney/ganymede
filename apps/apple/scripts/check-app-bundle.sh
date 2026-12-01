@@ -118,4 +118,35 @@ fi
 [[ "$(plist "$agent" RunAtLoad)" == true ]] || fail "LaunchAgent RunAtLoad is not true"
 [[ "$(plist "$agent" KeepAlive)" == true ]] || fail "LaunchAgent KeepAlive is not true"
 [[ "$(plist "$agent" ProcessType)" == Interactive ]] || fail "LaunchAgent ProcessType is not Interactive"
+
+# The persistent menu bar helper app and its LaunchAgent plist (#1092).
+menubar_app=$app/Contents/Helpers/GanymedeMenuBar.app
+[[ -d "$menubar_app" ]] || fail "Contents/Helpers/GanymedeMenuBar.app is missing"
+[[ -x "$menubar_app/Contents/MacOS/GanymedeMenuBar" ]] ||
+  fail "Contents/Helpers/GanymedeMenuBar.app/Contents/MacOS/GanymedeMenuBar isn't executable"
+menubar_info=$menubar_app/Contents/Info.plist
+[[ "$(plist "$menubar_info" CFBundleIdentifier)" == com.ganymede-server.Ganymede.MenuBar ]] ||
+  fail "GanymedeMenuBar CFBundleIdentifier is not com.ganymede-server.Ganymede.MenuBar"
+[[ "$(plist "$menubar_info" LSUIElement)" == true ]] ||
+  fail "GanymedeMenuBar LSUIElement is not true"
+[[ "$(plist "$menubar_info" NSSupportsAutomaticTermination)" == false ]] ||
+  fail "GanymedeMenuBar NSSupportsAutomaticTermination is not false"
+[[ "$(plist "$menubar_info" NSSupportsSuddenTermination)" == false ]] ||
+  fail "GanymedeMenuBar NSSupportsSuddenTermination is not false"
+
+menubar_agent=$app/Contents/Library/LaunchAgents/com.ganymede-server.Ganymede.menubar.plist
+[[ -f "$menubar_agent" ]] || fail "Contents/Library/LaunchAgents/com.ganymede-server.Ganymede.menubar.plist is missing"
+plutil -lint "$menubar_agent" > /dev/null || fail "Menu bar LaunchAgent plist is not valid"
+[[ "$(plist "$menubar_agent" Label)" == com.ganymede-server.Ganymede.menubar ]] ||
+  fail "Menu bar LaunchAgent Label is not com.ganymede-server.Ganymede.menubar"
+[[ "$(plist "$menubar_agent" BundleProgram)" == Contents/Helpers/GanymedeMenuBar.app/Contents/MacOS/GanymedeMenuBar ]] ||
+  fail "Menu bar LaunchAgent BundleProgram is not Contents/Helpers/GanymedeMenuBar.app/Contents/MacOS/GanymedeMenuBar"
+[[ "$(plist "$menubar_agent" RunAtLoad)" == true ]] ||
+  fail "Menu bar LaunchAgent RunAtLoad is not true"
+[[ "$(plist "$menubar_agent" KeepAlive)" == true ]] ||
+  fail "Menu bar LaunchAgent KeepAlive is not true"
+[[ "$(plist "$menubar_agent" LimitLoadToSessionType)" == Aqua ]] ||
+  fail "Menu bar LaunchAgent LimitLoadToSessionType is not Aqua"
+[[ "$(plist "$menubar_agent" ProcessType)" == Interactive ]] ||
+  fail "Menu bar LaunchAgent ProcessType is not Interactive"
 echo "app bundle checks passed: $app"

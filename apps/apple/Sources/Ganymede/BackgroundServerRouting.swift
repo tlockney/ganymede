@@ -39,16 +39,7 @@ enum BackgroundServerRouting {
         from verified: [ThisMacServer],
         preferredRoot: URL? = nil
     ) -> ThisMacServer? {
-        guard !verified.isEmpty else { return nil }
-        if let preferredRoot {
-            let covering = verified.filter {
-                NotebookActions.apiPath(for: preferredRoot, root: $0.root) != nil
-            }
-            if let best = covering.max(by: { $0.root.standardizedFileURL.path.count < $1.root.standardizedFileURL.path.count }) {
-                return best
-            }
-        }
-        return verified.min(by: { $0.root.standardizedFileURL.path.count < $1.root.standardizedFileURL.path.count })
+        BackgroundServer.selectPrimaryServer(from: verified, preferredRoot: preferredRoot)
     }
 
     /// Decides how to open `target` given the background LaunchAgent status,
@@ -175,7 +166,7 @@ enum BackgroundServerRouting {
     /// `ganymede.toml` and the embedded server does not run its own tailnet
     /// listener alongside it.
     static func backgroundOwnsTailnet(_ status: SMAppService.Status) -> Bool {
-        status == .enabled
+        BackgroundServer.backgroundOwnsTailnet(status)
     }
 
     /// The Tailscale allow list the embedded server should apply (#954):

@@ -464,7 +464,7 @@ struct MenuBarServerDiscovery: Sendable {
                     version: $0.version, role: $0.role
                 )
             }
-            guard let chosen = BackgroundServerRouting.selectPrimaryServer(
+            guard let chosen = BackgroundServer.selectPrimaryServer(
                 from: models, preferredRoot: preferredRoot
             ) else { return nil }
             return ServerKey(pid: chosen.pid, url: chosen.url)

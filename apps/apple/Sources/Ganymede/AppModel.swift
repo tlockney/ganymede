@@ -85,9 +85,10 @@ final class AppModel {
     }
     #if os(macOS)
     @ObservationIgnored private let thisMacChecks = ThisMacChecks()
-    /// Drives the Mac menu bar extra (#924): background server status and
-    /// running kernels.
-    let menuBar = MenuBarController()
+    @ObservationIgnored private let backgroundServerService: any BackgroundServerService =
+        DisabledBackgroundServerService.defaultService()
+    /// Controls the persistent `GanymedeMenuBar.app` LaunchAgent (#1092).
+    let menuBarAgent: MenuBarAgentController
     /// Registers the in-app kernels (`AppKernels`) with any verified
     /// background server that advertises `kernel_providers_socket` (#941, #292).
     @ObservationIgnored private let kernelProviders = KernelProviderManager()
@@ -100,27 +101,11 @@ final class AppModel {
         backgroundServerStatus == .enabled ? thisMacChecks.backgroundServer : nil
     }
     /// The current LaunchAgent registration status (#954).
-    var backgroundServerStatus: SMAppService.Status { menuBar.backgroundStatus }
+    private(set) var backgroundServerStatus: SMAppService.Status = .notRegistered
     /// Whether the background server LaunchAgent is enabled and owns tailnet
     /// sharing for this Mac (#954).
     var backgroundOwnsTailnet: Bool {
         BackgroundServerRouting.backgroundOwnsTailnet(backgroundServerStatus)
-    }
-    /// The active local server endpoints (embedded server plus any verified
-    /// background server) for the menu bar's running-kernels list (#924).
-    var activeKernelEndpoints: [ServerEndpoint] {
-        var result: [ServerEndpoint] = []
-        var seen: Set<URL> = []
-        if let local = localServer, seen.insert(local.base).inserted {
-            result.append(local)
-        }
-        for server in verifiedBackgroundServers {
-            let endpoint = ServerEndpoint(base: server.url, token: server.token)
-            if seen.insert(endpoint.base).inserted {
-                result.append(endpoint)
-            }
-        }
-        return result
     }
     /// Whether a window's launch check was made this turn of the main
     /// runloop, so the rest of that turn's windows take its answer (#883).
@@ -243,6 +228,8 @@ final class AppModel {
         keychainError = saved.problem
         sshKey = sshKeys.load()
         #if os(macOS)
+        menuBarAgent = MenuBarAgentController(defaults: defaults)
+        backgroundServerStatus = backgroundServerService.status
         let loadedConfig = SharedConfig.load(defaults: defaults, store: configStore)
         mcpMode = loadedConfig.settings.mcpMode
         mcpImages = loadedConfig.settings.mcpImages
@@ -721,13 +708,14 @@ final class AppModel {
         ).target
     }
 
-    /// Re-reads the background LaunchAgent status after Settings toggles or
-    /// app activation (#954): updates the menu bar, refreshes This Mac checks
-    /// and the background mount, and restarts the embedded server if embedded
-    /// tailnet sharing needs to be torn down or restored.
+    /// Re-reads the background LaunchAgent status after Settings toggles,
+    /// helper notifications, or app activation (#954, #1092): updates routing
+    /// status, refreshes This Mac checks and the background mount, and restarts
+    /// the embedded server if embedded tailnet sharing needs to be torn down or
+    /// restored.
     func backgroundServerStatusChanged() {
         let previous = backgroundServerStatus
-        menuBar.refreshBackgroundStatus()
+        backgroundServerStatus = backgroundServerService.status
         let updated = backgroundServerStatus
         refreshThisMac()
         syncMachines(refreshTrust: false)

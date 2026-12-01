@@ -1494,6 +1494,58 @@ final class MenuBarTests: XCTestCase {
     }
 
     @MainActor
+    func testPerformOnPrimaryServerRemovedInFlightDoesNotHitDeadEndpoint() async {
+        let service = FakeService()
+        service.status = .enabled
+        let primary = MenuBarDiscoveredServer(
+            pid: 1001, url: URL(string: "http://127.0.0.1:8888/")!, token: "bg-1",
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true),
+            version: "0.18.0", role: "background", kind: .primaryBackground,
+            isVerifiedBundled: true, isVersionMismatched: false, openHTMLURL: nil
+        )
+        let pk1 = MenuBarKernel(
+            id: "pk1", name: "python3", notebook: "one", state: "idle", endpoint: primary.endpoint
+        )
+        let actionGate = ActionGate()
+        let kernelFetches = EndpointRecorder()
+        let executionFetches = EndpointRecorder()
+
+        let controller = MenuBarController(
+            service: service,
+            fetchKernels: { endpoints in
+                kernelFetches.record(endpoints)
+                return [pk1]
+            },
+            fetchExecutions: { endpoints in
+                executionFetches.record(endpoints)
+                return .loaded([])
+            },
+            performAction: { _ in
+                await actionGate.pauseUntilReleased()
+            }
+        )
+
+        await controller.refresh(discovery: MenuBarDiscoveryResult(primaryBackground: primary, otherServers: []))
+        kernelFetches.reset()
+        executionFetches.reset()
+
+        // Primary server stops while `performAction` is suspended.
+        let actionTask = Task { await controller.perform(.shutDown, on: pk1) }
+        await actionGate.waitUntilEntered()
+        await controller.refresh(discovery: MenuBarDiscoveryResult(primaryBackground: nil, otherServers: []))
+        actionGate.release()
+        await actionTask.value
+
+        // Must NOT fall through and query the stopped primary endpoint.
+        XCTAssertNil(controller.actionError)
+        XCTAssertEqual(controller.kernels, [])
+        XCTAssertNil(controller.kernelsError)
+        XCTAssertNil(controller.executions)
+        XCTAssertEqual(kernelFetches.calls, [])
+        XCTAssertEqual(executionFetches.calls, [])
+    }
+
+    @MainActor
     func testRefreshDiscoveryCancellationDoesNotTruncateOrOverwriteOtherServers() async {
         let service = FakeService()
         let server1 = MenuBarDiscoveredServer(

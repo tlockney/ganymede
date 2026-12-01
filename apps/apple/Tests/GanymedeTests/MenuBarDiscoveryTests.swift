@@ -191,9 +191,9 @@ final class MenuBarDiscoveryTests: XCTestCase {
             pid: 2012, port: 8892, url: "http://127.0.0.1:8892/",
             extra: ["port": 9999], name: "jpserver-2012.json"
         )
-        // JSON boolean `port: true` must not coerce to integer port -> .incompleteServerInfo.
+        // JSON boolean `port: true` must not coerce to integer port 1 -> .incompleteServerInfo.
         let booleanPort = try writeInfo(
-            pid: 2013, port: 8893, url: "http://127.0.0.1:8893/",
+            pid: 2013, port: 1, url: "http://127.0.0.1:1/",
             extra: ["port": true], name: "jpserver-2013.json"
         )
 
@@ -211,7 +211,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
             2009: [("127.0.0.1", 8889)],
             2010: [("127.0.0.1", 8890)],
             2012: [("127.0.0.1", 8892)],
-            2013: [("127.0.0.1", 8893)],
+            2013: [("127.0.0.1", 1)],
         ]
 
         let result = MenuBarServerDiscovery(probe: probe).scan(in: directory, homeDirectory: home)

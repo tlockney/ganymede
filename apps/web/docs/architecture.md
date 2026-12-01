@@ -634,13 +634,22 @@ own process and shows this web app in a `WKWebView`:
   (`cdp-browser` and `python`, one provider socket per spec so each
   connection stamps its own kernelspec on `start` and isolates per-spec
   registration refusals) over its Unix provider socket (#951, #954, #292).
-  `MenuBar.swift` provides the macOS `MenuBarExtra` with server status,
-  running kernel controls and recent executions (#933, #955).
+  `MenuBar.swift`, `MenuBarDiscovery.swift`, `MenuBarTree.swift`,
+  `MenuBarAgent.swift`, `ServiceControl.swift`, and the standalone
+  `GanymedeMenuBar` AppKit helper target (`Sources/MenuBar/`, embedded at
+  `Contents/Helpers/GanymedeMenuBar.app` and managed via
+  `com.ganymede-server.Ganymede.menubar.plist`) provide the persistent macOS
+  menu bar with multi-server discovery, in-app kernel filtering, status-badge
+  icon, Start/Restart/Stop Server via headless `Ganymede --service-control` in
+  `main.swift`, Other Servers subtrees, and Settings › General sync (#933,
+  #955, #1091, #1092).
 
   > [!NOTE]
   > **Unreleased.** Registering `python` (Pyodide) alongside `cdp-browser`
-  > over per-spec provider sockets is available only from a build of `main`
-  > (HEAD); the latest release registers `cdp-browser` alone.
+  > over per-spec provider sockets and running the standalone persistent
+  > `GanymedeMenuBar.app` helper are available only from a build of `main`
+  > (HEAD); the latest release registers `cdp-browser` alone and renders an
+  > in-app SwiftUI `MenuBarExtra`.
 
 - `WebView.swift` handles what a browser would: links to other hosts open
   in the default browser, downloads ask where to save (the share sheet on

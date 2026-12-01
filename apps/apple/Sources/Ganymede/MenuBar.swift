@@ -127,14 +127,14 @@ struct MenuBarKernel: Equatable, Identifiable, Sendable {
         let trimmed = sessionPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let resolvedRoot = Self.resolvedFileURL(serverRoot, fileManager: fileManager)
+        let resolvedRoot = BackgroundServer.resolvedFileURL(serverRoot, fileManager: fileManager)
         let rawCandidate: URL
         if trimmed.hasPrefix("/") {
             rawCandidate = URL(fileURLWithPath: trimmed)
         } else {
             rawCandidate = resolvedRoot.appendingPathComponent(trimmed)
         }
-        let resolvedCandidate = Self.resolvedFileURL(rawCandidate, fileManager: fileManager)
+        let resolvedCandidate = BackgroundServer.resolvedFileURL(rawCandidate, fileManager: fileManager)
 
         let rootPath = resolvedRoot.path
         let candidatePath = resolvedCandidate.path
@@ -148,35 +148,6 @@ struct MenuBarKernel: Equatable, Identifiable, Sendable {
         components.host = "open"
         components.queryItems = [URLQueryItem(name: "path", value: candidatePath)]
         return components.url
-    }
-
-    private static let maxSymlinkHops = 16
-
-    /// Canonicalizes `url` by resolving `.`, `..`, and symlinks through the
-    /// deepest existing ancestor (including dangling symlinks), matching
-    /// `AppURL.resolvedURL(_:)` without importing `DeviceBridge` (#1091).
-    private static func resolvedFileURL(
-        _ url: URL, fileManager: FileManager = .default, linksFollowed: Int = 0
-    ) -> URL {
-        var existing = url.standardizedFileURL
-        var missing: [String] = []
-        while existing.path != "/", !fileManager.fileExists(atPath: existing.path) {
-            if linksFollowed < maxSymlinkHops,
-               let destination = try? fileManager.destinationOfSymbolicLink(atPath: existing.path)
-            {
-                let target = destination.hasPrefix("/")
-                    ? URL(fileURLWithPath: destination)
-                    : existing.deletingLastPathComponent().appendingPathComponent(destination)
-                var followed = resolvedFileURL(target, fileManager: fileManager, linksFollowed: linksFollowed + 1)
-                for name in missing { followed.appendPathComponent(name) }
-                return followed
-            }
-            missing.insert(existing.lastPathComponent, at: 0)
-            existing = existing.deletingLastPathComponent()
-        }
-        var resolved = existing.resolvingSymlinksInPath().standardizedFileURL
-        for name in missing { resolved.appendPathComponent(name) }
-        return resolved.standardizedFileURL
     }
 }
 
@@ -464,8 +435,8 @@ enum MenuBarExecutionsResult: Equatable, Sendable {
 /// server mode, icon badge state, MCP and Tailnet status, running kernels,
 /// other discovered local Ganymede servers, action errors, and recent
 /// executions, formatted into stable lines for unit testing.
-struct MenuBarSnapshot: Equatable {
-    enum ServerMode: Equatable {
+struct MenuBarSnapshot: Equatable, Sendable {
+    enum ServerMode: Equatable, Sendable {
         case backgroundRunning
         case backgroundEnabled
         case backgroundNeedsApproval
@@ -474,7 +445,7 @@ struct MenuBarSnapshot: Equatable {
         case stopped
     }
 
-    enum TailnetStatus: Equatable {
+    enum TailnetStatus: Equatable, Sendable {
         case off
         case starting
         case shared(String)
@@ -525,7 +496,7 @@ struct MenuBarSnapshot: Equatable {
         }
 
         let tailnet: TailnetStatus
-        if BackgroundServerRouting.backgroundOwnsTailnet(backgroundStatus) {
+        if BackgroundServer.backgroundOwnsTailnet(backgroundStatus) {
             tailnet = .backgroundManaged
         } else if !tailnetShare {
             tailnet = .off
@@ -1016,23 +987,29 @@ final class MenuBarController {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): no active server."
             return
         }
-        // Capture whether this action targeted an Other Server before awaiting
-        // `performAction` so a concurrent discovery poll removing that server
-        // cannot cause the post-action refresh to clobber primary state.
+        // Capture whether this action targeted an Other Server or the primary
+        // server before awaiting `performAction` so a concurrent discovery poll
+        // removing that server cannot cause the post-action refresh to hit a
+        // dead endpoint or clobber primary state.
         let targetOtherID = otherServers.first(where: { $0.server.endpoint == endpoint })?.id
+        let targetedPrimary = (targetOtherID == nil && primaryServer?.endpoint == endpoint)
         do {
             let request = try MenuBarKernelAction.request(
                 for: action, kernelID: kernel.id, on: endpoint
             )
             try await performAction(request)
             actionError = nil
-            await refreshAfterKernelAction(for: endpoint, targetOtherID: targetOtherID)
+            await refreshAfterKernelAction(
+                for: endpoint, targetOtherID: targetOtherID, targetedPrimary: targetedPrimary
+            )
         } catch {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): \(error.localizedDescription)"
         }
     }
 
-    private func refreshAfterKernelAction(for endpoint: ServerEndpoint, targetOtherID: String?) async {
+    private func refreshAfterKernelAction(
+        for endpoint: ServerEndpoint, targetOtherID: String?, targetedPrimary: Bool
+    ) async {
         if let targetOtherID {
             guard otherServers.contains(where: { $0.id == targetOtherID }) else { return }
             do {
@@ -1057,6 +1034,8 @@ final class MenuBarController {
             await refresh(endpoints: configured)
         } else if let primary = primaryServer {
             await refresh(endpoints: [primary.endpoint])
+        } else if targetedPrimary {
+            return
         } else {
             await refresh(endpoints: [endpoint])
         }

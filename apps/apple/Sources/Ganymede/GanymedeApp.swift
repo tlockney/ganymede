@@ -3,7 +3,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 #endif
 
-@main
 struct GanymedeApp: App {
     #if os(macOS)
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -142,11 +141,6 @@ struct GanymedeApp: App {
                 .appTheme()
                 .uitestEnvironment()
         }
-        MenuBarExtra("Ganymede", systemImage: "book.closed") {
-            MenuBarMenu(model: model, menuBar: model.menuBar)
-                .appTheme()
-                .uitestEnvironment()
-        }
     }
     #else
     var body: some Scene {
@@ -187,84 +181,6 @@ struct GanymedeApp: App {
 }
 
 #if os(macOS)
-/// Content of the Mac `MenuBarExtra` (#924): Open Window, Settings, server
-/// status (background or embedded, MCP, Tailnet), running kernels, and Quit.
-struct MenuBarMenu: View {
-    var model: AppModel
-    var menuBar: MenuBarController
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
-
-    private var snapshot: MenuBarSnapshot {
-        menuBar.snapshot(
-            backgroundRunning: !model.verifiedBackgroundServers.isEmpty,
-            embeddedRunning: model.serverURL != nil,
-            embeddedError: model.error,
-            mcpMode: model.mcpMode,
-            tailnetShare: model.tailnetShare,
-            tailnetURL: model.tailnetURL,
-            tailnetError: model.tailnetError
-        )
-    }
-
-    var body: some View {
-        Button("Open Window") {
-            WorkspaceTabs.focusOrOpen(folder: model.root) { openWindow(id: $0) }
-        }
-        Button("Settings…") {
-            NSApp.activate()
-            openSettings()
-        }
-        Divider()
-        Section("Server") {
-            Text(snapshot.serverLine)
-            Text(snapshot.mcpLine)
-            Text(snapshot.tailnetLine)
-        }
-        Divider()
-        Section(snapshot.kernelsHeader) {
-            if let actionError = snapshot.actionError {
-                Text(actionError)
-            }
-            if snapshot.kernels.isEmpty {
-                Text(snapshot.emptyKernelsLine)
-            } else {
-                ForEach(snapshot.kernels) { kernel in
-                    Menu(kernel.label) {
-                        Button("Interrupt") {
-                            Task { await menuBar.perform(.interrupt, on: kernel) }
-                        }
-                        Button("Restart") {
-                            Task { await menuBar.perform(.restart, on: kernel) }
-                        }
-                        Divider()
-                        Button("Shut Down") {
-                            Task { await menuBar.perform(.shutDown, on: kernel) }
-                        }
-                    }
-                }
-            }
-        }
-        if snapshot.showRecentExecutions {
-            Divider()
-            Section("Recent Executions") {
-                if let executions = snapshot.executions, !executions.isEmpty {
-                    ForEach(executions) { execution in
-                        Text(execution.label())
-                    }
-                } else {
-                    Text(snapshot.emptyExecutionsLine)
-                }
-            }
-        }
-        Divider()
-        Button("Quit Ganymede") {
-            NSApp.terminate(nil)
-        }
-        .keyboardShortcut("q")
-    }
-}
-
 /// File > Open… and Open Folder…, each into a new tab of the front window.
 struct OpenCommands: View {
     @Environment(\.openWindow) private var openWindow
@@ -434,8 +350,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Check this Mac's servers at start, including restarting a
         // background server whose version differs from the bundled tool (#912).
         AppModel.shared.refreshThisMac()
-        // Keep the menu bar's server status and running kernels list fresh (#924).
-        AppModel.shared.menuBar.start { AppModel.shared.activeKernelEndpoints }
+        // Register the persistent menu bar helper on first launch and replace
+        // any outdated running helper after an app update (#1092).
+        AppModel.shared.menuBarAgent.reconcileOnLaunch()
+        if !UITestHarness.isActive {
+            DistributedNotificationCenter.default().addObserver(
+                self,
+                selector: #selector(serviceStatusDidChange(_:)),
+                name: MenuBarAgent.statusChangedNotification,
+                object: nil
+            )
+        }
         // Reliable ⌃Tab / ⌃⇧Tab tab cycling even when WKWebView or TerminalView has focus (#905).
         WorkspaceTabs.installKeyMonitor()
         NotificationCenter.default.addObserver(
@@ -496,7 +421,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             WidgetCleanup.pruneMissing()
         }
         AppModel.shared.backgroundServerStatusChanged()
-        AppModel.shared.menuBar.refreshNow()
+        AppModel.shared.menuBarAgent.refresh()
+    }
+
+    /// Syncs Settings and routing when `GanymedeMenuBar.app` toggles either
+    /// LaunchAgent via `--service-control` (#1092).
+    @objc private func serviceStatusDidChange(_ notification: Notification) {
+        AppModel.shared.backgroundServerStatusChanged()
+        AppModel.shared.menuBarAgent.refresh()
+    }
+
+    /// Reopens a start window when the user clicks **Open Ganymede** in the
+    /// persistent menu bar or clicks the Dock icon while no window is visible (#1092).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            WorkspaceTabs.openStart(folder: AppModel.shared.root)
+        }
+        return true
     }
 
     /// A Spotlight result (#305): its notebook opens in a window.
@@ -552,7 +493,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        AppModel.shared.menuBar.stop()
+        DistributedNotificationCenter.default().removeObserver(
+            self,
+            name: MenuBarAgent.statusChangedNotification,
+            object: nil
+        )
         AppModel.shared.stopForQuit()
     }
 

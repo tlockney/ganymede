@@ -74,27 +74,8 @@ struct AppURL: Equatable {
     /// it points (up to `maxLinks` of them in a row), so a dangling link
     /// that leaves a folder doesn't look like a missing file inside it.
     static func resolvedURL(_ url: URL, fileManager: FileManager = .default, linksFollowed: Int = 0) -> URL {
-        var existing = url.standardizedFileURL
-        var missing: [String] = []
-        while existing.path != "/", !fileManager.fileExists(atPath: existing.path) {
-            if linksFollowed < maxLinks,
-               let destination = try? fileManager.destinationOfSymbolicLink(atPath: existing.path) {
-                let target = destination.hasPrefix("/")
-                    ? URL(fileURLWithPath: destination)
-                    : existing.deletingLastPathComponent().appendingPathComponent(destination)
-                var followed = resolvedURL(target, fileManager: fileManager, linksFollowed: linksFollowed + 1)
-                for name in missing { followed.appendPathComponent(name) }
-                return followed
-            }
-            missing.insert(existing.lastPathComponent, at: 0)
-            existing = existing.deletingLastPathComponent()
-        }
-        var resolved = existing.resolvingSymlinksInPath()
-        for name in missing { resolved.appendPathComponent(name) }
-        return resolved
+        url.resolvedFileURL(fileManager: fileManager, linksFollowed: linksFollowed)
     }
-
-    private static let maxLinks = 16
 
     /// Whether `a` and `b` are the same place, by whatever spelling.
     static func isSame(_ a: URL, _ b: URL) -> Bool {

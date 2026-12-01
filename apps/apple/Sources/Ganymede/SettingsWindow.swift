@@ -132,6 +132,7 @@ private struct GeneralSettings: View {
             CrashReportsSettings()
             CommandLineToolSettings()
             BackgroundServerSettings()
+            MenuBarSettings()
             LinkRunSettings()
             MCPSettings()
             TailnetSettings()
@@ -285,6 +286,9 @@ private struct BackgroundServerSettings: View {
                     get: { controller.isEnabled },
                     set: {
                         controller.setEnabled($0)
+                        if !UITestHarness.isActive {
+                            ServiceControlCLI.postStatusChangedNotification()
+                        }
                         model.backgroundServerStatusChanged()
                     }
                 ))
@@ -319,6 +323,68 @@ private struct BackgroundServerSettings: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 controller.refresh()
                 model.backgroundServerStatusChanged()
+            }
+            .onReceive(
+                DistributedNotificationCenter.default().publisher(
+                    for: MenuBarAgent.statusChangedNotification
+                )
+            ) { _ in
+                controller.refresh()
+                model.backgroundServerStatusChanged()
+            }
+        }
+    }
+}
+
+/// Controlling the persistent `GanymedeMenuBar.app` LaunchAgent (#1092).
+/// Hidden when this build does not bundle the menu bar helper.
+private struct MenuBarSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let controller = model.menuBarAgent
+        if controller.isAvailable {
+            Section {
+                Toggle("Show Ganymede in the menu bar", isOn: Binding(
+                    get: { controller.isEnabled },
+                    set: { controller.setEnabled($0) }
+                ))
+                if let status = controller.statusText {
+                    HStack {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if controller.needsApproval {
+                            Spacer()
+                            Button("Open Login Items…") {
+                                controller.openLoginItemsSettings()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                if let error = controller.error {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            } header: {
+                Text("Menu Bar")
+            } footer: {
+                Text("Runs a lightweight menu bar helper at login that stays active after you quit Ganymede so you can start or stop the background server and monitor local kernels. You can also turn it off via Quit Menu Bar.")
+            }
+            .onAppear {
+                controller.refresh()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                controller.refresh()
+            }
+            .onReceive(
+                DistributedNotificationCenter.default().publisher(
+                    for: MenuBarAgent.statusChangedNotification
+                )
+            ) { _ in
+                controller.refresh()
             }
         }
     }
@@ -381,7 +447,12 @@ private struct MCPSettings: View {
         Section {
             Picker("Agents may", selection: Binding(
                 get: { model.mcpMode },
-                set: { model.setMCP($0, images: model.mcpImages) }
+                set: {
+                    model.setMCP($0, images: model.mcpImages)
+                    if !UITestHarness.isActive {
+                        ServiceControlCLI.postStatusChangedNotification()
+                    }
+                }
             )) {
                 ForEach(MCPMode.allCases) { Text($0.title).tag($0) }
             }
@@ -442,7 +513,12 @@ private struct TailnetSettings: View {
             }
             Toggle("Share on my tailnet", isOn: Binding(
                 get: { model.tailnetShare },
-                set: { model.setTailnet(share: $0, allow: allow) }
+                set: {
+                    model.setTailnet(share: $0, allow: allow)
+                    if !UITestHarness.isActive {
+                        ServiceControlCLI.postStatusChangedNotification()
+                    }
+                }
             ))
             .disabled(model.backgroundOwnsTailnet || (!model.tailnetShare && allow.isEmpty))
             if !model.backgroundOwnsTailnet && !model.tailnetShare && allow.isEmpty {
@@ -498,6 +574,9 @@ private struct TailnetSettings: View {
         model.setTailnet(share: model.tailnetShare && !list.isEmpty, allow: list)
         if model.tailnetConfigError == nil {
             allowText = list.joined(separator: ", ")
+            if !UITestHarness.isActive {
+                ServiceControlCLI.postStatusChangedNotification()
+            }
         }
     }
 }
