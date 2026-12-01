@@ -65,6 +65,15 @@ describe('paletteEntries', () => {
     expect(find('Show or Hide Type Errors')!.disabled).toBeFalsy();
   });
 
+  it('offers Show or Hide Agent as a View command enabled when a notebook is open (#123)', () => {
+    expect(find('Show or Hide Agent')).toMatchObject({
+      id: 'toggle-agent',
+      group: 'View',
+    });
+    expect(find('Show or Hide Agent')!.disabled).toBeFalsy();
+    expect(find('Show or Hide Agent', { ...CONTEXT, path: undefined })?.disabled).toBe(true);
+  });
+
   it('offers go to definition and rename symbol as page commands, the second asking for the name (#676)', () => {
     expect(find('Go to Definition')).toMatchObject({
       id: 'go-to-definition',

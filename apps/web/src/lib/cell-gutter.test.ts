@@ -172,4 +172,28 @@ describe('attachCellGutter (#852)', () => {
     gutter.dispose();
     expect(notebook.widgets.every(w => !w.node.querySelector(`.${GUTTER}`))).toBe(true);
   });
+
+  it('shows a subtle agent mark on cells carrying ganymede_agent metadata (#123, #249)', () => {
+    const mark0 = gutterOf(0)!.querySelector<HTMLElement>('.gn-agent-mark')!;
+    expect(mark0.hidden).toBe(true);
+    expect(cell(0).node.classList.contains('gn-agent-cell')).toBe(false);
+    expect(cell(1).node.classList.contains('gn-agent-cell')).toBe(false);
+
+    // MCP journal metadata (`metadata.ganymede.agent`) must not trigger built-in agent styling (#897).
+    cell(1).model.setMetadata('ganymede', { agent: { by: 'claude-code' } });
+    expect(cell(1).node.classList.contains('gn-agent-cell')).toBe(false);
+
+    cell(0).model.setMetadata('ganymede_agent', true);
+    expect(mark0.hidden).toBe(false);
+    expect(cell(0).node.classList.contains('gn-agent-cell')).toBe(true);
+
+    // Markdown cells also get the subtle class without adding a run gutter.
+    cell(1).model.setMetadata('ganymede_agent', true);
+    expect(gutterOf(1)).toBeNull();
+    expect(cell(1).node.classList.contains('gn-agent-cell')).toBe(true);
+
+    gutter.dispose();
+    expect(cell(0).node.classList.contains('gn-agent-cell')).toBe(false);
+    expect(cell(1).node.classList.contains('gn-agent-cell')).toBe(false);
+  });
 });

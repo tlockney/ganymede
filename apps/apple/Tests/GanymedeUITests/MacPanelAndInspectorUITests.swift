@@ -114,9 +114,19 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
 
         inspectorToggle.click()
         waitFor(inspector, timeout: 10)
-        waitFor(element("inspector-title"), timeout: 5)
+        let tabPicker = element("inspector-tab-picker")
+        waitFor(tabPicker, timeout: 5)
         XCTAssertFalse(inspector.descendants(matching: .any)["outline-navigator"].exists)
-        XCTAssertFalse(element("inspector-tab-picker").exists)
+        XCTAssertFalse(
+            tabPicker.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == 'Outline' OR title == 'Outline' OR value == 'Outline'"))
+                .firstMatch.exists
+        )
+        XCTAssertTrue(
+            tabPicker.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == 'Agent' OR title == 'Agent' OR value == 'Agent'"))
+                .firstMatch.exists
+        )
 
         let foundAnswer = waitUntil(timeout: 10) {
             inspector.staticTexts.containing(

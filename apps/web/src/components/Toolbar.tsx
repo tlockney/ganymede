@@ -33,6 +33,9 @@ type Props = {
   /** Shows or hides the Variables view (#242); no button without it. */
   onToggleVariables?(): void;
   variablesOpen?: boolean;
+  /** Shows or hides the built-in Agent view (#123); no item without it. */
+  onToggleAgent?(): void;
+  agentOpen?: boolean;
   specs?: KernelSpec.ISpecModels;
   /** Where the server runs kernels, when that is a remote (#832). */
   places?: KernelPlaces;
@@ -83,6 +86,8 @@ export function Toolbar({
   onToggleJournal,
   onToggleVariables,
   variablesOpen = false,
+  onToggleAgent,
+  agentOpen = false,
   specs,
   places,
   machine,
@@ -283,6 +288,15 @@ export function Toolbar({
                 label: variablesOpen ? 'Hide Variables' : 'Show Variables',
                 disabled,
                 onSelect: onToggleVariables,
+              },
+            ]
+          : []),
+        ...(onToggleAgent
+          ? [
+              {
+                label: agentOpen ? 'Hide Agent' : 'Show Agent',
+                disabled,
+                onSelect: onToggleAgent,
               },
             ]
           : []),

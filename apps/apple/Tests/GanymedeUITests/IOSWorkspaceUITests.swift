@@ -113,11 +113,14 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         runButton.tap()
         waitForTextInWebView("ipad-vars-42", timeout: 25)
 
-        // Open inspector via toolbar button; verify Variables opens directly without Outline (#276).
+        // Open inspector via toolbar button; verify Variables opens directly alongside Agent without Outline (#276, #123).
         toggle.tap()
         waitFor(inspector, timeout: 10)
-        waitFor(element("inspector-title"), timeout: 5)
-        XCTAssertFalse(element("inspector-tab-picker").exists)
+        let tabPicker = element("inspector-tab-picker")
+        waitFor(tabPicker, timeout: 5)
+        XCTAssertTrue(tabPicker.buttons["Variables"].firstMatch.exists)
+        XCTAssertTrue(tabPicker.buttons["Agent"].firstMatch.exists)
+        XCTAssertFalse(tabPicker.buttons["Outline"].firstMatch.exists)
         XCTAssertFalse(inspector.buttons.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists)
 
         if usesRemoteKernel {

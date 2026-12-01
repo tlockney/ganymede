@@ -7,7 +7,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./settings": "./src/settings.ts",
-    "./models": "./src/models.ts"
+    "./models": "./src/models.ts",
+    "./controller": "./src/controller.ts",
+    "./types": "./src/types.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.6.1",

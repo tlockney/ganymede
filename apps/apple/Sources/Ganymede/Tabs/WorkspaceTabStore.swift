@@ -378,6 +378,7 @@ final class WorkspaceTabController {
     @ObservationIgnored var didPositionHandoff = false
     @ObservationIgnored private var closeGuard: WorkspaceWindowCloseGuard?
     @ObservationIgnored private(set) weak var inspectedVariablesPage: PageModel?
+    @ObservationIgnored private(set) weak var inspectedAgentPage: PageModel?
     @ObservationIgnored private let pageDocumentFactory: @MainActor () -> PageDocument
     @ObservationIgnored private let editorDocumentFactory: @MainActor (EditorRequest) -> EditorDocument
 
@@ -831,6 +832,24 @@ final class WorkspaceTabController {
         page.run("inspect-variables", arg: "on")
     }
 
+    func syncAgentInspection(wantsAgent: Bool) {
+        let desired = wantsAgent ? activePage?.page : nil
+        if inspectedAgentPage !== desired {
+            inspectedAgentPage?.run("agent-open", arg: "off")
+            desired?.run("agent-open", arg: "on")
+            inspectedAgentPage = desired
+        }
+    }
+
+    func ensureAgentInspectionOnReload(wantsAgent: Bool) {
+        guard wantsAgent,
+              let page = activePage?.page,
+              page.agent.snapshot == nil,
+              inspectedAgentPage === page
+        else { return }
+        page.run("agent-open", arg: "on")
+    }
+
     // MARK: - Store Mutations (#905-ready)
 
     func insert(_ session: Session, at index: Int?) {
@@ -858,8 +877,13 @@ final class WorkspaceTabController {
     func detachSession(_ id: UUID) -> Session? {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return nil }
         let removed = sessions.remove(at: index)
-        if let page = removed.pageTab?.page, inspectedVariablesPage === page {
-            inspectedVariablesPage = nil
+        if let page = removed.pageTab?.page {
+            if inspectedVariablesPage === page {
+                inspectedVariablesPage = nil
+            }
+            if inspectedAgentPage === page {
+                inspectedAgentPage = nil
+            }
         }
         if let window = hostWindow {
             detachSessionDocument(removed, from: window)

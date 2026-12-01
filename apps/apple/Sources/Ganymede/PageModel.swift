@@ -16,6 +16,8 @@ final class PageModel {
     #endif
 
     private(set) var state = PageState()
+    /// Built-in agent inspector snapshots posted to the dedicated `agent` handler (#123, #249).
+    let agent = AgentInspectorModel()
     @ObservationIgnored weak var webView: WKWebView? {
         didSet {
             if webView != nil { Self.attachedPages.add(self) }
@@ -74,6 +76,12 @@ final class PageModel {
         }
     }
 
+    /// Updates the built-in agent snapshot posted via `webkit.messageHandlers.agent` (#123).
+    func updateAgent(_ snapshot: AgentSnapshot) {
+        guard pageStart >= 0 else { return }
+        agent.update(snapshot)
+    }
+
     /// The Running list or kernel popover shows (or goes): the page reads
     /// each kernel's memory while any of them shows (#241).
     func watchMemory(_ watching: Bool) {
@@ -111,6 +119,7 @@ final class PageModel {
     /// page's web view, and calls this before it loads the new page.
     func forgetPage() {
         state = PageState()
+        agent.resetState()
         ready = false
         pending = []
         started = nil
@@ -136,6 +145,7 @@ final class PageModel {
     /// navigation (a reload, a link) keeps the page's start as it was.
     func committed(_ token: AnyObject?) {
         ready = false
+        agent.resetState()
         if let token, let load = started, load.token === token {
             pageStart = load.start
             started = nil
@@ -155,6 +165,7 @@ final class PageModel {
     /// reloaded page becomes ready again (#808).
     func webContentProcessDidTerminate() {
         ready = false
+        agent.resetState()
         started = nil
     }
 

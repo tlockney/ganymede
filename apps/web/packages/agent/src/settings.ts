@@ -138,6 +138,27 @@ export function loadAgentSettings(store: Storage | null = storage('localStorage'
 }
 
 const listeners = new Set<() => void>();
+let listeningToStorage = false;
+
+function onStorageEvent(event: StorageEvent): void {
+  if (event.key !== SETTINGS_KEY && event.key !== null) return;
+  for (const listener of [...listeners]) listener();
+}
+
+function attachStorageListener(): void {
+  if (listeningToStorage) return;
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  window.addEventListener('storage', onStorageEvent);
+  listeningToStorage = true;
+}
+
+function detachStorageListener(): void {
+  if (!listeningToStorage) return;
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('storage', onStorageEvent);
+  }
+  listeningToStorage = false;
+}
 
 /** Saves the settings. They hold no secrets, so they go in `localStorage`. */
 export function saveAgentSettings(
@@ -149,13 +170,17 @@ export function saveAgentSettings(
   } catch {
     // Storage full or blocked: the settings last as long as the page.
   }
-  listeners.forEach(l => l());
+  for (const listener of [...listeners]) listener();
 }
 
-/** Calls `listener` after each save, until the returned function is called. */
+/** Calls `listener` after each save or cross-tab storage update, until the returned function is called. */
 export function onAgentSettingsChange(listener: () => void): () => void {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  attachStorageListener();
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) detachStorageListener();
+  };
 }
 
 /**
@@ -440,3 +465,11 @@ export const credentials: KeyStore = pageKeyStore();
  * menu item sends it (ganymede-ui#166).
  */
 export const SHOW_SETTINGS_EVENT = 'ganymede:show-settings';
+
+/**
+ * Cell metadata key marking cells inserted or edited by the built-in agent
+ * (#123, #249). Distinct from `metadata.ganymede.agent` (used by MCP journals)
+ * so editing a regular notebook with the built-in agent does not switch its
+ * default view to Journal.
+ */
+export const AGENT_CELL_METADATA_KEY = 'ganymede_agent';

@@ -203,6 +203,7 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
       disabled: !open,
     }),
     app('toggle-variables', 'Show or Hide Variables', 'View', { disabled: !open }),
+    app('toggle-agent', 'Show or Hide Agent', 'View', { disabled: !open }),
     // Switches type errors on or off (#669); the page remembers which.
     app('toggle-type-errors', 'Show or Hide Type Errors', 'View'),
     // Switches the live Markdown preview on or off (#672); the page remembers which.

@@ -27,6 +27,10 @@ import { handOff } from './lib/rename';
 import { SERVER_TIMEOUT_MS } from './lib/server-request';
 import { NoGrantsRoute } from './lib/host-grants';
 import { resetUpdateNoticeForTests, UPDATE_NOTICE_KEY } from './lib/update-notice';
+import { saveAgentSettings, DEFAULT_SETTINGS } from '@ganymede-ui/agent/settings';
+import type { AgentSnapshot, EditDecision, PendingEdit } from '@ganymede-ui/agent/types';
+import type { AgentSessionHandle } from './lib/agent-runtime';
+import { resetAgentStorageKeysForTests, resolveAgentStorageKey } from './lib/agent-workspace';
 
 // The shell's wiring: which backend it connects to, the sheet, and new
 // notebooks. The backends and the notebook pane are tested on their own.
@@ -49,6 +53,10 @@ const mocks = vi.hoisted(() => ({
   loadError: false,
   /** The last Find query the pane was given (#879). */
   findQuery: undefined as string | undefined,
+  /** Pending edits forwarded to NotebookPane (#123, #249). */
+  pendingEdits: undefined as readonly PendingEdit[] | undefined,
+  /** Resolve-edit callback forwarded to NotebookPane (#123, #249). */
+  onResolveEdit: undefined as undefined | ((id: string, decision: EditDecision) => void),
   /** Stands in for the examples' copy when a test sets it. */
   copyExamples: undefined as
     | undefined
@@ -69,6 +77,12 @@ const mocks = vi.hoisted(() => ({
       ) => Promise<string | null>),
   /** Last `folder` passed to `paletteEntries` (#465). */
   paletteFolder: undefined as string | undefined,
+  /** Lazy agent-runtime factory spy (#123). */
+  createAgentSession: vi.fn<(options: unknown) => AgentSessionHandle>(),
+}));
+
+vi.mock('./lib/agent-runtime', () => ({
+  createAgentSession: (options: unknown) => mocks.createAgentSession(options),
 }));
 
 vi.mock('./lib/examples', async importOriginal => {
@@ -163,6 +177,8 @@ vi.mock('./components/NotebookPane', async () => {
       path,
       places,
       findQuery,
+      pendingEdits,
+      onResolveEdit,
       onController,
       onLoadError,
       onRenamed,
@@ -170,6 +186,8 @@ vi.mock('./components/NotebookPane', async () => {
       path: string;
       places?: unknown;
       findQuery?: string;
+      pendingEdits?: readonly PendingEdit[];
+      onResolveEdit?(id: string, decision: EditDecision): void;
       onController(c: unknown): void;
       onLoadError?(failed: boolean): void;
       onRenamed?(from: string, to: string): void;
@@ -179,6 +197,8 @@ vi.mock('./components/NotebookPane', async () => {
       mocks.onController = onController;
       mocks.onLoadError = onLoadError;
       mocks.findQuery = findQuery;
+      mocks.pendingEdits = pendingEdits;
+      mocks.onResolveEdit = onResolveEdit;
       useEffect(() => {
         onLoadError?.(mocks.loadError);
       }, [path, onLoadError]);
@@ -207,6 +227,9 @@ const { resetStorageNoticeForTests } = await import('./lib/storage-notice');
 
 beforeEach(() => {
   mocks.controller = undefined;
+  mocks.pendingEdits = undefined;
+  mocks.onResolveEdit = undefined;
+  mocks.createAgentSession.mockReset();
   mocks.onLoadError = undefined;
   mocks.loadError = false;
   mocks.findQuery = undefined;
@@ -215,6 +238,7 @@ beforeEach(() => {
   mocks.paletteFolder = undefined;
   mocks.signedInHere.mockReset().mockResolvedValue(false);
   localStorage.clear();
+  resetAgentStorageKeysForTests();
   resetOnboardingForTests();
   resetStorageNoticeForTests();
   sessionStorage.clear();
@@ -1006,7 +1030,7 @@ describe('App', () => {
     expect(await screen.findByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
   });
 
-  it('routes Command Palette toggle-variables to the native inspector in the Apple apps (#249, #276)', async () => {
+  it('routes Command Palette toggle-variables and toggle-agent to the native inspector in the Apple apps (#123, #249, #276)', async () => {
     const postInspector = vi.fn();
     vi.stubGlobal('webkit', {
       messageHandlers: {
@@ -1031,13 +1055,27 @@ describe('App', () => {
     expect(postInspector).toHaveBeenCalledWith('variables');
     expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
 
-    // Direct native command invocation also routes to the native inspector.
-    expect(await window.ganymede!.command('toggle-variables')).toBe(true);
+    // Open Command Palette and run "Show or Hide Agent".
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    const agentInput = await screen.findByRole('combobox', { name: 'Command' });
+    await userEvent.type(agentInput, 'Agent');
+    await userEvent.click(await screen.findByRole('option', { name: /Show or Hide Agent/ }));
+
     expect(postInspector).toHaveBeenCalledTimes(2);
+    expect(postInspector).toHaveBeenLastCalledWith('agent');
+    expect(screen.queryByRole('complementary', { name: 'Agent' })).not.toBeInTheDocument();
+
+    // Direct native command invocations also route to the native inspector.
+    expect(await window.ganymede!.command('toggle-variables')).toBe(true);
+    expect(await window.ganymede!.command('toggle-agent')).toBe(true);
+    expect(postInspector).toHaveBeenCalledTimes(4);
+    expect(postInspector).toHaveBeenNthCalledWith(3, 'variables');
+    expect(postInspector).toHaveBeenNthCalledWith(4, 'agent');
     expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: 'Agent' })).not.toBeInTheDocument();
   });
 
-  it('routes Toolbar Show Variables to the native inspector when the handler is present (#249, #276)', async () => {
+  it('routes Toolbar Show Variables and Show Agent to the native inspector when the handler is present (#123, #249, #276)', async () => {
     const postInspector = vi.fn();
     vi.stubGlobal('webkit', {
       messageHandlers: {
@@ -1057,6 +1095,13 @@ describe('App', () => {
     expect(postInspector).toHaveBeenCalledTimes(1);
     expect(postInspector).toHaveBeenCalledWith('variables');
     expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTitle('More'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Show Agent' }));
+
+    expect(postInspector).toHaveBeenCalledTimes(2);
+    expect(postInspector).toHaveBeenLastCalledWith('agent');
+    expect(screen.queryByRole('complementary', { name: 'Agent' })).not.toBeInTheDocument();
   });
 
   it('does nothing for go-to-definition and rename-symbol with no notebook open (#676)', async () => {
@@ -1361,6 +1406,356 @@ describe('App', () => {
 
     expect(await run('inspect-variables', 'off')).toBe(true);
     await waitFor(() => expect(states.at(-1)?.variables).toBeNull());
+  });
+
+  it('shows the built-in Agent disabled state without loading the agent runtime (#123)', async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: false });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    await userEvent.click(screen.getByRole('button', { name: 'More' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Show Agent' }));
+
+    const panel = screen.getByRole('complementary', { name: 'Agent' });
+    expect(panel).toHaveTextContent('Built-in Agent is off');
+    expect(mocks.createAgentSession).not.toHaveBeenCalled();
+
+    // Switching tabs in the unified inspector header moves to Variables cleanly.
+    await userEvent.click(within(panel).getByRole('tab', { name: 'Variables' }));
+    expect(screen.getByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
+  });
+
+  it('lazily loads the built-in Agent when enabled, calls ready(), wires all target callbacks, and bridges browser & native commands (#123, #249)', async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+    const postedAgent: AgentSnapshot[] = [];
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: vi.fn() },
+        agent: { postMessage: (m: AgentSnapshot) => postedAgent.push(m) },
+        openTab: { postMessage: vi.fn() },
+      },
+    });
+
+    const listeners = new Set<(s: AgentSnapshot) => void>();
+    let currentSnapshot: AgentSnapshot = {
+      enabled: true,
+      status: 'idle',
+      messages: [],
+      pendingApproval: null,
+      pendingEdits: [],
+      sessionAllowed: false,
+      modelLabel: 'Anthropic · claude-sonnet-5-5',
+    };
+    const emit = (next: AgentSnapshot) => {
+      currentSnapshot = next;
+      for (const l of listeners) l(next);
+    };
+    const fakeSession = {
+      get snapshot() {
+        return currentSnapshot;
+      },
+      subscribe: vi.fn((l: (s: AgentSnapshot) => void) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      }),
+      ready: vi.fn(async () => {}),
+      send: vi.fn(async (prompt: string) => {
+        emit({
+          ...currentSnapshot,
+          status: 'running',
+          messages: [{ id: 'm1', role: 'user', text: prompt }],
+          pendingApproval: {
+            id: 'apr-1',
+            toolName: 'kernel_execute',
+            summary: '1 + 1',
+            arguments: { code: '1 + 1' },
+          },
+          pendingEdits: [
+            {
+              id: 'edit-1',
+              op: 'insert',
+              index: 2,
+              cellType: 'code',
+              proposedSource: 'x = 2',
+            },
+          ],
+        });
+      }),
+      stop: vi.fn(async () => {
+        emit({ ...currentSnapshot, status: 'idle' });
+      }),
+      resolveApproval: vi.fn(() => true),
+      resolveEdit: vi.fn(() => true),
+      reset: vi.fn(async () => {
+        emit({
+          ...currentSnapshot,
+          status: 'idle',
+          messages: [],
+          pendingApproval: null,
+          pendingEdits: [],
+        });
+      }),
+      dispose: vi.fn(async () => {}),
+    } as unknown as AgentSessionHandle;
+    mocks.createAgentSession.mockReturnValue(fakeSession);
+
+    const sharedModel = { cells: [] };
+    const kernel = { id: 'k-1' };
+    const goToCell = vi.fn(() => true);
+    mocks.controller = {
+      dirty: false,
+      save: vi.fn(async () => true),
+      sharedModel,
+      kernel,
+      readOnly: true,
+      cellCount: 2,
+      goToCell,
+    };
+    const realServerSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:8888/',
+      wsUrl: 'ws://127.0.0.1:8888/',
+      token: 'tok',
+    });
+    const fake = fakeServices({
+      'Users/me/project': [{ name: 'Io.ipynb', type: 'notebook' }],
+    });
+    Object.assign(fake.contents, { serverSettings: realServerSettings });
+    mocks.connect.mockResolvedValue(
+      fakeBackend(fake.services, { kind: 'ganymede', url: '', token: '', kernels: 'page' }),
+    );
+    history.replaceState(
+      null,
+      '',
+      '/?kernels=page&dir=/Users/me/project&open=/Users/me/project/Io.ipynb',
+    );
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    // Runtime is NOT loaded until Agent is actually opened.
+    expect(mocks.createAgentSession).not.toHaveBeenCalled();
+
+    const run = window.ganymede!.command;
+    expect(await run('agent-open', 'invalid')).toBe(false);
+    expect(await run('agent-open', 'on')).toBe(true);
+
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fakeSession.ready).toHaveBeenCalledTimes(1));
+
+    // Exercise every target callback wired by App.tsx so none can be gutted.
+    const createdOptions = mocks.createAgentSession.mock.calls[0]![0] as {
+      storageKey: string;
+      target: {
+        notebook: () => unknown;
+        kernel: () => unknown;
+        contents: () => unknown;
+        serverSettings: () => unknown;
+        workspaceRoot: () => string | null;
+        notebookPath: () => string | undefined;
+        cwd: () => string | undefined;
+        readOnly: () => boolean;
+      };
+    };
+    expect(createdOptions.target.notebook()).toBe(sharedModel);
+    expect(createdOptions.target.kernel()).toBe(kernel);
+    expect(createdOptions.target.contents()).toBe(fake.services.contents);
+    // On kernels: 'page', serverSettings uses contents.serverSettings (real server).
+    expect(createdOptions.target.serverSettings()).toBe(realServerSettings);
+    // On Mac `/` server (openTab + isAppServer), workspaceRoot confines to the window folder.
+    expect(createdOptions.target.workspaceRoot()).toBe('Users/me/project');
+    expect(createdOptions.target.notebookPath()).toBe('Users/me/project/Io.ipynb');
+    expect(createdOptions.target.cwd()).toBe('Users/me/project');
+    expect(createdOptions.target.readOnly()).toBe(true);
+
+    await waitFor(() =>
+      expect(postedAgent.at(-1)).toMatchObject({
+        enabled: true,
+        modelLabel: 'Anthropic · claude-sonnet-5-5',
+      }),
+    );
+
+    expect(await run('agent-send', 'Add a cell')).toBe(true);
+    expect(fakeSession.send).toHaveBeenCalledWith('Add a cell');
+    await waitFor(() => expect(mocks.pendingEdits).toHaveLength(1));
+    await waitFor(() => expect(postedAgent.at(-1)?.pendingApproval?.id).toBe('apr-1'));
+
+    // Inline NotebookPane onResolveEdit callback routes to session.resolveEdit.
+    expect(mocks.onResolveEdit).toBeDefined();
+    mocks.onResolveEdit!('edit-1', 'reject');
+    expect(fakeSession.resolveEdit).toHaveBeenCalledWith('edit-1', 'reject');
+
+    expect(
+      await run('agent-approve', JSON.stringify({ id: 'apr-1', decision: 'allow_session' })),
+    ).toBe(true);
+    expect(fakeSession.resolveApproval).toHaveBeenCalledWith('apr-1', 'allow_session');
+
+    expect(await run('agent-edit', JSON.stringify({ id: 'edit-1', decision: 'accept' }))).toBe(
+      true,
+    );
+    expect(fakeSession.resolveEdit).toHaveBeenCalledWith('edit-1', 'accept');
+
+    // Browser Agent panel renders lazily too, and Jump to cell clamps append index === cellCount.
+    expect(await run('toggle-agent')).toBe(true);
+    expect(await screen.findByRole('log', { name: 'Agent transcript' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Jump to cell' }));
+    expect(goToCell).toHaveBeenCalledWith(1);
+
+    expect(await run('agent-stop')).toBe(true);
+    expect(fakeSession.stop).toHaveBeenCalledTimes(1);
+
+    expect(await run('agent-reset')).toBe(true);
+    expect(fakeSession.reset).toHaveBeenCalledTimes(1);
+
+    // Renaming the notebook preserves the durable storageKey instead of orphaning IndexedDB history.
+    const originalStorageKey = createdOptions.storageKey;
+    act(() => mocks.onRenamed?.('Users/me/project/Io.ipynb', 'Users/me/project/Europa.ipynb'));
+    await waitFor(() =>
+      expect(createdOptions.target.notebookPath()).toBe('Users/me/project/Europa.ipynb'),
+    );
+    // Session kept the same storage key (no second session with an orphaned key created).
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
+    expect(originalStorageKey).toContain('Users/me/project/Io.ipynb');
+    vi.unstubAllGlobals();
+  });
+
+  it('preserves the durable agent storageKey when an enclosing folder is renamed via file-moved (#123, #249)', async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+    const fakeSession = {
+      snapshot: {
+        enabled: true,
+        status: 'idle' as const,
+        messages: [],
+        pendingApproval: null,
+        pendingEdits: [],
+        sessionAllowed: false,
+        modelLabel: 'Anthropic · claude-sonnet-5-5',
+      },
+      subscribe: vi.fn(() => () => {}),
+      ready: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+      resolveApproval: vi.fn(() => true),
+      resolveEdit: vi.fn(() => true),
+      reset: vi.fn(async () => {}),
+      dispose: vi.fn(async () => {}),
+    } as unknown as AgentSessionHandle;
+    mocks.createAgentSession.mockReturnValue(fakeSession);
+
+    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+    const backendConfig: BackendConfig = { kind: 'ganymede', url: '', token: '' };
+    const fake = fakeServices({
+      'Users/me/project': [{ name: 'Io.ipynb', type: 'notebook' }],
+    });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services, backendConfig));
+    history.replaceState(
+      null,
+      '',
+      '/?kernels=server&dir=/Users/me/project&open=/Users/me/project/Io.ipynb',
+    );
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    const run = window.ganymede!.command;
+    expect(await run('agent-open', 'on')).toBe(true);
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fakeSession.ready).toHaveBeenCalledTimes(1));
+
+    const createdOptions = mocks.createAgentSession.mock.calls[0]![0] as {
+      storageKey: string;
+      target: { notebookPath: () => string | undefined };
+    };
+    const originalStorageKey = createdOptions.storageKey;
+    expect(originalStorageKey).toContain('Users/me/project/Io.ipynb');
+
+    // Rename the enclosing folder via native `file-moved`, which flows through `followFolder`.
+    expect(
+      await run('file-moved', JSON.stringify({ from: 'Users/me/project', to: 'Users/me/renamed' })),
+    ).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByTestId('pane')).toHaveTextContent('Users/me/renamed/Io.ipynb'),
+    );
+    await waitFor(() =>
+      expect(createdOptions.target.notebookPath()).toBe('Users/me/renamed/Io.ipynb'),
+    );
+
+    // `moveAgentStorageKeys` kept the session attached to its original durable key without recreating it.
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
+    expect(fakeSession.dispose).not.toHaveBeenCalled();
+    expect(resolveAgentStorageKey(recentsKey(backendConfig), 'Users/me/renamed/Io.ipynb')).toBe(
+      originalStorageKey,
+    );
+  });
+
+  it('delivers agent stop and reset calls made while agent-runtime is still importing (#123)', async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+
+    const makeSession = (status: 'idle' | 'running') =>
+      ({
+        snapshot: {
+          enabled: true,
+          status,
+          messages: [],
+          pendingApproval: null,
+          pendingEdits: [],
+          sessionAllowed: false,
+          modelLabel: 'Anthropic · claude-sonnet-5-5',
+        },
+        subscribe: vi.fn(() => () => {}),
+        ready: vi.fn(async () => {}),
+        send: vi.fn(async () => {}),
+        stop: vi.fn(async () => {}),
+        resolveApproval: vi.fn(() => true),
+        resolveEdit: vi.fn(() => true),
+        reset: vi.fn(async () => {}),
+        dispose: vi.fn(async () => {}),
+      }) as unknown as AgentSessionHandle;
+
+    const firstSession = makeSession('running');
+    const secondSession = makeSession('idle');
+    mocks.createAgentSession.mockReturnValueOnce(firstSession).mockReturnValueOnce(secondSession);
+
+    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+    const fake = fakeServices({
+      '': [
+        { name: 'Io.ipynb', type: 'notebook' },
+        { name: 'Europa.ipynb', type: 'notebook' },
+      ],
+    });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    const run = window.ganymede!.command;
+    // Mount the lazy Agent panel once on Io.ipynb (in 'running' status so both Stop and New render),
+    // and keep appAgent on so switching notebooks transitions loadedAgentKey directly without hiding it.
+    expect(await run('agent-open', 'on')).toBe(true);
+    expect(await run('toggle-agent')).toBe(true);
+    await screen.findByRole('button', { name: 'Stop' });
+    await waitFor(() => expect(firstSession.ready).toHaveBeenCalledTimes(1));
+
+    // Switch to Europa.ipynb synchronously: cleanup clears agentSessionRef.current to null and
+    // queues a fresh dynamic import('./lib/agent-runtime') in agentReadyRef.current.
+    act(() => {
+      void run('open', 'Europa.ipynb');
+    });
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
+
+    // Invoke both panel buttons and both native commands before the dynamic import resolves.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New' }));
+    const stopCmd = run('agent-stop');
+    const resetCmd = run('agent-reset');
+
+    expect(await stopCmd).toBe(true);
+    expect(await resetCmd).toBe(true);
+    await waitFor(() => expect(secondSession.stop).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(secondSession.reset).toHaveBeenCalledTimes(2));
+    expect(firstSession.stop).not.toHaveBeenCalled();
+    expect(firstSession.reset).not.toHaveBeenCalled();
   });
 
   it('tells the app what is running and shuts kernels down for it', async () => {

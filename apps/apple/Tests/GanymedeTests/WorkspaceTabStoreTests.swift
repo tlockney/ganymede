@@ -330,6 +330,46 @@ final class WorkspaceTabStoreTests: XCTestCase {
         controller.refreshKernels()
         XCTAssertEqual(tab0.page.pendingCount, 3)
         XCTAssertEqual(tab1.page.pendingCount, 3)
+
+        // Built-in agent inspection tracks the active page tab the same way (#123).
+        let agentOn = PageCommand.script("agent-open", arg: "on")
+        let agentOff = PageCommand.script("agent-open", arg: "off")
+
+        controller.syncAgentInspection(wantsAgent: true)
+        XCTAssertTrue(controller.inspectedAgentPage === tab1.page)
+        XCTAssertEqual(tab1.page.pendingCommands.last, agentOn)
+
+        controller.select(controller.sessions[0].id)
+        controller.syncAgentInspection(wantsAgent: true)
+        XCTAssertTrue(controller.inspectedAgentPage === tab0.page)
+        XCTAssertEqual(tab1.page.pendingCommands.last, agentOff)
+        XCTAssertEqual(tab0.page.pendingCommands.last, agentOn)
+
+        // Reload re-sync sends `agent-open on` when snapshot is nil...
+        let countBeforeReload = tab0.page.pendingCount
+        controller.ensureAgentInspectionOnReload(wantsAgent: true)
+        XCTAssertEqual(tab0.page.pendingCount, countBeforeReload + 1)
+        XCTAssertEqual(tab0.page.pendingCommands.last, agentOn)
+
+        // ...and skips when the page already holds a live snapshot.
+        tab0.page.updateAgent(AgentSnapshot(enabled: true, status: "idle", modelLabel: "Anthropic · claude-sonnet-5-5"))
+        let countWithSnapshot = tab0.page.pendingCount
+        controller.ensureAgentInspectionOnReload(wantsAgent: true)
+        XCTAssertEqual(tab0.page.pendingCount, countWithSnapshot)
+
+        // Detaching the inspected page tab clears `inspectedAgentPage`.
+        let detachedTab0 = controller.detachSession(controller.sessions[0].id)
+        XCTAssertNotNil(detachedTab0)
+        XCTAssertNil(controller.inspectedAgentPage)
+
+        // Re-syncing against the remaining active tab (tab1) works cleanly and turns off.
+        controller.syncAgentInspection(wantsAgent: true)
+        XCTAssertTrue(controller.inspectedAgentPage === tab1.page)
+        XCTAssertEqual(tab1.page.pendingCommands.last, agentOn)
+
+        controller.syncAgentInspection(wantsAgent: false)
+        XCTAssertNil(controller.inspectedAgentPage)
+        XCTAssertEqual(tab1.page.pendingCommands.last, agentOff)
     }
 
     func testVariablesInspectionStopsWhileInspectorIsFoldedAndResumesOnRestore() {
@@ -371,6 +411,48 @@ final class WorkspaceTabStoreTests: XCTestCase {
         layout.restore()
         controller.syncVariablesInspection(wantsVariables: inspector.wantsVariables(showsNotebook: true, in: layout))
         XCTAssertTrue(controller.inspectedVariablesPage === tab.page)
+        XCTAssertEqual(tab.page.pendingCount, 3)
+    }
+
+    func testAgentInspectionStopsWhileInspectorIsFoldedAndResumesOnRestore() {
+        let root = URL(fileURLWithPath: "/tmp", isDirectory: true)
+        let controller = WorkspaceTabController(
+            target: .file(root.appendingPathComponent("One.ipynb")),
+            root: root
+        )
+        guard let tab = controller.activePage else {
+            return XCTFail("Expected initial PageTabState")
+        }
+        var state = PageState()
+        state.path = "One.ipynb"
+        state.backend = .init(label: "Ganymede", detail: "local")
+        tab.page.update(state)
+
+        let inspector = InspectorController()
+        var layout = WindowLayout()
+        inspector.show(.agent)
+
+        // Visible inspector on Agent starts posting snapshots.
+        controller.syncAgentInspection(wantsAgent: inspector.wantsAgent(showsNotebook: true, in: layout))
+        XCTAssertTrue(controller.inspectedAgentPage === tab.page)
+        XCTAssertEqual(tab.page.pendingCount, 1)
+
+        // Filling the window with the notebook folds the inspector -> sends "off".
+        layout.toggle(.notebook)
+        controller.syncAgentInspection(wantsAgent: inspector.wantsAgent(showsNotebook: true, in: layout))
+        XCTAssertNil(controller.inspectedAgentPage)
+        XCTAssertEqual(tab.page.pendingCount, 2)
+
+        // Filling with the panel still keeps inspector folded -> no extra command.
+        layout.toggle(.panel)
+        controller.syncAgentInspection(wantsAgent: inspector.wantsAgent(showsNotebook: true, in: layout))
+        XCTAssertNil(controller.inspectedAgentPage)
+        XCTAssertEqual(tab.page.pendingCount, 2)
+
+        // Restoring the layout brings the inspector back -> sends "on".
+        layout.restore()
+        controller.syncAgentInspection(wantsAgent: inspector.wantsAgent(showsNotebook: true, in: layout))
+        XCTAssertTrue(controller.inspectedAgentPage === tab.page)
         XCTAssertEqual(tab.page.pendingCount, 3)
     }
 

@@ -95,6 +95,51 @@ describe('agent settings', () => {
     expect(loadAgentSettings(null)).toEqual(DEFAULT_SETTINGS);
     expect(() => saveAgentSettings(DEFAULT_SETTINGS, null)).not.toThrow();
   });
+
+  it('notifies listeners on cross-tab window storage events and cleans up on last unsubscribe', () => {
+    const handlers = new Set<(event: StorageEvent) => void>();
+    const addEventListener = vi.fn((type: string, fn: (event: StorageEvent) => void) => {
+      if (type === 'storage') handlers.add(fn);
+    });
+    const removeEventListener = vi.fn((type: string, fn: (event: StorageEvent) => void) => {
+      if (type === 'storage') handlers.delete(fn);
+    });
+    vi.stubGlobal('window', { addEventListener, removeEventListener });
+
+    const fire = (key: string | null) => {
+      for (const fn of [...handlers]) fn({ key } as StorageEvent);
+    };
+
+    try {
+      let a = 0;
+      let b = 0;
+      const unsubA = onAgentSettingsChange(() => a++);
+      const unsubB = onAgentSettingsChange(() => b++);
+      // Attached only once while multiple listeners subscribe.
+      expect(addEventListener).toHaveBeenCalledTimes(1);
+
+      fire('unrelated-key');
+      expect([a, b]).toEqual([0, 0]);
+
+      fire('ganymede-ui:agent');
+      expect([a, b]).toEqual([1, 1]);
+
+      // `key === null` signals localStorage.clear() across tabs.
+      fire(null);
+      expect([a, b]).toEqual([2, 2]);
+
+      unsubA();
+      expect(removeEventListener).not.toHaveBeenCalled();
+      fire('ganymede-ui:agent');
+      expect([a, b]).toEqual([2, 3]);
+
+      unsubB();
+      expect(removeEventListener).toHaveBeenCalledTimes(1);
+      expect(handlers.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('BrowserCredentialStore', () => {

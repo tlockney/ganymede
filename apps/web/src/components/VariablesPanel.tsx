@@ -28,6 +28,8 @@ type Props = {
   /** The kernel's state: the list is read again when it goes idle. */
   status?: string;
   onClose(): void;
+  /** When true, renders only the panel body inside a shared inspector header. */
+  embedded?: boolean;
 };
 
 function PagerControls({
@@ -111,7 +113,7 @@ function decodeCollectionSort(raw: string): [CollectionSortBy, SortDir] {
  * sorting, sticky function hiding, and a capability-gated read-only expression
  * bar with pinned watch expressions.
  */
-export function VariablesPanel({ kernel, status, onClose }: Props) {
+export function VariablesPanel({ kernel, status, onClose, embedded = false }: Props) {
   const {
     state,
     expanded,
@@ -536,14 +538,8 @@ export function VariablesPanel({ kernel, status, onClose }: Props) {
   const alreadyPinned =
     !!evalState && pinned.some(p => p.expression === evalState.expression.trim());
 
-  return (
-    <aside className="inspector" aria-label="Variables">
-      <header className="inspector-header">
-        <h2>Variables</h2>
-        <button className="icon-button" title="Close Variables" onClick={onClose}>
-          ×
-        </button>
-      </header>
+  const content = (
+    <>
       {focused && (
         <nav className="inspector-breadcrumbs" aria-label="Focused variable path">
           <button type="button" className="inspector-crumb" onClick={() => void focus([])}>
@@ -738,6 +734,20 @@ export function VariablesPanel({ kernel, status, onClose }: Props) {
             Read-only expression bar is unavailable for this kernel.
           </div>
         ))}
+    </>
+  );
+
+  if (embedded) return content;
+
+  return (
+    <aside className="inspector" aria-label="Variables">
+      <header className="inspector-header">
+        <h2>Variables</h2>
+        <button className="icon-button" title="Close Variables" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      {content}
     </aside>
   );
 }

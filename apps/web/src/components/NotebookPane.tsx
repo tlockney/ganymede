@@ -2,11 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { SessionContext } from '@jupyterlab/apputils';
 import type * as nbformat from '@jupyterlab/nbformat';
 import { type Notebook, NotebookActions, NotebookModel } from '@jupyterlab/notebook';
-import type { NotebookChange, YNotebook } from '@jupyter/ydoc';
+import type { ISharedNotebook, NotebookChange, YNotebook } from '@jupyter/ydoc';
 import type { Contents, Kernel, KernelSpec } from '@jupyterlab/services';
 import type { IDisposable } from '@lumino/disposable';
 import type { CommandRegistry } from '@lumino/commands';
 import { Widget } from '@lumino/widgets';
+import type { EditDecision, PendingEdit } from '@ganymede-ui/agent/types';
 import { type Backend, trustNotebook } from '../lib/backends';
 import {
   type GanymedeNotebook,
@@ -17,6 +18,7 @@ import {
 } from '../lib/jupyterlab';
 import { attachCellControls, selectOnly } from '../lib/cell-controls';
 import { attachCellGutter, type CellGutter } from '../lib/cell-gutter';
+import { attachCellProposals, type CellProposals } from '../lib/cell-proposals';
 import { attachCodeCollapse } from '../lib/code-collapse';
 import {
   type ExpandedTableTarget as OutputExpandTarget,
@@ -291,6 +293,8 @@ export type NotebookController = {
   moved(next: string, move: () => Promise<unknown>): Promise<void>;
   /** The running kernel's connection, for the Variables view (#242); none before the first run. */
   kernel?: Kernel.IKernelConnection;
+  /** The open notebook's shared Yjs model, for built-in agent tools (#123). */
+  sharedModel?: ISharedNotebook;
   /** The Markdown cells' headings, in order (#212). */
   outline: OutlineItem[];
   /**
@@ -352,6 +356,10 @@ type Props = {
   native?: boolean;
   /** The Mac app's Find field's query (#879); empty while its field is. */
   findQuery?: string;
+  /** Pending built-in agent cell edit proposals rendered inline on cells (#123, #249). */
+  pendingEdits?: readonly PendingEdit[];
+  /** Accept or reject a pending agent cell edit proposal. */
+  onResolveEdit?(id: string, decision: EditDecision): void;
   onController(c: NotebookController | undefined): void;
   /** Whether the notebook failed to open (#891), so Find stops waiting for it. */
   onLoadError?(failed: boolean): void;
@@ -418,6 +426,8 @@ type Open = {
   runStatus: RunStatus;
   /** Each code cell's left-margin Run button, refreshed when read-only changes. */
   cellGutter: CellGutter;
+  /** Inline Accept / Reject banners for pending built-in agent cell proposals (#123, #249). */
+  cellProposals: CellProposals;
   /** Whether the notebook opened read-only (`writable: false` or room state). */
   initialReadOnly: boolean;
   /** Settles once the session has rejoined the file's kernel, if any. */
@@ -542,6 +552,8 @@ export function NotebookPane({
   places,
   native,
   findQuery,
+  pendingEdits,
+  onResolveEdit,
   onController,
   onLoadError,
   onRenamed,
@@ -554,6 +566,8 @@ export function NotebookPane({
   onLoadErrorRef.current = onLoadError;
   const onRenamedRef = useRef(onRenamed);
   onRenamedRef.current = onRenamed;
+  const onResolveEditRef = useRef(onResolveEdit);
+  onResolveEditRef.current = onResolveEdit;
   const { services } = backend;
   /** Whether notebooks may live in the server's rooms (#183). */
   const rooms = backend.config.kind === 'ganymede';
@@ -1046,6 +1060,9 @@ export function NotebookPane({
         runs: runStatus,
         away: cantEditNow,
       });
+      const cellProposals = attachCellProposals(notebook, {
+        onResolve: (id, decision) => onResolveEditRef.current?.(id, decision),
+      });
       const codeCollapse = attachCodeCollapse(notebook, cantEditNow);
       const sourceExpand = attachSourceExpand(notebook, (cell, opener) =>
         openExpandedSourceRef.current(cell, opener),
@@ -1127,6 +1144,7 @@ export function NotebookPane({
         language,
         runStatus,
         cellGutter,
+        cellProposals,
         initialReadOnly,
         joining,
         track,
@@ -1136,6 +1154,7 @@ export function NotebookPane({
           editing,
           cellControls,
           cellGutter,
+          cellProposals,
           codeCollapse,
           sourceExpand,
           typeErrors,
@@ -2561,6 +2580,7 @@ export function NotebookPane({
       },
       moved,
       kernel: session.session?.kernel ?? undefined,
+      sharedModel: model.sharedModel,
       outline,
       notebookFind,
       eyebrow: eyebrow || undefined,
@@ -2686,6 +2706,10 @@ export function NotebookPane({
   ]);
 
   useEffect(() => () => onController(undefined), [onController]);
+
+  useEffect(() => {
+    open?.cellProposals.update(pendingEdits ?? []);
+  }, [open, pendingEdits]);
 
   // Back from the journal: the notebook shows the cell the journal was at.
   const showing = !!open;

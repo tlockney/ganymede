@@ -1,22 +1,23 @@
 import Foundation
 import Observation
 
-/// What the Mac and iPad right inspector shows (#249, #276). The built-in
-/// agent panel joins Variables later (#123).
+/// What the Mac and iPad right inspector shows (#249, #276, #123).
 enum InspectorTab: String, CaseIterable, Identifiable {
-    case variables
+    case variables, agent
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .variables: "Variables"
+        case .agent: "Agent"
         }
     }
 
     var systemImage: String {
         switch self {
         case .variables: "x.squareroot"
+        case .agent: "sparkles"
         }
     }
 
@@ -132,6 +133,10 @@ final class InspectorController {
     /// Variables.
     var wantsVariables: Bool { isVisible && tab == .variables }
 
+    /// Whether the page should post built-in agent snapshots for it: on
+    /// screen, on Agent (#123, #249, #276).
+    var wantsAgent: Bool { isVisible && tab == .agent }
+
     /// Whether the Mac page should read variables for this inspector given
     /// `showsNotebook` and the window's fill `layout` (#249): stops polling
     /// while another area fills the window over a folded inspector.
@@ -139,11 +144,27 @@ final class InspectorController {
         showsNotebook && tab == .variables && layout.shows(.inspector, normally: isShown)
     }
 
+    /// Whether the Mac page should post built-in agent snapshots for this
+    /// inspector given `showsNotebook` and the window's fill `layout`
+    /// (#123, #249): pauses bridge snapshots while another area fills the
+    /// window over a folded inspector.
+    func wantsAgent(showsNotebook: Bool, in layout: WindowLayout) -> Bool {
+        showsNotebook && tab == .agent && layout.shows(.inspector, normally: isShown)
+    }
+
     /// Whether the iPad page should read variables for this inspector given the
     /// scene's fill `workspaceLayout` (#249, #276): stops polling while the
     /// notebook or bottom panel fills the screen over the hidden inspector.
     func wantsVariables(in workspaceLayout: IPadWorkspaceLayout) -> Bool {
         wantsVariables && (workspaceLayout.filled == nil || workspaceLayout.filled == .inspector)
+    }
+
+    /// Whether the iPad page should post built-in agent snapshots for this
+    /// inspector given the scene's fill `workspaceLayout` (#123, #249, #276):
+    /// pauses bridge snapshots while the notebook or bottom panel fills the
+    /// screen over the hidden inspector.
+    func wantsAgent(in workspaceLayout: IPadWorkspaceLayout) -> Bool {
+        wantsAgent && (workspaceLayout.filled == nil || workspaceLayout.filled == .inspector)
     }
 
     /// Empty/status copy shown in `VariablesInspector` when no rows are ready.
@@ -282,5 +303,85 @@ struct VariablesInspectionSync {
         reset()
         guard let newPage else { return nil }
         return sync(wantsVariables: wantsVariables, page: newPage)
+    }
+}
+
+/// Synchronizes a single-page scene (iPad) with `agent-open on`/`off` commands
+/// (#123, #276), avoiding duplicate sends and re-requesting agent snapshots
+/// after a page reload drops `page.agent.snapshot`.
+@MainActor
+struct AgentInspectionSync {
+    private(set) var active = false
+    private var reloadedWhileActive = false
+    private var sawSnapshot = false
+
+    /// Sends `agent-open on` or `off` when `wantsAgent` changes.
+    /// Returns the argument sent, or `nil` when already in sync.
+    @discardableResult
+    mutating func sync(wantsAgent: Bool, page: PageModel) -> String? {
+        guard wantsAgent != active else { return nil }
+        active = wantsAgent
+        reloadedWhileActive = false
+        sawSnapshot = false
+        let arg = wantsAgent ? "on" : "off"
+        page.run("agent-open", arg: arg)
+        return arg
+    }
+
+    /// Tracks page readiness transitions so a reload while active re-asks once
+    /// the new page becomes ready. Returns `true` when `agent-open on` was
+    /// re-sent.
+    @discardableResult
+    mutating func notePageReady(_ ready: Bool, wantsAgent: Bool, page: PageModel) -> Bool {
+        if !ready {
+            reloadedWhileActive = active
+            return false
+        }
+        guard reloadedWhileActive else { return false }
+        reloadedWhileActive = false
+        guard wantsAgent, active, page.agent.snapshot == nil else { return false }
+        sawSnapshot = false
+        page.run("agent-open", arg: "on")
+        return true
+    }
+
+    /// Tracks `page.agent.snapshot` presence so a reload that cleared the
+    /// snapshot without flipping readiness still re-asks once. Returns `true`
+    /// when `agent-open on` was re-sent.
+    @discardableResult
+    mutating func noteSnapshotPresence(hasSnapshot: Bool, wantsAgent: Bool, page: PageModel) -> Bool {
+        if hasSnapshot {
+            sawSnapshot = true
+            reloadedWhileActive = false
+            return false
+        }
+        guard sawSnapshot else { return false }
+        sawSnapshot = false
+        guard wantsAgent, active else { return false }
+        reloadedWhileActive = false
+        page.run("agent-open", arg: "on")
+        return true
+    }
+
+    /// Resets tracked state when the scene drops its page (e.g. place switch).
+    mutating func reset() {
+        self = AgentInspectionSync()
+    }
+
+    /// Disables agent snapshot posting on `oldPage` when active, resets tracked
+    /// reload state, and syncs `newPage` for the newly focused tab (#123, #1082).
+    @MainActor
+    @discardableResult
+    mutating func switchTab(
+        from oldPage: PageModel?,
+        to newPage: PageModel?,
+        wantsAgent: Bool
+    ) -> String? {
+        if active, let oldPage, oldPage !== newPage {
+            oldPage.run("agent-open", arg: "off")
+        }
+        reset()
+        guard let newPage else { return nil }
+        return sync(wantsAgent: wantsAgent, page: newPage)
     }
 }

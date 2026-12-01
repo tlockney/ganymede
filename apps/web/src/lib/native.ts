@@ -1,4 +1,5 @@
 import type { KernelSpec, Session } from '@jupyterlab/services';
+import type { AgentSnapshot, ApprovalDecision, EditDecision } from '@ganymede-ui/agent/types';
 import type { KernelsRemote } from './kernel-place';
 import type { SearchState } from './search';
 import type { OutlineItem } from './outline';
@@ -97,6 +98,13 @@ export type NativeHooks = {
  * collection: `{ path, start, count? }` as JSON (#1085). `focus-variable`
  * drills into a collection (or returns to Globals with `[]`): its `path`
  * as JSON (#1085).
+ * `toggle-agent` shows or hides the browser Agent panel (#123).
+ * `agent-open` takes `on` or `off`: whether the app's inspector shows the
+ * Agent tab, so the page posts `AgentSnapshot` updates to the `agent`
+ * handler (#123, #249). `agent-send` takes a prompt string, `agent-stop`
+ * aborts the active run, `agent-approve` takes `{ id, decision }` JSON,
+ * `agent-edit` takes `{ id, decision }` JSON, and `agent-reset` starts a
+ * new conversation.
  */
 export const PAGE_COMMANDS = {
   open: 'arg',
@@ -131,6 +139,7 @@ export const PAGE_COMMANDS = {
   'command-palette': '',
   'toggle-journal': '',
   'toggle-variables': '',
+  'toggle-agent': '',
   'toggle-type-errors': '',
   'go-to-definition': '',
   'rename-symbol': 'arg',
@@ -153,6 +162,12 @@ export const PAGE_COMMANDS = {
   'dismiss-eval-variable': '',
   'pin-variable': 'arg',
   'unpin-variable': 'arg',
+  'agent-open': 'arg',
+  'agent-send': 'arg',
+  'agent-stop': '',
+  'agent-approve': 'arg',
+  'agent-edit': 'arg',
+  'agent-reset': '',
   'review-recovery': '',
 } as const;
 
@@ -680,6 +695,48 @@ export function variableQueryUpdate(arg: string | undefined): VariableQueryUpdat
   }
 }
 
+const APPROVAL_DECISIONS: ReadonlySet<string> = new Set<ApprovalDecision>([
+  'allow_once',
+  'allow_session',
+  'deny',
+]);
+
+/** The `agent-approve` command's argument: `{ id, decision }`, or null when invalid. */
+export function agentApprovalArg(
+  arg: string | undefined,
+): { id: string; decision: ApprovalDecision } | null {
+  if (!arg) return null;
+  try {
+    const value: unknown = JSON.parse(arg);
+    if (!value || typeof value !== 'object') return null;
+    const { id, decision } = value as Record<string, unknown>;
+    if (typeof id !== 'string' || !id) return null;
+    if (typeof decision !== 'string' || !APPROVAL_DECISIONS.has(decision)) return null;
+    return { id, decision: decision as ApprovalDecision };
+  } catch {
+    return null;
+  }
+}
+
+const EDIT_DECISIONS: ReadonlySet<string> = new Set<EditDecision>(['accept', 'reject']);
+
+/** The `agent-edit` command's argument: `{ id, decision }`, or null when invalid. */
+export function agentEditArg(
+  arg: string | undefined,
+): { id: string; decision: EditDecision } | null {
+  if (!arg) return null;
+  try {
+    const value: unknown = JSON.parse(arg);
+    if (!value || typeof value !== 'object') return null;
+    const { id, decision } = value as Record<string, unknown>;
+    if (typeof id !== 'string' || !id) return null;
+    if (typeof decision !== 'string' || !EDIT_DECISIONS.has(decision)) return null;
+    return { id, decision: decision as EditDecision };
+  } catch {
+    return null;
+  }
+}
+
 /** A sidebar search's results, as the page's sidebar shows them (#215, #240). */
 export type PageSearch = {
   query: string;
@@ -789,13 +846,13 @@ export function showAppSettings(tab: SettingsTab): boolean {
   return true;
 }
 
-/** The tabs of the Apple apps' native inspector (#249, #276). */
-export type InspectorTab = 'variables';
+/** The tabs of the Apple apps' native inspector (#123, #249, #276). */
+export type InspectorTab = 'variables' | 'agent';
 
 /**
  * Asks the app to toggle its native inspector on `tab`; false in a browser
  * (or on iPhone, which has no `inspector` handler), so the page toggles its
- * own Variables view instead.
+ * own inspector panel instead.
  */
 export function showNativeInspector(tab: InspectorTab): boolean {
   const h = handler('inspector');
@@ -807,6 +864,14 @@ export function showNativeInspector(tab: InspectorTab): boolean {
 /** Tells the app what it shows: see `PageState`. */
 export function postState(state: PageState): void {
   handler('state')?.postMessage(state);
+}
+
+/**
+ * Posts the built-in agent's state snapshot to the app's dedicated `agent`
+ * handler so large transcripts stay out of `PageState` (#123, #249).
+ */
+export function postAgent(snapshot: AgentSnapshot): void {
+  handler('agent')?.postMessage(snapshot);
 }
 
 /**
@@ -831,6 +896,7 @@ const APP_HANDLERS = [
   'inspector',
   'openFile',
   'openTab',
+  'agent',
   'agentKeys',
   'kernelRelay',
   'deviceRemote',

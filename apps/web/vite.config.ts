@@ -42,9 +42,14 @@ const OTHER_PAGES = Object.values(PAGES)
 // `ganymede serve --port 8888 --token <token>`.
 const GANYMEDE = process.env.GANYMEDE_URL ?? 'http://127.0.0.1:8888';
 
-// The optional agent's code: Pi, and the module the app loads it through.
-function isAgentModule(id: string): boolean {
-  return id.includes('/@earendil-works/') || id.endsWith('/packages/agent/src/models.ts');
+// The optional agent's code: Pi, packages/agent (except settings.ts, which the
+// app imports up front with no Pi runtime), and the lazy agent panel/runtime.
+export function isAgentModule(id: string): boolean {
+  if (id.includes('/@earendil-works/')) return true;
+  if (id.includes('/packages/agent/src/') && !id.endsWith('/packages/agent/src/settings.ts')) {
+    return true;
+  }
+  return id.endsWith('/src/components/AgentPanel.tsx') || id.endsWith('/src/lib/agent-runtime.ts');
 }
 
 type ModuleInfo = { importers: readonly string[]; dynamicImporters: readonly string[] } | null;
@@ -53,7 +58,7 @@ type ModuleInfo = { importers: readonly string[]; dynamicImporters: readonly str
 const agentGraph: { info: (id: string) => ModuleInfo } = { info: () => null };
 
 /** Whether every import path to `id` runs through the agent's code. */
-function onlyForAgent(id: string, info: (id: string) => ModuleInfo): boolean {
+export function onlyForAgent(id: string, info: (id: string) => ModuleInfo): boolean {
   const seen = new Set<string>();
   const queue = [id];
   while (queue.length) {
@@ -70,6 +75,17 @@ function onlyForAgent(id: string, info: (id: string) => ModuleInfo): boolean {
   return true;
 }
 
+/** Names chunks that belong exclusively to the optional agent with the `agent-` prefix. */
+export function agentChunkFileName(
+  moduleIds: readonly string[],
+  info: (id: string) => ModuleInfo = agentGraph.info,
+): string {
+  return moduleIds.some(isAgentModule) ||
+    (moduleIds.length > 0 && moduleIds.every(id => onlyForAgent(id, info)))
+    ? 'assets/agent-[name]-[hash].js'
+    : 'assets/[name]-[hash].js';
+}
+
 // Proxy the API so the page and the server share an origin. Ganymede checks
 // Origin against Host, as jupyter_server does, so rewrite both.
 const toServer: ProxyOptions = {
@@ -83,6 +99,8 @@ const toServer: ProxyOptions = {
 };
 const proxy: Record<string, ProxyOptions> = {
   '/api': toServer,
+  // Server terminals WebSocket (`/terminals/websocket/<name>`, #123).
+  '/terminals': toServer,
   // Publish as Web Page (#563): the server's HTML export.
   '/nbconvert': { ...toServer, ws: false },
   // The data view (#671) reads a file's bytes from the server's /files.
@@ -255,12 +273,7 @@ const config: UserConfig = {
         // prefix, which the PWA's precache leaves out.
         // A chunk counts as the agent's when it holds Pi, or when every
         // module in it is reached only through Pi (Pi's own dependencies).
-        chunkFileNames: chunk =>
-          chunk.moduleIds.some(isAgentModule) ||
-          (chunk.moduleIds.length > 0 &&
-            chunk.moduleIds.every(id => onlyForAgent(id, agentGraph.info)))
-            ? 'assets/agent-[name]-[hash].js'
-            : 'assets/[name]-[hash].js',
+        chunkFileNames: chunk => agentChunkFileName(chunk.moduleIds, agentGraph.info),
       },
     },
   },

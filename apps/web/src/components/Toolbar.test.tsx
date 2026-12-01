@@ -847,4 +847,16 @@ describe('Toolbar', () => {
     expect(menu.parentElement).toHaveClass('popup-menu-backdrop');
     expect(menu.parentElement?.parentElement).toBe(document.body);
   });
+
+  it('offers Show Agent / Hide Agent inside the More menu (#123)', async () => {
+    const onToggleAgent = vi.fn();
+    const { rerender } = render(bar({ onToggleAgent, agentOpen: false }));
+    await userEvent.click(named('More'));
+    await userEvent.click(menuItem('Show Agent'));
+    expect(onToggleAgent).toHaveBeenCalledTimes(1);
+
+    rerender(bar({ onToggleAgent, agentOpen: true }));
+    await userEvent.click(named('More'));
+    expect(menuItem('Hide Agent')).toBeEnabled();
+  });
 });

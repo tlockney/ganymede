@@ -1,6 +1,8 @@
 /**
  * The left margin of a code cell (#852): a round run button, the cell's
- * execution count under it, and the seconds a run has taken beside them.
+ * execution count under it, the seconds a run has taken beside them, and a
+ * subtle agent attribution mark when the built-in agent wrote or edited the
+ * cell (#123, #249).
  * JupyterLab's own prompts (`[1]:`) go on desktop; the touch layout keeps
  * them and its Run in the cell menu, so no second Run is added there
  * (jupyter.css shows this gutter only without `.touch-ui`).
@@ -12,20 +14,28 @@
  * queue ({@link RunStatus}) is the one place that knows, so the button
  * never counts on a guess of its own.
  */
-import { type Cell, CodeCell } from '@jupyterlab/cells';
+import { type Cell, CodeCell, type ICellModel } from '@jupyterlab/cells';
 import { type Notebook } from '@jupyterlab/notebook';
 import { DisposableDelegate, type IDisposable } from '@lumino/disposable';
+import { AGENT_CELL_METADATA_KEY } from '@ganymede-ui/agent/settings';
 import { type RunStatus, runLabel, runSeconds } from './run-status';
 
 export const GUTTER = 'gn-cell-gutter';
 export const RUN_BUTTON = 'gn-run-button';
 export const EXEC_COUNT = 'gn-exec-count';
 export const RUN_ELAPSED = 'gn-run-elapsed';
+export const AGENT_MARK = 'gn-agent-mark';
+export const AGENT_CELL = 'gn-agent-cell';
 
 /** A play triangle, centred in the round button. */
 const PLAY =
   '<svg viewBox="0 0 10 12" width="10" height="12" aria-hidden="true" fill="currentColor">' +
   '<path d="M1 1.2v9.6a.6.6 0 0 0 .9.5l7.6-4.8a.6.6 0 0 0 0-1L1.9.7A.6.6 0 0 0 1 1.2Z"/></svg>';
+
+/** Whether a cell carries built-in agent attribution metadata (`ganymede_agent: true`). */
+export function isAgentAuthored(model: ICellModel): boolean {
+  return model.getMetadata(AGENT_CELL_METADATA_KEY) === true;
+}
 
 type Options = {
   /** Run `cell`: select it first, then run it. */
@@ -39,13 +49,15 @@ type Options = {
 };
 
 export type CellGutter = IDisposable & {
-  /** Re-evaluate each cell's run button state (e.g. when read-only changes). */
+  /** Re-evaluate each cell's run button state and attribution mark. */
   refresh(): void;
 };
 
 /**
  * Give every code cell of `notebook` its run gutter, and cells added later
- * one too. Removing a cell removes its gutter with its node.
+ * one too. Also tracks agent attribution metadata on all cells so the gutter
+ * displays a subtle mark for agent-authored cells (#123, #249).
+ * Removing a cell removes its gutter with its node.
  */
 export function attachCellGutter(
   notebook: Notebook,
@@ -58,10 +70,29 @@ export function attachCellGutter(
   const renders = new Map<Cell, () => void>();
 
   const decorate = (cell: Cell) => {
-    if (!(cell instanceof CodeCell) || teardowns.has(cell)) return;
-    // JupyterLab disposes a cell's model before the widget's `disposed`
-    // fires, so keep it here rather than read it late.
+    if (teardowns.has(cell)) return;
+    if (!(cell instanceof CodeCell)) {
+      if (!cell.disposed) return;
+      const model = cell.model;
+      const renderMeta = () => {
+        if (cell.isDisposed) return;
+        cell.node.classList.toggle(AGENT_CELL, isAgentAuthored(model));
+      };
+      model.metadataChanged.connect(renderMeta);
+      renders.set(cell, renderMeta);
+      renderMeta();
+      const teardown = () => {
+        if (!teardowns.delete(cell)) return;
+        renders.delete(cell);
+        model.metadataChanged.disconnect(renderMeta);
+        cell.node.classList.remove(AGENT_CELL);
+      };
+      teardowns.set(cell, teardown);
+      cell.disposed.connect(teardown);
+      return;
+    }
     const model = cell.model;
+
     const gutter = document.createElement('div');
     gutter.className = GUTTER;
     const button = document.createElement('button');
@@ -73,7 +104,13 @@ export function attachCellGutter(
     count.title = 'Execution count';
     const elapsed = document.createElement('span');
     elapsed.className = RUN_ELAPSED;
-    gutter.append(button, count, elapsed);
+    const agentMark = document.createElement('span');
+    agentMark.className = AGENT_MARK;
+    agentMark.textContent = '✦';
+    agentMark.title = 'Edited by Agent';
+    agentMark.setAttribute('aria-label', 'Edited by Agent');
+    agentMark.hidden = true;
+    gutter.append(button, count, elapsed, agentMark);
     cell.node.prepend(gutter);
 
     const render = () => {
@@ -94,6 +131,9 @@ export function attachCellGutter(
       elapsed.style.visibility = seconds === undefined ? 'hidden' : 'visible';
       const exec = model.executionCount;
       count.textContent = exec == null ? '–' : String(exec);
+      const agent = isAgentAuthored(model);
+      agentMark.hidden = !agent;
+      cell.node.classList.toggle(AGENT_CELL, agent);
     };
 
     const onClick = (e: MouseEvent) => {
@@ -113,6 +153,7 @@ export function attachCellGutter(
       if (args.name === 'executionCount') render();
     };
     model.stateChanged.connect(onState);
+    model.metadataChanged.connect(render);
     // The queue ticks the seconds, and changes phase when a run starts or ends.
     runs.changed.connect(render);
     renders.set(cell, render);
@@ -125,7 +166,9 @@ export function attachCellGutter(
       gutter.removeEventListener('mousedown', stop, true);
       gutter.removeEventListener('focusin', stop, true);
       model.stateChanged.disconnect(onState);
+      model.metadataChanged.disconnect(render);
       runs.changed.disconnect(render);
+      cell.node.classList.remove(AGENT_CELL);
       gutter.remove();
     };
     teardowns.set(cell, teardown);

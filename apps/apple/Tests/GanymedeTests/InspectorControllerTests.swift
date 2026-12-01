@@ -28,6 +28,19 @@ final class InspectorControllerTests: XCTestCase {
         XCTAssertFalse(inspector.wantsVariables, "hidden again")
     }
 
+    func testAsksForAgentOnlyWhileShowingIt() {
+        let inspector = InspectorController()
+        inspector.tab = .agent
+        XCTAssertFalse(inspector.wantsAgent, "hidden")
+        inspector.isShown = true
+        XCTAssertTrue(inspector.wantsAgent)
+        inspector.available = false
+        XCTAssertFalse(inspector.wantsAgent, "unavailable on non-notebook tab")
+        inspector.available = true
+        inspector.tab = .variables
+        XCTAssertFalse(inspector.wantsAgent, "on Variables")
+    }
+
     func testKeepsItsWidthWithinLimits() {
         let inspector = InspectorController()
         XCTAssertEqual(inspector.width, InspectorController.defaultWidth)
@@ -49,9 +62,11 @@ final class InspectorControllerTests: XCTestCase {
         // `@SceneStorage("inspector.tab")` keeps the raw value; legacy "outline"
         // no longer exists and falls back to `.variables` on restore.
         XCTAssertEqual(InspectorTab(rawValue: "variables"), .variables)
+        XCTAssertEqual(InspectorTab(rawValue: "agent"), .agent)
         XCTAssertNil(InspectorTab(rawValue: "outline"))
-        XCTAssertNil(InspectorTab(rawValue: "agent"))
+        XCTAssertNil(InspectorTab(rawValue: "unknown"))
         XCTAssertEqual(InspectorTab.restored(from: "variables"), .variables)
+        XCTAssertEqual(InspectorTab.restored(from: "agent"), .agent)
         XCTAssertEqual(InspectorTab.restored(from: "outline"), .variables)
         XCTAssertEqual(InspectorTab.restored(from: ""), .variables)
     }
@@ -118,8 +133,9 @@ final class InspectorControllerTests: XCTestCase {
 
     func testInspectorTabParsesMessageBody() {
         XCTAssertEqual(InspectorTab(message: "variables"), .variables)
+        XCTAssertEqual(InspectorTab(message: "agent"), .agent)
         XCTAssertNil(InspectorTab(message: "outline"))
-        XCTAssertNil(InspectorTab(message: "agent"))
+        XCTAssertNil(InspectorTab(message: "unknown"))
         XCTAssertNil(InspectorTab(message: ""))
         XCTAssertNil(InspectorTab(message: 42))
     }
@@ -138,8 +154,16 @@ final class InspectorControllerTests: XCTestCase {
         inspector.toggle(.variables, in: &layout)
         XCTAssertFalse(inspector.isShown)
 
-        // Folded behind a filled notebook -> restores layout and keeps .variables visible.
+        // Shown on .variables -> switches to .agent without hiding, and back.
         inspector.show(.variables)
+        inspector.toggle(.agent, in: &layout)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .agent)
+        inspector.toggle(.variables, in: &layout)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .variables)
+
+        // Folded behind a filled notebook -> restores layout and keeps .variables visible.
         layout.toggle(.notebook)
         XCTAssertTrue(layout.folds(.inspector))
         inspector.toggle(.variables, in: &layout)
@@ -173,8 +197,16 @@ final class InspectorControllerTests: XCTestCase {
         inspector.toggle(.variables, in: &layout, onScreen: true)
         XCTAssertFalse(inspector.isShown)
 
-        // Hidden behind a filled notebook -> clears fill and keeps .variables shown.
+        // Shown on .variables and on screen -> switches to .agent without hiding, and back.
         inspector.show(.variables)
+        inspector.toggle(.agent, in: &layout, onScreen: true)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .agent)
+        inspector.toggle(.variables, in: &layout, onScreen: true)
+        XCTAssertTrue(inspector.isShown)
+        XCTAssertEqual(inspector.tab, .variables)
+
+        // Hidden behind a filled notebook -> clears fill and keeps .variables shown.
         layout.toggleMainFill()
         XCTAssertFalse(layout.isInspectorOnScreen(inspectorVisible: inspector.isVisible, mode: .column))
         inspector.toggle(.variables, in: &layout, onScreen: false)
@@ -214,9 +246,43 @@ final class InspectorControllerTests: XCTestCase {
         layout.toggle(.inspector)
         XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
 
-        // Restoring with Variables selected keeps polling active.
+        // Switching to Agent stops polling even while filling.
+        inspector.tab = .agent
+        XCTAssertFalse(inspector.wantsVariables(showsNotebook: true, in: layout))
+
+        // Restoring with Variables selected resumes polling.
+        inspector.tab = .variables
         layout.restore()
         XCTAssertTrue(inspector.wantsVariables(showsNotebook: true, in: layout))
+    }
+
+    func testWantsAgentStopsWhenFoldedUnderFilledArea() {
+        let inspector = InspectorController()
+        var layout = WindowLayout()
+        inspector.show(.agent)
+
+        XCTAssertTrue(inspector.wantsAgent(showsNotebook: true, in: layout))
+        XCTAssertFalse(inspector.wantsAgent(showsNotebook: false, in: layout))
+
+        // Filling the window with notebook or panel folds the inspector -> pause bridge snapshots.
+        layout.toggle(.notebook)
+        XCTAssertFalse(inspector.wantsAgent(showsNotebook: true, in: layout))
+
+        layout.toggle(.panel)
+        XCTAssertFalse(inspector.wantsAgent(showsNotebook: true, in: layout))
+
+        // Filling with the inspector itself keeps agent snapshots active.
+        layout.toggle(.inspector)
+        XCTAssertTrue(inspector.wantsAgent(showsNotebook: true, in: layout))
+
+        // Switching to Variables pauses snapshots even while filling.
+        inspector.tab = .variables
+        XCTAssertFalse(inspector.wantsAgent(showsNotebook: true, in: layout))
+
+        // Restoring with Agent selected resumes snapshots.
+        inspector.tab = .agent
+        layout.restore()
+        XCTAssertTrue(inspector.wantsAgent(showsNotebook: true, in: layout))
     }
 
     func testIPadWantsVariablesPausesWhileNotebookOrPanelFillsScreen() {
@@ -238,6 +304,27 @@ final class InspectorControllerTests: XCTestCase {
 
         inspector.available = false
         XCTAssertFalse(inspector.wantsVariables(in: layout))
+    }
+
+    func testIPadWantsAgentPausesWhileNotebookOrPanelFillsScreen() {
+        let inspector = InspectorController()
+        var layout = IPadWorkspaceLayout()
+        inspector.show(.agent)
+
+        XCTAssertTrue(inspector.wantsAgent(in: layout))
+
+        layout.toggleMainFill()
+        XCTAssertFalse(inspector.wantsAgent(in: layout))
+
+        layout.setPanelFills(true)
+        XCTAssertFalse(inspector.wantsAgent(in: layout))
+
+        layout.restore()
+        layout.toggleInspectorFill(inspectorVisible: inspector.isVisible, mode: .column)
+        XCTAssertTrue(inspector.wantsAgent(in: layout))
+
+        inspector.available = false
+        XCTAssertFalse(inspector.wantsAgent(in: layout))
     }
 
     // MARK: Width clamping, messages, and variables sync (#276)
@@ -554,5 +641,146 @@ final class InspectorControllerTests: XCTestCase {
             XCTAssertFalse(sync.notePageReady(true, wantsVariables: true, page: page))
             XCTAssertEqual(page.pendingCommands, [onScript, onScript])
         }
+    }
+
+    // MARK: iPad Agent inspection sync (#123, #276)
+
+    func testAgentInspectionSyncTracksInspectorLifecycleAndReloads() {
+        let inspector = InspectorController()
+        let page = PageModel()
+        var sync = AgentInspectionSync()
+
+        let onScript = PageCommand.script("agent-open", arg: "on")
+        let offScript = PageCommand.script("agent-open", arg: "off")
+
+        // Hidden or on Variables: no commands sent.
+        XCTAssertNil(sync.sync(wantsAgent: inspector.wantsAgent, page: page))
+        inspector.toggle()
+        XCTAssertNil(sync.sync(wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertEqual(page.pendingCommands, [])
+
+        // Switching to Agent sends `agent-open on` once.
+        inspector.tab = .agent
+        XCTAssertEqual(sync.sync(wantsAgent: inspector.wantsAgent, page: page), "on")
+        XCTAssertNil(sync.sync(wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertEqual(page.pendingCommands, [onScript])
+
+        // Switching to Variables sends `agent-open off`.
+        inspector.tab = .variables
+        XCTAssertEqual(sync.sync(wantsAgent: inspector.wantsAgent, page: page), "off")
+        XCTAssertEqual(page.pendingCommands, [onScript, offScript])
+
+        // Back to Agent, then notebook closes (`available = false`): sends `off`
+        // while keeping the tab and shown choice; reopening sends `on`.
+        inspector.tab = .agent
+        XCTAssertEqual(sync.sync(wantsAgent: inspector.wantsAgent, page: page), "on")
+        inspector.available = false
+        XCTAssertEqual(sync.sync(wantsAgent: inspector.wantsAgent, page: page), "off")
+        inspector.available = true
+        XCTAssertEqual(sync.sync(wantsAgent: inspector.wantsAgent, page: page), "on")
+        XCTAssertEqual(page.pendingCommands, [onScript, offScript, onScript, offScript, onScript])
+
+        // Page reload (`ready: true -> false -> true`) while active re-asks once,
+        // without double-sending when snapshot is also seen as cleared.
+        XCTAssertFalse(sync.noteSnapshotPresence(hasSnapshot: true, wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertFalse(sync.notePageReady(false, wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertTrue(sync.notePageReady(true, wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertFalse(sync.noteSnapshotPresence(hasSnapshot: false, wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertEqual(page.pendingCommands.count, 6)
+        XCTAssertEqual(page.pendingCommands.last, onScript)
+
+        // Silent reload clearing snapshot without a readiness flip still re-asks once.
+        XCTAssertFalse(sync.noteSnapshotPresence(hasSnapshot: true, wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertTrue(sync.noteSnapshotPresence(hasSnapshot: false, wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertFalse(sync.noteSnapshotPresence(hasSnapshot: false, wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertEqual(page.pendingCommands.count, 7)
+        XCTAssertEqual(page.pendingCommands.last, onScript)
+
+        // Place switch (`forgetPage` + `reset`): drops pending without queuing stale `off`,
+        // then sends `on` cleanly on the new page.
+        page.forgetPage()
+        sync.reset()
+        XCTAssertFalse(sync.active)
+        XCTAssertEqual(page.pendingCommands, [])
+        XCTAssertEqual(sync.sync(wantsAgent: inspector.wantsAgent, page: page), "on")
+        XCTAssertEqual(page.pendingCommands, [onScript])
+
+        // Reload while inactive sends nothing.
+        inspector.toggle()
+        XCTAssertEqual(sync.sync(wantsAgent: inspector.wantsAgent, page: page), "off")
+        XCTAssertFalse(sync.notePageReady(false, wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertFalse(sync.notePageReady(true, wantsAgent: inspector.wantsAgent, page: page))
+        XCTAssertEqual(page.pendingCommands, [onScript, offScript])
+    }
+
+    func testAgentInspectionSyncGuardsNonNilSnapshotAndReverseReloadOrder() {
+        let onScript = PageCommand.script("agent-open", arg: "on")
+
+        // 1. `notePageReady(true)` skips re-sending when `page.agent.snapshot` is
+        // already populated (non-nil).
+        do {
+            let page = PageModel()
+            page.updateAgent(AgentSnapshot(enabled: true))
+
+            var sync = AgentInspectionSync()
+            XCTAssertEqual(sync.sync(wantsAgent: true, page: page), "on")
+            XCTAssertFalse(sync.notePageReady(false, wantsAgent: true, page: page))
+            XCTAssertFalse(sync.notePageReady(true, wantsAgent: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [onScript])
+        }
+
+        // 2. `noteSnapshotPresence(hasSnapshot: true)` clears `reloadedWhileActive`
+        // so a subsequent `notePageReady(true)` does not re-ask.
+        do {
+            let page = PageModel()
+            var sync = AgentInspectionSync()
+            XCTAssertEqual(sync.sync(wantsAgent: true, page: page), "on")
+            XCTAssertFalse(sync.notePageReady(false, wantsAgent: true, page: page))
+            XCTAssertFalse(sync.noteSnapshotPresence(hasSnapshot: true, wantsAgent: true, page: page))
+            XCTAssertFalse(sync.notePageReady(true, wantsAgent: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [onScript])
+        }
+
+        // 3. Reverse `.onChange` delivery order on reload: `noteSnapshotPresence(false)`
+        // arrives before `notePageReady(true)` — re-sends `on` once, not twice.
+        do {
+            let page = PageModel()
+            var sync = AgentInspectionSync()
+            XCTAssertEqual(sync.sync(wantsAgent: true, page: page), "on")
+            XCTAssertFalse(sync.noteSnapshotPresence(hasSnapshot: true, wantsAgent: true, page: page))
+            XCTAssertFalse(sync.notePageReady(false, wantsAgent: true, page: page))
+            XCTAssertTrue(sync.noteSnapshotPresence(hasSnapshot: false, wantsAgent: true, page: page))
+            XCTAssertFalse(sync.notePageReady(true, wantsAgent: true, page: page))
+            XCTAssertEqual(page.pendingCommands, [onScript, onScript])
+        }
+    }
+
+    func testAgentInspectionSyncSwitchTabHandsOffBetweenPages() {
+        let onScript = PageCommand.script("agent-open", arg: "on")
+        let offScript = PageCommand.script("agent-open", arg: "off")
+
+        let pageA = PageModel()
+        let pageB = PageModel()
+        var sync = AgentInspectionSync()
+
+        // Start on pageA with Agent open.
+        XCTAssertEqual(sync.sync(wantsAgent: true, page: pageA), "on")
+        XCTAssertEqual(pageA.pendingCommands, [onScript])
+
+        // Switch to pageB while Agent remains wanted: turns pageA off and pageB on.
+        XCTAssertEqual(sync.switchTab(from: pageA, to: pageB, wantsAgent: true), "on")
+        XCTAssertEqual(pageA.pendingCommands, [onScript, offScript])
+        XCTAssertEqual(pageB.pendingCommands, [onScript])
+        XCTAssertTrue(sync.active)
+
+        // Switch to a non-page (e.g. editor) tab: turns pageB off and clears active.
+        XCTAssertNil(sync.switchTab(from: pageB, to: nil, wantsAgent: false))
+        XCTAssertEqual(pageB.pendingCommands, [onScript, offScript])
+        XCTAssertFalse(sync.active)
+
+        // Switch back to pageA while Agent is closed: sends nothing.
+        XCTAssertNil(sync.switchTab(from: nil, to: pageA, wantsAgent: false))
+        XCTAssertEqual(pageA.pendingCommands, [onScript, offScript])
+        XCTAssertFalse(sync.active)
     }
 }

@@ -646,7 +646,12 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // The page's sidebar opens text files in the app's editor (#122).
         if names.contains("openFile") { handlers.add(OpenFileHandler(self), name: "openFile") }
         // What the page shows, for native toolbars and menus (#205).
-        if names.contains("state") { handlers.add(StateHandler(self), name: "state") }
+        if names.contains("state") {
+            handlers.add(StateHandler(self), name: "state")
+            // Built-in agent snapshots live on their own handler so large
+            // transcripts never bloat `PageState` (#123, #249).
+            handlers.add(AgentHandler(self), name: "agent")
+        }
         // The agent's API keys, in the Keychain (#166).
         if names.contains("agentKeys") {
             handlers.addScriptMessageHandler(
@@ -656,9 +661,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // The page's Settings, Keyboard Shortcuts and Connect open the
         // app's Settings at a tab (#332).
         if names.contains("settings") { handlers.add(SettingsHandler(self), name: "settings") }
-        // Command Palette Show/Hide Variables routes to the native inspector
-        // on Mac and iPad (#249, #276); iPhone has no native inspector so it
-        // keeps the page's own Variables panel.
+        // Command Palette Show/Hide Variables and Show/Hide Agent route to the
+        // native inspector on Mac and iPad (#123, #249, #276); iPhone has no
+        // native inspector so it keeps the page's own inspector panel.
         #if os(macOS)
         if names.contains("state") { handlers.add(InspectorHandler(self), name: "inspector") }
         #else
@@ -1235,6 +1240,14 @@ extension WebViewCoordinator {
             kernels.showing(notebook: state.path)
         }
     }
+
+    /// The page's `agent` message: built-in agent state snapshot (#123, #249).
+    /// Only the page itself may send it, not an output's frame.
+    func received(agent message: WKScriptMessage) {
+        if message.frameInfo.isMainFrame, let snapshot = AgentSnapshot(body: message.body) {
+            page?.updateAgent(snapshot)
+        }
+    }
 }
 
 extension WebViewCoordinator {
@@ -1295,6 +1308,19 @@ private final class StateHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         coordinator?.received(state: message)
+    }
+}
+
+/// The `agent` handler; weak, since the content controller keeps its handlers.
+private final class AgentHandler: NSObject, WKScriptMessageHandler {
+    weak var coordinator: WebViewCoordinator?
+
+    init(_ coordinator: WebViewCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        coordinator?.received(agent: message)
     }
 }
 

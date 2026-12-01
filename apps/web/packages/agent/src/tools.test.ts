@@ -1,0 +1,1025 @@
+// @vitest-environment node
+import { YNotebook } from '@jupyter/ydoc';
+import {
+  ServerConnection,
+  type Contents,
+  type Kernel,
+  type KernelMessage,
+} from '@jupyterlab/services';
+import { createModels } from '@earendil-works/pi-ai/models';
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from '@earendil-works/pi-ai/providers/faux';
+import { MemoryStorage, ToolResultEntry } from '@earendil-works/pi-durable';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  openAgent,
+  probeTerminalsAvailable,
+  resolveWorkspacePath,
+  runShellCommand,
+  stripAnsi,
+  type ApproveResult,
+  type NotebookTarget,
+  type ProposedEditRequest,
+} from './index';
+import { AGENT_CELL_METADATA_KEY } from './settings';
+import type { EditDecision } from './types';
+
+function call(name: string, args: Parameters<typeof fauxToolCall>[1]) {
+  return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
+}
+
+function fakeKernel() {
+  const ran: string[] = [];
+  const kernel = {
+    requestExecute(content: { code: string }) {
+      ran.push(content.code);
+      const future: {
+        onIOPub?: (msg: KernelMessage.IIOPubMessage) => void;
+        done: Promise<unknown>;
+      } = {
+        done: Promise.resolve().then(() => {
+          future.onIOPub?.({
+            header: { msg_type: 'stream' },
+            content: { name: 'stdout', text: `out:${content.code}\n` },
+          } as unknown as KernelMessage.IIOPubMessage);
+          return { content: { status: 'ok' } };
+        }),
+      };
+      return future;
+    },
+    interrupt: vi.fn(async () => {}),
+  };
+  return { kernel: kernel as unknown as Kernel.IKernelConnection, ran };
+}
+
+function fakeContents(extraEntries?: [string, Partial<Contents.IModel>][]) {
+  const files = new Map<string, Partial<Contents.IModel>>([
+    [
+      '',
+      {
+        name: '',
+        path: '',
+        type: 'directory',
+        format: 'json',
+        content: [
+          { name: 'notes.txt', path: 'notes.txt', type: 'file', size: 120 },
+          { name: 'data', path: 'data', type: 'directory' },
+          { name: 'demo.ipynb', path: 'demo.ipynb', type: 'notebook', size: 2048 },
+        ],
+      },
+    ],
+    [
+      'notes.txt',
+      {
+        name: 'notes.txt',
+        path: 'notes.txt',
+        type: 'file',
+        format: 'text',
+        content: 'hello world',
+      },
+    ],
+    [
+      'data/img.png',
+      { name: 'img.png', path: 'data/img.png', type: 'file', format: 'base64', content: 'AAAA' },
+    ],
+    [
+      'huge.txt',
+      {
+        name: 'huge.txt',
+        path: 'huge.txt',
+        type: 'file',
+        format: 'text',
+        content: 'x'.repeat(70 * 1024),
+      },
+    ],
+    ...(extraEntries ?? []),
+  ]);
+
+  const saved: { path: string; model: Partial<Contents.IModel> }[] = [];
+  const reads: string[] = [];
+
+  const contents = {
+    async get(path: string, options?: Contents.IFetchOptions) {
+      reads.push(path);
+      const hit = files.get(path);
+      if (!hit) throw new Error(`No such file: ${path}`);
+      if (options?.type === 'directory' && hit.type !== 'directory') {
+        return { ...hit };
+      }
+      return hit;
+    },
+    async save(path: string, model: Partial<Contents.IModel>) {
+      saved.push({ path, model });
+      files.set(path, { name: path.split('/').pop() ?? path, path, ...model });
+      return files.get(path)!;
+    },
+  };
+  return { contents: contents as unknown as Contents.IManager, files, saved, reads };
+}
+
+interface MockSocketHandle {
+  sendFrame(frame: unknown[]): void;
+  close(): void;
+  sent: string[];
+}
+
+interface FakeTerminalServerBehavior {
+  /** HTTP status for `GET /api/terminals` and `POST /api/terminals` (default: 200). */
+  status?: number;
+  /** Override the terminal name returned by `POST /api/terminals`. */
+  terminalName?: string;
+  /** Optional hook to delay or intercept `POST /api/terminals`. */
+  beforeCreate?: () => Promise<void>;
+  /** Handles the initial command script sent over WebSocket `["stdin", script]`. */
+  onCommand?: (rawScript: string, socket: MockSocketHandle, token: string) => void;
+}
+
+function fakeTerminalServer(behavior: FakeTerminalServerBehavior = {}) {
+  const status = behavior.status ?? 200;
+  const requests: { method: string; url: string; body?: string }[] = [];
+  const createdCwds: (string | undefined)[] = [];
+  const deletedNames: string[] = [];
+  const openedSockets: string[] = [];
+  const sentFrames: string[] = [];
+  let seq = 0;
+
+  const mockFetch = async (input: RequestInfo, init?: RequestInit): Promise<Response> => {
+    const req = typeof input === 'string' ? new Request(input, init) : input;
+    const method = (init?.method ?? req.method ?? 'GET').toUpperCase();
+    const url = req.url;
+    const bodyText =
+      typeof init?.body === 'string'
+        ? init.body
+        : method === 'POST'
+          ? await req
+              .clone()
+              .text()
+              .catch(() => '')
+          : undefined;
+    requests.push({ method, url, ...(bodyText !== undefined ? { body: bodyText } : {}) });
+
+    const pathname = new URL(url).pathname;
+    if (method === 'GET' && pathname.endsWith('/api/terminals')) {
+      if (status !== 200) {
+        return new Response('Not Found', { status });
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (method === 'POST' && pathname.endsWith('/api/terminals')) {
+      if (behavior.beforeCreate) await behavior.beforeCreate();
+      if (status !== 200) {
+        return new Response('Not Found', { status });
+      }
+      const parsed = bodyText ? (JSON.parse(bodyText) as { cwd?: string }) : {};
+      createdCwds.push(parsed.cwd);
+      const name = behavior.terminalName !== undefined ? behavior.terminalName : `term-${++seq}`;
+      return new Response(JSON.stringify({ name }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    const delMatch = /\/api\/terminals\/([^/]+)$/.exec(pathname);
+    if (method === 'DELETE' && delMatch) {
+      deletedNames.push(decodeURIComponent(delMatch[1]!));
+      return new Response(null, { status: 204 });
+    }
+
+    return new Response('Not Found', { status: 404 });
+  };
+
+  class FakeWebSocket {
+    readyState = 0;
+    onopen: ((ev: Event) => void) | null = null;
+    onmessage: ((ev: MessageEvent) => void) | null = null;
+    onerror: ((ev: Event) => void) | null = null;
+    onclose: ((ev: CloseEvent) => void) | null = null;
+    private readonly localSent: string[] = [];
+
+    constructor(public readonly url: string) {
+      openedSockets.push(url);
+      queueMicrotask(() => {
+        if (this.readyState !== 0) return;
+        this.readyState = 1;
+        this.onopen?.(new Event('open'));
+        this.emitFrame(['setup', {}]);
+      });
+    }
+
+    private emitFrame(frame: unknown[]) {
+      if (this.readyState !== 1) return;
+      this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
+    }
+
+    send(data: string) {
+      this.localSent.push(data);
+      sentFrames.push(data);
+      const parsed = JSON.parse(data) as unknown[];
+      if (parsed[0] !== 'stdin' || typeof parsed[1] !== 'string') return;
+      const raw = parsed[1];
+      const match = /__GN_S_''([a-z0-9]+)__/.exec(raw);
+      if (!match) return;
+      const token = match[1]!;
+      const handle: MockSocketHandle = {
+        sendFrame: frame => this.emitFrame(frame),
+        close: () => {
+          if (this.readyState === 3) return;
+          this.readyState = 3;
+          this.onclose?.({} as CloseEvent);
+        },
+        sent: this.localSent,
+      };
+      // Simulate PTY echoing the typed command line (with split quotes) first.
+      queueMicrotask(() => {
+        this.emitFrame(['stdout', `$ ${raw}`]);
+        if (behavior.onCommand) {
+          behavior.onCommand(raw, handle, token);
+        } else {
+          this.emitFrame(['stdout', `__GN_S_${token}__\n\x1b[32mok\x1b[0m\n__GN_E_${token}:0__\n`]);
+        }
+      });
+    }
+
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  const settings = ServerConnection.makeSettings({
+    baseUrl: 'http://ganymede.local:8888/',
+    wsUrl: 'ws://ganymede.local:8888/',
+    token: 'secret-token',
+    appendToken: true,
+    fetch: mockFetch as unknown as typeof fetch,
+    WebSocket: FakeWebSocket as unknown as typeof WebSocket,
+  });
+
+  return { settings, requests, createdCwds, deletedNames, openedSockets, sentFrames };
+}
+
+async function runTools(
+  responses: ReturnType<typeof fauxAssistantMessage>[],
+  target: NotebookTarget,
+  approve: (call: {
+    name: string;
+    arguments: Record<string, unknown>;
+  }) => Promise<ApproveResult> = async () => true,
+  extensionOptions?: { shellTimeoutMs?: number },
+) {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const model = faux.getModel();
+  faux.setResponses([...responses, fauxAssistantMessage(fauxText('Done.'))]);
+
+  const { harness, root, context } = await openAgent({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: model.provider, modelId: model.id },
+    target,
+    approve,
+    ...extensionOptions,
+  });
+
+  const settled = await (
+    await root.submit({ type: 'input', content: 'go' }, context)
+  ).wait(context);
+  const page = await root.entries({ order: 'ascending' }, 100, undefined, context);
+  const results = page.items
+    .filter(entry => ToolResultEntry.is(entry))
+    .map(entry => {
+      const m = entry.model?.[0] as {
+        toolName: string;
+        isError: boolean;
+        content: { text: string }[];
+      };
+      return { tool: m.toolName, error: m.isError, text: m.content[0]?.text ?? '' };
+    });
+  await harness.close(context);
+  return { settled, results };
+}
+
+describe('resolveWorkspacePath & stripAnsi', () => {
+  it('normalizes relative paths, confines to root, and rejects traversal or absolute paths', () => {
+    expect(resolveWorkspacePath('', { allowEmpty: true })).toEqual({ ok: true, path: '' });
+    expect(resolveWorkspacePath('.', { allowEmpty: true })).toEqual({ ok: true, path: '' });
+    expect(resolveWorkspacePath('a/./b/')).toEqual({ ok: true, path: 'a/b' });
+    expect(resolveWorkspacePath('', { allowEmpty: true, root: 'Users/me/project' })).toEqual({
+      ok: true,
+      path: 'Users/me/project',
+    });
+    expect(resolveWorkspacePath('sub/file.txt', { root: 'Users/me/project' })).toEqual({
+      ok: true,
+      path: 'Users/me/project/sub/file.txt',
+    });
+    expect(resolveWorkspacePath('notes.txt', { root: null })).toMatchObject({ ok: false });
+    expect(resolveWorkspacePath('', { allowEmpty: true, root: null })).toMatchObject({ ok: false });
+    expect(resolveWorkspacePath('')).toMatchObject({ ok: false });
+    expect(resolveWorkspacePath('../secret.txt')).toMatchObject({ ok: false });
+    expect(resolveWorkspacePath('../secret.txt', { root: 'Users/me/project' })).toMatchObject({
+      ok: false,
+    });
+    expect(resolveWorkspacePath('a/../../b')).toMatchObject({ ok: false });
+    expect(resolveWorkspacePath('/etc/passwd')).toMatchObject({ ok: false });
+    expect(resolveWorkspacePath('~/file.txt')).toMatchObject({ ok: false });
+    expect(resolveWorkspacePath('a\\b')).toMatchObject({ ok: false });
+    expect(resolveWorkspacePath('a\0b')).toMatchObject({ ok: false });
+    expect(resolveWorkspacePath('C:/windows')).toMatchObject({ ok: false });
+  });
+
+  it('strips ANSI CSI/OSC codes and carriage returns', () => {
+    expect(stripAnsi('\x1b[31merr\x1b[0m\r\n\x1b]0;title\x07ok')).toBe('err\nok');
+  });
+});
+
+describe('file tools over Contents.IManager', () => {
+  it('lists directories, reads and clips files, writes text/ipynb with approval, and rejects traversal', async () => {
+    const notebook = YNotebook.create();
+    const { contents, saved } = fakeContents();
+    const asked: { name: string; arguments: Record<string, unknown> }[] = [];
+    const { results } = await runTools(
+      [
+        call('file_list', { path: '' }),
+        call('file_list', { path: '../outside' }),
+        call('file_read', { path: 'notes.txt' }),
+        call('file_read', { path: 'huge.txt' }),
+        call('file_read', { path: 'data/img.png' }),
+        call('file_read', { path: '../outside.txt' }),
+        call('file_write', { path: 'out.txt', content: 'updated' }),
+        call('file_write', { path: 'other.ipynb', content: '{"cells":[],"nbformat":4}' }),
+        call('file_write', { path: 'broken.ipynb', content: '{not json' }),
+        call('file_write', { path: '../escape.txt', content: 'bad' }),
+      ],
+      {
+        notebook: () => notebook,
+        kernel: () => null,
+        contents: () => contents,
+        notebookPath: () => 'demo.ipynb',
+      },
+      async c => {
+        asked.push(c);
+        return 'allow_once';
+      },
+    );
+
+    expect(results[0]).toMatchObject({ tool: 'file_list', error: false });
+    // Directories sorted before files.
+    expect(results[0]!.text.split('\n')[0]).toContain('data/ (directory)');
+    expect(results[0]!.text).toContain('notes.txt (file, 120 B)');
+
+    expect(results[1]).toMatchObject({ tool: 'file_list', error: true });
+    expect(results[1]!.text).toContain('..');
+
+    expect(results[2]).toEqual({ tool: 'file_read', error: false, text: 'hello world' });
+    expect(results[3]!.error).toBe(false);
+    expect(results[3]!.text).toContain('more characters]');
+    expect(results[4]).toMatchObject({ tool: 'file_read', error: true });
+    expect(results[4]!.text).toContain('binary');
+    expect(results[5]).toMatchObject({ tool: 'file_read', error: true });
+    expect(results[5]!.text).toContain('..');
+
+    // file_write prompts for valid paths, writes text and valid .ipynb JSON, rejects invalid JSON.
+    expect(asked.map(c => [c.name, c.arguments.path])).toEqual([
+      ['file_write', 'out.txt'],
+      ['file_write', 'other.ipynb'],
+      ['file_write', 'broken.ipynb'],
+    ]);
+    expect(results[6]).toMatchObject({ tool: 'file_write', error: false });
+    expect(results[7]).toMatchObject({ tool: 'file_write', error: false });
+    expect(results[8]).toMatchObject({ tool: 'file_write', error: true });
+    expect(results[8]!.text).toMatch(/Invalid notebook JSON/i);
+    // Traversal rejected before approval prompt.
+    expect(results[9]).toMatchObject({ tool: 'file_write', error: true });
+    expect(results[9]!.text).toContain('..');
+
+    expect(saved).toEqual([
+      { path: 'out.txt', model: { type: 'file', format: 'text', content: 'updated' } },
+      {
+        path: 'other.ipynb',
+        model: { type: 'notebook', format: 'json', content: { cells: [], nbformat: 4 } },
+      },
+    ]);
+  });
+
+  it('caps file_list output at 200 entries', async () => {
+    const notebook = YNotebook.create();
+    const many = Array.from({ length: 205 }, (_, i) => ({
+      name: `f${String(i).padStart(3, '0')}`,
+      path: `many/f${String(i).padStart(3, '0')}`,
+      type: 'file',
+      size: 10,
+    }));
+    const { contents } = fakeContents([
+      ['many', { name: 'many', path: 'many', type: 'directory', format: 'json', content: many }],
+    ]);
+
+    const { results } = await runTools([call('file_list', { path: 'many' })], {
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+    });
+
+    expect(results[0]).toMatchObject({ tool: 'file_list', error: false });
+    expect(results[0]!.text).toContain('f000 (file, 10 B)');
+    expect(results[0]!.text).toContain('f199 (file, 10 B)');
+    expect(results[0]!.text).not.toContain('f200');
+    expect(results[0]!.text).toContain('[... 5 more entries]');
+  });
+
+  it('confines file_list, file_read, and file_write strictly under workspaceRoot (Mac / server) and refuses open notebook overwrite', async () => {
+    const notebook = YNotebook.create();
+    const { contents, saved, reads } = fakeContents([
+      [
+        'Users/me/project',
+        {
+          name: 'project',
+          path: 'Users/me/project',
+          type: 'directory',
+          format: 'json',
+          content: [
+            { name: 'nb.ipynb', path: 'Users/me/project/nb.ipynb', type: 'notebook', size: 1024 },
+            { name: 'readme.md', path: 'Users/me/project/readme.md', type: 'file', size: 42 },
+          ],
+        },
+      ],
+      [
+        'Users/me/project/readme.md',
+        {
+          name: 'readme.md',
+          path: 'Users/me/project/readme.md',
+          type: 'file',
+          format: 'text',
+          content: '# Project',
+        },
+      ],
+      [
+        'Users/me/.ssh/id_rsa',
+        {
+          name: 'id_rsa',
+          path: 'Users/me/.ssh/id_rsa',
+          type: 'file',
+          format: 'text',
+          content: 'PRIVATE KEY',
+        },
+      ],
+    ]);
+
+    const asked: string[] = [];
+    const { results } = await runTools(
+      [
+        call('file_list', { path: '' }),
+        call('file_read', { path: 'readme.md' }),
+        // Relative path attempting to read a Mac secret on a `/` server stays confined under workspaceRoot!
+        call('file_read', { path: 'Users/me/.ssh/id_rsa' }),
+        call('file_list', { path: '../.ssh' }),
+        // Refuses overwriting the currently open notebook without even prompting approval.
+        call('file_write', { path: 'nb.ipynb', content: '{"cells":[]}' }),
+        // Declining file_write blocks the write.
+        call('file_write', { path: 'new.txt', content: 'blocked' }),
+        // Approving file_write writes strictly under workspaceRoot.
+        call('file_write', { path: 'ok.txt', content: 'allowed' }),
+      ],
+      {
+        notebook: () => notebook,
+        kernel: () => null,
+        contents: () => contents,
+        workspaceRoot: () => 'Users/me/project',
+        notebookPath: () => 'Users/me/project/nb.ipynb',
+      },
+      async c => {
+        asked.push(`${c.name}:${String(c.arguments.path)}`);
+        return c.arguments.path === 'ok.txt' ? 'allow_once' : 'deny';
+      },
+    );
+
+    expect(results[0]).toMatchObject({ tool: 'file_list', error: false });
+    expect(results[0]!.text).toContain('readme.md');
+    expect(results[1]).toEqual({ tool: 'file_read', error: false, text: '# Project' });
+    expect(results[2]).toMatchObject({ tool: 'file_read', error: true });
+    expect(results[2]!.text).not.toContain('PRIVATE KEY');
+    // Confirmed Contents API was only queried inside Users/me/project, never Users/me/.ssh/id_rsa.
+    expect(reads).not.toContain('Users/me/.ssh/id_rsa');
+    expect(reads).toContain('Users/me/project/Users/me/.ssh/id_rsa');
+
+    expect(results[3]).toMatchObject({ tool: 'file_list', error: true });
+    expect(results[3]!.text).toContain('..');
+
+    expect(results[4]).toMatchObject({ tool: 'file_write', error: true });
+    expect(results[4]!.text).toContain('notebook_edit');
+
+    expect(results[5]).toMatchObject({ tool: 'file_write', error: true });
+    expect(results[5]!.text).toContain('declined');
+
+    expect(results[6]).toMatchObject({ tool: 'file_write', error: false });
+    expect(results[6]!.text).toContain('ok.txt');
+    expect(saved).toEqual([
+      {
+        path: 'Users/me/project/ok.txt',
+        model: { type: 'file', format: 'text', content: 'allowed' },
+      },
+    ]);
+    expect(asked).toEqual(['file_write:new.txt', 'file_write:ok.txt']);
+  });
+
+  it('refuses all file tools when workspaceRoot is null (Mac / server with no folder)', async () => {
+    const notebook = YNotebook.create();
+    const { contents, reads, saved } = fakeContents();
+    const approve = vi.fn(async () => true);
+
+    const { results } = await runTools(
+      [
+        call('file_list', { path: '' }),
+        call('file_read', { path: 'notes.txt' }),
+        call('file_write', { path: 'out.txt', content: 'nope' }),
+      ],
+      {
+        notebook: () => notebook,
+        kernel: () => null,
+        contents: () => contents,
+        workspaceRoot: () => null,
+      },
+      approve,
+    );
+
+    expect(results.every(r => r.error)).toBe(true);
+    expect(results[0]!.text).toMatch(/unavailable/i);
+    expect(reads).toEqual([]);
+    expect(saved).toEqual([]);
+    expect(approve).not.toHaveBeenCalled();
+  });
+});
+
+describe('shell_run over /api/terminals and per-session approval', () => {
+  it('probes GET /api/terminals, executes over WebSocket, strips ANSI, handles non-zero exit, and DELETEs terminals', async () => {
+    const notebook = YNotebook.create();
+    const server = fakeTerminalServer({
+      onCommand: (raw, socket, token) => {
+        if (raw.includes('fail-cmd')) {
+          socket.sendFrame(['stdout', `__GN_S_${token}__\nboom\n__GN_E_${token}:2__\n`]);
+        } else {
+          socket.sendFrame([
+            'stdout',
+            `__GN_S_${token}__\n\x1b[36mhello\x1b[0m\n__GN_E_${token}:0__\n`,
+          ]);
+        }
+      },
+    });
+    const { kernel } = fakeKernel();
+    const asked: string[] = [];
+
+    const { results } = await runTools(
+      [
+        call('shell_run', { command: 'echo hello' }),
+        call('shell_run', { command: 'fail-cmd' }),
+        call('kernel_execute', { code: '1 + 1' }),
+      ],
+      {
+        notebook: () => notebook,
+        kernel: () => kernel,
+        serverSettings: () => server.settings,
+        cwd: () => 'work',
+      },
+      async c => {
+        asked.push(c.name);
+        return 'allow_session';
+      },
+    );
+
+    expect(asked).toEqual(['shell_run']);
+    expect(server.createdCwds).toEqual(['work', 'work']);
+    expect(server.deletedNames).toEqual(['term-1', 'term-2']);
+    expect(server.openedSockets).toEqual([
+      'ws://ganymede.local:8888/terminals/websocket/term-1?token=secret-token',
+      'ws://ganymede.local:8888/terminals/websocket/term-2?token=secret-token',
+    ]);
+    // Availability probe cached after first GET /api/terminals.
+    const getProbes = server.requests.filter(
+      r => r.method === 'GET' && new URL(r.url).pathname.endsWith('/api/terminals'),
+    );
+    expect(getProbes).toHaveLength(1);
+
+    expect(results[0]).toEqual({ tool: 'shell_run', error: false, text: 'hello' });
+    expect(results[1]).toMatchObject({ tool: 'shell_run', error: true });
+    expect(results[1]!.text).toContain('boom');
+    expect(results[1]!.text).toContain('[exit code 2]');
+    expect(results[2]).toEqual({ tool: 'kernel_execute', error: false, text: 'out:1 + 1\n' });
+  });
+
+  it('resolves immediately when the shell closes the WebSocket (onclose) or sends disconnect', async () => {
+    const onCloseServer = fakeTerminalServer({
+      onCommand: (_raw, socket, token) => {
+        socket.sendFrame(['stdout', `__GN_S_${token}__\nbye`]);
+        socket.close();
+      },
+    });
+    const closeRes = await runShellCommand(onCloseServer.settings, 'exit 1');
+    expect(closeRes.ok).toBe(false);
+    expect(closeRes.text).toContain('bye');
+    expect(closeRes.text).toContain('[Terminal disconnected]');
+    expect(onCloseServer.deletedNames).toEqual(['term-1']);
+
+    const disconnectFrameServer = fakeTerminalServer({
+      onCommand: (_raw, socket, token) => {
+        socket.sendFrame(['stdout', `__GN_S_${token}__\ngoing`]);
+        socket.sendFrame(['disconnect', 1]);
+      },
+    });
+    const frameRes = await runShellCommand(disconnectFrameServer.settings, 'exit 1');
+    expect(frameRes.ok).toBe(false);
+    expect(frameRes.text).toContain('going');
+    expect(frameRes.text).toContain('[Terminal disconnected]');
+    expect(disconnectFrameServer.deletedNames).toEqual(['term-1']);
+  });
+
+  it('times out long-running commands, sends Ctrl-C, and deletes the terminal', async () => {
+    const server = fakeTerminalServer({
+      onCommand: (_raw, socket, token) => {
+        socket.sendFrame(['stdout', `__GN_S_${token}__\nstill running`]);
+        // Never emits end marker.
+      },
+    });
+    const res = await runShellCommand(server.settings, 'sleep 60', { timeoutMs: 25 });
+    expect(res.ok).toBe(false);
+    expect(res.text).toContain('still running');
+    expect(res.text).toMatch(/Timed out/i);
+    expect(server.sentFrames).toContain(JSON.stringify(['stdin', '\x03']));
+    expect(server.deletedNames).toEqual(['term-1']);
+  });
+
+  it('deletes the created terminal without opening WebSocket when aborted during POST /api/terminals', async () => {
+    const abort = new AbortController();
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>(resolve => {
+      releaseCreate = resolve;
+    });
+    const server = fakeTerminalServer({
+      beforeCreate: async () => {
+        await createGate;
+      },
+    });
+
+    const promise = runShellCommand(server.settings, 'echo late', { signal: abort.signal });
+    // Wait until POST /api/terminals is in flight, then abort before it resolves.
+    await vi.waitFor(() => expect(server.requests.some(r => r.method === 'POST')).toBe(true));
+    abort.abort();
+    releaseCreate();
+
+    const res = await promise;
+    expect(res.ok).toBe(false);
+    expect(res.text).toMatch(/aborted/i);
+    expect(server.openedSockets).toEqual([]);
+    expect(server.deletedNames).toEqual(['term-1']);
+  });
+
+  it('aborts and deletes an in-flight shell command over WebSocket when signal aborts', async () => {
+    const server = fakeTerminalServer({
+      onCommand: () => {
+        // Stays open until aborted.
+      },
+    });
+    const abort = new AbortController();
+    const promise = runShellCommand(server.settings, 'sleep 60', { signal: abort.signal });
+    await vi.waitFor(() => expect(server.sentFrames.length).toBeGreaterThan(0));
+    abort.abort();
+    const res = await promise;
+    expect(res.ok).toBe(false);
+    expect(res.text).toContain('aborted');
+    expect(server.sentFrames).toContain(JSON.stringify(['stdin', '\x03']));
+    expect(server.deletedNames).toEqual(['term-1']);
+  });
+
+  it('handles 404 terminals-unavailable servers gracefully without prompting approval', async () => {
+    const notebook = YNotebook.create();
+    const server = fakeTerminalServer({ status: 404 });
+    const approve = vi.fn(async () => true);
+
+    expect(await probeTerminalsAvailable(server.settings)).toBe(false);
+    const { results } = await runTools(
+      [call('shell_run', { command: 'ls' })],
+      { notebook: () => notebook, kernel: () => null, serverSettings: () => server.settings },
+      approve,
+    );
+
+    expect(approve).not.toHaveBeenCalled();
+    expect(results[0]).toMatchObject({ tool: 'shell_run', error: true });
+    expect(results[0]!.text).toMatch(/not available/i);
+    // Cached 404 means only one GET /api/terminals probe was issued.
+    expect(server.requests.filter(r => r.method === 'GET')).toHaveLength(1);
+    expect(server.requests.filter(r => r.method === 'POST')).toHaveLength(0);
+  });
+
+  it('rejects empty/whitespace-only commands without prompting or starting a terminal', async () => {
+    const notebook = YNotebook.create();
+    const server = fakeTerminalServer();
+    const approve = vi.fn(async () => true);
+
+    const direct = await runShellCommand(server.settings, '   \n\t  ');
+    expect(direct.ok).toBe(false);
+    expect(direct.text).toMatch(/cannot be empty/i);
+
+    const { results } = await runTools(
+      [call('shell_run', { command: '   ' })],
+      { notebook: () => notebook, kernel: () => null, serverSettings: () => server.settings },
+      approve,
+    );
+
+    expect(approve).not.toHaveBeenCalled();
+    expect(results[0]).toMatchObject({ tool: 'shell_run', error: true });
+    expect(results[0]!.text).toMatch(/cannot be empty/i);
+    expect(server.createdCwds).toEqual([]);
+  });
+
+  it('re-prompts on allow_once and blocks without starting a terminal on deny', async () => {
+    const notebook = YNotebook.create();
+    const server = fakeTerminalServer();
+    const decisions: ApproveResult[] = ['allow_once', 'deny'];
+    const asked: string[] = [];
+
+    const { results } = await runTools(
+      [call('shell_run', { command: 'pwd' }), call('shell_run', { command: 'rm -rf /' })],
+      { notebook: () => notebook, kernel: () => null, serverSettings: () => server.settings },
+      async c => {
+        asked.push(c.name);
+        return decisions.shift() ?? 'deny';
+      },
+    );
+
+    expect(asked).toEqual(['shell_run', 'shell_run']);
+    expect(server.createdCwds).toHaveLength(1);
+    expect(results[0]).toEqual({ tool: 'shell_run', error: false, text: 'ok' });
+    expect(results[1]).toMatchObject({ tool: 'shell_run', error: true });
+    expect(results[1]!.text).toContain('declined');
+  });
+
+  it('rejects unsafe server-returned terminal names before opening WebSocket or issuing DELETE', async () => {
+    const invalidNames = [
+      '.',
+      '..',
+      '../other',
+      'a/b',
+      'a\\b',
+      'term\x00id',
+      'term\nid',
+      'term\x1fid',
+      'term\x7fid',
+    ];
+    for (const terminalName of invalidNames) {
+      const server = fakeTerminalServer({ terminalName });
+      const res = await runShellCommand(server.settings, 'echo hi');
+      expect(res.ok).toBe(false);
+      expect(res.text).toMatch(/invalid terminal name/i);
+      expect(server.openedSockets).toEqual([]);
+      expect(server.requests.filter(r => r.method === 'DELETE')).toEqual([]);
+    }
+  });
+});
+
+describe('preamble workspace-relative cwd formatting', () => {
+  async function captureSystemPrompt(target: NotebookTarget): Promise<string> {
+    let captured = '';
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const model = faux.getModel();
+    faux.setResponses([
+      ctx => {
+        captured = ctx.messages
+          .filter(m => m.role === 'system')
+          .flatMap(m => {
+            const base =
+              typeof m.content === 'string'
+                ? m.content
+                : m.content.map(block => block.text).join('\n');
+            const sectionTexts = Object.values(m.sections ?? {}).filter(
+              (v): v is string => typeof v === 'string',
+            );
+            return [base, ...sectionTexts];
+          })
+          .filter(Boolean)
+          .join('\n');
+        return fauxAssistantMessage(fauxText('ok'));
+      },
+    ]);
+    const { harness, root, context } = await openAgent({
+      storage: new MemoryStorage(),
+      models,
+      model: { provider: model.provider, modelId: model.id },
+      target,
+      approve: async () => true,
+    });
+    await (await root.submit({ type: 'input', content: 'hi' }, context)).wait(context);
+    await harness.close(context);
+    return captured;
+  }
+
+  it('omits the folder prefix when cwd equals workspaceRoot and strips workspaceRoot for nested subfolders', async () => {
+    const notebook = YNotebook.create();
+    const { contents } = fakeContents();
+
+    const atRoot = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => 'Users/me/project',
+      cwd: () => 'Users/me/project',
+    });
+    expect(atRoot).toContain('You help with the Jupyter notebook');
+    expect(atRoot).not.toContain('Users/me/project');
+    expect(atRoot).not.toContain('The open notebook is in folder');
+
+    const nested = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => 'Users/me/project',
+      cwd: () => 'Users/me/project/analysis/sub',
+    });
+    expect(nested).toContain('The open notebook is in folder "analysis/sub".');
+    expect(nested).not.toContain('Users/me/project');
+
+    const unscoped = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => '',
+      cwd: () => 'analysis',
+    });
+    expect(unscoped).toContain('The open notebook is in folder "analysis".');
+
+    const refused = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => null,
+      cwd: () => 'Users/me/project',
+    });
+    expect(refused).not.toContain('Users/me/project');
+    expect(refused).not.toContain('The open notebook is in folder');
+
+    const outsideRoot = await captureSystemPrompt({
+      notebook: () => notebook,
+      kernel: () => null,
+      contents: () => contents,
+      workspaceRoot: () => 'Users/me/project',
+      cwd: () => 'Users/other/secret',
+    });
+    expect(outsideRoot).not.toContain('Users/other/secret');
+    expect(outsideRoot).not.toContain('The open notebook is in folder');
+  });
+});
+
+describe('notebook_edit proposals, cell-deletion safety, and readOnly gating (#249, #839)', () => {
+  it('stages edits via proposeEdit, applies accepted ones with ganymede_agent metadata, and skips rejected ones', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'const a = 1;' });
+    const proposals: ProposedEditRequest[] = [];
+    const decisions: EditDecision[] = ['accept', 'reject', 'accept'];
+    const mutated = vi.fn();
+
+    const { results } = await runTools(
+      [
+        call('notebook_edit', { op: 'replace', index: 0, source: 'const a = 2;' }),
+        call('notebook_edit', { op: 'delete', index: 0 }),
+        call('notebook_edit', {
+          op: 'insert',
+          index: 1,
+          cell_type: 'markdown',
+          source: '## Summary',
+        }),
+      ],
+      {
+        notebook: () => notebook,
+        kernel: () => null,
+        proposeEdit: async edit => {
+          proposals.push(edit);
+          return decisions.shift() ?? 'reject';
+        },
+        onNotebookMutated: mutated,
+      },
+    );
+
+    expect(proposals).toHaveLength(3);
+    expect(proposals[0]).toMatchObject({
+      op: 'replace',
+      index: 0,
+      originalSource: 'const a = 1;',
+      proposedSource: 'const a = 2;',
+    });
+    expect(proposals[1]).toMatchObject({
+      op: 'delete',
+      index: 0,
+      originalSource: 'const a = 2;',
+    });
+    expect(proposals[2]).toMatchObject({
+      op: 'insert',
+      index: 1,
+      cellType: 'markdown',
+      proposedSource: '## Summary',
+    });
+
+    expect(results[0]).toMatchObject({ tool: 'notebook_edit', error: false });
+    expect(results[1]).toMatchObject({ tool: 'notebook_edit', error: true });
+    expect(results[1]!.text).toContain('rejected');
+    expect(results[2]).toMatchObject({ tool: 'notebook_edit', error: false });
+
+    expect(notebook.cells.map(c => c.getSource())).toEqual(['const a = 2;', '## Summary']);
+    expect(notebook.cells[0]!.getMetadata(AGENT_CELL_METADATA_KEY)).toBe(true);
+    expect(notebook.cells[1]!.getMetadata(AGENT_CELL_METADATA_KEY)).toBe(true);
+    expect(mutated).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails without mutating an unrelated cell if the target cell is deleted while awaiting proposal review', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', id: 'c0', source: 'first' });
+    notebook.insertCell(1, { cell_type: 'code', id: 'c1', source: 'second' });
+    notebook.insertCell(2, { cell_type: 'code', id: 'c2', source: 'third' });
+
+    const { results } = await runTools(
+      [
+        call('notebook_edit', { op: 'delete', index: 0 }),
+        call('notebook_edit', { op: 'replace', index: 0, source: 'overwritten!' }),
+      ],
+      {
+        notebook: () => notebook,
+        kernel: () => null,
+        proposeEdit: async edit => {
+          // User deletes the target cell directly before clicking Accept.
+          const idx = notebook.cells.findIndex(c => c.id === edit.cellId);
+          if (idx >= 0) notebook.deleteCell(idx);
+          return 'accept';
+        },
+      },
+    );
+
+    expect(results[0]).toMatchObject({ tool: 'notebook_edit', error: true });
+    expect(results[0]!.text).toMatch(/no longer exists/i);
+    expect(results[1]).toMatchObject({ tool: 'notebook_edit', error: true });
+    expect(results[1]!.text).toMatch(/no longer exists/i);
+    // `c2` (shifted into index 0) was NEVER deleted or overwritten!
+    expect(notebook.cells.map(c => [c.id, c.getSource()])).toEqual([['c2', 'third']]);
+  });
+
+  it('fails if the open notebook swaps to a different instance while awaiting proposal review', async () => {
+    const nb1 = YNotebook.create();
+    nb1.insertCell(0, { cell_type: 'code', id: 'c0', source: 'nb1 cell' });
+    const nb2 = YNotebook.create();
+    nb2.insertCell(0, { cell_type: 'code', id: 'c0', source: 'nb2 cell' });
+    let active = nb1;
+
+    const { results } = await runTools(
+      [call('notebook_edit', { op: 'replace', index: 0, source: 'mutated' })],
+      {
+        notebook: () => active,
+        kernel: () => null,
+        proposeEdit: async () => {
+          active = nb2;
+          return 'accept';
+        },
+      },
+    );
+
+    expect(results[0]).toMatchObject({ tool: 'notebook_edit', error: true });
+    expect(results[0]!.text).toMatch(/changed or was closed/i);
+    expect(nb1.cells[0]!.getSource()).toBe('nb1 cell');
+    expect(nb2.cells[0]!.getSource()).toBe('nb2 cell');
+  });
+
+  it('refuses notebook_edit and kernel_execute on readOnly notebooks while still allowing notebook_read (#839)', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'const x = 1;' });
+    const { kernel, ran } = fakeKernel();
+    const approve = vi.fn(async () => true);
+
+    const { results } = await runTools(
+      [
+        call('notebook_read', {}),
+        call('notebook_edit', { op: 'replace', index: 0, source: 'const x = 99;' }),
+        call('kernel_execute', { code: 'x + 1' }),
+      ],
+      {
+        notebook: () => notebook,
+        kernel: () => kernel,
+        readOnly: () => true,
+      },
+      approve,
+    );
+
+    expect(results[0]).toMatchObject({ tool: 'notebook_read', error: false });
+    expect(results[0]!.text).toContain('const x = 1;');
+    expect(results[1]).toMatchObject({ tool: 'notebook_edit', error: true });
+    expect(results[1]!.text).toMatch(/read-only/i);
+    expect(results[2]).toMatchObject({ tool: 'kernel_execute', error: true });
+    expect(results[2]!.text).toMatch(/read-only/i);
+    expect(notebook.cells[0]!.getSource()).toBe('const x = 1;');
+    expect(ran).toEqual([]);
+    expect(approve).not.toHaveBeenCalled();
+  });
+});
