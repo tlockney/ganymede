@@ -929,47 +929,59 @@ impl<'a> Page<'a> {
 /// Pandoc's rule that a closing `$` cannot be followed by an ASCII digit
 /// (e.g. `($0 and $78,990), Inspire ($1.20M)`).
 ///
-/// Escapes `range.start` (not `range.end - 1`): `pulldown_cmark` parses fenced
-/// and indented code blocks, closed inline code spans, autolinks, and inline
-/// HTML left-to-right before visiting any `$` inside them, so `range.start`
+/// Always escapes `range.start` (never `range.end - 1` directly): `pulldown_cmark`
+/// parses fenced/indented code blocks, closed inline code spans, autolinks, and
+/// inline HTML left-to-right before visiting any `$` inside them, so `range.start`
 /// is always in inline Markdown where `\$` renders as a literal `$`, whereas
 /// `range.end - 1` can fall inside a raw construct like `` `echo ($1)` `` or
-/// `<https://example.com/$1>`.
+/// `<https://example.com/$1>`. Each digit-followed `range.end - 1` is remembered
+/// in `digit_dollars` (shifted as backslashes are inserted): if it stays inside a
+/// raw construct it is never visited as `range.start`, whereas if it later opens a
+/// bogus span against a following valid math span (e.g. `($0), ($1.20M), ($x + 1$)`),
+/// escaping it as `range.start` rescues the following math without touching raw constructs.
 fn escape_currency_math(source: &str, options: Options) -> Cow<'_, str> {
     if !source.contains('$') {
         return Cow::Borrowed(source);
     }
     let mut current: Cow<'_, str> = Cow::Borrowed(source);
+    let mut digit_dollars: HashSet<usize> = HashSet::new();
     let max_passes = source.bytes().filter(|&b| b == b'$').count().min(256);
     for _ in 0..max_passes {
-        let mut to_escape: Vec<usize> = Vec::new();
+        let mut escape_pos: Option<usize> = None;
         {
             let bytes = current.as_bytes();
             for (event, range) in Parser::new_ext(&current, options).into_offset_iter() {
                 if let Event::InlineMath(_) = event {
                     let close_before_digit = bytes.get(range.end).is_some_and(u8::is_ascii_digit);
-                    if close_before_digit
-                        && range.end > range.start
+                    if close_before_digit && range.end > range.start {
+                        if bytes.get(range.start) == Some(&b'$') {
+                            escape_pos = Some(range.start);
+                            if bytes.get(range.end - 1) == Some(&b'$') {
+                                digit_dollars.insert(range.end - 1);
+                            }
+                            break;
+                        }
+                    } else if digit_dollars.contains(&range.start)
                         && bytes.get(range.start) == Some(&b'$')
                     {
-                        to_escape.push(range.start);
+                        escape_pos = Some(range.start);
+                        break;
                     }
                 }
             }
         }
-        if to_escape.is_empty() {
+        let Some(pos) = escape_pos else {
             break;
-        }
-        to_escape.sort_unstable();
-        to_escape.dedup();
-        let mut next = String::with_capacity(current.len() + to_escape.len());
-        let mut last = 0;
-        for pos in to_escape {
-            next.push_str(&current[last..pos]);
-            next.push('\\');
-            last = pos;
-        }
-        next.push_str(&current[last..]);
+        };
+        let mut next = String::with_capacity(current.len() + 1);
+        next.push_str(&current[..pos]);
+        next.push('\\');
+        next.push_str(&current[pos..]);
+        digit_dollars = digit_dollars
+            .into_iter()
+            .filter(|&p| p != pos)
+            .map(|p| if p > pos { p + 1 } else { p })
+            .collect();
         current = Cow::Owned(next);
     }
     current
@@ -2024,6 +2036,8 @@ mod tests {
             "",
             "Rescued formatting: ($0 and **bold** ($1.20M)), plus $x + 1$, $\\text{if $x > 0$}$, and $\\$5 + \\$10$.",
             "",
+            "Following math: ($0), ($1.20M), ($x + 1$) and ($0) and ($1.20M) and **$y + 1$** and ($0), ($1.20M), ($$z + 1$$).",
+            "",
             "$$x_1 < y$$",
             "",
             "Code spans: Cost is $0 and run `echo ($1.20M)` or check `$1`.",
@@ -2051,6 +2065,12 @@ mod tests {
         );
         assert!(
             page.contains("($0 and <strong>bold</strong> ($1.20M)), plus <code>x + 1</code>"),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                "Following math: ($0), ($1.20M), (<code>x + 1</code>) and ($0) and ($1.20M) and <strong><code>y + 1</code></strong> and ($0), ($1.20M), (<code class=\"math\">z + 1</code>)."
+            ),
             "{page}"
         );
         assert!(
