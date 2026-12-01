@@ -52,7 +52,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         XCTAssertFalse(app.keyboards.firstMatch.exists && app.keyboards.firstMatch.isHittable)
     }
 
-    func testIPadInspectorOutlineVariablesAndFillScreen() throws {
+    func testIPadInspectorVariablesAndFillScreen() throws {
         try XCTSkipUnless(isPad, "iPad-only inspector test")
 
         let cells = [
@@ -113,21 +113,12 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         runButton.tap()
         waitForTextInWebView("ipad-vars-42", timeout: 25)
 
-        // Open inspector via toolbar button; verify Outline shows headings (#276).
+        // Open inspector via toolbar button; verify Variables opens directly without Outline (#276).
         toggle.tap()
         waitFor(inspector, timeout: 10)
-        let sawHeading = waitUntil(timeout: 10) {
-            inspector.buttons.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists
-                || inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists
-        }
-        XCTAssertTrue(sawHeading, "Expected Outline heading in iPad inspector")
-
-        // Switch to Variables tab and verify live variables (or unsupported message on local cdp-browser).
-        let tabPicker = element("inspector-tab-picker")
-        waitFor(tabPicker, timeout: 5)
-        let variablesTab = tabPicker.buttons["Variables"].firstMatch
-        waitFor(variablesTab, timeout: 5)
-        variablesTab.tap()
+        waitFor(element("inspector-title"), timeout: 5)
+        XCTAssertFalse(element("inspector-tab-picker").exists)
+        XCTAssertFalse(inspector.buttons.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists)
 
         if usesRemoteKernel {
             let sawVariable = waitUntil(timeout: 15) {
@@ -141,17 +132,6 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
             }
             XCTAssertTrue(sawVariablesState, "Expected Variables state in iPad inspector")
         }
-
-        // Switch back to Outline and back to Variables.
-        let outlineTab = tabPicker.buttons["Outline"].firstMatch
-        waitFor(outlineTab, timeout: 5)
-        outlineTab.tap()
-        let sawHeadingAgain = waitUntil(timeout: 5) {
-            inspector.buttons.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists
-                || inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'First Heading'")).firstMatch.exists
-        }
-        XCTAssertTrue(sawHeadingAgain, "Expected Outline heading after switching back from Variables")
-        variablesTab.tap()
 
         // Toggle fill-screen on the iPad inspector and restore (#276).
         let columnWidth = inspector.frame.width

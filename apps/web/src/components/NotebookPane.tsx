@@ -1619,7 +1619,7 @@ export function NotebookPane({
     };
   }, [open, path]);
 
-  // The Mac app's Find results (#879): at once for a new query, and 300 ms
+  // The Mac and iPad apps' Find results (#879): at once for a new query, and 300 ms
   // after the cells' text changes, as the outline is. Every cell's source is
   // searched, not only the Markdown ones. An empty query has nothing to find.
   useEffect(() => {

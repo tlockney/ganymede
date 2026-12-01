@@ -60,8 +60,8 @@ export type NativeHooks = {
  * `clear-recents` empties the Recents list (#240). `refresh-kernels` asks
  * the server for its kernelspecs again (#350). `go-to-cell` takes a
  * cell's index, as `PageState.outline` gives it (#212); `find-in-notebook`
- * takes the query the Mac app's Find field holds (an empty one clears it)
- * and answers with `PageState.notebookFind` (#879).
+ * takes the query the Mac or iPad app's Find field holds (an empty one clears
+ * it) and answers with `PageState.notebookFind` (#879).
  * `watch-memory` takes `on` or `off`: whether the app's Running list shows,
  * so the page asks the server for each kernel's memory and posts it in
  * `RunningSession.memory` (#241).
@@ -304,8 +304,8 @@ export type PageState = {
   /** The open notebook's headings, for the app's Outline (#212); empty with none. */
   outline: OutlineItem[];
   /**
-   * The open notebook's matches for the Mac app's Find tab (#879), or null
-   * while its field is empty; the `find-in-notebook` command's answer.
+   * The open notebook's matches for the Mac and iPad apps' Find tab (#879), or
+   * null while its field is empty; the `find-in-notebook` command's answer.
    */
   notebookFind: NotebookFind | null;
   /** The kernel's variables while the app's inspector shows them (#249), or null. */
@@ -600,7 +600,7 @@ export function showAppSettings(tab: SettingsTab): boolean {
 }
 
 /** The tabs of the Apple apps' native inspector (#249, #276). */
-export type InspectorTab = 'outline' | 'variables';
+export type InspectorTab = 'variables';
 
 /**
  * Asks the app to toggle its native inspector on `tab`; false in a browser

@@ -1,22 +1,21 @@
 import Foundation
 import Observation
 
-/// What the Mac window's right inspector shows (#249).
+/// What the Mac and iPad right inspector shows (#249, #276). The built-in
+/// agent panel joins Variables later (#123).
 enum InspectorTab: String, CaseIterable, Identifiable {
-    case outline, variables
+    case variables
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .outline: "Outline"
         case .variables: "Variables"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .outline: "list.bullet.indent"
         case .variables: "x.squareroot"
         }
     }
@@ -28,6 +27,12 @@ enum InspectorTab: String, CaseIterable, Identifiable {
             return nil
         }
         self = tab
+    }
+
+    /// Restores a persisted `@SceneStorage("inspector.tab")` value, migrating
+    /// removed tabs (such as legacy `"outline"`) to `.variables`.
+    static func restored(from rawValue: String) -> InspectorTab {
+        InspectorTab(rawValue: rawValue) ?? .variables
     }
 }
 
@@ -49,7 +54,7 @@ final class InspectorController {
     /// so a console, a data file or the start screen has none. The window
     /// sets it as the page changes.
     var available = true
-    var tab = InspectorTab.outline
+    var tab = InspectorTab.variables
     private(set) var width = InspectorController.defaultWidth
 
     /// Whether it is on screen: chosen, and the tab has a notebook.

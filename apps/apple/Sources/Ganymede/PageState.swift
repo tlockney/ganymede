@@ -181,8 +181,8 @@ struct PageState: Decodable, Equatable {
         }
     }
 
-    /// The open notebook's matches for the Mac app's Find tab (#879): what
-    /// `find-in-notebook` found, posted while its field has a query.
+    /// The open notebook's matches for the Mac and iPad apps' Find tab (#879):
+    /// what `find-in-notebook` found, posted while its field has a query.
     struct NotebookFind: Decodable, Equatable {
         /// A cell whose source holds the query.
         struct Match: Decodable, Equatable, Identifiable {

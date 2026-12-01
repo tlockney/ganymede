@@ -100,17 +100,6 @@ enum IPadLayout {
         }
         return folderName
     }
-
-    /// Header label for the pinned inline outline card at the iPad sidebar's
-    /// foot (`E-Touch.png`).
-    static func inlineOutlineHeader(isJournal: Bool) -> String {
-        isJournal ? "IN THIS JOURNAL" : "IN THIS NOTEBOOK"
-    }
-
-    /// Whether the pinned inline outline card shows at the foot of the sidebar.
-    static func showsInlineOutline(tabbed: Bool, hasNotebook: Bool, headingCount: Int) -> Bool {
-        tabbed && hasNotebook && headingCount > 0
-    }
 }
 
 // MARK: - iPad Inspector Presentation & Fill Layout (#276)

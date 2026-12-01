@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 
 /// The iPad sidebar's top chrome (#914): Ganymede app mark + wordmark over a
-/// touch-sized capsule navigator control (`>= 44pt` tall) keeping every
-/// existing iPad tab and `⌘1`–`⌘6` shortcut.
+/// touch-sized capsule navigator control (`>= 44pt` tall) with `⌘1`–`⌘6`
+/// shortcuts (Find on `⌘2`, with `⌘4` also opening Find).
 struct IPadSidebarHeader: View {
     let tabs: [NavigatorTab]
     let shownTab: NavigatorTab
@@ -118,82 +118,6 @@ struct IPadSidebarHeader: View {
                 .frame(minWidth: 30, minHeight: 36)
                 .contentShape(Capsule())
         }
-    }
-}
-
-/// Pinned live outline card at the iPad sidebar's foot (`E-Touch.png`):
-/// "IN THIS JOURNAL" or "IN THIS NOTEBOOK", highlighting the current section
-/// in accessible theme accent with tap-to-jump (`go-to-cell`).
-struct IPadSidebarOutlineCard: View {
-    var page: PageModel
-    var onPick: () -> Void = {}
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appTheme) private var appTheme
-
-    var body: some View {
-        let headings = page.state.headings
-        let top = headings.map(\.level).min() ?? 1
-        let currentIndex = page.state.currentHeadingIndex
-
-        VStack(alignment: .leading, spacing: 8) {
-            Text(IPadLayout.inlineOutlineHeader(isJournal: page.state.journal == true))
-                .font(.system(size: 10.5, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(SidebarCaption())
-                .accessibilityAddTraits(.isHeader)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(headings.enumerated()), id: \.offset) { index, heading in
-                        let isCurrent = index == currentIndex
-                        Button {
-                            page.run("go-to-cell", arg: String(heading.cell))
-                            onPick()
-                        } label: {
-                            Text(heading.text)
-                                .font(.footnote.weight(isCurrent ? .semibold : .regular))
-                                .foregroundStyle(
-                                    isCurrent
-                                        ? AnyShapeStyle(IPadPalette.currentOutlineColor(for: colorScheme, theme: appTheme))
-                                        : AnyShapeStyle(SidebarCaption())
-                                )
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .padding(.leading, CGFloat(max(0, heading.level - top)) * 10)
-                                .padding(.vertical, 5)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isCurrent ? .isSelected : [])
-                        .accessibilityValue(isCurrent ? "Current section" : "")
-                    }
-                }
-            }
-            .frame(maxHeight: 156)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(
-                    colorScheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.60)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(
-                    colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08),
-                    lineWidth: 0.5
-                )
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .background(ThemeColor(.sidebarTint))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("ipad-sidebar-outline-card")
     }
 }
 

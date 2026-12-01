@@ -262,9 +262,14 @@ doesn't open yet.
 
 Below the folder, Outline lists the open notebook's Markdown headings,
 indented by level; click one to select its cell and scroll to it. It
-updates as you edit. The Mac app shows the same list in its sidebar's
-Find tab, whose field shows the outline while it is empty and otherwise
-searches the open notebook and the folder.
+updates as you edit. The Mac and iPad apps show the same list in their
+sidebar's Find tab, whose field shows the outline while it is empty and
+otherwise searches the open notebook and the folder.
+
+> [!NOTE]
+> **Unreleased.** The iPad app's combined Find tab (replacing its separate
+> Search and Outline tabs and bottom outline card) is available only from a
+> build of `main` (HEAD), not in the latest release.
 
 A notebook with unsaved edits saves itself every two minutes, when the
 page is hidden, and when you open another file, and the browser asks before a tab with unsaved edits

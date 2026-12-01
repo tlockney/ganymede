@@ -48,9 +48,8 @@ describe('native', () => {
     const postMessage = vi.fn();
     vi.stubGlobal('webkit', { messageHandlers: { inspector: { postMessage } } });
     expect(showNativeInspector('variables')).toBe(true);
-    expect(showNativeInspector('outline')).toBe(true);
-    expect(postMessage).toHaveBeenNthCalledWith(1, 'variables');
-    expect(postMessage).toHaveBeenNthCalledWith(2, 'outline');
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenCalledWith('variables');
   });
 
   it('opens files in the app’s editor only when the app has one', () => {

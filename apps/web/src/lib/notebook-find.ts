@@ -1,8 +1,8 @@
 /**
  * Finding in the open notebook (#879): the cells whose source holds the
  * query, each with the nearest heading above it and the line that matched.
- * The page searches on the Mac app's `find-in-notebook` command, so its
- * Find tab has one field over the notebook and the folder's files.
+ * The page searches on the Mac and iPad apps' `find-in-notebook` command, so
+ * their Find tab has one field over the notebook and the folder's files.
  */
 
 import { headingsOf, isSetextUnderline } from './outline';

@@ -69,8 +69,8 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
         count > 0 ? "\(count) running" : ""
     }
 
-    /// The platform whose sidebar this is (#879): the Mac's one Find tab
-    /// joins the outline and search; the iPad keeps both until step 7.
+    /// The platform whose sidebar this is (#879, #905): Mac uses `⌥⌘`
+    /// shortcuts while iPad uses `⌘`.
     enum SidebarPlatform {
         case mac, iPad
     }
@@ -84,22 +84,18 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
         #endif
     }
 
-    /// The tabs a window of `place` shows (#758, #879): the Mac's Find
-    /// replaces Search and Outline; every tab, but not Recents for a
-    /// machine, whose notebooks aren't in them (`Place.indexesLocally`).
-    /// Journals is for every place.
+    /// The tabs a window of `place` shows (#758, #879): Find replaces the
+    /// old separate Search and Outline tabs on both Mac and iPad; every tab,
+    /// but not Recents for a machine, whose notebooks aren't in them
+    /// (`Place.indexesLocally`). Journals is for every place.
     static func tabs(for place: Place, on platform: SidebarPlatform = NavigatorTab.platform) -> [NavigatorTab] {
+        _ = platform
         let recents: [NavigatorTab] = place.indexesLocally ? [.recents] : []
-        switch platform {
-        case .mac:
-            return [.files, .find, .running] + recents + [.journals]
-        case .iPad:
-            return [.files, .search, .running, .outline] + recents + [.journals]
-        }
+        return [.files, .find, .running] + recents + [.journals]
     }
 
-    /// The tab a window shows (#879): `stored` while it has it; a Mac
-    /// window's stored Search or Outline is its Find; else Files.
+    /// The tab a window shows (#879): `stored` while it has it; a stored
+    /// Search or Outline maps to Find; else Files.
     static func shown(_ stored: NavigatorTab, in tabs: [NavigatorTab]) -> NavigatorTab {
         if tabs.contains(stored) { return stored }
         if tabs.contains(.find), stored == .search || stored == .outline { return .find }
@@ -178,6 +174,80 @@ enum FindLayout {
         !normalized(query).isEmpty && answer(for: query, in: find) == nil
     }
 
+    /// The page's file search answer that may show for `query` (iPad Find):
+    /// nil while the field is empty or the answer belongs to another query.
+    static func fileAnswer(for query: String, in search: PageState.Search?) -> PageState.Search? {
+        let trimmed = normalized(query)
+        guard !trimmed.isEmpty, let search, normalized(search.query) == trimmed else { return nil }
+        return search
+    }
+
+    /// Whether the page must be asked for file search results again after a
+    /// reload or returning to Find while a query is present.
+    static func shouldReaskFiles(query: String, search: PageState.Search?) -> Bool {
+        !normalized(query).isEmpty && fileAnswer(for: query, in: search) == nil
+    }
+
+    /// Section title for folder/files matches in the Find tab.
+    static func filesSectionTitle(folderName: String, multipleRoots: Bool = false) -> String {
+        if multipleRoots { return "In all folders" }
+        return "In \(folderName.isEmpty ? "/" : folderName)"
+    }
+
+    /// Pure presentation flags for the iPad Find tab's non-empty query sections
+    /// so every combination of notebook matches, file matches, loading, errors,
+    /// and truncation is covered by unit tests.
+    struct ResultsPresentation: Equatable {
+        var showsNotebookSection: Bool
+        var showsFilesSection: Bool
+        var showsFilesSearchingRow: Bool
+        var showsFilesTruncatedNote: Bool
+        var status: Status
+        var showsNoMatchesRow: Bool
+    }
+
+    static func resultsPresentation(
+        query: String,
+        hasNotebook: Bool,
+        notebookFind: PageState.NotebookFind?,
+        fileSearch: PageState.Search?
+    ) -> ResultsPresentation {
+        let foundNotebook = answer(for: query, in: notebookFind)
+        let matchedFiles = fileAnswer(for: query, in: fileSearch)
+        let notebookCount = hasNotebook ? (foundNotebook?.matches.count ?? 0) : 0
+        let notebookMore = hasNotebook ? (foundNotebook?.more ?? 0) : 0
+        let hasNotebookRows = notebookCount > 0 || notebookMore > 0
+        let fileCount = matchedFiles?.matches.count ?? 0
+        let searchingFiles = matchedFiles?.searching ?? true
+        let truncated = matchedFiles?.truncated ?? false
+        let hasFileError = matchedFiles?.error != nil
+        let status = status(
+            query: query,
+            hasNotebook: hasNotebook,
+            find: notebookFind,
+            searchingFiles: searchingFiles,
+            fileMatches: fileCount,
+            stoppedEarly: truncated
+        )
+        let showsFilesSearchingRow = searchingFiles && (hasNotebookRows || fileCount > 0)
+        let showsFilesTruncatedNote = truncated && (fileCount > 0 || hasNotebookRows)
+        let showsFilesSection = fileCount > 0 || showsFilesSearchingRow || hasFileError || showsFilesTruncatedNote
+        let showsNoMatchesRow: Bool
+        if case .nothing = status, !hasFileError {
+            showsNoMatchesRow = true
+        } else {
+            showsNoMatchesRow = false
+        }
+        return ResultsPresentation(
+            showsNotebookSection: hasNotebookRows,
+            showsFilesSection: showsFilesSection,
+            showsFilesSearchingRow: showsFilesSearchingRow,
+            showsFilesTruncatedNote: showsFilesTruncatedNote,
+            status: status,
+            showsNoMatchesRow: showsNoMatchesRow
+        )
+    }
+
     /// What the list says while it shows no rows (#879): still searching
     /// while the page hasn't answered for the field's query, so "No
     /// matches" doesn't flash before it does. The files' search no longer
@@ -192,6 +262,171 @@ enum FindLayout {
         if notebookMatches > 0 || fileMatches > 0 { return .none }
         if hasNotebook, found == nil { return .searching }
         return searchingFiles ? .searching : .nothing(stoppedEarly: stoppedEarly)
+    }
+}
+
+/// A scene-level sidebar keyboard shortcut dispatched from `iPadRoot` so
+/// `⌘4` and `⌘⇧F` fire even when the `NavigationSplitView` sidebar column is
+/// collapsed (#1073).
+struct IPadSidebarAction: Equatable {
+    let id: UUID
+    let tab: NavigatorTab
+    let focusFind: Bool
+    /// Whether the sidebar column was collapsed when the shortcut fired
+    /// (captured before `showIPadSidebar()` mutates `columns`).
+    let sidebarWasHidden: Bool
+
+    init(id: UUID = UUID(), tab: NavigatorTab, focusFind: Bool, sidebarWasHidden: Bool = false) {
+        self.id = id
+        self.tab = tab
+        self.focusFind = focusFind
+        self.sidebarWasHidden = sidebarWasHidden
+    }
+}
+
+/// Pure focus-request state machine for the iPad Find field (`⌘⇧F`, #1073):
+/// avoids leaving a pending flag stuck when already focused, handles tab
+/// switches and collapsed-sidebar reveals cleanly, and clears on `⌘4`, tab
+/// switch, focus confirmation, or disappear.
+struct IPadFindFocusState: Equatable {
+    enum RequestOutcome: Equatable {
+        case none
+        case focusNow
+        case focusDeferred
+        case waitForAppear
+    }
+
+    private(set) var pending = false
+
+    /// Handles `⌘⇧F`:
+    /// - Already on `.find` with column visible and not revealing: focuses immediately (unless already focused).
+    /// - Already on `.find` while revealing a collapsed column: defers focus async if `columnShown` already flipped,
+    ///   or waits for `columnShown` to become `true`.
+    /// - Switching from another tab: marks `pending = true` until `TextField.onAppear` and `columnShown` are ready.
+    mutating func requestFocus(
+        shownTab: NavigatorTab,
+        columnShown: Bool,
+        sidebarWasHidden: Bool,
+        isFocused: Bool
+    ) -> RequestOutcome {
+        if shownTab == .find {
+            if !sidebarWasHidden && columnShown {
+                pending = false
+                return isFocused ? .none : .focusNow
+            }
+            if columnShown {
+                pending = false
+                return .focusDeferred
+            }
+            pending = true
+            return .none
+        }
+        pending = true
+        return .waitForAppear
+    }
+
+    /// Consumes a pending focus request once the field is mounted on `.find`
+    /// and the sidebar column is visible.
+    mutating func consumeIfReady(shownTab: NavigatorTab, columnShown: Bool) -> Bool {
+        guard pending, shownTab == .find, columnShown else { return false }
+        pending = false
+        return true
+    }
+
+    /// Clears any pending focus request.
+    mutating func clear() {
+        pending = false
+    }
+}
+
+/// Pure state machine coordinating the iPad Find tab's `find-in-notebook` and
+/// file `search` commands across tab switches, query edits, folder/mount
+/// changes, page reloads, and sidebar disappearance (#1073).
+struct IPadFindSync: Equatable {
+    enum NotebookAction: Equatable {
+        case none
+        case clearImmediately
+        case searchAfterDebounce(String)
+        case searchImmediately(String)
+    }
+
+    enum FileAction: Equatable {
+        case none
+        case search(String)
+        case clearStaleSearch
+    }
+
+    private(set) var hasActiveNotebookFind = false
+
+    /// Decides what to do for `find-in-notebook` when `shownTab` or `query` changes.
+    mutating func notebookAction(tabbed: Bool, shownTab: NavigatorTab, query: String) -> NotebookAction {
+        guard tabbed else { return .none }
+        let trimmed = FindLayout.normalized(query)
+        guard shownTab == .find, !trimmed.isEmpty else {
+            if hasActiveNotebookFind {
+                hasActiveNotebookFind = false
+                return .clearImmediately
+            }
+            return .none
+        }
+        return .searchAfterDebounce(trimmed)
+    }
+
+    /// Records that a debounced `find-in-notebook` command was sent (not called
+    /// if the debounce sleep was cancelled first).
+    mutating func markNotebookFindSent() {
+        hasActiveNotebookFind = true
+    }
+
+    /// Re-asks `find-in-notebook` when a reloaded page becomes ready.
+    mutating func notePageReady(
+        tabbed: Bool,
+        shownTab: NavigatorTab,
+        ready: Bool,
+        query: String,
+        notebookFind: PageState.NotebookFind?
+    ) -> NotebookAction {
+        guard tabbed, shownTab == .find, ready,
+              FindLayout.shouldReask(query: query, find: notebookFind) else {
+            return .none
+        }
+        hasActiveNotebookFind = true
+        return .searchImmediately(FindLayout.normalized(query))
+    }
+
+    /// Clears an active notebook find when the sidebar disappears.
+    mutating func noteDisappear(tabbed: Bool) -> NotebookAction {
+        guard tabbed, hasActiveNotebookFind else { return .none }
+        hasActiveNotebookFind = false
+        return .clearImmediately
+    }
+
+    /// Decides the file-search action when `folder` or `mountsVersion` changes.
+    static func fileActionOnScopeChange(
+        tabbed: Bool,
+        shownTab: NavigatorTab,
+        query: String
+    ) -> FileAction {
+        let trimmed = FindLayout.normalized(query)
+        guard !trimmed.isEmpty else { return .none }
+        if !tabbed || shownTab == .find {
+            return .search(trimmed)
+        }
+        return .clearStaleSearch
+    }
+
+    /// Decides whether switching to a tab must re-ask file search.
+    static func fileActionOnTabChange(
+        tabbed: Bool,
+        shownTab: NavigatorTab,
+        query: String,
+        search: PageState.Search?
+    ) -> FileAction {
+        guard tabbed, shownTab == .find,
+              FindLayout.shouldReaskFiles(query: query, search: search) else {
+            return .none
+        }
+        return .search(FindLayout.normalized(query))
     }
 }
 

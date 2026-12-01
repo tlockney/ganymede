@@ -2,9 +2,9 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 
-/// A notebook window's right inspector (#249): the notebook's Outline and
-/// its kernel's Variables, picked with a segmented control, resized from
-/// its leading edge. The built-in agent's panel joins them later (#123).
+/// A notebook window's right inspector (#249): the kernel's Variables,
+/// resized from its leading edge. The built-in agent's panel joins it
+/// later (#123).
 struct Inspector: View {
     @Bindable var inspector: InspectorController
     var page: PageModel
@@ -23,21 +23,17 @@ struct Inspector: View {
             if !fills { resizeEdge }
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    Picker("Inspector", selection: $inspector.tab) {
-                        ForEach(InspectorTab.allCases) { tab in
-                            Text(tab.title).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityIdentifier("inspector-tab-picker")
+                    Text(inspector.tab.title)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("inspector-title")
                     FillButton(fills: fills, area: "inspector", action: toggleFill)
                 }
-                .padding(8)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
                 Divider()
                 switch inspector.tab {
-                case .outline:
-                    OutlineNavigator(page: page)
                 case .variables:
                     VariablesInspector(page: page)
                 }

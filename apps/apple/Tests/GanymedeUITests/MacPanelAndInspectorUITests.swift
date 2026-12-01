@@ -88,7 +88,7 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         waitUntil(timeout: 10) { line80.exists && line80.isHittable }
     }
 
-    func testInspectorToggleTabSwitchAndFillWindowRestore() throws {
+    func testInspectorToggleVariablesAndFillWindowRestore() throws {
         try writeNotebook(
             relativePath: "inspect.ipynb",
             cells: [
@@ -106,23 +106,18 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         waitFor(inspectorToggle, timeout: 10)
         XCTAssertFalse(inspector.exists)
 
-        // Toggle via toolbar button and ⌥⌘0 (#892, #357).
-        inspectorToggle.click()
-        waitFor(inspector, timeout: 10)
-        waitFor(element("outline-navigator"), timeout: 5)
-
-        // Run cell & switch inspector to Variables.
+        // Run cell, then toggle inspector via toolbar button (#249, #892).
         element("run-button").click()
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         element("run-button").click()
         waitForTextInWebView("42", timeout: 25)
 
-        let tabPicker = element("inspector-tab-picker")
-        waitFor(tabPicker, timeout: 5)
-        tabPicker.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == 'Variables' OR title == 'Variables' OR value == 'Variables'"))
-            .firstMatch
-            .click()
+        inspectorToggle.click()
+        waitFor(inspector, timeout: 10)
+        waitFor(element("inspector-title"), timeout: 5)
+        XCTAssertFalse(inspector.descendants(matching: .any)["outline-navigator"].exists)
+        XCTAssertFalse(element("inspector-tab-picker").exists)
+
         let foundAnswer = waitUntil(timeout: 10) {
             inspector.staticTexts.containing(
                 NSPredicate(format: "label CONTAINS 'answer' OR value CONTAINS 'answer'")
@@ -151,8 +146,8 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
             element("variables-inspector").exists
                 || inspector.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Run a cell'")).firstMatch.exists
         }
-        XCTAssertTrue(persistedVariables, "Expected Inspector Variables tab to persist across relaunch")
-        XCTAssertFalse(element("outline-navigator").exists)
+        XCTAssertTrue(persistedVariables, "Expected Inspector Variables view to persist across relaunch")
+        XCTAssertFalse(inspector.descendants(matching: .any)["outline-navigator"].exists)
 
         // Toggle inspector off with ⌥⌘0 (#892).
         app.typeKey("0", modifierFlags: [.command, .option])

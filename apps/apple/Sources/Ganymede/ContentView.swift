@@ -39,7 +39,7 @@ struct ContentView: View {
     /// how wide, kept with the window across launches.
     @State private var inspector = InspectorController()
     @SceneStorage("inspector.shown") private var inspectorShown = false
-    @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.outline.rawValue
+    @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.variables.rawValue
     @SceneStorage("inspector.width") private var inspectorWidth = InspectorController.defaultWidth
     /// The area filling the window, if any (#250). Not kept across
     /// launches: a window comes back with its usual layout.
@@ -141,6 +141,8 @@ struct ContentView: View {
     @State private var pageModel = PageModel()
     /// The iPad's sidebar and notebook columns (#208).
     @State private var columns = SidebarColumns.automatic
+    /// Scene-level iPad sidebar keyboard shortcut (`⌘4`, `⌘⇧F`) dispatched from `iPadRoot` (#1073).
+    @State private var iPadSidebarAction: IPadSidebarAction?
     /// The iPhone's page, kept while the folder list shows (#209). A store
     /// is for one place: `switchPlace` makes another.
     @State private var phonePage = WebViewStore(place: .thisDevice, sharesName: true, usesDevice: false)
@@ -150,10 +152,10 @@ struct ContentView: View {
     /// has none; its sidebar lists this one's (empty) terminals.
     @State private var panel = PanelController()
     @SceneStorage("panel.height") private var panelHeight = PanelController.defaultHeight
-    /// The iPad's right inspector (#276): Outline and Variables, kept per scene.
+    /// The iPad's right inspector (#276): Variables, kept per scene.
     @State private var inspector = InspectorController()
     @SceneStorage("inspector.shown") private var inspectorShown = false
-    @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.outline.rawValue
+    @SceneStorage("inspector.tab") private var inspectorTab = InspectorTab.variables.rawValue
     @SceneStorage("inspector.width") private var inspectorWidth = InspectorController.defaultWidth
     /// Synchronizes `inspect-variables` commands with the iPad's page (#276).
     @State private var variablesSync = VariablesInspectionSync()
@@ -622,7 +624,8 @@ struct ContentView: View {
                 : 0
             let initialWidth = savedWidth > 0 ? savedWidth : inspectorWidth
             inspector.isShown = initialShown
-            inspector.tab = InspectorTab(rawValue: initialTab) ?? .outline
+            inspector.tab = InspectorTab.restored(from: initialTab)
+            inspectorTab = inspector.tab.rawValue
             inspector.resize(to: initialWidth, available: .infinity)
             syncVariablesInspection()
         }
@@ -757,14 +760,21 @@ struct ContentView: View {
     /// tab commands, memory-warning hibernation, and bottom-panel state (#208, #276, #914).
     private var iPadRoot: some View {
         iPadSplitView
-        // Keep ⌘, opening Settings even when Settings sits in More (#914).
+        // Keep ⌘, (Settings), ⌘4 (Find) and ⌘⇧F (Find in Notebook) active even
+        // when the sidebar column is collapsed (#914, #1073).
         .background {
-            Button("Settings") { openSettingsSheet(tab: nil) }
-                .keyboardShortcut(",")
-                .buttonStyle(.plain)
-                .opacity(0)
-                .accessibilityHidden(true)
-                .frame(width: 0, height: 0)
+            Group {
+                Button("Settings") { openSettingsSheet(tab: nil) }
+                    .keyboardShortcut(",")
+                Button("Find") { triggerIPadSidebar(.find, focusFind: false) }
+                    .keyboardShortcut("4", modifiers: .command)
+                Button("Find in Notebook") { triggerIPadSidebar(.find, focusFind: true) }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
+            }
+            .buttonStyle(.plain)
+            .opacity(0)
+            .accessibilityHidden(true)
+            .frame(width: 0, height: 0)
         }
         // Every scene has the panel: a machine's terminals run on
         // the machine (#858), the rest on remotes.
@@ -1904,7 +1914,11 @@ struct ContentView: View {
                 hasDirtyOpenFile: tabbed ? { serverPath in
                     iPadTabStore.hasDirtyOpenPath(serverPath, in: activePlace)
                 } : nil,
-                opened: opened, tabbed: tabbed, panel: panel,
+                opened: opened, tabbed: tabbed,
+                showSidebar: showIPadSidebar,
+                shortcutAction: tabbed ? iPadSidebarAction : nil,
+                onConsumeShortcutAction: { iPadSidebarAction = nil },
+                panel: panel,
                 showTerminal: showTerminal,
                 columnShown: NavigatorTab.sidebarColumnShown(
                     columns, portrait: portrait, compact: sizeClass == .compact),
@@ -1922,6 +1936,27 @@ struct ContentView: View {
         } else {
             ProgressView()
         }
+    }
+
+    private func showIPadSidebar() {
+        if workspaceLayout.hidesSidebar {
+            workspaceLayout.restore()
+        }
+        if !NavigatorTab.sidebarColumnShown(
+            columns, portrait: portrait, compact: sizeClass == .compact
+        ) {
+            columns = .shown
+        }
+    }
+
+    private func triggerIPadSidebar(_ tab: NavigatorTab, focusFind: Bool) {
+        let wasHidden = !NavigatorTab.sidebarColumnShown(
+            columns, portrait: portrait, compact: sizeClass == .compact
+        )
+        showIPadSidebar()
+        iPadSidebarAction = IPadSidebarAction(
+            tab: tab, focusFind: focusFind, sidebarWasHidden: wasHidden
+        )
     }
 
     private func setIOSMachineFolder(_ newFolder: URL, fallenBackToRoot: Bool = false) {
@@ -3137,7 +3172,8 @@ private struct IPadInspectorSync: ViewModifier {
                     inspectorShown = false
                 }
                 inspector.isShown = inspectorShown
-                inspector.tab = InspectorTab(rawValue: inspectorTab) ?? .outline
+                inspector.tab = InspectorTab.restored(from: inspectorTab)
+                inspectorTab = inspector.tab.rawValue
                 inspector.resize(to: inspectorWidth, available: .infinity)
                 inspector.available = showsNotebook
                 variablesSync.sync(wantsVariables: wantsVariables, page: page)

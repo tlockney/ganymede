@@ -111,7 +111,8 @@ hidden, its tab and its expanded folders across launches.
 
 - **Find** (`⌥⌘2`, and `⌥⌘4`, which was Outline's key) searches the open
   notebook and the window's folder from one field. With the field empty
-  it shows the notebook's outline; type a query and it lists the
+  it shows the notebook's outline (highlighting the current section as
+  you move through cells); type a query and it lists the
   notebook's cells whose source holds it, each under the nearest heading
   above it and with the line that matched. Click one to go to its cell;
   "and N more" says how many matched beyond the fifty listed. Below them
@@ -119,6 +120,10 @@ hidden, its tab and its expanded folders across launches.
   whose notebooks' text does, with the matching line. ⌘⇧F opens Find and
   puts the cursor in its field; Escape clears it. The page searches the
   notebook a moment after typing stops.
+
+  > [!NOTE]
+  > **Unreleased.** Current-section highlighting in Mac Find's outline is
+  > available only from a build of `main` (HEAD), not in the latest release.
 
 - **Running** lists running kernels, each with its memory when the server
   reports it (a Ganymede server does), and the terminals open in any
@@ -339,30 +344,30 @@ Settings > Remotes.
 ### Inspector
 
 The inspector on the window's right, shown with View > Show Inspector
-(⌥⌘0) or the toolbar button, has two tabs: Outline, the open notebook's
-headings (highlighting the current section), and Variables, what its cells
-defined (compact single-line rows with syntax-tinted values, count badges,
-inline 50-item paging, context-menu copy actions, and Focus drill-in
+(⌥⌘0) or the toolbar button, shows **Variables**: what the open notebook's
+cells defined (compact single-line rows with syntax-tinted values, count
+badges, inline 50-item paging, context-menu copy actions, and Focus drill-in
 breadcrumbs), read again after each run from a kernel that speaks the
-debugger protocol. Drag its left edge to resize it. The window keeps
-whether it shows, its tab and its width. Command Palette's **Show or Hide
-Variables** toggles the native inspector on its Variables tab instead of
-opening a separate web panel, and variable updates pause automatically
-whenever the inspector is folded behind a filled notebook or panel.
+debugger protocol. Drag its left edge to resize it. The window keeps whether
+it shows and its width. Command Palette's **Show or Hide Variables** toggles
+the native inspector instead of opening a separate web panel, and variable
+updates pause automatically whenever the inspector is folded behind a
+filled notebook or panel.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
-console, a data file and the start screen have no Outline or Variables, so
-they show no inspector, no toolbar button, and a disabled View > Show
-Inspector. Your choice to show it is kept: it comes back when the tab shows
-a notebook.
+console, a data file and the start screen have no Variables, so they show
+no inspector, no toolbar button, and a disabled View > Show Inspector.
+Your choice to show it is kept: it comes back when the tab shows a
+notebook.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. Current-section highlighting in Mac Outline,
-> routing Command Palette's **Show or Hide Variables** to the native
-> inspector, pausing variable updates while the inspector is folded, and
-> compact Variables rows with paging and Focus drill-in are not in the
-> latest release.
+> the latest release. Removing the duplicate Outline tab from the inspector
+> (keeping the notebook outline in the sidebar's Find tab), routing
+> Command Palette's **Show or Hide Variables** to the native inspector,
+> pausing variable updates while the inspector is folded, and compact
+> Variables rows with paging and Focus drill-in are not in the latest
+> release.
 
 ### Status bar
 
@@ -1019,29 +1024,36 @@ keys are kept in the keychain too.
 - The sidebar, toolbar and key commands are the app's own, as on the
   Mac; the page shows just the notebook. The sidebar is tinted warm cream
   in light mode and navy in dark mode, with the Ganymede mark and wordmark
-  at the top and a touch-sized capsule for its navigator tabs (⌘1 to ⌘6
-  with a keyboard): Files, Search, Running (kernels and the panel's
-  terminals, with an orange count badge), Outline, Recents and Journals
+  at the top and a touch-sized capsule for its five navigator tabs (`⌘1` to
+  `⌘6` with a keyboard, with `⌘4` also opening Find): **Files**, **Find**,
+  **Running** (kernels and the panel's terminals, with an orange count
+  badge), **Recents** and **Journals**
   ([Connected machines](#connected-machines)). It hides in portrait and
   narrow Split View (under 600 points wide) and comes back with the
   sidebar button or a swipe from the edge, reflowing the page to full
   width.
 
-- When a notebook with headings is open, a pinned **IN THIS JOURNAL** or
-  **IN THIS NOTEBOOK** card sits at the foot of the sidebar, highlighting
-  the current section in orange; tap any heading to jump straight to its
-  cell.
+  > [!NOTE]
+  > **Unreleased.** Replacing the iPad sidebar's separate Search and
+  > Outline tabs (and its bottom outline card) with one Find tab matching
+  > the Mac is available only from a build of `main` (HEAD), not in the
+  > latest release.
 
-- Files lists **Ganymede** and each folder you added as its own section tree;
+- **Files** lists **Ganymede** and each folder you added as its own section tree;
   tap a folder to expand or collapse it, use a section's `⋯` menu (or
   long-press) to make a notebook or folder there or remove an added folder,
   and tap **Add Folder…** at the bottom of the list (or in the `+` and `⋯`
   menus) to add another folder. Long-press any item to rename, duplicate or
   delete it, or make a notebook or folder in it. A dot marks notebooks whose
   kernel is running, and the open row carries a quiet neutral highlight.
-  Search finds files by name across all mounted folders (and, switched on,
-  in what notebooks say). In Running, swipe or long-press a kernel to shut it
-  down.
+- **Find** (`⌘2`, `⌘4`, or `⌘⇧F` to focus the field) combines the notebook
+  outline and search in one tab, matching the Mac. While the field is empty
+  it lists the open notebook's headings, indented by level with the current
+  section highlighted; tap one to jump to its cell (in portrait the sidebar
+  then gets out of the way). Type a query to list matching cells in the
+  open notebook and matching files across your mounted folders (or, switched
+  on, in what notebooks say). In **Running**, swipe or long-press a kernel
+  to shut it down.
 
   With a hardware keyboard, the Files tab takes the Mac's keys: ↑ and ↓
   move the selection, → and ← expand and collapse the selected folder,
@@ -1105,8 +1117,6 @@ keys are kept in the keychain too.
   back, and hide it with its chevron, the toolbar's panel button or
   `` ⌃` ``; hidden, its shells keep running. The toolbar's Fill the
   Screen hides the sidebar, panel and inspector until it is tapped again.
-- Outline lists the open notebook's headings, indented by level; tap one
-  to go to its cell. In portrait the sidebar then gets out of the way.
 
 #### Inspector
 
@@ -1116,13 +1126,12 @@ keys are kept in the keychain too.
 
 The iPad inspector, toggled from the trailing toolbar button, View ›
 Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show or Hide
-Variables** (which toggles the native inspector on its Variables tab
-instead of opening a separate web panel), shows **Outline** (the open
-notebook's headings, highlighting the current section and jumping to its
-cell on tap) and **Variables** (compact single-line rows with syntax-tinted
-values, count badges, inline 50-item paging, and Focus drill-in breadcrumbs
-from a kernel that speaks the debugger protocol). The built-in agent tab
-joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
+Variables** (which toggles the native inspector instead of opening a
+separate web panel), shows **Variables** (compact single-line rows with
+syntax-tinted values, count badges, inline 50-item paging, and Focus
+drill-in breadcrumbs from a kernel that speaks the debugger protocol). The
+built-in agent tab joins later
+([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
 
 - **Landscape (wide):** opens as a trailing column beside the notebook
   whenever the scene is regular width, wider than tall, and has room for
@@ -1133,12 +1142,12 @@ joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
   (half-height or full-height, with an expand button and Done) so the
   notebook is never squeezed. Rotating between landscape and portrait
   moves the inspector between column and sheet while keeping its open
-  state and selected tab, and clears column fill cleanly.
+  state, and clears column fill cleanly.
 - Like the Mac, the inspector only appears while a notebook is open (not
   on the start screen, a data file, a DuckDB console or a text editor);
-  your choice to show it, its tab and its column width are kept per
-  scene, and variable updates pause whenever the notebook or bottom panel
-  fills the screen over the inspector.
+  your choice to show it and its column width are kept per scene, and
+  variable updates pause whenever the notebook or bottom panel fills the
+  screen over the inspector.
 
 ### iPhone
 
@@ -1533,13 +1542,18 @@ A connected machine can also run a standard `jupyter_server` instead of
   is upgraded to This Mac.
 
 - **A machine's window** (the app's native sidebar and toolbar on the
-  Mac, iPad and iPhone alike) has Files, Running and Journals, and the
-  Mac's Find or the iPad's Search and Outline: the iPad's tabs for a
-  machine are Files, Search, Running, Outline and Journals. Its tab
+  Mac, iPad and iPhone alike) has Files, Find, Running and Journals on
+  both Mac and iPad. Its tab
   and title carry the machine's name ("Orbits · m4mini"). A notebook
   opens live in the machine's room, on the machine's kernels, and saves
   there; Running lists the machine's kernels. Recents are the machine's
   own: the same path on this device and on a machine stay apart.
+
+  > [!NOTE]
+  > **Unreleased.** On iPad, the combined Find tab for connected machines
+  > (replacing separate Search and Outline tabs) is available only from a
+  > build of `main` (HEAD), not in the latest release.
+
 - **Journals** lists the notebooks an agent is in on that machine now, or
   last changed: the agent's name, "running" while it is there, otherwise
   when it last wrote. Picking one opens the notebook. It needs a Ganymede
@@ -1646,7 +1660,7 @@ The iPad and iPhone show a machine the same way: the app's own sidebar,
 toolbar and notebook screen in place of the machine page's, listing the
 machine's files, with the same offline line, dimmed file operations,
 error words and Delete that always asks. The iPad's sidebar has the
-Files, Search, Running, Outline and Journals tabs (Journals for this
+Files, Find, Running and Journals tabs (Journals for this
 device too), and the iPhone's list a Journals section when there are
 journals. The scene shows one place at a time: the place menu (the iPad) or
 the Places section (the iPhone) switches to this device or another

@@ -3,8 +3,8 @@ import SwiftUI
 import XCTest
 
 /// Unit tests for the iPad visual redesign (#914): Split View `< 600pt`
-/// rules, kernel chip compactness, touch tab folding, display titles, inline
-/// outline visibility, and WCAG AA contrast over iPad sidebar tints.
+/// rules, kernel chip compactness, touch tab folding, display titles, and
+/// WCAG AA contrast over iPad sidebar tints.
 final class IPadChromeTests: XCTestCase {
     private static let minimumAAContrast = 4.5
 
@@ -145,7 +145,7 @@ final class IPadChromeTests: XCTestCase {
         XCTAssertFalse(retrying.saveNeedsAttention)
     }
 
-    // MARK: - Display Title & Inline Outline
+    // MARK: - Display Title
 
     func testDisplayTitlePrefersMetadataThenStripsDatePrefix() {
         XCTAssertEqual(
@@ -188,16 +188,6 @@ final class IPadChromeTests: XCTestCase {
             ),
             "Notebooks"
         )
-    }
-
-    func testInlineOutlineVisibilityAndHeader() {
-        XCTAssertEqual(IPadLayout.inlineOutlineHeader(isJournal: true), "IN THIS JOURNAL")
-        XCTAssertEqual(IPadLayout.inlineOutlineHeader(isJournal: false), "IN THIS NOTEBOOK")
-
-        XCTAssertTrue(IPadLayout.showsInlineOutline(tabbed: true, hasNotebook: true, headingCount: 3))
-        XCTAssertFalse(IPadLayout.showsInlineOutline(tabbed: false, hasNotebook: true, headingCount: 3))
-        XCTAssertFalse(IPadLayout.showsInlineOutline(tabbed: true, hasNotebook: false, headingCount: 3))
-        XCTAssertFalse(IPadLayout.showsInlineOutline(tabbed: true, hasNotebook: true, headingCount: 0))
     }
 
     // MARK: - Touch Tab Strip Building & Folding

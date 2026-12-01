@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 
 /// The iPad's right inspector as a resizable trailing column in wide landscape
-/// (#276): Outline and Variables, sharing `InspectorController`, `IPadOutlineRows`,
-/// and `VariablesInspector`. The built-in agent's tab joins later (#123).
+/// (#276): Variables, sharing `InspectorController` and `VariablesInspector`.
+/// The built-in agent's tab joins later (#123).
 struct IPadInspectorColumn: View {
     @Bindable var inspector: InspectorController
     var page: PageModel
@@ -26,8 +26,7 @@ struct IPadInspectorColumn: View {
                 fills: fills,
                 isSheet: false,
                 onToggleFill: onToggleFill,
-                onClose: onClose,
-                onPickHeading: fills ? onToggleFill : {}
+                onClose: onClose
             )
         }
         .frame(width: fills ? nil : CGFloat(InspectorController.clamp(inspector.width, available: available)))
@@ -68,8 +67,8 @@ struct IPadInspectorColumn: View {
 }
 
 /// The iPad's right inspector presented as a sheet in portrait or narrow Split
-/// View (#276): segmented Outline | Variables picker, expand/restore detent
-/// control, Done button, and shared Outline / Variables content.
+/// View (#276): header, expand/restore detent control, Done button, and shared
+/// Variables content.
 struct IPadInspectorSheet: View {
     @Bindable var inspector: InspectorController
     var page: PageModel
@@ -87,8 +86,7 @@ struct IPadInspectorSheet: View {
             onToggleFill: {
                 detent = isExpanded ? .medium : .large
             },
-            onClose: onClose,
-            onPickHeading: onClose
+            onClose: onClose
         )
         .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea())
         .accessibilityElement(children: .contain)
@@ -106,20 +104,12 @@ private struct IPadInspectorBody: View {
     let isSheet: Bool
     let onToggleFill: () -> Void
     let onClose: () -> Void
-    let onPickHeading: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
             switch inspector.tab {
-            case .outline:
-                List {
-                    IPadOutlineRows(page: page, picked: onPickHeading)
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .accessibilityIdentifier("outline-navigator")
             case .variables:
                 VariablesInspector(page: page)
             }
@@ -129,19 +119,11 @@ private struct IPadInspectorBody: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Picker("Inspector", selection: $inspector.tab) {
-                ForEach(InspectorTab.allCases) { tab in
-                    Text(tab.title).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: fills && !isSheet ? 320 : .infinity)
-            .accessibilityIdentifier("inspector-tab-picker")
-
-            if fills && !isSheet {
-                Spacer(minLength: 0)
-            }
+            Text(inspector.tab.title)
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("inspector-title")
 
             Button(action: onToggleFill) {
                 Image(systemName: fills ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
