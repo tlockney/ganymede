@@ -522,11 +522,16 @@ export function VariablesPanel({ kernel, status, onClose }: Props) {
     }
   }
 
-  const fnToggleLabel = query.hideFunctions
+  const showFunctions = !query.hideFunctions;
+  const fnToggleHelp = query.hideFunctions
     ? hiddenFunctionCount > 0
       ? `Show functions (${hiddenFunctionCount} hidden)`
       : 'Show functions'
     : 'Hide functions';
+  const fnToggleAriaLabel =
+    query.hideFunctions && hiddenFunctionCount > 0
+      ? `Show functions (${hiddenFunctionCount} hidden)`
+      : 'Show functions';
 
   const alreadyPinned =
     !!evalState && pinned.some(p => p.expression === evalState.expression.trim());
@@ -615,10 +620,10 @@ export function VariablesPanel({ kernel, status, onClose }: Props) {
               </select>
               <button
                 type="button"
-                className={`inspector-fn-toggle${query.hideFunctions ? ' is-active' : ''}`}
-                aria-pressed={query.hideFunctions}
-                aria-label={fnToggleLabel}
-                title={fnToggleLabel}
+                className={`inspector-fn-toggle${showFunctions ? ' is-active' : ''}`}
+                aria-pressed={showFunctions}
+                aria-label={fnToggleAriaLabel}
+                title={fnToggleHelp}
                 onClick={() => setHideFunctions(!query.hideFunctions)}
               >
                 ƒ

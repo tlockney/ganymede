@@ -355,6 +355,44 @@ final class InspectorControllerTests: XCTestCase {
         )
     }
 
+    func testFunctionsTogglePresentationHighlightsWhenShown() {
+        let hiddenWithCount = InspectorController.functionsTogglePresentation(
+            hideFunctions: true,
+            hiddenCount: 2
+        )
+        XCTAssertFalse(hiddenWithCount.isActive)
+        XCTAssertEqual(hiddenWithCount.help, "Show functions (2 hidden)")
+        XCTAssertEqual(hiddenWithCount.accessibilityLabel, "Show functions (2 hidden)")
+        XCTAssertEqual(hiddenWithCount.accessibilityValue, "Hidden")
+
+        let hiddenNone = InspectorController.functionsTogglePresentation(
+            hideFunctions: true,
+            hiddenCount: 0
+        )
+        XCTAssertFalse(hiddenNone.isActive)
+        XCTAssertEqual(hiddenNone.help, "Show functions")
+        XCTAssertEqual(hiddenNone.accessibilityLabel, "Show functions")
+        XCTAssertEqual(hiddenNone.accessibilityValue, "Hidden")
+
+        let shown = InspectorController.functionsTogglePresentation(
+            hideFunctions: false,
+            hiddenCount: 0
+        )
+        XCTAssertTrue(shown.isActive)
+        XCTAssertEqual(shown.help, "Hide functions")
+        XCTAssertEqual(shown.accessibilityLabel, "Show functions")
+        XCTAssertEqual(shown.accessibilityValue, "Shown")
+
+        let shownWithStaleCount = InspectorController.functionsTogglePresentation(
+            hideFunctions: false,
+            hiddenCount: 2
+        )
+        XCTAssertTrue(shownWithStaleCount.isActive)
+        XCTAssertEqual(shownWithStaleCount.help, "Hide functions")
+        XCTAssertEqual(shownWithStaleCount.accessibilityLabel, "Show functions")
+        XCTAssertEqual(shownWithStaleCount.accessibilityValue, "Shown")
+    }
+
     func testVariablesInspectionSyncTracksInspectorLifecycleAndReloads() {
         let inspector = InspectorController()
         let page = PageModel()

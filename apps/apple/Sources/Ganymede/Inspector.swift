@@ -399,13 +399,11 @@ private struct VariablesControlsBar: View {
         }
     }
 
-    private var fnToggleLabel: String {
-        if hideFunctions {
-            return hiddenFunctionCount > 0
-                ? "Show functions (\(hiddenFunctionCount) hidden)"
-                : "Show functions"
-        }
-        return "Hide functions"
+    private var fnToggle: FunctionsTogglePresentation {
+        InspectorController.functionsTogglePresentation(
+            hideFunctions: hideFunctions,
+            hiddenCount: hiddenFunctionCount
+        )
     }
 
     var body: some View {
@@ -501,9 +499,9 @@ private struct VariablesControlsBar: View {
                         Text("ƒ")
                             .font(.system(.caption, design: .monospaced))
                             .italic()
-                            .fontWeight(hideFunctions ? .semibold : .regular)
+                            .fontWeight(fnToggle.isActive ? .semibold : .regular)
                             .foregroundStyle(
-                                hideFunctions
+                                fnToggle.isActive
                                     ? appTheme.color(.onAccent, for: colorScheme)
                                     : Color.secondary
                             )
@@ -513,15 +511,17 @@ private struct VariablesControlsBar: View {
                             .frame(minWidth: 22, minHeight: 22)
                             #endif
                             .background(
-                                hideFunctions
+                                fnToggle.isActive
                                     ? appTheme.color(.accentFill, for: colorScheme)
                                     : Color.secondary.opacity(0.1),
                                 in: RoundedRectangle(cornerRadius: 6)
                             )
                     }
                     .buttonStyle(.plain)
-                    .help(fnToggleLabel)
-                    .accessibilityLabel(fnToggleLabel)
+                    .help(fnToggle.help)
+                    .accessibilityLabel(fnToggle.accessibilityLabel)
+                    .accessibilityValue(fnToggle.accessibilityValue)
+                    .accessibilityAddTraits(fnToggle.isActive ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 8)

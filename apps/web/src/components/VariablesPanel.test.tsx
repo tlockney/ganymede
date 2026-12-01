@@ -53,6 +53,10 @@ describe('VariablesPanel', () => {
         ['', 'x', '1', ''],
       ]),
     );
+    const fnBtn = screen.getByRole('button', { name: 'Show functions' });
+    expect(fnBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(fnBtn).not.toHaveClass('is-active');
+    expect(fnBtn).toHaveAttribute('title', 'Show functions');
 
     await userEvent.click(screen.getByRole('button', { name: 'Expand moon' }));
     await waitFor(() =>
@@ -243,10 +247,24 @@ describe('VariablesPanel', () => {
     render(<VariablesPanel kernel={kernel} status="idle" onClose={() => {}} />);
     await waitFor(() => expect(screen.getByText('alpha')).toBeInTheDocument());
 
-    // Function `calc` is hidden by default behind the sticky ƒ toggle.
+    // Function `calc` is hidden by default; ƒ toggle is off (unhighlighted) until enabled (#1102).
     expect(screen.queryByText('calc')).toBeNull();
     const fnBtn = screen.getByRole('button', { name: 'Show functions (1 hidden)' });
+    expect(fnBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(fnBtn).not.toHaveClass('is-active');
+    expect(fnBtn).toHaveAttribute('title', 'Show functions (1 hidden)');
+    await userEvent.click(fnBtn);
+    expect(screen.getByText('calc')).toBeInTheDocument();
     expect(fnBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(fnBtn).toHaveClass('is-active');
+    expect(fnBtn).toHaveAttribute('aria-label', 'Show functions');
+    expect(fnBtn).toHaveAttribute('title', 'Hide functions');
+
+    // Toggling off hides `calc` and removes the highlight, then re-enabling shows it for sort checks.
+    await userEvent.click(fnBtn);
+    expect(screen.queryByText('calc')).toBeNull();
+    expect(fnBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(fnBtn).not.toHaveClass('is-active');
     await userEvent.click(fnBtn);
     expect(screen.getByText('calc')).toBeInTheDocument();
 

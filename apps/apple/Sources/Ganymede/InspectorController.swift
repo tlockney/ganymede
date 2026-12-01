@@ -178,6 +178,31 @@ final class InspectorController {
             return "Reading variables…"
         }
     }
+
+    nonisolated static func functionsTogglePresentation(
+        hideFunctions: Bool,
+        hiddenCount: Int
+    ) -> FunctionsTogglePresentation {
+        let isActive = !hideFunctions
+        let showLabel = hiddenCount > 0
+            ? "Show functions (\(hiddenCount) hidden)"
+            : "Show functions"
+        return FunctionsTogglePresentation(
+            isActive: isActive,
+            help: hideFunctions ? showLabel : "Hide functions",
+            accessibilityLabel: hideFunctions ? showLabel : "Show functions",
+            accessibilityValue: isActive ? "Shown" : "Hidden"
+        )
+    }
+}
+
+/// Visual and accessibility presentation for the Variables toolbar `ƒ` toggle (#1102):
+/// highlighted (`isActive == true`) when functions are shown, neutral when hidden.
+struct FunctionsTogglePresentation: Equatable, Sendable {
+    let isActive: Bool
+    let help: String
+    let accessibilityLabel: String
+    let accessibilityValue: String
 }
 
 /// Synchronizes a single-page scene (iPad) with `inspect-variables on`/`off`
