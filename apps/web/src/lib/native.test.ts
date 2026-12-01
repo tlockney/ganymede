@@ -21,8 +21,10 @@ import {
   variableFocusPath,
   variablePageRequest,
   variablePath,
+  variableQueryUpdate,
 } from './native';
 import { nodeAt, type VariableNode } from './useVariables';
+import { EVAL_PATH_ROOT, PIN_PATH_PREFIX } from './variables';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -499,5 +501,173 @@ describe('native', () => {
     expect(variablePageRequest(JSON.stringify({ path: ['a'], start: -1 }))).toBeNull();
     expect(variablePageRequest(JSON.stringify({ path: ['a'], start: 0, count: 0 }))).toBeNull();
     expect(variablePageRequest(undefined)).toBeNull();
+  });
+
+  it('emits Phase 3 filtered/sorted rows, client fallback flag, evalResult, and pinned trees in pageVariables', () => {
+    const variables: VariableNode[] = [
+      {
+        name: 'fn',
+        value: 'ƒ fn()',
+        type: 'function',
+        variablesReference: 0,
+        collectionKind: 'function',
+        path: ['fn'],
+      },
+      {
+        name: 'zeta',
+        value: '"z"',
+        type: 'string',
+        variablesReference: 0,
+        path: ['zeta'],
+      },
+      {
+        name: 'alpha',
+        value: 'Array(80)',
+        type: 'Array',
+        variablesReference: 5,
+        indexedVariables: 80,
+        collectionKind: 'array',
+        path: ['alpha'],
+        page: { start: 0, count: 2, total: 80, pageSize: 50 },
+        children: [
+          {
+            name: '0',
+            value: '"pear"',
+            type: 'string',
+            variablesReference: 0,
+            path: ['alpha', '0'],
+          },
+          {
+            name: '1',
+            value: '"apple"',
+            type: 'string',
+            variablesReference: 0,
+            path: ['alpha', '1'],
+          },
+        ],
+      },
+    ];
+
+    const rootView = pageVariables(
+      {
+        kind: 'ready',
+        variables,
+        focusPath: [],
+        capabilities: { paging: true, filter: false, sort: false, pureEvaluate: true },
+        query: {
+          rootFilter: '',
+          rootSort: 'name-desc',
+          hideFunctions: true,
+          collectionFilter: '',
+          collectionSortBy: 'natural',
+          collectionSortDir: 'asc',
+        },
+        evalState: {
+          kind: 'result',
+          expression: 'alpha.slice(0, 1)',
+          node: {
+            name: 'alpha.slice(0, 1)',
+            value: 'Array(1)',
+            type: 'Array',
+            variablesReference: 9,
+            indexedVariables: 1,
+            collectionKind: 'array',
+            path: [EVAL_PATH_ROOT],
+            children: [
+              {
+                name: '0',
+                value: '"pear"',
+                type: 'string',
+                variablesReference: 0,
+                path: [EVAL_PATH_ROOT, '0'],
+              },
+            ],
+          },
+        },
+        pinned: [
+          {
+            id: '1',
+            expression: 'alpha.length',
+            node: {
+              name: 'alpha.length',
+              value: '80',
+              type: 'number',
+              variablesReference: 0,
+              path: [`${PIN_PATH_PREFIX}1`],
+            },
+          },
+        ],
+      },
+      n => n.path[0] === EVAL_PATH_ROOT,
+    );
+
+    expect(rootView.rows.map(r => r.name)).toEqual(['zeta', 'alpha']);
+    expect(rootView.query?.hiddenFunctionCount).toBe(1);
+    expect(rootView.evalResult).toMatchObject({
+      kind: 'result',
+      expression: 'alpha.slice(0, 1)',
+      rows: [
+        { path: [EVAL_PATH_ROOT], expanded: true },
+        { path: [EVAL_PATH_ROOT, '0'], name: '0', depth: 1 },
+      ],
+    });
+    expect(rootView.pinned).toMatchObject([
+      {
+        id: '1',
+        expression: 'alpha.length',
+        rows: [{ path: [`${PIN_PATH_PREFIX}1`], value: '80' }],
+      },
+    ]);
+
+    // Focused collection on a kernel without filter/sort applies client fallback & flags collectionClientFallback.
+    const focusedFallback = pageVariables(
+      {
+        kind: 'ready',
+        variables,
+        focusPath: ['alpha'],
+        capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+        query: {
+          rootFilter: '',
+          rootSort: 'name-asc',
+          hideFunctions: true,
+          collectionFilter: 'app',
+          collectionSortBy: 'value',
+          collectionSortDir: 'asc',
+        },
+      },
+      () => false,
+    );
+    expect(focusedFallback.rows.map(r => r.value)).toEqual(['"apple"']);
+    expect(focusedFallback.query?.collectionClientFallback).toBe(true);
+  });
+
+  it('parses query-variables arguments and rejects invalid payloads', () => {
+    expect(
+      variableQueryUpdate(
+        JSON.stringify({
+          rootFilter: 'moon',
+          rootSort: 'size',
+          hideFunctions: false,
+          collectionFilter: 'SEA',
+          collectionSortBy: 'value',
+          collectionSortDir: 'desc',
+        }),
+      ),
+    ).toEqual({
+      rootFilter: 'moon',
+      rootSort: 'size',
+      hideFunctions: false,
+      collectionFilter: 'SEA',
+      collectionSortBy: 'value',
+      collectionSortDir: 'desc',
+    });
+    expect(variableQueryUpdate('{}')).toBeNull();
+    expect(variableQueryUpdate('[]')).toBeNull();
+    expect(variableQueryUpdate(JSON.stringify({ rootSort: 'bogus' }))).toBeNull();
+    expect(variableQueryUpdate(JSON.stringify({ collectionSortBy: 'bogus' }))).toBeNull();
+    expect(variableQueryUpdate(JSON.stringify({ collectionSortDir: 'sideways' }))).toBeNull();
+    expect(variableQueryUpdate(JSON.stringify({ hideFunctions: 'yes' }))).toBeNull();
+    expect(variableQueryUpdate('not-json')).toBeNull();
+    expect(variableQueryUpdate(undefined)).toBeNull();
   });
 });

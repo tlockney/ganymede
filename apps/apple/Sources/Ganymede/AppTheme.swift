@@ -146,6 +146,7 @@ struct ThemeVariant: Decodable, Equatable, Sendable {
         case .onAccent: page.onAccent
         case .accentText: page.accentText
         case .editorNumber: page.editorNumber
+        case .red: page.red
         case .ready: page.ready
         case .windowBackground: page.windowBg
         case .titleText: chrome.titleText
@@ -231,6 +232,7 @@ enum ThemeRole: Hashable, CaseIterable, Sendable {
     case onAccent
     case accentText
     case editorNumber
+    case red
     case ready
     case windowBackground
     case titleText

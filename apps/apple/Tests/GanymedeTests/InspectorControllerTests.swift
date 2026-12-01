@@ -294,6 +294,65 @@ final class InspectorControllerTests: XCTestCase {
             ),
             "Reading flights…"
         )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready",
+                    message: nil,
+                    rows: [],
+                    focusPath: ["flights"],
+                    query: PageState.Variables.Query(
+                        rootFilter: "", rootSort: "name-asc", hideFunctions: true,
+                        collectionFilter: "SEA", collectionSortBy: "natural", collectionSortDir: "asc"
+                    )
+                )
+            ),
+            "No matches for “SEA” in flights."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready",
+                    message: nil,
+                    rows: [],
+                    query: PageState.Variables.Query(
+                        rootFilter: "moon", rootSort: "name-asc", hideFunctions: true,
+                        collectionFilter: "", collectionSortBy: "natural", collectionSortDir: "asc"
+                    )
+                )
+            ),
+            "No variables matching “moon”."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready",
+                    message: nil,
+                    rows: [],
+                    query: PageState.Variables.Query(
+                        rootFilter: "", rootSort: "name-asc", hideFunctions: true,
+                        collectionFilter: "", collectionSortBy: "natural", collectionSortDir: "asc",
+                        hiddenFunctionCount: 1
+                    )
+                )
+            ),
+            "1 function hidden."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready",
+                    message: nil,
+                    rows: [],
+                    query: PageState.Variables.Query(
+                        rootFilter: "", rootSort: "name-asc", hideFunctions: true,
+                        collectionFilter: "", collectionSortBy: "natural", collectionSortDir: "asc",
+                        hiddenFunctionCount: 3
+                    )
+                )
+            ),
+            "3 functions hidden."
+        )
     }
 
     func testVariablesInspectionSyncTracksInspectorLifecycleAndReloads() {

@@ -162,25 +162,33 @@ struct InspectorCommands: View {
 }
 #endif
 
-/// The kernel's variables (#242, #249, #276, #1085), shared across the Mac and
-/// iPad inspectors: compact single-line rows with syntax-tinted values, count
-/// badges, inline 50-item paging, and Focus drill-in breadcrumbs.
+/// The kernel's variables (#242, #249, #276, #1085, #1087), shared across the
+/// Mac and iPad inspectors: compact single-line rows with syntax-tinted values,
+/// count badges, inline 50-item paging, Focus drill-in breadcrumbs, filter/sort
+/// toolbar, pinned watches, and a capability-gated read-only expression bar.
 struct VariablesInspector: View {
     var page: PageModel
 
     var body: some View {
         let variables = page.state.variables
-        let focusPath = page.state.hasNotebook && variables?.state == "ready"
-            ? (variables?.focusPath ?? [])
-            : []
-        let focusPager = page.state.hasNotebook && variables?.state == "ready"
-            ? variables?.focusPager
-            : nil
+        let ready = page.state.hasNotebook && variables?.state == "ready"
+        let focusPath = ready ? (variables?.focusPath ?? []) : []
+        let focusPager = ready ? variables?.focusPager : nil
 
         VStack(spacing: 0) {
             if !focusPath.isEmpty {
                 VariablesBreadcrumbs(path: focusPath) { target in
                     page.run("focus-variable", arg: PageState.variablePath(target))
+                }
+            }
+            if ready, let variables {
+                VariablesControlsBar(
+                    focusPath: focusPath,
+                    query: variables.query,
+                    onQuery: { arg in page.run("query-variables", arg: arg) }
+                )
+                if variables.query?.collectionClientFallback == true, let focusPager {
+                    VariablesFallbackBanner(count: focusPager.count, total: focusPager.total)
                 }
             }
             content(for: variables)
@@ -197,33 +205,59 @@ struct VariablesInspector: View {
                     )
                 }
             }
+            if ready, let variables {
+                VariablesEvalBar(
+                    supported: variables.capabilities?.pureEvaluate == true,
+                    evalResult: variables.evalResult,
+                    pinned: variables.pinned ?? [],
+                    onEvaluate: { expr in page.run("eval-variable", arg: expr) },
+                    onDismiss: { page.run("dismiss-eval-variable") },
+                    onPin: { expr in page.run("pin-variable", arg: expr) },
+                    onToggle: { row in page.run("toggle-variable", arg: PageState.variablePath(row)) },
+                    onPage: { path, start, size in
+                        page.run(
+                            "page-variable",
+                            arg: PageState.variablePageRequest(path: path, start: start, count: size)
+                        )
+                    }
+                )
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
     private func content(for variables: PageState.Variables?) -> some View {
+        let pinned = variables?.pinned ?? []
         if !page.state.hasNotebook {
             note("No notebook open")
-        } else if let variables, variables.state == "ready", !variables.rows.isEmpty {
-            let list = List(variables.rows) { row in
-                if row.isPager, let pager = row.pager {
-                    VariablePagerRow(
-                        pager: pager,
-                        depth: row.depth,
-                        disabled: row.loading == true
-                    ) { start, size in
-                        page.run(
-                            "page-variable",
-                            arg: PageState.variablePageRequest(path: pager.path, start: start, count: size)
-                        )
+        } else if let variables, variables.state == "ready", (!variables.rows.isEmpty || !pinned.isEmpty) {
+            let list = List {
+                if !pinned.isEmpty {
+                    Section("Pinned") {
+                        ForEach(pinned) { entry in
+                            PinnedVariableBlock(
+                                entry: entry,
+                                onToggle: { row in
+                                    page.run("toggle-variable", arg: PageState.variablePath(row))
+                                },
+                                onPage: { path, start, size in
+                                    page.run(
+                                        "page-variable",
+                                        arg: PageState.variablePageRequest(path: path, start: start, count: size)
+                                    )
+                                },
+                                onUnpin: { page.run("unpin-variable", arg: entry.id) }
+                            )
+                        }
+                    }
+                }
+                if !variables.rows.isEmpty {
+                    ForEach(variables.rows) { row in
+                        variableListRow(row, allowFocus: true, onUnpin: nil)
                     }
                 } else {
-                    VariableRow(
-                        row: row,
-                        toggle: { page.run("toggle-variable", arg: PageState.variablePath(row)) },
-                        focus: { page.run("focus-variable", arg: PageState.variablePath(row)) }
-                    )
+                    emptyRow(for: variables)
                 }
             }
             #if os(iOS)
@@ -236,8 +270,63 @@ struct VariablesInspector: View {
                 .listStyle(.inset)
                 .accessibilityIdentifier("variables-inspector")
             #endif
+        } else if let variables,
+                  variables.state == "ready",
+                  (variables.focusPath ?? []).isEmpty,
+                  (variables.query?.rootFilter.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty,
+                  (variables.query?.hiddenFunctionCount ?? 0) > 0 {
+            VariablesHiddenFunctionsEmpty(message: Self.message(for: variables)) {
+                page.run("query-variables", arg: PageState.variableQueryRequest(hideFunctions: false))
+            }
+            .accessibilityIdentifier("variables-inspector")
         } else {
             note(Self.message(for: variables))
+        }
+    }
+
+    @ViewBuilder
+    private func variableListRow(
+        _ row: PageState.Variables.Row,
+        allowFocus: Bool,
+        onUnpin: (() -> Void)?
+    ) -> some View {
+        if row.isPager, let pager = row.pager {
+            VariablePagerRow(
+                pager: pager,
+                depth: row.depth,
+                disabled: row.loading == true
+            ) { start, size in
+                page.run(
+                    "page-variable",
+                    arg: PageState.variablePageRequest(path: pager.path, start: start, count: size)
+                )
+            }
+        } else {
+            VariableRow(
+                row: row,
+                allowFocus: allowFocus,
+                toggle: { page.run("toggle-variable", arg: PageState.variablePath(row)) },
+                focus: { page.run("focus-variable", arg: PageState.variablePath(row)) },
+                onUnpin: onUnpin
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func emptyRow(for variables: PageState.Variables) -> some View {
+        if (variables.focusPath ?? []).isEmpty,
+           (variables.query?.rootFilter.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty,
+           (variables.query?.hiddenFunctionCount ?? 0) > 0 {
+            VariablesHiddenFunctionsEmpty(message: Self.message(for: variables)) {
+                page.run("query-variables", arg: PageState.variableQueryRequest(hideFunctions: false))
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            Text(Self.message(for: variables))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
         }
     }
 
@@ -252,6 +341,570 @@ struct VariablesInspector: View {
             .multilineTextAlignment(.center)
             .padding()
             .accessibilityIdentifier("variables-inspector")
+    }
+}
+
+private struct VariablesHiddenFunctionsEmpty: View {
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+    let message: String
+    let onShowFunctions: () -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(message)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Show functions", action: onShowFunctions)
+                .buttonStyle(.plain)
+                .foregroundStyle(appTheme.color(.accentText, for: colorScheme))
+        }
+        .padding()
+    }
+}
+
+private struct VariablesControlsBar: View {
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+    let focusPath: [String]
+    let query: PageState.Variables.Query?
+    let onQuery: (String) -> Void
+
+    @State private var filterText = ""
+    @FocusState private var filterFocused: Bool
+
+    private var isFocusedCollection: Bool { !focusPath.isEmpty }
+    private var syncedFilter: String {
+        isFocusedCollection ? (query?.collectionFilter ?? "") : (query?.rootFilter ?? "")
+    }
+    private var hideFunctions: Bool { query?.hideFunctions ?? true }
+    private var hiddenFunctionCount: Int { query?.hiddenFunctionCount ?? 0 }
+
+    private var rootSortLabel: String {
+        switch query?.rootSort {
+        case "name-desc": return "Name Z–A"
+        case "type": return "Type"
+        case "size": return "Size"
+        default: return "Name A–Z"
+        }
+    }
+
+    private var collectionSortLabel: String {
+        switch (query?.collectionSortBy, query?.collectionSortDir) {
+        case ("key", "asc"): return "Key A–Z"
+        case ("key", "desc"): return "Key Z–A"
+        case ("value", "asc"): return "Value ↑"
+        case ("value", "desc"): return "Value ↓"
+        default: return "Natural"
+        }
+    }
+
+    private var fnToggleLabel: String {
+        if hideFunctions {
+            return hiddenFunctionCount > 0
+                ? "Show functions (\(hiddenFunctionCount) hidden)"
+                : "Show functions"
+        }
+        return "Hide functions"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 5) {
+                HStack(spacing: 4) {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField(
+                        isFocusedCollection ? "Filter \(focusPath.last ?? "items")…" : "Filter variables…",
+                        text: $filterText
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.caption)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .focused($filterFocused)
+                    .accessibilityLabel(
+                        isFocusedCollection ? "Filter \(focusPath.last ?? "items")" : "Filter variables"
+                    )
+                    if !filterText.isEmpty {
+                        Button {
+                            filterText = ""
+                            sendFilter("")
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                #if os(iOS)
+                                .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                                .contentShape(Rectangle())
+                                #endif
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear filter")
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+
+                if isFocusedCollection {
+                    Menu {
+                        Button("Natural") {
+                            onQuery(PageState.variableQueryRequest(collectionSortBy: "natural", collectionSortDir: "asc"))
+                        }
+                        Button("Key A–Z") {
+                            onQuery(PageState.variableQueryRequest(collectionSortBy: "key", collectionSortDir: "asc"))
+                        }
+                        Button("Key Z–A") {
+                            onQuery(PageState.variableQueryRequest(collectionSortBy: "key", collectionSortDir: "desc"))
+                        }
+                        Button("Value ↑") {
+                            onQuery(PageState.variableQueryRequest(collectionSortBy: "value", collectionSortDir: "asc"))
+                        }
+                        Button("Value ↓") {
+                            onQuery(PageState.variableQueryRequest(collectionSortBy: "value", collectionSortDir: "desc"))
+                        }
+                    } label: {
+                        Text(collectionSortLabel)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .accessibilityLabel("Sort \(focusPath.last ?? "collection")")
+                } else {
+                    Menu {
+                        Button("Name A–Z") { onQuery(PageState.variableQueryRequest(rootSort: "name-asc")) }
+                        Button("Name Z–A") { onQuery(PageState.variableQueryRequest(rootSort: "name-desc")) }
+                        Button("Type") { onQuery(PageState.variableQueryRequest(rootSort: "type")) }
+                        Button("Size") { onQuery(PageState.variableQueryRequest(rootSort: "size")) }
+                    } label: {
+                        Text(rootSortLabel)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .accessibilityLabel("Sort variables")
+
+                    Button {
+                        onQuery(PageState.variableQueryRequest(hideFunctions: !hideFunctions))
+                    } label: {
+                        Text("ƒ")
+                            .font(.system(.caption, design: .monospaced))
+                            .italic()
+                            .fontWeight(hideFunctions ? .semibold : .regular)
+                            .foregroundStyle(
+                                hideFunctions
+                                    ? appTheme.color(.onAccent, for: colorScheme)
+                                    : Color.secondary
+                            )
+                            #if os(iOS)
+                            .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                            #else
+                            .frame(minWidth: 22, minHeight: 22)
+                            #endif
+                            .background(
+                                hideFunctions
+                                    ? appTheme.color(.accentFill, for: colorScheme)
+                                    : Color.secondary.opacity(0.1),
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(fnToggleLabel)
+                    .accessibilityLabel(fnToggleLabel)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            Divider()
+        }
+        .onAppear { filterText = syncedFilter }
+        .onChange(of: focusPath) { _, _ in filterText = syncedFilter }
+        .onChange(of: syncedFilter) { _, next in
+            if !filterFocused && filterText != next {
+                filterText = next
+            }
+        }
+        .onChange(of: filterText) { _, next in
+            if next != syncedFilter {
+                sendFilter(next)
+            }
+        }
+    }
+
+    private func sendFilter(_ value: String) {
+        if isFocusedCollection {
+            onQuery(PageState.variableQueryRequest(collectionFilter: value))
+        } else {
+            onQuery(PageState.variableQueryRequest(rootFilter: value))
+        }
+    }
+}
+
+private struct VariablesFallbackBanner: View {
+    let count: Int
+    let total: Int
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("Filtering/sorting current page only (\(count.formatted()) of \(total.formatted()))")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color.secondary.opacity(0.08))
+            Divider()
+        }
+    }
+}
+
+private struct PinnedVariableBlock: View {
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+    let entry: PageState.Variables.Pinned
+    let onToggle: (PageState.Variables.Row) -> Void
+    let onPage: ([String], Int, Int?) -> Void
+    let onUnpin: () -> Void
+
+    var body: some View {
+        if let rows = entry.rows, !rows.isEmpty {
+            ForEach(rows) { row in
+                if row.isPager, let pager = row.pager {
+                    VariablePagerRow(
+                        pager: pager,
+                        depth: row.depth,
+                        disabled: row.loading == true,
+                        onPage: { start, size in onPage(pager.path, start, size) }
+                    )
+                } else {
+                    VariableRow(
+                        row: row,
+                        allowFocus: false,
+                        toggle: { onToggle(row) },
+                        focus: {},
+                        onUnpin: row.depth == 0 ? onUnpin : nil
+                    )
+                }
+            }
+        } else if let error = entry.error {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(entry.expression)
+                        .font(.system(.caption, design: .monospaced))
+                        .fontWeight(.semibold)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button(action: onUnpin) {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            #if os(iOS)
+                            .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                            .contentShape(Rectangle())
+                            #endif
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Unpin \(entry.expression)")
+                }
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                if let hint = entry.hint, !hint.isEmpty {
+                    Text(hint)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.leading, 6)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(appTheme.color(.red, for: colorScheme))
+                    .frame(width: 2)
+            }
+        } else {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(entry.expression)
+                    .font(.system(.callout, design: .monospaced))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button(action: onUnpin) {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        #if os(iOS)
+                        .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                        .contentShape(Rectangle())
+                        #endif
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Unpin \(entry.expression)")
+            }
+        }
+    }
+}
+
+private struct VariablesEvalBar: View {
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+    let supported: Bool
+    let evalResult: PageState.Variables.EvalResult?
+    let pinned: [PageState.Variables.Pinned]
+    let onEvaluate: (String) -> Void
+    let onDismiss: () -> Void
+    let onPin: (String) -> Void
+    let onToggle: (PageState.Variables.Row) -> Void
+    let onPage: ([String], Int, Int?) -> Void
+
+    @State private var expression = ""
+    @State private var history: [String] = []
+    @State private var historyCursor: Int? = nil
+    @State private var draft = ""
+    @State private var applyingHistory = false
+
+    private var alreadyPinned: Bool {
+        guard let expr = evalResult?.expression.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return false
+        }
+        return pinned.contains { $0.expression == expr }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            if !supported {
+                Text("Read-only expression bar is unavailable for this kernel.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.secondary.opacity(0.08))
+            } else {
+                if let evalResult {
+                    evalDrawer(evalResult)
+                    Divider()
+                }
+                HStack(spacing: 5) {
+                    Text("❯")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("Inspect expression (read-only)…", text: $expression)
+                        .textFieldStyle(.plain)
+                        .font(.system(.caption, design: .monospaced))
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .accessibilityLabel("Read-only expression")
+                        .onChange(of: expression) { _, _ in
+                            if applyingHistory {
+                                applyingHistory = false
+                            } else {
+                                historyCursor = nil
+                            }
+                        }
+                        .onSubmit { submit() }
+                        .onKeyPress(.upArrow) { stepHistory(-1) }
+                        .onKeyPress(.downArrow) { stepHistory(1) }
+                        .onKeyPress(.escape) { handleEscape() }
+                    Button("Run") { submit() }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(appTheme.color(.onAccent, for: colorScheme))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            appTheme.color(.accentFill, for: colorScheme),
+                            in: RoundedRectangle(cornerRadius: 5)
+                        )
+                        .disabled(
+                            expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || evalResult?.kind == "loading"
+                        )
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func evalDrawer(_ result: PageState.Variables.EvalResult) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(drawerTitle(for: result))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                Spacer(minLength: 4)
+                if result.kind == "result" {
+                    Button(alreadyPinned ? "Pinned" : "Pin") {
+                        onPin(result.expression)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(
+                        alreadyPinned
+                            ? Color.secondary
+                            : appTheme.color(.accentText, for: colorScheme)
+                    )
+                    .disabled(alreadyPinned)
+                    .accessibilityLabel("Pin \(result.expression)")
+                }
+                Button {
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        #if os(iOS)
+                        .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                        .contentShape(Rectangle())
+                        #endif
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss result")
+            }
+            if result.kind == "loading" {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Evaluating \(result.expression)…")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            } else if result.kind == "result", let rows = result.rows {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(rows) { row in
+                            if row.isPager, let pager = row.pager {
+                                VariablePagerRow(
+                                    pager: pager,
+                                    depth: row.depth,
+                                    disabled: row.loading == true,
+                                    onPage: { start, size in onPage(pager.path, start, size) }
+                                )
+                            } else {
+                                VariableRow(
+                                    row: row,
+                                    allowFocus: false,
+                                    toggle: { onToggle(row) },
+                                    focus: {},
+                                    onUnpin: nil
+                                )
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 160)
+            } else if result.kind == "error" {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(result.message ?? "Evaluation failed.")
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                    if let hint = result.hint, !hint.isEmpty {
+                        Text(hint)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, 6)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(appTheme.color(.red, for: colorScheme))
+                        .frame(width: 2)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.secondary.opacity(0.08))
+    }
+
+    private func drawerTitle(for result: PageState.Variables.EvalResult) -> String {
+        switch result.kind {
+        case "loading":
+            return "Evaluating"
+        case "error":
+            return result.sideEffect == true ? "Read-only blocked" : "Error"
+        default:
+            return "Result"
+        }
+    }
+
+    private func submit() {
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if history.last != trimmed {
+            history.append(trimmed)
+            if history.count > 50 { history.removeFirst(history.count - 50) }
+        }
+        historyCursor = nil
+        draft = ""
+        onEvaluate(trimmed)
+    }
+
+    private func setExpressionFromHistory(_ next: String) {
+        if next != expression {
+            applyingHistory = true
+            expression = next
+        }
+    }
+
+    private func stepHistory(_ delta: Int) -> KeyPress.Result {
+        guard !history.isEmpty else { return .ignored }
+        if delta < 0 {
+            if let cursor = historyCursor {
+                if cursor > 0 {
+                    historyCursor = cursor - 1
+                    setExpressionFromHistory(history[cursor - 1])
+                }
+            } else {
+                draft = expression
+                let last = history.count - 1
+                historyCursor = last
+                setExpressionFromHistory(history[last])
+            }
+            return .handled
+        }
+        guard let cursor = historyCursor else { return .ignored }
+        if cursor + 1 < history.count {
+            historyCursor = cursor + 1
+            setExpressionFromHistory(history[cursor + 1])
+        } else {
+            historyCursor = nil
+            setExpressionFromHistory(draft)
+        }
+        return .handled
+    }
+
+    private func handleEscape() -> KeyPress.Result {
+        if evalResult != nil {
+            onDismiss()
+            historyCursor = nil
+            return .handled
+        }
+        if !expression.isEmpty {
+            expression = ""
+            historyCursor = nil
+            return .handled
+        }
+        return .ignored
     }
 }
 
@@ -301,11 +954,15 @@ private struct VariableRow: View {
     @Environment(\.appTheme) private var appTheme
     @Environment(\.colorScheme) private var colorScheme
     let row: PageState.Variables.Row
+    var allowFocus = true
     let toggle: () -> Void
     let focus: () -> Void
+    var onUnpin: (() -> Void)? = nil
     #if os(macOS)
     @State private var hovered = false
     #endif
+
+    private var canFocus: Bool { allowFocus && row.expandable }
 
     private var chevronWidth: CGFloat {
         #if os(iOS)
@@ -318,13 +975,13 @@ private struct VariableRow: View {
     private var valueColor: Color {
         switch row.tone {
         case "string":
-            appTheme.color(.accentText, for: colorScheme)
+            return appTheme.color(.accentText, for: colorScheme)
         case "number", "boolean":
-            appTheme.color(.editorNumber, for: colorScheme)
+            return appTheme.color(.editorNumber, for: colorScheme)
         case "null", "function", "container":
-            .secondary
+            return .secondary
         default:
-            .primary
+            return .primary
         }
     }
 
@@ -368,10 +1025,10 @@ private struct VariableRow: View {
             }
             .contentShape(Rectangle())
             .onTapGesture(count: 2) {
-                if row.expandable { focus() }
+                if canFocus { focus() }
             }
             #if os(macOS)
-            if hovered && row.expandable {
+            if hovered && canFocus {
                 Button(action: focus) {
                     Image(systemName: "scope")
                         .font(.caption)
@@ -382,6 +1039,20 @@ private struct VariableRow: View {
                 .accessibilityLabel("Focus \(row.name)")
             }
             #endif
+            if let onUnpin {
+                Button(action: onUnpin) {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        #if os(iOS)
+                        .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                        .contentShape(Rectangle())
+                        #endif
+                }
+                .buttonStyle(.plain)
+                .help("Unpin \(row.name)")
+                .accessibilityLabel("Unpin \(row.name)")
+            }
         }
         #if os(macOS)
         .onHover { hovered = $0 }
@@ -391,9 +1062,13 @@ private struct VariableRow: View {
             if let expr = row.evaluateName, !expr.isEmpty {
                 Button("Copy Expression") { copyToPasteboard(expr) }
             }
-            if row.expandable {
+            if canFocus {
                 Divider()
                 Button("Focus \(row.name)") { focus() }
+            }
+            if let onUnpin {
+                Divider()
+                Button("Unpin \(row.name)", role: .destructive) { onUnpin() }
             }
         }
         .help(tooltip)

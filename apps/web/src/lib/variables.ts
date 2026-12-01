@@ -1,8 +1,75 @@
 import type { Kernel } from '@jupyterlab/services';
+import { Signal } from '@lumino/signaling';
 
 /** Default number of children fetched per page when expanding a container. */
 export const DEFAULT_PAGE_SIZE = 50;
 export const PAGE_SIZES = [25, 50, 100] as const;
+
+export type RootSort = 'name-asc' | 'name-desc' | 'type' | 'size';
+export type CollectionSortBy = 'natural' | 'key' | 'value';
+export type SortDir = 'asc' | 'desc';
+
+/** Reserved path prefixes for ephemeral evaluation and pinned watch trees. */
+export const EVAL_PATH_ROOT = '\u0001eval';
+export const PIN_PATH_PREFIX = '\u0001pin:';
+
+/** True when `path` belongs to an ephemeral expression result or pinned watch rather than a notebook global. */
+export function isSyntheticVariablePath(path: readonly string[]): boolean {
+  const head = path[0];
+  return head === EVAL_PATH_ROOT || (typeof head === 'string' && head.startsWith(PIN_PATH_PREFIX));
+}
+
+const HIDE_FUNCTIONS_KEY = 'ganymede-ui:variables-hide-functions';
+let hideFunctionsFallback: boolean | undefined;
+const hideFunctionsChanged = new Signal<object, boolean>({});
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', e => {
+    if (e.key === HIDE_FUNCTIONS_KEY || e.key === null) {
+      hideFunctionsChanged.emit(hideFunctionsEnabled());
+    }
+  });
+}
+
+/** Whether top-level functions are hidden in the Variables inspector (default: true). */
+export function hideFunctionsEnabled(): boolean {
+  try {
+    return localStorage.getItem(HIDE_FUNCTIONS_KEY) !== 'off';
+  } catch {
+    return hideFunctionsFallback ?? true;
+  }
+}
+
+/** Persists the hide-functions toggle and notifies open views in this window. */
+export function setHideFunctionsEnabled(hide: boolean): void {
+  try {
+    if (hide) localStorage.removeItem(HIDE_FUNCTIONS_KEY);
+    else localStorage.setItem(HIDE_FUNCTIONS_KEY, 'off');
+    hideFunctionsFallback = undefined;
+  } catch {
+    hideFunctionsFallback = hide;
+  }
+  hideFunctionsChanged.emit(hide);
+}
+
+/** Calls `listener` whenever the hide-functions preference changes (including cross-tab storage events). */
+export function subscribeHideFunctions(listener: (hide: boolean) => void): () => void {
+  const onChanged = (_: unknown, hide: boolean) => listener(hide);
+  hideFunctionsChanged.connect(onChanged);
+  return () => {
+    hideFunctionsChanged.disconnect(onChanged);
+  };
+}
+
+/** For tests: resets the persisted and fallback hide-functions preference to its default (`true`). */
+export function resetHideFunctionsForTests(): void {
+  hideFunctionsFallback = undefined;
+  try {
+    localStorage.removeItem(HIDE_FUNCTIONS_KEY);
+  } catch {
+    // Nothing persisted.
+  }
+}
 
 export type CollectionKind =
   | 'primitive'
@@ -343,18 +410,273 @@ export function compactValueText(
   return v.value;
 }
 
-/** Human-readable range summary for a variable page (`1–50 of 5,000`, `0 items`, `0 of 120`). Pure. */
+/** Human-readable range summary for a variable page (`1–50 of 5,000`, `0 items`, `1–12 of 12 (5,000 total)`). Pure. */
 export function pageRangeLabel(page: {
   start: number;
   count: number;
   total: number;
+  unfilteredTotal?: number;
   truncated?: boolean;
 }): string {
-  if (page.total === 0) return '0 items';
+  const filteredSuffix =
+    page.unfilteredTotal !== undefined && page.unfilteredTotal !== page.total
+      ? ` (${page.unfilteredTotal.toLocaleString('en-US')} total)`
+      : '';
+  if (page.total === 0) {
+    return page.unfilteredTotal !== undefined && page.unfilteredTotal > 0
+      ? `0 of ${page.unfilteredTotal.toLocaleString('en-US')} matched`
+      : '0 items';
+  }
   const total = page.total.toLocaleString('en-US');
   const suffix = page.truncated ? '+' : '';
-  if (page.count <= 0) return `0 of ${total}${suffix}`;
+  if (page.count <= 0) return `0 of ${total}${suffix}${filteredSuffix}`;
   const from = page.start + 1;
   const to = Math.min(page.start + page.count, page.total);
-  return `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${total}${suffix}`;
+  return `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${total}${suffix}${filteredSuffix}`;
+}
+
+/** True when `v` represents a callable function (hidden at top level behind the `ƒ` toggle). Pure. */
+export function isFunctionVariable(v: Pick<Variable, 'type' | 'collectionKind'>): boolean {
+  return v.collectionKind === 'function' || v.type.toLowerCase() === 'function';
+}
+
+const compareText = (a: string, b: string) =>
+  a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+/**
+ * Filters and sorts top-level notebook variables client-side (#1087).
+ * Returns the visible slice plus how many top-level functions exist so the `ƒ`
+ * toggle can report hidden counts. Pure.
+ */
+export function filterAndSortRootVariables<T extends Variable>(
+  nodes: readonly T[],
+  options: { query: string; sort: RootSort; hideFunctions: boolean },
+): { items: T[]; hiddenFunctionCount: number } {
+  let hiddenFunctionCount = 0;
+  const q = options.query.trim().toLowerCase();
+  const filtered: T[] = [];
+  for (const node of nodes) {
+    if (isFunctionVariable(node)) {
+      if (options.hideFunctions) {
+        hiddenFunctionCount++;
+        continue;
+      }
+    }
+    if (q) {
+      const hit =
+        node.name.toLowerCase().includes(q) ||
+        node.type.toLowerCase().includes(q) ||
+        node.value.toLowerCase().includes(q);
+      if (!hit) continue;
+    }
+    filtered.push(node);
+  }
+
+  const sorted = [...filtered].sort((a, b) => {
+    switch (options.sort) {
+      case 'name-desc':
+        return -compareText(a.name, b.name);
+      case 'type': {
+        const ta = (a.collectionKind ?? a.type).toLowerCase();
+        const tb = (b.collectionKind ?? b.type).toLowerCase();
+        return compareText(ta, tb) || compareText(a.name, b.name);
+      }
+      case 'size': {
+        const sa = variableTotal(a) ?? -1;
+        const sb = variableTotal(b) ?? -1;
+        return sb - sa || compareText(a.name, b.name);
+      }
+      case 'name-asc':
+      default:
+        return compareText(a.name, b.name);
+    }
+  });
+  return { items: sorted, hiddenFunctionCount };
+}
+
+type SortAtom =
+  { kind: 'missing' } | { kind: 'number'; num: number } | { kind: 'text'; text: string };
+
+function sortAtomOf(v: Variable): SortAtom {
+  if (v.entryKind === 'getter') return { kind: 'missing' };
+  const t = v.type.toLowerCase();
+  if (t === 'null' || t === 'undefined' || t === 'nonetype' || t === 'empty' || t === 'getter') {
+    return { kind: 'missing' };
+  }
+  if (t === 'number' || t === 'int' || t === 'float' || t === 'bigint') {
+    const trimmed = v.value.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === 'nan') return { kind: 'missing' };
+    if (lower === 'infinity' || lower === '+infinity' || lower === 'inf' || lower === '+inf') {
+      return { kind: 'number', num: Infinity };
+    }
+    if (lower === '-infinity' || lower === '-inf') {
+      return { kind: 'number', num: -Infinity };
+    }
+    const n = Number(trimmed.endsWith('n') ? trimmed.slice(0, -1) : trimmed);
+    if (Number.isNaN(n)) return { kind: 'missing' };
+    return { kind: 'number', num: n };
+  }
+  return { kind: 'text', text: v.value };
+}
+
+/**
+ * Client-side fallback filter and sort over a focused container's currently
+ * loaded page when the kernel does not advertise server-side filter/sort (#1087).
+ * Numeric values (including ±Infinity) sort numerically before text values;
+ * null, undefined, NaN, and getters always sort last in both directions. Pure.
+ */
+export function filterAndSortCollectionClient<T extends Variable>(
+  nodes: readonly T[],
+  options: { query?: string; sortBy?: CollectionSortBy; sortDir?: SortDir },
+): T[] {
+  const q = (options.query ?? '').trim().toLowerCase();
+  let list = q
+    ? nodes.filter(
+        n =>
+          n.name.toLowerCase().includes(q) ||
+          n.value.toLowerCase().includes(q) ||
+          n.type.toLowerCase().includes(q),
+      )
+    : [...nodes];
+
+  const sortBy = options.sortBy ?? 'natural';
+  if (sortBy === 'natural') return list;
+  const dir = options.sortDir === 'desc' ? -1 : 1;
+  list = [...list].sort((a, b) => {
+    if (sortBy === 'key') return dir * compareText(a.name, b.name);
+    const aa = sortAtomOf(a);
+    const ba = sortAtomOf(b);
+    if (aa.kind === 'missing' && ba.kind === 'missing') return compareText(a.name, b.name);
+    if (aa.kind === 'missing') return 1;
+    if (ba.kind === 'missing') return -1;
+    if (aa.kind !== ba.kind) return (aa.kind === 'number' ? -1 : 1) * dir;
+    if (aa.kind === 'number' && ba.kind === 'number') {
+      if (aa.num < ba.num) return -1 * dir;
+      if (aa.num > ba.num) return 1 * dir;
+      return compareText(a.name, b.name);
+    }
+    const cmp = compareText((aa as { text: string }).text, (ba as { text: string }).text);
+    return cmp !== 0 ? cmp * dir : compareText(a.name, b.name);
+  });
+  return list;
+}
+
+export type EvalErrorDetails = {
+  message: string;
+  hint?: string;
+  sideEffect: boolean;
+};
+
+const SIDE_EFFECT_RE = /possible side-effect|side[- ]effect/i;
+
+/**
+ * Formats an error from DAP `evaluate` in read-only mode, attaching rewrite
+ * hints for V8 `throwOnSideEffect: true` rejections (#1087). Pure.
+ */
+export function describeEvalError(expression: string, rawMessage: string): EvalErrorDetails {
+  const clean = rawMessage.trim() || 'Evaluation failed.';
+  if (!SIDE_EFFECT_RE.test(clean)) {
+    return { message: clean, sideEffect: false };
+  }
+  if (/\bArray\.from\s*\(/.test(expression)) {
+    return {
+      message: 'Blocked by V8 read-only mode (Array.from is flagged as a possible side effect).',
+      hint: 'Try spreading into an array instead: [...iterable]',
+      sideEffect: true,
+    };
+  }
+  if (/\bObject\.fromEntries\s*\(/.test(expression)) {
+    return {
+      message:
+        'Blocked by V8 read-only mode (Object.fromEntries is flagged as a possible side effect).',
+      hint: 'Try inspecting [...entries] directly instead of Object.fromEntries(…).',
+      sideEffect: true,
+    };
+  }
+  if (/\.\s*sort\s*\(/.test(expression)) {
+    return {
+      message: 'Blocked: .sort() mutates the array in place.',
+      hint: 'Try non-mutating .toSorted(…) or .slice().toSorted(…) instead.',
+      sideEffect: true,
+    };
+  }
+  if (/\.\s*reverse\s*\(/.test(expression)) {
+    return {
+      message: 'Blocked: .reverse() mutates the array in place.',
+      hint: 'Try non-mutating .toReversed() instead.',
+      sideEffect: true,
+    };
+  }
+  if (/\.\s*splice\s*\(/.test(expression)) {
+    return {
+      message: 'Blocked: .splice() mutates the array in place.',
+      hint: 'Try non-mutating .toSpliced(…) or .slice(…) instead.',
+      sideEffect: true,
+    };
+  }
+  if (
+    /\.\s*(?:toLowerCase|toUpperCase|toLocaleLowerCase|toLocaleUpperCase|split)\s*\(/.test(
+      expression,
+    )
+  ) {
+    return {
+      message:
+        'Blocked by V8 read-only mode (.toLowerCase()/.toUpperCase()/.split() are conservatively disallowed).',
+      hint: 'Try a case-insensitive RegExp (/pattern/i.test(s)) or .slice()/.includes() instead.',
+      sideEffect: true,
+    };
+  }
+  return {
+    message: 'Blocked: read-only inspector cannot modify runtime state.',
+    hint: 'Use non-mutating reads and transforms like .filter(), .map(), .reduce(), .toSorted(), or [...map.entries()].',
+    sideEffect: true,
+  };
+}
+
+export type ReadOnlyEvalResult =
+  { ok: true; variable: Variable } | ({ ok: false } & EvalErrorDetails);
+
+/**
+ * Evaluates `expression` in strict read-only watch mode via DAP `evaluate`
+ * (`context: 'watch', readOnly: true`) so runtime state is never mutated (#1087).
+ */
+export async function evaluateReadOnly(
+  kernel: DebugKernel,
+  expression: string,
+): Promise<ReadOnlyEvalResult> {
+  const trimmed = expression.trim();
+  if (!trimmed) {
+    return { ok: false, message: 'Enter an expression to inspect.', sideEffect: false };
+  }
+  try {
+    const body = await debugRequest(kernel, 'evaluate', {
+      expression: trimmed,
+      context: 'watch',
+      readOnly: true,
+    });
+    const rawValue = body.result;
+    const variable: Variable = {
+      name: trimmed,
+      value:
+        typeof rawValue === 'string' ? rawValue : rawValue === undefined ? '' : String(rawValue),
+      type: typeof body.type === 'string' ? body.type : '',
+      variablesReference:
+        typeof body.variablesReference === 'number' && body.variablesReference > 0
+          ? body.variablesReference
+          : 0,
+      evaluateName: trimmed,
+    };
+    const indexed = nonNegativeInt(body.indexedVariables);
+    if (indexed !== undefined) variable.indexedVariables = indexed;
+    const named = nonNegativeInt(body.namedVariables);
+    if (named !== undefined) variable.namedVariables = named;
+    if (typeof body.collectionKind === 'string' && COLLECTION_KINDS.has(body.collectionKind)) {
+      variable.collectionKind = body.collectionKind as CollectionKind;
+    }
+    return { ok: true, variable };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, ...describeEvalError(trimmed, msg) };
+  }
 }

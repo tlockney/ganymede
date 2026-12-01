@@ -204,8 +204,9 @@ struct PageState: Decodable, Equatable {
     }
 
     /// The kernel's variables, as the inspector's Variables view shows
-    /// them (#249, #1085): rows in order, members under their object, with
-    /// optional inline paging, Focus drill-in breadcrumbs, and capabilities.
+    /// them (#249, #1085, #1087): rows in order, members under their object, with
+    /// optional inline paging, Focus drill-in breadcrumbs, filter/sort query state,
+    /// read-only expression results, pinned watches, and capabilities.
     struct Variables: Decodable, Equatable {
         struct Pager: Decodable, Equatable {
             /// The container's path from the top: `page-variable` takes this with `start`.
@@ -214,6 +215,7 @@ struct PageState: Decodable, Equatable {
             var count: Int
             var total: Int
             var pageSize: Int
+            var unfilteredTotal: Int? = nil
             var truncated: Bool? = nil
 
             var totalPages: Int {
@@ -230,12 +232,23 @@ struct PageState: Decodable, Equatable {
             var hasNext: Bool { currentPage + 1 < totalPages }
 
             var rangeLabel: String {
-                if total == 0 { return "0 items" }
+                let filteredSuffix: String
+                if let unfilteredTotal, unfilteredTotal != total {
+                    filteredSuffix = " (\(unfilteredTotal.formatted()) total)"
+                } else {
+                    filteredSuffix = ""
+                }
+                if total == 0 {
+                    if let unfilteredTotal, unfilteredTotal > 0 {
+                        return "0 of \(unfilteredTotal.formatted()) matched"
+                    }
+                    return "0 items"
+                }
                 let suffix = truncated == true ? "+" : ""
-                if count <= 0 { return "0 of \(total.formatted())\(suffix)" }
+                if count <= 0 { return "0 of \(total.formatted())\(suffix)\(filteredSuffix)" }
                 let from = start + 1
                 let to = min(start + count, total)
-                return "\(from.formatted())–\(to.formatted()) of \(total.formatted())\(suffix)"
+                return "\(from.formatted())–\(to.formatted()) of \(total.formatted())\(suffix)\(filteredSuffix)"
             }
         }
 
@@ -244,6 +257,37 @@ struct PageState: Decodable, Equatable {
             var filter: Bool
             var sort: Bool
             var pureEvaluate: Bool
+        }
+
+        struct Query: Decodable, Equatable {
+            var rootFilter: String
+            var rootSort: String
+            var hideFunctions: Bool
+            var collectionFilter: String
+            var collectionSortBy: String
+            var collectionSortDir: String
+            var hiddenFunctionCount: Int? = nil
+            var collectionClientFallback: Bool? = nil
+        }
+
+        struct EvalResult: Decodable, Equatable {
+            /// `"loading"`, `"result"`, or `"error"`.
+            var kind: String
+            var expression: String
+            var rows: [Row]? = nil
+            var message: String? = nil
+            var hint: String? = nil
+            var sideEffect: Bool? = nil
+        }
+
+        struct Pinned: Decodable, Equatable, Identifiable {
+            var id: String
+            var expression: String
+            var loading: Bool? = nil
+            var rows: [Row]? = nil
+            var error: String? = nil
+            var hint: String? = nil
+            var sideEffect: Bool? = nil
         }
 
         struct Row: Decodable, Equatable, Identifiable {
@@ -289,6 +333,12 @@ struct PageState: Decodable, Equatable {
         var focusLoading: Bool? = nil
         /// Optional inspector capabilities advertised by the kernel (#1085).
         var capabilities: Capabilities? = nil
+        /// Active filter, sort, and function-visibility state (#1087).
+        var query: Query? = nil
+        /// Ephemeral read-only expression bar result (#1087).
+        var evalResult: EvalResult? = nil
+        /// Pinned watch expressions (#1087).
+        var pinned: [Pinned]? = nil
     }
 
     /// Encodes a variable path as JSON, for `toggle-variable` and `focus-variable` (#1085).
@@ -308,6 +358,28 @@ struct PageState: Decodable, Equatable {
         if let count, count > 0 {
             request["count"] = count
         }
+        guard let data = try? JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]) else {
+            return "{}"
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The `query-variables` command's argument: partial filter/sort/hide-functions update as JSON (#1087).
+    static func variableQueryRequest(
+        rootFilter: String? = nil,
+        rootSort: String? = nil,
+        hideFunctions: Bool? = nil,
+        collectionFilter: String? = nil,
+        collectionSortBy: String? = nil,
+        collectionSortDir: String? = nil
+    ) -> String {
+        var request: [String: Any] = [:]
+        if let rootFilter { request["rootFilter"] = rootFilter }
+        if let rootSort { request["rootSort"] = rootSort }
+        if let hideFunctions { request["hideFunctions"] = hideFunctions }
+        if let collectionFilter { request["collectionFilter"] = collectionFilter }
+        if let collectionSortBy { request["collectionSortBy"] = collectionSortBy }
+        if let collectionSortDir { request["collectionSortDir"] = collectionSortDir }
         guard let data = try? JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]) else {
             return "{}"
         }

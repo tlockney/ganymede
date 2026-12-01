@@ -1,9 +1,13 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VariablesPanel } from './VariablesPanel';
-import { pageRangeLabel } from '../lib/variables';
+import { pageRangeLabel, resetHideFunctionsForTests } from '../lib/variables';
 import { debugKernel } from '../test/debug-kernel';
+
+afterEach(() => {
+  resetHideFunctionsForTests();
+});
 
 const rowSummary = (rows: HTMLElement[]) =>
   rows.map(r => [
@@ -211,5 +215,164 @@ describe('VariablesPanel', () => {
     expect(kernel.requestDebug).not.toHaveBeenCalled();
     await userEvent.click(screen.getByTitle('Close Variables'));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('filters, sorts, and toggles hidden top-level functions in the toolbar', async () => {
+    const kernel = debugKernel({
+      inspectVariables: {
+        variables: [
+          {
+            name: 'calc',
+            value: 'ƒ calc(x)',
+            type: 'function',
+            variablesReference: 0,
+            collectionKind: 'function',
+          },
+          { name: 'zeta', value: '"moon"', type: 'string', variablesReference: 0 },
+          {
+            name: 'alpha',
+            value: 'Array(20)',
+            type: 'Array',
+            variablesReference: 2,
+            indexedVariables: 20,
+            collectionKind: 'array',
+          },
+        ],
+      },
+    });
+    render(<VariablesPanel kernel={kernel} status="idle" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByText('alpha')).toBeInTheDocument());
+
+    // Function `calc` is hidden by default behind the sticky ƒ toggle.
+    expect(screen.queryByText('calc')).toBeNull();
+    const fnBtn = screen.getByRole('button', { name: 'Show functions (1 hidden)' });
+    expect(fnBtn).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(fnBtn);
+    expect(screen.getByText('calc')).toBeInTheDocument();
+
+    // Sort Name Z–A reorders rows.
+    await userEvent.selectOptions(
+      screen.getByRole('combobox', { name: 'Sort variables' }),
+      'name-desc',
+    );
+    expect(
+      screen.getAllByRole('row').map(r => r.querySelector('.variable-name')?.textContent),
+    ).toEqual(['zeta', 'calc', 'alpha']);
+
+    // Filter narrows rows and reports empty match copy.
+    const filterInput = screen.getByRole('searchbox', { name: 'Filter variables' });
+    await userEvent.type(filterInput, 'moon');
+    expect(
+      screen.getAllByRole('row').map(r => r.querySelector('.variable-name')?.textContent),
+    ).toEqual(['zeta']);
+    await userEvent.type(filterInput, 'zzz');
+    expect(screen.getByText('No variables matching “moonzzz”.')).toBeInTheDocument();
+  });
+
+  it('shows honest client-side fallback banner when focusing a multi-page collection on a kernel without filter/sort', async () => {
+    const kernel = debugKernel({
+      debugInfo: { supportsVariablePaging: true },
+      inspectVariables: {
+        variables: [
+          {
+            name: 'items',
+            value: 'list',
+            type: 'list',
+            variablesReference: 8,
+            indexedVariables: 120,
+          },
+        ],
+      },
+      variables: (args: Record<string, unknown>) => {
+        const start = Number(args.start ?? 0);
+        const count = Number(args.count ?? 50);
+        return {
+          variables: Array.from({ length: Math.min(count, 120 - start) }, (_, i) => ({
+            name: String(start + i),
+            value: i === 0 ? '"target"' : `"item${start + i}"`,
+            type: 'str',
+            variablesReference: 0,
+          })),
+          total: 120,
+        };
+      },
+    });
+    render(<VariablesPanel kernel={kernel} status="idle" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByText('items')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: 'Focus items' }));
+    await waitFor(() => expect(screen.getByText('"target"')).toBeInTheDocument());
+
+    // Read-only expression bar shows quiet unsupported note when pureEvaluate is false.
+    expect(
+      screen.getByText('Read-only expression bar is unavailable for this kernel.'),
+    ).toBeInTheDocument();
+
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Filter items' }), 'target');
+    expect(screen.getByRole('status')).toHaveTextContent('Filtering current page only (50 of 120)');
+    expect(screen.getAllByRole('row')).toHaveLength(1);
+  });
+
+  it('evaluates read-only expressions with history, V8 rewrite hints, expandable results, and watch pinning', async () => {
+    const kernel = debugKernel({
+      debugInfo: { supportsVariablePaging: true, supportsPureEvaluate: true },
+      inspectVariables: {
+        variables: [{ name: 'nums', value: 'Array(3)', type: 'Array', variablesReference: 5 }],
+      },
+      evaluate: (args: Record<string, unknown>) => {
+        if (args.expression === 'nums.sort()') {
+          throw new Error('EvalError: Possible side-effect in debug-evaluation');
+        }
+        return {
+          result: 'Array(2) [2, 3]',
+          type: 'Array',
+          variablesReference: 66,
+          indexedVariables: 2,
+          collectionKind: 'array',
+        };
+      },
+      variables: {
+        variables: [
+          { name: '0', value: '2', type: 'number', variablesReference: 0 },
+          { name: '1', value: '3', type: 'number', variablesReference: 0 },
+        ],
+        total: 2,
+      },
+    });
+
+    render(<VariablesPanel kernel={kernel} status="idle" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByText('nums')).toBeInTheDocument());
+
+    const input = screen.getByRole('textbox', { name: 'Read-only expression' });
+    await userEvent.type(input, 'nums.sort(){Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('.toSorted');
+
+    // Run a valid expression, expand its result, pin it, and verify ↑/↓ history + Esc dismiss.
+    await userEvent.clear(input);
+    await userEvent.type(input, 'nums.slice(1){Enter}');
+    const expandBtn = await screen.findByRole('button', { name: 'Expand nums.slice(1)' });
+    await userEvent.click(expandBtn);
+    expect(await screen.findByText('3')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Pin nums.slice(1)' }));
+    const pinnedSection = await screen.findByRole('region', { name: 'Pinned expressions' });
+    expect(pinnedSection).toHaveTextContent('nums.slice(1)');
+
+    // ↑ recalls previous expressions and ↓ returns to draft.
+    await userEvent.clear(input);
+    await userEvent.type(input, 'draft');
+    await userEvent.keyboard('{ArrowUp}');
+    expect(input).toHaveValue('nums.slice(1)');
+    await userEvent.keyboard('{ArrowUp}');
+    expect(input).toHaveValue('nums.sort()');
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+    expect(input).toHaveValue('draft');
+
+    // Esc dismisses the ephemeral result drawer.
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('button', { name: 'Dismiss result' })).toBeNull();
+
+    // Unpin removes the Pinned section.
+    await userEvent.click(screen.getByRole('button', { name: 'Unpin nums.slice(1)' }));
+    expect(screen.queryByRole('region', { name: 'Pinned expressions' })).toBeNull();
   });
 });

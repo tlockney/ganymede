@@ -1,8 +1,12 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugKernel } from '../test/debug-kernel';
-import type { DebugKernel } from './variables';
-import { useVariables } from './useVariables';
+import { EVAL_PATH_ROOT, resetHideFunctionsForTests, type DebugKernel } from './variables';
+import { findVariableNode, useVariables } from './useVariables';
+
+afterEach(() => {
+  resetHideFunctionsForTests();
+});
 
 const kernelWith = (name: string) =>
   debugKernel({
@@ -942,5 +946,833 @@ describe('useVariables', () => {
     second.rerender({ status: 'busy' });
     second.rerender({ status: 'idle' });
     await waitFor(() => expect(dyn().page).toEqual({ start: 0, count: 0, total: 0, pageSize: 50 }));
+  });
+
+  it('sends debounced kernel-side filter/sort for focused collections and restores unfiltered entries on Globals', async () => {
+    const allItems = Array.from({ length: 120 }, (_, i) => ({
+      name: i % 2 === 0 ? `sea_${i}` : `sfo_${i}`,
+      value: String(120 - i),
+      type: 'number',
+      variablesReference: 0,
+    }));
+
+    const kernel = debugKernel({
+      debugInfo: {
+        supportsVariablePaging: true,
+        supportsVariableFilter: true,
+        supportsVariableSort: true,
+      },
+      inspectVariables: {
+        variables: [
+          {
+            name: 'routes',
+            value: 'Map(120)',
+            type: 'Map',
+            variablesReference: 30,
+            indexedVariables: 120,
+            collectionKind: 'map',
+          },
+        ],
+      },
+      variables: (args: Record<string, unknown>) => {
+        const start = Number(args.start ?? 0);
+        const count = Number(args.count ?? 50);
+        const q = typeof args.query === 'string' ? args.query.toLowerCase() : '';
+        const list = q ? allItems.filter(it => it.name.toLowerCase().includes(q)) : [...allItems];
+        if (args.sortBy === 'key') {
+          const dir = args.sortDir === 'desc' ? -1 : 1;
+          list.sort((a, b) => dir * a.name.localeCompare(b.name, undefined, { numeric: true }));
+        }
+        return {
+          variables: list.slice(start, start + count),
+          total: allItems.length,
+          totalMatched: list.length,
+        };
+      },
+    });
+
+    const { result } = renderHook(() => useVariables(kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const routes = () => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables[0]!;
+    };
+
+    // Expand in Globals first, then Focus into `routes`.
+    await act(async () => {
+      await result.current.toggle(routes());
+      await result.current.focus(['routes'], routes());
+    });
+    expect(routes().page).toEqual({ start: 0, count: 50, total: 120, pageSize: 50 });
+
+    // Apply debounced filter "sea" and key:desc sort.
+    act(() => {
+      result.current.setCollectionFilter('sea');
+    });
+    await waitFor(() => expect(routes().page?.total).toBe(60));
+    expect(routes().page?.unfilteredTotal).toBe(120);
+    expect(routes().children?.every(c => c.name.startsWith('sea_'))).toBe(true);
+
+    act(() => {
+      result.current.setCollectionSort('key', 'desc');
+    });
+    await waitFor(() => expect(routes().children?.[0]?.name).toBe('sea_118'));
+
+    // Stepping to page 2 preserves active query + sortBy + sortDir!
+    await act(async () => {
+      await result.current.setPage(routes(), 50);
+    });
+    expect(routes().page).toEqual({
+      start: 50,
+      count: 10,
+      total: 60,
+      unfilteredTotal: 120,
+      pageSize: 50,
+    });
+    expect(kernel.requestDebug).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        command: 'variables',
+        arguments: {
+          variablesReference: 30,
+          start: 50,
+          count: 50,
+          query: 'sea',
+          sortBy: 'key',
+          sortDir: 'desc',
+        },
+      }),
+    );
+
+    // Leaving focus to Globals reloads expanded `routes` unfiltered so filtered subset does not leak!
+    await act(async () => {
+      await result.current.focus([]);
+    });
+    await waitFor(() => expect(routes().page?.total).toBe(120));
+    expect(routes().page?.unfilteredTotal).toBeUndefined();
+    expect(routes().children?.[1]?.name).toBe('sfo_1');
+  });
+
+  it('does not send query or sort args to kernels without filter/sort capabilities and syncs hideFunctions across tabs', async () => {
+    const kernel = debugKernel({
+      debugInfo: {},
+      inspectVariables: {
+        variables: [{ name: 'arr', value: 'list', type: 'list', variablesReference: 40 }],
+      },
+      variables: {
+        variables: [
+          { name: '0', value: '"b"', type: 'str', variablesReference: 0 },
+          { name: '1', value: '"a"', type: 'str', variablesReference: 0 },
+        ],
+      },
+    });
+    const { result } = renderHook(() => useVariables(kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const arr = () => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables[0]!;
+    };
+    await act(async () => {
+      await result.current.focus(['arr'], arr());
+    });
+    const callsBefore = kernel.requestDebug.mock.calls.length;
+    act(() => {
+      result.current.setCollectionFilter('a');
+      result.current.setCollectionSort('value', 'asc');
+    });
+    await act(() => new Promise(r => setTimeout(r, 200)));
+    expect(kernel.requestDebug.mock.calls.length).toBe(callsBefore);
+
+    // Cross-tab storage event updates state.query.hideFunctions live.
+    if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+    expect(result.current.state.query?.hideFunctions).toBe(true);
+    act(() => {
+      localStorage.setItem('ganymede-ui:variables-hide-functions', 'off');
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: 'ganymede-ui:variables-hide-functions' }),
+      );
+    });
+    expect(result.current.state.query?.hideFunctions).toBe(false);
+  });
+
+  it('gates read-only evaluate on pureEvaluate, expands/pages results, drops stale replies, and rejects synthetic focus', async () => {
+    const unsupported = debugKernel({
+      debugInfo: {},
+      inspectVariables: {
+        variables: [{ name: 'x', value: '1', type: 'int', variablesReference: 0 }],
+      },
+    });
+    const first = renderHook(() => useVariables(unsupported, 'idle', true));
+    await waitFor(() => expect(first.result.current.state.kind).toBe('ready'));
+    await act(async () => {
+      await first.result.current.evaluate('x + 1');
+    });
+    expect(unsupported.requestDebug).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'evaluate' }),
+    );
+    expect(first.result.current.state).toMatchObject({
+      kind: 'ready',
+      evalState: { kind: 'error', sideEffect: false },
+    });
+
+    // Kernel with pureEvaluate: test stale reply drop + expandable/pageable result + dismiss.
+    let resolveSlow!: (v: unknown) => void;
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: true },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  variables: [{ name: 'x', value: '1', type: 'number', variablesReference: 0 }],
+                },
+              },
+            }),
+          };
+        }
+        if (content.command === 'evaluate') {
+          if (content.arguments?.expression === 'slowExpr') {
+            return {
+              done: new Promise(resolve => {
+                resolveSlow = resolve;
+              }),
+            };
+          }
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  result: 'Array(60)',
+                  type: 'Array',
+                  variablesReference: 99,
+                  indexedVariables: 60,
+                  collectionKind: 'array',
+                },
+              },
+            }),
+          };
+        }
+        const start = Number(content.arguments?.start ?? 0);
+        return {
+          done: Promise.resolve({
+            content: {
+              success: true,
+              body: {
+                variables: [
+                  {
+                    name: String(start),
+                    value: String(start * 10),
+                    type: 'number',
+                    variablesReference: 0,
+                  },
+                ],
+                total: 60,
+              },
+            },
+          }),
+        };
+      },
+    );
+    const rich = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const second = renderHook(() => useVariables(rich, 'idle', true));
+    await waitFor(() => expect(second.result.current.state.kind).toBe('ready'));
+
+    let slowPromise!: Promise<void>;
+    act(() => {
+      slowPromise = second.result.current.evaluate('slowExpr');
+    });
+    await act(async () => {
+      await second.result.current.evaluate('fastArr');
+    });
+    // Late slow reply must be dropped.
+    resolveSlow({
+      content: {
+        success: true,
+        body: { result: '"stale"', type: 'string', variablesReference: 0 },
+      },
+    });
+    await act(async () => {
+      await slowPromise;
+    });
+
+    const evalNode = findVariableNode(second.result.current.state, [EVAL_PATH_ROOT]);
+    expect(evalNode?.name).toBe('fastArr');
+    // Synthetic path cannot be focused.
+    await act(async () => {
+      await second.result.current.focus([EVAL_PATH_ROOT], evalNode);
+    });
+    expect(second.result.current.state).toMatchObject({ kind: 'ready', focusPath: [] });
+
+    // Expanding and paging the eval container works via the same toggle/setPage APIs.
+    await act(async () => {
+      await second.result.current.toggle(evalNode!);
+    });
+    expect(findVariableNode(second.result.current.state, [EVAL_PATH_ROOT, '0'])?.value).toBe('0');
+    await act(async () => {
+      await second.result.current.setPage(evalNode!, 50);
+    });
+    expect(findVariableNode(second.result.current.state, [EVAL_PATH_ROOT, '50'])?.value).toBe(
+      '500',
+    );
+
+    act(() => {
+      second.result.current.dismissEval();
+    });
+    expect(second.result.current.state).toMatchObject({ kind: 'ready', evalState: null });
+  });
+
+  it('auto-re-evaluates pinned watches on idle, preserves expanded pin children, and survives concurrent unpin/add during load()', async () => {
+    let version = 1;
+    let resolvePinRefresh!: (v: unknown) => void;
+    let holdFirstRefreshPin = false;
+
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: true },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  variables: [
+                    { name: 'n', value: String(version), type: 'number', variablesReference: 0 },
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        if (content.command === 'evaluate') {
+          const expr = String(content.arguments?.expression ?? '');
+          if (holdFirstRefreshPin && expr === 'watchA') {
+            holdFirstRefreshPin = false;
+            return {
+              done: new Promise(resolve => {
+                resolvePinRefresh = resolve;
+              }),
+            };
+          }
+          if (expr === 'watchObj') {
+            return {
+              done: Promise.resolve({
+                content: {
+                  success: true,
+                  body: {
+                    result: `{v: ${version}}`,
+                    type: 'Object',
+                    variablesReference: 70 + version,
+                    namedVariables: 1,
+                    collectionKind: 'object',
+                  },
+                },
+              }),
+            };
+          }
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { result: `${expr}:${version}`, type: 'string', variablesReference: 0 },
+              },
+            }),
+          };
+        }
+        return {
+          done: Promise.resolve({
+            content: {
+              success: true,
+              body: {
+                variables: [
+                  { name: 'v', value: String(version), type: 'number', variablesReference: 0 },
+                ],
+                total: 1,
+              },
+            },
+          }),
+        };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result, rerender } = renderHook(({ k, status }) => useVariables(k, status, true), {
+      initialProps: { k: kernel, status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+
+    await act(async () => {
+      await result.current.pinExpression('watchObj');
+      await result.current.pinExpression('watchA');
+      // Duplicate valid pin does not create a second entry.
+      await result.current.pinExpression('watchA');
+    });
+    if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+    expect(result.current.state.pinned).toHaveLength(2);
+    const watchObjPin = result.current.state.pinned![0]!;
+    const watchAPin = result.current.state.pinned![1]!;
+
+    // Expand pinned container watchObj.
+    await act(async () => {
+      await result.current.toggle(watchObjPin.node!);
+    });
+    expect(findVariableNode(result.current.state, [...watchObjPin.node!.path, 'v'])?.value).toBe(
+      '1',
+    );
+
+    // Trigger refresh #2 while holding watchA's refresh evaluation.
+    version = 2;
+    holdFirstRefreshPin = true;
+    rerender({ k: kernel, status: 'busy' });
+    rerender({ k: kernel, status: 'idle' });
+    await waitFor(() => expect(resolvePinRefresh).toBeDefined());
+
+    // While load() is awaiting watchA, unpin watchA AND add a brand-new watchB!
+    let pinBPromise!: Promise<boolean>;
+    act(() => {
+      result.current.unpinExpression(watchAPin.id);
+      pinBPromise = result.current.pinExpression('watchB');
+    });
+    await act(async () => {
+      await pinBPromise;
+    });
+
+    // Now watchA's refresh resolves — watchA must NOT resurrect, watchObj must be v=2 with expanded child, and watchB must stay!
+    resolvePinRefresh({
+      content: {
+        success: true,
+        body: { result: 'watchA:2', type: 'string', variablesReference: 0 },
+      },
+    });
+    await waitFor(() =>
+      expect(findVariableNode(result.current.state, [...watchObjPin.node!.path, 'v'])?.value).toBe(
+        '2',
+      ),
+    );
+    if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+    expect(result.current.state.pinned?.map(p => p.expression)).toEqual(['watchObj', 'watchB']);
+    expect(result.current.state.pinned?.[1]?.node?.value).toBe('watchB:2');
+
+    // Switching kernels clears pinned watches and eval state cleanly.
+    const nextKernel = kernelWith('fresh');
+    rerender({ k: nextKernel, status: 'idle' });
+    await waitFor(() =>
+      expect(result.current.state).toMatchObject({
+        kind: 'ready',
+        variables: [{ name: 'fresh' }],
+        pinned: [],
+      }),
+    );
+  });
+
+  it('drills into a child container from a server-filtered focused collection and reloads ancestor unfiltered on breadcrumb back', async () => {
+    const kernel = debugKernel({
+      debugInfo: {
+        supportsVariablePaging: true,
+        supportsVariableFilter: true,
+        supportsVariableSort: true,
+      },
+      inspectVariables: {
+        variables: [
+          {
+            name: 'flights',
+            value: 'Map(2)',
+            type: 'Map',
+            variablesReference: 100,
+            indexedVariables: 2,
+            collectionKind: 'map',
+          },
+        ],
+      },
+      variables: (args: Record<string, unknown>) => {
+        if (args.variablesReference === 100) {
+          const all = [
+            { name: 'JFK', value: '{count: 10}', type: 'Object', variablesReference: 101 },
+            { name: 'SEA', value: '{count: 42}', type: 'Object', variablesReference: 102 },
+          ];
+          const q = typeof args.query === 'string' ? args.query.toLowerCase() : '';
+          const filtered = q ? all.filter(it => it.name.toLowerCase().includes(q)) : all;
+          return { variables: filtered, total: all.length, totalMatched: filtered.length };
+        }
+        if (args.variablesReference === 102) {
+          return {
+            variables: [{ name: 'count', value: '42', type: 'number', variablesReference: 0 }],
+            total: 1,
+          };
+        }
+        return { variables: [], total: 0 };
+      },
+    });
+
+    const { result } = renderHook(() => useVariables(kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const flights = () => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables[0]!;
+    };
+
+    // Focus flights and server-filter to "SEA".
+    await act(async () => {
+      await result.current.focus(['flights'], flights());
+    });
+    act(() => {
+      result.current.setCollectionFilter('SEA');
+    });
+    await waitFor(() => expect(flights().children?.map(c => c.name)).toEqual(['SEA']));
+
+    // Drill down from filtered ['flights'] -> ['flights', 'SEA']!
+    const seaNode = flights().children![0]!;
+    await act(async () => {
+      await result.current.focus(['flights', 'SEA'], seaNode);
+    });
+    expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: ['flights', 'SEA'] });
+    const focusedSea = findVariableNode(result.current.state, ['flights', 'SEA']);
+    expect(focusedSea?.children?.map(c => [c.name, c.value])).toEqual([['count', '42']]);
+
+    // Navigate back via breadcrumb to ['flights']: must reload flights unfiltered (both JFK and SEA)!
+    await act(async () => {
+      await result.current.focus(['flights'], flights());
+    });
+    await waitFor(() => expect(flights().children?.map(c => c.name)).toEqual(['JFK', 'SEA']));
+  });
+
+  it('preserves expanded pinned children across pinning/unpinning other watches and preserves expanded eval children across idle refresh', async () => {
+    const kernel = debugKernel({
+      debugInfo: { supportsVariablePaging: true, supportsPureEvaluate: true },
+      inspectVariables: {
+        variables: [{ name: 'x', value: '1', type: 'number', variablesReference: 0 }],
+      },
+      evaluate: (args: Record<string, unknown>) => {
+        const expr = String(args.expression ?? '');
+        if (expr === 'box') {
+          return {
+            result: '{k: 7}',
+            type: 'Object',
+            variablesReference: 201,
+            namedVariables: 1,
+            collectionKind: 'object',
+          };
+        }
+        return { result: '99', type: 'number', variablesReference: 0 };
+      },
+      variables: {
+        variables: [{ name: 'k', value: '7', type: 'number', variablesReference: 0 }],
+        total: 1,
+      },
+    });
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+
+    // Expand a pinned watch container, then pin + unpin a different watch: first pin's children must survive!
+    await act(async () => {
+      await result.current.pinExpression('box');
+    });
+    if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+    const boxPin = result.current.state.pinned![0]!;
+    await act(async () => {
+      await result.current.toggle(boxPin.node!);
+    });
+    expect(findVariableNode(result.current.state, [...boxPin.node!.path, 'k'])?.value).toBe('7');
+
+    await act(async () => {
+      await result.current.pinExpression('other');
+    });
+    expect(findVariableNode(result.current.state, [...boxPin.node!.path, 'k'])?.value).toBe('7');
+    if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+    const otherId = result.current.state.pinned!.find(p => p.expression === 'other')!.id;
+    act(() => {
+      result.current.unpinExpression(otherId);
+    });
+    expect(findVariableNode(result.current.state, [...boxPin.node!.path, 'k'])?.value).toBe('7');
+
+    // Expand an ephemeral eval container, then run an idle refresh: eval children must survive!
+    await act(async () => {
+      await result.current.evaluate('box');
+    });
+    const evalNode = findVariableNode(result.current.state, [EVAL_PATH_ROOT])!;
+    await act(async () => {
+      await result.current.toggle(evalNode);
+    });
+    expect(findVariableNode(result.current.state, [EVAL_PATH_ROOT, 'k'])?.value).toBe('7');
+
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await act(() => new Promise(r => setTimeout(r, 220)));
+    expect(findVariableNode(result.current.state, [EVAL_PATH_ROOT, 'k'])?.value).toBe('7');
+  });
+
+  it('respects focus([]) and collectionFilter changes that occur while load() is awaiting pinned refreshes', async () => {
+    let holdPin = false;
+    let resolvePin!: (v: unknown) => void;
+    const allItems = [
+      { name: 'sea_1', value: '1', type: 'number', variablesReference: 0 },
+      { name: 'sfo_2', value: '2', type: 'number', variablesReference: 0 },
+    ];
+
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  supportsVariablePaging: true,
+                  supportsVariableFilter: true,
+                  supportsVariableSort: true,
+                  supportsPureEvaluate: true,
+                },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  variables: [
+                    {
+                      name: 'routes',
+                      value: 'Map(2)',
+                      type: 'Map',
+                      variablesReference: 300,
+                      indexedVariables: 2,
+                      collectionKind: 'map',
+                    },
+                  ],
+                },
+              },
+            }),
+          };
+        }
+        if (content.command === 'evaluate') {
+          if (holdPin) {
+            holdPin = false;
+            return {
+              done: new Promise(resolve => {
+                resolvePin = resolve;
+              }),
+            };
+          }
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { result: '2', type: 'number', variablesReference: 0 },
+              },
+            }),
+          };
+        }
+        const q =
+          typeof content.arguments?.query === 'string' ? content.arguments.query.toLowerCase() : '';
+        const list = q ? allItems.filter(it => it.name.toLowerCase().includes(q)) : allItems;
+        return {
+          done: Promise.resolve({
+            content: {
+              success: true,
+              body: { variables: list, total: allItems.length, totalMatched: list.length },
+            },
+          }),
+        };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const routes = () => {
+      if (result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return result.current.state.variables[0]!;
+    };
+
+    // Pin a watch, expand & focus routes with filter "sea".
+    await act(async () => {
+      await result.current.pinExpression('routes.size');
+      await result.current.toggle(routes());
+      await result.current.focus(['routes'], routes());
+    });
+    act(() => {
+      result.current.setCollectionFilter('sea');
+    });
+    await waitFor(() => expect(routes().children?.map(c => c.name)).toEqual(['sea_1']));
+
+    // Case 1: Change collectionFilter to "sfo" while load() is awaiting the pinned watch refresh.
+    holdPin = true;
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() => expect(resolvePin).toBeDefined());
+    act(() => {
+      result.current.setCollectionFilter('sfo');
+    });
+    const finishFirst = resolvePin;
+    resolvePin = undefined as unknown as (v: unknown) => void;
+    finishFirst({
+      content: { success: true, body: { result: '2', type: 'number', variablesReference: 0 } },
+    });
+    await waitFor(() => expect(routes().children?.map(c => c.name)).toEqual(['sfo_2']));
+    expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: ['routes'] });
+
+    // Case 2: Click Globals (focus([])) while load() is awaiting the pinned watch refresh.
+    holdPin = true;
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() => expect(resolvePin).toBeDefined());
+    await act(async () => {
+      await result.current.focus([]);
+    });
+    resolvePin({
+      content: { success: true, body: { result: '2', type: 'number', variablesReference: 0 } },
+    });
+    await waitFor(() => expect(routes().children?.map(c => c.name)).toEqual(['sea_1', 'sfo_2']));
+    // Must stay at Globals ([]), NOT revert to ['routes']!
+    expect(result.current.state).toMatchObject({ kind: 'ready', focusPath: [] });
+  });
+
+  it('drops out-of-order EVAL_PATH_ROOT loadNodePage replies from a previous evaluation', async () => {
+    const pendingVars = new Map<number, (v: unknown) => void>();
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: true },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+        }
+        if (content.command === 'evaluate') {
+          const expr = String(content.arguments?.expression ?? '');
+          const ref = expr === 'firstExpr' ? 91 : 92;
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: {
+                  result: `${expr}(1)`,
+                  type: 'Array',
+                  variablesReference: ref,
+                  indexedVariables: 1,
+                },
+              },
+            }),
+          };
+        }
+        const ref = Number(content.arguments?.variablesReference);
+        return {
+          done: new Promise(resolve => {
+            pendingVars.set(ref, resolve);
+          }),
+        };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result } = renderHook(() => useVariables(kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+
+    // Evaluate firstExpr and start expanding it (leaves ref 91 in flight).
+    await act(async () => {
+      await result.current.evaluate('firstExpr');
+    });
+    const firstEval =
+      result.current.state.kind === 'ready' && result.current.state.evalState?.kind === 'result'
+        ? result.current.state.evalState.node
+        : undefined;
+    expect(firstEval?.variablesReference).toBe(91);
+    act(() => {
+      void result.current.toggle(firstEval!);
+    });
+    await waitFor(() => expect(pendingVars.has(91)).toBe(true));
+
+    // Re-evaluate secondExpr and expand it (ref 92) BEFORE ref 91 resolves.
+    await act(async () => {
+      await result.current.evaluate('secondExpr');
+    });
+    const secondEval =
+      result.current.state.kind === 'ready' && result.current.state.evalState?.kind === 'result'
+        ? result.current.state.evalState.node
+        : undefined;
+    expect(secondEval?.variablesReference).toBe(92);
+    act(() => {
+      void result.current.toggle(secondEval!);
+    });
+    await waitFor(() => expect(pendingVars.has(92)).toBe(true));
+
+    // Resolve secondExpr's children first, then let stale firstExpr reply arrive out of order.
+    await act(async () => {
+      pendingVars.get(92)!({
+        content: {
+          success: true,
+          body: {
+            variables: [{ name: '0', value: '"fresh"', type: 'string', variablesReference: 0 }],
+            total: 1,
+          },
+        },
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      const ev = result.current.state.kind === 'ready' ? result.current.state.evalState : null;
+      expect(ev?.kind === 'result' && ev.node.children?.[0]?.value).toBe('"fresh"');
+    });
+
+    await act(async () => {
+      pendingVars.get(91)!({
+        content: {
+          success: true,
+          body: {
+            variables: [{ name: '0', value: '"stale"', type: 'string', variablesReference: 0 }],
+            total: 1,
+          },
+        },
+      });
+      await Promise.resolve();
+    });
+    const finalEval = result.current.state.kind === 'ready' ? result.current.state.evalState : null;
+    expect(finalEval?.kind === 'result' && finalEval.node.children?.[0]?.value).toBe('"fresh"');
   });
 });

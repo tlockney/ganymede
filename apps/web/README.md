@@ -232,15 +232,23 @@ Show Variables in the toolbar's ⋯ menu shows what the cells defined, beside th
 notebook: compact single-line rows with syntax-tinted values and container count
 badges, read again after each run. Large collections page 50 items at a time
 inline, and double-clicking (or using Focus) drills into a container with a
-breadcrumb bar and pinned footer pager (`25`/`50`/`100` per page). It needs a
-kernel that speaks the Jupyter debugger protocol (cdp-kernel's Node and Deno
-kernels, ipykernel); others say they can't list variables.
+breadcrumb bar and pinned footer pager (`25`/`50`/`100` per page). A top filter
+and sort toolbar narrows and orders root variables (with a sticky `ƒ` toggle
+hiding top-level functions by default) or focused collections (kernel-side on
+cdp-kernel, or over the loaded page with a clear fallback indicator on other
+kernels). On kernels that advertise read-only evaluation (cdp-kernel), a bottom
+expression bar inspects derived expressions without mutating runtime state
+(with `↑`/`↓` history, V8 rewrite hints when a side effect is blocked, and
+one-click pinning to a top **Pinned** watch section that refreshes after cell
+runs). It needs a kernel that speaks the Jupyter debugger protocol (cdp-kernel's
+Node and Deno kernels, ipykernel); others say they can't list variables.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. Compact single-line rows, inline paging, and Focus
-> drill-in breadcrumbs in the Variables inspector are not in the latest
-> release.
+> the latest release. Compact single-line rows, inline paging, Focus drill-in
+> breadcrumbs, filter/sort controls, sticky function hiding, and the read-only
+> expression bar with pinned watches in the Variables inspector are not in the
+> latest release.
 
 > [!NOTE]
 > Memory needs a Ganymede with the metrics endpoint

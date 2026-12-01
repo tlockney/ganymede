@@ -13,11 +13,16 @@ import {
   DEFAULT_PAGE_SIZE,
   PAGE_SIZES,
   compactValueText,
+  filterAndSortCollectionClient,
+  filterAndSortRootVariables,
   valueTone,
   variableBadge,
   type CollectionKind,
+  type CollectionSortBy,
   type EntryKind,
   type InspectorCapabilities,
+  type RootSort,
+  type SortDir,
   type ValueTone,
 } from './variables';
 /**
@@ -143,6 +148,11 @@ export const PAGE_COMMANDS = {
   'toggle-variable': 'arg',
   'page-variable': 'arg',
   'focus-variable': 'arg',
+  'query-variables': 'arg',
+  'eval-variable': 'arg',
+  'dismiss-eval-variable': '',
+  'pin-variable': 'arg',
+  'unpin-variable': 'arg',
   'review-recovery': '',
 } as const;
 
@@ -318,7 +328,40 @@ export type PageVariablePager = VariablePageInfo & {
   path: string[];
 };
 
-/** The Variables view's rows, flattened in order, for the app's inspector (#249, #1085). */
+/** Filter, sort, and visibility snapshot posted to the native Variables inspector (#1087). */
+export type PageVariablesQuery = {
+  rootFilter: string;
+  rootSort: RootSort;
+  hideFunctions: boolean;
+  collectionFilter: string;
+  collectionSortBy: CollectionSortBy;
+  collectionSortDir: SortDir;
+  hiddenFunctionCount?: number;
+  collectionClientFallback?: boolean;
+};
+
+/** Ephemeral read-only expression bar result posted to the native inspector (#1087). */
+export type PageVariableEval = {
+  kind: 'loading' | 'result' | 'error';
+  expression: string;
+  rows?: PageVariable[];
+  message?: string;
+  hint?: string;
+  sideEffect?: boolean;
+};
+
+/** Pinned watch expression entry posted to the native inspector (#1087). */
+export type PagePinnedVariable = {
+  id: string;
+  expression: string;
+  loading?: boolean;
+  rows?: PageVariable[];
+  error?: string;
+  hint?: string;
+  sideEffect?: boolean;
+};
+
+/** The Variables view's rows, flattened in order, for the app's inspector (#249, #1085, #1087). */
 export type PageVariables = {
   state: VariablesState['kind'];
   /** What went wrong, with `state` `error`. */
@@ -332,6 +375,12 @@ export type PageVariables = {
   focusLoading?: boolean;
   /** Optional inspector capabilities advertised by the kernel (#1085). */
   capabilities?: InspectorCapabilities;
+  /** Active filter, sort, and function-visibility state (#1087). */
+  query?: PageVariablesQuery;
+  /** Ephemeral expression bar evaluation state (#1087). */
+  evalResult?: PageVariableEval | null;
+  /** Pinned watch expressions (#1087). */
+  pinned?: PagePinnedVariable[];
 };
 
 export type PageVariable = {
@@ -360,14 +409,14 @@ export type PageVariable = {
   pager?: PageVariablePager;
 };
 
-/** `PageState.variables` from the Variables hook's state. Pure. */
-export function pageVariables(
-  state: VariablesState,
+function flattenVariableNodes(
+  nodes: VariableNode[],
   expanded: (node: VariableNode) => boolean,
-): PageVariables {
+  startDepth = 0,
+): PageVariable[] {
   const rows: PageVariable[] = [];
-  const add = (nodes: VariableNode[], depth: number) => {
-    for (const node of nodes) {
+  const add = (list: VariableNode[], depth: number) => {
+    for (const node of list) {
       const open = !!node.variablesReference && expanded(node);
       const badge = variableBadge(node);
       const displayValue = compactValueText(node);
@@ -407,23 +456,106 @@ export function pageVariables(
       }
     }
   };
+  add(nodes, startDepth);
+  return rows;
+}
 
+/** `PageState.variables` from the Variables hook's state. Pure. */
+export function pageVariables(
+  state: VariablesState,
+  expanded: (node: VariableNode) => boolean,
+): PageVariables {
   if (state.kind !== 'ready') {
-    return { state: state.kind, message: state.kind === 'error' ? state.message : null, rows };
+    return {
+      state: state.kind,
+      message: state.kind === 'error' ? state.message : null,
+      rows: [],
+    };
   }
 
   const focusPath = state.focusPath ?? [];
   const focused = focusPath.length > 0 ? nodeAt(state.variables, focusPath) : undefined;
+  const q = state.query;
+  let hiddenFunctionCount: number | undefined;
+  let collectionClientFallback: boolean | undefined;
+  let visibleNodes: VariableNode[];
+
   if (focused) {
-    add(focused.children ?? [], 0);
+    let children = focused.children ?? [];
+    if (q) {
+      const clientFilter = !state.capabilities.filter && q.collectionFilter.trim().length > 0;
+      const clientSort = !state.capabilities.sort && q.collectionSortBy !== 'natural';
+      if (clientFilter || clientSort) {
+        children = filterAndSortCollectionClient(children, {
+          query: clientFilter ? q.collectionFilter : '',
+          sortBy: clientSort ? q.collectionSortBy : 'natural',
+          sortDir: q.collectionSortDir,
+        });
+        if (focused.page && focused.page.total > focused.page.count) {
+          collectionClientFallback = true;
+        }
+      }
+    }
+    visibleNodes = children;
+  } else if (q) {
+    const filtered = filterAndSortRootVariables(state.variables, {
+      query: q.rootFilter,
+      sort: q.rootSort,
+      hideFunctions: q.hideFunctions,
+    });
+    visibleNodes = filtered.items;
+    hiddenFunctionCount = filtered.hiddenFunctionCount;
   } else {
-    add(state.variables, 0);
+    visibleNodes = state.variables;
   }
+
+  const rows = flattenVariableNodes(visibleNodes, expanded, 0);
 
   const focusPager =
     focused?.page &&
-    (focused.page.total > PAGE_SIZES[0] || focused.page.pageSize !== DEFAULT_PAGE_SIZE)
+    (focused.page.total > PAGE_SIZES[0] ||
+      focused.page.pageSize !== DEFAULT_PAGE_SIZE ||
+      (focused.page.unfilteredTotal !== undefined && focused.page.unfilteredTotal > PAGE_SIZES[0]))
       ? { path: focused.path, ...focused.page }
+      : undefined;
+
+  const queryPayload: PageVariablesQuery | undefined = q
+    ? {
+        ...q,
+        ...(hiddenFunctionCount !== undefined ? { hiddenFunctionCount } : {}),
+        ...(collectionClientFallback ? { collectionClientFallback: true } : {}),
+      }
+    : undefined;
+
+  const evalResult: PageVariableEval | undefined = state.evalState
+    ? state.evalState.kind === 'loading'
+      ? { kind: 'loading', expression: state.evalState.expression }
+      : state.evalState.kind === 'result'
+        ? {
+            kind: 'result',
+            expression: state.evalState.expression,
+            rows: flattenVariableNodes([state.evalState.node], expanded, 0),
+          }
+        : {
+            kind: 'error',
+            expression: state.evalState.expression,
+            message: state.evalState.message,
+            ...(state.evalState.hint ? { hint: state.evalState.hint } : {}),
+            sideEffect: state.evalState.sideEffect,
+          }
+    : undefined;
+
+  const pinned: PagePinnedVariable[] | undefined =
+    state.pinned && state.pinned.length > 0
+      ? state.pinned.map(entry => ({
+          id: entry.id,
+          expression: entry.expression,
+          ...(entry.loading ? { loading: true } : {}),
+          ...(entry.node ? { rows: flattenVariableNodes([entry.node], expanded, 0) } : {}),
+          ...(entry.error ? { error: entry.error } : {}),
+          ...(entry.hint ? { hint: entry.hint } : {}),
+          ...(entry.sideEffect ? { sideEffect: true } : {}),
+        }))
       : undefined;
 
   return {
@@ -434,6 +566,9 @@ export function pageVariables(
     ...(focusPager ? { focusPager } : {}),
     ...(focused?.loading ? { focusLoading: true } : {}),
     ...(state.capabilities ? { capabilities: state.capabilities } : {}),
+    ...(queryPayload ? { query: queryPayload } : {}),
+    ...(evalResult ? { evalResult } : {}),
+    ...(pinned ? { pinned } : {}),
   };
 }
 
@@ -485,6 +620,61 @@ export function variablePageRequest(arg: string | undefined): VariablePageReques
       return null;
     }
     return { path: path as string[], start, ...(count !== undefined ? { count } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+export type VariableQueryUpdate = {
+  rootFilter?: string;
+  rootSort?: RootSort;
+  hideFunctions?: boolean;
+  collectionFilter?: string;
+  collectionSortBy?: CollectionSortBy;
+  collectionSortDir?: SortDir;
+};
+
+const ROOT_SORTS = new Set<string>(['name-asc', 'name-desc', 'type', 'size']);
+const COLLECTION_SORTS = new Set<string>(['natural', 'key', 'value']);
+const SORT_DIRS = new Set<string>(['asc', 'desc']);
+
+/** The `query-variables` command's argument: partial filter/sort/visibility update, or null when invalid (#1087). */
+export function variableQueryUpdate(arg: string | undefined): VariableQueryUpdate | null {
+  if (!arg) return null;
+  try {
+    const value: unknown = JSON.parse(arg);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const raw = value as Record<string, unknown>;
+    const update: VariableQueryUpdate = {};
+    if (raw.rootFilter !== undefined) {
+      if (typeof raw.rootFilter !== 'string') return null;
+      update.rootFilter = raw.rootFilter;
+    }
+    if (raw.rootSort !== undefined) {
+      if (typeof raw.rootSort !== 'string' || !ROOT_SORTS.has(raw.rootSort)) return null;
+      update.rootSort = raw.rootSort as RootSort;
+    }
+    if (raw.hideFunctions !== undefined) {
+      if (typeof raw.hideFunctions !== 'boolean') return null;
+      update.hideFunctions = raw.hideFunctions;
+    }
+    if (raw.collectionFilter !== undefined) {
+      if (typeof raw.collectionFilter !== 'string') return null;
+      update.collectionFilter = raw.collectionFilter;
+    }
+    if (raw.collectionSortBy !== undefined) {
+      if (typeof raw.collectionSortBy !== 'string' || !COLLECTION_SORTS.has(raw.collectionSortBy)) {
+        return null;
+      }
+      update.collectionSortBy = raw.collectionSortBy as CollectionSortBy;
+    }
+    if (raw.collectionSortDir !== undefined) {
+      if (typeof raw.collectionSortDir !== 'string' || !SORT_DIRS.has(raw.collectionSortDir)) {
+        return null;
+      }
+      update.collectionSortDir = raw.collectionSortDir as SortDir;
+    }
+    return Object.keys(update).length > 0 ? update : null;
   } catch {
     return null;
   }

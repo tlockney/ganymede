@@ -157,9 +157,21 @@ final class InspectorController {
             return "Couldn’t read the variables: \(variables?.message ?? "")"
         case "ready":
             if let focused = variables?.focusPath?.last, !focused.isEmpty {
-                return variables?.focusLoading == true
-                    ? "Reading \(focused)…"
-                    : "No entries in \(focused)."
+                if variables?.focusLoading == true {
+                    return "Reading \(focused)…"
+                }
+                if let query = variables?.query?.collectionFilter.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !query.isEmpty {
+                    return "No matches for “\(query)” in \(focused)."
+                }
+                return "No entries in \(focused)."
+            }
+            if let query = variables?.query?.rootFilter.trimmingCharacters(in: .whitespacesAndNewlines),
+               !query.isEmpty {
+                return "No variables matching “\(query)”."
+            }
+            if let hidden = variables?.query?.hiddenFunctionCount, hidden > 0 {
+                return hidden == 1 ? "1 function hidden." : "\(hidden) functions hidden."
             }
             return "No variables yet."
         default:

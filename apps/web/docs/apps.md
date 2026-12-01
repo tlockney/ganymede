@@ -346,13 +346,15 @@ Settings > Remotes.
 The inspector on the window's right, shown with View > Show Inspector
 (⌥⌘0) or the toolbar button, shows **Variables**: what the open notebook's
 cells defined (compact single-line rows with syntax-tinted values, count
-badges, inline 50-item paging, context-menu copy actions, and Focus drill-in
-breadcrumbs), read again after each run from a kernel that speaks the
-debugger protocol. Drag its left edge to resize it. The window keeps whether
-it shows and its width. Command Palette's **Show or Hide Variables** toggles
-the native inspector instead of opening a separate web panel, and variable
-updates pause automatically whenever the inspector is folded behind a
-filled notebook or panel.
+badges, inline 50-item paging, context-menu copy actions, Focus drill-in
+breadcrumbs, filter and sort controls with a sticky `ƒ` hide-functions toggle,
+pinned watch expressions, and a capability-gated read-only expression bar),
+read again after each run from a kernel that speaks the debugger protocol.
+Drag its left edge to resize it. The window keeps whether it shows and its
+width. Command Palette's **Show or Hide Variables** toggles the native
+inspector instead of opening a separate web panel, and variable updates pause
+automatically whenever the inspector is folded behind a filled notebook or
+panel.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Variables, so they show
@@ -366,8 +368,9 @@ notebook.
 > (keeping the notebook outline in the sidebar's Find tab), routing
 > Command Palette's **Show or Hide Variables** to the native inspector,
 > pausing variable updates while the inspector is folded, and compact
-> Variables rows with paging and Focus drill-in are not in the latest
-> release.
+> Variables rows with paging, Focus drill-in, filter/sort controls, sticky
+> function hiding, pinned watches, and the read-only expression bar are not
+> in the latest release.
 
 ### Status bar
 
@@ -1128,10 +1131,11 @@ The iPad inspector, toggled from the trailing toolbar button, View ›
 Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show or Hide
 Variables** (which toggles the native inspector instead of opening a
 separate web panel), shows **Variables** (compact single-line rows with
-syntax-tinted values, count badges, inline 50-item paging, and Focus
-drill-in breadcrumbs from a kernel that speaks the debugger protocol). The
-built-in agent tab joins later
-([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
+syntax-tinted values, count badges, inline 50-item paging, Focus drill-in
+breadcrumbs, filter/sort controls with a sticky `ƒ` hide-functions toggle,
+pinned watch expressions, and a capability-gated read-only expression bar
+from a kernel that speaks the debugger protocol). The built-in agent tab
+joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
 
 - **Landscape (wide):** opens as a trailing column beside the notebook
   whenever the scene is regular width, wider than tall, and has room for

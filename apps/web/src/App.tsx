@@ -72,6 +72,7 @@ import {
   variableFocusPath,
   variablePageRequest,
   variablePath,
+  variableQueryUpdate,
   runningSessions,
   searchRequest,
   showAppSettings,
@@ -106,7 +107,8 @@ import { setTypeErrorsEnabled, typeErrorsEnabled } from './lib/type-errors';
 import { CommandPalette } from './components/CommandPalette';
 import { VariablesPanel } from './components/VariablesPanel';
 import { useKernelMemory } from './lib/kernel-usage';
-import { nodeAt, useVariables } from './lib/useVariables';
+import { findVariableNode, nodeAt, useVariables } from './lib/useVariables';
+import { isSyntheticVariablePath } from './lib/variables';
 import { copyIntoFolder, useFileDrop } from './lib/file-drop';
 import {
   type Mount,
@@ -1000,8 +1002,7 @@ export function App() {
       case 'toggle-variable': {
         const path = variablePath(arg);
         const vars = appVariablesRef.current;
-        const node =
-          path && vars.state.kind === 'ready' ? nodeAt(vars.state.variables, path) : undefined;
+        const node = path ? findVariableNode(vars.state, path) : undefined;
         if (!node) return false;
         await vars.toggle(node);
         return true;
@@ -1009,8 +1010,7 @@ export function App() {
       case 'page-variable': {
         const req = variablePageRequest(arg);
         const vars = appVariablesRef.current;
-        const node =
-          req && vars.state.kind === 'ready' ? nodeAt(vars.state.variables, req.path) : undefined;
+        const node = req ? findVariableNode(vars.state, req.path) : undefined;
         if (!req || !node || !node.variablesReference) return false;
         await vars.setPage(node, req.start, req.count);
         return true;
@@ -1018,7 +1018,7 @@ export function App() {
       case 'focus-variable': {
         const path = variableFocusPath(arg);
         const vars = appVariablesRef.current;
-        if (!path || vars.state.kind !== 'ready') return false;
+        if (!path || vars.state.kind !== 'ready' || isSyntheticVariablePath(path)) return false;
         if (!path.length) {
           await vars.focus([]);
           return true;
@@ -1027,6 +1027,50 @@ export function App() {
         if (!node || !node.variablesReference) return false;
         await vars.focus(path, node);
         return true;
+      }
+      case 'query-variables': {
+        const update = variableQueryUpdate(arg);
+        const vars = appVariablesRef.current;
+        if (!update || vars.state.kind !== 'ready') return false;
+        if (update.rootFilter !== undefined) vars.setRootFilter(update.rootFilter);
+        if (update.rootSort !== undefined) vars.setRootSort(update.rootSort);
+        if (update.hideFunctions !== undefined) vars.setHideFunctions(update.hideFunctions);
+        if (update.collectionFilter !== undefined) {
+          vars.setCollectionFilter(update.collectionFilter);
+        }
+        if (update.collectionSortBy !== undefined || update.collectionSortDir !== undefined) {
+          const current = vars.state.query;
+          vars.setCollectionSort(
+            update.collectionSortBy ?? current?.collectionSortBy ?? 'natural',
+            update.collectionSortDir ?? current?.collectionSortDir ?? 'asc',
+          );
+        }
+        return true;
+      }
+      case 'eval-variable': {
+        const expr = arg?.trim();
+        const vars = appVariablesRef.current;
+        if (!expr || vars.state.kind !== 'ready') return false;
+        await vars.evaluate(expr);
+        return true;
+      }
+      case 'dismiss-eval-variable': {
+        const vars = appVariablesRef.current;
+        if (vars.state.kind !== 'ready') return false;
+        vars.dismissEval();
+        return true;
+      }
+      case 'pin-variable': {
+        const expr = arg?.trim();
+        const vars = appVariablesRef.current;
+        if (!expr || vars.state.kind !== 'ready') return false;
+        return await vars.pinExpression(expr);
+      }
+      case 'unpin-variable': {
+        const id = arg?.trim();
+        const vars = appVariablesRef.current;
+        if (!id || vars.state.kind !== 'ready') return false;
+        return vars.unpinExpression(id);
       }
       case 'connect':
         openConnect();

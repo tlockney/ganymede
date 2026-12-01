@@ -426,6 +426,99 @@ final class PageStateTests: XCTestCase {
             PageState.Variables.Pager(path: ["a"], start: 50, count: 0, total: 120, pageSize: 50, truncated: true).rangeLabel,
             "0 of 120+"
         )
+        // Filtered rangeLabel summaries with unfilteredTotal (#1087).
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 0, count: 12, total: 12, pageSize: 50, unfilteredTotal: 5000).rangeLabel,
+            "1–12 of 12 (5,000 total)"
+        )
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 0, count: 0, total: 0, pageSize: 50, unfilteredTotal: 5000).rangeLabel,
+            "0 of 5,000 matched"
+        )
+    }
+
+    func testReadsVariablesQueryEvalAndPinnedState() throws {
+        let body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+            "variables": [
+                "state": "ready",
+                "message": NSNull(),
+                "rows": [
+                    [
+                        "name": "flights", "type": "Map", "value": "Map(5000)",
+                        "path": ["flights"], "depth": 0, "expandable": true, "expanded": false,
+                    ],
+                ],
+                "query": [
+                    "rootFilter": "fl",
+                    "rootSort": "size",
+                    "hideFunctions": true,
+                    "collectionFilter": "SEA",
+                    "collectionSortBy": "key",
+                    "collectionSortDir": "desc",
+                    "hiddenFunctionCount": 2,
+                    "collectionClientFallback": true,
+                ],
+                "evalResult": [
+                    "kind": "error",
+                    "expression": "arr.sort()",
+                    "message": "Blocked: .sort() mutates the array in place.",
+                    "hint": "Try non-mutating .toSorted(…) instead.",
+                    "sideEffect": true,
+                ],
+                "pinned": [
+                    [
+                        "id": "1",
+                        "expression": "flights.size",
+                        "rows": [
+                            [
+                                "name": "flights.size", "type": "number", "value": "5000",
+                                "path": ["\u{1}pin:1"], "depth": 0,
+                                "expandable": false, "expanded": false, "tone": "number",
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let variables = try XCTUnwrap(PageState(body: body)?.variables)
+        XCTAssertEqual(variables.query?.rootFilter, "fl")
+        XCTAssertEqual(variables.query?.rootSort, "size")
+        XCTAssertEqual(variables.query?.hideFunctions, true)
+        XCTAssertEqual(variables.query?.collectionFilter, "SEA")
+        XCTAssertEqual(variables.query?.collectionSortBy, "key")
+        XCTAssertEqual(variables.query?.collectionSortDir, "desc")
+        XCTAssertEqual(variables.query?.hiddenFunctionCount, 2)
+        XCTAssertEqual(variables.query?.collectionClientFallback, true)
+
+        XCTAssertEqual(variables.evalResult?.kind, "error")
+        XCTAssertEqual(variables.evalResult?.sideEffect, true)
+        XCTAssertEqual(variables.evalResult?.hint, "Try non-mutating .toSorted(…) instead.")
+
+        let pin = try XCTUnwrap(variables.pinned?.first)
+        XCTAssertEqual(pin.id, "1")
+        XCTAssertEqual(pin.expression, "flights.size")
+        let pinRow = try XCTUnwrap(pin.rows?.first)
+        XCTAssertEqual(pinRow.value, "5000")
+        XCTAssertNotEqual(pinRow.id, variables.rows[0].id)
+
+        let queryArg = PageState.variableQueryRequest(
+            rootFilter: "moon",
+            rootSort: "type",
+            hideFunctions: false,
+            collectionFilter: "SEA",
+            collectionSortBy: "value",
+            collectionSortDir: "desc"
+        )
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(queryArg.utf8)) as? [String: Any])
+        XCTAssertEqual(parsed["rootFilter"] as? String, "moon")
+        XCTAssertEqual(parsed["rootSort"] as? String, "type")
+        XCTAssertEqual(parsed["hideFunctions"] as? Bool, false)
+        XCTAssertEqual(parsed["collectionFilter"] as? String, "SEA")
+        XCTAssertEqual(parsed["collectionSortBy"] as? String, "value")
+        XCTAssertEqual(parsed["collectionSortDir"] as? String, "desc")
     }
 
     func testReadsTheConsoleAndRecentConsoles() throws {

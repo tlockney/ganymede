@@ -1,17 +1,31 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugKernel } from '../test/debug-kernel';
 import {
   canListVariables,
   childVariables,
   childVariablesPage,
   compactValueText,
+  describeEvalError,
+  evaluateReadOnly,
+  filterAndSortCollectionClient,
+  filterAndSortRootVariables,
+  hideFunctionsEnabled,
   inspectVariables,
   inspectorCapabilities,
+  pageRangeLabel,
   readVariables,
+  resetHideFunctionsForTests,
+  setHideFunctionsEnabled,
+  subscribeHideFunctions,
   valueTone,
   variableBadge,
   type Variable,
 } from './variables';
+
+afterEach(() => {
+  resetHideFunctionsForTests();
+  vi.restoreAllMocks();
+});
 
 describe('variables', () => {
   it('reads the variables a body lists, skipping what isn’t one', () => {
@@ -199,5 +213,264 @@ describe('variables', () => {
     expect(valueTone(mk({ type: 'boolean', value: 'true' }))).toBe('boolean');
     expect(valueTone(mk({ type: 'null', value: 'null' }))).toBe('null');
     expect(valueTone(mk({ type: 'function', value: 'ƒ sum(a, b)' }))).toBe('function');
+  });
+
+  it('persists hideFunctions with default true, cross-tab storage sync, and private-mode fallback', () => {
+    expect(hideFunctionsEnabled()).toBe(true);
+    const seen: boolean[] = [];
+    const unsubscribe = subscribeHideFunctions(v => seen.push(v));
+    setHideFunctionsEnabled(false);
+    expect(hideFunctionsEnabled()).toBe(false);
+    expect(localStorage.getItem('ganymede-ui:variables-hide-functions')).toBe('off');
+    expect(seen).toEqual([false]);
+
+    // Simulate another tab resetting the preference back to default (true).
+    localStorage.removeItem('ganymede-ui:variables-hide-functions');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated-key' }));
+    expect(seen).toEqual([false]);
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'ganymede-ui:variables-hide-functions' }),
+    );
+    expect(seen).toEqual([false, true]);
+    unsubscribe();
+
+    // Private mode where localStorage throws still tracks value in memory.
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    setHideFunctionsEnabled(false);
+    expect(hideFunctionsEnabled()).toBe(false);
+  });
+
+  it('filters and sorts root variables and client-side collections', () => {
+    const vars: Variable[] = [
+      {
+        name: 'helper',
+        value: 'ƒ helper()',
+        type: 'function',
+        variablesReference: 0,
+        collectionKind: 'function',
+      },
+      { name: 'alpha', value: '"moon"', type: 'string', variablesReference: 0 },
+      {
+        name: 'zebra',
+        value: 'Array(10)',
+        type: 'Array',
+        variablesReference: 2,
+        indexedVariables: 10,
+        collectionKind: 'array',
+      },
+      {
+        name: 'mid',
+        value: 'Map(500)',
+        type: 'Map',
+        variablesReference: 3,
+        indexedVariables: 500,
+        collectionKind: 'map',
+      },
+    ];
+
+    const hidden = filterAndSortRootVariables(vars, {
+      query: '',
+      sort: 'name-asc',
+      hideFunctions: true,
+    });
+    expect(hidden.hiddenFunctionCount).toBe(1);
+    expect(hidden.items.map(v => v.name)).toEqual(['alpha', 'mid', 'zebra']);
+
+    const shown = filterAndSortRootVariables(vars, {
+      query: '',
+      sort: 'name-desc',
+      hideFunctions: false,
+    });
+    expect(shown.hiddenFunctionCount).toBe(0);
+    expect(shown.items.map(v => v.name)).toEqual(['zebra', 'mid', 'helper', 'alpha']);
+
+    expect(
+      filterAndSortRootVariables(vars, { query: '', sort: 'size', hideFunctions: true }).items.map(
+        v => v.name,
+      ),
+    ).toEqual(['mid', 'zebra', 'alpha']);
+
+    // Type order (`array` < `map` < `string`) is distinct from alphabetical name-asc (`alpha`, `mid`, `zebra`).
+    expect(
+      filterAndSortRootVariables(vars, { query: '', sort: 'type', hideFunctions: true }).items.map(
+        v => v.name,
+      ),
+    ).toEqual(['zebra', 'mid', 'alpha']);
+
+    expect(
+      filterAndSortRootVariables(vars, {
+        query: 'MOON',
+        sort: 'name-asc',
+        hideFunctions: true,
+      }).items.map(v => v.name),
+    ).toEqual(['alpha']);
+
+    expect(
+      filterAndSortRootVariables(vars, {
+        query: 'string',
+        sort: 'name-asc',
+        hideFunctions: true,
+      }).items.map(v => v.name),
+    ).toEqual(['alpha']);
+
+    const entries: Variable[] = [
+      { name: 'k10', value: '2', type: 'number', variablesReference: 0 },
+      { name: 'k2', value: '10', type: 'number', variablesReference: 0 },
+      { name: 'k1', value: '5', type: 'number', variablesReference: 0 },
+    ];
+    expect(
+      filterAndSortCollectionClient(entries, { sortBy: 'key', sortDir: 'asc' }).map(e => e.name),
+    ).toEqual(['k1', 'k2', 'k10']);
+    expect(
+      filterAndSortCollectionClient(entries, { sortBy: 'value', sortDir: 'asc' }).map(e => e.value),
+    ).toEqual(['2', '5', '10']);
+    expect(
+      filterAndSortCollectionClient(entries, { sortBy: 'value', sortDir: 'desc' }).map(
+        e => e.value,
+      ),
+    ).toEqual(['10', '5', '2']);
+    expect(
+      filterAndSortCollectionClient(entries, { query: 'k2', sortBy: 'natural' }).map(e => e.name),
+    ).toEqual(['k2']);
+
+    // Transitive ordering across negative numbers, ±Infinity, strings, and missing values (NaN/null always last).
+    const mixed: Variable[] = [
+      { name: 'a', value: '-10', type: 'number', variablesReference: 0 },
+      { name: 'b', value: '-Infinity', type: 'number', variablesReference: 0 },
+      { name: 'c', value: '5', type: 'number', variablesReference: 0 },
+      { name: 'd', value: 'NaN', type: 'number', variablesReference: 0 },
+      { name: 'e', value: 'Infinity', type: 'number', variablesReference: 0 },
+      { name: 'f', value: 'null', type: 'null', variablesReference: 0 },
+      { name: 'g', value: '"-5"', type: 'string', variablesReference: 0 },
+    ];
+    expect(
+      filterAndSortCollectionClient(mixed, { sortBy: 'value', sortDir: 'asc' }).map(e => e.value),
+    ).toEqual(['-Infinity', '-10', '5', 'Infinity', '"-5"', 'NaN', 'null']);
+    expect(
+      filterAndSortCollectionClient(mixed, { sortBy: 'value', sortDir: 'desc' }).map(e => e.value),
+    ).toEqual(['"-5"', 'Infinity', '5', '-10', '-Infinity', 'NaN', 'null']);
+
+    // Python float representations (inf / -inf / nan) sort numerically with nan last in both directions.
+    const pyFloats: Variable[] = [
+      { name: 'p1', value: 'nan', type: 'float', variablesReference: 0 },
+      { name: 'p2', value: '3.5', type: 'float', variablesReference: 0 },
+      { name: 'p3', value: '-inf', type: 'float', variablesReference: 0 },
+      { name: 'p4', value: 'inf', type: 'float', variablesReference: 0 },
+      { name: 'p5', value: '-2.5', type: 'float', variablesReference: 0 },
+    ];
+    expect(
+      filterAndSortCollectionClient(pyFloats, { sortBy: 'value', sortDir: 'asc' }).map(
+        e => e.value,
+      ),
+    ).toEqual(['-inf', '-2.5', '3.5', 'inf', 'nan']);
+    expect(
+      filterAndSortCollectionClient(pyFloats, { sortBy: 'value', sortDir: 'desc' }).map(
+        e => e.value,
+      ),
+    ).toEqual(['inf', '3.5', '-2.5', '-inf', 'nan']);
+  });
+
+  it('formats V8 read-only side-effect errors with rewrite hints and runs evaluateReadOnly', async () => {
+    expect(describeEvalError('x + 1', 'ReferenceError: x is not defined')).toEqual({
+      message: 'ReferenceError: x is not defined',
+      sideEffect: false,
+    });
+    expect(
+      describeEvalError(
+        'Array.from(bigMap)',
+        'EvalError: Possible side-effect in debug-evaluation',
+      ),
+    ).toMatchObject({
+      sideEffect: true,
+      hint: expect.stringContaining('[...iterable]'),
+    });
+    expect(
+      describeEvalError('Object.fromEntries(m)', 'EvalError: Possible side-effect'),
+    ).toMatchObject({
+      sideEffect: true,
+      hint: expect.stringContaining('[...entries]'),
+    });
+    expect(describeEvalError('arr.sort()', 'EvalError: Possible side-effect')).toMatchObject({
+      sideEffect: true,
+      hint: expect.stringContaining('.toSorted'),
+    });
+    expect(describeEvalError('arr.reverse()', 'EvalError: Possible side-effect')).toMatchObject({
+      sideEffect: true,
+      hint: expect.stringContaining('.toReversed'),
+    });
+    expect(describeEvalError('arr.splice(0, 1)', 'EvalError: Possible side-effect')).toMatchObject({
+      sideEffect: true,
+      hint: expect.stringContaining('.toSpliced'),
+    });
+    expect(describeEvalError('s.toLowerCase()', 'EvalError: Possible side-effect')).toMatchObject({
+      sideEffect: true,
+      hint: expect.stringContaining('RegExp'),
+    });
+    expect(describeEvalError('x = 1', 'EvalError: Possible side-effect')).toMatchObject({
+      sideEffect: true,
+      message: expect.stringContaining('cannot modify runtime state'),
+    });
+
+    const kernel = debugKernel({
+      evaluate: (args: Record<string, unknown>) => {
+        if (args.expression === 'arr.push(1)') {
+          throw new Error('EvalError: Possible side-effect in debug-evaluation');
+        }
+        return {
+          result: 'Array(2) [10, 20]',
+          type: 'Array',
+          variablesReference: 9,
+          indexedVariables: 2,
+          collectionKind: 'array',
+        };
+      },
+    });
+
+    expect(await evaluateReadOnly(kernel, '   ')).toEqual({
+      ok: false,
+      message: 'Enter an expression to inspect.',
+      sideEffect: false,
+    });
+    expect(kernel.requestDebug).not.toHaveBeenCalled();
+
+    const ok = await evaluateReadOnly(kernel, 'arr.slice(0, 2)');
+    expect(ok).toEqual({
+      ok: true,
+      variable: {
+        name: 'arr.slice(0, 2)',
+        value: 'Array(2) [10, 20]',
+        type: 'Array',
+        variablesReference: 9,
+        indexedVariables: 2,
+        collectionKind: 'array',
+        evaluateName: 'arr.slice(0, 2)',
+      },
+    });
+    expect(kernel.requestDebug).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: 'evaluate',
+        arguments: { expression: 'arr.slice(0, 2)', context: 'watch', readOnly: true },
+      }),
+    );
+
+    const blocked = await evaluateReadOnly(kernel, 'arr.push(1)');
+    expect(blocked).toMatchObject({ ok: false, sideEffect: true });
+  });
+
+  it('formats filtered pageRangeLabel summaries with unfilteredTotal', () => {
+    expect(pageRangeLabel({ start: 0, count: 12, total: 12, unfilteredTotal: 5000 })).toBe(
+      '1–12 of 12 (5,000 total)',
+    );
+    expect(pageRangeLabel({ start: 0, count: 0, total: 0, unfilteredTotal: 5000 })).toBe(
+      '0 of 5,000 matched',
+    );
+    expect(pageRangeLabel({ start: 0, count: 0, total: 12, unfilteredTotal: 5000 })).toBe(
+      '0 of 12 (5,000 total)',
+    );
   });
 });
