@@ -33,6 +33,14 @@ protocol ThisMacProbe: Sendable {
     /// Whether this pid holds a TCP socket listening on `port` at a wildcard
     /// address (`0.0.0.0` or `::`), answering on every interface (#887).
     func isListeningOnWildcard(pid: Int32, port: Int) -> Bool
+    /// The parent process ID (`pbi_ppid`) of `pid`, or nil when unavailable
+    /// (#1091). Used to distinguish a `launchd`-spawned background server
+    /// (`PPID == 1`) from a manually started CLI server running the same binary.
+    func parentPID(of pid: Int32) -> Int32?
+}
+
+extension ThisMacProbe {
+    func parentPID(of pid: Int32) -> Int32? { nil }
 }
 
 /// Whether a `jpserver-<pid>.json` is this Mac's own Ganymede (#883).
@@ -74,7 +82,7 @@ struct ThisMacVerifier {
         let candidate = Candidate(
             pid: info.pid, url: info.url, hostname: hostname, port: info.port,
             token: info.token, root: info.root, version: info.version,
-            kernelProvidersSocket: info.kernelProvidersSocket)
+            kernelProvidersSocket: info.kernelProvidersSocket, role: info.role)
         return evaluate(
             candidate, team: team, identifier: identifier, helperPath: helperPath
         ) { probe.bundledVersion }.entry.failure
@@ -93,8 +101,13 @@ struct ThisMacVerifier {
     /// update), and `entries` / `appFailure` record why any candidate failed
     /// so loopback machine windows can say why. The bundled tool's version is
     /// read only once an info file has passed the cheaper checks, since
-    /// reading it runs the tool.
-    func scan(in directory: URL = AppMCP.runtimeDirectory()) -> ThisMacScanResult {
+    /// reading it runs the tool. `readFile` lets callers supply already-
+    /// validated file bytes (e.g. `MenuBarServerDiscovery` after POSIX
+    /// `O_NOFOLLOW`/`fstat` checks, #1091) without re-reading from disk.
+    func scan(
+        in directory: URL = AppMCP.runtimeDirectory(),
+        readFile: (URL) -> Data? = { try? Data(contentsOf: $0) }
+    ) -> ThisMacScanResult {
         if let appFailure = appIdentityFailure() {
             return ThisMacScanResult(appFailure: appFailure, entries: [])
         }
@@ -117,7 +130,9 @@ struct ThisMacVerifier {
         var entries: [ThisMacScanEntry] = []
         var mismatched: [ThisMacServer] = []
         for file in probe.infoFiles(in: directory) {
-            guard let candidate = Self.readCandidate(file) else { continue }
+            guard let data = readFile(file), let candidate = Self.readCandidate(data: data) else {
+                continue
+            }
             let evaluated = evaluate(
                 candidate, team: team, identifier: identifier, helperPath: helperPath,
                 bundledVersion: bundledVersion)
@@ -153,6 +168,7 @@ struct ThisMacVerifier {
         var root: URL?
         var version: String?
         var kernelProvidersSocket: String?
+        var role: String?
     }
 
     /// Evaluates one candidate info file, checking the cheaper conditions
@@ -222,7 +238,8 @@ struct ThisMacVerifier {
         let server = ThisMacServer(
             pid: candidate.pid, url: candidate.url, token: candidate.token,
             root: root, version: version,
-            kernelProvidersSocket: candidate.kernelProvidersSocket)
+            kernelProvidersSocket: candidate.kernelProvidersSocket,
+            role: candidate.role)
         guard bundled == version else {
             let entry = ThisMacScanEntry(
                 url: candidate.url, hostname: candidate.hostname, port: port,
@@ -237,14 +254,19 @@ struct ThisMacVerifier {
     /// when the file isn't JSON, belongs to the Mac app's own embedded server
     /// (`ganymede_app: true`, #934), or has no `url`/`pid` at all.
     private static func readCandidate(_ file: URL) -> Candidate? {
-        guard let data = try? Data(contentsOf: file),
-              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              fields[AppMCP.appMarker] as? Bool != true,
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        return readCandidate(data: data)
+    }
+
+    private static func readCandidate(data: Data) -> Candidate? {
+        guard let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              strictBool(fields[AppMCP.appMarker]) != true,
               let url = (fields["url"] as? String).flatMap(URL.init(string:)),
-              let pid = (fields["pid"] as? Int).flatMap({ Int32(exactly: $0) })
+              let pidInt = strictInt(fields["pid"]),
+              let pid = Int32(exactly: pidInt)
         else { return nil }
         let hostname = fields["hostname"] as? String
-        let port = url.port ?? (fields["port"] as? Int)
+        let port = url.port ?? strictInt(fields["port"])
         let token = fields["token"] as? String ?? ""
         let root = (fields["root_dir"] as? String).flatMap {
             $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true)
@@ -253,10 +275,30 @@ struct ThisMacVerifier {
         let kernelProvidersSocket = (fields["kernel_providers_socket"] as? String).flatMap {
             $0.isEmpty ? nil : $0
         }
+        let role = (fields["role"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return Candidate(
             pid: pid, url: url, hostname: hostname, port: port,
             token: token, root: root, version: version,
-            kernelProvidersSocket: kernelProvidersSocket)
+            kernelProvidersSocket: kernelProvidersSocket, role: role)
+    }
+
+    /// Reads a strict JSON boolean (avoiding Foundation's numeric `0`/`1` coercion).
+    static func strictBool(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID()
+        else { return nil }
+        return number.boolValue
+    }
+
+    /// Reads a strict JSON integer (rejecting `CFBoolean` and floating-point values).
+    static func strictInt(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(number)
+        else { return nil }
+        let int64 = number.int64Value
+        guard number.doubleValue == Double(int64) else { return nil }
+        return Int(exactly: int64)
     }
 
     /// One info file's fields; nil when it isn't a server info file, belongs
@@ -272,7 +314,8 @@ struct ThisMacVerifier {
         return ThisMacServer(
             pid: candidate.pid, url: candidate.url, token: candidate.token,
             root: root, version: version,
-            kernelProvidersSocket: candidate.kernelProvidersSocket)
+            kernelProvidersSocket: candidate.kernelProvidersSocket,
+            role: candidate.role)
     }
 }
 
@@ -281,6 +324,30 @@ struct ThisMacVerifier {
 struct SystemThisMacProbe: ThisMacProbe {
     /// The app's `Contents/Helpers/ganymede`, which a server must be.
     var bundledTool: URL? = CommandLineTool.bundledTool()
+
+    /// Resolves `Contents/Helpers/ganymede` either directly inside `bundleURL`
+    /// (`Ganymede.app`) or from a nested helper bundle inside
+    /// `Ganymede.app/Contents/Helpers/<Helper>.app` (#1091).
+    static func enclosingAppBundledTool(
+        for bundleURL: URL = Bundle.main.bundleURL,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        let direct = bundleURL.appendingPathComponent("Contents/Helpers/ganymede")
+        if fileManager.isExecutableFile(atPath: direct.path) {
+            return direct.standardizedFileURL
+        }
+        // Nested helper: Ganymede.app/Contents/Helpers/GanymedeMenuBar.app
+        let parent = bundleURL.deletingLastPathComponent()
+        if parent.lastPathComponent == "Helpers",
+           parent.deletingLastPathComponent().lastPathComponent == "Contents"
+        {
+            let sibling = parent.appendingPathComponent("ganymede")
+            if fileManager.isExecutableFile(atPath: sibling.path) {
+                return sibling.standardizedFileURL
+            }
+        }
+        return nil
+    }
 
     func infoFiles(in directory: URL) -> [URL] { AppMCP.serverInfoFiles(in: directory) }
 
@@ -318,34 +385,39 @@ struct SystemThisMacProbe: ThisMacProbe {
     }
 
     /// `ganymede --version` says `ganymede 0.17.0`, and the info file's
-    /// `ganymede_version` is the last word. A success is kept — the app's
-    /// own tool doesn't change while it runs — and a failed read is tried
-    /// again next time, since reading it runs the tool and may fail once
-    /// (#883).
+    /// `ganymede_version` is the last word. A success is kept per canonical
+    /// tool path — the app's own tool doesn't change while it runs — and a
+    /// failed read is tried again next time, since reading it runs the tool
+    /// and may fail once (#883, #1091).
     var bundledVersion: String? {
-        Self.cache.version {
-            guard let tool = CommandLineTool.bundledTool(),
-                  let line = CommandLineTool.version(of: tool.path)
-            else { return nil }
+        guard let tool = bundledTool else { return nil }
+        let key = tool.standardizedFileURL.resolvingSymlinksInPath().path
+        return Self.cache.version(for: key) {
+            guard let line = CommandLineTool.version(of: tool.path) else { return nil }
             return line.split(whereSeparator: \.isWhitespace).last.map(String.init)
         }
     }
 
-    /// The bundled tool's version once it was read: the check runs off the
-    /// main thread and windows read it too (`verifyThisMacNow`), so the
-    /// read is behind a lock. Internal, not private, so the tests can hold
-    /// one and see a kept success and a retried failure.
+    /// The bundled tool's version once it was read, keyed by canonical tool
+    /// path so probes targeting different helper paths (or `nil`) stay isolated:
+    /// the check runs off the main thread and windows read it too
+    /// (`verifyThisMacNow`), so the read is behind a lock. Internal, not
+    /// private, so the tests can hold one and see a kept success and a retried
+    /// failure (#883, #1091).
     final class VersionCache: @unchecked Sendable {
         private let lock = NSLock()
-        private var version: String?
+        private var versions: [String: String] = [:]
 
-        /// The version `read` gives, once; a nil read isn't kept.
-        func version(_ read: () -> String?) -> String? {
+        /// The version `read` gives for `key`, once; a nil read isn't kept.
+        func version(for key: String = "", _ read: () -> String?) -> String? {
             lock.lock()
             defer { lock.unlock() }
-            if let version { return version }
-            version = read()
-            return version
+            if let cached = versions[key] { return cached }
+            if let value = read() {
+                versions[key] = value
+                return value
+            }
+            return nil
         }
     }
 
@@ -355,6 +427,17 @@ struct SystemThisMacProbe: ThisMacProbe {
         // Signal 0 asks without sending one; a process of another user
         // answers EPERM, which is still running.
         kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// The parent PID of `pid` via `proc_pidinfo(PROC_PIDTBSDINFO)` (#1091),
+    /// or nil if the process exited or cannot be queried.
+    func parentPID(of pid: Int32) -> Int32? {
+        guard pid > 0 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard got == size else { return nil }
+        return Int32(bitPattern: info.pbi_ppid)
     }
 
     /// The canonical path of `pid`'s executable (#912): `proc_pidpath` gives

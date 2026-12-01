@@ -668,6 +668,7 @@ targets:
       - path: Sources/Ganymede/BackgroundServer.swift
       - path: Sources/Ganymede/BackgroundServerRouting.swift
       - path: Sources/Ganymede/MenuBar.swift
+      - path: Sources/Ganymede/MenuBarDiscovery.swift
       - path: Sources/Ganymede/KernelProviderClient.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift
       - path: Sources/Ganymede/ThisMacChecks.swift
@@ -807,6 +808,7 @@ targets:
       - path: Sources/Ganymede/BackgroundServer.swift
       - path: Sources/Ganymede/BackgroundServerRouting.swift
       - path: Sources/Ganymede/MenuBar.swift
+      - path: Sources/Ganymede/MenuBarDiscovery.swift
       - path: Sources/Ganymede/KernelProviderClient.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift
       - path: Sources/Ganymede/ThisMacChecks.swift

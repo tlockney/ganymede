@@ -616,6 +616,9 @@ struct ThisMacServer: Equatable, Sendable {
     /// Its `kernel_providers_socket`, when `[kernel_providers] enabled = true`
     /// is set on the background server (#941, tlockney/ganymede#983).
     var kernelProvidersSocket: String? = nil
+    /// Optional server role from `jpserver-<pid>.json` (e.g. `"background"`
+    /// when started with `--role background`, tlockney/ganymede#1059, #1091).
+    var role: String? = nil
 
     /// The port the server listens on: its `url`'s.
     var port: Int? { url.port }

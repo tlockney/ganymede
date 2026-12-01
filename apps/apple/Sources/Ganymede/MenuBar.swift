@@ -1,10 +1,79 @@
 #if os(macOS)
+import Darwin
 import Foundation
 import Observation
 import ServiceManagement
 
-/// One running kernel shown in the Mac menu bar menu (#924, #953).
+/// Identifies in-app `WKWebView` kernels (`cdp-browser`, Pyodide `python`) so
+/// the Mac menu bar excludes them while keeping all OS-process kernels (#1091).
+enum MenuBarKernelFilter {
+    /// The in-app TypeScript kernel's name (matches `AppKernels.inAppKernelName`).
+    static let inAppTypeScriptKernelName = "cdp-browser"
+
+    /// Lowercased display names registered by `AppKernels` over the background
+    /// server's kernel provider socket.
+    static let inAppDisplayNames: Set<String> = [
+        "typescript (cdp-kernel, in app)",
+        "python (pyodide, in app)",
+    ]
+
+    /// Extracts lowercased kernelspec names representing in-app provider kernels
+    /// from a Jupyter `GET /api/kernelspecs` payload:
+    /// - specs with absent or empty `argv` (provider specs registered over
+    ///   `kernel_providers_socket` omit `argv`, whereas OS kernelspecs carry a
+    ///   launch command), OR
+    /// - specs whose `display_name` matches `AppKernels`'s in-app specs.
+    static func inAppSpecNames(from kernelspecsData: Data?) -> Set<String> {
+        guard let kernelspecsData,
+              let root = try? JSONSerialization.jsonObject(with: kernelspecsData) as? [String: Any],
+              let specs = root["kernelspecs"] as? [String: Any]
+        else { return [] }
+
+        var names: Set<String> = []
+        for (key, value) in specs {
+            guard let entry = value as? [String: Any] else { continue }
+            // Remote gateway kernelspecs (`"gateway": true` from `ganymede serve --gateway`
+            // or Jupyter Kernel/Enterprise Gateway) can carry empty `argv`; never classify
+            // them as in-app WKWebView kernels (#1091).
+            if ThisMacVerifier.strictBool(entry["gateway"]) == true { continue }
+            guard let spec = entry["spec"] as? [String: Any] else { continue }
+            let rawName = (entry["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? key
+            let lowered = rawName.lowercased()
+            let argv = spec["argv"] as? [Any]
+            let displayName = (spec["display_name"] as? String)?.lowercased()
+            let hasEmptyArgv = (argv == nil) || (argv?.isEmpty == true)
+            let matchesInAppDisplay = displayName.map { inAppDisplayNames.contains($0) } ?? false
+            if hasEmptyArgv || matchesInAppDisplay {
+                names.insert(lowered)
+            }
+        }
+        return names
+    }
+
+    /// Whether a running kernel should be excluded from the menu bar as an
+    /// in-app kernel:
+    /// 1. Explicit `"provider": true` marker on `KernelModel` (tlockney/ganymede#1059).
+    /// 2. `cdp-browser` unconditionally.
+    /// 3. Any kernelspec name identified as in-app from `/api/kernelspecs`
+    ///    (e.g. Pyodide `python` with empty/absent `argv`), preserving genuine
+    ///    OS kernels whose kernelspec carries a non-empty `argv`.
+    static func isInAppKernel(
+        name: String,
+        isProvider: Bool? = nil,
+        inAppSpecNames: Set<String> = []
+    ) -> Bool {
+        if isProvider == true { return true }
+        let lowered = name.lowercased()
+        if lowered == inAppTypeScriptKernelName { return true }
+        return inAppSpecNames.contains(lowered)
+    }
+}
+
+/// One running kernel shown in the Mac menu bar menu (#924, #953, #1091).
 struct MenuBarKernel: Equatable, Identifiable, Sendable {
+    /// Custom URL scheme for opening notebooks in `Ganymede.app` (`AppURL.scheme`).
+    static let urlScheme = "ganymede"
+
     /// The kernel's id.
     var id: String
     /// The kernelspec name (e.g. `python3`, `cdp-node`).
@@ -12,10 +81,18 @@ struct MenuBarKernel: Equatable, Identifiable, Sendable {
     /// The notebook's display name (without `.ipynb`), or nil for a kernel
     /// with no attached notebook session.
     var notebook: String?
+    /// The raw session path reported by `/api/sessions` (relative to the
+    /// server's `root_dir`), used to build **Open Notebook** links (#1091).
+    var sessionPath: String? = nil
     /// The execution state reported by the server (`idle`, `busy`, `starting`, …).
     var state: String?
     /// The server hosting this kernel, used for Interrupt / Restart / Shut Down (#953).
     var endpoint: ServerEndpoint? = nil
+
+    /// Whether the kernel is actively executing code.
+    var isBusy: Bool {
+        state?.lowercased() == "busy"
+    }
 
     /// Human-readable execution state (`Idle`, `Busy`, `Starting`, …).
     var formattedState: String? {
@@ -23,7 +100,8 @@ struct MenuBarKernel: Equatable, Identifiable, Sendable {
         return state.prefix(1).uppercased() + state.dropFirst().lowercased()
     }
 
-    /// Short title used in error messages (notebook if attached, else kernelspec name).
+    /// Short title used in error messages and confirmation prompts (notebook if
+    /// attached, else kernelspec name).
     var displayTitle: String {
         if let notebook, !notebook.isEmpty { return notebook }
         return name
@@ -37,6 +115,68 @@ struct MenuBarKernel: Equatable, Identifiable, Sendable {
                 return value
             }
             .joined(separator: " · ")
+    }
+
+    /// Builds `ganymede://open?path=<absolutePath>` for launching or focusing
+    /// this kernel's notebook in `Ganymede.app` (#1091). Resolves `sessionPath`
+    /// against `serverRoot` (resolving symlinks through the deepest existing
+    /// ancestor on both paths) and rejects any path or symlink target that
+    /// escapes `serverRoot`.
+    func openNotebookURL(serverRoot: URL, fileManager: FileManager = .default) -> URL? {
+        guard let sessionPath else { return nil }
+        let trimmed = sessionPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let resolvedRoot = Self.resolvedFileURL(serverRoot, fileManager: fileManager)
+        let rawCandidate: URL
+        if trimmed.hasPrefix("/") {
+            rawCandidate = URL(fileURLWithPath: trimmed)
+        } else {
+            rawCandidate = resolvedRoot.appendingPathComponent(trimmed)
+        }
+        let resolvedCandidate = Self.resolvedFileURL(rawCandidate, fileManager: fileManager)
+
+        let rootPath = resolvedRoot.path
+        let candidatePath = resolvedCandidate.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        guard candidatePath != rootPath, candidatePath.hasPrefix(prefix) else {
+            return nil
+        }
+
+        var components = URLComponents()
+        components.scheme = Self.urlScheme
+        components.host = "open"
+        components.queryItems = [URLQueryItem(name: "path", value: candidatePath)]
+        return components.url
+    }
+
+    private static let maxSymlinkHops = 16
+
+    /// Canonicalizes `url` by resolving `.`, `..`, and symlinks through the
+    /// deepest existing ancestor (including dangling symlinks), matching
+    /// `AppURL.resolvedURL(_:)` without importing `DeviceBridge` (#1091).
+    private static func resolvedFileURL(
+        _ url: URL, fileManager: FileManager = .default, linksFollowed: Int = 0
+    ) -> URL {
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        while existing.path != "/", !fileManager.fileExists(atPath: existing.path) {
+            if linksFollowed < maxSymlinkHops,
+               let destination = try? fileManager.destinationOfSymbolicLink(atPath: existing.path)
+            {
+                let target = destination.hasPrefix("/")
+                    ? URL(fileURLWithPath: destination)
+                    : existing.deletingLastPathComponent().appendingPathComponent(destination)
+                var followed = resolvedFileURL(target, fileManager: fileManager, linksFollowed: linksFollowed + 1)
+                for name in missing { followed.appendPathComponent(name) }
+                return followed
+            }
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+        }
+        var resolved = existing.resolvingSymlinksInPath().standardizedFileURL
+        for name in missing { resolved.appendPathComponent(name) }
+        return resolved.standardizedFileURL
     }
 }
 
@@ -85,6 +225,107 @@ enum MenuBarKernelAction: Equatable, Sendable {
         }
         return endpoint.request(path, method: action.httpMethod)
     }
+}
+
+/// Server-level lifecycle actions that prompt when kernels are running (#1091).
+enum MenuBarServerAction: Equatable, Sendable {
+    case stop
+    case restart
+}
+
+/// Pure confirmation-prompt content shown before stopping or restarting a
+/// server that currently has running kernels (#1091).
+struct MenuBarServerConfirmation: Equatable, Sendable {
+    var title: String
+    var message: String
+    var confirmButtonTitle: String
+    var cancelButtonTitle: String = "Cancel"
+
+    /// Maximum kernel titles listed explicitly before summarizing with
+    /// `"and N more"`.
+    static let maxListedKernelNames = 3
+
+    /// Returns a confirmation prompt when `kernels` is non-empty, or `nil`
+    /// when no kernels are running so the action can proceed immediately.
+    static func make(
+        action: MenuBarServerAction,
+        serverTitle: String,
+        kernels: [MenuBarKernel]
+    ) -> MenuBarServerConfirmation? {
+        guard !kernels.isEmpty else { return nil }
+
+        let verb: String
+        let confirmTitle: String
+        switch action {
+        case .stop:
+            verb = "Stop"
+            confirmTitle = "Stop Server"
+        case .restart:
+            verb = "Restart"
+            confirmTitle = "Restart Server"
+        }
+
+        let listed: String
+        let titles = kernels.map(\.displayTitle)
+        if titles.count <= maxListedKernelNames {
+            listed = titles.joined(separator: ", ")
+        } else {
+            let head = titles.prefix(maxListedKernelNames).joined(separator: ", ")
+            let remaining = titles.count - maxListedKernelNames
+            listed = "\(head), and \(remaining) more"
+        }
+
+        let countText = kernels.count == 1
+            ? "1 kernel is running (\(listed))."
+            : "\(kernels.count) kernels are running (\(listed))."
+
+        return MenuBarServerConfirmation(
+            title: "\(verb) \(serverTitle)?",
+            message: "\(countText) Notebooks are saved, but in-memory kernel variables will be lost.",
+            confirmButtonTitle: confirmTitle
+        )
+    }
+}
+
+/// One discovered local Ganymede server instance with its current kernel list
+/// for the **Other Servers** submenu (#1091).
+struct MenuBarServerInstance: Equatable, Identifiable, Sendable {
+    var server: MenuBarDiscoveredServer
+    var kernels: [MenuBarKernel] = []
+    var kernelsError: String? = nil
+    /// Whether this server offers **Stop Server** (`SIGTERM`); true for
+    /// standalone local `ganymede serve` processes.
+    var canStop: Bool = true
+
+    var id: String { server.id }
+
+    var busyKernelCount: Int {
+        kernels.filter(\.isBusy).count
+    }
+
+    func summaryLabel(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String {
+        let base = server.menuTitle(homeDirectory: homeDirectory)
+        guard !kernels.isEmpty else { return base }
+        let suffix = kernels.count == 1 ? "1 kernel" : "\(kernels.count) kernels"
+        return "\(base) · \(suffix)"
+    }
+}
+
+/// Visual status indicator state for the persistent Mac menu bar icon (#1091).
+enum MenuBarIconState: Equatable, Sendable {
+    /// Background (or embedded) server is running and all kernels are idle.
+    case runningIdle
+    /// Background (or embedded) server is running and at least one kernel is busy.
+    case runningBusy
+    /// Background server requires Login Items approval or reported an error.
+    case needsApprovalOrError
+    /// Primary background server is stopped, but at least one other local
+    /// Ganymede server is running.
+    case stoppedWithOtherServers
+    /// No local Ganymede servers are running.
+    case stopped
 }
 
 /// One execution returned by `GET /api/executions` (tlockney/ganymede#1006, #953).
@@ -219,8 +460,9 @@ enum MenuBarExecutionsResult: Equatable, Sendable {
     case loaded([MenuBarExecution])
 }
 
-/// Pure view-model snapshot for the Mac menu bar menu (#924, #953): server
-/// mode, MCP and Tailnet status, running kernels, action errors, and recent
+/// Pure view-model snapshot for the Mac menu bar menu (#924, #953, #1091):
+/// server mode, icon badge state, MCP and Tailnet status, running kernels,
+/// other discovered local Ganymede servers, action errors, and recent
 /// executions, formatted into stable lines for unit testing.
 struct MenuBarSnapshot: Equatable {
     enum ServerMode: Equatable {
@@ -249,6 +491,8 @@ struct MenuBarSnapshot: Equatable {
     /// Recent executions when supported by the server; nil hides the section (404 fallback).
     var executions: [MenuBarExecution]?
     var executionsError: String?
+    /// Other live local Ganymede servers discovered beside the primary server (#1091).
+    var otherServers: [MenuBarServerInstance] = []
 
     /// Builds a snapshot from raw app and LaunchAgent states.
     static func make(
@@ -264,7 +508,8 @@ struct MenuBarSnapshot: Equatable {
         kernelsError: String? = nil,
         actionError: String? = nil,
         executions: [MenuBarExecution]? = nil,
-        executionsError: String? = nil
+        executionsError: String? = nil,
+        otherServers: [MenuBarServerInstance] = []
     ) -> MenuBarSnapshot {
         let serverMode: ServerMode
         if backgroundStatus == .enabled {
@@ -300,8 +545,84 @@ struct MenuBarSnapshot: Equatable {
             kernelsError: kernelsError,
             actionError: actionError,
             executions: executions,
-            executionsError: executionsError
+            executionsError: executionsError,
+            otherServers: otherServers
         )
+    }
+
+    /// Icon status badge state for the menu bar status item (#1091).
+    var iconState: MenuBarIconState {
+        let totalBusy = kernels.filter(\.isBusy).count
+            + otherServers.reduce(0) { $0 + $1.busyKernelCount }
+
+        switch serverMode {
+        case .backgroundNeedsApproval, .failed:
+            return .needsApprovalOrError
+        case .backgroundRunning, .embeddedRunning:
+            return totalBusy > 0 ? .runningBusy : .runningIdle
+        case .backgroundEnabled, .stopped:
+            return otherServers.isEmpty ? .stopped : .stoppedWithOtherServers
+        }
+    }
+
+    /// Accessible label for the status bar button.
+    var accessibilityLabel: String { "Ganymede" }
+
+    /// Concise status summary used for VoiceOver `accessibilityValue` and the
+    /// status-item tooltip suffix (#1091).
+    var accessibilityValue: String {
+        let primaryBusy = kernels.filter(\.isBusy).count
+        let otherBusy = otherServers.reduce(0) { $0 + $1.busyKernelCount }
+
+        switch serverMode {
+        case .backgroundRunning:
+            return Self.runningSummary(
+                prefix: "Background server running",
+                kernelCount: kernels.count,
+                primaryBusyCount: primaryBusy,
+                otherServerCount: otherServers.count,
+                otherBusyCount: otherBusy
+            )
+        case .embeddedRunning:
+            return Self.runningSummary(
+                prefix: "Embedded server running",
+                kernelCount: kernels.count,
+                primaryBusyCount: primaryBusy,
+                otherServerCount: otherServers.count,
+                otherBusyCount: otherBusy
+            )
+        case .backgroundNeedsApproval:
+            return "Background server needs approval in System Settings › Login Items"
+        case .failed(let message):
+            return "Server error: \(message)"
+        case .backgroundEnabled:
+            if otherServers.isEmpty {
+                return "Background server starting"
+            }
+            return Self.stoppedWithOthersSummary(
+                prefix: "Background server starting",
+                otherServerCount: otherServers.count,
+                busyCount: otherBusy
+            )
+        case .stopped:
+            if otherServers.isEmpty {
+                return "Server stopped"
+            }
+            return Self.stoppedWithOthersSummary(
+                prefix: "Background server stopped",
+                otherServerCount: otherServers.count,
+                busyCount: otherBusy
+            )
+        }
+    }
+
+    /// Tooltip displayed when hovering over the Mac menu bar icon (#1091).
+    var statusTooltip: String {
+        "Ganymede — \(accessibilityValue)"
+    }
+
+    var otherServersHeader: String {
+        "Other Servers (\(otherServers.count))"
     }
 
     var serverLine: String {
@@ -365,11 +686,21 @@ struct MenuBarSnapshot: Equatable {
     }
 
     /// Parses Jupyter `/api/sessions` and optional `/api/kernels` JSON bodies
-    /// into a sorted, deduplicated list of running kernels.
+    /// into a sorted, deduplicated list of running kernels, excluding in-app
+    /// provider kernels (`cdp-browser`, Pyodide `python`, or `"provider": true`)
+    /// unless `includeInAppKernels` is true (#924, #1091).
     static func parseKernels(
-        sessionsData: Data?, kernelsData: Data? = nil, endpoint: ServerEndpoint? = nil
+        sessionsData: Data?,
+        kernelsData: Data? = nil,
+        kernelspecsData: Data? = nil,
+        endpoint: ServerEndpoint? = nil,
+        includeInAppKernels: Bool = false
     ) -> [MenuBarKernel] {
+        let inAppSpecs = includeInAppKernels
+            ? Set<String>()
+            : MenuBarKernelFilter.inAppSpecNames(from: kernelspecsData)
         var byID: [String: MenuBarKernel] = [:]
+        var excludedIDs: Set<String> = []
 
         if let sessionsData,
            let sessions = try? JSONSerialization.jsonObject(with: sessionsData) as? [[String: Any]] {
@@ -378,12 +709,27 @@ struct MenuBarSnapshot: Equatable {
                       let id = kernel["id"] as? String, !id.isEmpty,
                       let name = kernel["name"] as? String, !name.isEmpty
                 else { continue }
-                let rawPath = (session["path"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let isProvider = ThisMacVerifier.strictBool(kernel["provider"])
+                if !includeInAppKernels,
+                   MenuBarKernelFilter.isInAppKernel(
+                       name: name, isProvider: isProvider, inAppSpecNames: inAppSpecs
+                   )
+                {
+                    excludedIDs.insert(id)
+                    continue
+                }
+                let rawSessionPath = (session["path"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let rawPath = rawSessionPath
                     ?? (session["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 let notebook = rawPath.map(Self.notebookTitle(from:))
                 let state = (kernel["execution_state"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 byID[id] = MenuBarKernel(
-                    id: id, name: name, notebook: notebook, state: state, endpoint: endpoint
+                    id: id,
+                    name: name,
+                    notebook: notebook,
+                    sessionPath: rawSessionPath,
+                    state: state,
+                    endpoint: endpoint
                 )
             }
         }
@@ -393,11 +739,25 @@ struct MenuBarSnapshot: Equatable {
             for kernel in kernels {
                 guard let id = kernel["id"] as? String, !id.isEmpty,
                       byID[id] == nil,
+                      !excludedIDs.contains(id),
                       let name = kernel["name"] as? String, !name.isEmpty
                 else { continue }
+                let isProvider = ThisMacVerifier.strictBool(kernel["provider"])
+                if !includeInAppKernels,
+                   MenuBarKernelFilter.isInAppKernel(
+                       name: name, isProvider: isProvider, inAppSpecNames: inAppSpecs
+                   )
+                {
+                    continue
+                }
                 let state = (kernel["execution_state"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 byID[id] = MenuBarKernel(
-                    id: id, name: name, notebook: nil, state: state, endpoint: endpoint
+                    id: id,
+                    name: name,
+                    notebook: nil,
+                    sessionPath: nil,
+                    state: state,
+                    endpoint: endpoint
                 )
             }
         }
@@ -414,10 +774,50 @@ struct MenuBarSnapshot: Equatable {
         let name = path.split(separator: "/").last.map(String.init) ?? path
         return name.hasSuffix(".ipynb") ? String(name.dropLast(6)) : name
     }
+
+    private static func runningSummary(
+        prefix: String,
+        kernelCount: Int,
+        primaryBusyCount: Int,
+        otherServerCount: Int,
+        otherBusyCount: Int
+    ) -> String {
+        var parts = [prefix]
+        if kernelCount > 0 {
+            let kernelText = kernelCount == 1 ? "1 kernel" : "\(kernelCount) kernels"
+            if primaryBusyCount > 0 {
+                parts.append("\(kernelText) (\(primaryBusyCount) busy)")
+            } else {
+                parts.append(kernelText)
+            }
+        }
+        if otherServerCount > 0 {
+            let otherText = otherServerCount == 1 ? "1 other server" : "\(otherServerCount) other servers"
+            if otherBusyCount > 0 {
+                parts.append("\(otherText) (\(otherBusyCount) busy)")
+            } else {
+                parts.append(otherText)
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func stoppedWithOthersSummary(
+        prefix: String,
+        otherServerCount: Int,
+        busyCount: Int
+    ) -> String {
+        let otherText = otherServerCount == 1 ? "1 other server" : "\(otherServerCount) other servers"
+        if busyCount > 0 {
+            return "\(prefix) · \(otherText) (\(busyCount) busy)"
+        }
+        return "\(prefix) · \(otherText)"
+    }
 }
 
 /// Fetches running kernels and recent executions, runs kernel control actions,
-/// and tracks background LaunchAgent status for the Mac menu bar extra (#924, #953).
+/// stops other local Ganymede servers, and tracks background LaunchAgent status
+/// for the Mac menu bar (#924, #953, #1091).
 @MainActor
 @Observable
 final class MenuBarController {
@@ -425,6 +825,8 @@ final class MenuBarController {
     typealias ExecutionFetcher = @Sendable ([ServerEndpoint]) async throws -> MenuBarExecutionsResult
     typealias ActionPerformer = @Sendable (URLRequest) async throws -> Void
     typealias HTTPTransport = @Sendable (URLRequest) async throws -> (Data, Int)
+    typealias SignalPerformer = @Sendable (Int32) throws -> Void
+    typealias SocketVerifier = @Sendable (Int32, Int, String) -> Bool
 
     struct HTTPFailure: LocalizedError, Equatable {
         let statusCode: Int
@@ -438,7 +840,12 @@ final class MenuBarController {
         }
     }
 
-    static let defaultExecutionsLimit = 10
+    struct SignalFailure: LocalizedError, Equatable {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    nonisolated static let defaultExecutionsLimit = 10
 
     private(set) var backgroundStatus: SMAppService.Status
     private(set) var kernels: [MenuBarKernel] = []
@@ -446,28 +853,40 @@ final class MenuBarController {
     private(set) var actionError: String?
     private(set) var executions: [MenuBarExecution]?
     private(set) var executionsError: String?
+    private(set) var primaryServer: MenuBarDiscoveredServer?
+    private(set) var otherServers: [MenuBarServerInstance] = []
 
     @ObservationIgnored private let service: any BackgroundServerService
     @ObservationIgnored private let fetchKernels: KernelFetcher
     @ObservationIgnored private let fetchExecutions: ExecutionFetcher
     @ObservationIgnored private let performAction: ActionPerformer
+    @ObservationIgnored private let sendSignal: SignalPerformer
+    @ObservationIgnored private let verifyListening: SocketVerifier
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var endpointsProvider: () -> [ServerEndpoint] = { [] }
 
     init(
         service: any BackgroundServerService = DisabledBackgroundServerService.defaultService(),
-        fetchKernels: @escaping KernelFetcher = MenuBarController.loadKernels(from:),
+        fetchKernels: @escaping KernelFetcher = { endpoints in
+            try await MenuBarController.loadKernels(from: endpoints)
+        },
         fetchExecutions: @escaping ExecutionFetcher = { endpoints in
             try await MenuBarController.loadExecutions(
                 from: endpoints, limit: MenuBarController.defaultExecutionsLimit
             )
         },
-        performAction: @escaping ActionPerformer = MenuBarController.sendAction(_:)
+        performAction: @escaping ActionPerformer = { try await MenuBarController.sendAction($0) },
+        sendSignal: @escaping SignalPerformer = { try MenuBarController.terminateProcess($0) },
+        verifyListening: @escaping SocketVerifier = { pid, port, host in
+            SystemThisMacProbe(bundledTool: nil).isListening(pid: pid, port: port, host: host)
+        }
     ) {
         self.service = service
         self.fetchKernels = fetchKernels
         self.fetchExecutions = fetchExecutions
         self.performAction = performAction
+        self.sendSignal = sendSignal
+        self.verifyListening = verifyListening
         backgroundStatus = service.status
     }
 
@@ -535,6 +954,49 @@ final class MenuBarController {
         }
     }
 
+    /// Refreshes primary background server kernels/executions and each
+    /// discovered **Other Server**'s kernel list independently so a failure on
+    /// one server never hides kernels on another (#1091).
+    func refresh(discovery: MenuBarDiscoveryResult) async {
+        backgroundStatus = service.status
+        primaryServer = discovery.primaryBackground
+
+        if let primary = discovery.primaryBackground {
+            await refresh(endpoints: [primary.endpoint])
+        } else {
+            kernels = []
+            kernelsError = nil
+            executions = nil
+            executionsError = nil
+        }
+
+        var refreshedOthers: [MenuBarServerInstance] = []
+        refreshedOthers.reserveCapacity(discovery.otherServers.count)
+        for server in discovery.otherServers {
+            if Task.isCancelled { return }
+            do {
+                let serverKernels = try await fetchKernels([server.endpoint])
+                if Task.isCancelled { return }
+                refreshedOthers.append(MenuBarServerInstance(
+                    server: server,
+                    kernels: serverKernels,
+                    kernelsError: nil,
+                    canStop: true
+                ))
+            } catch {
+                if Task.isCancelled { return }
+                refreshedOthers.append(MenuBarServerInstance(
+                    server: server,
+                    kernels: [],
+                    kernelsError: error.localizedDescription,
+                    canStop: true
+                ))
+            }
+        }
+        guard !Task.isCancelled else { return }
+        otherServers = refreshedOthers
+    }
+
     /// Refreshes using the configured endpoint provider.
     func refreshNow() {
         Task { [weak self] in
@@ -543,23 +1005,97 @@ final class MenuBarController {
         }
     }
 
-    /// Sends Interrupt, Restart, or Shut Down for `kernel`, refreshes state
-    /// immediately on success, and surfaces any error in `actionError` without
-    /// dropping it (#953).
+    /// Sends Interrupt, Restart, or Shut Down for `kernel`, refreshes the
+    /// owning server's state immediately on success (updating the matching
+    /// **Other Server** entry without overwriting primary state when acting on
+    /// an Other Server kernel), and surfaces any error in `actionError` without
+    /// dropping it (#953, #1091).
     func perform(_ action: MenuBarKernelAction, on kernel: MenuBarKernel) async {
-        guard let endpoint = kernel.endpoint ?? endpointsProvider().first else {
+        let fallbackEndpoint = endpointsProvider().first ?? primaryServer?.endpoint
+        guard let endpoint = kernel.endpoint ?? fallbackEndpoint else {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): no active server."
             return
         }
+        // Capture whether this action targeted an Other Server before awaiting
+        // `performAction` so a concurrent discovery poll removing that server
+        // cannot cause the post-action refresh to clobber primary state.
+        let targetOtherID = otherServers.first(where: { $0.server.endpoint == endpoint })?.id
         do {
             let request = try MenuBarKernelAction.request(
                 for: action, kernelID: kernel.id, on: endpoint
             )
             try await performAction(request)
             actionError = nil
-            await refresh(endpoints: endpointsProvider().isEmpty ? [endpoint] : endpointsProvider())
+            await refreshAfterKernelAction(for: endpoint, targetOtherID: targetOtherID)
         } catch {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): \(error.localizedDescription)"
+        }
+    }
+
+    private func refreshAfterKernelAction(for endpoint: ServerEndpoint, targetOtherID: String?) async {
+        if let targetOtherID {
+            guard otherServers.contains(where: { $0.id == targetOtherID }) else { return }
+            do {
+                let updatedKernels = try await fetchKernels([endpoint])
+                guard !Task.isCancelled else { return }
+                if let currentIndex = otherServers.firstIndex(where: { $0.id == targetOtherID }) {
+                    otherServers[currentIndex].kernels = updatedKernels
+                    otherServers[currentIndex].kernelsError = nil
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if let currentIndex = otherServers.firstIndex(where: { $0.id == targetOtherID }) {
+                    otherServers[currentIndex].kernels = []
+                    otherServers[currentIndex].kernelsError = error.localizedDescription
+                }
+            }
+            return
+        }
+
+        let configured = endpointsProvider()
+        if !configured.isEmpty {
+            await refresh(endpoints: configured)
+        } else if let primary = primaryServer {
+            await refresh(endpoints: [primary.endpoint])
+        } else {
+            await refresh(endpoints: [endpoint])
+        }
+    }
+
+    /// Sends `SIGTERM` to a standalone local Ganymede server process (used for
+    /// **Stop Server** on **Other Servers** after confirmation when kernels are
+    /// running, #1091). Refuses `.primaryBackground` (which must be stopped via
+    /// `SMAppService` so `launchd` does not respawn it) and re-verifies that
+    /// `server.pid` still owns the expected loopback listening socket right
+    /// before signaling so a recycled PID can never be signaled.
+    func stopServer(
+        _ server: MenuBarDiscoveredServer,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) async {
+        let title = server.menuTitle(homeDirectory: homeDirectory)
+        guard server.kind != .primaryBackground else {
+            actionError = "Couldn’t stop \(title): stop the background server via LaunchAgent controls."
+            return
+        }
+        guard server.pid > 0,
+              let port = server.port,
+              let host = server.url.host,
+              ThisMacServer.isTrustedAddress(host)
+        else {
+            actionError = "Couldn’t stop \(title): invalid server target."
+            return
+        }
+        // Re-verify right before signaling in case the server exited while the
+        // confirmation dialog was open and its PID was recycled.
+        guard verifyListening(server.pid, port, host) else {
+            actionError = nil
+            return
+        }
+        do {
+            try sendSignal(server.pid)
+            actionError = nil
+        } catch {
+            actionError = "Couldn’t stop \(title): \(error.localizedDescription)"
         }
     }
 
@@ -571,7 +1107,8 @@ final class MenuBarController {
         mcpMode: MCPMode,
         tailnetShare: Bool,
         tailnetURL: URL?,
-        tailnetError: String?
+        tailnetError: String?,
+        otherServers: [MenuBarServerInstance]? = nil
     ) -> MenuBarSnapshot {
         MenuBarSnapshot.make(
             backgroundStatus: backgroundStatus,
@@ -586,23 +1123,32 @@ final class MenuBarController {
             kernelsError: kernelsError,
             actionError: actionError,
             executions: executions,
-            executionsError: executionsError
+            executionsError: executionsError,
+            otherServers: otherServers ?? self.otherServers
         )
     }
 
-    /// Queries `/api/sessions` and `/api/kernels` across all active local
-    /// servers, deduplicating by kernel id.
-    static func loadKernels(from endpoints: [ServerEndpoint]) async throws -> [MenuBarKernel] {
+    /// Queries `/api/sessions`, `/api/kernels`, and optional `/api/kernelspecs`
+    /// across all active local servers, filtering in-app provider kernels and
+    /// deduplicating by kernel id (#924, #1091).
+    nonisolated static func loadKernels(
+        from endpoints: [ServerEndpoint],
+        transport: HTTPTransport = { try await MenuBarController.performHTTP($0) }
+    ) async throws -> [MenuBarKernel] {
         var combined: [String: MenuBarKernel] = [:]
         var lastError: Error?
         var succeeded = 0
 
         for endpoint in endpoints {
             do {
-                let sessionsData = try await fetchData(endpoint.request("api/sessions"))
-                let kernelsData = try? await fetchData(endpoint.request("api/kernels"))
+                let sessionsData = try await fetchData(endpoint.request("api/sessions"), transport: transport)
+                let kernelsData = try? await fetchData(endpoint.request("api/kernels"), transport: transport)
+                let kernelspecsData = try? await fetchData(endpoint.request("api/kernelspecs"), transport: transport)
                 let parsed = MenuBarSnapshot.parseKernels(
-                    sessionsData: sessionsData, kernelsData: kernelsData, endpoint: endpoint
+                    sessionsData: sessionsData,
+                    kernelsData: kernelsData,
+                    kernelspecsData: kernelspecsData,
+                    endpoint: endpoint
                 )
                 for kernel in parsed where combined[kernel.id] == nil {
                     combined[kernel.id] = kernel
@@ -626,10 +1172,10 @@ final class MenuBarController {
 
     /// Queries `GET /api/executions?limit=<limit>` across active servers (#953).
     /// Returns `.unsupported` when servers return HTTP 404 (predating #1006).
-    static func loadExecutions(
+    nonisolated static func loadExecutions(
         from endpoints: [ServerEndpoint],
         limit: Int = defaultExecutionsLimit,
-        transport: HTTPTransport = MenuBarController.performHTTP(_:)
+        transport: HTTPTransport = { try await MenuBarController.performHTTP($0) }
     ) async throws -> MenuBarExecutionsResult {
         var combined: [String: MenuBarExecution] = [:]
         var lastError: Error?
@@ -677,7 +1223,7 @@ final class MenuBarController {
 
     /// Sends a kernel control HTTP request (`interrupt`, `restart`, `shutDown`),
     /// throwing `HTTPFailure` on non-2xx responses.
-    static func sendAction(_ request: URLRequest) async throws {
+    nonisolated static func sendAction(_ request: URLRequest) async throws {
         var request = request
         request.timeoutInterval = 5
         let (data, status) = try await performHTTP(request)
@@ -686,7 +1232,20 @@ final class MenuBarController {
         }
     }
 
-    private static func performHTTP(_ request: URLRequest) async throws -> (Data, Int) {
+    /// Sends `SIGTERM` to a verified local server process (#1091). Treats
+    /// `ESRCH` (already exited) as success; throws `SignalFailure` otherwise.
+    nonisolated static func terminateProcess(_ pid: Int32) throws {
+        guard pid > 0 else {
+            throw SignalFailure(message: "Invalid process identifier.")
+        }
+        if Darwin.kill(pid, SIGTERM) != 0 {
+            let code = errno
+            if code == ESRCH { return }
+            throw SignalFailure(message: String(cString: strerror(code)))
+        }
+    }
+
+    private nonisolated static func performHTTP(_ request: URLRequest) async throws -> (Data, Int) {
         var request = request
         if request.timeoutInterval <= 0 || request.timeoutInterval == 60 {
             request.timeoutInterval = 3
@@ -698,15 +1257,18 @@ final class MenuBarController {
         return (data, http.statusCode)
     }
 
-    private static func fetchData(_ request: URLRequest) async throws -> Data {
-        let (data, status) = try await performHTTP(request)
+    private nonisolated static func fetchData(
+        _ request: URLRequest,
+        transport: HTTPTransport = { try await MenuBarController.performHTTP($0) }
+    ) async throws -> Data {
+        let (data, status) = try await transport(request)
         guard (200..<300).contains(status) else {
             throw HTTPFailure(statusCode: status, message: errorMessage(in: data))
         }
         return data
     }
 
-    private static func errorMessage(in data: Data) -> String? {
+    private nonisolated static func errorMessage(in data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let message = object["message"] as? String, !message.isEmpty
         else { return nil }
