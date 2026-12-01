@@ -93,7 +93,10 @@ Edit.
    credentials, even with outputs left out: they reach the notebook
    while the cell runs.
 9. After a result, a short Markdown finding: what it shows, in a
-   sentence or two, with the number that matters.
+   sentence or two, with the number that matters. Escape literal
+   currency `$` signs as `\$` in Markdown cells (e.g. `\$16.11M`), since
+   upstream JupyterLab and VS Code pair unescaped `$` signs as inline
+   LaTeX math—even across adjacent list items.
 
 ## Steps outside the kernel
 

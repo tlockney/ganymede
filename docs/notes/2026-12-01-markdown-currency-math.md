@@ -1,0 +1,8 @@
+## 2026-12-01, HTML publisher currency dollar guard and journal skill note (#1060)
+
+Hardened `ganymede-nbformat`'s HTML publisher against currency `$` collisions and documented `\$` escaping in the `ganymede-journal` plugin:
+
+- In [`crates/ganymede-nbformat/src/html.rs`](../../crates/ganymede-nbformat/src/html.rs), added `escape_currency_math` and `has_top_level_dollar` ahead of `Page::markdown`'s `pulldown_cmark` pass (`Options::ENABLE_MATH`). Using `pulldown_cmark`'s own offset iterator ensures fenced and indented code blocks, inline code spans, HTML, and links are never touched; any `Event::InlineMath` whose closing `$` is immediately followed by an ASCII digit (e.g. `($0 and $78,990), Inspire ($1.20M)`) or whose body contains an unescaped `$` at brace depth 0 (e.g. `$10 when $x + 1$`) has its offending `$` escaped and re-parsed so Markdown syntax and real inline math in the rescued prose render normally. Added unit coverage in `html::tests::currency_dollars_are_not_misparsed_as_inline_math`.
+- Updated [`plugins/ganymede-journal/skills/journal/SKILL.md`](../../plugins/ganymede-journal/skills/journal/SKILL.md) and [`plugins/ganymede-journal/agents/journal-reviewer.md`](../../plugins/ganymede-journal/agents/journal-reviewer.md) to remind agents and reviewers to escape literal currency `$` signs as `\$` in Markdown cells so journals also render cleanly in upstream JupyterLab and VS Code.
+
+Verified with `cargo fmt -p ganymede-nbformat -- --check`, `cargo clippy -p ganymede-nbformat --all-targets -- -D warnings`, `cargo test -p ganymede-nbformat`, and `node --test plugins/ganymede-journal/hooks/journal.test.mjs`.

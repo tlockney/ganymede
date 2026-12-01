@@ -556,13 +556,14 @@ impl<'a> Page<'a> {
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_MATH;
+        let source = escape_currency_math(source, options);
         let mut events: Vec<Event> = Vec::new();
         // For each open image: whether it was turned into a link.
         let mut images: Vec<bool> = Vec::new();
         let mut heading: Option<(usize, String)> = None;
         // An open code block: its fence's language and its text so far.
         let mut block: Option<(String, String)> = None;
-        for event in Parser::new_ext(source, options) {
+        for event in Parser::new_ext(&source, options) {
             match (&mut block, &event) {
                 (None, Event::Start(Tag::CodeBlock(kind))) => {
                     let lang = match kind {
@@ -921,6 +922,77 @@ impl<'a> Page<'a> {
         pulldown_cmark::html::push_html(&mut html, events);
         html
     }
+}
+
+/// Escape single-`$` currency collisions that `pulldown_cmark`'s `ENABLE_MATH`
+/// misparses as `Event::InlineMath`:
+/// - a closing `$` immediately followed by an ASCII digit (Pandoc's
+///   `tex_math_dollars` rule, e.g. `($0 ... ($1.20M)`),
+/// - an inline-math body containing an unescaped `$` at brace depth 0
+///   (e.g. `$10 when $x$`).
+///
+/// Locating candidates through `pulldown_cmark` itself ensures fenced and
+/// indented code blocks, inline code spans, HTML, and links are left alone.
+fn escape_currency_math(source: &str, options: Options) -> Cow<'_, str> {
+    if !source.contains('$') {
+        return Cow::Borrowed(source);
+    }
+    let mut current: Cow<'_, str> = Cow::Borrowed(source);
+    let max_passes = source.bytes().filter(|&b| b == b'$').count().min(64);
+    for _ in 0..max_passes {
+        let mut to_escape: Vec<usize> = Vec::new();
+        {
+            let bytes = current.as_bytes();
+            for (event, range) in Parser::new_ext(&current, options).into_offset_iter() {
+                if let Event::InlineMath(ref m) = event {
+                    let close_before_digit = bytes.get(range.end).is_some_and(u8::is_ascii_digit);
+                    if close_before_digit
+                        && range.end > range.start
+                        && bytes.get(range.end - 1) == Some(&b'$')
+                    {
+                        to_escape.push(range.end - 1);
+                    } else if has_top_level_dollar(m) && bytes.get(range.start) == Some(&b'$') {
+                        to_escape.push(range.start);
+                    }
+                }
+            }
+        }
+        if to_escape.is_empty() {
+            break;
+        }
+        to_escape.sort_unstable();
+        to_escape.dedup();
+        let mut next = String::with_capacity(current.len() + to_escape.len());
+        let mut last = 0;
+        for pos in to_escape {
+            next.push_str(&current[last..pos]);
+            next.push('\\');
+            last = pos;
+        }
+        next.push_str(&current[last..]);
+        current = Cow::Owned(next);
+    }
+    current
+}
+
+fn has_top_level_dollar(tex: &str) -> bool {
+    let bytes = tex.as_bytes();
+    let mut braces: usize = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                i += 2;
+                continue;
+            }
+            b'{' => braces += 1,
+            b'}' => braces = braces.saturating_sub(1),
+            b'$' if braces == 0 => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 /// The cell's `metadata.ganymede.agent`, set on cells an agent wrote.
@@ -1958,5 +2030,53 @@ mod tests {
         let page = html(&n, &HtmlOptions::default());
         assert!(page.contains("<h2 id=\"s-part\">Part</h2>"));
         assert!(page.contains("<h2 id=\"s-part-2\">Part</h2>"));
+    }
+
+    #[test]
+    fn currency_dollars_are_not_misparsed_as_inline_math() {
+        let src = [
+            "1. **Funnel:** 293 customers billing $16.11M a year.",
+            "2. **Deals:** 22 open opportunities ($182,747) at 13 customers.",
+            "3. **Rankings:** urgency ignores deal size ($0 and $78,990 both get 35), Inspire ($1.20M) is #32.",
+            "",
+            "- **A's flaw:** bills $1,688 a year.",
+            "- **B's flaw:** $0 (Horizon) or $78,990. Inspire Communities ($1.20M) sits at B #32.",
+            "",
+            "It costs **$10** (was $20) when $x + 1$ is large, or $\\text{if $x > 0$}$ and $\\$5 + \\$10$.",
+            "",
+            "    const literal = \"($0 and ($1.20M))\";",
+            "",
+            "```sh",
+            "echo ($0 and ($1.20M))",
+            "```",
+        ]
+        .join("\n");
+        let n = nb(json!([{"cell_type": "markdown", "metadata": {}, "source": src}]));
+        let page = html(&n, &HtmlOptions::default());
+        assert!(
+            page.contains("($0 and $78,990 both get 35), Inspire ($1.20M) is #32."),
+            "{page}"
+        );
+        assert!(
+            page.contains("$0 (Horizon) or $78,990. Inspire Communities ($1.20M) sits at B #32."),
+            "{page}"
+        );
+        assert!(
+            page.contains("<strong>$10</strong> (was $20) when <code>x + 1</code>"),
+            "{page}"
+        );
+        assert!(
+            page.contains("<code>\\text{if $x &gt; 0$}</code>"),
+            "{page}"
+        );
+        assert!(page.contains("<code>\\$5 + \\$10</code>"), "{page}");
+        assert!(
+            page.contains("const literal = &quot;($0 and ($1.20M))&quot;;"),
+            "{page}"
+        );
+        assert!(
+            !page.contains("\\$1.20M"),
+            "code blocks must stay unescaped: {page}"
+        );
     }
 }
