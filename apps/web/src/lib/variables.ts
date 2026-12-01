@@ -100,12 +100,13 @@ export type ValueTone =
   'string' | 'number' | 'boolean' | 'null' | 'function' | 'container' | 'plain';
 
 /**
- * The Variables view (#242, #1085): what the cells defined, read with the
- * Jupyter debugger protocol's `inspectVariables` and, for an object's
- * members, `variables`. cdp-kernel (src/debugger.ts) and ipykernel answer
- * both without a debug session running. A kernel whose `kernel_info_reply`
- * sets neither `debugger: true` nor `supported_features: ["debugger"]`
- * can't list them.
+ * The Variables view (#242, #1085, #1119): what the cells defined, read with
+ * the Jupyter debugger protocol's `inspectVariables` and, for an object's
+ * members, `variables`. cdp-kernel, ipykernel, and the in-app Pyodide kernel
+ * answer both without a debug session running. A kernel whose
+ * `kernel_info_reply` sets neither `debugger: true` nor
+ * `supported_features: ["debugger"]` or `["variable_inspector"]` can't list
+ * them.
  */
 export type Variable = {
   name: string;
@@ -203,12 +204,14 @@ async function debugRequest(
   return content.body ?? {};
 }
 
-/** Whether the kernel says it speaks the debugger protocol. */
+/** Whether the kernel advertises variable inspection (full debugger or read-only `variable_inspector`). */
 export async function canListVariables(kernel: DebugKernel): Promise<boolean> {
   const info = (await kernel.info) as { debugger?: boolean; supported_features?: unknown };
   return (
     info.debugger === true ||
-    (Array.isArray(info.supported_features) && info.supported_features.includes('debugger'))
+    (Array.isArray(info.supported_features) &&
+      (info.supported_features.includes('debugger') ||
+        info.supported_features.includes('variable_inspector')))
   );
 }
 
@@ -362,7 +365,7 @@ export function variableBadge(
     (v.variablesReference > 0 &&
       kind !== 'function' &&
       kind !== 'map-entry' &&
-      lowerType !== 'function')
+      !isFunctionVariable(v))
   ) {
     if (formatted !== undefined) return `{${formatted}}`;
     if (v.type && lowerType !== 'object') return v.type;
@@ -385,7 +388,7 @@ export function valueTone(
   if (t === 'boolean' || t === 'bool') return 'boolean';
   if (t === 'null' || t === 'undefined' || t === 'nonetype' || t === 'empty' || t === 'getter')
     return 'null';
-  if (t === 'function') return 'function';
+  if (isFunctionVariable(v)) return 'function';
   if (v.variablesReference > 0) return 'container';
   return 'plain';
 }
@@ -444,9 +447,19 @@ export function pageRangeLabel(page: {
   return `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${total}${suffix}${filteredSuffix}`;
 }
 
+const FUNCTION_TYPE_NAMES = new Set([
+  'function',
+  'asyncfunction',
+  'generatorfunction',
+  'asyncgeneratorfunction',
+  'builtin_function_or_method',
+  'method',
+]);
+
 /** True when `v` represents a callable function (hidden at top level behind the `ƒ` toggle). Pure. */
 export function isFunctionVariable(v: Pick<Variable, 'type' | 'collectionKind'>): boolean {
-  return v.collectionKind === 'function' || v.type.toLowerCase() === 'function';
+  if (v.collectionKind) return v.collectionKind === 'function';
+  return FUNCTION_TYPE_NAMES.has(v.type.toLowerCase());
 }
 
 const compareText = (a: string, b: string) =>

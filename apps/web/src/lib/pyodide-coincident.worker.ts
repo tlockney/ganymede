@@ -23,12 +23,13 @@
 import { PyodideCoincidentKernel } from '@jupyterlite/pyodide-kernel/lib/coincident.worker';
 import type { IPyodideWorkerKernel } from '@jupyterlite/pyodide-kernel/lib/tokens';
 import { decodeCoincidentMessage, encodeCoincidentBuffers } from './coincident-buffers';
+import { attachPyodideInspector, type PyodideInspectorRuntime } from './pyodide-inspector';
 
 export interface InterruptibleWorkerOptions extends IPyodideWorkerKernel.IOptions {
   interruptBuffer?: Int32Array;
 }
 
-interface PyodideWorkerApi {
+interface PyodideWorkerApi extends PyodideInspectorRuntime {
   setInterruptBuffer?(buffer: Int32Array | undefined): void;
   checkInterrupt?(): void;
   toPy?(value: unknown, options?: unknown): unknown;
@@ -50,6 +51,10 @@ const proto = PyodideCoincidentKernel.prototype as unknown as {
     buffers: unknown,
   ): Promise<void>;
 };
+
+// Install the variable inspector hook first so `_ganymede_inspector` loads in
+// `initGlobals` before `setInterruptBuffer` arms SIGINT (#1119).
+attachPyodideInspector(proto);
 
 const baseInitGlobals = proto.initGlobals;
 proto.initGlobals = async function (this: PatchedKernelHost, options: InterruptibleWorkerOptions) {

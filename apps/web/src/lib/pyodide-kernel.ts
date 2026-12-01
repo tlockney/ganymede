@@ -1,4 +1,4 @@
-import type { Contents, KernelMessage } from '@jupyterlab/services';
+import { KernelMessage, type Contents } from '@jupyterlab/services';
 import type { IKernel } from '@jupyterlite/services';
 // Import the kernel module directly rather than the package barrel (`lib/index.js`),
 // which re-exports `comlink.worker.js` and `coincident.worker.js` and would
@@ -7,8 +7,17 @@ import { PyodideKernel } from '@jupyterlite/pyodide-kernel/lib/kernel';
 import type { IPyodideWorkerKernel } from '@jupyterlite/pyodide-kernel/lib/tokens';
 import assets from 'virtual:pyodide-assets';
 import { decodeCoincidentMessage, encodeCoincidentMessage } from './coincident-buffers';
+import {
+  PYODIDE_DEBUG_INFO,
+  PYODIDE_DEBUG_REPLY_KEY,
+  PYODIDE_DEBUG_REQUEST_KEY,
+  type PyodideDebugReply,
+  type PyodideDebugReplyEnvelope,
+  type PyodideDebugRequestEnvelope,
+} from './pyodide-inspector';
 import { PYODIDE_INSTALL_PACKAGES_LABEL } from './pyodide-settings';
 import coincidentWorkerUrl from './pyodide-coincident.worker?worker&url';
+import comlinkWorkerUrl from './pyodide-comlink.worker?worker&url';
 
 export const PYODIDE_KERNEL_NAME = 'python';
 /** POSIX SIGINT written into Pyodide's interrupt buffer to raise `KeyboardInterrupt`. */
@@ -547,6 +556,7 @@ export class GanymedePyodideKernel extends PyodideKernel {
   // Populated during `super(options)` via `initRemote()`; `declare` prevents
   // ES2022 class-field initialization from overwriting it after `super()`.
   declare private _remote: IPyodideWorkerKernel;
+  private _send: (msg: KernelMessage.IMessage) => void;
   private _rejectOnDispose?: () => void;
   private _policyReady: Promise<void>;
   private _interruptBuffer: Int32Array | undefined;
@@ -554,6 +564,19 @@ export class GanymedePyodideKernel extends PyodideKernel {
   private _startupComplete = false;
   private _pendingStdin?: (value: string | undefined) => void;
   private _onWaitingForReady?: () => void;
+  private _debugSeq = 0;
+  private _debugReqId = 0;
+  private _pendingDebug = new Map<number, (reply: PyodideDebugReply) => void>();
+
+  private readonly _onWorkerDebugMessage = (ev: MessageEvent): void => {
+    const data = ev?.data as Partial<PyodideDebugReplyEnvelope> | null | undefined;
+    const reply = data?.[PYODIDE_DEBUG_REPLY_KEY];
+    if (!reply || typeof reply !== 'object' || typeof reply.id !== 'number') return;
+    const resolve = this._pendingDebug.get(reply.id);
+    if (!resolve) return;
+    this._pendingDebug.delete(reply.id);
+    resolve(reply);
+  };
 
   constructor(options: GanymedePyodideKernelOptions) {
     // Only adopt an interrupt buffer when the page is cross-origin isolated so
@@ -567,8 +590,10 @@ export class GanymedePyodideKernel extends PyodideKernel {
       ...(options.initialDirectory !== undefined ? { location: '' } : {}),
     };
     super(superOptions);
+    this._send = options.sendMessage;
     this._interruptBuffer = interruptBuffer;
     this._onWaitingForReady = options.onWaitingForReady;
+    kernelWorkers.get(this)?.addEventListener('message', this._onWorkerDebugMessage);
 
     const allowPackageInstalls = options.allowPackageInstalls ?? !options.disablePyPIFallback;
     const localPyodidePrefix =
@@ -653,10 +678,10 @@ export class GanymedePyodideKernel extends PyodideKernel {
   }
 
   protected override initWorker(options: GanymedePyodideKernelOptions): Worker {
-    const worker =
-      options.interruptBuffer && canInterruptInPlace()
-        ? new Worker(coincidentWorkerUrl, { type: 'module' })
-        : super.initWorker(options);
+    const worker = new Worker(
+      options.interruptBuffer && canInterruptInPlace() ? coincidentWorkerUrl : comlinkWorkerUrl,
+      { type: 'module' },
+    );
     kernelWorkers.set(this, worker);
     return worker;
   }
@@ -689,12 +714,33 @@ export class GanymedePyodideKernel extends PyodideKernel {
     if (!this._executing && msg.header.msg_type !== 'input_reply') {
       this._clearInterrupt();
     }
+    // Intercept `debug_request` before `BaseKernel.handleMessage` so
+    // `this._parent`/`this._parentHeader` stay intact, while still emitting
+    // `iopub` `status: busy`/`idle` required by `@jupyterlab/services`'s
+    // `KernelControlFutureHandler.done` (`untrackRequestStatuses()` keeps
+    // `debug_request` out of `kernel.statusChanged`, #1119).
+    if (msg.header.msg_type === 'debug_request') {
+      await this._handleDebugRequest(msg);
+      return;
+    }
     return super.handleMessage(msg);
   }
 
   override async kernelInfoRequest(): Promise<KernelMessage.IInfoReplyMsg['content']> {
     await this.ready;
-    return super.kernelInfoRequest();
+    const info = await super.kernelInfoRequest();
+    const rawFeatures = (info as { supported_features?: unknown }).supported_features;
+    const features = Array.isArray(rawFeatures)
+      ? rawFeatures.filter((f): f is string => typeof f === 'string')
+      : [];
+    const supported_features = features.includes('variable_inspector')
+      ? features
+      : [...features, 'variable_inspector'];
+    return {
+      ...info,
+      debugger: false,
+      supported_features,
+    } as unknown as KernelMessage.IInfoReplyMsg['content'];
   }
 
   override async executeRequest(
@@ -772,7 +818,9 @@ export class GanymedePyodideKernel extends PyodideKernel {
   /** Terminates the underlying Worker immediately (used before fallback restart). */
   terminateWorker(): void {
     const worker = kernelWorkers.get(this);
+    this._cancelPendingDebug('Python worker was terminated.');
     if (!worker) return;
+    worker.removeEventListener('message', this._onWorkerDebugMessage);
     kernelWorkers.delete(this);
     worker.terminate();
   }
@@ -781,11 +829,142 @@ export class GanymedePyodideKernel extends PyodideKernel {
     if (this.isDisposed) return;
     this._clearInterrupt();
     this._interruptBuffer = undefined;
+    this._cancelPendingDebug(`${this.id} was disposed`);
+    const worker = kernelWorkers.get(this);
+    worker?.removeEventListener('message', this._onWorkerDebugMessage);
     kernelWorkers.delete(this);
     // Unblock any pending stdin promise so nothing hangs after disposal.
     void this.inputReply({ status: 'ok', value: '' });
     this._rejectOnDispose?.();
     super.dispose();
+  }
+
+  private _cancelPendingDebug(message: string): void {
+    for (const [id, resolve] of this._pendingDebug) {
+      resolve({ id, success: false, message });
+    }
+    this._pendingDebug.clear();
+  }
+
+  private async _handleDebugRequest(msg: KernelMessage.IMessage): Promise<void> {
+    const content = (msg.content ?? {}) as {
+      seq?: unknown;
+      command?: unknown;
+      arguments?: unknown;
+    };
+    const command = typeof content.command === 'string' ? content.command : '';
+    const requestSeq = typeof content.seq === 'number' ? content.seq : 0;
+    const args =
+      content.arguments &&
+      typeof content.arguments === 'object' &&
+      !Array.isArray(content.arguments)
+        ? (content.arguments as Record<string, unknown>)
+        : {};
+    const session = msg.header.session ?? '';
+
+    const sendStatus = (executionState: 'busy' | 'idle') => {
+      if (this.isDisposed) return;
+      this._send(
+        KernelMessage.createMessage({
+          channel: 'iopub',
+          msgType: 'status',
+          session,
+          parentHeader: msg.header,
+          content: { execution_state: executionState },
+        }),
+      );
+    };
+
+    const sendReply = (payload: {
+      success: boolean;
+      body?: Record<string, unknown>;
+      message?: string;
+    }) => {
+      if (this.isDisposed) return;
+      this._send(
+        KernelMessage.createMessage({
+          channel: 'control',
+          msgType: 'debug_reply',
+          session,
+          parentHeader: msg.header,
+          content: {
+            type: 'response',
+            request_seq: requestSeq,
+            seq: ++this._debugSeq,
+            command,
+            success: payload.success,
+            ...(payload.body !== undefined ? { body: payload.body } : {}),
+            ...(payload.message !== undefined ? { message: payload.message } : {}),
+          } as KernelMessage.IDebugReplyMsg['content'],
+        }),
+      );
+    };
+
+    sendStatus('busy');
+    try {
+      if (command === 'debugInfo') {
+        sendReply({ success: true, body: { ...PYODIDE_DEBUG_INFO } });
+        return;
+      }
+
+      if (
+        command !== 'inspectVariables' &&
+        command !== 'variables' &&
+        command !== 'richInspectVariables'
+      ) {
+        sendReply({
+          success: false,
+          message: command ? `Unsupported debug command: ${command}` : 'Missing debug command',
+        });
+        return;
+      }
+
+      try {
+        await this.ready;
+      } catch (err) {
+        sendReply({
+          success: false,
+          message: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      if (this.isDisposed) return;
+      if (!this._executing) {
+        this._clearInterrupt();
+      }
+
+      const worker = kernelWorkers.get(this);
+      if (!worker) {
+        sendReply({ success: false, message: 'Python worker is not available.' });
+        return;
+      }
+
+      const id = ++this._debugReqId;
+      const reply = await new Promise<PyodideDebugReply>(resolve => {
+        this._pendingDebug.set(id, resolve);
+        const envelope: PyodideDebugRequestEnvelope = {
+          [PYODIDE_DEBUG_REQUEST_KEY]: { id, command, arguments: args },
+        };
+        try {
+          worker.postMessage(envelope);
+        } catch (err) {
+          this._pendingDebug.delete(id);
+          resolve({
+            id,
+            success: false,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
+      if (this.isDisposed) return;
+      sendReply({
+        success: reply.success,
+        ...(reply.body !== undefined ? { body: reply.body } : {}),
+        ...(reply.message !== undefined ? { message: reply.message } : {}),
+      });
+    } finally {
+      sendStatus('idle');
+    }
   }
 
   private _clearInterrupt(): void {

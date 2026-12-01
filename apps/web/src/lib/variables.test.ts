@@ -138,13 +138,69 @@ describe('variables', () => {
     await expect(inspectVariables(debugKernel({}))).rejects.toThrow('no inspectVariables');
   });
 
-  it('knows a kernel with or without the debugger (legacy and protocol 5.5)', async () => {
+  it('knows a kernel with or without the debugger (legacy, protocol 5.5, and variable_inspector)', async () => {
     expect(await canListVariables(debugKernel({}))).toBe(true);
     expect(await canListVariables(debugKernel({}, { supported_features: ['debugger'] }))).toBe(
       true,
     );
+    expect(
+      await canListVariables(
+        debugKernel({}, { debugger: false, supported_features: ['variable_inspector'] }),
+      ),
+    ).toBe(true);
     expect(await canListVariables(debugKernel({}, { debugger: false }))).toBe(false);
+    expect(await canListVariables(debugKernel({}, { supported_features: ['other'] }))).toBe(false);
     expect(await canListVariables(debugKernel({}, {}))).toBe(false);
+  });
+
+  it('recognizes async, generator, builtin, and method function types when collectionKind is absent (#1119)', () => {
+    const fnTypes = [
+      'function',
+      'AsyncFunction',
+      'GeneratorFunction',
+      'AsyncGeneratorFunction',
+      'builtin_function_or_method',
+      'method',
+    ];
+    const vars: Variable[] = [
+      ...fnTypes.map((type, i) => ({
+        name: `fn_${i}`,
+        value: `ƒ fn_${i}()`,
+        type,
+        variablesReference: 0,
+      })),
+      // Explicit non-function collectionKind takes precedence over type name.
+      {
+        name: 'customMethodObj',
+        value: 'method {}',
+        type: 'method',
+        variablesReference: 2,
+        collectionKind: 'object',
+      },
+      { name: 'x', value: '42', type: 'number', variablesReference: 0 },
+    ];
+
+    const hidden = filterAndSortRootVariables(vars, {
+      query: '',
+      sort: 'name-asc',
+      hideFunctions: true,
+    });
+    expect(hidden.hiddenFunctionCount).toBe(fnTypes.length);
+    expect(hidden.items.map(v => v.name)).toEqual(['customMethodObj', 'x']);
+
+    for (const type of fnTypes) {
+      const v: Variable = { name: 'f', value: 'ƒ f()', type, variablesReference: 0 };
+      expect(valueTone(v)).toBe('function');
+      expect(variableBadge({ ...v, variablesReference: 3 })).toBe('');
+    }
+    expect(
+      valueTone({
+        value: 'method {}',
+        type: 'method',
+        variablesReference: 2,
+        collectionKind: 'object',
+      }),
+    ).toBe('container');
   });
 
   it('reads optional inspector capabilities from debugInfo with safe defaults', async () => {

@@ -996,4 +996,125 @@ describe('startPyodideHostKernel', () => {
     });
     errHost.stop();
   });
+
+  it('relays debug_request busy/reply/idle on control+iopub and never blocks interrupt_request (#1119)', async () => {
+    const { createKernel, created } = makeFakeFactory({ canInterrupt: true });
+    const events: SentEvent[] = [];
+
+    const host = startPyodideHostKernel({
+      id: 'k-py-dbg-host',
+      createKernel:
+        createKernel as unknown as typeof import('./pyodide-kernel').createPyodideKernel,
+      canInterruptInPlace: () => true,
+    });
+    host.onMessage((c, m) => events.push({ channel: c, msg: m as KernelMessage.IMessage }));
+    created[0]!.resolveReady();
+
+    // Simulate GanymedePyodideKernel emitting busy -> control debug_reply -> idle.
+    created[0]!.handleMessage.mockImplementationOnce(async (msg: KernelMessage.IMessage) => {
+      created[0]!.sendMessage(
+        KernelMessage.createMessage({
+          channel: 'iopub',
+          msgType: 'status',
+          session: msg.header.session,
+          parentHeader: msg.header,
+          content: { execution_state: 'busy' },
+        }),
+      );
+      created[0]!.sendMessage(
+        KernelMessage.createMessage({
+          channel: 'control',
+          msgType: 'debug_reply',
+          session: msg.header.session,
+          parentHeader: msg.header,
+          content: {
+            type: 'response',
+            request_seq: 1,
+            seq: 1,
+            command: 'inspectVariables',
+            success: true,
+            body: { variables: [{ name: 'a', value: '1', type: 'int', variablesReference: 0 }] },
+          } as never,
+        }),
+      );
+      created[0]!.sendMessage(
+        KernelMessage.createMessage({
+          channel: 'iopub',
+          msgType: 'status',
+          session: msg.header.session,
+          parentHeader: msg.header,
+          content: { execution_state: 'idle' },
+        }),
+      );
+    });
+
+    events.length = 0;
+    host.send(
+      'control',
+      req(
+        'control',
+        'debug_request',
+        { type: 'request', seq: 1, command: 'inspectVariables' },
+        'dbg-1',
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(
+        events.some(
+          e =>
+            e.channel === 'iopub' &&
+            e.msg.header.msg_type === 'status' &&
+            (e.msg.content as { execution_state?: string }).execution_state === 'idle',
+        ),
+      ).toBe(true),
+    );
+    expect(
+      events.map(e =>
+        e.msg.header.msg_type === 'status'
+          ? `${e.channel}:${(e.msg.content as { execution_state: string }).execution_state}`
+          : `${e.channel}:${e.msg.header.msg_type}`,
+      ),
+    ).toEqual(['iopub:busy', 'control:debug_reply', 'iopub:idle']);
+    expect(events.find(e => e.msg.header.msg_type === 'debug_reply')).toMatchObject({
+      channel: 'control',
+      msg: {
+        parent_header: { msg_id: 'dbg-1' },
+        content: {
+          command: 'inspectVariables',
+          success: true,
+          body: { variables: [{ name: 'a', value: '1', type: 'int', variablesReference: 0 }] },
+        },
+      },
+    });
+
+    // A queued debug_request behind a running execute_request never blocks interrupt_request.
+    let releaseExec!: () => void;
+    created[0]!.handleMessage.mockImplementationOnce(
+      () => new Promise<void>(resolve => (releaseExec = resolve)),
+    );
+    created[0]!.handleMessage.mockImplementationOnce(async () => {});
+    host.send('shell', req('shell', 'execute_request', { code: 'while True: pass' }, 'exec-loop'));
+    await vi.waitFor(() => expect(releaseExec).toBeDefined());
+    host.send(
+      'control',
+      req(
+        'control',
+        'debug_request',
+        { type: 'request', seq: 2, command: 'inspectVariables' },
+        'dbg-2',
+      ),
+    );
+    host.send('control', req('control', 'interrupt_request', {}, 'int-1'));
+    expect(created[0]!.interrupt).toHaveBeenCalledOnce();
+    expect(
+      events.some(
+        e =>
+          e.channel === 'control' &&
+          e.msg.header.msg_type === 'interrupt_reply' &&
+          (e.msg.parent_header as { msg_id?: string }).msg_id === 'int-1',
+      ),
+    ).toBe(true);
+    releaseExec();
+    host.stop();
+  });
 });

@@ -260,11 +260,13 @@ Settings > Remotes.
   "Python (Pyodide, in app)" rather than switching silently. Python's
   `open()` reads and writes files in the notebook's folder (including
   mounted folders on iPad and iPhone), and Interrupt stops running Python in
-  place via `SharedArrayBuffer` while preserving variables. The toolbar
-  shows **Starting** while Pyodide loads. Control whether `%pip` and
-  `micropip` may install unbundled packages from the internet in **Settings
-  › Kernels › Python (Pyodide)** on Mac or **Settings › Python (Pyodide)**
-  on iPad and iPhone.
+  place via `SharedArrayBuffer` while preserving variables. The Variables
+  inspector works with in-app Python out of the box (including paged
+  collections, server-side filter/sort, and rich DataFrame/HTML/image previews
+  in the expanded modal). The toolbar shows **Starting** while Pyodide loads.
+  Control whether `%pip` and `micropip` may install unbundled packages from the
+  internet in **Settings › Kernels › Python (Pyodide)** on Mac or **Settings ›
+  Python (Pyodide)** on iPad and iPhone.
 
   The Mac's kernel popover and Kernel > Change Kernel, Settings > Kernels,
   the iPad's kernel menu, and the browser's kernel pickers and Command
@@ -355,7 +357,10 @@ breadcrumbs, filter and sort controls with a sticky `ƒ` functions toggle
 expression bar, and **Open in Modal** (`⤢` on hover/header or via context menu)
 to inspect any variable, pinned watch, or expression result in the full-window
 Table/Tree/Raw modal viewer),
-read again after each run from a kernel that speaks the debugger protocol.
+read again after each run from a kernel that speaks the debugger protocol or
+advertises `variable_inspector` (such as `cdp-kernel`'s Node, Deno, and
+`variable_inspector`-enabled targets, `ipykernel`, and in-app Python via
+Pyodide).
 Drag its left edge to resize it. The window keeps whether it shows, its
 tab and its width. Command Palette's **Show or Hide Variables** and
 **Show or Hide Agent** toggle the native inspector on their tabs instead
@@ -389,8 +394,9 @@ notebook.
 > to the native inspector, pausing variable and agent updates while the
 > inspector is folded, and compact Variables rows with paging, Focus
 > drill-in, filter/sort controls, sticky function hiding, pinned watches,
-> the read-only expression bar, and the expanded full-window variable modal
-> viewer are not in the latest release.
+> the read-only expression bar, the expanded full-window variable modal
+> viewer, and in-app Python (Pyodide) / `variable_inspector` kernel support
+> are not in the latest release.
 
 ### Status bar
 
@@ -1193,7 +1199,8 @@ watch expressions, a capability-gated read-only expression bar, and
 **Open in Modal** via context menu or breadcrumb/eval expand button —
 automatically dismissing the portrait sheet or exiting column fill so the
 full-window Table/Tree/Raw viewer is immediately visible — from a kernel
-that speaks the debugger protocol) and **Agent** (the optional
+that speaks the debugger protocol or advertises `variable_inspector`,
+including in-app Python via Pyodide) and **Agent** (the optional
 built-in agent, off by default in Settings › Agent until turned on,
 letting you chat about the open notebook, inspect workspace files, review
 inline **Accept / Reject** proposals for cell edits, and approve kernel
