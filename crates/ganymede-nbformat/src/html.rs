@@ -942,13 +942,22 @@ impl<'a> Page<'a> {
 ///   opening `$` is escaped, and its closing `$` is remembered in
 ///   `digit_dollars`. If that closing `$` is in inline Markdown it is visited
 ///   as a `range.start` on a later pass; if it sits in a raw construct it never is.
-/// - A span (not closed before a digit) that opens at a remembered dollar `D` is
-///   decided by a trial. Re-parse with `\` inserted before `D`; if a math span
-///   then starts exactly at the old closing `$` and does not itself close before
-///   a digit, `D` was currency that opened a bogus span against a following real
-///   math span (`($0), ($1.20M), ($x + 1$)`), so `D` is escaped. Otherwise
-///   `D..close` is real math that merely starts with a digit
-///   (`($0), ($1 + 2$)`): it is left alone and `D` is forgotten.
+/// - A span (not closed before a digit) that opens at a remembered dollar `D`
+///   and closes at `C` is decided by a trial: with `D` escaped, what would
+///   `C` do as an opening `$`? `D` is escaped, because it was currency that
+///   opened a bogus span against what follows, if (a) a valid math span
+///   (one not closed before a digit) starts at `C`
+///   (`($0), ($1.20M), ($x + 1$)`), or (b) `C` is followed by an ASCII
+///   alphanumeric, so it looks like currency or a variable itself
+///   (`$N`, `$HOME`, `$x`, `$12`, as in `($0), ($12/mo), ($N/seat, min $50)`),
+///   whether or not a span starts there. Otherwise
+///   `D..C` is real math that merely starts with a digit
+///   (`($0), ($1 + 2$), ($3 + 4$)`): it is left alone and `D` is forgotten.
+///   The trial parses `current[C..block_end]` only (`block_end` is the end of
+///   the innermost enclosing block, which keeps the cost linear in the block
+///   rather than the cell). That equals re-parsing the whole cell with `D`
+///   escaped: `C` is a closing `$` in inline Markdown, so nothing opened
+///   before it encloses it, and inline math never crosses the block end.
 ///
 /// Passes re-parse the cell until one changes nothing. Inline math never
 /// crosses a block boundary, so each pass takes at most one decision (an escape
@@ -958,7 +967,9 @@ impl<'a> Page<'a> {
 /// inserted before each entry. Within a block only the leftmost decision is
 /// taken per pass, because an escape changes how the later `$` pair. Passes are
 /// capped at 256, which bounds a chain of collisions inside one block (the cell
-/// as a whole needs no more passes than its longest chain).
+/// as a whole needs no more passes than its longest chain). A single block
+/// with more than 256 chained collisions therefore still leaves its tail
+/// misparsed as math.
 fn escape_currency_math(source: &str, options: Options) -> Cow<'_, str> {
     const MAX_PASSES: usize = 256;
     if !source.contains('$') {
@@ -973,11 +984,18 @@ fn escape_currency_math(source: &str, options: Options) -> Cow<'_, str> {
         {
             let bytes = current.as_bytes();
             let mut block = 0usize;
+            let mut block_ends: Vec<usize> = Vec::new();
             let mut decided_block: Option<usize> = None;
             for (event, range) in Parser::new_ext(&current, options).into_offset_iter() {
                 match &event {
-                    Event::Start(tag) if !is_inline_tag(tag) => block += 1,
-                    Event::End(tag) if !is_inline_tag_end(tag) => block += 1,
+                    Event::Start(tag) if !is_inline_tag(tag) => {
+                        block += 1;
+                        block_ends.push(range.end);
+                    }
+                    Event::End(tag) if !is_inline_tag_end(tag) => {
+                        block += 1;
+                        block_ends.pop();
+                    }
                     Event::InlineMath(_) if decided_block != Some(block) => {
                         if bytes.get(range.start) != Some(&b'$') || range.end <= range.start {
                             continue;
@@ -989,7 +1007,8 @@ fn escape_currency_math(source: &str, options: Options) -> Cow<'_, str> {
                             }
                             decided_block = Some(block);
                         } else if digit_dollars.contains(&range.start) {
-                            if trial_reopens_math(&current, options, range.start, range.end) {
+                            let block_end = block_ends.last().copied().unwrap_or(bytes.len());
+                            if trial_reopens_math(&current, options, range.end - 1, block_end) {
                                 escapes.push(range.start);
                             } else {
                                 forgotten.push(range.start);
@@ -1017,6 +1036,8 @@ fn escape_currency_math(source: &str, options: Options) -> Cow<'_, str> {
             last = pos;
         }
         next.push_str(&current[last..]);
+        // Dropping escaped entries is hygiene, not behavior: a kept entry would
+        // shift onto the inserted `\`, and only a `$` byte is ever acted on.
         digit_dollars = digit_dollars
             .into_iter()
             .filter(|p| escapes.binary_search(p).is_err())
@@ -1055,21 +1076,23 @@ fn is_inline_tag_end(tag: &TagEnd) -> bool {
     )
 }
 
-/// The trial for a math span `start..end` that opens at a remembered dollar:
-/// with a `\` inserted before `start`, does a math span begin at the old
-/// closing `$` and close somewhere other than before an ASCII digit?
-fn trial_reopens_math(text: &str, options: Options, start: usize, end: usize) -> bool {
-    let mut trial = String::with_capacity(text.len() + 1);
-    trial.push_str(&text[..start]);
-    trial.push('\\');
-    trial.push_str(&text[start..]);
-    let bytes = trial.as_bytes();
-    // The old closing `$` was at `end - 1`, now at `end`.
-    Parser::new_ext(&trial, options)
+/// The trial for a math span that opens at a remembered dollar and closes at
+/// `close` (see [`escape_currency_math`]): does `close` look like currency or a
+/// variable itself (its `$` is followed by an ASCII alphanumeric), or does a
+/// valid math span start there? Parses `text[close..block_end]` only.
+fn trial_reopens_math(text: &str, options: Options, close: usize, block_end: usize) -> bool {
+    let slice = &text[close..block_end.min(text.len()).max(close)];
+    let bytes = slice.as_bytes();
+    // Rule (b): `$N`, `$HOME`, `$x`, `$12` after the closing `$`.
+    if bytes.get(1).is_some_and(u8::is_ascii_alphanumeric) {
+        return true;
+    }
+    // Rule (a): a valid math span at `close`.
+    Parser::new_ext(slice, options)
         .into_offset_iter()
         .any(|(event, range)| {
             matches!(event, Event::InlineMath(_) | Event::DisplayMath(_))
-                && range.start == end
+                && range.start == 0
                 && !bytes.get(range.end).is_some_and(u8::is_ascii_digit)
         })
 }
@@ -2226,6 +2249,10 @@ mod tests {
                 "($0) and (<code>1 + 2</code>), (<code>3 + 4</code>).",
             ),
             (
+                "($1), ($2x$) and ($3), ($4)",
+                "($1), (<code>2x</code>) and ($3), ($4)",
+            ),
+            (
                 "Pay $1 and $2x$ then $3y$.",
                 "Pay $1 and <code>2x</code> then <code>3y</code>.",
             ),
@@ -2242,19 +2269,67 @@ mod tests {
 
     #[test]
     fn currency_collisions_in_a_long_list_are_all_escaped() {
-        let src = (0..270)
-            .map(|i| format!("- item {i} costs $0 and $5"))
+        // Each item collides (`$0), ($` closes before the `5`), so the cell
+        // needs more than 256 escapes, one per block per pass.
+        let src = (1..=300)
+            .map(|i| format!("- item {i} ($0), ($5)"))
             .collect::<Vec<_>>()
             .join("\n");
         let page = render_md(&src);
-        for i in [0, 1, 255, 256, 257, 268, 269] {
+        for i in [1, 2, 255, 256, 257, 260, 299, 300] {
             assert!(
-                page.contains(&format!("<li>item {i} costs $0 and $5</li>")),
+                page.contains(&format!("<li>item {i} ($0), ($5)</li>")),
                 "item {i}"
             );
         }
-        assert_eq!(page.matches("costs $0 and $5</li>").count(), 270);
+        assert_eq!(page.matches("($0), ($5)</li>").count(), 300);
         assert!(!page.contains("<code>"), "no math expected");
+    }
+
+    #[test]
+    fn plans_and_variables_after_currency_stay_literal() {
+        for (src, want) in [
+            (
+                "Plans: Free ($0), Pro ($12/mo), Team ($N/seat, min $50).",
+                "Plans: Free ($0), Pro ($12/mo), Team ($N/seat, min $50).",
+            ),
+            ("($0), ($1.20M), ($x), ($5)", "($0), ($1.20M), ($x), ($5)"),
+            (
+                "Args ($0), ($1) and ($HOME/$2).",
+                "Args ($0), ($1) and ($HOME/$2).",
+            ),
+        ] {
+            let page = render_md(src);
+            assert!(page.contains(want), "{src}\n{page}");
+            assert!(!page.contains("<code>"), "{src}\n{page}");
+        }
+    }
+
+    #[test]
+    fn forgotten_dollar_is_not_reconsidered() {
+        // `$1 + 2$` is real math (forgotten after its trial); `$3` and `$4`
+        // are a later collision that must not drag `$1 + 2$` back in.
+        let page = render_md("($0) and ($1 + 2$) then ($3), ($4) end.");
+        assert!(
+            page.contains("($0) and (<code>1 + 2</code>) then ($3), ($4) end."),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn one_paragraph_chain_past_the_pass_cap_leaves_its_tail() {
+        // Each pass escapes one `$` in the block, so a chain of 300 collisions
+        // in one paragraph needs 300 passes; the cap of 256 stops after `$256`.
+        let src = (1..=300)
+            .map(|i| format!("(${i})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let page = render_md(&src);
+        assert!(
+            page.contains("($255), ($256), (<code>257), (</code>258), (<code>259), (</code>260)"),
+            "{page}"
+        );
+        assert!(page.contains("($1), ($2), ($3)"), "{page}");
     }
 
     #[test]
@@ -2275,11 +2350,24 @@ mod tests {
 
     #[test]
     fn only_the_leftmost_candidate_in_a_block_is_escaped_per_pass() {
-        // Escaping every candidate from the first parse would also flag
-        // `$ then $` (before `3`), destroying `$2x$`'s neighbour pairing.
-        let page = render_md("Pay $1 and $2x$ then $3y$.");
+        // From the first parse alone, `$) and ($` (before `3`) is a second
+        // collision, but it is the closing `$` of the real `$2x$`: escaping
+        // it too would break that math. It pairs differently after `$1` is
+        // escaped, so it is only judged on the next pass.
+        let page = render_md("($1), ($2x$) and ($3), ($4)");
         assert!(
-            page.contains("Pay $1 and <code>2x</code> then <code>3y</code>."),
+            page.contains("<p>($1), (<code>2x</code>) and ($3), ($4)</p>"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn inline_tags_do_not_split_a_block_for_the_per_pass_limit() {
+        // As above, but the second stale collision comes after a `**..**` pair
+        // that only exists in the first parse (it is inside real math later).
+        let page = render_md("($1), ($2 **x** y$) and ($3), ($4)");
+        assert!(
+            page.contains("<p>($1), (<code>2 **x** y</code>) and ($3), ($4)</p>"),
             "{page}"
         );
     }
