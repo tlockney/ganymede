@@ -283,6 +283,12 @@ today's relay already pays.
   ask for input over the stdin channel. This matters when Pyodide
   registers, not for the first step.
 
+  > [!NOTE]
+  > **Unreleased in ganymede-ui.** A build of ganymede-ui's `main`
+  > registers Pyodide as the apps' `python` kernel (ganymede-ui#292): it
+  > reads files through the server's contents API and interrupts over
+  > `SharedArrayBuffer`, not in the apps' latest release.
+
 ## What this leaves out
 
 A native engine, Pyodide's order, Shortcuts and widgets on the kernel,
