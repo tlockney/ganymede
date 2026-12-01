@@ -41,6 +41,8 @@ Check:
   widget.
 - The summary after the title matches the findings, and says what is
   still open.
+- Literal currency `$` signs in Markdown cells are escaped as `\$` so
+  upstream JupyterLab and VS Code don't pair them as inline LaTeX math.
 - No credentials, tokens or private paths in cells or outputs.
 
 Don't edit the notebook. Reply with: whether it reproduced (cells run,
