@@ -2884,6 +2884,33 @@ button {
   font-weight: 600;
 }
 
+.inspector-crumb-expand {
+  margin-left: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0);
+  color: var(--meta-color);
+  font: 12px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.inspector-crumb-expand:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.inspector-crumb-expand:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .variables-tree {
   padding: 4px 0;
   font-size: 12px;
@@ -2928,6 +2955,13 @@ button {
   color: var(--text);
 }
 
+.variable-toggle-spacer {
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 18px;
+}
+
 .variable-name {
   flex: 0 1 auto;
   max-width: 46%;
@@ -2938,8 +2972,10 @@ button {
   color: var(--text);
 }
 
-.variable-index {
+.variable-index,
+.variable-name.is-index {
   color: var(--meta-color);
+  font-variant-numeric: tabular-nums;
 }
 
 .variable-arrow {
@@ -3290,6 +3326,13 @@ button {
 
 .inspector-eval-btn:hover:not(:disabled) {
   background: var(--control-bg-hover);
+}
+
+.inspector-eval-btn[aria-pressed='true'],
+.inspector-eval-btn[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
 }
 
 .inspector-eval-btn:disabled {
@@ -4761,6 +4804,406 @@ button {
 
 .touch-ui .expanded-header .push-button {
   min-height: 44px;
+}
+
+/* ---------- Expanded variable modal (#1105) ---------- */
+
+.variable-modal-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.variable-modal-heading .expanded-title {
+  flex: 0 1 auto;
+  font-family: var(--font-mono);
+}
+
+.variable-modal-type {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--meta-color);
+  font: 12px/1.3 var(--font-mono);
+}
+
+.variable-modal-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 0.5px solid var(--separator);
+  border-radius: 7px;
+  background: var(--control-bg);
+}
+
+.variable-modal-view-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0);
+  color: var(--text);
+  font: 12px/1 var(--font-ui);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.variable-modal-view-btn:hover:not(:disabled):not(.is-active) {
+  background: var(--hover);
+}
+
+.variable-modal-view-btn.is-active {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.variable-modal-view-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.variable-modal-view-btn:focus-visible,
+.variable-modal-sort-btn:focus-visible,
+.variable-modal-row-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.variable-modal-breadcrumbs {
+  padding: 6px 14px;
+}
+
+.variable-modal-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--window-bg);
+}
+
+.variable-modal-notice {
+  padding: 7px 14px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--control-bg);
+  color: var(--meta-color);
+  font-size: 12px;
+}
+
+.variable-modal-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  border-bottom: 0.5px solid var(--separator);
+  border-left: 2px solid var(--red);
+  background: var(--window-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.variable-modal-error .inspector-link-btn {
+  margin-top: 0;
+  flex: none;
+}
+
+.variable-modal-body {
+  background: var(--window-bg);
+}
+
+.variable-modal-table-wrap,
+.variable-modal-tree-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--window-bg);
+}
+
+.variable-modal-tree-wrap {
+  padding: 4px 8px;
+}
+
+.variable-modal-tree {
+  background: var(--window-bg);
+}
+
+.variable-modal-tree .variable-action {
+  padding: 0 6px;
+}
+
+.variable-modal-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  background: var(--window-bg);
+  color: var(--text);
+  font: 12.5px/1.45 var(--font-mono);
+}
+
+.variable-modal-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--window-bg);
+  background-image: linear-gradient(var(--control-bg), var(--control-bg));
+  color: var(--meta-color);
+  font: 600 11px/1.2 var(--font-ui);
+  letter-spacing: 0.02em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.variable-modal-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: rgba(0, 0, 0, 0);
+  color: var(--meta-color);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.variable-modal-sort-btn:hover {
+  color: var(--text);
+}
+
+.variable-modal-col-key {
+  width: 24%;
+}
+
+.variable-modal-col-type {
+  width: 16%;
+}
+
+.variable-modal-col-value {
+  width: auto;
+}
+
+.variable-modal-col-actions {
+  width: 124px;
+  text-align: right;
+}
+
+.variable-modal-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.variable-modal-table tbody tr {
+  border-bottom: 0.5px solid var(--separator);
+}
+
+.variable-modal-table tbody tr:hover {
+  background: var(--hover);
+}
+
+.variable-modal-table tbody tr.is-expandable {
+  cursor: pointer;
+}
+
+.variable-modal-table tbody td {
+  padding: 6px 12px;
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.variable-modal-cell-key {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.variable-modal-cell-key.is-index {
+  color: var(--meta-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.variable-modal-cell-type {
+  color: var(--meta-color);
+}
+
+.variable-modal-cell-value {
+  color: var(--text);
+}
+
+.variable-modal-cell-badge {
+  margin-left: 6px;
+}
+
+.variable-modal-cell-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.variable-modal-row-btn {
+  margin-left: 4px;
+  padding: 2px 7px;
+  border: 0.5px solid var(--separator);
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: 11px/1.3 var(--font-ui);
+  cursor: pointer;
+}
+
+.variable-modal-row-btn:hover:not(:disabled) {
+  background: var(--control-bg-hover);
+}
+
+.variable-modal-raw-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--window-bg);
+}
+
+.variable-modal-raw-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--control-bg);
+}
+
+.variable-modal-raw-kind {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--meta-color);
+}
+
+.variable-modal-raw-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.variable-modal-raw-pre {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: var(--code-font-size, 12.5px) / 1.55 var(--code-font, var(--font-mono));
+  white-space: pre;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.variable-modal-raw-pre.is-wrapped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.variable-modal-html-sanitized {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  background: var(--window-bg);
+  color: var(--text);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.variable-modal-image-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--window-bg);
+}
+
+.variable-modal-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.variable-modal-empty {
+  margin: 28px 16px;
+  color: var(--meta-color);
+  font-size: 13px;
+  text-align: center;
+}
+
+.variable-modal-footer {
+  padding: 7px 14px;
+  background: var(--control-bg);
+}
+
+@media (max-width: 600px) {
+  .variable-modal-controls,
+  .variable-modal-breadcrumbs,
+  .variable-modal-raw-bar,
+  .variable-modal-footer {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .variable-modal-col-type,
+  .variable-modal-cell-type {
+    display: none;
+  }
+
+  .variable-modal-col-key {
+    width: 30%;
+  }
+}
+
+.touch-ui .inspector-crumb-expand {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.touch-ui .variable-modal-view-btn {
+  min-height: 44px;
+  padding: 0 12px;
+}
+
+.touch-ui .variable-modal-row-btn {
+  min-height: 36px;
+  padding: 0 10px;
+}
+
+.touch-ui .variable-modal .variable-pager-btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.touch-ui .variable-modal .variable-pager-size,
+.touch-ui .variable-modal .inspector-eval-btn {
+  min-height: 44px;
+  padding: 0 10px;
 }
 
 /* ---------- Room save attention and recovery copies (#831) ---------- */

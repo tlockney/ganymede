@@ -131,10 +131,11 @@ import {
 import { setWrapCodeEnabled, wrapCodeEnabled } from './lib/wrap-code';
 import { setTypeErrorsEnabled, typeErrorsEnabled } from './lib/type-errors';
 import { CommandPalette } from './components/CommandPalette';
+import { VariableModal } from './components/VariableModal';
 import { VariablesPanel } from './components/VariablesPanel';
 import { useKernelMemory } from './lib/kernel-usage';
-import { findVariableNode, nodeAt, useVariables } from './lib/useVariables';
-import { isSyntheticVariablePath } from './lib/variables';
+import { type VariableNode, findVariableNode, nodeAt, useVariables } from './lib/useVariables';
+import { type InspectorCapabilities, isSyntheticVariablePath } from './lib/variables';
 import { copyIntoFolder, useFileDrop } from './lib/file-drop';
 import {
   type Mount,
@@ -501,6 +502,26 @@ export function App() {
   const [watchMemory, setWatchMemory] = useState(false);
   /** The app's inspector shows its Variables view (#249): the page reads them for it. */
   const [appVariables, setAppVariables] = useState(false);
+  /** Expanded full-window Variable modal (#1105), opened from web VariablesPanel or native Inspector. */
+  const expandedVariableSeqRef = useRef(0);
+  const [expandedVariable, setExpandedVariable] = useState<{
+    seq: number;
+    variable: VariableNode;
+    rootPath: string[];
+    capabilities: InspectorCapabilities;
+  }>();
+  const openExpandedVariable = useCallback(
+    (variable: VariableNode, rootPath: string[], capabilities: InspectorCapabilities) => {
+      setExpandedVariable({
+        seq: ++expandedVariableSeqRef.current,
+        variable,
+        rootPath,
+        capabilities,
+      });
+    },
+    [],
+  );
+  const closeExpandedVariable = useCallback(() => setExpandedVariable(undefined), []);
   /** The app's inspector shows its Agent tab (#123, #249): the page posts snapshots to `agent`. */
   const [appAgent, setAppAgent] = useState(false);
   /** Built-in agent settings (off by default: zero Pi code loaded until enabled). */
@@ -1162,6 +1183,15 @@ export function App() {
         if (!id || vars.state.kind !== 'ready') return false;
         return vars.unpinExpression(id);
       }
+      case 'expand-variable': {
+        const path = variablePath(arg);
+        const vars = appVariablesRef.current;
+        if (!path || vars.state.kind !== 'ready') return false;
+        const node = findVariableNode(vars.state, path);
+        if (!node) return false;
+        openExpandedVariable(node, path, vars.state.capabilities);
+        return true;
+      }
       case 'agent-open':
         if (arg !== 'on' && arg !== 'off') return false;
         setAppAgent(arg === 'on');
@@ -1693,15 +1723,30 @@ export function App() {
   // Esc on a sheet opened from the sidebar closes the sheet, not the sidebar.
   // Notebook Access or Publish.
   const notebookSheetOpen = !!accessFor || !!publishFor || !!runFor;
+  const shownKernel = shown?.kernel;
+  const modalTableKernel = useMemo(
+    () => (shownKernel ? () => shownKernel : undefined),
+    [shownKernel],
+  );
+  useEffect(() => {
+    setExpandedVariable(undefined);
+  }, [shownPath, shownKernel]);
+
   const sheetShown =
     sheetOpen ||
     !!blockedClose ||
     shortcutsOpen ||
     settingsOpen ||
     notebookSheetOpen ||
-    paletteOpen;
+    paletteOpen ||
+    !!expandedVariable;
   otherSheetShown.current =
-    sheetOpen || !!blockedClose || shortcutsOpen || settingsOpen || notebookSheetOpen;
+    sheetOpen ||
+    !!blockedClose ||
+    shortcutsOpen ||
+    settingsOpen ||
+    notebookSheetOpen ||
+    !!expandedVariable;
   useEffect(() => {
     if (!sidebarFloats || sheetShown) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1952,6 +1997,7 @@ export function App() {
                     kernel={shown?.kernel}
                     status={shown?.status}
                     onClose={() => setInspectorOpen(false)}
+                    onExpandVariable={(node, caps) => openExpandedVariable(node, node.path, caps)}
                   />
                 ) : !agentSettings.enabled ? (
                   <div className="inspector-body agent-disabled">
@@ -2148,6 +2194,18 @@ export function App() {
             );
           }}
           onClose={closeRun}
+        />
+      )}
+      {expandedVariable && (
+        <VariableModal
+          key={expandedVariable.seq}
+          kernel={shownKernel}
+          tableKernel={modalTableKernel}
+          capabilities={expandedVariable.capabilities}
+          variable={expandedVariable.variable}
+          rootPath={expandedVariable.rootPath}
+          trusted={shown?.trusted ?? false}
+          onClose={closeExpandedVariable}
         />
       )}
     </>

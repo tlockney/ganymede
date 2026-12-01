@@ -1,20 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugKernel } from '../test/debug-kernel';
 import {
+  DATA_RESOURCE_MIME,
   canListVariables,
   childVariables,
   childVariablesPage,
   compactValueText,
+  defaultModalView,
   describeEvalError,
   evaluateReadOnly,
+  extractRichContent,
   filterAndSortCollectionClient,
   filterAndSortRootVariables,
   hideFunctionsEnabled,
   inspectVariables,
   inspectorCapabilities,
+  modalViewAvailability,
   pageRangeLabel,
   readVariables,
   resetHideFunctionsForTests,
+  richInspectVariable,
   setHideFunctionsEnabled,
   subscribeHideFunctions,
   valueTone,
@@ -472,5 +477,135 @@ describe('variables', () => {
     expect(pageRangeLabel({ start: 0, count: 0, total: 12, unfilteredTotal: 5000 })).toBe(
       '0 of 12 (5,000 total)',
     );
+  });
+
+  it('fetches richInspectVariables bundles and returns null on missing or failed responses (#1105)', async () => {
+    const kernel = debugKernel({
+      richInspectVariables: (args: Record<string, unknown>) => {
+        if (args.variableName === 'boom') throw new Error('unsupported');
+        if (args.variableName === 'empty') return { data: null };
+        return {
+          data: { 'text/plain': 'hello', 'text/html': '<b>hello</b>' },
+          metadata: { 'text/html': { isolated: false } },
+        };
+      },
+    });
+
+    expect(await richInspectVariable(kernel, '   ')).toBeNull();
+    expect(kernel.requestDebug).not.toHaveBeenCalled();
+
+    expect(await richInspectVariable(kernel, 'df')).toEqual({
+      data: { 'text/plain': 'hello', 'text/html': '<b>hello</b>' },
+      metadata: { 'text/html': { isolated: false } },
+    });
+    expect(kernel.requestDebug).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: 'richInspectVariables',
+        arguments: { variableName: 'df' },
+      }),
+    );
+
+    expect(await richInspectVariable(kernel, 'empty')).toBeNull();
+    expect(await richInspectVariable(kernel, 'boom')).toBeNull();
+  });
+
+  it('chooses defaultModalView and modalViewAvailability by variable shape (#1105)', () => {
+    expect(
+      defaultModalView({ type: 'Table', variablesReference: 0, collectionKind: 'table' }),
+    ).toBe('table');
+    expect(defaultModalView({ type: 'DataFrame', variablesReference: 5 })).toBe('table');
+    expect(defaultModalView({ type: 'DataFrame', variablesReference: 0 })).toBe('table');
+    expect(
+      defaultModalView({ type: 'number', variablesReference: 0, collectionKind: 'primitive' }),
+    ).toBe('raw');
+    expect(
+      defaultModalView({ type: 'Array', variablesReference: 5, collectionKind: 'array' }),
+    ).toBe('table');
+    expect(defaultModalView({ type: 'Map', variablesReference: 5, collectionKind: 'map' })).toBe(
+      'table',
+    );
+    expect(defaultModalView({ type: 'Set', variablesReference: 5, collectionKind: 'set' })).toBe(
+      'table',
+    );
+    expect(
+      defaultModalView({
+        type: 'Float64Array',
+        variablesReference: 5,
+        collectionKind: 'typedarray',
+      }),
+    ).toBe('table');
+    expect(
+      defaultModalView({ type: 'Object', variablesReference: 5, collectionKind: 'object' }),
+    ).toBe('tree');
+    expect(defaultModalView({ type: 'dict', variablesReference: 5 })).toBe('tree');
+
+    expect(modalViewAvailability({ variablesReference: 0 }, false)).toEqual({
+      table: false,
+      tree: false,
+      raw: true,
+    });
+    expect(modalViewAvailability({ variablesReference: 0 }, true)).toEqual({
+      table: true,
+      tree: false,
+      raw: true,
+    });
+    expect(modalViewAvailability({ variablesReference: 7 }, false)).toEqual({
+      table: true,
+      tree: true,
+      raw: true,
+    });
+  });
+
+  it('extracts DataResource tables, HTML, valid base64 images, JSON, plain text, and fallback (#1105)', () => {
+    expect(extractRichContent(null, 'fallback text')).toEqual({
+      text: 'fallback text',
+      textKind: 'fallback',
+    });
+
+    const tableRes = {
+      schema: { fields: [{ name: 'a', type: 'number' }] },
+      data: [{ a: 1 }],
+    };
+    const rich = extractRichContent(
+      {
+        data: {
+          [DATA_RESOURCE_MIME]: tableRes,
+          'text/html': ['<div>', 'hi', '</div>'],
+          'image/png': 'iVBORw0K\nGg==',
+          'application/json': '{"a":1}',
+        },
+        metadata: {},
+      },
+      'fallback',
+    );
+    expect(rich.tableResource).toEqual(tableRes);
+    expect(rich.html).toBe('<div>hi</div>');
+    expect(rich.imageSrc).toBe('data:image/png;base64,iVBORw0KGg==');
+    expect(rich.imageMime).toBe('image/png');
+    expect(rich.text).toBe('{\n  "a": 1\n}');
+    expect(rich.textKind).toBe('json');
+
+    // Rejects invalid base64 image payloads (including malformed padding) and formats object JSON / text/plain properly.
+    const badImg = extractRichContent(
+      {
+        data: {
+          'image/png': 'not valid base64 <script>',
+          'image/jpeg': '====',
+          'text/plain': 'plain body',
+        },
+        metadata: {},
+      },
+      'fallback',
+    );
+    expect(badImg.imageSrc).toBeUndefined();
+    expect(badImg.text).toBe('plain body');
+    expect(badImg.textKind).toBe('plain');
+
+    const objJson = extractRichContent(
+      { data: { 'application/json': { nested: [1, 2] } }, metadata: {} },
+      'fallback',
+    );
+    expect(objJson.text).toBe('{\n  "nested": [\n    1,\n    2\n  ]\n}');
+    expect(objJson.textKind).toBe('json');
   });
 });

@@ -37,7 +37,11 @@ struct Inspector: View {
                 Divider()
                 switch inspector.tab {
                 case .variables:
-                    VariablesInspector(page: page)
+                    VariablesInspector(page: page, onExpandModal: {
+                        if InspectorController.expandModalLayoutAction(fills: fills) == .exitFill {
+                            toggleFill()
+                        }
+                    })
                 case .agent:
                     AgentInspectorView(page: page, agent: page.agent, onJump: fills ? toggleFill : {})
                 }
@@ -172,6 +176,11 @@ struct InspectorCommands: View {
 /// toolbar, pinned watches, and a capability-gated read-only expression bar.
 struct VariablesInspector: View {
     var page: PageModel
+    var onExpandModal: (() -> Void)? = nil
+
+    private func expand(_ path: [String]) {
+        InspectorController.expandVariable(path: path, in: page, onExpandModal: onExpandModal)
+    }
 
     var body: some View {
         let variables = page.state.variables
@@ -181,9 +190,13 @@ struct VariablesInspector: View {
 
         VStack(spacing: 0) {
             if !focusPath.isEmpty {
-                VariablesBreadcrumbs(path: focusPath) { target in
-                    page.run("focus-variable", arg: PageState.variablePath(target))
-                }
+                VariablesBreadcrumbs(
+                    path: focusPath,
+                    onFocus: { target in
+                        page.run("focus-variable", arg: PageState.variablePath(target))
+                    },
+                    onExpand: { expand(focusPath) }
+                )
             }
             if ready, let variables {
                 VariablesControlsBar(
@@ -223,7 +236,8 @@ struct VariablesInspector: View {
                             "page-variable",
                             arg: PageState.variablePageRequest(path: path, start: start, count: size)
                         )
-                    }
+                    },
+                    onExpand: { row in expand(row.path) }
                 )
             }
         }
@@ -251,6 +265,7 @@ struct VariablesInspector: View {
                                         arg: PageState.variablePageRequest(path: path, start: start, count: size)
                                     )
                                 },
+                                onExpand: { row in expand(row.path) },
                                 onUnpin: { page.run("unpin-variable", arg: entry.id) }
                             )
                         }
@@ -311,6 +326,7 @@ struct VariablesInspector: View {
                 allowFocus: allowFocus,
                 toggle: { page.run("toggle-variable", arg: PageState.variablePath(row)) },
                 focus: { page.run("focus-variable", arg: PageState.variablePath(row)) },
+                onExpand: { expand(row.path) },
                 onUnpin: onUnpin
             )
         }
@@ -579,6 +595,7 @@ private struct PinnedVariableBlock: View {
     let entry: PageState.Variables.Pinned
     let onToggle: (PageState.Variables.Row) -> Void
     let onPage: ([String], Int, Int?) -> Void
+    let onExpand: (PageState.Variables.Row) -> Void
     let onUnpin: () -> Void
 
     var body: some View {
@@ -597,6 +614,7 @@ private struct PinnedVariableBlock: View {
                         allowFocus: false,
                         toggle: { onToggle(row) },
                         focus: {},
+                        onExpand: { onExpand(row) },
                         onUnpin: row.depth == 0 ? onUnpin : nil
                     )
                 }
@@ -671,6 +689,7 @@ private struct VariablesEvalBar: View {
     let onPin: (String) -> Void
     let onToggle: (PageState.Variables.Row) -> Void
     let onPage: ([String], Int, Int?) -> Void
+    let onExpand: (PageState.Variables.Row) -> Void
 
     @State private var expression = ""
     @State private var history: [String] = []
@@ -755,6 +774,22 @@ private struct VariablesEvalBar: View {
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
                 Spacer(minLength: 4)
+                if result.kind == "result", let rootRow = result.rows?.first {
+                    Button {
+                        onExpand(rootRow)
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            #if os(iOS)
+                            .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                            .contentShape(Rectangle())
+                            #endif
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open \(result.expression) in modal")
+                    .accessibilityLabel("Open \(result.expression) in modal")
+                }
                 if result.kind == "result" {
                     Button(alreadyPinned ? "Pinned" : "Pin") {
                         onPin(result.expression)
@@ -809,6 +844,7 @@ private struct VariablesEvalBar: View {
                                     allowFocus: false,
                                     toggle: { onToggle(row) },
                                     focus: {},
+                                    onExpand: { onExpand(row) },
                                     onUnpin: nil
                                 )
                             }
@@ -917,6 +953,7 @@ private struct VariablesBreadcrumbs: View {
     @Environment(\.colorScheme) private var colorScheme
     let path: [String]
     let onFocus: ([String]) -> Void
+    let onExpand: () -> Void
 
     private var linkColor: Color {
         appTheme.color(.accentText, for: colorScheme)
@@ -924,29 +961,47 @@ private struct VariablesBreadcrumbs: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    Button("Globals") { onFocus([]) }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(linkColor)
-                    ForEach(Array(path.enumerated()), id: \.offset) { index, segment in
-                        Text("›")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        if index == path.count - 1 {
-                            Text(segment)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(.primary)
-                        } else {
-                            Button(segment) { onFocus(Array(path.prefix(index + 1))) }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(linkColor)
+            HStack(spacing: 4) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        Button("Globals") { onFocus([]) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(linkColor)
+                        ForEach(Array(path.enumerated()), id: \.offset) { index, segment in
+                            Text("›")
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            if index == path.count - 1 {
+                                Text(segment)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.primary)
+                            } else {
+                                Button(segment) { onFocus(Array(path.prefix(index + 1))) }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(linkColor)
+                            }
                         }
                     }
+                    .font(.system(.caption, design: .monospaced))
+                    .padding(.leading, 10)
+                    .padding(.vertical, 6)
                 }
-                .font(.system(.caption, design: .monospaced))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                Button(action: onExpand) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        #if os(iOS)
+                        .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                        .contentShape(Rectangle())
+                        #else
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        #endif
+                }
+                .buttonStyle(.plain)
+                .help("Open \(path.last ?? "variable") in modal")
+                .accessibilityLabel("Open \(path.last ?? "variable") in modal")
+                .padding(.trailing, 4)
             }
             .background(Color.secondary.opacity(0.08))
             Divider()
@@ -961,6 +1016,7 @@ private struct VariableRow: View {
     var allowFocus = true
     let toggle: () -> Void
     let focus: () -> Void
+    var onExpand: (() -> Void)? = nil
     var onUnpin: (() -> Void)? = nil
     #if os(macOS)
     @State private var hovered = false
@@ -1042,6 +1098,16 @@ private struct VariableRow: View {
                 .help("Focus \(row.name)")
                 .accessibilityLabel("Focus \(row.name)")
             }
+            if hovered, let onExpand {
+                Button(action: onExpand) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Open \(row.name) in modal")
+                .accessibilityLabel("Open \(row.name) in modal")
+            }
             #endif
             if let onUnpin {
                 Button(action: onUnpin) {
@@ -1066,8 +1132,11 @@ private struct VariableRow: View {
             if let expr = row.evaluateName, !expr.isEmpty {
                 Button("Copy Expression") { copyToPasteboard(expr) }
             }
-            if canFocus {
+            if let onExpand {
                 Divider()
+                Button("Open in Modal") { onExpand() }
+            }
+            if canFocus {
                 Button("Focus \(row.name)") { focus() }
             }
             if let onUnpin {

@@ -116,7 +116,7 @@ async function capabilitiesOf(kernel: DebugKernel): Promise<InspectorCapabilitie
 }
 
 /** Kernels observed to ignore `count` and return full collections starting from 0. */
-const nonPagingKernels = new WeakSet<DebugKernel>();
+export const nonPagingKernels = new WeakSet<DebugKernel>();
 
 type ServerQueryOpts = Pick<ChildVariablesOptions, 'query' | 'sortBy' | 'sortDir'>;
 

@@ -1035,6 +1035,251 @@ describe('variables inspector (#1085)', () => {
             `${theme.id} ${scheme} ${selector} border-left red`,
           ).toBeGreaterThanOrEqual(3);
         }
+
+        // Breadcrumb expand button (.inspector-crumb-expand) on breadcrumb bar (resting + hover).
+        const crumbExpandFg = color(
+          resolve(decl(app, '.inspector-crumb-expand', 'color', scheme)!, vars),
+        );
+        const crumbExpandHoverBg = over(
+          color(resolve(decl(app, '.inspector-crumb-expand:hover', 'background', scheme)!, vars)),
+          crumbBar,
+        );
+        const crumbExpandHoverFg = color(
+          resolve(decl(app, '.inspector-crumb-expand:hover', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(crumbExpandFg, crumbBar), crumbBar),
+          `${theme.id} ${scheme} .inspector-crumb-expand (resting)`,
+        ).toBeGreaterThanOrEqual(AA);
+        expect(
+          contrast(over(crumbExpandHoverFg, crumbExpandHoverBg), crumbExpandHoverBg),
+          `${theme.id} ${scheme} .inspector-crumb-expand (hover)`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        // Expanded variable modal (#1105): header, view tabs, notice, error card, table, tree, raw.
+        const modalHeaderBg = over(
+          color(resolve(decl(app, '.expanded-header', 'background', scheme)!, vars)),
+          page,
+        );
+        const modalTypeFg = color(
+          resolve(decl(app, '.variable-modal-type', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(modalTypeFg, modalHeaderBg), modalHeaderBg),
+          `${theme.id} ${scheme} .variable-modal-type`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const viewsBg = over(
+          color(resolve(decl(app, '.variable-modal-views', 'background', scheme)!, vars)),
+          modalHeaderBg,
+        );
+        const viewBtnFg = color(
+          resolve(decl(app, '.variable-modal-view-btn', 'color', scheme)!, vars),
+        );
+        const viewBtnHoverBg = over(
+          color(
+            resolve(
+              decl(
+                app,
+                '.variable-modal-view-btn:hover:not(:disabled):not(.is-active)',
+                'background',
+                scheme,
+              )!,
+              vars,
+            ),
+          ),
+          viewsBg,
+        );
+        for (const [label, bg] of [
+          ['resting', viewsBg],
+          ['hover', viewBtnHoverBg],
+        ] as const) {
+          expect(
+            contrast(over(viewBtnFg, bg), bg),
+            `${theme.id} ${scheme} .variable-modal-view-btn (${label})`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+        const viewBtnActiveBg = over(
+          color(
+            resolve(decl(app, '.variable-modal-view-btn.is-active', 'background', scheme)!, vars),
+          ),
+          viewsBg,
+        );
+        const viewBtnActiveFg = color(
+          resolve(decl(app, '.variable-modal-view-btn.is-active', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(viewBtnActiveFg, viewBtnActiveBg), viewBtnActiveBg),
+          `${theme.id} ${scheme} .variable-modal-view-btn.is-active`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const modalNoticeBg = over(
+          color(resolve(decl(app, '.variable-modal-notice', 'background', scheme)!, vars)),
+          page,
+        );
+        const modalNoticeFg = color(
+          resolve(decl(app, '.variable-modal-notice', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(modalNoticeFg, modalNoticeBg), modalNoticeBg),
+          `${theme.id} ${scheme} .variable-modal-notice`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const modalErrorBg = over(
+          color(resolve(decl(app, '.variable-modal-error', 'background', scheme)!, vars)),
+          page,
+        );
+        const modalErrorFg = color(
+          resolve(decl(app, '.variable-modal-error', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(modalErrorFg, modalErrorBg), modalErrorBg),
+          `${theme.id} ${scheme} .variable-modal-error text`,
+        ).toBeGreaterThanOrEqual(AA);
+        expect(
+          contrast(over(redStripe, modalErrorBg), modalErrorBg),
+          `${theme.id} ${scheme} .variable-modal-error border-left red`,
+        ).toBeGreaterThanOrEqual(3);
+
+        const tableBg = over(
+          color(resolve(decl(app, '.variable-modal-table', 'background', scheme)!, vars)),
+          page,
+        );
+        const tableHoverBg = over(
+          color(
+            resolve(decl(app, '.variable-modal-table tbody tr:hover', 'background', scheme)!, vars),
+          ),
+          tableBg,
+        );
+        for (const selector of toneSelectors) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          for (const [label, bg] of [
+            ['modal table resting', tableBg],
+            ['modal table hover', tableHoverBg],
+          ] as const) {
+            expect(
+              contrast(over(fg, bg), bg),
+              `${theme.id} ${scheme} ${selector} (${label})`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+        }
+        for (const selector of [
+          '.variable-modal-cell-key',
+          '.variable-modal-cell-key.is-index',
+          '.variable-modal-cell-type',
+          '.variable-modal-cell-value',
+        ] as const) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          for (const [label, bg] of [
+            ['resting', tableBg],
+            ['hover', tableHoverBg],
+          ] as const) {
+            expect(
+              contrast(over(fg, bg), bg),
+              `${theme.id} ${scheme} ${selector} (${label})`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+        }
+
+        const thBgBase = color(
+          resolve(decl(app, '.variable-modal-table thead th', 'background', scheme)!, vars),
+        );
+        expect(
+          thBgBase[3],
+          `${theme.id} ${scheme} .variable-modal-table thead th must be opaque`,
+        ).toBe(1);
+        const thBg = over(color(resolve('var(--control-bg)', vars)), thBgBase);
+        const thFg = color(
+          resolve(decl(app, '.variable-modal-table thead th', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(thFg, thBg), thBg),
+          `${theme.id} ${scheme} .variable-modal-table thead th`,
+        ).toBeGreaterThanOrEqual(AA);
+        const sortBtnFg = color(
+          resolve(decl(app, '.variable-modal-sort-btn', 'color', scheme)!, vars),
+        );
+        const sortBtnHoverFg = color(
+          resolve(decl(app, '.variable-modal-sort-btn:hover', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(sortBtnFg, thBg), thBg),
+          `${theme.id} ${scheme} .variable-modal-sort-btn`,
+        ).toBeGreaterThanOrEqual(AA);
+        expect(
+          contrast(over(sortBtnHoverFg, thBg), thBg),
+          `${theme.id} ${scheme} .variable-modal-sort-btn:hover`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const evalBtnPressedBg = color(
+          resolve(
+            decl(app, ".inspector-eval-btn[aria-pressed='true']", 'background', scheme)!,
+            vars,
+          ),
+        );
+        const evalBtnPressedFg = color(
+          resolve(decl(app, ".inspector-eval-btn[aria-pressed='true']", 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(evalBtnPressedFg, evalBtnPressedBg), evalBtnPressedBg),
+          `${theme.id} ${scheme} .inspector-eval-btn[aria-pressed='true']`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const rowBtnBg = over(
+          color(resolve(decl(app, '.variable-modal-row-btn', 'background', scheme)!, vars)),
+          tableBg,
+        );
+        const rowBtnHoverBg = over(
+          color(
+            resolve(
+              decl(app, '.variable-modal-row-btn:hover:not(:disabled)', 'background', scheme)!,
+              vars,
+            ),
+          ),
+          tableBg,
+        );
+        const rowBtnFg = color(
+          resolve(decl(app, '.variable-modal-row-btn', 'color', scheme)!, vars),
+        );
+        for (const [label, bg] of [
+          ['resting', rowBtnBg],
+          ['hover', rowBtnHoverBg],
+        ] as const) {
+          expect(
+            contrast(over(rowBtnFg, bg), bg),
+            `${theme.id} ${scheme} .variable-modal-row-btn (${label})`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+
+        const rawBarBg = over(
+          color(resolve(decl(app, '.variable-modal-raw-bar', 'background', scheme)!, vars)),
+          page,
+        );
+        const rawKindFg = color(
+          resolve(decl(app, '.variable-modal-raw-kind', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(rawKindFg, rawBarBg), rawBarBg),
+          `${theme.id} ${scheme} .variable-modal-raw-kind`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const rawPreBg = over(
+          color(resolve(decl(app, '.variable-modal-raw-pre', 'background', scheme)!, vars)),
+          page,
+        );
+        const rawPreFg = color(
+          resolve(decl(app, '.variable-modal-raw-pre', 'color', scheme)!, vars),
+        );
+        expect(
+          contrast(over(rawPreFg, rawPreBg), rawPreBg),
+          `${theme.id} ${scheme} .variable-modal-raw-pre`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const emptyFg = color(resolve(decl(app, '.variable-modal-empty', 'color', scheme)!, vars));
+        expect(
+          contrast(over(emptyFg, page), page),
+          `${theme.id} ${scheme} .variable-modal-empty`,
+        ).toBeGreaterThanOrEqual(AA);
       });
     }
   }

@@ -240,15 +240,21 @@ kernels). On kernels that advertise read-only evaluation (cdp-kernel), a bottom
 expression bar inspects derived expressions without mutating runtime state
 (with `↑`/`↓` history, V8 rewrite hints when a side effect is blocked, and
 one-click pinning to a top **Pinned** watch section that refreshes after cell
-runs). It needs a kernel that speaks the Jupyter debugger protocol (cdp-kernel's
-Node and Deno kernels, ipykernel); others say they can't list variables.
+runs). Clicking the `⤢` expand action on any variable row, focused breadcrumb
+bar, or expression result opens a full-window modal viewer with adaptive
+**Table** (sortable columns, or interactive DataResource grid for tables),
+**Tree**, and **Raw** (sandboxed rich HTML, sanitized untrusted HTML, images,
+and wrapped JSON/text) views, wider `50`/`100`/`250` paging, and internal
+drill-in breadcrumbs. It needs a kernel that speaks the Jupyter debugger
+protocol (cdp-kernel's Node and Deno kernels, ipykernel); others say they can't
+list variables.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. Compact single-line rows, inline paging, Focus drill-in
-> breadcrumbs, filter/sort controls, sticky function hiding, and the read-only
-> expression bar with pinned watches in the Variables inspector are not in the
-> latest release.
+> breadcrumbs, filter/sort controls, sticky function hiding, the read-only
+> expression bar with pinned watches, and the expanded full-window variable
+> modal viewer in the Variables inspector are not in the latest release.
 
 > [!NOTE]
 > Memory needs a Ganymede with the metrics endpoint

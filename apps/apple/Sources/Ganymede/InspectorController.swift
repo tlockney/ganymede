@@ -215,6 +215,44 @@ final class InspectorController {
             accessibilityValue: isActive ? "Shown" : "Hidden"
         )
     }
+
+    /// Returns how the native inspector container should adjust when opening a
+    /// variable in the full-window WebView modal (#1105): dismisses an iPad
+    /// portrait sheet, exits fill mode when the inspector fills the window or
+    /// column, or leaves a side-by-side split layout untouched.
+    nonisolated static func expandModalLayoutAction(
+        fills: Bool,
+        isSheet: Bool = false
+    ) -> ExpandModalLayoutAction {
+        if isSheet { return .dismissSheet }
+        if fills { return .exitFill }
+        return .none
+    }
+
+    /// Dispatches the `expand-variable` page command for `path` and invokes
+    /// `onExpandModal` so the enclosing Mac/iPad inspector exits fill or
+    /// dismisses its sheet (#1105). Returns the JSON path argument sent, or
+    /// `nil` when `path` is empty.
+    @discardableResult
+    static func expandVariable(
+        path: [String],
+        in page: PageModel,
+        onExpandModal: (() -> Void)? = nil
+    ) -> String? {
+        guard !path.isEmpty else { return nil }
+        let arg = PageState.variablePath(path)
+        page.run("expand-variable", arg: arg)
+        onExpandModal?()
+        return arg
+    }
+}
+
+/// Layout transition needed when opening a variable in the full-window WebView
+/// modal from the Mac or iPad inspector (#1105).
+enum ExpandModalLayoutAction: Equatable, Sendable {
+    case none
+    case exitFill
+    case dismissSheet
 }
 
 /// Visual and accessibility presentation for the Variables toolbar `ƒ` toggle (#1102):

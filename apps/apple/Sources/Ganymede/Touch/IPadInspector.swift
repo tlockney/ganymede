@@ -114,7 +114,13 @@ private struct IPadInspectorBody: View {
             Divider()
             switch inspector.tab {
             case .variables:
-                VariablesInspector(page: page)
+                VariablesInspector(page: page, onExpandModal: {
+                    switch InspectorController.expandModalLayoutAction(fills: fills, isSheet: isSheet) {
+                    case .dismissSheet: onClose()
+                    case .exitFill: onToggleFill()
+                    case .none: break
+                    }
+                })
             case .agent:
                 AgentInspectorView(page: page, agent: page.agent, onJump: onJump)
             }

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import {
   type CollectionSortBy,
   DEFAULT_PAGE_SIZE,
+  type InspectorCapabilities,
   PAGE_SIZES,
   type RootSort,
   type SortDir,
@@ -28,6 +29,8 @@ type Props = {
   /** The kernel's state: the list is read again when it goes idle. */
   status?: string;
   onClose(): void;
+  /** Opens a variable, nested container, pinned watch, or expression result in the full-window modal (#1105). */
+  onExpandVariable?(node: VariableNode, capabilities: InspectorCapabilities): void;
   /** When true, renders only the panel body inside a shared inspector header. */
   embedded?: boolean;
 };
@@ -113,7 +116,13 @@ function decodeCollectionSort(raw: string): [CollectionSortBy, SortDir] {
  * sorting, sticky function hiding, and a capability-gated read-only expression
  * bar with pinned watch expressions.
  */
-export function VariablesPanel({ kernel, status, onClose, embedded = false }: Props) {
+export function VariablesPanel({
+  kernel,
+  status,
+  onClose,
+  onExpandVariable,
+  embedded = false,
+}: Props) {
   const {
     state,
     expanded,
@@ -269,6 +278,20 @@ export function VariablesPanel({ kernel, status, onClose, embedded = false }: Pr
                   }}
                 >
                   ⌖
+                </button>
+              )}
+              {onExpandVariable && state.kind === 'ready' && (
+                <button
+                  type="button"
+                  className="variable-action"
+                  title={`Open ${node.name} in modal`}
+                  aria-label={`Open ${node.name} in modal`}
+                  onClick={e => {
+                    e.stopPropagation();
+                    onExpandVariable(node, state.capabilities);
+                  }}
+                >
+                  ⤢
                 </button>
               )}
               {depth === 0 ? options.rootExtraAction : null}
@@ -571,6 +594,17 @@ export function VariablesPanel({ kernel, status, onClose, embedded = false }: Pr
               </span>
             );
           })}
+          {onExpandVariable && state.kind === 'ready' && (
+            <button
+              type="button"
+              className="inspector-crumb-expand"
+              title={`Open ${focused.name} in modal`}
+              aria-label={`Open ${focused.name} in modal`}
+              onClick={() => onExpandVariable(focused, state.capabilities)}
+            >
+              ⤢
+            </button>
+          )}
         </nav>
       )}
       {state.kind === 'ready' && (
@@ -666,6 +700,17 @@ export function VariablesPanel({ kernel, status, onClose, embedded = false }: Pr
                         : 'Result'}
                   </span>
                   <div className="inspector-eval-drawer-actions">
+                    {evalState.kind === 'result' && onExpandVariable && (
+                      <button
+                        type="button"
+                        className="inspector-eval-btn"
+                        aria-label={`Open ${evalState.expression} in modal`}
+                        title="Open in modal"
+                        onClick={() => onExpandVariable(evalState.node, state.capabilities)}
+                      >
+                        ⤢
+                      </button>
+                    )}
                     {evalState.kind === 'result' && (
                       <button
                         type="button"

@@ -783,4 +783,61 @@ final class InspectorControllerTests: XCTestCase {
         XCTAssertEqual(pageA.pendingCommands, [onScript, offScript])
         XCTAssertFalse(sync.active)
     }
+
+    // MARK: Expanded variable modal (#1105)
+
+    func testExpandModalLayoutActionForMacAndIPad() {
+        // Side-by-side Mac or iPad column inspector leaves layout unchanged.
+        XCTAssertEqual(InspectorController.expandModalLayoutAction(fills: false), .none)
+        XCTAssertEqual(
+            InspectorController.expandModalLayoutAction(fills: false, isSheet: false),
+            .none
+        )
+        // Filled Mac or iPad column inspector exits fill so the WebView modal shows.
+        XCTAssertEqual(InspectorController.expandModalLayoutAction(fills: true), .exitFill)
+        XCTAssertEqual(
+            InspectorController.expandModalLayoutAction(fills: true, isSheet: false),
+            .exitFill
+        )
+        // iPad portrait sheet dismisses at both medium and large detents.
+        XCTAssertEqual(
+            InspectorController.expandModalLayoutAction(fills: false, isSheet: true),
+            .dismissSheet
+        )
+        XCTAssertEqual(
+            InspectorController.expandModalLayoutAction(fills: true, isSheet: true),
+            .dismissSheet
+        )
+    }
+
+    func testExpandVariableDispatchesPageCommandAndRunsLayoutCallback() {
+        let page = PageModel()
+        var callbackCount = 0
+
+        // Empty path is ignored without queuing a command or invoking the layout callback.
+        XCTAssertNil(
+            InspectorController.expandVariable(path: [], in: page) { callbackCount += 1 }
+        )
+        XCTAssertEqual(page.pendingCommands, [])
+        XCTAssertEqual(callbackCount, 0)
+
+        // Regular, nested, and synthetic eval/pin paths dispatch `expand-variable` JSON paths.
+        let paths: [[String]] = [
+            ["records"],
+            ["bag", "inner"],
+            ["\u{0001}eval"],
+            ["\u{0001}pin:p1"],
+        ]
+        var expectedScripts: [String] = []
+        for path in paths {
+            let expectedArg = PageState.variablePath(path)
+            let sent = InspectorController.expandVariable(path: path, in: page) {
+                callbackCount += 1
+            }
+            XCTAssertEqual(sent, expectedArg)
+            expectedScripts.append(PageCommand.script("expand-variable", arg: expectedArg))
+        }
+        XCTAssertEqual(page.pendingCommands, expectedScripts)
+        XCTAssertEqual(callbackCount, paths.count)
+    }
 }

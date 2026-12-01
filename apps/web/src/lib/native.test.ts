@@ -721,4 +721,8 @@ describe('native', () => {
     expect(variableQueryUpdate('not-json')).toBeNull();
     expect(variableQueryUpdate(undefined)).toBeNull();
   });
+
+  it('registers expand-variable as a single-arg page command (#1105)', () => {
+    expect(PAGE_COMMANDS['expand-variable']).toBe('arg');
+  });
 });

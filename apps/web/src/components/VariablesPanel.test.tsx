@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VariablesPanel } from './VariablesPanel';
@@ -392,5 +392,92 @@ describe('VariablesPanel', () => {
     // Unpin removes the Pinned section.
     await userEvent.click(screen.getByRole('button', { name: 'Unpin nums.slice(1)' }));
     expect(screen.queryByRole('region', { name: 'Pinned expressions' })).toBeNull();
+  });
+
+  it('invokes onExpandVariable from rows, focused breadcrumbs, and eval drawer (#1105)', async () => {
+    const onExpand = vi.fn();
+    const kernel = debugKernel({
+      debugInfo: {
+        supportsVariablePaging: true,
+        supportsVariableFilter: true,
+        supportsVariableSort: true,
+        supportsPureEvaluate: true,
+      },
+      inspectVariables: {
+        variables: [
+          {
+            name: 'users',
+            value: 'Array(3)',
+            type: 'Array',
+            variablesReference: 5,
+            indexedVariables: 3,
+            collectionKind: 'array',
+            evaluateName: 'users',
+          },
+        ],
+      },
+      variables: {
+        variables: [{ name: '0', value: '"Ada"', type: 'string', variablesReference: 0 }],
+        total: 1,
+      },
+      evaluate: {
+        result: 'Array(1) ["Ada"]',
+        type: 'Array',
+        variablesReference: 66,
+        indexedVariables: 1,
+        collectionKind: 'array',
+      },
+    });
+
+    render(
+      <VariablesPanel
+        kernel={kernel}
+        status="idle"
+        onClose={() => {}}
+        onExpandVariable={onExpand}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('users')).toBeInTheDocument());
+
+    // Row expand button.
+    await userEvent.click(screen.getByRole('button', { name: 'Open users in modal' }));
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    expect(onExpand.mock.calls[0]![0]).toMatchObject({ name: 'users', path: ['users'] });
+    expect(onExpand.mock.calls[0]![1]).toMatchObject({ pureEvaluate: true, paging: true });
+
+    // Focused breadcrumbs expand button.
+    await userEvent.click(screen.getByRole('button', { name: 'Focus users' }));
+    await waitFor(() =>
+      expect(screen.getByRole('navigation', { name: 'Focused variable path' })).toBeInTheDocument(),
+    );
+    const nav = screen.getByRole('navigation', { name: 'Focused variable path' });
+    await userEvent.click(within(nav).getByRole('button', { name: 'Open users in modal' }));
+    expect(onExpand).toHaveBeenCalledTimes(2);
+    expect(onExpand.mock.calls[1]![0]).toMatchObject({ name: 'users', path: ['users'] });
+
+    // Eval drawer header expand button.
+    const input = screen.getByRole('textbox', { name: 'Read-only expression' });
+    await userEvent.type(input, 'users.slice(0, 1){Enter}');
+    const drawerExpand = await screen.findAllByRole('button', {
+      name: 'Open users.slice(0, 1) in modal',
+    });
+    await userEvent.click(drawerExpand[0]!);
+    expect(onExpand).toHaveBeenCalledTimes(3);
+    expect(onExpand.mock.calls[2]![0]).toMatchObject({
+      name: 'users.slice(0, 1)',
+      path: ['\u0001eval'],
+    });
+
+    // Pinned watch row expand button.
+    await userEvent.click(screen.getByRole('button', { name: 'Pin users.slice(0, 1)' }));
+    const pinnedRegion = await screen.findByRole('region', { name: 'Pinned expressions' });
+    await userEvent.click(
+      within(pinnedRegion).getByRole('button', { name: 'Open users.slice(0, 1) in modal' }),
+    );
+    expect(onExpand).toHaveBeenCalledTimes(4);
+    expect(onExpand.mock.calls[3]![0]).toMatchObject({
+      name: 'users.slice(0, 1)',
+    });
+    expect(onExpand.mock.calls[3]![0].path[0].startsWith('\u0001pin:')).toBe(true);
   });
 });
