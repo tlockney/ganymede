@@ -1353,6 +1353,7 @@ final class AppModel {
                     page.close()
                 }
                 IPadOpenFiles.evictAllThisDevice(under: mountName)
+                IPadTabStore.evictAllThisDevice(under: mountName)
                 // Release security-scoped access ONLY after `remove_mount` finished draining.
                 activeScopes.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
                 mountedFolders.removeAll { $0.id == id }

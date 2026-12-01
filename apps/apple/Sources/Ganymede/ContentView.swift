@@ -157,7 +157,16 @@ struct ContentView: View {
     @SceneStorage("inspector.width") private var inspectorWidth = InspectorController.defaultWidth
     /// Synchronizes `inspect-variables` commands with the iPad's page (#276).
     @State private var variablesSync = VariablesInspectionSync()
-    /// Text files over the notebook in the iPad's detail area (#251).
+    /// Multi-WebView tab store for iPad scenes (notebooks, DuckDB consoles,
+    /// connected machines, and text files) with bounded LRU WebView pooling.
+    @State private var iPadTabStore = IPadTabStore(editorDocumentFactory: { EditorDocument($0) })
+    @SceneStorage("ipad.tabs") private var savedIPadTabs = ""
+    @State private var didRestoreIPadTabs = false
+    /// Guards closing dirty iPad notebook tabs (save / download / discard).
+    @State private var tabCloseGuard = SwitchSaveCoordinator()
+    /// Pending confirmation dialog when closing a dirty iPad editor tab.
+    @State private var pendingEditorClose: PendingIPadEditorClose? = nil
+    /// Text files over the notebook in the iPad's detail area (#251, legacy/unused on tabbed iPad).
     @State private var openFiles = IPadOpenFiles()
     /// Fill-screen state for the iPad workspace (notebook, panel, or inspector).
     @State private var workspaceLayout = IPadWorkspaceLayout()
@@ -745,7 +754,7 @@ struct ContentView: View {
     }
 
     /// The iPad's split view with its focused scene values, inspector sync,
-    /// and bottom-panel state (#208, #276, #914).
+    /// tab commands, memory-warning hibernation, and bottom-panel state (#208, #276, #914).
     private var iPadRoot: some View {
         iPadSplitView
         // Keep ⌘, opening Settings even when Settings sits in More (#914).
@@ -778,9 +787,13 @@ struct ContentView: View {
                 }
             }
         )
+        .focusedSceneValue(\.iPadTabCommands, iPadTabCommandsValue)
+        .focusedSceneValue(\.iPadEditorDocument, iPadTabStore.activeEditorTab?.document)
         .modifier(IPadInspectorSync(
             inspector: inspector,
-            page: pageModel,
+            page: currentPageModel,
+            activeTabID: iPadTabStore.selectedID,
+            pageForID: { id in iPadTabStore.session(id: id)?.pageTab?.page },
             showsNotebook: iPadShowsNotebook,
             mode: inspectorMode,
             inspectorShown: $inspectorShown,
@@ -802,6 +815,41 @@ struct ContentView: View {
         // under the notebook, not filling the screen.
         .onChange(of: panel.terminals.isEmpty) { _, empty in
             if empty { workspaceLayout.setPanelFills(false) }
+        }
+        .onChange(of: iPadRestorableSnapshot) { _, snapshot in
+            if didRestoreIPadTabs {
+                savedIPadTabs = snapshot
+            }
+        }
+        .onChange(of: iPadTabStore.selectedID) { _, _ in
+            syncMachineFolderForCurrentPlace()
+            deliverParkedLinkIfReady()
+        }
+        .onChange(of: model.places.map(\.place)) { _, currentPlaces in
+            iPadTabStore.pruneRemovedPlaces(valid: Set(currentPlaces))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            iPadTabStore.hibernateBackgroundTabs(preservingDirty: true)
+        }
+        .confirmationDialog(
+            pendingEditorClose.map { "Save the changes to “\($0.document.name)”?" } ?? "",
+            isPresented: Binding(
+                get: { pendingEditorClose != nil },
+                set: { if !$0 { pendingEditorClose = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingEditorClose
+        ) { pending in
+            Button("Save") {
+                Task { @MainActor in
+                    if await pending.document.save() {
+                        completePendingEditorClose(pending)
+                    }
+                }
+            }
+            Button("Don’t Save", role: .destructive) {
+                completePendingEditorClose(pending)
+            }
         }
     }
 
@@ -831,11 +879,11 @@ struct ContentView: View {
                 NavigationStack { notebook }
             }
         }
-        .focusedSceneValue(\.pageModel, pageModel)
-        .focusedSceneValue(\.iPadPlace, place)
+        .focusedSceneValue(\.pageModel, isIPadTabbed ? iPadTabStore.activePageTab?.page : currentPageModel)
+        .focusedSceneValue(\.iPadPlace, currentPlace)
         .focusedSceneValue(
             \.iPadServerFolder,
-            place.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : MountedFolders.appFolderName
+            currentPlace.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : MountedFolders.appFolderName
         )
         .focusedSceneValue(\.showAPIReference, coverShown ? nil : APIReferenceAction(open: showAPIReferenceSheet))
         .modifier(KeychainAlert(model: model))
@@ -845,9 +893,24 @@ struct ContentView: View {
             links: links, isEnabled: rootAlertsEnabled, grant: startGrant, change: changeFolder
         ))
         .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: rootAlertsEnabled))
+        .modifier(SwitchSaveAlert(coordinator: tabCloseGuard, isEnabled: rootAlertsEnabled))
         .onAppear {
             UITestHarness.applyAppearance()
-            if !didApplyInitialOpen {
+            if isIPadTabbed {
+                if !didRestoreIPadTabs {
+                    didRestoreIPadTabs = true
+                    if let path = UITestHarness.takeInitialOpenRelativePath() {
+                        let resolved = model.mountTable.resolveInitialOpenPath(path)
+                        iPadTabStore.openNotebook(path: resolved, place: .thisDevice)
+                    } else if !UITestHarness.shouldSkipTabRestore,
+                              let restored = IPadRestorableTabSet(saved: savedIPadTabs) {
+                        iPadTabStore.restore(from: restored)
+                        iPadTabStore.pruneRemovedPlaces(valid: Set(model.places.map(\.place)))
+                    }
+                    syncMachineFolderForCurrentPlace()
+                    savedIPadTabs = iPadRestorableSnapshot
+                }
+            } else if !didApplyInitialOpen {
                 didApplyInitialOpen = true
                 if let path = UITestHarness.takeInitialOpenRelativePath() {
                     initialOpenPath = path
@@ -874,21 +937,25 @@ struct ContentView: View {
         iOSRoot
         // Spotlight (#305): the page's recents are indexed, a save updates
         // its entry, and a result opens here.
-        .onChange(of: pageModel.state.recents, initial: true) { _, recents in
+        .onChange(of: currentPageModel.state.recents, initial: true) { _, recents in
             // nil until the page reports: syncing then would drop every
             // entry, to index them all again a moment later. A machine's
             // notebooks have no files here: not in Spotlight (#758).
-            guard recents != nil, place.indexesLocally else { return }
+            guard recents != nil, currentPlace.indexesLocally else { return }
             SpotlightSettings.shared.sync(recents: recentFiles)
         }
         .onChange(of: model.mountsVersion) {
-            guard pageModel.state.recents != nil, place.indexesLocally else { return }
+            guard currentPageModel.state.recents != nil, currentPlace.indexesLocally else { return }
             SpotlightSettings.shared.sync(recents: recentFiles)
         }
-        .onChange(of: pageModel.state.dirty) { was, now in
+        .onChange(of: IPadDirtyObservation(
+            tabID: isIPadTabbed ? iPadTabStore.selectedID : nil,
+            dirty: currentPageModel.state.dirty
+        )) { was, now in
+            guard was.tabID == now.tabID else { return }
             DocumentEffects.notifyLocalSave(
-                wasDirty: was, isDirty: now, path: pageModel.state.path,
-                in: place, pageRoot: pageRoot
+                wasDirty: was.dirty, isDirty: now.dirty, path: currentPageModel.state.path,
+                in: currentPlace, pageRoot: currentPageRoot
             ) { url in
                 // The page's paths are from its own server's root / mounts (#883, #465).
                 SpotlightSettings.shared.saved(url)
@@ -931,10 +998,9 @@ struct ContentView: View {
         // The page ready, checked against the folder its server was
         // started on. Only on the transition: a page from before the
         // restart isn't the new folder's.
-        .onChange(of: pageModel.ready) { _, ready in
-            // This device's page: a machine's is not the folder's server.
-            if ready, place.isThisDevice {
-                links.pageReady(served: model.servedRoot, mounts: model.mountTable, show: showNotebook)
+        .onChange(of: currentPageModel.ready) { _, ready in
+            if ready {
+                deliverParkedLinkIfReady()
             }
         }
         // The page goes with its server, on every layout: commands and a
@@ -942,6 +1008,9 @@ struct ContentView: View {
         // page's.
         .onChange(of: model.startsRequested, initial: true) { _, start in
             pageModel.reset(forStart: start)
+            if isIPadTabbed {
+                iPadTabStore.resetForServerStart(start)
+            }
         }
         .onChange(of: openTextFiles, initial: true) { _, paths in
             OpenTextFiles.shared.set(paths, for: windowID)
@@ -955,7 +1024,7 @@ struct ContentView: View {
 
     private var iOSSettingsSheet: some View {
         NavigationStack(path: $settingsPath) {
-            SettingsScreen(page: pageModel) { sheetState.dismissSettings() }
+            SettingsScreen(page: currentPageModel) { sheetState.dismissSettings() }
         }
         .environment(model)
         .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
@@ -1024,7 +1093,10 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showAppSettings)) { note in
-            guard note.object as? PageModel === pageModel else { return }
+            let sender = note.object as? PageModel
+            let matches = (sender === currentPageModel)
+                || (isIPadTabbed && iPadTabStore.allPageTabs.contains { $0.page === sender })
+            guard matches else { return }
             openSettingsSheet(tab: note.userInfo?["tab"] as? SettingsTab)
         }
         .fullScreenCover(item: $terminal) { request in
@@ -1060,6 +1132,10 @@ struct ContentView: View {
             // forwards live only while the app is active (#707).
             if phase == .background, oldPhase != .background {
                 openFiles.saveHidden()
+                // Open iPad editor tabs are mounted in `IPadTabHost` as
+                // `EditorWindow(document:embeddedInTab: true)`, whose own
+                // `.editorBackgroundSave(document:model:)` coordinates saves
+                // with `UIBackgroundTask` and SSH tunnel teardown (#1066).
                 model.beginBackgroundSave()
                 saveNotebookOnBackground {
                     model.endBackgroundSave()
@@ -1067,7 +1143,13 @@ struct ContentView: View {
             }
             if phase == .active {
                 model.sceneBecameActive()
-                (pageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
+                if isIPadTabbed {
+                    for tab in iPadTabStore.livePageTabs {
+                        (tab.page.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
+                    }
+                } else {
+                    (currentPageModel.webView?.navigationDelegate as? WebViewCoordinator)?.reloadIfTerminated()
+                }
                 Task { await model.resumeServerIfNeeded() }
                 SpotlightSettings.shared.syncIfStale()
                 LinkFolderStore.shared.withAccess { _ in
@@ -1701,9 +1783,33 @@ struct ContentView: View {
         }
     }
     #else
-    /// The page this scene loads: the app's own, or the machine's (#701),
-    /// with the app's chrome around either (#758). Nil until the server
-    /// listens.
+    /// Whether this scene uses the multi-WebView iPad tab strip.
+    private var isIPadTabbed: Bool { !isPhone && drawsNativeChrome }
+
+    /// Active page model: the selected iPad page tab's model on iPad, or the
+    /// scene's single `pageModel` on iPhone.
+    private var currentPageModel: PageModel {
+        isIPadTabbed ? (iPadTabStore.activePageTab?.page ?? pageModel) : pageModel
+    }
+
+    /// Active place: follows the selected tab on iPad, or `place` on iPhone.
+    private var currentPlace: Place {
+        isIPadTabbed ? iPadTabStore.activePlace : place
+    }
+
+    /// Active page root for the current place.
+    private var currentPageRoot: PageRoot {
+        model.pageRoot(for: currentPlace)
+    }
+
+    /// Active machine's display name for `currentPlace`.
+    private var currentMachineName: String? {
+        currentPlace.machineID.flatMap(model.machineName(_:))
+    }
+
+    /// The page this scene loads on iPhone / non-tabbed iOS: the app's own, or
+    /// the machine's (#701), with the app's chrome around either (#758). Nil
+    /// until the server listens.
     private var page: URL? {
         guard place.isMachine else {
             if let initialOpenPath, let opened = model.url(opening: initialOpenPath) {
@@ -1715,17 +1821,18 @@ struct ContentView: View {
             .flatMap { model.page(for: $0) }
     }
 
-    /// A machine's name, for the title and the subtitle.
+    /// A machine's name, for the title and the subtitle (iPhone path).
     private var machineName: String? { place.machineID.flatMap(model.machineName(_:)) }
 
     /// The notebook's status line (#812): where it is saved and runs, from
-    /// the window's place and the kernel location setting, not the page's
-    /// own words; nil with no notebook open.
+    /// the active tab's place and the kernel location setting, not the page's
+    /// own words; nil with no notebook open or when an editor tab is active.
     private var headerStatus: HeaderStatus? {
+        if isIPadTabbed, iPadTabStore.activeEditorTab != nil { return nil }
         let names = HeaderStatus.places(
-            place: place, machineName: machineName, deviceName: Places.deviceName,
-            locations: model.kernelLocations, kernel: pageModel.state.kernel)
-        return HeaderStatus.make(state: pageModel.state, savedOn: names.savedOn, runsOn: names.runsOn)
+            place: currentPlace, machineName: currentMachineName, deviceName: Places.deviceName,
+            locations: model.kernelLocations, kernel: currentPageModel.state.kernel)
+        return HeaderStatus.make(state: currentPageModel.state, savedOn: names.savedOn, runsOn: names.runsOn)
     }
 
     /// The sidebar's folder and files (#758): this device's notebook folder
@@ -1733,9 +1840,9 @@ struct ContentView: View {
     /// (or root) through `MachineFileSource`. Nil for a machine until the
     /// server listens.
     private var sidebarScope: (folder: URL, source: (any FileSource)?)? {
-        guard let id = place.machineID else { return (model.root, nil) }
+        guard let id = currentPlace.machineID else { return (model.root, nil) }
         guard let root = machineFolder
-            ?? WindowTarget.root(of: place, device: model.root, startFolder: machineStartFolder)?.folder,
+            ?? WindowTarget.root(of: currentPlace, device: model.root, startFolder: machineStartFolder)?.folder,
               let server = model.serverURL
         else { return nil }
         return (root, MachineFileSource(id: id, server: server))
@@ -1748,22 +1855,23 @@ struct ContentView: View {
         opened: @escaping () -> Void, tabbed: Bool = false,
         showTerminal: @escaping (PanelTerminal.ID) -> Void = { _ in }
     ) -> some View {
+        let activePlace = currentPlace
         if let scope = sidebarScope {
             IPadSidebar(
                 folder: scope.folder,
                 fileSource: scope.source,
-                mountedFolders: place.isThisDevice ? model.mountedFolders : [],
-                onAddFolder: place.isThisDevice ? {
+                mountedFolders: activePlace.isThisDevice ? model.mountedFolders : [],
+                onAddFolder: activePlace.isThisDevice ? {
                     pickPurpose = .openFolder
                     picking = true
                 } : nil,
-                onRemoveFolder: place.isThisDevice ? { mount in
+                onRemoveFolder: activePlace.isThisDevice ? { mount in
                     Task { @MainActor in
                         _ = await model.requestRemoveFolder(mount.id, afterDismiss: true)
                     }
                 } : nil,
-                place: place,
-                page: pageModel,
+                place: activePlace,
+                page: currentPageModel,
                 startFolder: machineStartFolder,
                 startFolderNotice: startFolderNotice,
                 onDismissStartFolderNotice: { startFolderNotice = nil },
@@ -1772,15 +1880,45 @@ struct ContentView: View {
                     setIOSMachineFolder(root, fallenBackToRoot: true)
                     startFolderNotice = notice
                 },
-                openFile: openEditor, opened: opened, tabbed: tabbed, panel: panel,
+                openFile: openEditor,
+                onOpenNotebook: tabbed ? { notebookPath in
+                    iPadTabStore.openNotebook(
+                        path: notebookPath,
+                        place: activePlace,
+                        machineName: currentMachineName
+                    )
+                } : nil,
+                onNewNotebook: tabbed ? { serverDir in
+                    iPadTabStore.openNewNotebook(
+                        in: serverDir,
+                        place: activePlace,
+                        machineName: currentMachineName
+                    )
+                } : nil,
+                onFileMoved: tabbed ? { from, to in
+                    iPadTabStore.handleFileMoved(from: from, to: to, in: activePlace)
+                } : nil,
+                hasOpenFile: tabbed ? { serverPath in
+                    iPadTabStore.hasOpenPath(serverPath, in: activePlace)
+                } : nil,
+                hasDirtyOpenFile: tabbed ? { serverPath in
+                    iPadTabStore.hasDirtyOpenPath(serverPath, in: activePlace)
+                } : nil,
+                opened: opened, tabbed: tabbed, panel: panel,
                 showTerminal: showTerminal,
                 columnShown: NavigatorTab.sidebarColumnShown(
                     columns, portrait: portrait, compact: sizeClass == .compact),
-                onPlace: { new in Task { @MainActor in await switchPlace(new) } }
+                onPlace: { new in
+                    if tabbed {
+                        openIPadPlace(new)
+                    } else {
+                        Task { @MainActor in await switchPlace(new) }
+                    }
+                }
             )
             // Another place is another list, and a restarted server has a
             // new address and token (the split view and its panel stay).
-            .id("\(place.mountPath)|\(place.isMachine ? model.serverURL?.absoluteString ?? "" : "")")
+            .id("\(activePlace.mountPath)|\(activePlace.isMachine ? model.serverURL?.absoluteString ?? "" : "")")
         } else {
             ProgressView()
         }
@@ -1789,23 +1927,58 @@ struct ContentView: View {
     private func setIOSMachineFolder(_ newFolder: URL, fallenBackToRoot: Bool = false) {
         machineFolder = newFolder
         let serverPath = FolderEntry.serverPath(newFolder)
-        if fallenBackToRoot && !pageModel.state.hasNotebook && !pageModel.ready {
+        let activePage = currentPageModel
+        if fallenBackToRoot && !activePage.state.hasNotebook && !activePage.ready {
             machineStartFolder = nil
         } else {
-            pageModel.run("set-dir", arg: serverPath)
+            activePage.run("set-dir", arg: serverPath)
         }
     }
 
-    /// Shows `new` in this scene (#758): saves the open notebook first (#808),
-    /// then drops the old web view and forgets the old page's state before
-    /// switching `place`. On save failure or timeout, asks the user before
-    /// retiring or switching.
+    /// Opens or focuses a tab on `newPlace` in the iPad tab strip without
+    /// retiring tabs on the previous place.
+    @MainActor
+    private func openIPadPlace(_ newPlace: Place) {
+        let start = model.startFolder(for: newPlace)
+        let name = newPlace.machineID.flatMap(model.machineName(_:))
+        iPadTabStore.openPlace(newPlace, folder: start, machineName: name)
+        syncMachineFolderForCurrentPlace()
+    }
+
+    /// Keeps `machineStartFolder` and `machineFolder` aligned with the active
+    /// iPad tab's `Place`.
+    private func syncMachineFolderForCurrentPlace() {
+        let active = currentPlace
+        guard active.isMachine else {
+            machineStartFolder = nil
+            machineFolder = nil
+            startFolderNotice = nil
+            return
+        }
+        let start = model.startFolder(for: active)
+        let expectedRoot = WindowTarget.root(of: active, device: model.root, startFolder: start)?.folder
+        if machineFolder == nil || machineFolder?.host != expectedRoot?.host {
+            machineStartFolder = start
+            machineFolder = expectedRoot
+            startFolderNotice = nil
+        }
+    }
+
+    /// Shows `new` in this scene on iPhone (#758): saves the open notebook
+    /// first (#808), then drops the old web view and forgets the old page's
+    /// state before switching `place`. On save failure or timeout, asks the
+    /// user before retiring or switching.
     @MainActor
     private func switchPlace(
         _ new: Place,
         onCancel: @escaping @MainActor () -> Void = {},
         then afterSwitch: @escaping @MainActor () -> Void = {}
     ) async {
+        if isIPadTabbed {
+            openIPadPlace(new)
+            afterSwitch()
+            return
+        }
         guard new != place else {
             afterSwitch()
             return
@@ -1847,11 +2020,11 @@ struct ContentView: View {
     /// The iPhone's screens over its folder list (#209).
     enum PhoneScreen: Hashable { case notebook }
 
-    /// The iPad's detail area (#251, #276): the notebook, with text files opened
-    /// from the sidebar pushed over it, the bottom panel under it, and the right
-    /// inspector beside it in wide landscape (or as a sheet in portrait / compact
-    /// Split View). The notebook and panel terminals stay in the view tree while
-    /// covered, hidden or filled over, so the page and shells keep running.
+    /// The iPad's detail area (#251, #276): the multi-tab notebook/editor
+    /// workspace, the bottom panel under it, and the right inspector beside it
+    /// in wide landscape (or as a sheet in portrait / compact Split View). The
+    /// active tabs and panel terminals stay in the view tree while hidden or
+    /// filled over, so pages and shells keep running.
     private var iPadWorkspace: some View {
         GeometryReader { area in
             let fillingColumn = inspectorFillingColumn
@@ -1864,21 +2037,8 @@ struct ContentView: View {
             ZStack {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
-                        NavigationStack(path: $openFiles.stack) {
+                        NavigationStack {
                             iPadNotebook(detailWidth: notebookWidth)
-                                .navigationDestination(for: EditorRequest.self) { request in
-                                    // Close asks to save; the sidebar's notebooks go
-                                    // back to the notebook, saving on the way.
-                                    EditorWindow(document: openFiles.document(for: request)) {
-                                        openFiles.close(request)
-                                    }
-                                    .navigationBarBackButtonHidden(true)
-                                    // The terminal, panel and fill buttons, as over
-                                    // the notebook.
-                                    .toolbar {
-                                        ToolbarItemGroup(placement: .primaryAction) { appButtons }
-                                    }
-                                }
                         }
                         .frame(maxHeight: notebookHidden ? 0 : .infinity)
                         .opacity(notebookHidden ? 0 : 1)
@@ -1901,7 +2061,7 @@ struct ContentView: View {
                     if inspectorColumnShown, !fillingColumn {
                         IPadInspectorColumn(
                             inspector: inspector,
-                            page: pageModel,
+                            page: currentPageModel,
                             available: Double(area.size.width),
                             fills: false,
                             onToggleFill: toggleInspectorFill,
@@ -1913,7 +2073,7 @@ struct ContentView: View {
                 if fillingColumn {
                     IPadInspectorColumn(
                         inspector: inspector,
-                        page: pageModel,
+                        page: currentPageModel,
                         available: Double(area.size.width),
                         fills: true,
                         onToggleFill: toggleInspectorFill,
@@ -1927,39 +2087,89 @@ struct ContentView: View {
         .sheet(isPresented: inspectorSheetBinding) {
             IPadInspectorSheet(
                 inspector: inspector,
-                page: pageModel,
+                page: currentPageModel,
                 onClose: closeInspector
             )
         }
     }
 
-    /// The redesigned iPad notebook screen (#914): touch tab strip above the
-    /// page, display title + kernel chip, orange Run capsule, and Split View
-    /// folding below 600pt wide. Separate from `notebook` so the iPhone path
-    /// stays independent.
+    /// The redesigned iPad multi-tab workspace (#914): real multi-WebView tab
+    /// strip above `IPadTabHost`, display title + kernel chip, orange Run
+    /// capsule, editor Save bar, and Split View folding below 600pt wide.
+    /// Separate from `notebook` so the iPhone path stays independent.
     private func iPadNotebook(detailWidth: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            if IPadTabStripModel.shouldShow(hasNotebook: pageModel.state.hasNotebook, place: place) {
+        let activePage = currentPageModel
+        let activeEditor = iPadTabStore.activeEditorTab?.document
+        return VStack(spacing: 0) {
+            if iPadTabStore.showsTabStrip {
                 IPadTabStrip(
-                    tabs: iPadTabs,
+                    tabs: iPadTabDescriptors,
                     availableWidth: detailWidth,
-                    onSelect: handleIPadTab
+                    machines: model.places,
+                    canCreateConsole: currentPlace.isThisDevice,
+                    onSelect: { id in
+                        workspaceLayout.noteContentOpened()
+                        iPadTabStore.select(id)
+                    },
+                    onClose: requestCloseIPadTab,
+                    onCloseOthers: requestCloseOtherIPadTabs(keeping:),
+                    onNewNotebook: {
+                        workspaceLayout.noteContentOpened()
+                        let folder = currentPlace.isMachine
+                            ? (sidebarScope.map { FolderEntry.serverPath($0.folder) } ?? "")
+                            : MountedFolders.appFolderName
+                        iPadTabStore.openNewNotebook(
+                            in: folder,
+                            place: currentPlace,
+                            machineName: currentMachineName
+                        )
+                    },
+                    onNewConsole: {
+                        workspaceLayout.noteContentOpened()
+                        iPadTabStore.openConsole(folder: MountedFolders.appFolderName, place: .thisDevice)
+                    },
+                    onNewBlankTab: {
+                        workspaceLayout.noteContentOpened()
+                        iPadTabStore.openBlankTab(
+                            place: currentPlace,
+                            folder: currentPlace.isThisDevice ? MountedFolders.appFolderName : machineStartFolder,
+                            machineName: currentMachineName
+                        )
+                    },
+                    onOpenMachine: { entry in
+                        workspaceLayout.noteContentOpened()
+                        openIPadPlace(entry.place)
+                    }
                 )
             }
-            content
+            IPadTabHost(
+                tabStore: iPadTabStore,
+                onOpenFile: { path, filePlace in
+                    iPadTabStore.openEditor(request: EditorRequest(path: path, place: filePlace))
+                    workspaceLayout.noteContentOpened()
+                    if portrait { columns = .hidden }
+                },
+                onOpenTabRequest: { request, tabPlace in
+                    handleIPadOpenTabRequest(request, in: tabPlace)
+                },
+                onInspector: { inspectorTab in
+                    inspector.toggle(inspectorTab, in: &workspaceLayout, onScreen: inspectorOnScreen)
+                }
+            )
         }
         .ignoresSafeArea(.container, edges: .bottom)
         .navigationTitle(iPadDisplayTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(IPadNotebookBarSurface(hasNotebook: pageModel.state.hasNotebook))
+        .modifier(IPadNotebookBarSurface(hasNotebook: activeEditor != nil || activePage.state.hasNotebook))
         .toolbar {
             IPadRedesignedToolbar(
                 width: detailWidth,
                 title: iPadDisplayTitle,
                 header: headerStatus,
-                machineName: machineName,
-                page: pageModel,
-                place: place,
+                machineName: currentMachineName,
+                page: activePage,
+                activeEditor: activeEditor,
+                place: currentPlace,
                 model: model,
                 newTerminal: terminalTarget,
                 panelShown: panelShown,
@@ -1976,6 +2186,7 @@ struct ContentView: View {
                 onTogglePanel: togglePanel,
                 onToggleMainFill: toggleMainFill,
                 onToggleInspector: toggleInspector,
+                onCloseTab: iPadTabStore.canCloseActiveTab ? { requestCloseIPadTab(iPadTabStore.selectedID) } : nil,
                 onOpenSettings: { openSettingsSheet(tab: nil) },
                 onOpenFolder: {
                     pickPurpose = .openFolder
@@ -1989,7 +2200,7 @@ struct ContentView: View {
                 .autocorrectionDisabled()
             Button("Rename") {
                 let name = newName.trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty { pageModel.run("rename", arg: name) }
+                if !name.isEmpty { currentPageModel.run("rename", arg: name) }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -1997,42 +2208,205 @@ struct ContentView: View {
 
     /// Short display title for the iPad toolbar and window (#867, #914).
     private var iPadDisplayTitle: String {
-        IPadLayout.displayTitle(
-            path: pageModel.state.path,
-            metadataTitle: pageModel.state.title,
-            isMachine: place.isMachine,
-            machineName: machineName,
+        if let editor = iPadTabStore.activeEditorTab {
+            return editor.document.name
+        }
+        if let console = currentPageModel.state.console, !console.name.isEmpty {
+            return console.name
+        }
+        return IPadLayout.displayTitle(
+            path: currentPageModel.state.path ?? iPadTabStore.activePageTab?.target.notebookPath,
+            metadataTitle: currentPageModel.state.title ?? iPadTabStore.activePageTab?.cachedTitle,
+            isMachine: currentPlace.isMachine,
+            machineName: currentMachineName,
             folderName: MountedFolders.appFolderName
         )
     }
 
-    /// Tabs for the iPad touch tab strip (#914): active notebook or machine,
-    /// recent/running notebooks, and connected machines.
-    private var iPadTabs: [IPadTabItem] {
-        IPadTabStripModel.buildTabs(
-            state: pageModel.state,
-            place: place,
-            machineName: machineName,
-            places: model.places
+    /// Real open-tab descriptors for `IPadTabStrip`.
+    private var iPadTabDescriptors: [IPadTabDescriptor] {
+        iPadTabStore.descriptors(
+            machineNameResolver: { $0.machineID.flatMap(model.machineName(_:)) },
+            runningSessions: currentPageModel.state.sessions
         )
     }
 
-    /// Single-WebView safe tab action on iPadOS (#914).
-    private func handleIPadTab(_ action: IPadTabAction) {
-        switch action {
-        case .notebook(let path):
-            openFiles.showNotebook()
+    /// Encoded restorable tab set for `@SceneStorage("ipad.tabs")`.
+    private var iPadRestorableSnapshot: String {
+        isIPadTabbed ? iPadTabStore.restorableTabSet.encoded() : ""
+    }
+
+    /// Focused scene tab commands for `IPadCommands` (`⌘T`, `⌘W`, `⌃Tab`, etc.).
+    private var iPadTabCommandsValue: IPadTabCommands {
+        let folder = currentPlace.isMachine
+            ? (sidebarScope.map { FolderEntry.serverPath($0.folder) } ?? "")
+            : MountedFolders.appFolderName
+        return IPadTabCommands(
+            canClose: iPadTabStore.canCloseActiveTab,
+            canCycle: iPadTabStore.sessions.count > 1,
+            canCreateConsole: currentPlace.isThisDevice,
+            newTab: {
+                workspaceLayout.noteContentOpened()
+                iPadTabStore.openBlankTab(
+                    place: currentPlace,
+                    folder: currentPlace.isThisDevice ? MountedFolders.appFolderName : machineStartFolder,
+                    machineName: currentMachineName
+                )
+            },
+            newNotebook: {
+                workspaceLayout.noteContentOpened()
+                iPadTabStore.openNewNotebook(
+                    in: folder,
+                    place: currentPlace,
+                    machineName: currentMachineName
+                )
+            },
+            newConsole: {
+                workspaceLayout.noteContentOpened()
+                iPadTabStore.openConsole(folder: MountedFolders.appFolderName, place: .thisDevice)
+            },
+            closeTab: { requestCloseIPadTab(iPadTabStore.selectedID) },
+            nextTab: { iPadTabStore.selectNext() },
+            previousTab: { iPadTabStore.selectPrevious() }
+        )
+    }
+
+    /// Handles a web page's `openTab` message (`{ path }` or DuckDB console)
+    /// on iPad by opening or focusing a sibling tab in `iPadTabStore`.
+    private func handleIPadOpenTabRequest(_ request: TabRequest, in tabPlace: Place) {
+        let name = tabPlace.machineID.flatMap(model.machineName(_:))
+        switch request {
+        case .file(let path):
+            let clean = IPadTabTarget.cleanPath(path)
+            guard !clean.isEmpty else { return }
             workspaceLayout.noteContentOpened()
-            pageModel.run("open", arg: path)
-        case .place(let targetPlace):
-            Task { @MainActor in await switchPlace(targetPlace) }
+            iPadTabStore.openNotebook(path: clean, place: tabPlace, machineName: name)
+        case .duckdbConsole(let folder, let session):
+            // DuckDB consoles are local-only (matching `canCreateConsole: currentPlace.isThisDevice`).
+            guard tabPlace.isThisDevice else { return }
+            workspaceLayout.noteContentOpened()
+            iPadTabStore.openConsole(folder: folder, sessionID: session, place: tabPlace)
+        }
+    }
+
+    /// Closes one iPad tab, guarding unsaved edits on dirty notebook or editor tabs.
+    private func requestCloseIPadTab(_ id: UUID) {
+        guard iPadTabStore.canClose(id: id), let session = iPadTabStore.session(id: id) else { return }
+        switch session.payload {
+        case .page(let tab):
+            guard tab.isHydrated, tab.page.state.dirty else {
+                iPadTabStore.closeTab(id)
+                return
+            }
+            iPadTabStore.select(id)
+            Task { @MainActor in
+                await tabCloseGuard.guardSwitch(
+                    targets: [SwitchSaveTarget(
+                        name: { tab.page.notebookDisplayName },
+                        save: { await tab.page.save() },
+                        download: { await tab.page.downloadCopy() }
+                    )],
+                    action: .closingTab,
+                    commit: { iPadTabStore.closeTab(id) }
+                )
+            }
+        case .editor(let tab):
+            guard tab.document.dirty else {
+                iPadTabStore.closeTab(id)
+                return
+            }
+            iPadTabStore.select(id)
+            pendingEditorClose = PendingIPadEditorClose(tabID: id, document: tab.document, closeOthers: nil)
+        }
+    }
+
+    /// Closes every iPad tab except `keptID`, saving or confirming any dirty
+    /// notebook or editor tabs first.
+    private func requestCloseOtherIPadTabs(keeping keptID: UUID) {
+        continueCloseOtherIPadTabs(keeping: keptID, approvedIDs: [])
+    }
+
+    /// Sequentially saves or confirms every dirty notebook and editor tab other
+    /// than `keptID` before closing any tab, re-verifying `keptID` still exists
+    /// after every async pause.
+    private func continueCloseOtherIPadTabs(keeping keptID: UUID, approvedIDs: Set<UUID>) {
+        guard iPadTabStore.session(id: keptID) != nil else { return }
+        let others = iPadTabStore.sessions.filter { $0.id != keptID }
+        guard !others.isEmpty else { return }
+
+        if let nextDirtyPage = others.first(where: { session in
+            !approvedIDs.contains(session.id)
+                && session.pageTab.map { $0.isHydrated && $0.page.state.dirty } == true
+        }), let tab = nextDirtyPage.pageTab {
+            let tabID = nextDirtyPage.id
+            Task { @MainActor in
+                var presentedAlert = false
+                await tabCloseGuard.guardSwitch(
+                    targets: [SwitchSaveTarget(
+                        name: { tab.page.notebookDisplayName },
+                        save: {
+                            let outcome = await tab.page.save()
+                            if outcome != .saved {
+                                presentedAlert = true
+                                iPadTabStore.select(tabID)
+                            }
+                            return outcome
+                        },
+                        download: { await tab.page.downloadCopy() }
+                    )],
+                    action: .closingTab,
+                    commit: {
+                        var nextApproved = approvedIDs
+                        nextApproved.insert(tabID)
+                        if presentedAlert {
+                            Self.afterPresentationEnds {
+                                continueCloseOtherIPadTabs(keeping: keptID, approvedIDs: nextApproved)
+                            }
+                        } else {
+                            continueCloseOtherIPadTabs(keeping: keptID, approvedIDs: nextApproved)
+                        }
+                    }
+                )
+            }
+            return
+        }
+
+        if let nextDirtyEditor = others.first(where: { session in
+            !approvedIDs.contains(session.id) && session.editorTab?.document.dirty == true
+        }), let editor = nextDirtyEditor.editorTab {
+            iPadTabStore.select(nextDirtyEditor.id)
+            pendingEditorClose = PendingIPadEditorClose(
+                tabID: nextDirtyEditor.id,
+                document: editor.document,
+                closeOthers: PendingIPadEditorClose.CloseOthers(
+                    keptID: keptID,
+                    approvedIDs: approvedIDs
+                )
+            )
+            return
+        }
+
+        guard iPadTabStore.session(id: keptID) != nil else { return }
+        iPadTabStore.closeOtherTabs(keeping: keptID)
+    }
+
+    private func completePendingEditorClose(_ pending: PendingIPadEditorClose) {
+        pendingEditorClose = nil
+        if let closeOthers = pending.closeOthers {
+            var nextApproved = closeOthers.approvedIDs
+            nextApproved.insert(pending.tabID)
+            Self.afterPresentationEnds {
+                continueCloseOtherIPadTabs(keeping: closeOthers.keptID, approvedIDs: nextApproved)
+            }
+        } else {
+            iPadTabStore.closeTab(pending.tabID)
         }
     }
 
     /// Whether the iPad currently shows a notebook (not a data file, DuckDB
-    /// console, start screen, or a text editor pushed over it).
+    /// console, start screen, or a text editor tab).
     private var iPadShowsNotebook: Bool {
-        pageModel.state.hasNotebook && openFiles.stack.isEmpty
+        iPadTabStore.activeEditorTab == nil && currentPageModel.state.hasNotebook
     }
 
     private var hasMeasuredIPadGeometry: Bool {
@@ -2110,9 +2484,10 @@ struct ContentView: View {
     /// Mac: nil for this device, whose terminals are the remotes' in the
     /// panel, as before.
     private var terminalTarget: TerminalTarget? {
-        guard place.isMachine else { return nil }
+        guard currentPlace.isMachine else { return nil }
         let fallback = machineFolder.map(FolderEntry.serverPath) ?? machineStartFolder ?? ""
-        return place.terminalTarget(notebook: pageModel.state.path, fallbackFolder: fallback, remotes: model.remotes)
+        return currentPlace.terminalTarget(
+            notebook: currentPageModel.state.path, fallbackFolder: fallback, remotes: model.remotes)
     }
 
     /// Whether the panel fills the detail area over the notebook.
@@ -2272,10 +2647,10 @@ struct ContentView: View {
     }
 
     private var title: String {
-        if drawsNativeChrome, let path = pageModel.state.path {
+        if drawsNativeChrome, let path = currentPageModel.state.path {
             return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         }
-        return place.isMachine ? (machineName ?? "Machine") : MountedFolders.appFolderName
+        return currentPlace.isMachine ? (currentMachineName ?? "Machine") : MountedFolders.appFolderName
     }
 
     /// Shows or hides the iPad's bottom panel. Shown, it leaves a filled
@@ -2290,13 +2665,17 @@ struct ContentView: View {
         }
     }
 
-    /// A text file from the sidebar: over the notebook in the iPad's
-    /// detail area (#251), full screen on iPhone. The request names the
-    /// window's place, so a machine's file opens through its mount (#855).
+    /// A text file from the sidebar: as a tab on iPad, full screen on iPhone.
+    /// The request names the active place, so a machine's file opens through
+    /// its mount (#855).
     private func openEditor(_ path: String) {
-        let request = EditorRequest(path: path, place: place)
+        let request = EditorRequest(path: path, place: currentPlace)
         if isPhone {
             editing = request
+        } else if isIPadTabbed {
+            iPadTabStore.openEditor(request: request)
+            workspaceLayout.noteContentOpened()
+            if portrait { columns = .hidden }
         } else {
             openFiles.open(request)
             workspaceLayout.noteContentOpened()
@@ -2336,6 +2715,15 @@ struct ContentView: View {
     /// Opens the notebook at `path` in the folder the server serves, and
     /// shows it: from Spotlight (#305), a link (#640), or Shortcuts (#1002).
     private func showNotebook(apiPath path: String) {
+        if isIPadTabbed {
+            if let file = model.pageRoot(for: .thisDevice).resolveFile(path) {
+                RecentNotebookStore.shared.note(file)
+            }
+            iPadTabStore.openNotebook(path: path, place: .thisDevice)
+            workspaceLayout.noteContentOpened()
+            if portrait { columns = .hidden }
+            return
+        }
         // A notebook of this device, whichever place the scene shows (#758):
         // a machine's page would look for it on the machine.
         Task { @MainActor in
@@ -2381,14 +2769,30 @@ struct ContentView: View {
     }
 
     /// A link parked for this device's server while a machine shows (#762):
-    /// show this device, whose page opens it once ready. The switch makes
-    /// the page not ready (`PageModel.forgetPage`), so this device's page
-    /// becoming ready is a transition that `pageReady` sees.
+    /// show this device, whose page opens it once ready. On iPad multi-tab, an
+    /// existing `.thisDevice` tab may already be ready (no `false -> true`
+    /// transition), so check `deliverParkedLinkIfReady()` right after switching.
     private func showThisDeviceForParkedLink() {
-        guard links.waitsForThisDevice(showing: place) else { return }
+        guard links.waitsForThisDevice(showing: currentPlace) else { return }
         Task { @MainActor in
-            await switchPlace(.thisDevice, onCancel: { links.cancelPending() })
+            await switchPlace(.thisDevice, onCancel: { links.cancelPending() }, then: {
+                if isIPadTabbed, iPadTabStore.activePageTab == nil {
+                    iPadTabStore.openBlankTab(place: .thisDevice)
+                }
+                deliverParkedLinkIfReady()
+            })
         }
+    }
+
+    /// Delivers any parked `ganymede://` link when a `.thisDevice` page is ready.
+    private func deliverParkedLinkIfReady() {
+        guard currentPlace.isThisDevice else { return }
+        if isIPadTabbed {
+            guard let activePage = iPadTabStore.activePageTab?.page, activePage.ready else { return }
+        } else {
+            guard currentPageModel.ready else { return }
+        }
+        links.pageReady(served: model.servedRoot, mounts: model.mountTable, show: showNotebook)
     }
 
     /// Whether a terminal or editor is over the window, and the sheet.
@@ -2399,7 +2803,8 @@ struct ContentView: View {
     /// machine's file is the machine's, through the mount (#855).
     private var openTextFiles: [String] {
         let editor = editing?.thisDevicePath.map { [$0] } ?? []
-        return Array(Set(editor + openFiles.openThisDevicePaths)).sorted()
+        let tabEditors = isIPadTabbed ? iPadTabStore.openThisDeviceEditorPaths : openFiles.openThisDevicePaths
+        return Array(Set(editor + tabEditors)).sorted()
     }
 
     /// The person said yes to adding a granted folder (multi-root, #465) or
@@ -2424,9 +2829,18 @@ struct ContentView: View {
         }
     }
 
-    /// Saves the open notebook before iOS suspends the scene (#808).
+    /// Saves open notebook(s) before iOS suspends the scene (#808).
     private func saveNotebookOnBackground(after: @escaping @MainActor () -> Void = {}) {
-        guard pageModel.ready, pageModel.webView != nil else {
+        let pagesToSave: [PageModel]
+        if isIPadTabbed {
+            pagesToSave = iPadTabStore.pageTabsForBackgroundSave(requireWebView: true).map(\.page)
+        } else if pageModel.ready, pageModel.webView != nil {
+            pagesToSave = [pageModel]
+        } else {
+            pagesToSave = []
+        }
+
+        guard !pagesToSave.isEmpty else {
             after()
             return
         }
@@ -2446,7 +2860,13 @@ struct ContentView: View {
             Task { @MainActor in finish() }
         }
         Task { @MainActor in
-            _ = await pageModel.save(timeout: .seconds(4))
+            await withTaskGroup(of: Void.self) { group in
+                for page in pagesToSave {
+                    group.addTask { @MainActor in
+                        _ = await page.save(timeout: .seconds(4))
+                    }
+                }
+            }
             finish()
         }
     }
@@ -2465,7 +2885,7 @@ struct ContentView: View {
     /// The page's recents, as files, for Spotlight (#305): under the folder
     /// its paths are from, its own server's root (#883).
     private var recentFiles: [URL] {
-        pageRoot.files(pageModel.state.recents ?? [])
+        currentPageRoot.files(currentPageModel.state.recents ?? [])
     }
     #endif
 
@@ -2668,11 +3088,36 @@ private struct IPadNotebookBarSurface: ViewModifier {
 #endif
 
 #if os(iOS)
+/// Pairs the selected iPad tab ID with its `dirty` flag so `DocumentEffects.notifyLocalSave`
+/// ignores dirty -> clean transitions caused by switching tabs.
+private struct IPadDirtyObservation: Equatable {
+    let tabID: UUID?
+    let dirty: Bool
+}
+
+/// Tracks a dirty iPad editor tab waiting on Save / Don't Save confirmation.
+private struct PendingIPadEditorClose: Identifiable {
+    struct CloseOthers {
+        let keptID: UUID
+        let approvedIDs: Set<UUID>
+    }
+
+    let id = UUID()
+    let tabID: UUID
+    let document: EditorDocument
+    /// When set, resumes `Close Other Tabs` after approving this editor tab
+    /// without closing any tabs until every dirty tab is resolved.
+    let closeOthers: CloseOthers?
+}
+
 /// Keeps the iPad right inspector's persisted scene state, availability,
-/// fill-screen transitions, and `inspect-variables` commands in step (#276).
+/// fill-screen transitions, and `inspect-variables` commands in step across
+/// tab switches (#276).
 private struct IPadInspectorSync: ViewModifier {
     var inspector: InspectorController
     var page: PageModel
+    var activeTabID: UUID
+    var pageForID: (UUID) -> PageModel?
     var showsNotebook: Bool
     var mode: IPadInspectorMode
     @Binding var inspectorShown: Bool
@@ -2696,6 +3141,14 @@ private struct IPadInspectorSync: ViewModifier {
                 inspector.resize(to: inspectorWidth, available: .infinity)
                 inspector.available = showsNotebook
                 variablesSync.sync(wantsVariables: wantsVariables, page: page)
+            }
+            .onChange(of: activeTabID) { oldID, newID in
+                inspector.available = showsNotebook
+                variablesSync.switchTab(
+                    from: pageForID(oldID),
+                    to: pageForID(newID),
+                    wantsVariables: wantsVariables
+                )
             }
             .onChange(of: showsNotebook, initial: true) { _, shows in
                 inspector.available = shows

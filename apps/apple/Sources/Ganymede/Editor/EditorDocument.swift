@@ -12,8 +12,8 @@ import AppKit
 @Observable
 final class EditorDocument {
     /// What this document opens: the file's path, and the machine whose it
-    /// is (#855).
-    @ObservationIgnored private let request: EditorRequest
+    /// is (#855). Updated in place by `relocate(to:)` when renamed in the sidebar.
+    private(set) var request: EditorRequest
     var path: String { request.path }
     /// The connected machine whose file this is; nil for this device's.
     var machine: String? { request.machine }
@@ -92,6 +92,16 @@ final class EditorDocument {
     func edited(_ text: String) {
         self.text = text
         if !dirty { dirty = true }
+        syncWindow()
+    }
+
+    /// Updates the file's path after a rename in the sidebar while keeping
+    /// in-memory text and unsaved edits intact.
+    func relocate(to newPath: String) {
+        let next = EditorRequest(path: newPath, machine: request.machine)
+        guard next != request else { return }
+        request = next
+        changes += 1
         syncWindow()
     }
 

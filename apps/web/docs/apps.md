@@ -1047,12 +1047,20 @@ keys are kept in the keychain too.
   the top level it does nothing), and Return opens the selected file or toggles the selected folder. Tapping
   a notebook or data file gives the keyboard to the page.
 
-- Above the notebook sits a compact touch tab strip: the open notebook or
-  connected machine joins the page with a 1.5pt colored top edge (orange
-  for notebooks, blue for connected machines), beside quieter recent
-  notebook chips and outlined machine capsules. Under 600 points wide in
-  Split View, extra tabs fold into a **+N tabs ⌄** menu right beside the
-  active tab.
+- Above the workspace sits a touch tab strip for open notebooks, DuckDB
+  consoles, text files and connected machines: tapping an item in the
+  sidebar opens it as a tab (or focuses it if already open), keeping up to
+  four live pages warm so switching preserves scroll position, cell focus,
+  undo history, unsaved edits and outputs while older clean background tabs
+  hibernate automatically under pool limits or memory warnings. The active
+  tab joins the page with a 1.5pt colored top edge (orange for notebooks,
+  consoles and text files, blue for connected machines) and shows a close
+  (`×`) button; with a trackpad or mouse, `×` also appears on hover, and
+  long-pressing any tab offers **Close Tab** and **Close Other Tabs**
+  (prompting before discarding unsaved edits). A trailing **+** menu opens
+  a new notebook, DuckDB console, blank tab or connected machine. Under 600
+  points wide in Split View, extra tabs fold into a **+N tabs ⌄** menu right
+  beside the active tab.
 
 - The navigation bar matches the page surface and shows the notebook's
   display title (`metadata.title`, first level-1 heading, or file name
@@ -1069,26 +1077,27 @@ keys are kept in the keychain too.
   the journal view is showing), the orange **Run**
   capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
   cell insertion and type, Save, Rename…, Shut Down Other Kernels,
-  Terminals, Terminal Panel, Fill the Screen, Add Folder…, Keyboard
-  Shortcuts and Settings), and the inspector button while a notebook is
-  open. In narrow Split View under 600 points wide,
+  Close Tab, Terminals, Terminal Panel, Fill the Screen, Add Folder…,
+  Keyboard Shortcuts and Settings), and the inspector button while a
+  notebook is open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
   full status) with Run inside its menu, while **Notebook | Journal**
   (when applicable) and the inspector button stay visible and Share moves into **⋯**. With
-  a keyboard, hold ⌘ to see the commands: New Notebook ⌘N, Save ⌘S, Run
+  a keyboard, hold ⌘ to see the commands: New Notebook ⌘N, New Tab ⌘T,
+  Close Tab ⌘W, Select Next/Previous Tab ⌃Tab / ⌃⇧Tab, Save ⌘S, Run
   All ⇧⌘↩, Interrupt ⌘., Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
 
   > [!NOTE]
   > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
   > states, red warning emphasis for non-locked save warnings under the
-  > title, and the save state, warning details, **Retry Save**, and
-  > **Review Recovery Copies…** items in the iPad kernel chip menu are
-  > available only from a build of `main` (HEAD), not in the latest
-  > release.
+  > title, the save state, warning details, **Retry Save**, and
+  > **Review Recovery Copies…** items in the iPad kernel chip menu, and the
+  > multi-WebView iPad tab strip (with close buttons, **+** menu, text file
+  > tabs, and tab shortcuts) are available only from a build of `main`
+  > (HEAD), not in the latest release.
 
-- A text file opens over the notebook, one at a time; Close (which asks to
-  save) or opening a notebook from the sidebar goes back to it, saving
-  edits on the way.
+- Text files open as sibling tabs alongside notebooks (showing **Save** in
+  the toolbar and prompting to save if closed with unsaved edits).
 - Terminals open in a bottom panel under the notebook, as tabs: drag its
   handle to resize it, use its arrows to have it fill the screen and
   back, and hide it with its chevron, the toolbar's panel button or

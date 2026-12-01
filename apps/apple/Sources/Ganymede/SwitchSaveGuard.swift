@@ -23,10 +23,11 @@ enum UnsavedSwitchDecision: Equatable {
 enum BlockedSwitchAction: Equatable {
     case switching
     case removingFolder(String)
+    case closingTab
 }
 
-/// An unsaved notebook whose save blocked a place/kernel switch or folder
-/// removal (#808, #465).
+/// An unsaved notebook whose save blocked a place/kernel switch, folder
+/// removal, or tab close (#808, #465).
 struct BlockedSwitchPrompt: Identifiable, Equatable {
     let id: UUID
     let attempt: Int
@@ -40,6 +41,8 @@ struct BlockedSwitchPrompt: Identifiable, Equatable {
             "Save “\(notebookName)” before switching?"
         case .removingFolder(let folder):
             "Save “\(notebookName)” before removing “\(folder)”?"
+        case .closingTab:
+            "Save “\(notebookName)” before closing?"
         }
     }
 
@@ -55,6 +58,11 @@ struct BlockedSwitchPrompt: Identifiable, Equatable {
                 return "The server didn’t answer in time. Removing “\(folder)” closes this notebook, and its unsaved edits would be lost. Keep editing to try again."
             }
             return "Couldn’t save “\(notebookName)”. Removing “\(folder)” closes this notebook, and its unsaved edits would be lost. Keep editing to see why and try again."
+        case .closingTab:
+            if timedOut {
+                return "The server didn’t answer in time. Closing this tab loses its unsaved edits. Keep editing to try again."
+            }
+            return "Couldn’t save “\(notebookName)”. Closing this tab loses its unsaved edits. Keep editing to see why and try again."
         }
     }
 
@@ -62,6 +70,7 @@ struct BlockedSwitchPrompt: Identifiable, Equatable {
         switch action {
         case .switching: "Switch Without Saving"
         case .removingFolder: "Remove Without Saving"
+        case .closingTab: "Close Without Saving"
         }
     }
 }

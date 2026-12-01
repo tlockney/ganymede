@@ -13,6 +13,9 @@ struct EditorWindow: View {
     @Environment(AppModel.self) private var model
     /// Shown on iPhone, where the editor covers the notebook: closes it.
     var onClose: (() -> Void)?
+    /// True when hosted inside an iPad tab in `IPadTabHost`, where the tab
+    /// strip and shared iPad toolbar own navigation title, Save, and Close.
+    var embeddedInTab = false
     @State private var confirmingClose = false
     #endif
 
@@ -27,15 +30,17 @@ struct EditorWindow: View {
         self.ownWindow = ownWindow
     }
     #else
-    init(request: EditorRequest, onClose: (() -> Void)? = nil) {
+    init(request: EditorRequest, embeddedInTab: Bool = false, onClose: (() -> Void)? = nil) {
         _document = State(initialValue: EditorDocument(request))
+        self.embeddedInTab = embeddedInTab
         self.onClose = onClose
     }
 
-    /// A document that outlives this view: the iPad's detail area keeps
-    /// it while the notebook shows (#251).
-    init(document: EditorDocument, onClose: (() -> Void)? = nil) {
+    /// A document that outlives this view: an iPad tab keeps it alive across
+    /// tab switches.
+    init(document: EditorDocument, embeddedInTab: Bool = false, onClose: (() -> Void)? = nil) {
         _document = State(initialValue: document)
+        self.embeddedInTab = embeddedInTab
         self.onClose = onClose
     }
     #endif
@@ -93,21 +98,13 @@ struct EditorWindow: View {
         }
         .modifier(OwnEditorWindow(enabled: ownWindow, title: title, document: document))
         #else
-        .navigationTitle(title)
-        .toolbar {
-            if let onClose {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        if document.dirty { confirmingClose = true } else { onClose() }
-                    }
-                    .accessibilityIdentifier("editor-close-button")
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Save") { Task { await document.save() } }
-                    .disabled(!document.dirty)
-            }
-        }
+        .modifier(IOSEditorChrome(
+            enabled: !embeddedInTab,
+            title: title,
+            document: document,
+            onClose: onClose,
+            confirmingClose: $confirmingClose
+        ))
         .task {
             // A document shown before keeps its edits; the poll below
             // still notices changes on disk.
@@ -118,7 +115,6 @@ struct EditorWindow: View {
                 await document.checkForChanges()
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
         // iOS may end a scene in the background without asking, so dirty
         // edits are saved on the way there while holding off shared SSH tunnel
         // teardown until the save completes or times out (#1066).
@@ -175,6 +171,38 @@ private struct OwnEditorWindow: ViewModifier {
     }
 }
 #else
+private struct IOSEditorChrome: ViewModifier {
+    let enabled: Bool
+    let title: String
+    let document: EditorDocument
+    let onClose: (() -> Void)?
+    @Binding var confirmingClose: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if let onClose {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") {
+                                if document.dirty { confirmingClose = true } else { onClose() }
+                            }
+                            .accessibilityIdentifier("editor-close-button")
+                        }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Save") { Task { await document.save() } }
+                            .disabled(!document.dirty)
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 /// An editor in its own scene, beside the notebook on iPad.
 struct EditorScene: View {
     @Environment(AppModel.self) private var model

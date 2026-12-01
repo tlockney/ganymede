@@ -16,6 +16,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
     let header: HeaderStatus?
     let machineName: String?
     var page: PageModel
+    var activeEditor: EditorDocument? = nil
     var place: Place
     var model: AppModel
     var newTerminal: TerminalTarget?
@@ -27,10 +28,12 @@ struct IPadRedesignedToolbar: ToolbarContent {
     var onTogglePanel: () -> Void
     var onToggleMainFill: () -> Void
     var onToggleInspector: () -> Void
+    var onCloseTab: (() -> Void)? = nil
     var onOpenSettings: () -> Void
     var onOpenFolder: () -> Void
 
     private var isCompact: Bool { IPadLayout.isNarrowSplitView(width: width) }
+    private var isEditorActive: Bool { activeEditor != nil }
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
@@ -39,7 +42,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
         }
         .sharedBackgroundVisibility(.hidden)
 
-        if let header {
+        if !isEditorActive, let header {
             ToolbarItem(placement: .topBarLeading) {
                 IPadKernelChipMenu(
                     header: header,
@@ -61,81 +64,90 @@ struct IPadRedesignedToolbar: ToolbarContent {
                 .accessibilityHidden(true)
         }
 
-        if !isCompact, !page.state.trusted {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { page.run("trust") } label: {
-                    Label("Trust Notebook", systemImage: "checkmark.shield")
-                }
-                .accessibilityIdentifier("trust-button")
-            }
-        }
-        if !isCompact, let wanted = page.state.accessWanted, !wanted.isEmpty {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { page.run("notebook-access") } label: {
-                    Label("Notebook Access", systemImage: "lock.shield")
-                }
-                .accessibilityHint("Asks for \(wanted.joined(separator: ", "))")
-                .accessibilityIdentifier("access-button")
-            }
-        }
-        if page.state.showsJournalPicker {
-            ToolbarItem(placement: .topBarTrailing) {
-                JournalViewPicker(page: page)
-                    .fixedSize()
-            }
-        }
-        if IPadLayout.showsStandaloneRunPill(width: width) {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    if page.state.editsCells { page.run("run") }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "play.fill")
-                        Text("Run")
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(ThemeColor(.onAccent))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(ThemeColor(.accentFill), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .accessibilityLabel("Run Cell")
-                .accessibilityIdentifier("run-button")
-                .disabled(!page.state.hasNotebook)
-            }
-            .sharedBackgroundVisibility(.hidden)
-
+        if let editor = activeEditor {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    RunMenuItems(page: page)
-                } label: {
-                    Label("Run Cell Menu", systemImage: "chevron.down")
-                        .labelStyle(.iconOnly)
+                Button("Save") { Task { await editor.save() } }
+                    .disabled(!editor.dirty)
+                    .accessibilityIdentifier("editor-save-button")
+                moreMenu
+            }
+        } else {
+            if !isCompact, !page.state.trusted {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { page.run("trust") } label: {
+                        Label("Trust Notebook", systemImage: "checkmark.shield")
+                    }
+                    .accessibilityIdentifier("trust-button")
                 }
-                .accessibilityLabel("Run Cell Menu")
-                .accessibilityIdentifier("run-menu")
-                .disabled(!page.state.hasNotebook)
+            }
+            if !isCompact, let wanted = page.state.accessWanted, !wanted.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { page.run("notebook-access") } label: {
+                        Label("Notebook Access", systemImage: "lock.shield")
+                    }
+                    .accessibilityHint("Asks for \(wanted.joined(separator: ", "))")
+                    .accessibilityIdentifier("access-button")
+                }
+            }
+            if page.state.showsJournalPicker {
+                ToolbarItem(placement: .topBarTrailing) {
+                    JournalViewPicker(page: page)
+                        .fixedSize()
+                }
+            }
+            if IPadLayout.showsStandaloneRunPill(width: width) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        if page.state.editsCells { page.run("run") }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "play.fill")
+                            Text("Run")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ThemeColor(.onAccent))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(ThemeColor(.accentFill), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityLabel("Run Cell")
+                    .accessibilityIdentifier("run-button")
+                    .disabled(!page.state.hasNotebook)
+                }
+                .sharedBackgroundVisibility(.hidden)
 
-                Button {
-                    page.run("interrupt")
-                } label: {
-                    Label("Interrupt", systemImage: "stop.fill")
-                        .labelStyle(.iconOnly)
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        RunMenuItems(page: page)
+                    } label: {
+                        Label("Run Cell Menu", systemImage: "chevron.down")
+                            .labelStyle(.iconOnly)
+                    }
+                    .accessibilityLabel("Run Cell Menu")
+                    .accessibilityIdentifier("run-menu")
+                    .disabled(!page.state.hasNotebook)
+
+                    Button {
+                        page.run("interrupt")
+                    } label: {
+                        Label("Interrupt", systemImage: "stop.fill")
+                            .labelStyle(.iconOnly)
+                    }
+                    .accessibilityLabel("Interrupt")
+                    .accessibilityIdentifier("interrupt-button")
+                    .disabled(!page.state.isBusy)
                 }
-                .accessibilityLabel("Interrupt")
-                .accessibilityIdentifier("interrupt-button")
-                .disabled(!page.state.isBusy)
             }
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            if IPadLayout.showsStandaloneShareButton(width: width) {
-                shareMenu
-            }
-            moreMenu
-            if page.state.hasNotebook {
-                inspectorToggle
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if IPadLayout.showsStandaloneShareButton(width: width) {
+                    shareMenu
+                }
+                moreMenu
+                if page.state.hasNotebook {
+                    inspectorToggle
+                }
             }
         }
     }
@@ -158,10 +170,22 @@ struct IPadRedesignedToolbar: ToolbarContent {
         VStack(alignment: .leading, spacing: 1) {
             Text(title)
                 .font(.headline.weight(.semibold))
-                .foregroundStyle(page.state.hasNotebook ? AnyShapeStyle(ThemeColor(.titleText)) : AnyShapeStyle(Color.primary))
+                .foregroundStyle((isEditorActive || page.state.hasNotebook) ? AnyShapeStyle(ThemeColor(.titleText)) : AnyShapeStyle(Color.primary))
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if !isCompact, let note = header?.saveNote {
+            if let editor = activeEditor {
+                if !isCompact, editor.dirty {
+                    Text("Edited")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if !isCompact, let machineName, !machineName.isEmpty {
+                    Text("on \(machineName)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            } else if !isCompact, let note = header?.saveNote {
                 Text(note)
                     .font(.caption2)
                     .foregroundStyle(header?.saveNeedsAttention == true ? Color.red : Color.secondary)
@@ -210,7 +234,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
     /// remain reachable even with no notebook open.
     private var moreMenu: some View {
         Menu {
-            if page.state.hasNotebook {
+            if !isEditorActive, page.state.hasNotebook {
                 editItems
                 Divider()
                 Button { page.run("shutdown-others") } label: {
@@ -220,10 +244,15 @@ struct IPadRedesignedToolbar: ToolbarContent {
                 Divider()
                 fileItems
                 Divider()
+            } else if let onCloseTab {
+                Button(role: .destructive, action: onCloseTab) {
+                    Label("Close Tab", systemImage: "xmark")
+                }
+                Divider()
             }
             workspaceItems
             Divider()
-            if page.state.hasNotebook {
+            if !isEditorActive, page.state.hasNotebook {
                 Button { page.run("show-shortcuts") } label: {
                     Label("Keyboard Shortcuts", systemImage: "keyboard")
                 }
@@ -283,6 +312,12 @@ struct IPadRedesignedToolbar: ToolbarContent {
             Label("Notebook Access…", systemImage: "lock.shield")
         }
         .disabled(page.state.hostGrants != true)
+        if let onCloseTab {
+            Divider()
+            Button(role: .destructive, action: onCloseTab) {
+                Label("Close Tab", systemImage: "xmark")
+            }
+        }
     }
 
     @ViewBuilder

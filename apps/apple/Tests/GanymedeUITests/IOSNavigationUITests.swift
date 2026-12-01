@@ -46,6 +46,58 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitFor(element("sidebar-tab-files"), timeout: 10)
     }
 
+    func testIPadMultiTabSwitchingPreservesStateAndClosesTab() throws {
+        try XCTSkipUnless(isPad, "iPad-only multi-WebView tab strip test")
+
+        try writeNotebook(
+            relativePath: "alpha.ipynb",
+            cells: [
+                markdownCell("# Alpha Notebook"),
+                codeCell("console.log('ALPHA_LIVE_' + (40 + 2));"),
+            ]
+        )
+        try writeNotebook(
+            relativePath: "beta.ipynb",
+            cells: [
+                markdownCell("# Beta Notebook"),
+                codeCell("console.log('BETA_LIVE_OK');"),
+            ]
+        )
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "alpha.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Alpha Notebook", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 10)
+
+        // Run cell in alpha so we can verify its output stays live across tab switches.
+        element("run-button").tap()
+        waitForTextInWebView("ALPHA_LIVE_42", timeout: 30)
+
+        // Open beta.ipynb from the sidebar: opens as a second tab alongside alpha.
+        let betaRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'beta' OR title CONTAINS 'beta'"))
+            .firstMatch
+        waitFor(betaRow, timeout: 15)
+        betaRow.tap()
+
+        waitForTextInWebView("Beta Notebook", timeout: 25)
+        let tabStrip = element("ipad-tab-strip")
+        let alphaTab = tabStrip.buttons.matching(NSPredicate(format: "label CONTAINS 'Alpha' OR label CONTAINS 'alpha'")).firstMatch
+        waitFor(alphaTab, timeout: 10)
+
+        // Switch back to alpha tab: live output is preserved immediately.
+        alphaTab.tap()
+        waitForTextInWebView("ALPHA_LIVE_42", timeout: 10)
+
+        // Close alpha via its active-tab × button: switches cleanly to beta.
+        let closeButton = element("ipad-tab-close")
+        waitFor(closeButton, timeout: 10)
+        closeButton.tap()
+
+        waitForTextInWebView("Beta Notebook", timeout: 15)
+    }
+
     func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {
         try XCTSkipIf(isPad, "iPhone-only NavigationStack & Outline sheet test")
 

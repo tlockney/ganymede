@@ -1,20 +1,30 @@
 #if os(iOS)
 import SwiftUI
 
-/// Compact touch-sized tab strip above the iPad notebook (`E-Touch.png` and
-/// `E-Touch2.png` left): renders the page-joined active tab with its 1.5pt
-/// colored top edge alongside quieter recent notebook chips and outlined
-/// machine capsules. Below `600pt` wide, extra tabs fold into `+N tabs ⌄`.
+/// Compact touch-sized multi-tab strip above the iPad workspace (`E-Touch.png`
+/// and `E-Touch2.png` left): renders the page-joined active tab with its 1.5pt
+/// colored top edge and close (`×`) button alongside quieter inactive tabs,
+/// outlined machine capsules, and a trailing `+` new-tab menu. Below `600pt`
+/// wide, extra tabs fold into `+N tabs ⌄`.
 struct IPadTabStrip: View {
-    let tabs: [IPadTabItem]
+    let tabs: [IPadTabDescriptor]
     let availableWidth: CGFloat
-    let onSelect: (IPadTabAction) -> Void
+    let machines: [PlaceEntry]
+    let canCreateConsole: Bool
+    let onSelect: (UUID) -> Void
+    let onClose: (UUID) -> Void
+    let onCloseOthers: (UUID) -> Void
+    let onNewNotebook: () -> Void
+    let onNewConsole: () -> Void
+    let onNewBlankTab: () -> Void
+    let onOpenMachine: (PlaceEntry) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appTheme) private var appTheme
 
     private var isDark: Bool { colorScheme == .dark }
     private var variant: ThemeVariant { appTheme.variant(for: colorScheme) }
+    private var selectedID: UUID? { tabs.first(where: \.isSelected)?.id }
 
     private var troughBackground: Color {
         variant.color(.tabTrough)
@@ -25,36 +35,65 @@ struct IPadTabStrip: View {
     }
 
     var body: some View {
-        let snapshot = IPadTabStripModel.layout(tabs: tabs, availableWidth: availableWidth)
+        let snapshot = IPadTabStore.layout(tabs: tabs, availableWidth: availableWidth)
         let boundaryIndex = documentEnvironmentBoundary(in: snapshot.visibleTabs)
 
         HStack(alignment: .bottom, spacing: 6) {
             if snapshot.isFolded {
                 ForEach(snapshot.visibleTabs) { item in
-                    IPadTabChip(item: item, isDark: isDark, variant: variant, onSelect: onSelect)
+                    IPadTabChip(
+                        item: item,
+                        canCloseOthers: tabs.count > 1,
+                        isDark: isDark,
+                        variant: variant,
+                        onSelect: { onSelect(item.id) },
+                        onClose: { onClose(item.id) },
+                        onCloseOthers: { onCloseOthers(item.id) }
+                    )
                 }
                 if let menuTitle = snapshot.foldedMenuTitle {
                     foldedMenu(title: menuTitle, items: snapshot.foldedTabs)
                 }
                 Spacer(minLength: 0)
+                plusButton
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .bottom, spacing: 6) {
-                        ForEach(Array(snapshot.visibleTabs.enumerated()), id: \.element.id) { index, item in
-                            IPadTabChip(item: item, isDark: isDark, variant: variant, onSelect: onSelect)
-                            if boundaryIndex == index {
-                                Rectangle()
-                                    .fill(separatorColor)
-                                    .frame(width: 1, height: 18)
-                                    .padding(.horizontal, 4)
-                                    .padding(.bottom, 10)
-                                    .accessibilityHidden(true)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .bottom, spacing: 6) {
+                            ForEach(Array(snapshot.visibleTabs.enumerated()), id: \.element.id) { index, item in
+                                IPadTabChip(
+                                    item: item,
+                                    canCloseOthers: tabs.count > 1,
+                                    isDark: isDark,
+                                    variant: variant,
+                                    onSelect: { onSelect(item.id) },
+                                    onClose: { onClose(item.id) },
+                                    onCloseOthers: { onCloseOthers(item.id) }
+                                )
+                                .id(item.id)
+                                if boundaryIndex == index {
+                                    Rectangle()
+                                        .fill(separatorColor)
+                                        .frame(width: 1, height: 18)
+                                        .padding(.horizontal, 4)
+                                        .padding(.bottom, 10)
+                                        .accessibilityHidden(true)
+                                }
                             }
                         }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 4)
+                        .frame(height: IPadLayout.tabStripHeight, alignment: .bottom)
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: IPadLayout.tabStripHeight, alignment: .bottom)
+                    .onChange(of: selectedID) { _, id in
+                        guard let id else { return }
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
                 }
+                plusButton
+                    .padding(.trailing, 10)
             }
         }
         .padding(.horizontal, snapshot.isFolded ? 12 : 0)
@@ -67,19 +106,54 @@ struct IPadTabStrip: View {
         .accessibilityIdentifier("ipad-tab-strip")
     }
 
-    private func foldedMenu(title: String, items: [IPadTabItem]) -> some View {
+    private var plusButton: some View {
+        let remoteMachines = machines.filter { $0.place.isMachine }
+        return Menu {
+            Button { onNewNotebook() } label: {
+                Label("New Notebook", systemImage: "doc.badge.plus")
+            }
+            if canCreateConsole {
+                Button { onNewConsole() } label: {
+                    Label("New DuckDB Console", systemImage: "tablecells")
+                }
+            }
+            Button { onNewBlankTab() } label: {
+                Label("New Tab", systemImage: "plus.rectangle")
+            }
+            if !remoteMachines.isEmpty {
+                Divider()
+                ForEach(remoteMachines) { entry in
+                    Button { onOpenMachine(entry) } label: {
+                        Label("Open \(entry.title)", systemImage: WorkspaceTabDescriptor.machineSymbol(for: entry.title))
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(variant.color(.tabPlus))
+                .frame(width: 32, height: IPadLayout.inactiveTabHeight)
+                .contentShape(Rectangle())
+        }
+        .padding(.bottom, 5)
+        .accessibilityLabel("New tab")
+        .accessibilityIdentifier("ipad-tab-new")
+    }
+
+    private func foldedMenu(title: String, items: [IPadTabDescriptor]) -> some View {
         Menu {
-            let notebooks = items.filter { $0.group == .document }
+            let docs = items.filter { $0.group == .document }
             let environments = items.filter { $0.group == .environment }
-            if !notebooks.isEmpty {
-                Section("Notebooks") {
-                    ForEach(notebooks) { item in
+            if !docs.isEmpty {
+                Section("Tabs") {
+                    ForEach(docs) { item in
                         Button {
-                            onSelect(item.action)
+                            onSelect(item.id)
                         } label: {
+                            let symbol = item.kind == .editor ? "doc.text" : "book.pages"
                             Label(
                                 item.isRunning ? "\(item.title) · Running" : item.title,
-                                systemImage: "book.pages"
+                                systemImage: symbol
                             )
                         }
                     }
@@ -89,7 +163,7 @@ struct IPadTabStrip: View {
                 Section("Places") {
                     ForEach(environments) { item in
                         Button {
-                            onSelect(item.action)
+                            onSelect(item.id)
                         } label: {
                             Label(item.title, systemImage: item.machineSymbol)
                         }
@@ -122,7 +196,7 @@ struct IPadTabStrip: View {
         .accessibilityIdentifier("ipad-tab-folded-menu")
     }
 
-    private func documentEnvironmentBoundary(in visible: [IPadTabItem]) -> Int? {
+    private func documentEnvironmentBoundary(in visible: [IPadTabDescriptor]) -> Int? {
         guard let lastDoc = visible.lastIndex(where: { $0.group == .document }),
               lastDoc + 1 < visible.count,
               visible[(lastDoc + 1)...].contains(where: { $0.group == .environment })
@@ -132,10 +206,19 @@ struct IPadTabStrip: View {
 }
 
 private struct IPadTabChip: View {
-    let item: IPadTabItem
+    let item: IPadTabDescriptor
+    let canCloseOthers: Bool
     let isDark: Bool
     let variant: ThemeVariant
-    let onSelect: (IPadTabAction) -> Void
+    let onSelect: () -> Void
+    let onClose: () -> Void
+    let onCloseOthers: () -> Void
+
+    @State private var hovering = false
+
+    private var showsCloseButton: Bool {
+        item.isCloseable && (item.isSelected || hovering)
+    }
 
     private var activeShape: UnevenRoundedRectangle {
         UnevenRoundedRectangle(
@@ -147,39 +230,81 @@ private struct IPadTabChip: View {
         )
     }
 
+    private var chipHeight: CGFloat {
+        item.isSelected ? IPadLayout.activeTabHeight : IPadLayout.inactiveTabHeight
+    }
+
     var body: some View {
-        Button {
-            if !item.isSelected {
-                onSelect(item.action)
+        HStack(spacing: 2) {
+            Button {
+                if !item.isSelected {
+                    onSelect()
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    leadingMark
+                    Text(item.title)
+                        .font(.system(size: item.isSelected ? 13.5 : 12.5, weight: item.isSelected ? .semibold : .regular))
+                        .foregroundStyle(titleColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if item.isDirty {
+                        Circle()
+                            .fill(variant.color(.accentFill))
+                            .frame(width: 5, height: 5)
+                            .accessibilityHidden(true)
+                    } else if let kernelKind = item.kernelKind {
+                        statusDot(kind: kernelKind)
+                    }
+                }
+                .padding(.leading, item.isSelected ? 14 : 11)
+                .padding(.trailing, showsCloseButton ? 4 : (item.isSelected ? 14 : 11))
+                .frame(minHeight: chipHeight, maxHeight: chipHeight)
+                .contentShape(Rectangle())
             }
-        } label: {
-            HStack(spacing: 7) {
-                leadingMark
-                Text(item.title)
-                    .font(.system(size: item.isSelected ? 13.5 : 12.5, weight: item.isSelected ? .semibold : .regular))
-                    .foregroundStyle(titleColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let kernelKind = item.kernelKind {
-                    statusDot(kind: kernelKind)
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.accessibilityLabel)
+            .accessibilityValue(item.accessibilityValue)
+            .accessibilityAddTraits(item.isSelected ? .isSelected : [])
+            .accessibilityIdentifier("ipad-tab")
+
+            if showsCloseButton {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(titleColor.opacity(0.68))
+                        .frame(width: 28, height: chipHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .padding(.trailing, 4)
+                .accessibilityLabel("Close \(item.title)")
+                .accessibilityIdentifier("ipad-tab-close")
+            }
+        }
+        .frame(
+            minWidth: item.isSelected ? 120 : 80,
+            maxWidth: item.isSelected ? 240 : 180,
+            minHeight: chipHeight,
+            maxHeight: chipHeight
+        )
+        .background(background)
+        .contentShape(Rectangle())
+        .padding(.bottom, item.isSelected ? 0 : 5)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            if item.isCloseable {
+                Button(role: .destructive, action: onClose) {
+                    Label("Close Tab", systemImage: "xmark")
                 }
             }
-            .padding(.horizontal, item.isSelected ? 14 : 11)
-            .frame(
-                minWidth: item.isSelected ? 120 : 80,
-                maxWidth: item.isSelected ? 220 : 180,
-                minHeight: item.isSelected ? IPadLayout.activeTabHeight : IPadLayout.inactiveTabHeight,
-                maxHeight: item.isSelected ? IPadLayout.activeTabHeight : IPadLayout.inactiveTabHeight
-            )
-            .background(background)
-            .contentShape(Rectangle())
+            if canCloseOthers {
+                Button(action: onCloseOthers) {
+                    Label("Close Other Tabs", systemImage: "xmark.circle")
+                }
+            }
         }
-        .buttonStyle(.plain)
-        .padding(.bottom, item.isSelected ? 0 : 5)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(item.accessibilityLabel)
-        .accessibilityValue(item.accessibilityValue)
-        .accessibilityAddTraits(item.isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -250,10 +375,10 @@ private struct IPadTabChip: View {
             switch item.kind {
             case .notebook, .editor:
                 RoundedRectangle(cornerRadius: TabStripLayout.inactiveNotebookCornerRadius, style: .continuous)
-                    .fill(isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.04))
+                    .fill(isDark ? Color.white.opacity(hovering ? 0.08 : 0.04) : Color.black.opacity(hovering ? 0.08 : 0.04))
             case .machine:
                 Capsule()
-                    .fill(Color.clear)
+                    .fill(hovering ? variant.color(.ready).opacity(0.1) : Color.clear)
                     .overlay(
                         Capsule().strokeBorder(
                             variant.color(.tabMachineBorder),

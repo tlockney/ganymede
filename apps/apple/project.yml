@@ -711,6 +711,7 @@ targets:
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
+      - path: Sources/Ganymede/Touch/IPadTabStore.swift
       - path: Sources/Ganymede/FileSearch.swift
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift
@@ -847,6 +848,7 @@ targets:
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
+      - path: Sources/Ganymede/Touch/IPadTabStore.swift
       - path: Sources/Ganymede/FileSearch.swift
       - path: Sources/Ganymede/Terminal/SSHKey.swift
       - path: Sources/Ganymede/Terminal/SSHSignIn.swift

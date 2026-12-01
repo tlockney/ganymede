@@ -47,6 +47,16 @@ struct IPadSidebar: View {
     var onChangeFolder: (URL) -> Void = { _ in }
     var onMissingStartFolder: (URL, String) -> Void = { _, _ in }
     let openFile: (String) -> Void
+    /// Opens a notebook or data file in a tab on iPad; nil on iPhone (falls back to `page.run("open", arg:)`).
+    var onOpenNotebook: ((String) -> Void)? = nil
+    /// Creates a new notebook in a tab on iPad; nil on iPhone (falls back to `page.run("new-notebook", arg:)`).
+    var onNewNotebook: ((String) -> Void)? = nil
+    /// Notifies all tabs on this place after a sidebar rename or delete.
+    var onFileMoved: ((String, String?) -> Void)? = nil
+    /// Checks whether any open tab (active or background) at/inside `serverPath` is open.
+    var hasOpenFile: ((String) -> Bool)? = nil
+    /// Checks whether any open tab at/inside `serverPath` has unsaved edits.
+    var hasDirtyOpenFile: ((String) -> Bool)? = nil
     /// After a notebook is opened from the sidebar.
     var opened: () -> Void = {}
     @Environment(\.scenePhase) private var phase
@@ -410,8 +420,7 @@ struct IPadSidebar: View {
     private func journalRows(_ list: [Journals.Journal]) -> some View {
         ForEach(list) { journal in
             Button {
-                page.run("open", arg: journal.path)
-                opened()
+                openNotebookPath(journal.path)
             } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -629,8 +638,7 @@ struct IPadSidebar: View {
             Section(tabbed ? "Kernels" : "Running") {
                 ForEach(page.state.sessions) { session in
                     Button {
-                        page.run("open", arg: session.path)
-                        opened()
+                        openNotebookPath(session.path)
                     } label: {
                         HStack {
                             Label(session.title, systemImage: "bolt.fill")
@@ -672,8 +680,7 @@ struct IPadSidebar: View {
             Section {
                 ForEach(recents, id: \.self) { path in
                     Button {
-                        page.run("open", arg: path)
-                        opened()
+                        openNotebookPath(path)
                     } label: {
                         let parent = FolderEntry.parentPath(path)
                         VStack(alignment: .leading, spacing: 2) {
@@ -751,10 +758,18 @@ struct IPadSidebar: View {
         }
     }
 
+    private func openNotebookPath(_ notebookPath: String) {
+        if let onOpenNotebook {
+            onOpenNotebook(notebookPath)
+        } else {
+            page.run("open", arg: notebookPath)
+        }
+        opened()
+    }
+
     private func openMatch(_ match: PageState.Search.Match) {
         if match.opensInPage {
-            page.run("open", arg: match.path)
-            opened()
+            openNotebookPath(match.path)
         } else if place.allows(.openFile), page.state.search?.opens(match) == true {
             openFile(match.path)
         }
@@ -821,9 +836,12 @@ struct IPadSidebar: View {
     /// "This can't be undone.", or a machine's (#758).
     private var deleteAlert: (title: String, message: String)? {
         guard let deleting else { return nil }
+        let targetPath = path(deleting)
+        let dirty = hasDirtyOpenFile?(targetPath) ?? (FolderEntry.path(page.state.path, isAt: targetPath) && page.state.dirty)
+        let holdsOpen = (hasOpenFile?(targetPath) ?? FolderEntry.path(page.state.path, isAt: targetPath)) || dirty
         return RemoveAction.deleteAlert(
             place: place, for: deleting,
-            holdsOpen: FolderEntry.path(page.state.path, isAt: path(deleting)), dirty: page.state.dirty)
+            holdsOpen: holdsOpen, dirty: dirty)
     }
 
     // MARK: A machine's gates (#758)
@@ -893,8 +911,7 @@ struct IPadSidebar: View {
 
     private func open(_ entry: FolderEntry) {
         if entry.opensInPage {
-            page.run("open", arg: path(entry))
-            opened()
+            openNotebookPath(path(entry))
         } else if entry.canOpen(in: place) {
             // The app's editor opens this device's files, or a machine's
             // through its mount (#855).
@@ -903,7 +920,12 @@ struct IPadSidebar: View {
     }
 
     private func newNotebook(in dir: URL) {
-        page.run("new-notebook", arg: source.serverPath(dir))
+        let serverDir = source.serverPath(dir)
+        if let onNewNotebook {
+            onNewNotebook(serverDir)
+        } else {
+            page.run("new-notebook", arg: serverDir)
+        }
         opened()
     }
 
@@ -930,12 +952,14 @@ struct IPadSidebar: View {
         }
         let file = entry.isNotebook && !name.lowercased().hasSuffix(".ipynb") ? name + ".ipynb" : name
         guard file != entry.name else { return }
-        if FolderEntry.path(page.state.path, isAt: path(entry)), page.state.dirty {
+        let targetPath = path(entry)
+        let hasDirty = hasDirtyOpenFile?(targetPath) ?? (FolderEntry.path(page.state.path, isAt: targetPath) && page.state.dirty)
+        if hasDirty {
             failure = "Save the open notebook before renaming its folder."
             return
         }
         let source = source
-        let from = path(entry)
+        let from = targetPath
         exclusively {
             let target = try await source.rename(entry.url, to: file)
             let to = source.serverPath(target)
@@ -946,10 +970,14 @@ struct IPadSidebar: View {
             )
             // Its row, and any inside it, is gone under the old name.
             dropSelection(at: entry)
-            page.run("file-moved", arg: PageState.fileMoved(from: from, to: to))
-            // From the page's path now, after the move returned.
-            if let moved = FolderEntry.path(page.state.path, movedFrom: from, to: to) {
-                page.run("open", arg: moved)
+            if let onFileMoved {
+                onFileMoved(from, to)
+            } else {
+                page.run("file-moved", arg: PageState.fileMoved(from: from, to: to))
+                // From the page's path now, after the move returned.
+                if let moved = FolderEntry.path(page.state.path, movedFrom: from, to: to) {
+                    page.run("open", arg: moved)
+                }
             }
         }
     }
@@ -967,9 +995,13 @@ struct IPadSidebar: View {
         exclusively {
             try await source.delete(entry.url)
             dropSelection(at: entry)
-            page.run("file-moved", arg: PageState.fileMoved(from: from, to: nil))
-            // What the page shows now, not when the person confirmed.
-            if FolderEntry.path(page.state.path, isAt: from) { page.run("close") }
+            if let onFileMoved {
+                onFileMoved(from, nil)
+            } else {
+                page.run("file-moved", arg: PageState.fileMoved(from: from, to: nil))
+                // What the page shows now, not when the person confirmed.
+                if FolderEntry.path(page.state.path, isAt: from) { page.run("close") }
+            }
         }
     }
 
@@ -1583,12 +1615,13 @@ struct IPadCommands: Commands {
             IPadInspectorButton()
             IPadFillButton()
             IPadJournalButton()
+            Divider()
+            IPadTabNavigationButtons()
+            Divider()
             CodeFontSizeCommands()
         }
         CommandGroup(replacing: .newItem) { IPadNewNotebook() }
-        CommandGroup(replacing: .saveItem) {
-            IPadPageButton("Save", "save", key: "s") { $0.hasNotebook && $0.readOnly != true }
-        }
+        CommandGroup(replacing: .saveItem) { IPadSaveButton() }
         CommandMenu("Cell") {
             IPadPageButton("Run Cell", "run") { $0.editsCells }
             IPadPageButton("Run All Cells", "run-all", key: .return, modifiers: [.command, .shift]) { $0.editsCells }
@@ -1733,27 +1766,86 @@ private struct IPadJournalButton: View {
     }
 }
 
-/// File › New Notebook (⌘N) and Open Example Notebooks, in the notebook
-/// folder's top level. A machine's scene (#758) has the notebook only, as
-/// the Mac's machine windows: the console and the examples are this
-/// device's.
+/// View › Select Previous/Next Tab (`⌃⇧Tab` / `⌃Tab`) for the iPad tab strip.
+private struct IPadTabNavigationButtons: View {
+    @FocusedValue(\.iPadTabCommands) private var tabs
+
+    var body: some View {
+        Button("Select Previous Tab") { tabs?.previousTab() }
+            .keyboardShortcut(.tab, modifiers: [.control, .shift])
+            .disabled(tabs?.canCycle != true)
+        Button("Select Next Tab") { tabs?.nextTab() }
+            .keyboardShortcut(.tab, modifiers: [.control])
+            .disabled(tabs?.canCycle != true)
+    }
+}
+
+/// File › Save (⌘S): saves an active iPad text editor tab if open, else the
+/// active notebook page.
+private struct IPadSaveButton: View {
+    @FocusedValue(\.pageModel) private var page
+    @FocusedValue(\.iPadEditorDocument) private var editor
+
+    var body: some View {
+        if let editor {
+            Button("Save") { Task { await editor.save() } }
+                .keyboardShortcut("s")
+                .disabled(!editor.dirty)
+        } else {
+            Button("Save") { page?.run("save") }
+                .keyboardShortcut("s")
+                .disabled(!(page.map { $0.state.hasNotebook && $0.state.readOnly != true } ?? false))
+        }
+    }
+}
+
+/// File › New Notebook (⌘N), New Tab (⌘T), Close Tab (⌘W), and Open Example
+/// Notebooks. A machine's scene (#758) has notebooks only, as the Mac's
+/// machine windows: consoles and examples are this device's.
 private struct IPadNewNotebook: View {
     @FocusedValue(\.pageModel) private var page
     @FocusedValue(\.iPadPlace) private var place
     @FocusedValue(\.iPadServerFolder) private var serverFolder
+    @FocusedValue(\.iPadTabCommands) private var tabs
 
     var body: some View {
         let local = place?.isThisDevice ?? true
         let defaultFolder = serverFolder ?? (local ? MountedFolders.appFolderName : "")
-        Button("New Notebook") { page?.run("new-notebook", arg: defaultFolder) }
-            .keyboardShortcut("n")
-            .disabled(page == nil)
+        Button("New Notebook") {
+            if let tabs {
+                tabs.newNotebook()
+            } else {
+                page?.run("new-notebook", arg: defaultFolder)
+            }
+        }
+        .keyboardShortcut("n")
+        .disabled(tabs == nil && page == nil)
+
+        if let tabs {
+            Button("New Tab") { tabs.newTab() }
+                .keyboardShortcut("t")
+        }
+
         // A DuckDB prompt in the page, for the notebook folder (#679).
-        Button("New DuckDB Console") { page?.run("new-duckdb-console", arg: defaultFolder) }
-            .disabled(page == nil || !local)
+        Button("New DuckDB Console") {
+            if let tabs {
+                tabs.newConsole()
+            } else {
+                page?.run("new-duckdb-console", arg: defaultFolder)
+            }
+        }
+        .disabled((tabs == nil && page == nil) || (tabs != nil ? !(tabs?.canCreateConsole ?? false) : !local))
+
         // A copy of the example notebooks in a new folder (#414, #465).
         Button("Open Example Notebooks") { page?.run("open-examples", arg: MountedFolders.appFolderName) }
             .disabled(page == nil || !local)
+
+        if let tabs {
+            Divider()
+            Button("Close Tab") { tabs.closeTab() }
+                .keyboardShortcut("w")
+                .disabled(!tabs.canClose)
+        }
     }
 }
 

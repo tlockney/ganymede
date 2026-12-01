@@ -214,4 +214,21 @@ struct VariablesInspectionSync {
     mutating func reset() {
         self = VariablesInspectionSync()
     }
+
+    /// Disables variable inspection on `oldPage` when active, resets tracked
+    /// reload state, and syncs `newPage` for the newly focused tab (#1082).
+    @MainActor
+    @discardableResult
+    mutating func switchTab(
+        from oldPage: PageModel?,
+        to newPage: PageModel?,
+        wantsVariables: Bool
+    ) -> String? {
+        if active, let oldPage, oldPage !== newPage {
+            oldPage.run("inspect-variables", arg: "off")
+        }
+        reset()
+        guard let newPage else { return nil }
+        return sync(wantsVariables: wantsVariables, page: newPage)
+    }
 }
