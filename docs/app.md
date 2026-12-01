@@ -108,6 +108,18 @@ provider socket (`[kernel_providers]`). A menu bar item reports
 embedded/background server status, MCP and Tailnet status, active kernels
 (with Interrupt, Restart and Shut Down), and recent executions.
 
+> [!NOTE]
+> **Unreleased in ganymede-ui.** In a build of ganymede-ui's `main`, the
+> menu bar item is a persistent standalone helper (`GanymedeMenuBar.app`,
+> `com.ganymede-server.Ganymede.menubar` LaunchAgent, enabled by default
+> and toggled in Settings › General › **Show Ganymede in the menu bar**)
+> that stays running after you quit Ganymede. It focuses on the background
+> server (with Start, Restart and Stop Server controls and confirmation
+> before stopping or restarting with running kernels), lists other
+> discovered local Ganymede servers under **Other Servers**, and offers
+> **Quit Menu Bar**, rather than showing the foreground app's embedded
+> server. Not in its latest release.
+
 Settings the Mac app shares with `ganymede serve` — MCP (`mcp_*`),
 Tailnet (`[tailscale] allow`), and host read defaults (`[host] read`,
 under Settings › General › Spotlight) — are kept directly in
