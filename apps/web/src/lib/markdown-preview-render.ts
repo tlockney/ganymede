@@ -10,6 +10,9 @@ import type { Text } from '@codemirror/state';
 import { type EditorView, WidgetType } from '@codemirror/view';
 import type { IRenderMime } from '@jupyterlab/rendermime-interfaces';
 import { attachmentDataUrl } from './journal';
+import { findMathRanges, mergeSpans, type MathMatch, type TextSpan } from './markdown-math';
+
+export { findMathRanges, mergeSpans, type MathMatch, type TextSpan };
 
 export type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>['resolve']>;
 
@@ -19,18 +22,6 @@ export interface LivePreviewContext {
   resolver: IRenderMime.IResolver | null;
   getAttachments: (() => unknown) | null;
   attachmentsRevision: number;
-}
-
-export interface TextSpan {
-  from: number;
-  to: number;
-}
-
-export interface MathMatch {
-  from: number;
-  to: number;
-  tex: string;
-  display: boolean;
 }
 
 // URL & attachment safety ---------------------------------------------------
@@ -268,191 +259,6 @@ export function pairedHtmlClass(tag: ParsedHtmlTag): string | null {
 
 export function isSupportedVoidHtmlTag(tag: ParsedHtmlTag): boolean {
   return !tag.closing && VOID_HTML_TAGS.has(tag.name);
-}
-
-// Math scanning ($...$, $$...$$) matching JupyterLab removeMath semantics ---
-
-/** Normalize and merge sorted or unsorted skip ranges. */
-export function mergeSpans(spans: TextSpan[]): TextSpan[] {
-  if (spans.length <= 1) return spans.slice();
-  const sorted = spans.slice().sort((a, b) => a.from - b.from || a.to - b.to);
-  const merged: TextSpan[] = [sorted[0]];
-  for (let i = 1; i < sorted.length; i++) {
-    const cur = sorted[i];
-    const prev = merged[merged.length - 1];
-    if (cur.from <= prev.to) {
-      prev.to = Math.max(prev.to, cur.to);
-    } else {
-      merged.push({ from: cur.from, to: cur.to });
-    }
-  }
-  return merged;
-}
-
-function isEscaped(text: string, index: number): boolean {
-  let backslashes = 0;
-  for (let i = index - 1; i >= 0 && text.charCodeAt(i) === 92; i--) {
-    backslashes++;
-  }
-  return backslashes % 2 === 1;
-}
-
-function hasBlankLineBreak(text: string, from: number, to: number): boolean {
-  const slice = text.slice(from, to);
-  return /\n[ \t]*\n/.test(slice);
-}
-
-function skipIndexFor(
-  pos: number,
-  skips: readonly TextSpan[],
-  cursor: { idx: number },
-): number | null {
-  while (cursor.idx < skips.length && skips[cursor.idx].to <= pos) {
-    cursor.idx++;
-  }
-  if (cursor.idx < skips.length && skips[cursor.idx].from <= pos && pos < skips[cursor.idx].to) {
-    return skips[cursor.idx].to;
-  }
-  return null;
-}
-
-/**
- * Scan `$...$` and `$$...$$` segments in `text`, respecting escapes, code/URL
- * `skips`, balanced `{`/`}` braces, and paragraph breaks (`\n\s*\n`), matching
- * `@jupyterlab/rendermime`'s `removeMath` rules.
- */
-export function findMathRanges(
-  text: string,
-  skips: readonly TextSpan[],
-  scanFrom = 0,
-  scanTo = text.length,
-): MathMatch[] {
-  const out: MathMatch[] = [];
-  const mergedSkips = mergeSpans([...skips]);
-  const skipCursor = { idx: 0 };
-
-  let openPos = -1;
-  let openDelim: '$' | '$$' | null = null;
-  let braces = 0;
-  let lastValidClose = -1;
-
-  const reset = () => {
-    openPos = -1;
-    openDelim = null;
-    braces = 0;
-    lastValidClose = -1;
-  };
-
-  let i = scanFrom;
-  while (i < scanTo) {
-    const skippedTo = skipIndexFor(i, mergedSkips, skipCursor);
-    if (skippedTo !== null) {
-      // Do not allow an open math delimiter to span across an intervening block skip.
-      if (openPos !== -1 && hasBlankLineBreak(text, openPos, Math.min(skippedTo, scanTo))) {
-        if (lastValidClose !== -1 && openDelim) {
-          const delimLen = openDelim.length;
-          const tex = text.slice(openPos + delimLen, lastValidClose - delimLen);
-          if (tex.trim().length > 0) {
-            out.push({
-              from: openPos,
-              to: lastValidClose,
-              tex,
-              display: openDelim === '$$',
-            });
-          }
-          i = lastValidClose;
-        }
-        reset();
-      }
-      i = Math.max(i + 1, skippedTo);
-      continue;
-    }
-
-    const ch = text.charCodeAt(i);
-    if (openPos !== -1) {
-      if (ch === 10 /* \n */) {
-        // Blank line terminates unclosed math, honoring fallback close if any.
-        let j = i + 1;
-        while (j < scanTo && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
-        if (j < scanTo && text.charCodeAt(j) === 10) {
-          if (lastValidClose !== -1 && openDelim) {
-            const delimLen = openDelim.length;
-            const tex = text.slice(openPos + delimLen, lastValidClose - delimLen);
-            if (tex.trim().length > 0) {
-              out.push({
-                from: openPos,
-                to: lastValidClose,
-                tex,
-                display: openDelim === '$$',
-              });
-            }
-            i = lastValidClose;
-            reset();
-            continue;
-          }
-          reset();
-          i = j + 1;
-          continue;
-        }
-      }
-      if (ch === 123 /* '{' */ && !isEscaped(text, i)) {
-        braces++;
-      } else if (ch === 125 /* '}' */ && !isEscaped(text, i) && braces > 0) {
-        braces--;
-      } else if (ch === 36 /* '$' */ && !isEscaped(text, i)) {
-        const isDouble = i + 1 < scanTo && text.charCodeAt(i + 1) === 36;
-        const delim: '$' | '$$' = isDouble ? '$$' : '$';
-        if (delim === openDelim) {
-          const closeEnd = i + delim.length;
-          if (braces > 0) {
-            lastValidClose = closeEnd;
-          } else {
-            const tex = text.slice(openPos + delim.length, i);
-            if (tex.trim().length > 0) {
-              out.push({
-                from: openPos,
-                to: closeEnd,
-                tex,
-                display: delim === '$$',
-              });
-            }
-            reset();
-            i = closeEnd;
-            continue;
-          }
-        }
-        i += delim.length;
-        continue;
-      }
-      i++;
-      continue;
-    }
-
-    if (ch === 36 /* '$' */ && !isEscaped(text, i)) {
-      const isDouble = i + 1 < scanTo && text.charCodeAt(i + 1) === 36;
-      openPos = i;
-      openDelim = isDouble ? '$$' : '$';
-      braces = 0;
-      lastValidClose = -1;
-      i += openDelim.length;
-      continue;
-    }
-    i++;
-  }
-
-  if (openPos !== -1 && lastValidClose !== -1 && openDelim) {
-    const delimLen = openDelim.length;
-    const tex = text.slice(openPos + delimLen, lastValidClose - delimLen);
-    if (tex.trim().length > 0) {
-      out.push({
-        from: openPos,
-        to: lastValidClose,
-        tex,
-        display: openDelim === '$$',
-      });
-    }
-  }
-  return out;
 }
 
 /** Whether a display or multi-line math match should own whole lines as a block widget. */

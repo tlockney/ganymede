@@ -280,16 +280,19 @@ function collectInlineSkips(node: SyntaxNode, skips: TextSpan[]): void {
 function mathInBlock(state: EditorState, block: SyntaxNode): MathMatch[] {
   const { hasDollar } = scanTextFeatures(state.doc, [{ from: block.from, to: block.to }]);
   if (!hasDollar) return [];
-  const raw = state.doc.sliceString(block.from, block.to);
+  // Include line 1's leading prefix (e.g. blockquote `> `) so `findMathRanges`
+  // reads the true line-1 blockquote depth while scanning only `[block.from, block.to)`.
+  const lineStart = state.doc.lineAt(block.from).from;
+  const raw = state.doc.sliceString(lineStart, block.to);
   const skips: TextSpan[] = [];
   for (let c = block.firstChild; c; c = c.nextSibling) {
     collectInlineSkips(c, skips);
   }
-  const shiftedSkips = skips.map(s => ({ from: s.from - block.from, to: s.to - block.from }));
-  return findMathRanges(raw, shiftedSkips, 0, raw.length).map(m => ({
+  const shiftedSkips = skips.map(s => ({ from: s.from - lineStart, to: s.to - lineStart }));
+  return findMathRanges(raw, shiftedSkips, block.from - lineStart, raw.length).map(m => ({
     ...m,
-    from: m.from + block.from,
-    to: m.to + block.from,
+    from: m.from + lineStart,
+    to: m.to + lineStart,
   }));
 }
 

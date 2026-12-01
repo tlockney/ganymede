@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Contents } from '@jupyterlab/services';
 import { MimeModel } from '@jupyterlab/rendermime';
 import type { IRenderMime } from '@jupyterlab/rendermime-interfaces';
+import { Widget } from '@lumino/widgets';
 
 // The renderers the app swaps into JupyterLab's registry, rendered for
 // real in jsdom. jsdom doesn't run a frame's srcdoc, so what the frame
@@ -12,6 +13,7 @@ const { createRendermime } = await import('./jupyterlab');
 const {
   FRAME_CSP,
   MAX_HEIGHT,
+  SanitizedMarkdown,
   forgetFrame,
   frameDocument,
   javascriptBody,
@@ -187,6 +189,535 @@ describe('output frames', () => {
   it('sanitizes Markdown outputs even when trusted', async () => {
     const node = await render('text/markdown', 'Io <img src=x onerror="pwned=1">', true);
     expect(node.querySelector('img')?.getAttribute('onerror')).toBeNull();
+  });
+
+  it('keeps currency dollars out of MathJax across lists and same-line pairs while typesetting real math', async () => {
+    const typesetCalls: string[] = [];
+    const fakeTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
+      },
+    };
+    const localRendermime = rendermime.clone({ latexTypesetter: fakeTypesetter });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = localRendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      Widget.attach(renderer, host);
+      const summary = [
+        '## Summary (data pulled 2026-11-17)',
+        '',
+        '1. **Funnel:** 293 customers billing $16.11M a year.',
+        '2. **Most fixes are mechanical.** 1,418 conflicts.',
+        '3. **Full cleanup:** 1,089 Salesforce edits.',
+        '4. **Billing is concentrated.** Top 25 hold 63%.',
+        '5. **Deals:** 22 open opportunities ($182,747) at 13 customers.',
+        '6. **Rankings:** urgency ignores deal size ($0 and $78,990 both get 35), Inspire ($1.20M) is #32.',
+        '7. **Pilot:** Roots, Bridge, The Foundry.',
+        '8. **Verified:** matches Python.',
+      ].join('\n');
+
+      await renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': summary }, trusted: true }),
+      );
+      expect(typesetCalls).toEqual([]);
+      expect(renderer.node.querySelectorAll('ol > li')).toHaveLength(8);
+      expect(renderer.node.textContent).toContain('$16.11M');
+      expect(renderer.node.textContent).toContain('$182,747');
+      expect(renderer.node.textContent).toContain('($0 and $78,990 both get 35)');
+      expect(renderer.node.textContent).toContain('($1.20M)');
+
+      // Escaped dollars also stay untouched by MathJax after marked unescapes `\$` -> `$`.
+      await renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Deals: \\$0 and \\$78,990.' }, trusted: true }),
+      );
+      expect(typesetCalls).toEqual([]);
+      expect(renderer.node.textContent).toContain('Deals: $0 and $78,990.');
+
+      // Mixed currency + real math typesets ONLY the math spans, never the surrounding `$10`/`$20`.
+      await renderer.renderModel(
+        new MimeModel({
+          data: {
+            'text/markdown': '## Cost $E=mc^2$\n\nPrice $10 when $x < y$, or $20 with $$a^2$$.',
+          },
+          trusted: true,
+        }),
+      );
+      expect(typesetCalls).toEqual(['$E=mc^2$', '$x < y$', '$$a^2$$']);
+      expect(renderer.node.querySelectorAll('mjx-container')).toHaveLength(3);
+      const heading = renderer.node.querySelector('h2');
+      expect(heading?.getAttribute('data-jupyter-id')).toBe('Cost-$E=mc^2$');
+      const headerAnchor = heading?.querySelector<HTMLAnchorElement>('a.jp-InternalAnchorLink');
+      expect(headerAnchor).not.toBeNull();
+      expect(headerAnchor?.getAttribute('href')).toBe('#Cost-$E=mc^2$');
+      expect(headerAnchor?.target).toBe('_self');
+      expect(renderer.node.textContent).toContain('Price $10');
+      expect(renderer.node.textContent).toContain('or $20');
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
+  });
+
+  it('typesets detached Markdown math on attach without scanning literal currency dollars', async () => {
+    const typesetCalls: string[] = [];
+    const fakeTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
+      },
+    };
+    const localRendermime = rendermime.clone({ latexTypesetter: fakeTypesetter });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = localRendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      await renderer.renderModel(
+        new MimeModel({
+          data: { 'text/markdown': 'Between $10 and $20, $x^2$ grows.' },
+          trusted: true,
+        }),
+      );
+      // Not attached yet, so typesetter has not been invoked.
+      expect(typesetCalls).toEqual([]);
+
+      Widget.attach(renderer, host);
+      await vi.waitFor(() => {
+        expect(typesetCalls).toEqual(['$x^2$']);
+      });
+      expect(renderer.node.querySelectorAll('mjx-container')).toHaveLength(1);
+      expect(renderer.node.textContent).toContain('Between $10 and $20');
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
+  });
+
+  it('renders currency dollars cleanly with the real MathJaxTypesetter', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = rendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      Widget.attach(renderer, host);
+      const finding = [
+        '**Finding.** Two rankings.',
+        "- **A's flaw:** bills $1,688 a year.",
+        "- **B's flaw:** $0 or $78,990. Inspire ($1.20M) sits at #32. Formula $x + 1$.",
+      ].join('\n');
+      await renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': finding }, trusted: true }),
+      );
+      expect(renderer.node.querySelectorAll('ul > li')).toHaveLength(2);
+      expect(renderer.node.querySelectorAll('mjx-container')).toHaveLength(1);
+      expect(renderer.node.textContent).toContain('$1,688');
+      expect(renderer.node.textContent).toContain('$0 or $78,990');
+      expect(renderer.node.textContent).toContain('($1.20M)');
+
+      // Also verify `\\(...\\)`, `\\[...\\]`, and `\begin{equation}` with real MathJax.
+      const latexForms = [
+        'Inline \\\\(a + b\\\\) and display:',
+        '',
+        '\\\\[c^2 = a^2 + b^2\\\\]',
+        '',
+        '\\begin{equation}',
+        'E = mc^2',
+        '\\end{equation}',
+      ].join('\n');
+      await renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': latexForms }, trusted: true }),
+      );
+      expect(renderer.node.querySelectorAll('mjx-container')).toHaveLength(3);
+      expect(renderer.node.querySelectorAll("mjx-container[display='true']")).toHaveLength(2);
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
+  });
+
+  it('drops stale in-flight Markdown renders when a newer render supersedes them', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    const typesetCalls: string[] = [];
+    const slowTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        if (el.textContent === '$a$') await firstGate;
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
+      },
+    };
+    const localRendermime = rendermime.clone({ latexTypesetter: slowTypesetter });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = localRendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      Widget.attach(renderer, host);
+      const first = renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'First $a$ and $b$' }, trusted: true }),
+      );
+      await vi.waitFor(() => {
+        expect(typesetCalls).toEqual(['$a$']);
+      });
+      const second = renderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Second $c$' }, trusted: true }),
+      );
+      await second;
+      releaseFirst();
+      await first;
+
+      // `$b$` from the superseded render must never be typeset.
+      expect(typesetCalls).toEqual(['$a$', '$c$']);
+      expect(renderer.node.textContent).toContain('Second');
+      expect(renderer.node.textContent).not.toContain('First');
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
+  });
+
+  it('resumes remaining math nodes after mid-typeset detach/reattach and keeps indented code literal', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    const typesetCalls: string[] = [];
+    const slowTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        if (el.textContent === '$a$') await firstGate;
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
+      },
+    };
+    const localRendermime = rendermime.clone({ latexTypesetter: slowTypesetter });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const renderer = localRendermime.createRenderer('text/markdown');
+    renderers.push(renderer);
+    try {
+      Widget.attach(renderer, host);
+      const rendering = renderer.renderModel(
+        new MimeModel({
+          data: { 'text/markdown': 'Math $a$ and $b$.\n\n    const indented = "$c$";' },
+          trusted: true,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(typesetCalls).toEqual(['$a$']);
+      });
+      // Detach mid-typeset before `$b$` runs, then let `$a$` finish.
+      Widget.detach(renderer);
+      releaseFirst();
+      await rendering;
+      expect(typesetCalls).toEqual(['$a$']);
+
+      // Re-attaching resumes with `$b$` without re-typesetting `$a$`, and indented `$c$` stays code.
+      Widget.attach(renderer, host);
+      await vi.waitFor(() => {
+        expect(typesetCalls).toEqual(['$a$', '$b$']);
+      });
+      expect(renderer.node.querySelector('pre code')?.textContent).toContain(
+        'const indented = "$c$";',
+      );
+    } finally {
+      if (renderer.isAttached) Widget.detach(renderer);
+      host.remove();
+    }
+  });
+
+  it('guards stale parses, stale URL resolution, onAfterAttach races, anchor hardening, allowNamedProperties, and null parser', async () => {
+    // 1. Stale render superseded during `markdownParser.render` must not overwrite newer render.
+    let releaseParse1!: (html: string) => void;
+    const parser: IRenderMime.IMarkdownParser = {
+      render: (src: string) =>
+        src.includes('Slow1')
+          ? new Promise<string>(resolve => {
+              releaseParse1 = resolve;
+            })
+          : Promise.resolve(`<p>${src}</p>`),
+    };
+    const parseHost = document.createElement('div');
+    document.body.appendChild(parseHost);
+    const parseRenderer = rendermime
+      .clone({ markdownParser: parser })
+      .createRenderer('text/markdown');
+    renderers.push(parseRenderer);
+    try {
+      Widget.attach(parseRenderer, parseHost);
+      const r1 = parseRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Slow1' }, trusted: true }),
+      );
+      const r2 = parseRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Fast2' }, trusted: true }),
+      );
+      await r2;
+      releaseParse1('<p>Stale1</p>');
+      await r1;
+      expect(parseRenderer.node.textContent).toBe('Fast2');
+    } finally {
+      if (parseRenderer.isAttached) Widget.detach(parseRenderer);
+      parseHost.remove();
+    }
+
+    // 2. Stale render superseded during `renderHTML` URL resolution + `onAfterAttach` detach guard.
+    let releaseResolve1: ((url: string) => void) | undefined;
+    const slowResolver: IRenderMime.IResolver = {
+      resolveUrl: (url: string) =>
+        url === 'slow.png'
+          ? new Promise<string>(resolve => {
+              releaseResolve1 = resolve;
+            })
+          : Promise.resolve(url),
+      getDownloadUrl: async (url: string) => `/files/${url}`,
+      isLocal: (url: string) => !url.startsWith('http'),
+    };
+    const typesetCalls: string[] = [];
+    const anchorTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        typesetCalls.push(el.textContent ?? '');
+        const a = document.createElement('a');
+        a.href = 'https://example.com';
+        a.textContent = el.textContent ?? '';
+        el.replaceChildren(a);
+      },
+    };
+    const resolveHost = document.createElement('div');
+    document.body.appendChild(resolveHost);
+    const resolveRenderer = rendermime
+      .clone({ resolver: slowResolver, latexTypesetter: anchorTypesetter })
+      .createRenderer('text/markdown');
+    renderers.push(resolveRenderer);
+    try {
+      // Wait until render 1 actually enters `renderHTML`'s async `resolveUrl` before superseding.
+      const detachedRender = resolveRenderer.renderModel(
+        new MimeModel({
+          data: { 'text/markdown': '![alt](slow.png) $stale$' },
+          trusted: true,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(releaseResolve1).toBeTypeOf('function');
+      });
+      // Attach and immediately detach so `onAfterAttach`'s queued callback sees `!isAttached`.
+      Widget.attach(resolveRenderer, resolveHost);
+      Widget.detach(resolveRenderer);
+      // Supersede with a fast attached render that also tests `hardenAnchorLinks` on typeset math anchors,
+      // reference link URL preservation with `$`, and (via heading) that stale render 1 does not run
+      // post-`renderHTML` hydration/header-anchoring on top of render 2.
+      Widget.attach(resolveRenderer, resolveHost);
+      await resolveRenderer.renderModel(
+        new MimeModel({
+          data: { 'text/markdown': '## Fresh $fresh$ and [ref][1]\n\n[1]: ./dir/$a/$b.md' },
+          trusted: true,
+        }),
+      );
+      releaseResolve1!('slow.png');
+      await detachedRender;
+      // Flush microtasks for any queued `onAfterAttach` callbacks.
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(typesetCalls).toEqual(['$fresh$']);
+      expect(resolveRenderer.node.querySelectorAll('a.jp-InternalAnchorLink')).toHaveLength(1);
+      const mathAnchor = resolveRenderer.node.querySelector<HTMLAnchorElement>('.gn-math a');
+      expect(mathAnchor?.target).toBe('_blank');
+      expect(mathAnchor?.rel).toBe('noopener');
+      const refAnchor = resolveRenderer.node.querySelector<HTMLAnchorElement>('a[href*="$a/$b"]');
+      expect(refAnchor?.getAttribute('href')).toContain('/files/./dir/$a/$b.md');
+    } finally {
+      if (resolveRenderer.isAttached) Widget.detach(resolveRenderer);
+      resolveHost.remove();
+    }
+
+    // 2b. `!isAttached` guard when node is DOM-connected without `Widget.attach`, and
+    // pre-splice `seq !== _renderSeq` guard when stale `onAfterAttach` fires while attached.
+    let releaseRaceParse!: (html: string) => void;
+    const raceParser: IRenderMime.IMarkdownParser = {
+      render: (src: string) =>
+        src.includes('Race1')
+          ? new Promise<string>(resolve => {
+              releaseRaceParse = resolve;
+            })
+          : Promise.resolve(`<p>${src}</p>`),
+    };
+    const raceCalls: string[] = [];
+    const raceTypesetter: IRenderMime.ILatexTypesetter = {
+      typeset: async (el: HTMLElement) => {
+        raceCalls.push(el.textContent ?? '');
+        const mjx = document.createElement('mjx-container');
+        mjx.textContent = el.textContent ?? '';
+        el.replaceChildren(mjx);
+      },
+    };
+    const raceHost = document.createElement('div');
+    document.body.appendChild(raceHost);
+    const raceRenderer = rendermime
+      .clone({ markdownParser: raceParser, latexTypesetter: raceTypesetter })
+      .createRenderer('text/markdown');
+    renderers.push(raceRenderer);
+    try {
+      // `!isAttached` check must block typesetting even if the DOM node is connected directly.
+      await raceRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Detached $x$' }, trusted: true }),
+      );
+      Widget.attach(raceRenderer, raceHost);
+      Widget.detach(raceRenderer);
+      raceHost.appendChild(raceRenderer.node);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(raceCalls).toEqual([]);
+      raceRenderer.node.remove();
+
+      // Stale `onAfterAttach` (seq=1) firing while re-attached must not splice seq=2's `_pendingMath`.
+      const slow1 = raceRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Race1 $a$' }, trusted: true }),
+      );
+      Widget.attach(raceRenderer, raceHost);
+      Widget.detach(raceRenderer);
+      await raceRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Race2 $b$' }, trusted: true }),
+      );
+      releaseRaceParse('<p>Stale1</p>');
+      Widget.attach(raceRenderer, raceHost);
+      await slow1;
+      await vi.waitFor(() => {
+        expect(raceCalls).toEqual(['$b$']);
+      });
+    } finally {
+      if (raceRenderer.isAttached) Widget.detach(raceRenderer);
+      raceHost.remove();
+    }
+
+    // 2c. `isDisposed` guards mid-parse, mid-`renderHTML`, and mid-`typeset`.
+    let releaseDisposedParse!: (html: string) => void;
+    const disposedParseRenderer = rendermime
+      .clone({
+        markdownParser: {
+          render: () =>
+            new Promise<string>(resolve => {
+              releaseDisposedParse = resolve;
+            }),
+        },
+      })
+      .createRenderer('text/markdown');
+    renderers.push(disposedParseRenderer);
+    const dp = disposedParseRenderer.renderModel(
+      new MimeModel({ data: { 'text/markdown': 'Disposed parse' }, trusted: true }),
+    );
+    disposedParseRenderer.dispose();
+    releaseDisposedParse('<p>ShouldNotAppear</p>');
+    await dp;
+    expect(disposedParseRenderer.node.textContent).toBe('');
+
+    let releaseDisposedResolve: ((url: string) => void) | undefined;
+    const disposedResolveRenderer = rendermime
+      .clone({
+        resolver: {
+          resolveUrl: () =>
+            new Promise<string>(resolve => {
+              releaseDisposedResolve = resolve;
+            }),
+          getDownloadUrl: async (url: string) => `/files/${url}`,
+          isLocal: () => true,
+        },
+      })
+      .createRenderer('text/markdown');
+    renderers.push(disposedResolveRenderer);
+    const dr = disposedResolveRenderer.renderModel(
+      new MimeModel({ data: { 'text/markdown': '## Disposed $x$ ![i](a.png)' }, trusted: true }),
+    );
+    await vi.waitFor(() => {
+      expect(releaseDisposedResolve).toBeTypeOf('function');
+    });
+    disposedResolveRenderer.dispose();
+    releaseDisposedResolve!('a.png');
+    await dr;
+    expect(disposedResolveRenderer.node.querySelector('.gn-math')).toBeNull();
+    expect(disposedResolveRenderer.node.querySelector('a.jp-InternalAnchorLink')).toBeNull();
+
+    let releaseDisposedTypeset!: () => void;
+    const disposedTypesetCalls: string[] = [];
+    let mathLinkEl: HTMLAnchorElement | null = null;
+    const disposedTypesetHost = document.createElement('div');
+    document.body.appendChild(disposedTypesetHost);
+    const disposedTypesetRenderer = rendermime
+      .clone({
+        resolver: slowResolver,
+        latexTypesetter: {
+          typeset: async (el: HTMLElement) => {
+            disposedTypesetCalls.push(el.textContent ?? '');
+            const a = document.createElement('a');
+            a.href = 'https://example.com';
+            a.textContent = el.textContent ?? '';
+            el.replaceChildren(a);
+            if (el.textContent === '$a$') {
+              mathLinkEl = a;
+              await new Promise<void>(resolve => {
+                releaseDisposedTypeset = resolve;
+              });
+            }
+          },
+        },
+      })
+      .createRenderer('text/markdown');
+    renderers.push(disposedTypesetRenderer);
+    try {
+      Widget.attach(disposedTypesetRenderer, disposedTypesetHost);
+      const dt = disposedTypesetRenderer.renderModel(
+        new MimeModel({ data: { 'text/markdown': 'Dispose $a$ and $b$' }, trusted: true }),
+      );
+      await vi.waitFor(() => {
+        expect(disposedTypesetCalls).toEqual(['$a$']);
+      });
+      disposedTypesetRenderer.dispose();
+      releaseDisposedTypeset();
+      await dt;
+      expect(disposedTypesetCalls).toEqual(['$a$']);
+      expect(mathLinkEl!.rel).toBe('');
+    } finally {
+      if (disposedTypesetRenderer.isAttached) Widget.detach(disposedTypesetRenderer);
+      disposedTypesetHost.remove();
+    }
+
+    // 3. `allowNamedProperties: true` sets `header.id` directly, and `markdownParser: null` renders safe `<pre>`.
+    const namedSanitizer: IRenderMime.ISanitizer = {
+      allowNamedProperties: true,
+      sanitize: (dirty: string) => dirty,
+    };
+    const namedRenderer = rendermime
+      .clone({ sanitizer: namedSanitizer })
+      .createRenderer('text/markdown');
+    renderers.push(namedRenderer);
+    await namedRenderer.renderModel(
+      new MimeModel({ data: { 'text/markdown': '## Named Title' }, trusted: true }),
+    );
+    expect(namedRenderer.node.querySelector('h2')?.id).toBe('Named-Title');
+
+    const noParser = new SanitizedMarkdown({
+      mimeType: 'text/markdown',
+      sanitizer: namedSanitizer,
+      resolver: null,
+      linkHandler: null,
+      latexTypesetter: null,
+      markdownParser: null,
+    });
+    renderers.push(noParser);
+    await noParser.renderModel(
+      new MimeModel({ data: { 'text/markdown': '# Raw <script>pwned=1</script>' }, trusted: true }),
+    );
+    expect(noParser.node.querySelector('script')).toBeNull();
+    expect(noParser.node.querySelector('pre')?.textContent).toBe('# Raw <script>pwned=1</script>');
   });
 
   it("sizes a frame from its own window's messages only", async () => {

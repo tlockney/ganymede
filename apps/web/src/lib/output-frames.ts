@@ -26,10 +26,15 @@ import {
   RenderedJavaScript,
   RenderedMarkdown,
   RenderedSVG,
+  hardenAnchorLinks,
+  renderHTML,
+  renderMarkdown,
   renderSVG,
   type IRenderMimeRegistry,
 } from '@jupyterlab/rendermime';
 import type { IRenderMime } from '@jupyterlab/rendermime-interfaces';
+import type { Message } from '@lumino/messaging';
+import { extractMarkdownMath, hydrateMathPlaceholders } from './markdown-math';
 
 /** What a frame may do. Never `allow-same-origin`. */
 export const FRAME_SANDBOX =
@@ -268,15 +273,110 @@ export class FramedJavaScript extends RenderedJavaScript {
   }
 }
 
-/** Markdown outputs, always sanitized. */
+function addHeaderAnchors(node: HTMLElement, allowNamedProperties: boolean): void {
+  const doc = node.ownerDocument;
+  for (const tag of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']) {
+    for (const header of node.getElementsByTagName(tag)) {
+      const headerId = renderMarkdown.createHeaderId(header);
+      if (allowNamedProperties) {
+        header.id = headerId;
+      } else {
+        header.setAttribute('data-jupyter-id', headerId);
+      }
+      const anchor = doc.createElement('a');
+      anchor.target = '_self';
+      anchor.textContent = '¶';
+      anchor.href = `#${headerId}`;
+      anchor.classList.add('jp-InternalAnchorLink');
+      header.appendChild(anchor);
+    }
+  }
+}
+
+/**
+ * Markdown cells and outputs, always sanitized, with Pandoc inline `$...$`
+ * rules and per-expression MathJax typesetting so currency `$` never turns
+ * into math.
+ */
 export class SanitizedMarkdown extends RenderedMarkdown {
+  private _renderSeq = 0;
+  private _lastRender: Promise<void> = Promise.resolve();
+  private _pendingMath: HTMLElement[] = [];
+
   override render(model: IRenderMime.IMimeModel): Promise<void> {
-    return super.render({
+    const seq = ++this._renderSeq;
+    const source = String(model.data[this.mimeType] ?? '');
+    const run = this._renderSanitized(source, seq);
+    this._lastRender = run.catch(() => {});
+    return run;
+  }
+
+  override onAfterAttach(_msg: Message): void {
+    // Do not call `super.onAfterAttach`: upstream runs `latexTypesetter.typeset(this.node)`
+    // across the whole host, which lets MathJax's `$...$` scanner capture literal currency `$`.
+    const seq = this._renderSeq;
+    void this._lastRender.then(() => this._typesetPending(seq)).catch(console.warn);
+  }
+
+  private async _renderSanitized(source: string, seq: number): Promise<void> {
+    this._pendingMath = [];
+    if (!source) {
+      this.node.textContent = '';
+      return;
+    }
+
+    if (!this.markdownParser) {
+      const pre = this.node.ownerDocument.createElement('pre');
+      pre.textContent = source;
+      this.node.replaceChildren(pre);
+      return;
+    }
+
+    const extracted = extractMarkdownMath(source);
+    const html = await this.markdownParser.render(extracted.text);
+    if (seq !== this._renderSeq || this.isDisposed) return;
+
+    await renderHTML({
+      host: this.node,
+      source: html,
       trusted: false,
-      data: model.data,
-      metadata: model.metadata,
-      setData: options => model.setData(options),
+      sanitizer: this.sanitizer,
+      resolver: this.resolver,
+      linkHandler: this.linkHandler,
+      shouldTypeset: false,
+      latexTypesetter: null,
+      translator: this.translator,
     });
+    if (seq !== this._renderSeq || this.isDisposed) return;
+
+    this._pendingMath = hydrateMathPlaceholders(this.node, extracted);
+    addHeaderAnchors(this.node, this.sanitizer.allowNamedProperties ?? false);
+
+    if (this.isAttached && this._pendingMath.length > 0) {
+      await this._typesetPending(seq);
+    }
+  }
+
+  private async _typesetPending(seq: number): Promise<void> {
+    if (seq !== this._renderSeq || !this.isAttached) return;
+    if (!this.latexTypesetter) {
+      this._pendingMath = [];
+      return;
+    }
+    const nodes = this._pendingMath.splice(0);
+    if (nodes.length === 0) return;
+
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i]!;
+      if (!node.isConnected) {
+        // Widget was detached mid-typeset; keep remaining nodes for a future attach.
+        this._pendingMath.unshift(...nodes.slice(i));
+        return;
+      }
+      await Promise.resolve(this.latexTypesetter.typeset(node));
+      if (seq !== this._renderSeq || this.isDisposed) return;
+      hardenAnchorLinks(node, this.resolver);
+    }
   }
 }
 
