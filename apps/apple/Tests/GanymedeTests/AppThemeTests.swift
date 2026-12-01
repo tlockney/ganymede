@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import SwiftUI
 import XCTest
@@ -156,6 +157,133 @@ final class AppThemeTests: XCTestCase {
         reloaded.setting.theme = "nonexistent"
         XCTAssertEqual(reloaded.setting.theme, "ganymede")
         XCTAssertEqual(reloaded.currentTheme.id, "ganymede")
+    }
+
+    @MainActor
+    private func renderCenterSRGB<V: View>(_ view: V) throws -> SidebarRGB {
+        let renderer = ImageRenderer(content: view.frame(width: 8, height: 8))
+        renderer.scale = 1
+        let cgImage = try XCTUnwrap(renderer.cgImage, "ImageRenderer should produce a CGImage")
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: &pixel,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        context.draw(cgImage, in: CGRect(x: -4, y: -4, width: 8, height: 8))
+        return SidebarRGB(
+            red: Double(pixel[0]) / 255.0,
+            green: Double(pixel[1]) / 255.0,
+            blue: Double(pixel[2]) / 255.0,
+            alpha: Double(pixel[3]) / 255.0
+        )
+    }
+
+    /// Regression test (#856): on macOS, `.appTheme()` must inject `appTheme`
+    /// without applying an ancestor `.tint(...)` (which turns every standard
+    /// bordered `Button` and pop-up `Picker` bezel/label into low-contrast
+    /// tinted text), while iOS/iPadOS keeps dynamic root `.tint(...)`.
+    @MainActor
+    func testAppThemeRootTintPolicyAndEnvironmentInjection() throws {
+        let themes = try ThemeTestSupport.loadCatalog()
+        let ganymede = try XCTUnwrap(themes.first { $0.id == "ganymede" })
+        let nord = try XCTUnwrap(themes.first { $0.id == "nord" })
+        let suite = "AppThemeTests.RootTint.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = ThemeStore(defaults: defaults, catalog: themes, updatesGlobalSnapshot: false)
+
+        // Verify `.appTheme(store:)` injects the active `CatalogTheme` into the
+        // SwiftUI environment on both platforms. (`ImageRenderer` has no host
+        // window to honor `.preferredColorScheme`, so pass `.colorScheme` directly.)
+        store.setting = AppThemeSetting(theme: "ganymede", appearance: .dark)
+        let ganymedeFill = try renderCenterSRGB(
+            Rectangle()
+                .fill(ThemeColor(.accentFill))
+                .appTheme(store: store)
+                .environment(\.colorScheme, .dark)
+        )
+        let expectedGanymedeFill = ganymede.rgb(.accentFill, isDark: true)
+        XCTAssertEqual(ganymedeFill.red, expectedGanymedeFill.red, accuracy: 0.03)
+        XCTAssertEqual(ganymedeFill.green, expectedGanymedeFill.green, accuracy: 0.03)
+        XCTAssertEqual(ganymedeFill.blue, expectedGanymedeFill.blue, accuracy: 0.03)
+
+        store.setting = AppThemeSetting(theme: "nord", appearance: .dark)
+        let nordFill = try renderCenterSRGB(
+            Rectangle()
+                .fill(ThemeColor(.accentFill))
+                .appTheme(store: store)
+                .environment(\.colorScheme, .dark)
+        )
+        let expectedNordFill = nord.rgb(.accentFill, isDark: true)
+        XCTAssertEqual(nordFill.red, expectedNordFill.red, accuracy: 0.03)
+        XCTAssertEqual(nordFill.green, expectedNordFill.green, accuracy: 0.03)
+        XCTAssertEqual(nordFill.blue, expectedNordFill.blue, accuracy: 0.03)
+
+        // Verify the platform root `.tint(...)` policy via `Rectangle().fill(.tint)`.
+        let baselineTint = try renderCenterSRGB(
+            Rectangle().fill(.tint).environment(\.colorScheme, .dark)
+        )
+        let explicitGanymedeTint = try renderCenterSRGB(
+            Rectangle()
+                .fill(.tint)
+                .tint(ganymede.color(.accentColor, for: .dark))
+                .environment(\.colorScheme, .dark)
+        )
+        let explicitNordTint = try renderCenterSRGB(
+            Rectangle()
+                .fill(.tint)
+                .tint(nord.color(.accentColor, for: .dark))
+                .environment(\.colorScheme, .dark)
+        )
+        XCTAssertGreaterThan(
+            abs(explicitGanymedeTint.red - explicitNordTint.red)
+                + abs(explicitGanymedeTint.blue - explicitNordTint.blue),
+            0.3,
+            "Sanity check: explicit `.tint(...)` must visibly change `.fill(.tint)`"
+        )
+
+        store.setting = AppThemeSetting(theme: "ganymede", appearance: .dark)
+        let appThemeGanymedeTint = try renderCenterSRGB(
+            Rectangle()
+                .fill(.tint)
+                .appTheme(store: store)
+                .environment(\.colorScheme, .dark)
+        )
+        store.setting = AppThemeSetting(theme: "nord", appearance: .dark)
+        let appThemeNordTint = try renderCenterSRGB(
+            Rectangle()
+                .fill(.tint)
+                .appTheme(store: store)
+                .environment(\.colorScheme, .dark)
+        )
+
+        #if os(macOS)
+        // On macOS, `.appTheme()` must not set a root `.tint(...)`, leaving
+        // `.fill(.tint)` at the untinted baseline regardless of active theme.
+        XCTAssertEqual(appThemeGanymedeTint.red, baselineTint.red, accuracy: 0.02)
+        XCTAssertEqual(appThemeGanymedeTint.green, baselineTint.green, accuracy: 0.02)
+        XCTAssertEqual(appThemeGanymedeTint.blue, baselineTint.blue, accuracy: 0.02)
+        XCTAssertEqual(appThemeNordTint.red, baselineTint.red, accuracy: 0.02)
+        XCTAssertEqual(appThemeNordTint.green, baselineTint.green, accuracy: 0.02)
+        XCTAssertEqual(appThemeNordTint.blue, baselineTint.blue, accuracy: 0.02)
+        #else
+        // On iOS/iPadOS, `.appTheme()` continues to apply each theme's accent tint.
+        XCTAssertEqual(appThemeGanymedeTint.red, explicitGanymedeTint.red, accuracy: 0.02)
+        XCTAssertEqual(appThemeGanymedeTint.green, explicitGanymedeTint.green, accuracy: 0.02)
+        XCTAssertEqual(appThemeGanymedeTint.blue, explicitGanymedeTint.blue, accuracy: 0.02)
+        XCTAssertEqual(appThemeNordTint.red, explicitNordTint.red, accuracy: 0.02)
+        XCTAssertEqual(appThemeNordTint.green, explicitNordTint.green, accuracy: 0.02)
+        XCTAssertEqual(appThemeNordTint.blue, explicitNordTint.blue, accuracy: 0.02)
+        #endif
     }
 
     #if os(macOS)

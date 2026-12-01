@@ -699,25 +699,42 @@ struct ThemeColor: ShapeStyle {
 }
 
 extension View {
-    /// Injects the live `CatalogTheme` and tint color into a root scene (#856).
+    /// Injects the live `CatalogTheme` into a root scene (#856).
     ///
     /// Appearance overrides are applied at the AppKit/UIKit layer via
     /// `ThemeStore.applyAppearance()` rather than `.preferredColorScheme(_:)`:
     /// passing `nil` back to `.preferredColorScheme(_:)` after `.light`/`.dark`
     /// fails to reset macOS `Settings` windows and iOS sheets to the system
     /// appearance.
+    ///
+    /// On iOS/iPadOS this also applies `.tint(...)` with the theme's accent
+    /// color. On macOS, root `.tint(...)` is intentionally omitted because
+    /// SwiftUI applies an ancestor `.tint` to every standard bordered `Button`
+    /// and pop-up `Picker` bezel and label (dropping dark-mode controls — and
+    /// disabled buttons in particular — far below legible contrast under dark
+    /// accents like Ganymede's `#a85f00`), instead of leaving them in native
+    /// neutral control styling.
     func appTheme(store: ThemeStore? = nil) -> some View {
         modifier(AppThemeModifier(store: store))
     }
 }
 
 private struct AppThemeModifier: ViewModifier {
+    #if !os(macOS)
     @Environment(\.colorScheme) private var colorScheme
+    #endif
     var store: ThemeStore?
 
     func body(content: Content) -> some View {
         let activeStore = store ?? .shared
         let theme = activeStore.currentTheme
+        #if os(macOS)
+        content
+            .environment(\.appTheme, theme)
+            .onAppear {
+                activeStore.applyAppearance()
+            }
+        #else
         let resolvedScheme = UITestHarness.preferredColorScheme
             ?? activeStore.setting.appearance.preferredColorScheme
             ?? colorScheme
@@ -727,6 +744,7 @@ private struct AppThemeModifier: ViewModifier {
             .onAppear {
                 activeStore.applyAppearance()
             }
+        #endif
     }
 }
 
