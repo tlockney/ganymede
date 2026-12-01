@@ -28,10 +28,11 @@
 //! notebook, inert JSON in a `<script type="application/json">`, and a
 //! button that saves it. The copy keeps to the page's rules: the same
 //! redactions, applied to every text in it but base64 images, and no
-//! metadata beyond the kernel, a raw cell's format, an agent cell's
-//! `by` and `mode`, and outputs' display hints (width, height and the
-//! like). Recorded parameters are left out. Outputs keep every entry of
-//! their bundles, also ones the page doesn't show.
+//! metadata beyond the kernel, `metadata.ganymede.journal = true` when
+//! set, a raw cell's format, an agent cell's `by` and `mode`, and
+//! outputs' display hints (width, height and the like). Recorded parameters
+//! are left out. Outputs keep every entry of their bundles, also ones the
+//! page doesn't show.
 
 use crate::export::decode_base64;
 use crate::highlight::highlight;

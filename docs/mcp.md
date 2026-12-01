@@ -556,8 +556,8 @@ copy keeps to the page's rules, so it is not the file on disk:
 
 - the same replacements (root `.`, home `~`, token `[token]`) in every
   source, output and attachment, except base64 images
-- no notebook metadata but the kernelspec, language and (when set)
-  `metadata.ganymede.journal`, so no recorded parameters
+- no notebook metadata but the kernelspec, language and (when true)
+  `metadata.ganymede.journal = true`, so no recorded parameters
   (`metadata.ganymede.params`), signatures or widget state:
   the notebook runs with its defaults, and opens untrusted
 - no cell metadata but a raw cell's format and, on a cell an agent
@@ -565,6 +565,11 @@ copy keeps to the page's rules, so it is not the file on disk:
 - outputs with every entry of their bundles, also ones the page shows
   another entry for (such as widgets), but of their metadata only
   display hints such as an image's width and height
+
+> [!NOTE]
+> **Unreleased.** Preserving `metadata.ganymede.journal = true` in the
+> downloaded notebook copy is available only from a build of `main`
+> (HEAD), not in the latest release.
 
 A path the root replaced reads `./data/x.csv`, which works when the
 notebook sits where the root was; one under the home directory reads
