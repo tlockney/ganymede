@@ -12,6 +12,11 @@ pub struct KernelModel {
     /// `starting`, `busy`, `idle`, `restarting`, or `dead`.
     pub execution_state: String,
     pub connections: usize,
+    /// `Some(true)` for kernels backed by a connected kernel provider
+    /// (`[kernel_providers]`, #1059). Omitted for OS subprocess and embedded
+    /// app kernels so standard Jupyter clients see unchanged JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -93,12 +98,36 @@ pub struct SessionModel {
     pub notebook: Option<NotebookRef>,
 }
 
+/// Non-secret `[tailscale]` summary reported on `GET /api/status` (#1059).
+/// Never includes tokens, credentials, or individual login names.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TailscaleStatusModel {
+    /// True when `[tailscale] allow` is non-empty (tailnet identity auth active).
+    pub enabled: bool,
+    /// Number of configured entries in `[tailscale] allow`.
+    pub allow_count: usize,
+    /// True when `[tailscale] whois` lookup is active.
+    pub whois: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StatusModel {
     pub started: String,
     pub last_activity: String,
     pub connections: usize,
     pub kernels: usize,
+    /// Ganymede server version (`CARGO_PKG_VERSION`). Extra key beyond
+    /// `jupyter_server`'s model (#1059).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ganymede_version: Option<String>,
+    /// Live MCP mode: `"off"`, `"read_only"`, `"edit_only"`, or `"full"`.
+    /// Never includes `mcp_token`. Extra key beyond `jupyter_server`'s model (#1059).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_mode: Option<String>,
+    /// Non-secret `[tailscale]` runtime summary. Extra key beyond
+    /// `jupyter_server`'s model (#1059).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale: Option<TailscaleStatusModel>,
 }
 
 /// `POST /api/kernels` body.

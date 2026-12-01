@@ -176,6 +176,11 @@ pub struct Config {
     /// of the same user registers kernelspecs and runs their kernels.
     /// Off by default.
     pub kernel_providers: KernelProvidersConfig,
+    /// Optional server role label written as `"role"` in `jpserver-<pid>.json`
+    /// (e.g. `background` for a LaunchAgent server, #1059). CLI-only
+    /// (`--role`), never read from `ganymede.toml` so manual CLI servers sharing
+    /// the config file do not inherit a service role.
+    pub role: Option<String>,
 }
 
 /// `[kernel_providers]`: the socket in the Jupyter runtime dir that a
@@ -463,6 +468,7 @@ impl TryFrom<RawConfig> for Config {
             check_for_updates: raw.check_for_updates,
             path_from_login_shell: raw.path_from_login_shell,
             kernel_providers: raw.kernel_providers,
+            role: None,
         })
     }
 }
@@ -518,6 +524,7 @@ impl Default for Config {
             check_for_updates: false,
             path_from_login_shell: false,
             kernel_providers: Default::default(),
+            role: None,
         }
     }
 }

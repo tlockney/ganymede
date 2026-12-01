@@ -40,6 +40,12 @@ existing `RegisteredKernels`
 through the same sessions, rooms, execute endpoint and kernel list as the
 embedded app's kernel does today. The changes that takes are listed below.
 
+> [!NOTE]
+> **Unreleased.** On a build of `main` (HEAD), running kernels backed by a
+> connected kernel provider (`Origin::Provider`) include `"provider": true` in
+> their `KernelModel` on `/api/kernels` and `/api/sessions`; OS subprocess and
+> embedded app kernels omit the key. Not in the latest release.
+
 ### Why a Unix socket, not a route
 
 A registered kernel sees every cell any client runs on it, from an agent
