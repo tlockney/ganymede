@@ -206,7 +206,7 @@ or web-view reload can offer recovery if a save failed.
 > **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds
 > JupyterLite's Pyodide Python kernel to the kernels that run in the
 > page, and the apps run two kernels of their own, TypeScript and Python
-> (ganymede-ui#292), not in its latest release.
+> (ganymede-ui#292), not in ganymede-ui's latest release.
 
 A first open in the browser starts on **Try a Notebook** (a sample in this
 browser), **Open a Notebook…** and **Connect to a Server…**, which opens
