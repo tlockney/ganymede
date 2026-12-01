@@ -556,8 +556,9 @@ copy keeps to the page's rules, so it is not the file on disk:
 
 - the same replacements (root `.`, home `~`, token `[token]`) in every
   source, output and attachment, except base64 images
-- no notebook metadata but the kernelspec and language, so no recorded
-  parameters (`metadata.ganymede.params`), signatures or widget state:
+- no notebook metadata but the kernelspec, language and (when set)
+  `metadata.ganymede.journal`, so no recorded parameters
+  (`metadata.ganymede.params`), signatures or widget state:
   the notebook runs with its defaults, and opens untrusted
 - no cell metadata but a raw cell's format and, on a cell an agent
   wrote, who wrote it (`by`, `mode`), without times or edit history
@@ -723,7 +724,16 @@ or one that can't be drawn, is left out, as before.
 
 ## Provenance
 
-Cells an agent writes carry
+> [!NOTE]
+> **Unreleased.** Writing `metadata.ganymede.journal = true` when
+> `notebook_open` creates a new notebook (and keeping it in downloaded
+> published notebooks) is available only from a build of `main` (HEAD), not
+> in the latest release.
+
+Notebooks `notebook_open` creates carry `metadata.ganymede.journal = true`
+so frontends recognize them as journals even before the first agent cell
+lands; opening an existing notebook leaves its metadata alone. Cells an
+agent writes carry
 `metadata.ganymede.agent = {"by": "<client name>", "mode": "executed" | "recorded" | "note", "at": "<time>"}`,
 where the name is the one the MCP client gave when it connected. Scratch
 runs leave no cells and run with `store_history: false`, so a kernel

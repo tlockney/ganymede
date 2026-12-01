@@ -812,6 +812,15 @@ impl<'a> Page<'a> {
                 metadata.insert(key.to_owned(), self.redact_value(v.clone()));
             }
         }
+        if nb
+            .metadata
+            .get("ganymede")
+            .and_then(|g| g.get("journal"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            metadata.insert("ganymede".to_owned(), json!({ "journal": true }));
+        }
         let cells: Vec<Value> = nb.cells.iter().filter_map(|c| self.cell_copy(c)).collect();
         let copy = json!({
             "nbformat": nb.nbformat,
@@ -1636,6 +1645,42 @@ mod tests {
         // The copy reads back as a notebook.
         let back: Notebook = serde_json::from_value(c).unwrap();
         assert_eq!(back.cells.len(), 4);
+    }
+
+    #[test]
+    fn notebook_copy_keeps_journal_flag_and_strips_other_ganymede_keys() {
+        let mut n = nb(json!([{"cell_type": "markdown", "metadata": {}, "source": "# Journal"}]));
+        n.metadata.insert(
+            "ganymede".into(),
+            json!({"journal": true, "params": {"secret": "s3cret"}}),
+        );
+        let page = html(
+            &n,
+            &HtmlOptions {
+                download: true,
+                ..Default::default()
+            },
+        );
+        let c = copy(&page);
+        assert_eq!(c["metadata"]["ganymede"], json!({"journal": true}));
+        assert!(!page.contains("s3cret"));
+
+        for value in [json!(false), json!("true"), json!(1)] {
+            let mut other =
+                nb(json!([{"cell_type": "markdown", "metadata": {}, "source": "# Plain"}]));
+            other
+                .metadata
+                .insert("ganymede".into(), json!({"journal": value}));
+            let page = html(
+                &other,
+                &HtmlOptions {
+                    download: true,
+                    ..Default::default()
+                },
+            );
+            let c = copy(&page);
+            assert!(c["metadata"].get("ganymede").is_none(), "{c}");
+        }
     }
 
     /// The page says how it shows code, so a client that asked for a mode

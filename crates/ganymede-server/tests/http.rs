@@ -8646,6 +8646,66 @@ fn mcp_failed(v: &Value) -> bool {
     v.get("error").is_some() || v["result"]["isError"] == true
 }
 
+/// `notebook_open` stamps `metadata.ganymede.journal = true` on notebooks
+/// it creates (with or without a title), and leaves an existing notebook's
+/// metadata alone.
+#[tokio::test]
+async fn mcp_notebook_open_marks_new_notebooks_as_journals() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = mcp_app(dir.path());
+    let sid = mcp_connect(&app, "agent").await;
+
+    let v = mcp_tool(
+        &app,
+        &sid,
+        "notebook_open",
+        json!({"path": "fresh.ipynb", "title": "Investigation"}),
+    )
+    .await;
+    assert!(!mcp_failed(&v), "{v}");
+    let created: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("fresh.ipynb")).unwrap())
+            .unwrap();
+    assert_eq!(created["metadata"]["ganymede"]["journal"], json!(true));
+    assert!(created["metadata"]["kernelspec"].is_object());
+
+    // Opening an existing plain notebook must not stamp it as a journal.
+    let plain = json!({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5});
+    std::fs::write(dir.path().join("plain.ipynb"), plain.to_string()).unwrap();
+    let v = mcp_tool(&app, &sid, "notebook_open", json!({"path": "plain.ipynb"})).await;
+    assert!(!mcp_failed(&v), "{v}");
+    let after: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("plain.ipynb")).unwrap())
+            .unwrap();
+    assert!(after["metadata"].get("ganymede").is_none(), "{after}");
+
+    // Under --no-execute with no kernelspecs installed, new notebooks still get the flag.
+    let no_spec_dir = tempfile::tempdir().unwrap();
+    let st = state_specs(
+        no_spec_dir.path(),
+        Arc::new(FakeProvisioner),
+        Arc::new(FakeTransports),
+        false,
+        None,
+    );
+    let no_spec_app = mcp_app_with(st, no_spec_dir.path(), true);
+    let no_spec_sid = mcp_connect(&no_spec_app, "agent").await;
+    let v = mcp_tool(
+        &no_spec_app,
+        &no_spec_sid,
+        "notebook_open",
+        json!({"path": "no-spec.ipynb"}),
+    )
+    .await;
+    assert!(!mcp_failed(&v), "{v}");
+    let no_spec: Value = serde_json::from_str(
+        &std::fs::read_to_string(no_spec_dir.path().join("no-spec.ipynb")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(no_spec["metadata"]["ganymede"]["journal"], json!(true));
+    assert!(no_spec["metadata"].get("kernelspec").is_none(), "{no_spec}");
+}
+
 /// With no kernelspecs, `notebook_open` of a new notebook fails before
 /// creating it and leaves no current notebook (#938).
 #[tokio::test]
