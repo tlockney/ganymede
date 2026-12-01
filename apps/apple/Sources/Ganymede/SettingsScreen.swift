@@ -203,6 +203,8 @@ struct AgentSettingsView: View {
     @State private var problem: String?
     @State private var key = ""
     @State private var models: [String] = []
+    @State private var customModel = false
+    @FocusState private var customModelFocused: Bool
     @State private var testing = false
     @State private var result: (ok: Bool, message: String)?
     @State private var savedKeys = false
@@ -250,8 +252,8 @@ struct AgentSettingsView: View {
         }
         .onDisappear {
             saveKey()
-            // Also on pushing Choose a Model: a cancelled test must not
-            // leave the button at "Testing…".
+            // Also on pushing Model: a cancelled test must not leave the
+            // button at "Testing…".
             stopTest()
             // Leaving cancels the wait above: save what is there now.
             if changed, let panel { Task { @MainActor in await save(panel) } }
@@ -267,28 +269,7 @@ struct AgentSettingsView: View {
                     + "Nothing of it loads until it is on.")
             }
             if panel.enabled {
-                Section("Model") {
-                    Picker("Provider", selection: Binding(get: { panel.provider }, set: pick)) {
-                        ForEach(panel.providers) { Text($0.name).tag($0.id) }
-                    }
-                    TextField("Model", text: binding(\.model))
-                        .plainTextInput()
-                    if !models.isEmpty {
-                        Picker("Choose a Model", selection: binding(\.model)) {
-                            if !models.contains(panel.model) { Text(panel.model).tag(panel.model) }
-                            ForEach(models, id: \.self) { Text($0).tag($0) }
-                        }
-                        #if os(iOS)
-                        .pickerStyle(.navigationLink)
-                        #else
-                        .pickerStyle(.menu)
-                        #endif
-                    }
-                    if panel.provider == "local" {
-                        TextField("Server URL", text: binding(\.baseUrl))
-                            .plainTextInput(url: true)
-                    }
-                }
+                modelSection(panel)
                 Section {
                     SecureField(panel.current?.needsKey ?? true ? "API Key" : "API Key (optional)", text: $key)
                         .plainTextInput()
@@ -325,6 +306,130 @@ struct AgentSettingsView: View {
         .task(id: panel.enabled ? panel.provider : nil) { await loadModels(panel) }
     }
 
+    private func modelSection(_ panel: AgentPanel) -> some View {
+        Section {
+            Picker("Provider", selection: Binding(get: { panel.provider }, set: pick)) {
+                ForEach(panel.providers) { Text($0.name).tag($0.id) }
+            }
+            if models.isEmpty {
+                TextField(
+                    "Model",
+                    text: binding(\.model),
+                    prompt: modelPrompt(for: panel)
+                )
+                .plainTextInput()
+            } else {
+                let choice = AgentModelChoice.selection(
+                    model: panel.model,
+                    known: models,
+                    customSelected: customModel
+                )
+                Picker("Model", selection: modelPickerBinding()) {
+                    Section {
+                        ForEach(models, id: \.self) { id in
+                            Text(id).tag(AgentModelChoice.known(id))
+                        }
+                    }
+                    Section {
+                        Text("Custom…").tag(AgentModelChoice.custom)
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.navigationLink)
+                #else
+                .pickerStyle(.menu)
+                #endif
+                if choice == .custom {
+                    TextField(
+                        "Model ID",
+                        text: customModelTextBinding(),
+                        prompt: modelPrompt(for: panel)
+                    )
+                    .plainTextInput()
+                    .focused($customModelFocused)
+                }
+            }
+            if panel.current?.needsBaseUrl ?? false {
+                TextField(
+                    "Server URL",
+                    text: binding(\.baseUrl),
+                    prompt: serverURLPrompt(for: panel)
+                )
+                .plainTextInput(url: true)
+            }
+        } header: {
+            Text("Model")
+        } footer: {
+            if let footer = modelFooter(for: panel) {
+                Text(footer)
+            }
+        }
+    }
+
+    private func customModelTextBinding() -> Binding<String> {
+        Binding(
+            get: { panel?.model ?? "" },
+            set: {
+                customModel = true
+                panel?.model = $0
+                changed = true
+                stopTest()
+            }
+        )
+    }
+
+    private func modelPickerBinding() -> Binding<AgentModelChoice> {
+        Binding(
+            get: {
+                AgentModelChoice.selection(
+                    model: panel?.model ?? "",
+                    known: models,
+                    customSelected: customModel
+                )
+            },
+            set: { choice in
+                switch choice {
+                case .known(let id):
+                    customModel = false
+                    customModelFocused = false
+                    if panel?.model != id {
+                        panel?.model = id
+                        changed = true
+                        stopTest()
+                    }
+                case .custom:
+                    customModel = true
+                    Task { @MainActor in customModelFocused = true }
+                }
+            }
+        )
+    }
+
+    private func modelPrompt(for panel: AgentPanel) -> Text? {
+        if panel.provider == "openai-compatible" {
+            return Text("e.g. anthropic/claude-sonnet-4")
+        }
+        if let fallback = panel.current?.defaultModel, !fallback.isEmpty {
+            return Text(fallback)
+        }
+        return nil
+    }
+
+    private func serverURLPrompt(for panel: AgentPanel) -> Text {
+        Text(panel.provider == "local" ? "http://localhost:11434/v1" : "https://openrouter.ai/api/v1")
+    }
+
+    private func modelFooter(for panel: AgentPanel) -> String? {
+        switch panel.provider {
+        case "openai-compatible":
+            return "Any external OpenAI-compatible API, such as OpenRouter or Ollama Cloud."
+        case "local":
+            return "An OpenAI-compatible server on this machine or network, such as Ollama or LM Studio."
+        default:
+            return nil
+        }
+    }
+
     private func binding<T>(_ field: WritableKeyPath<AgentPanel, T>) -> Binding<T> {
         Binding(
             get: { panel![keyPath: field] },
@@ -332,7 +437,14 @@ struct AgentSettingsView: View {
                 panel?[keyPath: field] = $0
                 changed = true
                 stopTest()
-                if field as AnyKeyPath == \AgentPanel.enabled, let panel { savedKeys = hasSavedKeys(panel) }
+                if field as AnyKeyPath == \AgentPanel.enabled, let panel {
+                    savedKeys = hasSavedKeys(panel)
+                    if !panel.enabled {
+                        models = []
+                        customModel = false
+                        customModelFocused = false
+                    }
+                }
             }
         )
     }
@@ -354,9 +466,13 @@ struct AgentSettingsView: View {
     }
 
     private func pick(_ provider: String) {
+        guard panel?.canPick(provider) == true else { return }
         // The key typed so far is the old provider's.
         saveKey()
         panel?.pick(provider)
+        models = []
+        customModel = false
+        customModelFocused = false
         changed = true
         key = secrets.get(AgentKeys.account(provider)) ?? ""
         stopTest()
@@ -407,7 +523,14 @@ struct AgentSettingsView: View {
 
     private func loadModels(_ panel: AgentPanel) async {
         guard panel.enabled else { return }
-        models = (try? await page.call("agent-models", arg: panel.provider)) as? [String] ?? []
+        let fetched = (try? await page.call("agent-models", arg: panel.provider)) as? [String] ?? []
+        guard !Task.isCancelled, self.panel?.provider == panel.provider else { return }
+        models = fetched
+        customModel = AgentModelChoice.customSelectedAfterLoading(
+            model: self.panel?.model ?? "",
+            known: fetched,
+            wasCustomSelected: customModel
+        )
     }
 
     private func test(_ panel: AgentPanel) async {

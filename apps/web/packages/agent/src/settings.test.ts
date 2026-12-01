@@ -69,6 +69,28 @@ describe('agent settings', () => {
     expect(loadAgentSettings(store).model).toBe('gemini-3.5-flash');
   });
 
+  it('keeps blank model and base URL empty for openai-compatible servers', () => {
+    const store = new MemoryStore();
+    store.setItem(
+      'ganymede-ui:agent',
+      JSON.stringify({ enabled: true, provider: 'openai-compatible', model: '', baseUrl: '' }),
+    );
+    expect(loadAgentSettings(store)).toEqual({
+      enabled: true,
+      provider: 'openai-compatible',
+      model: '',
+      baseUrl: '',
+    });
+    const configured = {
+      enabled: true,
+      provider: 'openai-compatible' as const,
+      model: 'anthropic/claude-sonnet-4',
+      baseUrl: 'https://openrouter.ai/api/v1',
+    };
+    saveAgentSettings(configured, store);
+    expect(loadAgentSettings(store)).toEqual(configured);
+  });
+
   it('work without storage', () => {
     expect(loadAgentSettings(null)).toEqual(DEFAULT_SETTINGS);
     expect(() => saveAgentSettings(DEFAULT_SETTINGS, null)).not.toThrow();
@@ -203,10 +225,16 @@ describe('KeychainCredentialStore', () => {
     const { items, keys } = fakeKeychain();
     expect(keys.persistent).toBe(true);
     await keys.setKey('anthropic', 'sk-ant', false);
+    await keys.setKey('openai-compatible', 'sk-or', false);
     expect(items.get('anthropic')).toBe('sk-ant');
+    expect(items.get('openai-compatible')).toBe('sk-or');
     expect(await keys.read('anthropic')).toEqual({ type: 'api_key', key: 'sk-ant' });
+    expect(await keys.read('openai-compatible')).toEqual({ type: 'api_key', key: 'sk-or' });
     expect(keys.remembered('anthropic')).toBe(true);
-    expect(await keys.list()).toEqual([{ providerId: 'anthropic', type: 'api_key' }]);
+    expect(await keys.list()).toEqual([
+      { providerId: 'anthropic', type: 'api_key' },
+      { providerId: 'openai-compatible', type: 'api_key' },
+    ]);
   });
 
   it('removes a key on an empty key or delete', async () => {

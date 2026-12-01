@@ -69,16 +69,35 @@ final class AgentKeysTests: XCTestCase {
         "enabled": true, "provider": "anthropic", "model": "claude-sonnet-5-5",
         "baseUrl": "http://localhost:11434/v1",
         "providers": [
-            ["id": "anthropic", "name": "Anthropic", "defaultModel": "claude-sonnet-5-5", "needsKey": true],
-            ["id": "local", "name": "Local server", "defaultModel": "llama3.1", "needsKey": false],
+            [
+                "id": "anthropic", "name": "Anthropic", "defaultModel": "claude-sonnet-5-5",
+                "needsKey": true, "needsBaseUrl": false, "defaultBaseUrl": "",
+            ],
+            [
+                "id": "openai-compatible", "name": "OpenAI-compatible server", "defaultModel": "",
+                "needsKey": true, "needsBaseUrl": true, "defaultBaseUrl": "",
+            ],
+            [
+                "id": "local", "name": "Local server", "defaultModel": "llama3.1",
+                "needsKey": false, "needsBaseUrl": true, "defaultBaseUrl": "http://localhost:11434/v1",
+            ],
         ],
     ]
+
+    func testAllowsOpenAICompatibleProviderKey() throws {
+        let secrets = Secrets()
+        let keys = AgentKeys(secrets: secrets)
+        XCTAssertNil(try keys.handle(["op": "set", "provider": "openai-compatible", "key": "sk-or"]))
+        XCTAssertEqual(secrets.items, ["agent-key.openai-compatible": "sk-or"])
+        XCTAssertEqual(try keys.handle(["op": "get", "provider": "openai-compatible"]), "sk-or")
+    }
 
     func testReadsThePagesAgentSettings() throws {
         let panel = try XCTUnwrap(AgentPanel(body: answer))
         XCTAssertTrue(panel.enabled)
-        XCTAssertEqual(panel.providers.map(\.id), ["anthropic", "local"])
+        XCTAssertEqual(panel.providers.map(\.id), ["anthropic", "openai-compatible", "local"])
         XCTAssertEqual(panel.current?.needsKey, true)
+        XCTAssertEqual(panel.current?.needsBaseUrl, false)
         XCTAssertNil(AgentPanel(body: nil))
         XCTAssertNil(AgentPanel(body: ["enabled": true]))
         var noProviders = answer
@@ -86,19 +105,107 @@ final class AgentKeysTests: XCTestCase {
         XCTAssertNil(AgentPanel(body: noProviders))
     }
 
-    func testPicksAProviderWithItsDefaultModel() throws {
+    func testFallsBackWhenProviderBaseUrlFieldsAreOmitted() throws {
+        let legacy: [String: Any] = [
+            "enabled": true, "provider": "anthropic", "model": "claude-sonnet-5-5",
+            "baseUrl": "http://localhost:11434/v1",
+            "providers": [
+                ["id": "anthropic", "name": "Anthropic", "defaultModel": "claude-sonnet-5-5", "needsKey": true],
+                ["id": "openai-compatible", "name": "OpenAI-compatible server", "defaultModel": "", "needsKey": true],
+                ["id": "local", "name": "Local server", "defaultModel": "llama3.1", "needsKey": false],
+            ],
+        ]
+        let panel = try XCTUnwrap(AgentPanel(body: legacy))
+        XCTAssertEqual(panel.providers[0].needsBaseUrl, false)
+        XCTAssertEqual(panel.providers[0].defaultBaseUrl, "")
+        XCTAssertEqual(panel.providers[1].needsBaseUrl, true)
+        XCTAssertEqual(panel.providers[1].defaultBaseUrl, "")
+        XCTAssertEqual(panel.providers[2].needsBaseUrl, true)
+        XCTAssertEqual(panel.providers[2].defaultBaseUrl, "http://localhost:11434/v1")
+    }
+
+    func testPicksAProviderWithItsDefaultModelAndBaseUrl() throws {
         var panel = try XCTUnwrap(AgentPanel(body: answer))
         panel.model = "claude-opus-5-5"
+        panel.pick("openai-compatible")
+        XCTAssertEqual(panel.provider, "openai-compatible")
+        XCTAssertEqual(panel.model, "")
+        XCTAssertEqual(panel.baseUrl, "")
+        XCTAssertEqual(panel.current?.needsKey, true)
+        XCTAssertEqual(panel.current?.needsBaseUrl, true)
+
+        panel.baseUrl = "https://openrouter.ai/api/v1"
         panel.pick("local")
         XCTAssertEqual(panel.provider, "local")
         XCTAssertEqual(panel.model, "llama3.1")
+        XCTAssertEqual(panel.baseUrl, "http://localhost:11434/v1")
         XCTAssertEqual(panel.current?.needsKey, false)
+        XCTAssertEqual(panel.current?.needsBaseUrl, true)
+
         // An unknown provider, or the same one, changes nothing.
+        XCTAssertFalse(panel.canPick("elsewhere"))
+        XCTAssertFalse(panel.canPick("local"))
+        XCTAssertTrue(panel.canPick("anthropic"))
         panel.model = "mistral"
         panel.pick("elsewhere")
         panel.pick("local")
         XCTAssertEqual(panel.provider, "local")
         XCTAssertEqual(panel.model, "mistral")
+    }
+
+    func testModelPickerSelectionChoosesKnownOrCustom() {
+        let known = ["claude-sonnet-5-5", "claude-opus-5-5"]
+        XCTAssertEqual(
+            AgentModelChoice.selection(model: "claude-sonnet-5-5", known: known, customSelected: false),
+            .known("claude-sonnet-5-5")
+        )
+        // A saved model outside the provider's catalog opens Custom automatically.
+        XCTAssertEqual(
+            AgentModelChoice.selection(model: "claude-preview-6", known: known, customSelected: false),
+            .custom
+        )
+        // Picking Custom explicitly stays in Custom while editing even if the text matches a known ID.
+        XCTAssertEqual(
+            AgentModelChoice.selection(model: "claude-sonnet-5-5", known: known, customSelected: true),
+            .custom
+        )
+
+        // Loading a non-empty catalog latches customSelected for a saved custom
+        // ID so backspacing across a known prefix doesn't collapse the field.
+        let latched = AgentModelChoice.customSelectedAfterLoading(
+            model: "claude-sonnet-5-5-20260501",
+            known: known,
+            wasCustomSelected: false
+        )
+        XCTAssertTrue(latched)
+        XCTAssertEqual(
+            AgentModelChoice.selection(model: "claude-sonnet-5-5", known: known, customSelected: latched),
+            .custom
+        )
+
+        // Known saved model does not latch customSelected, nor does an empty catalog.
+        XCTAssertFalse(
+            AgentModelChoice.customSelectedAfterLoading(
+                model: "claude-sonnet-5-5",
+                known: known,
+                wasCustomSelected: false
+            )
+        )
+        XCTAssertFalse(
+            AgentModelChoice.customSelectedAfterLoading(
+                model: "llama3.1",
+                known: [],
+                wasCustomSelected: false
+            )
+        )
+        // Already-latched customSelected stays true across catalog reloads (e.g. iOS pop-back).
+        XCTAssertTrue(
+            AgentModelChoice.customSelectedAfterLoading(
+                model: "claude-sonnet-5-5",
+                known: known,
+                wasCustomSelected: true
+            )
+        )
     }
 
     func testWritesTheSettingsForThePage() throws {

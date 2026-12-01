@@ -27,12 +27,15 @@ export type AgentPanel = AgentSettings & { providers: readonly ProviderInfo[] };
 /** Settings from the app's JSON, with the Settings sheet's defaults and trimming. */
 export function agentSettingsFrom(json: string | undefined): AgentSettings {
   const settings = loadAgentSettings({ getItem: () => json ?? null } as unknown as Storage);
-  // Blank after trimming takes the default too: a blank server URL would
-  // send a local test's key to api.openai.com.
+  const info = providerInfo(settings.provider);
+  // Blank after trimming takes the provider's default too: for local that's
+  // localhost; for openai-compatible it stays blank so models.ts refuses it
+  // instead of letting the OpenAI client fall back to api.openai.com.
   return {
     ...settings,
-    model: settings.model.trim() || providerInfo(settings.provider).defaultModel,
-    baseUrl: settings.baseUrl.trim() || DEFAULT_LOCAL_URL,
+    model: settings.model.trim() || info.defaultModel,
+    baseUrl:
+      settings.baseUrl.trim() || (info.needsBaseUrl ? info.defaultBaseUrl : DEFAULT_LOCAL_URL),
   };
 }
 

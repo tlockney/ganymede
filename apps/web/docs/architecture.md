@@ -498,7 +498,7 @@ An optional agent (ganymede-ui#123) built on Pi Durable
 It is off by default and turned on in the Settings sheet (the sidebar's
 settings button, or a `ganymede:show-settings` window event).
 
-- `settings.ts` holds the settings (provider, model, a local server's URL)
+- `settings.ts` holds the settings (provider, model, a custom server's URL)
   and the API keys. The app imports it up front, so it has no Pi runtime
   code. Settings go in `localStorage`; a key goes in `sessionStorage`, or
   `localStorage` when the person asks to remember it, behind pi-ai's
@@ -507,7 +507,7 @@ settings button, or a `ganymede:show-settings` window event).
   Apple apps, `KeychainCredentialStore` keeps keys in the Keychain behind
   the same interface: it asks the app's `agentKeys` script message
   handler, which answers only the main frame on the origin of the page
-  the app loaded, and only for the four providers (ganymede-ui#166).
+  the app loaded, and only for the known providers (ganymede-ui#166).
   An HTML file opened from `/files` doesn't pass: Ganymede serves `/files`
   with a sandbox CSP (since 0.6.0, ganymede#298), so the file runs on an
   opaque origin.
@@ -521,11 +521,18 @@ settings button, or a `ganymede:show-settings` window event).
   browser.
 
 - `models.ts` builds pi-ai's models for the chosen provider: Anthropic,
-  OpenAI, Google, or a local OpenAI-compatible server (Ollama, LM Studio).
+  OpenAI, Google, an external OpenAI-compatible server (OpenRouter,
+  Ollama Cloud), or a local OpenAI-compatible server (Ollama, LM Studio).
   The app loads it with a dynamic `import()` only when the agent is on.
   Its chunks, and chunks reached only through it, are named `agent-*`,
   and the PWA caches them on first use instead of precaching them for
   everyone.
+
+  > [!NOTE]
+  > **Unreleased.** The `OpenAI-compatible server` provider and the single
+  > `Model` picker with `Custom…` in the Apple apps' Agent settings are
+  > available only from a build of `main` (HEAD), not in the latest release.
+
 - `index.ts` and `tools.ts` are the spike's harness and notebook tools
   (ganymede-ui#124); the agent panel that uses them comes next.
 

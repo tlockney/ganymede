@@ -6,38 +6,82 @@
 
 import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
 
-/** Where the agent's model runs. `local` is any OpenAI-compatible server (Ollama, LM Studio). */
-export type ProviderId = 'anthropic' | 'openai' | 'google' | 'local';
+/**
+ * Where the agent's model runs. `openai-compatible` is an external
+ * OpenAI-compatible API (OpenRouter, Ollama Cloud); `local` is a local
+ * OpenAI-compatible server (Ollama, LM Studio).
+ */
+export type ProviderId = 'anthropic' | 'openai' | 'google' | 'openai-compatible' | 'local';
 
 export interface ProviderInfo {
   id: ProviderId;
   name: string;
-  /** The model picked when the person picks this provider. */
+  /** The model picked when the person picks this provider (empty when the server decides). */
   defaultModel: string;
   /** Whether a request needs a key. A local server usually takes none. */
   needsKey: boolean;
+  /** Whether this provider takes a custom server URL (`baseUrl`). */
+  needsBaseUrl: boolean;
+  /** The server URL filled in when picking this provider. */
+  defaultBaseUrl: string;
 }
 
+/** Ollama's OpenAI-compatible endpoint; LM Studio's is http://localhost:1234/v1. */
+export const DEFAULT_LOCAL_URL = 'http://localhost:11434/v1';
+
 export const PROVIDERS: readonly ProviderInfo[] = [
-  { id: 'anthropic', name: 'Anthropic', defaultModel: 'claude-sonnet-5-5', needsKey: true },
-  { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-5.5', needsKey: true },
-  { id: 'google', name: 'Google', defaultModel: 'gemini-3.5-flash', needsKey: true },
-  { id: 'local', name: 'Local server', defaultModel: 'llama3.1', needsKey: false },
+  {
+    id: 'anthropic',
+    name: 'Anthropic',
+    defaultModel: 'claude-sonnet-5-5',
+    needsKey: true,
+    needsBaseUrl: false,
+    defaultBaseUrl: '',
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    defaultModel: 'gpt-5.5',
+    needsKey: true,
+    needsBaseUrl: false,
+    defaultBaseUrl: '',
+  },
+  {
+    id: 'google',
+    name: 'Google',
+    defaultModel: 'gemini-3.5-flash',
+    needsKey: true,
+    needsBaseUrl: false,
+    defaultBaseUrl: '',
+  },
+  {
+    id: 'openai-compatible',
+    name: 'OpenAI-compatible server',
+    defaultModel: '',
+    needsKey: true,
+    needsBaseUrl: true,
+    defaultBaseUrl: '',
+  },
+  {
+    id: 'local',
+    name: 'Local server',
+    defaultModel: 'llama3.1',
+    needsKey: false,
+    needsBaseUrl: true,
+    defaultBaseUrl: DEFAULT_LOCAL_URL,
+  },
 ];
 
 export function providerInfo(id: ProviderId): ProviderInfo {
   return PROVIDERS.find(p => p.id === id) ?? PROVIDERS[0]!;
 }
 
-/** Ollama's OpenAI-compatible endpoint; LM Studio's is http://localhost:1234/v1. */
-export const DEFAULT_LOCAL_URL = 'http://localhost:11434/v1';
-
 export interface AgentSettings {
   /** Off by default: nothing of the agent loads until it is on. */
   enabled: boolean;
   provider: ProviderId;
   model: string;
-  /** The local server's base URL. Used only with the `local` provider. */
+  /** The server's base URL. Used with providers where `needsBaseUrl` is true. */
   baseUrl: string;
 }
 
@@ -79,12 +123,17 @@ export function loadAgentSettings(store: Storage | null = storage('localStorage'
     // Unreadable settings: start from the defaults.
   }
   const provider = isProvider(raw.provider) ? raw.provider : DEFAULT_SETTINGS.provider;
+  const info = providerInfo(provider);
   return {
     enabled: raw.enabled === true,
     provider,
-    model:
-      typeof raw.model === 'string' && raw.model ? raw.model : providerInfo(provider).defaultModel,
-    baseUrl: typeof raw.baseUrl === 'string' && raw.baseUrl ? raw.baseUrl : DEFAULT_LOCAL_URL,
+    model: typeof raw.model === 'string' && raw.model ? raw.model : info.defaultModel,
+    baseUrl:
+      typeof raw.baseUrl === 'string' && raw.baseUrl
+        ? raw.baseUrl
+        : info.needsBaseUrl
+          ? info.defaultBaseUrl
+          : DEFAULT_LOCAL_URL,
   };
 }
 

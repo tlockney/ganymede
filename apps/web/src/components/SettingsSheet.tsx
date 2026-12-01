@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type AgentSettings,
+  DEFAULT_LOCAL_URL,
   DEFAULT_SETTINGS,
   PROVIDERS,
   type KeyStore,
@@ -154,8 +155,14 @@ export function SettingsSheet({
     setSettings(s => ({ ...s, ...patch }));
   };
 
-  const pickProvider = (provider: ProviderId) =>
-    update({ provider, model: providerInfo(provider).defaultModel });
+  const pickProvider = (provider: ProviderId) => {
+    const next = providerInfo(provider);
+    update({
+      provider,
+      model: next.defaultModel,
+      ...(next.needsBaseUrl ? { baseUrl: next.defaultBaseUrl } : {}),
+    });
+  };
 
   // The catalog depends on the provider alone, not on each keystroke.
   const { enabled, provider } = settings;
@@ -295,6 +302,11 @@ export function SettingsSheet({
                   <input
                     list="agent-models"
                     value={settings.model}
+                    placeholder={
+                      settings.provider === 'openai-compatible'
+                        ? 'e.g. anthropic/claude-sonnet-4'
+                        : undefined
+                    }
                     required
                     pattern=".*\S.*"
                     title="A model name"
@@ -308,12 +320,17 @@ export function SettingsSheet({
                     ))}
                   </datalist>
                 </label>
-                {settings.provider === 'local' && (
+                {info.needsBaseUrl && (
                   <label>
                     <span>Server</span>
                     <input
                       type="url"
                       value={settings.baseUrl}
+                      placeholder={
+                        settings.provider === 'local'
+                          ? DEFAULT_LOCAL_URL
+                          : 'https://openrouter.ai/api/v1'
+                      }
                       required
                       onChange={e => update({ baseUrl: e.target.value })}
                     />
@@ -350,6 +367,11 @@ export function SettingsSheet({
                     <>
                       Ollama or LM Studio. Ollama answers this page only if it allows its origin:{' '}
                       <code>OLLAMA_ORIGINS={window.location.origin}</code>.
+                    </>
+                  ) : settings.provider === 'openai-compatible' ? (
+                    <>
+                      Any external OpenAI-compatible API, such as OpenRouter or Ollama Cloud. The
+                      key goes only to the server above, from this page.
                     </>
                   ) : (
                     <>The key goes only to {info.name}, from this page.</>

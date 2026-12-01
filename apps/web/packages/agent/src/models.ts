@@ -10,54 +10,68 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import type { AgentSettings } from './settings';
 
 /**
- * The local server's URL, checked: a blank one would make the OpenAI client
+ * A custom server's URL, checked: a blank one would make the OpenAI client
  * fall back to api.openai.com and send the key there.
  */
-function localUrl(baseUrl: string): string {
+function serverUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
   let url: URL;
   try {
-    url = new URL(baseUrl);
+    url = new URL(trimmed);
   } catch {
     throw new Error(`Not a server URL: "${baseUrl}"`);
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`Not an http(s) server URL: "${baseUrl}"`);
   }
-  return baseUrl;
+  return trimmed;
 }
 
-/** A local OpenAI-compatible server, with the one model the settings name. */
-function localProvider(settings: AgentSettings) {
-  const baseUrl = localUrl(settings.baseUrl);
+/** An OpenAI-compatible server, with the one model the settings name. */
+function openAICompatibleProvider(
+  settings: AgentSettings,
+  options: { id: 'local' | 'openai-compatible'; name: string; keyOptional: boolean },
+) {
+  const baseUrl = serverUrl(settings.baseUrl);
+  const modelId = settings.model.trim();
+  if (!modelId) {
+    throw new Error('Enter a model name.');
+  }
   const model: Model<'openai-completions'> = {
-    id: settings.model,
-    name: settings.model,
+    id: modelId,
+    name: modelId,
     api: 'openai-completions',
-    provider: 'local',
+    provider: options.id,
     baseUrl,
     reasoning: false,
     input: ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 128000,
     maxTokens: 16000,
-    // Ollama, LM Studio and the like take neither the `developer` role nor
-    // `reasoning_effort`.
+    // Ollama, LM Studio and many OpenAI-compatible endpoints take neither the
+    // `developer` role nor `reasoning_effort`.
     compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
   };
   return createProvider({
-    id: 'local',
-    name: 'Local server',
+    id: options.id,
+    name: options.name,
     baseUrl,
-    // A key is optional. pi-ai's OpenAI client won't send a request without
-    // one, so a server that takes none gets a placeholder, which Ollama and
-    // LM Studio ignore.
+    // For local servers, a key is optional: pi-ai's OpenAI client won't send a
+    // request without one, so a server that takes none gets a placeholder,
+    // which Ollama and LM Studio ignore. External OpenAI-compatible servers
+    // require a stored key.
     auth: {
       apiKey: {
-        name: 'Local server key',
-        resolve: async ({ credential }) => ({
-          auth: { apiKey: credential?.key || 'none' },
-          source: credential?.key ? 'stored credential' : 'none',
-        }),
+        name: `${options.name} key`,
+        resolve: async ({ credential }) => {
+          if (credential?.key) {
+            return { auth: { apiKey: credential.key }, source: 'stored credential' };
+          }
+          if (options.keyOptional) {
+            return { auth: { apiKey: 'none' }, source: 'none' };
+          }
+          return undefined;
+        },
       },
     },
     models: [model],
@@ -78,16 +92,31 @@ export function modelsFor(settings: AgentSettings, credentials: CredentialStore)
     case 'google':
       models.setProvider(googleProvider());
       break;
+    case 'openai-compatible':
+      models.setProvider(
+        openAICompatibleProvider(settings, {
+          id: 'openai-compatible',
+          name: 'OpenAI-compatible server',
+          keyOptional: false,
+        }),
+      );
+      break;
     case 'local':
-      models.setProvider(localProvider(settings));
+      models.setProvider(
+        openAICompatibleProvider(settings, {
+          id: 'local',
+          name: 'Local server',
+          keyOptional: true,
+        }),
+      );
       break;
   }
   return models;
 }
 
-/** The chat models a provider offers, for the Settings sheet's list. Empty for a local server. */
+/** The chat models a provider offers, for the Settings sheet's list. Empty for custom-URL servers. */
 export function modelIds(settings: AgentSettings, credentials: CredentialStore): string[] {
-  if (settings.provider === 'local') return [];
+  if (settings.provider === 'local' || settings.provider === 'openai-compatible') return [];
   return modelsFor(settings, credentials)
     .getModels(settings.provider)
     .filter(m => m.type === undefined || m.type === 'chat')
@@ -133,9 +162,10 @@ export async function testModel(
 ): Promise<TestResult> {
   try {
     const models = modelsFor(settings, credentials);
-    const model = models.getModel(settings.provider, settings.model);
+    const modelId = settings.model.trim();
+    const model = models.getModel(settings.provider, modelId);
     if (!model) {
-      return { ok: false, message: `${settings.provider} has no model ${settings.model}.` };
+      return { ok: false, message: `${settings.provider} has no model ${modelId}.` };
     }
     const reply = await models.complete(
       model,

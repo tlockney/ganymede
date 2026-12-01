@@ -10,14 +10,21 @@ const local: AgentSettings = {
   baseUrl: 'http://localhost:11434/v1',
 };
 
+const openAICompatible: AgentSettings = {
+  enabled: true,
+  provider: 'openai-compatible',
+  model: 'anthropic/claude-sonnet-4',
+  baseUrl: 'https://openrouter.ai/api/v1',
+};
+
 /** An OpenAI-compatible server's streamed reply, saying `text`. */
-function chatStream(text: string): Response {
+function chatStream(text: string, model = 'llama3.1'): Response {
   const chunk = (delta: object, finish: string | null = null) =>
     `data: ${JSON.stringify({
       id: 'c1',
       object: 'chat.completion.chunk',
       created: 0,
-      model: 'llama3.1',
+      model,
       choices: [{ index: 0, delta, finish_reason: finish }],
     })}\n\n`;
   const body = chunk({ role: 'assistant', content: text }) + chunk({}, 'stop') + 'data: [DONE]\n\n';
@@ -38,6 +45,15 @@ describe('modelsFor', () => {
     expect(model?.baseUrl).toBe('http://localhost:11434/v1');
     expect(model?.api).toBe('openai-completions');
   });
+
+  it('makes an external OpenAI-compatible server one model at its base URL', () => {
+    const model = modelsFor(
+      { ...openAICompatible, baseUrl: '  https://openrouter.ai/api/v1  ' },
+      keyOnly('openai-compatible', 'sk-or'),
+    ).getModel('openai-compatible', 'anthropic/claude-sonnet-4');
+    expect(model?.baseUrl).toBe('https://openrouter.ai/api/v1');
+    expect(model?.api).toBe('openai-completions');
+  });
 });
 
 describe('modelIds', () => {
@@ -53,8 +69,9 @@ describe('modelIds', () => {
     }
   });
 
-  it('lists nothing for a local server', () => {
+  it('lists nothing for custom-URL servers', () => {
     expect(modelIds(local, keyOnly('local', ''))).toEqual([]);
+    expect(modelIds(openAICompatible, keyOnly('openai-compatible', 'sk-or'))).toEqual([]);
   });
 });
 
@@ -85,6 +102,44 @@ describe('testModel', () => {
     expect(headers.get('authorization')).toBe('Bearer sk-local');
   });
 
+  it('reaches an external OpenAI-compatible server with its key', async () => {
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      chatStream('OK', 'anthropic/claude-sonnet-4'),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const result = await testModel(
+      { ...openAICompatible, model: '  anthropic/claude-sonnet-4  ' },
+      keyOnly('openai-compatible', 'sk-or'),
+    );
+    expect(result).toEqual({ ok: true, message: 'anthropic/claude-sonnet-4 answered.' });
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(String(url instanceof Request ? url.url : url)).toBe(
+      'https://openrouter.ai/api/v1/chat/completions',
+    );
+    const headers = new Headers(url instanceof Request ? url.headers : init?.headers);
+    expect(headers.get('authorization')).toBe('Bearer sk-or');
+  });
+
+  it('refuses an external OpenAI-compatible server without a key without sending anything', async () => {
+    const fetch = vi.fn(async () => chatStream('OK'));
+    vi.stubGlobal('fetch', fetch);
+    const result = await testModel(openAICompatible, keyOnly('openai-compatible', ''));
+    expect(result.ok).toBe(false);
+    expect(result.message).not.toBe('');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a blank model name for a custom-URL server without sending anything', async () => {
+    const fetch = vi.fn(async () => chatStream('OK'));
+    vi.stubGlobal('fetch', fetch);
+    const result = await testModel(
+      { ...openAICompatible, model: '   ' },
+      keyOnly('openai-compatible', 'sk-or'),
+    );
+    expect(result).toEqual({ ok: false, message: 'Enter a model name.' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('reports a failed request', async () => {
     vi.stubGlobal(
       'fetch',
@@ -107,6 +162,12 @@ describe('testModel', () => {
       ok: false,
       message:
         "Couldn't reach localhost:11434: it isn't running, or it doesn't let this page call it (CORS).",
+    });
+    const external = await testModel(openAICompatible, keyOnly('openai-compatible', 'sk-or'));
+    expect(external).toEqual({
+      ok: false,
+      message:
+        "Couldn't reach openrouter.ai: check the network, or the provider doesn't let this page call it (CORS).",
     });
   });
 
@@ -159,9 +220,11 @@ describe('testModel', () => {
     const fetch = vi.fn(async () => chatStream('OK'));
     vi.stubGlobal('fetch', fetch);
     for (const baseUrl of ['', '  ', 'file:///etc', 'localhost:11434']) {
-      const result = await testModel({ ...local, baseUrl }, keyOnly('local', 'sk-local'));
-      expect(result.ok).toBe(false);
-      expect(result.message).toMatch(/server URL/);
+      for (const target of [local, openAICompatible]) {
+        const result = await testModel({ ...target, baseUrl }, keyOnly(target.provider, 'sk-test'));
+        expect(result.ok).toBe(false);
+        expect(result.message).toMatch(/server URL/);
+      }
     }
     expect(fetch).not.toHaveBeenCalled();
   });

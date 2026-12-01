@@ -22,7 +22,13 @@ describe('the agent for the apps’ Settings (#210)', () => {
       providers: { id: string }[];
     };
     expect(panel).toMatchObject({ enabled: false, provider: 'anthropic' });
-    expect(panel.providers.map(p => p.id)).toEqual(['anthropic', 'openai', 'google', 'local']);
+    expect(panel.providers.map(p => p.id)).toEqual([
+      'anthropic',
+      'openai',
+      'google',
+      'openai-compatible',
+      'local',
+    ]);
   });
 
   it('saves the settings the page reads, trimmed and with defaults', async () => {
@@ -43,6 +49,13 @@ describe('the agent for the apps’ Settings (#210)', () => {
     expect(agentSettingsFrom('{"provider":"local","model":"  ","baseUrl":"  "}')).toMatchObject({
       model: 'llama3.1',
       baseUrl: 'http://localhost:11434/v1',
+    });
+    expect(
+      agentSettingsFrom('{"provider":"openai-compatible","model":"  ","baseUrl":"  "}'),
+    ).toMatchObject({
+      provider: 'openai-compatible',
+      model: '',
+      baseUrl: '',
     });
   });
 

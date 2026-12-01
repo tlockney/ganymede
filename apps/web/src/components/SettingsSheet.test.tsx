@@ -112,6 +112,56 @@ describe('SettingsSheet', () => {
     });
   });
 
+  it('sets up an external OpenAI-compatible server', async () => {
+    const { store, models } = renderSheet();
+    await userEvent.click(toggle());
+    const provider = screen.getByRole('combobox', { name: 'Provider' });
+    await userEvent.selectOptions(provider, 'openai-compatible');
+    const model = screen.getByRole('combobox', { name: 'Model' });
+    expect(model).toHaveValue('');
+    expect(model).toHaveAttribute('placeholder', 'e.g. anthropic/claude-sonnet-4');
+    const server = screen.getByRole('textbox', { name: 'Server' });
+    expect(server).toHaveValue('');
+    expect(server).toHaveAttribute('placeholder', 'https://openrouter.ai/api/v1');
+    // Blank model/server cannot be tested before being filled in.
+    await userEvent.click(screen.getByRole('button', { name: 'Test' }));
+    expect(models.testModel).not.toHaveBeenCalled();
+
+    await userEvent.type(model, 'anthropic/claude-sonnet-4');
+    await userEvent.type(server, 'https://openrouter.ai/api/v1');
+    // Switching to local resets Server to localhost; switching back clears it again.
+    await userEvent.selectOptions(provider, 'local');
+    const localServer = screen.getByRole('textbox', { name: 'Server' });
+    expect(localServer).toHaveValue('http://localhost:11434/v1');
+    expect(localServer).toHaveAttribute('placeholder', 'http://localhost:11434/v1');
+    expect(screen.getByRole('combobox', { name: 'Model' })).not.toHaveAttribute('placeholder');
+    await userEvent.selectOptions(provider, 'openai-compatible');
+    expect(screen.getByRole('textbox', { name: 'Server' })).toHaveValue('');
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveValue('');
+
+    await userEvent.type(
+      screen.getByRole('combobox', { name: 'Model' }),
+      'anthropic/claude-sonnet-4',
+    );
+    await userEvent.type(
+      screen.getByRole('textbox', { name: 'Server' }),
+      'https://openrouter.ai/api/v1',
+    );
+    await userEvent.type(
+      screen.getByPlaceholderText('OpenAI-compatible server API key'),
+      'sk-or-1',
+    );
+    expect(screen.getByText(/OpenRouter or Ollama Cloud/)).toBeInTheDocument();
+    await userEvent.click(save());
+    expect(loadAgentSettings()).toEqual({
+      enabled: true,
+      provider: 'openai-compatible',
+      model: 'anthropic/claude-sonnet-4',
+      baseUrl: 'https://openrouter.ai/api/v1',
+    });
+    expect(await store.read('openai-compatible')).toEqual({ type: 'api_key', key: 'sk-or-1' });
+  });
+
   it('tests the unsaved settings and key', async () => {
     const { models, store } = renderSheet();
     await userEvent.click(toggle());
