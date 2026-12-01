@@ -1853,7 +1853,44 @@ async fn kernel_and_session_models_mark_only_provider_kernels() {
     assert!(sess_by_kernel(&os_id).get("provider").is_none());
     assert!(sess_by_kernel(&emb_id).get("provider").is_none());
 
+    // Relaunch refreshes `provider`: unregister `embedded-ts` (Origin::App),
+    // have the external provider register `embedded-ts` (Origin::Provider),
+    // then restart the kernel and verify `/api/kernels/{id}` now emits
+    // `"provider": true`.
+    assert!(registered.unregister("embedded-ts"));
+    let mut fake2 = Fake::connect(listener.path()).await;
+    fake2
+        .register(json!({
+            "name": "embedded-ts",
+            "display_name": "Browser (re-registered by provider)",
+            "language": "typescript",
+        }))
+        .await;
+    let serving2 = tokio::spawn(serve(
+        fake2,
+        Frames::default(),
+        Arc::new(AtomicBool::new(false)),
+    ));
+
+    let (code, restarted) = call(
+        &app,
+        "POST",
+        &format!("/api/kernels/{emb_id}/restart"),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{restarted}");
+    assert_eq!(
+        restarted["provider"],
+        json!(true),
+        "relaunch must refresh provider flag from the new launch: {restarted}"
+    );
+    let (code, fetched) = call(&app, "GET", &format!("/api/kernels/{emb_id}"), None).await;
+    assert_eq!(code, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["provider"], json!(true));
+
     kernels.shutdown_all().await;
     drop(listener);
     let _ = serving.await;
+    let _ = serving2.await;
 }
