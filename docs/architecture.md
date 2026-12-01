@@ -236,6 +236,14 @@ The same crates, in four setups:
   IndexedDB and kernels in Workers. Ganymede isn't involved.
 
 Python appears in none of them except as a kernelspec someone installed.
+
+> [!NOTE]
+> **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds a
+> Pyodide Python kernel (`python`) to the apps' in-app kernels, registered
+> beside cdp-kernel in-process and over its own kernel provider
+> connection, and to the in-page kernels of "Any browser, no server"
+> (ganymede-ui#292). Not in its latest release.
+
 [Ganymede's app](app.md) covers the last three from a user's side. The
 in-app TypeScript kernel stays on the web view's Worker (jitless V8 was
 measured and not adopted; see the [roadmap](roadmap.md#next)).

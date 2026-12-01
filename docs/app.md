@@ -150,7 +150,7 @@ outlives a window's reload.
 > the Mac, iPad and iPhone (ganymede-ui#292), and on the iPad merges the
 > sidebar's Search and Outline tabs into one Find tab (Files, Find,
 > Running, Recents, Journals) without the pinned outline card
-> (ganymede-ui#1073, #1056). Neither is in the apps' latest release.
+> (ganymede-ui#1073). Neither is in the apps' latest release.
 
 CSV, TSV, JSON and Parquet files open read-only in a data view across Mac,
 iPad, iPhone and the browser, and **New Notebook from File** plus
