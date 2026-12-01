@@ -292,6 +292,20 @@ final class InspectorControllerTests: XCTestCase {
             InspectorController.variablesMessage(for: PageState.Variables(state: "ready", message: nil, rows: [])),
             "No variables yet."
         )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(state: "ready", message: nil, rows: [], focusPath: ["flights"])
+            ),
+            "No entries in flights."
+        )
+        XCTAssertEqual(
+            InspectorController.variablesMessage(
+                for: PageState.Variables(
+                    state: "ready", message: nil, rows: [], focusPath: ["flights"], focusLoading: true
+                )
+            ),
+            "Reading flights…"
+        )
     }
 
     func testVariablesInspectionSyncTracksInspectorLifecycleAndReloads() {

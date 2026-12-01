@@ -80,6 +80,7 @@ struct ThemePageTokens: Decodable, Equatable, Sendable {
     let ready: String
     let orange: String
     let red: String
+    let editorNumber: String
 }
 
 /// Native Apple chrome color tokens from `public/themes/catalog.json`.
@@ -126,6 +127,7 @@ struct ThemeVariant: Decodable, Equatable, Sendable {
         case .accentFill: page.accentFill
         case .onAccent: page.onAccent
         case .accentText: page.accentText
+        case .editorNumber: page.editorNumber
         case .ready: page.ready
         case .windowBackground: page.windowBg
         case .titleText: chrome.titleText
@@ -210,6 +212,7 @@ enum ThemeRole: Hashable, CaseIterable, Sendable {
     case accentFill
     case onAccent
     case accentText
+    case editorNumber
     case ready
     case windowBackground
     case titleText
@@ -345,7 +348,8 @@ enum AppTheme {
                 heading: "#1d1d1f",
                 ready: "#3d6fd6",
                 orange: "#ff9500",
-                red: "#ff3b30"
+                red: "#ff3b30",
+                editorNumber: "#1c00cf"
             ),
             chrome: ThemeChromeTokens(
                 accentColor: "#a85f00",
@@ -390,7 +394,8 @@ enum AppTheme {
                 heading: "#f4e9d8",
                 ready: "#8fb3ff",
                 orange: "#ff9f0a",
-                red: "#ff453a"
+                red: "#ff453a",
+                editorNumber: "#d9c97c"
             ),
             chrome: ThemeChromeTokens(
                 accentColor: "#a85f00",

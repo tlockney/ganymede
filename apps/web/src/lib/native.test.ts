@@ -18,6 +18,8 @@ import {
   searchRequest,
   showAppSettings,
   showNativeInspector,
+  variableFocusPath,
+  variablePageRequest,
   variablePath,
 } from './native';
 import { nodeAt, type VariableNode } from './useVariables';
@@ -307,8 +309,12 @@ describe('native', () => {
       { name: 'b', value: '[…]', type: 'Array', variablesReference: 5, path: ['b'] },
       { name: 'c', value: '2', type: 'number', variablesReference: 0, path: ['c'] },
     ];
+    const caps = { paging: false, filter: false, sort: false, pureEvaluate: false };
     const open = new Set(['a']);
-    const shown = pageVariables({ kind: 'ready', variables }, n => open.has(n.path.join('.')));
+    const shown = pageVariables(
+      { kind: 'ready', variables, capabilities: caps, focusPath: [] },
+      n => open.has(n.path.join('.')),
+    );
     expect(shown.state).toBe('ready');
     expect(shown.message).toBeNull();
     expect(shown.rows.map(r => [r.path.join('.'), r.depth, r.expandable, r.expanded])).toEqual([
@@ -319,7 +325,10 @@ describe('native', () => {
     ]);
     // Collapsed, its members stay hidden even when they were read.
     open.clear();
-    expect(pageVariables({ kind: 'ready', variables }, () => false).rows).toHaveLength(3);
+    expect(
+      pageVariables({ kind: 'ready', variables, capabilities: caps, focusPath: [] }, () => false)
+        .rows,
+    ).toHaveLength(3);
     expect(pageVariables({ kind: 'error', message: 'gone' }, () => false)).toEqual({
       state: 'error',
       message: 'gone',
@@ -338,5 +347,158 @@ describe('native', () => {
     expect(variablePath('"a"')).toBeNull();
     expect(variablePath('a')).toBeNull();
     expect(variablePath(undefined)).toBeNull();
+  });
+
+  it('emits inline pager rows and Focus drill-in metadata in pageVariables', () => {
+    const variables: VariableNode[] = [
+      {
+        name: 'flights',
+        value: 'Map(120)',
+        type: 'Map',
+        variablesReference: 10,
+        indexedVariables: 120,
+        collectionKind: 'map',
+        path: ['flights'],
+        loading: true,
+        page: { start: 0, count: 50, total: 120, pageSize: 50 },
+        children: [
+          {
+            name: '"JFK"',
+            value: '12',
+            type: 'number',
+            variablesReference: 0,
+            entryKind: 'map-entry',
+            path: ['flights', '"JFK"'],
+          },
+        ],
+      },
+    ];
+    const open = new Set(['flights']);
+    const inline = pageVariables(
+      {
+        kind: 'ready',
+        variables,
+        focusPath: [],
+        capabilities: { paging: true, filter: true, sort: true, pureEvaluate: true },
+      },
+      n => open.has(n.path.join('.')),
+    );
+    expect(inline.rows).toHaveLength(3);
+    expect(inline.rows[0]).toMatchObject({
+      name: 'flights',
+      badge: 'Map(120)',
+      displayValue: '',
+      tone: 'container',
+      loading: true,
+    });
+    expect(inline.rows[1]).toMatchObject({
+      name: '"JFK"',
+      entryKind: 'map-entry',
+      tone: 'number',
+      depth: 1,
+    });
+    expect(inline.rows[2]).toMatchObject({
+      rowKind: 'pager',
+      path: ['flights'],
+      depth: 1,
+      loading: true,
+      pager: { path: ['flights'], start: 0, count: 50, total: 120, pageSize: 50 },
+    });
+    expect(inline.capabilities).toEqual({
+      paging: true,
+      filter: true,
+      sort: true,
+      pureEvaluate: true,
+    });
+
+    const focused = pageVariables(
+      {
+        kind: 'ready',
+        variables,
+        focusPath: ['flights'],
+        capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+      },
+      () => false,
+    );
+    expect(focused.focusPath).toEqual(['flights']);
+    expect(focused.focusPager).toEqual({
+      path: ['flights'],
+      start: 0,
+      count: 50,
+      total: 120,
+      pageSize: 50,
+    });
+    expect(focused.focusLoading).toBe(true);
+    expect(focused.rows.map(r => [r.name, r.depth])).toEqual([['"JFK"', 0]]);
+
+    // Raising pageSize to 100 on an 80-item collection must keep focusPager present so the user can change page size back.
+    const enlarged: VariableNode[] = [
+      {
+        ...variables[0],
+        indexedVariables: 80,
+        page: { start: 0, count: 80, total: 80, pageSize: 100 },
+      },
+    ];
+    expect(
+      pageVariables(
+        {
+          kind: 'ready',
+          variables: enlarged,
+          focusPath: ['flights'],
+          capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+        },
+        () => false,
+      ).focusPager,
+    ).toEqual({
+      path: ['flights'],
+      start: 0,
+      count: 80,
+      total: 80,
+      pageSize: 100,
+    });
+
+    // Small collections at the default page size omit focusPager.
+    const small: VariableNode[] = [
+      {
+        ...variables[0],
+        indexedVariables: 10,
+        page: { start: 0, count: 10, total: 10, pageSize: 50 },
+      },
+    ];
+    expect(
+      pageVariables(
+        {
+          kind: 'ready',
+          variables: small,
+          focusPath: ['flights'],
+          capabilities: { paging: true, filter: false, sort: false, pureEvaluate: false },
+        },
+        () => false,
+      ).focusPager,
+    ).toBeUndefined();
+  });
+
+  it('parses focus-variable and page-variable arguments', () => {
+    expect(variableFocusPath('[]')).toEqual([]);
+    expect(variableFocusPath(JSON.stringify(['flights', '"JFK"']))).toEqual(['flights', '"JFK"']);
+    expect(variableFocusPath('[1]')).toBeNull();
+    expect(variableFocusPath('bad')).toBeNull();
+    expect(variableFocusPath(undefined)).toBeNull();
+
+    expect(variablePageRequest(JSON.stringify({ path: ['flights'], start: 50 }))).toEqual({
+      path: ['flights'],
+      start: 50,
+    });
+    expect(variablePageRequest(JSON.stringify({ path: ['flights'], start: 0, count: 25 }))).toEqual(
+      {
+        path: ['flights'],
+        start: 0,
+        count: 25,
+      },
+    );
+    expect(variablePageRequest(JSON.stringify({ path: [], start: 0 }))).toBeNull();
+    expect(variablePageRequest(JSON.stringify({ path: ['a'], start: -1 }))).toBeNull();
+    expect(variablePageRequest(JSON.stringify({ path: ['a'], start: 0, count: 0 }))).toBeNull();
+    expect(variablePageRequest(undefined)).toBeNull();
   });
 });

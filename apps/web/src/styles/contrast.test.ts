@@ -821,3 +821,71 @@ describe('device dialogs (#568, #856)', () => {
     }
   }
 });
+
+describe('variables inspector (#1085)', () => {
+  const toneSelectors = [
+    '.variable-tone-string',
+    '.variable-tone-number',
+    '.variable-tone-boolean',
+    '.variable-tone-null',
+    '.variable-tone-function',
+    '.variable-tone-container',
+    '.variable-tone-plain',
+  ];
+
+  for (const theme of THEMES) {
+    for (const scheme of schemes) {
+      it(`value tones, badges, and breadcrumbs read at ${AA}:1 in ${theme.id} ${scheme}`, () => {
+        const vars = variables(scheme, theme);
+        const page = color(resolve('var(--window-bg)', vars));
+        const rowHover = over(
+          color(resolve(decl(app, '.variable-row:hover', 'background', scheme)!, vars)),
+          page,
+        );
+
+        for (const selector of toneSelectors) {
+          const fg = color(resolve(decl(app, selector, 'color', scheme)!, vars));
+          for (const [label, bg] of [
+            ['resting', page],
+            ['hover', rowHover],
+          ] as const) {
+            const ratio = contrast(over(fg, bg), bg);
+            expect(
+              ratio,
+              `${theme.id} ${scheme} ${selector} (${label}) ${ratio.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(AA);
+          }
+        }
+
+        const badgeBg = over(
+          color(resolve(decl(app, '.variable-badge', 'background', scheme)!, vars)),
+          page,
+        );
+        const badgeFg = color(resolve(decl(app, '.variable-badge', 'color', scheme)!, vars));
+        expect(
+          contrast(over(badgeFg, badgeBg), badgeBg),
+          `${theme.id} ${scheme} .variable-badge`,
+        ).toBeGreaterThanOrEqual(AA);
+
+        const crumbBar = over(
+          color(resolve(decl(app, '.inspector-breadcrumbs', 'background', scheme)!, vars)),
+          page,
+        );
+        const crumbHover = over(
+          color(resolve(decl(app, '.inspector-crumb:hover', 'background', scheme)!, vars)),
+          crumbBar,
+        );
+        const crumbFg = color(resolve(decl(app, '.inspector-crumb', 'color', scheme)!, vars));
+        for (const [label, bg] of [
+          ['resting', crumbBar],
+          ['hover', crumbHover],
+        ] as const) {
+          expect(
+            contrast(over(crumbFg, bg), bg),
+            `${theme.id} ${scheme} .inspector-crumb (${label})`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+      });
+    }
+  }
+});

@@ -204,8 +204,48 @@ struct PageState: Decodable, Equatable {
     }
 
     /// The kernel's variables, as the inspector's Variables view shows
-    /// them (#249): rows in order, members under their object.
+    /// them (#249, #1085): rows in order, members under their object, with
+    /// optional inline paging, Focus drill-in breadcrumbs, and capabilities.
     struct Variables: Decodable, Equatable {
+        struct Pager: Decodable, Equatable {
+            /// The container's path from the top: `page-variable` takes this with `start`.
+            var path: [String]
+            var start: Int
+            var count: Int
+            var total: Int
+            var pageSize: Int
+            var truncated: Bool? = nil
+
+            var totalPages: Int {
+                let size = max(1, pageSize)
+                return max(1, (total + size - 1) / size)
+            }
+
+            var currentPage: Int {
+                let size = max(1, pageSize)
+                return min(totalPages - 1, max(0, start) / size)
+            }
+
+            var hasPrev: Bool { currentPage > 0 }
+            var hasNext: Bool { currentPage + 1 < totalPages }
+
+            var rangeLabel: String {
+                if total == 0 { return "0 items" }
+                let suffix = truncated == true ? "+" : ""
+                if count <= 0 { return "0 of \(total.formatted())\(suffix)" }
+                let from = start + 1
+                let to = min(start + count, total)
+                return "\(from.formatted())–\(to.formatted()) of \(total.formatted())\(suffix)"
+            }
+        }
+
+        struct Capabilities: Decodable, Equatable {
+            var paging: Bool
+            var filter: Bool
+            var sort: Bool
+            var pureEvaluate: Bool
+        }
+
         struct Row: Decodable, Equatable, Identifiable {
             var name: String
             var type: String
@@ -215,19 +255,62 @@ struct PageState: Decodable, Equatable {
             var depth: Int
             var expandable: Bool
             var expanded: Bool
+            /// `"variable"` (default when absent) or `"pager"` for an inline pager row (#1085).
+            var rowKind: String? = nil
+            /// Compact container count badge (`[5]`, `Map(5,000)`, `{6}`, `DF`).
+            var badge: String? = nil
+            /// Compact preview text omitting redundant type/size wrappers.
+            var displayValue: String? = nil
+            /// Semantic value tone (`string`, `number`, `boolean`, `null`, `function`, `container`, `plain`).
+            var tone: String? = nil
+            var collectionKind: String? = nil
+            var entryKind: String? = nil
+            var evaluateName: String? = nil
+            var loading: Bool? = nil
+            var pager: Pager? = nil
 
-            var id: String { path.joined(separator: "\u{0}") }
+            var isPager: Bool { rowKind == "pager" }
+            var shownValue: String { displayValue ?? value }
+
+            var id: String {
+                "\(isPager ? "p" : "v")\u{0}\(path.joined(separator: "\u{0}"))"
+            }
         }
 
         /// `no-kernel`, `unsupported`, `loading`, `error` or `ready`.
         var state: String
         var message: String?
         var rows: [Row]
+        /// Focused container's breadcrumb path from the top; absent or empty at Globals (#1085).
+        var focusPath: [String]? = nil
+        /// Pager pinned to the footer when focused on a multi-page collection (#1085).
+        var focusPager: Pager? = nil
+        /// True while the focused container's current page is loading (#1085).
+        var focusLoading: Bool? = nil
+        /// Optional inspector capabilities advertised by the kernel (#1085).
+        var capabilities: Capabilities? = nil
+    }
+
+    /// Encodes a variable path as JSON, for `toggle-variable` and `focus-variable` (#1085).
+    static func variablePath(_ path: [String]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: path) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// The `toggle-variable` command's argument: `row`'s path as JSON.
     static func variablePath(_ row: Variables.Row) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: row.path) else { return "[]" }
+        variablePath(row.path)
+    }
+
+    /// The `page-variable` command's argument: `{ path, start, count? }` as JSON (#1085).
+    static func variablePageRequest(path: [String], start: Int, count: Int? = nil) -> String {
+        var request: [String: Any] = ["path": path, "start": max(0, start)]
+        if let count, count > 0 {
+            request["count"] = count
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]) else {
+            return "{}"
+        }
         return String(decoding: data, as: UTF8.self)
     }
 

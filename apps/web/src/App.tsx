@@ -69,6 +69,8 @@ import {
   fileMove,
   pageSearch,
   pageVariables,
+  variableFocusPath,
+  variablePageRequest,
   variablePath,
   runningSessions,
   searchRequest,
@@ -1004,6 +1006,28 @@ export function App() {
         await vars.toggle(node);
         return true;
       }
+      case 'page-variable': {
+        const req = variablePageRequest(arg);
+        const vars = appVariablesRef.current;
+        const node =
+          req && vars.state.kind === 'ready' ? nodeAt(vars.state.variables, req.path) : undefined;
+        if (!req || !node || !node.variablesReference) return false;
+        await vars.setPage(node, req.start, req.count);
+        return true;
+      }
+      case 'focus-variable': {
+        const path = variableFocusPath(arg);
+        const vars = appVariablesRef.current;
+        if (!path || vars.state.kind !== 'ready') return false;
+        if (!path.length) {
+          await vars.focus([]);
+          return true;
+        }
+        const node = nodeAt(vars.state.variables, path);
+        if (!node || !node.variablesReference) return false;
+        await vars.focus(path, node);
+        return true;
+      }
       case 'connect':
         openConnect();
         return true;
@@ -1226,9 +1250,11 @@ export function App() {
   const inspected = useVariables(shown?.kernel, shown?.status, appVariables);
   const appVariablesRef = useRef(inspected);
   appVariablesRef.current = inspected;
-  const variablesKey = appVariables
-    ? JSON.stringify(pageVariables(inspected.state, inspected.expanded))
-    : 'null';
+  const variablesKey = useMemo(
+    () =>
+      appVariables ? JSON.stringify(pageVariables(inspected.state, inspected.expanded)) : 'null',
+    [appVariables, inspected.state, inspected.expanded],
+  );
   // The app's sidebar's search and Recents (#240): the page's sidebar has
   // its own, so these run only with `chrome=native`.
   const [nativeSearch, setNativeSearch] = useState<SearchRequest>({ query: '' });

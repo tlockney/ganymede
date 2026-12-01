@@ -337,6 +337,97 @@ final class PageStateTests: XCTestCase {
         XCTAssertNil(PageState(body: body)?.variables)
     }
 
+    func testReadsPagedAndFocusedVariables() throws {
+        let body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+            "variables": [
+                "state": "ready",
+                "message": NSNull(),
+                "focusPath": ["flights"],
+                "focusLoading": false,
+                "focusPager": [
+                    "path": ["flights"], "start": 50, "count": 50, "total": 120, "pageSize": 50,
+                ],
+                "capabilities": [
+                    "paging": true, "filter": true, "sort": true, "pureEvaluate": true,
+                ],
+                "rows": [
+                    [
+                        "name": "\"JFK\"", "type": "number", "value": "12",
+                        "path": ["flights", "\"JFK\""], "depth": 0,
+                        "expandable": false, "expanded": false,
+                        "tone": "number", "entryKind": "map-entry",
+                        "evaluateName": "flights.get(\"JFK\")",
+                    ],
+                    [
+                        "name": "pager", "type": "object", "value": "{…}",
+                        "path": ["flights"], "depth": 0,
+                        "expandable": true, "expanded": true,
+                        "badge": "Map(120)", "displayValue": "", "tone": "container",
+                    ],
+                    [
+                        "rowKind": "pager", "name": "", "type": "", "value": "",
+                        "path": ["flights"], "depth": 1,
+                        "expandable": false, "expanded": false,
+                        "loading": true,
+                        "pager": [
+                            "path": ["flights"], "start": 50, "count": 50, "total": 120,
+                            "pageSize": 50, "truncated": true,
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let variables = try XCTUnwrap(PageState(body: body)?.variables)
+        XCTAssertEqual(variables.focusPath, ["flights"])
+        XCTAssertEqual(variables.focusLoading, false)
+        XCTAssertEqual(
+            variables.capabilities,
+            PageState.Variables.Capabilities(paging: true, filter: true, sort: true, pureEvaluate: true)
+        )
+        let focusPager = try XCTUnwrap(variables.focusPager)
+        XCTAssertEqual(focusPager.totalPages, 3)
+        XCTAssertEqual(focusPager.currentPage, 1)
+        XCTAssertTrue(focusPager.hasPrev)
+        XCTAssertTrue(focusPager.hasNext)
+        XCTAssertEqual(focusPager.rangeLabel, "51–100 of 120")
+
+        XCTAssertEqual(variables.rows[0].entryKind, "map-entry")
+        XCTAssertEqual(variables.rows[0].evaluateName, "flights.get(\"JFK\")")
+        XCTAssertEqual(variables.rows[1].badge, "Map(120)")
+        XCTAssertEqual(variables.rows[1].shownValue, "")
+        XCTAssertTrue(variables.rows[2].isPager)
+        XCTAssertEqual(variables.rows[2].loading, true)
+        XCTAssertEqual(variables.rows[2].pager?.rangeLabel, "51–100 of 120+")
+        // Pager row id never collides with the variable row that shares its path.
+        XCTAssertNotEqual(variables.rows[1].id, variables.rows[2].id)
+
+        // Encoders for focus-variable and page-variable.
+        XCTAssertEqual(PageState.variablePath(["flights", "a"]), #"["flights","a"]"#)
+        XCTAssertEqual(PageState.variablePath([]), "[]")
+        let req = PageState.variablePageRequest(path: ["flights"], start: 50, count: 25)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(req.utf8)) as? [String: Any])
+        XCTAssertEqual(parsed["path"] as? [String], ["flights"])
+        XCTAssertEqual(parsed["start"] as? Int, 50)
+        XCTAssertEqual(parsed["count"] as? Int, 25)
+
+        // Guard zero-total and zero-count pages against backwards ranges.
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 0, count: 0, total: 0, pageSize: 50).rangeLabel,
+            "0 items"
+        )
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 50, count: 0, total: 120, pageSize: 50).rangeLabel,
+            "0 of 120"
+        )
+        XCTAssertEqual(
+            PageState.Variables.Pager(path: ["a"], start: 50, count: 0, total: 120, pageSize: 50, truncated: true).rangeLabel,
+            "0 of 120+"
+        )
+    }
+
     func testReadsTheConsoleAndRecentConsoles() throws {
         var body: [String: Any] = [
             "path": NSNull(), "dirty": false, "status": NSNull(), "kernel": NSNull(),

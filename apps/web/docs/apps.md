@@ -341,13 +341,14 @@ Settings > Remotes.
 The inspector on the window's right, shown with View > Show Inspector
 (⌥⌘0) or the toolbar button, has two tabs: Outline, the open notebook's
 headings (highlighting the current section), and Variables, what its cells
-defined (name, type and a short value; objects expand a level at a time),
-read again after each run from a kernel that speaks the debugger protocol.
-Drag its left edge to resize it. The window keeps whether it shows, its
-tab and its width. Command Palette's **Show or Hide Variables** toggles the
-native inspector on its Variables tab instead of opening a separate web
-panel, and variable updates pause automatically whenever the inspector is
-folded behind a filled notebook or panel.
+defined (compact single-line rows with syntax-tinted values, count badges,
+inline 50-item paging, context-menu copy actions, and Focus drill-in
+breadcrumbs), read again after each run from a kernel that speaks the
+debugger protocol. Drag its left edge to resize it. The window keeps
+whether it shows, its tab and its width. Command Palette's **Show or Hide
+Variables** toggles the native inspector on its Variables tab instead of
+opening a separate web panel, and variable updates pause automatically
+whenever the inspector is folded behind a filled notebook or panel.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Outline or Variables, so
@@ -359,8 +360,9 @@ a notebook.
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. Current-section highlighting in Mac Outline,
 > routing Command Palette's **Show or Hide Variables** to the native
-> inspector, and pausing variable updates while the inspector is folded
-> are not in the latest release.
+> inspector, pausing variable updates while the inspector is folded, and
+> compact Variables rows with paging and Focus drill-in are not in the
+> latest release.
 
 ### Status bar
 
@@ -1117,10 +1119,10 @@ Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show or Hide
 Variables** (which toggles the native inspector on its Variables tab
 instead of opening a separate web panel), shows **Outline** (the open
 notebook's headings, highlighting the current section and jumping to its
-cell on tap) and **Variables** (name, type and value from a kernel that
-speaks the debugger protocol, expanding objects a level at a time). The
-built-in agent tab joins later
-([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
+cell on tap) and **Variables** (compact single-line rows with syntax-tinted
+values, count badges, inline 50-item paging, and Focus drill-in breadcrumbs
+from a kernel that speaks the debugger protocol). The built-in agent tab
+joins later ([#123](https://github.com/tlockney/ganymede-ui/issues/123)).
 
 - **Landscape (wide):** opens as a trailing column beside the notebook
   whenever the scene is regular width, wider than tall, and has room for

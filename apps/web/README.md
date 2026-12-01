@@ -229,10 +229,18 @@ palette: type to find any command, kernel or recent notebook, and press
 `↩` to run it.
 
 Show Variables in the toolbar's ⋯ menu shows what the cells defined, beside the
-notebook: name, type and a short value, read again after each run, with
-objects that expand a level at a time. It needs a kernel that speaks the
-Jupyter debugger protocol (cdp-kernel's Node and Deno kernels, ipykernel);
-others say they can't list variables.
+notebook: compact single-line rows with syntax-tinted values and container count
+badges, read again after each run. Large collections page 50 items at a time
+inline, and double-clicking (or using Focus) drills into a container with a
+breadcrumb bar and pinned footer pager (`25`/`50`/`100` per page). It needs a
+kernel that speaks the Jupyter debugger protocol (cdp-kernel's Node and Deno
+kernels, ipykernel); others say they can't list variables.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. Compact single-line rows, inline paging, and Focus
+> drill-in breadcrumbs in the Variables inspector are not in the latest
+> release.
 
 > [!NOTE]
 > Memory needs a Ganymede with the metrics endpoint

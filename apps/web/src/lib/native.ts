@@ -3,7 +3,23 @@ import type { KernelsRemote } from './kernel-place';
 import type { SearchState } from './search';
 import type { OutlineItem } from './outline';
 import type { NotebookFind } from './notebook-find';
-import type { VariableNode, VariablesState } from './useVariables';
+import {
+  nodeAt,
+  type VariableNode,
+  type VariablePageInfo,
+  type VariablesState,
+} from './useVariables';
+import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZES,
+  compactValueText,
+  valueTone,
+  variableBadge,
+  type CollectionKind,
+  type EntryKind,
+  type InspectorCapabilities,
+  type ValueTone,
+} from './variables';
 /**
  * The Mac app's document window (#132): the page tells it which notebook is
  * open and whether it has unsaved edits, through the `document` script
@@ -72,7 +88,10 @@ export type NativeHooks = {
  * `inspect-variables` takes `on` or `off`: whether the app's inspector
  * shows the Variables view, so the page reads the variables and posts them
  * as `PageState.variables` (#249). `toggle-variable` expands or collapses
- * a row: its `path`, as JSON.
+ * a row: its `path`, as JSON. `page-variable` pages an expanded or focused
+ * collection: `{ path, start, count? }` as JSON (#1085). `focus-variable`
+ * drills into a collection (or returns to Globals with `[]`): its `path`
+ * as JSON (#1085).
  */
 export const PAGE_COMMANDS = {
   open: 'arg',
@@ -122,6 +141,8 @@ export const PAGE_COMMANDS = {
   'watch-memory': 'arg',
   'inspect-variables': 'arg',
   'toggle-variable': 'arg',
+  'page-variable': 'arg',
+  'focus-variable': 'arg',
   'review-recovery': '',
 } as const;
 
@@ -291,12 +312,26 @@ export type PageState = {
   variables: PageVariables | null;
 };
 
-/** The Variables view's rows, flattened in order, for the app's inspector (#249). */
+/** Pagination state for an expanded or focused container in `PageState.variables` (#1085). */
+export type PageVariablePager = VariablePageInfo & {
+  /** The container's path from the top: `page-variable` takes this with `start`. */
+  path: string[];
+};
+
+/** The Variables view's rows, flattened in order, for the app's inspector (#249, #1085). */
 export type PageVariables = {
   state: VariablesState['kind'];
   /** What went wrong, with `state` `error`. */
   message: string | null;
   rows: PageVariable[];
+  /** Focused container's breadcrumb path from the top; absent or empty at Globals (#1085). */
+  focusPath?: string[];
+  /** Pager pinned to the footer when focused on a multi-page collection (#1085). */
+  focusPager?: PageVariablePager;
+  /** True while the focused container's current page is loading (#1085). */
+  focusLoading?: boolean;
+  /** Optional inspector capabilities advertised by the kernel (#1085). */
+  capabilities?: InspectorCapabilities;
 };
 
 export type PageVariable = {
@@ -309,6 +344,20 @@ export type PageVariable = {
   /** It has members to show. */
   expandable: boolean;
   expanded: boolean;
+  /** `'variable'` (default when absent) or `'pager'` for an inline pager row (#1085). */
+  rowKind?: 'variable' | 'pager';
+  /** Compact container count badge (`[5]`, `Map(5,000)`, `{6}`, `DF`). */
+  badge?: string;
+  /** Compact display value without repeating a bare type/size badge. */
+  displayValue?: string;
+  /** Semantic color tone for the value preview. */
+  tone?: ValueTone;
+  collectionKind?: CollectionKind;
+  entryKind?: EntryKind;
+  evaluateName?: string;
+  loading?: boolean;
+  /** Present when `rowKind === 'pager'`. */
+  pager?: PageVariablePager;
 };
 
 /** `PageState.variables` from the Variables hook's state. Pure. */
@@ -320,6 +369,9 @@ export function pageVariables(
   const add = (nodes: VariableNode[], depth: number) => {
     for (const node of nodes) {
       const open = !!node.variablesReference && expanded(node);
+      const badge = variableBadge(node);
+      const displayValue = compactValueText(node);
+      const tone = valueTone(node);
       rows.push({
         name: node.name,
         type: node.type,
@@ -328,12 +380,61 @@ export function pageVariables(
         depth,
         expandable: !!node.variablesReference,
         expanded: open,
+        ...(badge ? { badge } : {}),
+        ...(displayValue !== node.value ? { displayValue } : {}),
+        tone,
+        ...(node.collectionKind ? { collectionKind: node.collectionKind } : {}),
+        ...(node.entryKind ? { entryKind: node.entryKind } : {}),
+        ...(node.evaluateName ? { evaluateName: node.evaluateName } : {}),
+        ...(node.loading ? { loading: true } : {}),
       });
-      if (open && node.children) add(node.children, depth + 1);
+      if (open && node.children) {
+        add(node.children, depth + 1);
+        if (node.page && node.page.total > node.page.pageSize) {
+          rows.push({
+            rowKind: 'pager',
+            name: '',
+            type: '',
+            value: '',
+            path: node.path,
+            depth: depth + 1,
+            expandable: false,
+            expanded: false,
+            ...(node.loading ? { loading: true } : {}),
+            pager: { path: node.path, ...node.page },
+          });
+        }
+      }
     }
   };
-  if (state.kind === 'ready') add(state.variables, 0);
-  return { state: state.kind, message: state.kind === 'error' ? state.message : null, rows };
+
+  if (state.kind !== 'ready') {
+    return { state: state.kind, message: state.kind === 'error' ? state.message : null, rows };
+  }
+
+  const focusPath = state.focusPath ?? [];
+  const focused = focusPath.length > 0 ? nodeAt(state.variables, focusPath) : undefined;
+  if (focused) {
+    add(focused.children ?? [], 0);
+  } else {
+    add(state.variables, 0);
+  }
+
+  const focusPager =
+    focused?.page &&
+    (focused.page.total > PAGE_SIZES[0] || focused.page.pageSize !== DEFAULT_PAGE_SIZE)
+      ? { path: focused.path, ...focused.page }
+      : undefined;
+
+  return {
+    state: state.kind,
+    message: null,
+    rows,
+    ...(focused ? { focusPath: focused.path } : {}),
+    ...(focusPager ? { focusPager } : {}),
+    ...(focused?.loading ? { focusLoading: true } : {}),
+    ...(state.capabilities ? { capabilities: state.capabilities } : {}),
+  };
 }
 
 /** The `toggle-variable` command's argument: a row's path, or null when it isn't one. */
@@ -343,6 +444,47 @@ export function variablePath(arg: string | undefined): string[] | null {
     const value: unknown = JSON.parse(arg);
     if (!Array.isArray(value) || !value.length) return null;
     return value.every(v => typeof v === 'string') ? (value as string[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The `focus-variable` command's argument: a path (`[]` for Globals), or null when invalid. */
+export function variableFocusPath(arg: string | undefined): string[] | null {
+  if (!arg) return null;
+  try {
+    const value: unknown = JSON.parse(arg);
+    if (!Array.isArray(value)) return null;
+    return value.every(v => typeof v === 'string') ? (value as string[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export type VariablePageRequest = {
+  path: string[];
+  start: number;
+  count?: number;
+};
+
+/** The `page-variable` command's argument: `{ path, start, count? }`, or null when invalid. */
+export function variablePageRequest(arg: string | undefined): VariablePageRequest | null {
+  if (!arg) return null;
+  try {
+    const value: unknown = JSON.parse(arg);
+    if (!value || typeof value !== 'object') return null;
+    const { path, start, count } = value as Record<string, unknown>;
+    if (!Array.isArray(path) || !path.length || !path.every(v => typeof v === 'string')) {
+      return null;
+    }
+    if (typeof start !== 'number' || !Number.isInteger(start) || start < 0) return null;
+    if (
+      count !== undefined &&
+      (typeof count !== 'number' || !Number.isInteger(count) || count < 1)
+    ) {
+      return null;
+    }
+    return { path: path as string[], start, ...(count !== undefined ? { count } : {}) };
   } catch {
     return null;
   }

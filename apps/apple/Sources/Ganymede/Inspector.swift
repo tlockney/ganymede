@@ -166,38 +166,83 @@ struct InspectorCommands: View {
 }
 #endif
 
-/// The kernel's variables (#242, #249, #276), shared across the Mac and iPad
-/// inspectors: name, type and a short value, objects expanding a level at a
-/// time.
+/// The kernel's variables (#242, #249, #276, #1085), shared across the Mac and
+/// iPad inspectors: compact single-line rows with syntax-tinted values, count
+/// badges, inline 50-item paging, and Focus drill-in breadcrumbs.
 struct VariablesInspector: View {
     var page: PageModel
 
     var body: some View {
         let variables = page.state.variables
-        Group {
-            if !page.state.hasNotebook {
-                note("No notebook open")
-            } else if let variables, variables.state == "ready", !variables.rows.isEmpty {
-                let list = List(variables.rows) { row in
-                    VariableRow(row: row) {
-                        page.run("toggle-variable", arg: PageState.variablePath(row))
-                    }
+        let focusPath = page.state.hasNotebook && variables?.state == "ready"
+            ? (variables?.focusPath ?? [])
+            : []
+        let focusPager = page.state.hasNotebook && variables?.state == "ready"
+            ? variables?.focusPager
+            : nil
+
+        VStack(spacing: 0) {
+            if !focusPath.isEmpty {
+                VariablesBreadcrumbs(path: focusPath) { target in
+                    page.run("focus-variable", arg: PageState.variablePath(target))
                 }
-                #if os(iOS)
-                list
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .accessibilityIdentifier("variables-inspector")
-                #else
-                list
-                    .listStyle(.inset)
-                    .accessibilityIdentifier("variables-inspector")
-                #endif
-            } else {
-                note(Self.message(for: variables))
+            }
+            content(for: variables)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let focusPager {
+                VariablesFooterPager(
+                    pager: focusPager,
+                    label: focusPath.last ?? "collection",
+                    disabled: variables?.focusLoading == true
+                ) { start, size in
+                    page.run(
+                        "page-variable",
+                        arg: PageState.variablePageRequest(path: focusPager.path, start: start, count: size)
+                    )
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func content(for variables: PageState.Variables?) -> some View {
+        if !page.state.hasNotebook {
+            note("No notebook open")
+        } else if let variables, variables.state == "ready", !variables.rows.isEmpty {
+            let list = List(variables.rows) { row in
+                if row.isPager, let pager = row.pager {
+                    VariablePagerRow(
+                        pager: pager,
+                        depth: row.depth,
+                        disabled: row.loading == true
+                    ) { start, size in
+                        page.run(
+                            "page-variable",
+                            arg: PageState.variablePageRequest(path: pager.path, start: start, count: size)
+                        )
+                    }
+                } else {
+                    VariableRow(
+                        row: row,
+                        toggle: { page.run("toggle-variable", arg: PageState.variablePath(row)) },
+                        focus: { page.run("focus-variable", arg: PageState.variablePath(row)) }
+                    )
+                }
+            }
+            #if os(iOS)
+            list
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .accessibilityIdentifier("variables-inspector")
+            #else
+            list
+                .listStyle(.inset)
+                .accessibilityIdentifier("variables-inspector")
+            #endif
+        } else {
+            note(Self.message(for: variables))
+        }
     }
 
     /// What shows instead of rows, as the page's own view words it.
@@ -214,66 +259,275 @@ struct VariablesInspector: View {
     }
 }
 
+private struct VariablesBreadcrumbs: View {
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
+    let path: [String]
+    let onFocus: ([String]) -> Void
+
+    private var linkColor: Color {
+        appTheme.color(.accentText, for: colorScheme)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    Button("Globals") { onFocus([]) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(linkColor)
+                    ForEach(Array(path.enumerated()), id: \.offset) { index, segment in
+                        Text("›")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        if index == path.count - 1 {
+                            Text(segment)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.primary)
+                        } else {
+                            Button(segment) { onFocus(Array(path.prefix(index + 1))) }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(linkColor)
+                        }
+                    }
+                }
+                .font(.system(.caption, design: .monospaced))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+            .background(Color.secondary.opacity(0.08))
+            Divider()
+        }
+    }
+}
+
 private struct VariableRow: View {
+    @Environment(\.appTheme) private var appTheme
+    @Environment(\.colorScheme) private var colorScheme
     let row: PageState.Variables.Row
     let toggle: () -> Void
+    let focus: () -> Void
+    #if os(macOS)
+    @State private var hovered = false
+    #endif
 
     private var chevronWidth: CGFloat {
         #if os(iOS)
         IPadLayout.minimumTouchTarget
         #else
-        12
+        14
         #endif
     }
 
-    private var rowAlignment: VerticalAlignment {
-        #if os(iOS)
-        .center
-        #else
-        .firstTextBaseline
-        #endif
+    private var valueColor: Color {
+        switch row.tone {
+        case "string":
+            appTheme.color(.accentText, for: colorScheme)
+        case "number", "boolean":
+            appTheme.color(.editorNumber, for: colorScheme)
+        case "null", "function", "container":
+            .secondary
+        default:
+            .primary
+        }
+    }
+
+    private var tooltip: String {
+        row.type.isEmpty ? "\(row.name) = \(row.value)" : "\(row.name): \(row.type) = \(row.value)"
     }
 
     var body: some View {
-        HStack(alignment: rowAlignment, spacing: 4) {
-            Group {
-                if row.expandable {
-                    Button(action: toggle) {
-                        Image(systemName: row.expanded ? "chevron.down" : "chevron.right")
-                            .font(.caption)
-                            #if os(iOS)
-                            .frame(width: chevronWidth, height: IPadLayout.minimumTouchTarget)
-                            .contentShape(Rectangle())
-                            #else
-                            .frame(width: chevronWidth)
-                            #endif
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(row.expanded ? "Collapse" : "Expand") \(row.name)")
-                } else {
-                    Color.clear.frame(width: chevronWidth, height: 1)
+        HStack(alignment: .center, spacing: 5) {
+            disclosure
+                .padding(.leading, CGFloat(row.depth) * 12)
+            HStack(alignment: .center, spacing: 5) {
+                Text(row.name)
+                    .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(row.entryKind == "index" ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if row.entryKind == "map-entry" {
+                    Text("→")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                Text(row.shownValue)
+                    .font(.system(.callout, design: .monospaced))
+                    .italic(row.tone == "null" || row.tone == "function")
+                    .foregroundStyle(valueColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let badge = row.badge, !badge.isEmpty {
+                    Text(badge)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             }
-            .padding(.leading, CGFloat(row.depth) * 12)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(row.name)
-                        .font(.system(.body, design: .monospaced))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(row.type)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                if row.expandable { focus() }
+            }
+            #if os(macOS)
+            if hovered && row.expandable {
+                Button(action: focus) {
+                    Image(systemName: "scope")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
-                Text(row.value)
+                .buttonStyle(.plain)
+                .help("Focus \(row.name)")
+                .accessibilityLabel("Focus \(row.name)")
+            }
+            #endif
+        }
+        #if os(macOS)
+        .onHover { hovered = $0 }
+        #endif
+        .contextMenu {
+            Button("Copy Value") { copyToPasteboard(row.value) }
+            if let expr = row.evaluateName, !expr.isEmpty {
+                Button("Copy Expression") { copyToPasteboard(expr) }
+            }
+            if row.expandable {
+                Divider()
+                Button("Focus \(row.name)") { focus() }
+            }
+        }
+        .help(tooltip)
+    }
+
+    @ViewBuilder
+    private var disclosure: some View {
+        if row.expandable {
+            Button(action: toggle) {
+                Group {
+                    if row.loading == true {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: row.expanded ? "chevron.down" : "chevron.right")
+                            .font(.caption)
+                    }
+                }
+                #if os(iOS)
+                .frame(width: chevronWidth, height: IPadLayout.minimumTouchTarget)
+                .contentShape(Rectangle())
+                #else
+                .frame(width: chevronWidth)
+                #endif
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(row.expanded ? "Collapse" : "Expand") \(row.name)")
+        } else {
+            Color.clear.frame(width: chevronWidth, height: 1)
+        }
+    }
+}
+
+private struct VariablePagerRow: View {
+    let pager: PageState.Variables.Pager
+    let depth: Int
+    let disabled: Bool
+    let onPage: (Int, Int?) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(pager.rangeLabel)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            VariablePagerNav(
+                pager: pager,
+                label: pager.path.last ?? "items",
+                disabled: disabled,
+                onPage: onPage
+            )
+        }
+        .padding(.leading, CGFloat(depth) * 12)
+    }
+}
+
+private struct VariablesFooterPager: View {
+    private static let pageSizes = [25, 50, 100]
+
+    let pager: PageState.Variables.Pager
+    let label: String
+    let disabled: Bool
+    let onPage: (Int, Int?) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 6) {
+                Text(pager.rangeLabel)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .truncationMode(.tail)
-                    .textSelection(.enabled)
+                Spacer(minLength: 4)
+                Menu("\(pager.pageSize)/pg") {
+                    ForEach(Self.pageSizes, id: \.self) { size in
+                        Button("\(size) per page") { onPage(0, size) }
+                    }
+                }
+                .font(.system(.caption, design: .monospaced))
+                .disabled(disabled)
+                VariablePagerNav(pager: pager, label: label, disabled: disabled, onPage: onPage)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.secondary.opacity(0.08))
         }
-        .help("\(row.name): \(row.type) = \(row.value)")
+    }
+}
+
+private struct VariablePagerNav: View {
+    let pager: PageState.Variables.Pager
+    let label: String
+    let disabled: Bool
+    let onPage: (Int, Int?) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                onPage((pager.currentPage - 1) * pager.pageSize, pager.pageSize)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.caption)
+                    #if os(iOS)
+                    .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                    .contentShape(Rectangle())
+                    #endif
+            }
+            .buttonStyle(.borderless)
+            .disabled(disabled || !pager.hasPrev)
+            .accessibilityLabel("Previous page of \(label)")
+
+            Text("\(pager.currentPage + 1)/\(pager.totalPages)")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+
+            Button {
+                onPage((pager.currentPage + 1) * pager.pageSize, pager.pageSize)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    #if os(iOS)
+                    .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                    .contentShape(Rectangle())
+                    #endif
+            }
+            .buttonStyle(.borderless)
+            .disabled(disabled || !pager.hasNext)
+            .accessibilityLabel("Next page of \(label)")
+        }
     }
 }
