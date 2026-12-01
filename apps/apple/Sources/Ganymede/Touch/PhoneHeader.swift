@@ -57,9 +57,11 @@ struct PhoneHeaderStrip: View {
                     PhoneKernelChip(header: header, page: page, place: place)
                 }
                 Spacer(minLength: 4)
-                JournalViewPicker(page: page)
-                    .controlSize(.small)
-                    .fixedSize()
+                if page.state.showsJournalPicker {
+                    JournalViewPicker(page: page)
+                        .controlSize(.small)
+                        .fixedSize()
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)

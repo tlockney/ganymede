@@ -94,9 +94,28 @@ export function classifyProvenance(cell: JournalCellData): Provenance {
   return { kind, label: LABELS[kind], by: text(agent.by), at: text(agent.at), count };
 }
 
-/** Whether any cell was written by an agent: the view's default (#184). */
+/** Whether any cell was written by an agent (#184); combined with `hasJournalFlag` in `isJournalNotebook`. */
 export function hasAgentCells(cells: readonly Pick<JournalCellData, 'metadata'>[]): boolean {
   return cells.some(c => agentMetadata(c) !== undefined);
+}
+
+/** Whether the notebook's metadata explicitly marks it as a journal (`metadata.ganymede.journal === true`). */
+export function hasJournalFlag(metadata: unknown): boolean {
+  const ganymede = isRecord(metadata) ? metadata.ganymede : undefined;
+  return isRecord(ganymede) && ganymede.journal === true;
+}
+
+/**
+ * Whether a notebook is a journal: either its metadata marks it as one
+ * (`metadata.ganymede.journal === true`) or any cell carries agent provenance
+ * (`metadata.ganymede.agent`, covering older journals and notebooks an agent
+ * wrote into).
+ */
+export function isJournalNotebook(
+  metadata: unknown,
+  cells: readonly Pick<JournalCellData, 'metadata'>[],
+): boolean {
+  return hasJournalFlag(metadata) || hasAgentCells(cells);
 }
 
 /**

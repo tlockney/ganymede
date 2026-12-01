@@ -107,6 +107,7 @@ describe('native', () => {
       cellCount: 14,
       ranCellCount: 12,
       journal: false,
+      isJournal: false,
       liveMarkdown: false,
       kernels: [{ name: 'cdp', displayName: 'TypeScript', device: false }],
       kernelsRemote: null,

@@ -446,6 +446,7 @@ describe('NotebookPane', () => {
     };
     const { latest } = setup(vi.fn(async () => ({ path: 'moons/Io.ipynb', content: kept })));
     await waitFor(() => expect(latest()?.journal).toBe(true));
+    expect(latest()?.isJournal).toBe(true);
     expect(screen.getByRole('region', { name: 'Journal of Io.ipynb' })).toBeInTheDocument();
     expect(screen.getByText('Agent ran it')).toBeInTheDocument();
     // The notebook stays mounted underneath, so its kernel and room go on.
@@ -453,11 +454,100 @@ describe('NotebookPane', () => {
 
     act(() => latest()!.toggleJournal());
     await waitFor(() => expect(latest()!.journal).toBe(false));
+    expect(latest()?.isJournal).toBe(true);
     expect(screen.queryByRole('region', { name: 'Journal of Io.ipynb' })).not.toBeInTheDocument();
     expect(document.querySelector('.notebook-page')).not.toHaveAttribute('hidden');
 
     act(() => latest()!.toggleJournal());
     await waitFor(() => expect(latest()!.journal).toBe(true));
+  });
+
+  it('detects a journal from metadata.ganymede.journal even with no agent cells yet', async () => {
+    const marked = structuredClone(NOTEBOOK);
+    (marked.metadata as Record<string, unknown>).ganymede = { journal: true };
+    const { latest } = setup(vi.fn(async () => ({ path: 'moons/Io.ipynb', content: marked })));
+    await waitFor(() => expect(latest()?.journal).toBe(true));
+    expect(latest()?.isJournal).toBe(true);
+    expect(latest()?.eyebrow).toBe('python');
+
+    act(() => latest()!.toggleJournal());
+    await waitFor(() => expect(latest()!.journal).toBe(false));
+    expect(latest()?.isJournal).toBe(true);
+    expect(latest()?.eyebrow).toBe('python');
+  });
+
+  it('reports isJournal=false for a basic notebook and updates live when marked or an agent writes', async () => {
+    const content = structuredClone(NOTEBOOK);
+    const { YNotebook } = await import('@jupyter/ydoc');
+    const shared = new YNotebook();
+    shared.fromJSON(content as never);
+    const room = {
+      notebook: shared,
+      connected: true,
+      live: true,
+      onConnection: () => () => {},
+      watchLive: () => () => {},
+      dispose: vi.fn(),
+    };
+    const join = vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    serverSettings = ServerConnection.makeSettings({
+      baseUrl: 'http://127.0.0.1:1/',
+      fetch: (async () => new Response(JSON.stringify({ rooms: [] }))) as unknown as typeof fetch,
+    });
+    try {
+      const { latest } = setup(vi.fn(async () => ({ path: 'moons/Io.ipynb', content })));
+      await waitFor(() => expect(latest()).toBeDefined());
+      expect(latest()?.isJournal).toBe(false);
+      expect(latest()?.journal).toBe(false);
+      expect(latest()?.eyebrow).toBeUndefined();
+
+      // Marking the notebook's metadata updates isJournal and eyebrow immediately
+      // (via model.sharedModel.metadataChanged -> now) without flipping the view.
+      act(() => {
+        shared.setMetadata('ganymede', { journal: true });
+      });
+      expect(latest()?.isJournal).toBe(true);
+      expect(latest()?.eyebrow).toBe('python');
+      expect(latest()?.journal).toBe(false);
+
+      // Removing the flag clears both immediately; updating an existing cell's
+      // metadata in place (e.g. an agent editing a person's cell) flips them back live.
+      act(() => {
+        shared.deleteMetadata('ganymede');
+      });
+      expect(latest()?.isJournal).toBe(false);
+      expect(latest()?.eyebrow).toBeUndefined();
+      act(() => {
+        shared.getCell(0).setMetadata('ganymede', {
+          agent: { by: 'claude-code', mode: 'executed', at: '2026-11-30T08:00:00Z' },
+        });
+      });
+      await waitFor(() => expect(latest()?.isJournal).toBe(true));
+      expect(latest()?.eyebrow).toContain('python');
+      expect(latest()?.journal).toBe(false);
+
+      // Clearing cell 0's metadata returns to false; inserting a new agent cell flips it back.
+      act(() => {
+        shared.getCell(0).deleteMetadata('ganymede');
+      });
+      await waitFor(() => expect(latest()?.isJournal).toBe(false));
+      expect(latest()?.eyebrow).toBeUndefined();
+      act(() => {
+        shared.insertCell(1, {
+          cell_type: 'markdown',
+          source: 'Agent finding',
+          metadata: {
+            ganymede: { agent: { by: 'claude-code', mode: 'note', at: '2026-11-30T08:00:00Z' } },
+          },
+        });
+      });
+      await waitFor(() => expect(latest()?.isJournal).toBe(true));
+      expect(latest()?.eyebrow).toContain('python');
+      expect(latest()?.journal).toBe(false);
+    } finally {
+      serverSettings = undefined;
+      join.mockRestore();
+    }
   });
 
   it('says what the notebook is above its first cell in the native chrome (#867)', async () => {

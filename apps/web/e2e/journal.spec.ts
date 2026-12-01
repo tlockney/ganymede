@@ -1004,10 +1004,9 @@ test('keeps a one-line wide cell its scrollbar room after the journal and back (
     await expect(editor).toBeVisible();
     const before = await editor.evaluate(el => el.getBoundingClientRect().height);
 
-    await page
-      .getByRole('group', { name: 'View: Notebook' })
-      .getByRole('button', { name: 'Journal' })
-      .click();
+    // A basic notebook hides the header switch; More > View as Journal still opens it.
+    await expect(page.getByRole('group', { name: /^View/ })).toHaveCount(0);
+    await toolbarMenu(page, 'More', 'View as Journal');
     await expect(page.getByRole('region', { name: `Journal of ${wide}` })).toBeVisible();
     // Under the journal the notebook keeps its layout, out of sight and reach.
     const notebook = page.locator('.notebook-page');
@@ -1042,9 +1041,43 @@ test('keeps a one-line wide cell its scrollbar room after the journal and back (
       .getByRole('button', { name: 'Notebook' })
       .click();
     await expect(editor).toBeVisible();
+    // Returning to Notebook on a basic notebook hides the header switch again.
+    await expect(page.getByRole('group', { name: /^View/ })).toHaveCount(0);
     expect(await editor.evaluate(el => el.getBoundingClientRect().height)).toBe(before);
   } finally {
     await removeFromServer(wide);
+  }
+});
+
+test('recognizes metadata.ganymede.journal even with no agent cells yet', async ({ page }) => {
+  const flagged = 'Flagged journal e2e.ipynb';
+  writeFileSync(
+    join(ROOT_DIR, flagged),
+    JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {
+        ganymede: { journal: true },
+        kernelspec: { name: 'cdp-node', display_name: 'Node', language: 'typescript' },
+      },
+      cells: [{ cell_type: 'markdown', id: 't1', metadata: {}, source: '# Fresh journal' }],
+    }),
+  );
+  try {
+    await openWithToken(page);
+    await sidebarItem(page, 'Flagged journal e2e').click();
+    const journal = page.getByRole('region', { name: `Journal of ${flagged}` });
+    await expect(journal).toBeVisible();
+    await page
+      .getByRole('group', { name: 'View: Journal' })
+      .getByRole('button', { name: 'Notebook' })
+      .click();
+    await expect(journal).toBeHidden();
+    // Keeps the header switch and eyebrow in Notebook view because metadata.ganymede.journal is true.
+    await expect(page.getByRole('group', { name: 'View: Notebook' })).toBeVisible();
+    await expect(page.locator('.toolbar .title-eyebrow')).toHaveText(/^typescript$/i);
+  } finally {
+    await removeFromServer(flagged);
   }
 });
 

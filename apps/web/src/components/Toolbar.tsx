@@ -339,11 +339,12 @@ export function Toolbar({
               name={c ? c.name.replace(/\.ipynb$/, '') : 'Ganymede'}
               onRename={readOnly ? undefined : c?.rename}
             />
-            {c && onToggleJournal && (!narrow || c.journal) && (
+            {c && onToggleJournal && (c.isJournal || c.journal) && (!narrow || c.journal) && (
               // The header names which view shows (#819); the other part calls
               // the same toggle as the More menu item, which keeps the cell.
-              // On a phone it takes a row of its own, so only the journal
-              // view shows it; the notebook keeps the ⋯ item and its height.
+              // Shown for journals (or while Journal view is active, so basic
+              // notebooks stay uncluttered); on a phone it takes a row of its
+              // own, so only the journal view shows it.
               <div
                 className="mode-switch"
                 role="group"
@@ -357,10 +358,10 @@ export function Toolbar({
                   onClick={() => {
                     if (c.journal) {
                       onToggleJournal();
-                      // On a phone this unmounts the control, and focus would
-                      // fall out of the header: the More (⋯) button takes it,
-                      // its View item being the control's twin (#819).
-                      if (narrow) anchors.more.current?.focus();
+                      // When returning to Notebook unmounts the control (on a
+                      // phone, or on a basic notebook), move focus to More (⋯)
+                      // so focus doesn't drop to the page (#819).
+                      if (narrow || !c.isJournal) anchors.more.current?.focus();
                     }
                   }}
                 >

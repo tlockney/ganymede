@@ -2,9 +2,10 @@ import SwiftUI
 
 /// Notebook | Journal in the toolbar (#819): a segmented control that
 /// names which view shows and switches between them, as the More menu's
-/// journal item does. Only a notebook has the two views — a data file or
-/// a console doesn't — so the toolbars show it only while
-/// `PageState.hasNotebook`; the page keeps the reader's cell either way
+/// journal item does. Only journals (or a basic notebook currently open in
+/// Journal view) show the control — gated on `PageState.showsJournalPicker`
+/// so basic notebooks stay uncluttered while View / More / Command Palette
+/// still offer View as Journal; the page keeps the reader's cell either way
 /// (#816, `toggle-journal`).
 struct JournalViewPicker: View {
     var page: PageModel

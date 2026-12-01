@@ -55,6 +55,7 @@ function controller(over: Partial<NotebookController> = {}): NotebookController 
     moved: vi.fn(async () => {}),
     outline: [],
     notebookFind: null,
+    isJournal: false,
     journal: false,
     toggleJournal: vi.fn(),
     goToCell: vi.fn(() => true),
@@ -415,10 +416,14 @@ describe('Toolbar', () => {
     expect(menuItem('Open as Notebook')).toBeEnabled();
   });
 
-  it('shows Notebook | Journal beside the title only with a journal toggle (#819)', () => {
+  it('hides Notebook | Journal beside the title for basic notebooks, while keeping More > View as Journal', () => {
     const { rerender } = render(bar());
     expect(screen.queryByRole('group', { name: /^View/ })).not.toBeInTheDocument();
+    // Basic notebook with a toggle handler: no header switch, but More still has it.
     rerender(bar({ onToggleJournal: vi.fn() }));
+    expect(screen.queryByRole('group', { name: /^View/ })).not.toBeInTheDocument();
+    // Journal notebook in Notebook view: header switch shows.
+    rerender(bar({ onToggleJournal: vi.fn(), controller: controller({ isJournal: true }) }));
     // The control's name says which mode shows; each part says which it is.
     const view = screen.getByRole('group', { name: 'View: Notebook' });
     expect(within(view).getByRole('button', { name: 'Notebook' })).toHaveAttribute(
@@ -431,15 +436,17 @@ describe('Toolbar', () => {
     );
   });
 
-  it('switches the view from the header, as the More menu item does (#819)', async () => {
+  it('switches the view from the header on a journal, as the More menu item does (#819)', async () => {
     const onToggleJournal = vi.fn();
-    const { rerender } = render(bar({ onToggleJournal }));
+    const { rerender } = render(
+      bar({ onToggleJournal, controller: controller({ isJournal: true }) }),
+    );
     await userEvent.click(named('Journal'));
     expect(onToggleJournal).toHaveBeenCalledOnce();
     // The part that already shows switches nothing.
     await userEvent.click(named('Notebook'));
     expect(onToggleJournal).toHaveBeenCalledOnce();
-    rerender(bar({ onToggleJournal, controller: controller({ journal: true }) }));
+    rerender(bar({ onToggleJournal, controller: controller({ isJournal: true, journal: true }) }));
     expect(screen.getByRole('group', { name: 'View: Journal' })).toBeInTheDocument();
     expect(named('Journal')).toHaveAttribute('aria-pressed', 'true');
     await userEvent.click(named('Notebook'));
@@ -462,9 +469,13 @@ describe('Toolbar', () => {
     );
     try {
       const onToggleJournal = vi.fn();
-      const { rerender } = render(bar({ onToggleJournal }));
+      const { rerender } = render(
+        bar({ onToggleJournal, controller: controller({ isJournal: true }) }),
+      );
       expect(screen.queryByRole('group', { name: /^View/ })).not.toBeInTheDocument();
-      rerender(bar({ onToggleJournal, controller: controller({ journal: true }) }));
+      rerender(
+        bar({ onToggleJournal, controller: controller({ isJournal: true, journal: true }) }),
+      );
       expect(screen.getByRole('group', { name: 'View: Journal' })).toBeInTheDocument();
     } finally {
       narrow.mockRestore();
@@ -486,13 +497,15 @@ describe('Toolbar', () => {
     try {
       const onToggleJournal = vi.fn();
       const { rerender } = render(
-        bar({ onToggleJournal, controller: controller({ journal: true }) }),
+        bar({ onToggleJournal, controller: controller({ isJournal: true, journal: true }) }),
       );
       await userEvent.click(named('Notebook'));
       expect(onToggleJournal).toHaveBeenCalledOnce();
       // The control leaves with the journal view; the More (⋯) button has
       // its focus, rather than it falling out of the header to the page.
-      rerender(bar({ onToggleJournal, controller: controller({ journal: false }) }));
+      rerender(
+        bar({ onToggleJournal, controller: controller({ isJournal: true, journal: false }) }),
+      );
       expect(screen.queryByRole('group', { name: /^View/ })).not.toBeInTheDocument();
       expect(named('More')).toHaveFocus();
     } finally {
@@ -500,20 +513,35 @@ describe('Toolbar', () => {
     }
   });
 
-  it('leaves focus on the Notebook button on a wide window, where the control stays (#830)', async () => {
+  it('leaves focus on the Notebook button on a wide window for a journal, where the control stays (#830)', async () => {
     // The file's default matchMedia is a wide window.
     const onToggleJournal = vi.fn();
     const { rerender } = render(
-      bar({ onToggleJournal, controller: controller({ journal: true }) }),
+      bar({ onToggleJournal, controller: controller({ isJournal: true, journal: true }) }),
     );
     await userEvent.click(named('Notebook'));
     expect(onToggleJournal).toHaveBeenCalledOnce();
-    rerender(bar({ onToggleJournal, controller: controller({ journal: false }) }));
+    rerender(bar({ onToggleJournal, controller: controller({ isJournal: true, journal: false }) }));
     // The control is still in the header, so focus stays where the click
-    // put it; only a phone, which loses the control, moves it to More.
+    // put it; only a phone or basic notebook, which loses the control, moves it to More.
     expect(screen.getByRole('group', { name: /^View/ })).toBeInTheDocument();
     expect(named('Notebook')).toHaveFocus();
     expect(named('More')).not.toHaveFocus();
+  });
+
+  it('shows the switch while a basic notebook is in Journal view, and moves focus to More on return', async () => {
+    const onToggleJournal = vi.fn();
+    const { rerender } = render(
+      bar({ onToggleJournal, controller: controller({ isJournal: false, journal: true }) }),
+    );
+    expect(screen.getByRole('group', { name: 'View: Journal' })).toBeInTheDocument();
+    await userEvent.click(named('Notebook'));
+    expect(onToggleJournal).toHaveBeenCalledOnce();
+    rerender(
+      bar({ onToggleJournal, controller: controller({ isJournal: false, journal: false }) }),
+    );
+    expect(screen.queryByRole('group', { name: /^View/ })).not.toBeInTheDocument();
+    expect(named('More')).toHaveFocus();
   });
 
   it('disables what runs or edits cells while the journal shows them hidden (#184)', async () => {

@@ -252,6 +252,8 @@ export type PageState = {
   ranCellCount: number;
   /** Whether the open notebook shows as a journal (#184, #724): the app's View as Journal / Open as Notebook. */
   journal: boolean;
+  /** Whether the open notebook is a journal (`metadata.ganymede.journal` or agent cells): gates the toolbar's Notebook | Journal switch. */
+  isJournal: boolean;
   /** Whether Live Markdown preview is on in Markdown cells (#672, #673): the View menu toggle. */
   liveMarkdown: boolean;
   /**

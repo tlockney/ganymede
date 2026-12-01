@@ -181,7 +181,7 @@ Settings > Remotes.
 - The toolbar's controls stay in one order, so none moves under the
   pointer: the title and the kernel's button; Trust and Notebook Access, which
   are there only while they apply; Notebook | Journal, the notebook's two
-  views, there while a notebook is open; **Run**, which fills the leading
+  views, there for journals or while the journal view is showing; **Run**, which fills the leading
   segment of one capsule with its menu's arrow and **Interrupt** — the
   toolbar's only filled control — its menu holding Run All, Run with
   Parameters…, Clear All Outputs, Restart Kernel and Restart & Run All,
@@ -1065,7 +1065,8 @@ keys are kept in the keychain too.
   details (with **Retry Save** or **Review Recovery Copies…** where
   applicable), kernel version, kernel switcher and Where Kernels Run. At full
   width the trailing controls stay in a fixed order: Trust and Notebook
-  Access while they apply, **Notebook | Journal**, the orange **Run**
+  Access while they apply, **Notebook | Journal** (for journals or while
+  the journal view is showing), the orange **Run**
   capsule (Run, Run menu and Interrupt), Share, **⋯** (journal toggle,
   cell insertion and type, Save, Rename…, Shut Down Other Kernels,
   Terminals, Terminal Panel, Fill the Screen, Add Folder…, Keyboard
@@ -1073,7 +1074,7 @@ keys are kept in the keychain too.
   open. In narrow Split View under 600 points wide,
   the kernel chip shrinks to its status dot (VoiceOver still reads the
   full status) with Run inside its menu, while **Notebook | Journal**
-  and the inspector button stay visible and Share moves into **⋯**. With
+  (when applicable) and the inspector button stay visible and Share moves into **⋯**. With
   a keyboard, hold ⌘ to see the commands: New Notebook ⌘N, Save ⌘S, Run
   All ⇧⌘↩, Interrupt ⌘., Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
 
@@ -1150,7 +1151,7 @@ to return to the list.
   save state, warning details and any recovery or retry action,
   kernel version, kernel switcher and Where Kernels Run, with VoiceOver
   reading the full status line) beside the **Notebook | Journal**
-  switcher.
+  switcher (shown for journals or while the journal view is showing).
 
   > [!NOTE]
   > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
@@ -1797,10 +1798,12 @@ way: the toolbar in the browser, View › View as Journal in the Mac app,
 the notebook's More menu on the iPad and iPhone, or the Command Palette.
 **Open as Notebook** goes back to full editing, in the same live room and on the same kernel.
 
-A notebook with cells an agent wrote opens as a journal; any other opens as
-a notebook. Your choice for a file holds until you close the app or page,
-including when the file is reopened after a Reload or a server restart,
-and it goes with the file when you rename or move it.
+A notebook marked as a journal (`metadata.ganymede.journal: true`) or
+containing cells an agent wrote (`metadata.ganymede.agent`) opens as a
+journal; any other opens as a notebook. Your choice for a file holds until
+you close the app or page, including when the file is reopened after a
+Reload or a server restart, and it goes with the file when you rename or
+move it.
 While the journal shows, the notebook's run, insert, cell-type and edit
 commands (toolbar, Command Palette and keys) are off, because they would act
 on cells you can't see. It works in the browser and in the Mac, iPad and iPhone apps,
@@ -1808,10 +1811,17 @@ on a Ganymede server, and there is no setting for it.
 
 The header names which view shows: a **Notebook | Journal** control beside
 the title in the browser, in the Mac and iPad apps' toolbars, and in the
-iPhone's header strip, there while a notebook is open. On a phone-width
-browser it shows only in the journal view, on a row under the status line.
-Picking the other part switches, keeping your place by cell, and the ways
-above still work.
+iPhone's header strip, shown for journals or while the journal view is
+showing (basic notebooks keep **View as Journal** in View, **⋯** and the
+Command Palette). On a phone-width browser it shows only in the journal view,
+on a row under the status line. Picking the other part switches, keeping your
+place by cell, and the ways above still work.
+
+> [!NOTE]
+> **Unreleased.** Detecting journals via `metadata.ganymede.journal: true`
+> and hiding the header **Notebook | Journal** control on basic notebooks
+> are available only from a build of `main` (HEAD), not in the latest
+> release.
 
 - **The header** comes first: the notebook's title (its metadata title, else
   the file name), then its kernel, who started it and when (the first agent

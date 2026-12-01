@@ -38,6 +38,8 @@ import {
   foldLabel,
   foldSummary,
   hasAgentCells,
+  hasJournalFlag,
+  isJournalNotebook,
   latestAgentTime,
   newCellCount,
   nextFollow,
@@ -112,6 +114,26 @@ describe('classifyProvenance', () => {
       false,
     );
     expect(hasAgentCells([])).toBe(false);
+  });
+
+  it('detects journals from metadata.ganymede.journal or agent cells', () => {
+    expect(hasJournalFlag({ ganymede: { journal: true } })).toBe(true);
+    for (const metadata of [
+      undefined,
+      {},
+      { ganymede: {} },
+      { ganymede: { journal: false } },
+      { ganymede: { journal: 'true' } },
+      { ganymede: { journal: 1 } },
+      { journal: true },
+    ]) {
+      expect(hasJournalFlag(metadata)).toBe(false);
+    }
+    // Either mechanism alone qualifies.
+    expect(isJournalNotebook({ ganymede: { journal: true } }, [])).toBe(true);
+    expect(isJournalNotebook({}, [agent('note')])).toBe(true);
+    expect(isJournalNotebook({ ganymede: { journal: true } }, [agent('executed')])).toBe(true);
+    expect(isJournalNotebook({}, [{ metadata: {} }])).toBe(false);
   });
 });
 

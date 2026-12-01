@@ -38,7 +38,7 @@ import {
   chosenView,
   displayTitle,
   firstVisibleJournalCell,
-  hasAgentCells,
+  isJournalNotebook,
   journalHeader,
   notebookLanguage,
   trustedCellIds,
@@ -299,14 +299,21 @@ export type NotebookController = {
    */
   notebookFind: NotebookFind | null;
   /**
-   * The journal's eyebrow over the title, for a notebook an agent keeps
-   * (#852): its language and the day it was started, "TYPESCRIPT · 9 NOV
-   * 2026". Undefined for a notebook no agent wrote, which needs none.
+   * The journal's eyebrow over the title, for a journal notebook (#852):
+   * its language, and when agent cells exist, the day it was started and who
+   * kept it. Undefined for a basic notebook without journal metadata or agent
+   * cells, which needs none.
    */
   eyebrow?: string;
   /**
+   * Whether the notebook is a journal (`metadata.ganymede.journal === true`
+   * or any cell carries `metadata.ganymede.agent`): controls whether the
+   * toolbar shows the `Notebook | Journal` switch in Notebook view.
+   */
+  isJournal: boolean;
+  /**
    * Whether the journal view shows instead of the notebook (#184): on at
-   * open when the notebook has cells an agent wrote.
+   * open when the notebook is a journal.
    */
   journal: boolean;
   /** Switch between the journal view and the notebook, in the same room. */
@@ -616,6 +623,8 @@ export function NotebookPane({
    * Mac chip calls it while no running kernel's kernelspec names one.
    */
   const [language, setLanguage] = useState<string>();
+  /** Whether the notebook is a journal (`metadata.ganymede.journal` or agent cells). */
+  const [isJournal, setIsJournal] = useState(false);
   /** Whether the journal view is showing (#184); decided when the file opens. */
   const [journal, setJournal] = useState(false);
   const journalRef = useRef(false);
@@ -1155,16 +1164,20 @@ export function NotebookPane({
       // A file deleted under an earlier open of this pane is back (Reload).
       gone.current = false;
       setRoomClosedState(false);
-      // A notebook an agent kept opens as a journal; a person's as a notebook.
+      // A journal (marked with metadata.ganymede.journal or cells an agent
+      // wrote) opens in journal view; a basic notebook opens as a notebook.
       // The person's choice for this file holds across reopens (a Reload, a
       // restarted server); the default is only for the first open.
-      const isJournal =
-        chosenView(recentsKey(backend.config), path) ??
-        hasAgentCells((model.sharedModel as YNotebook).cells.map(c => c.toJSON()));
-      journalRef.current = isJournal;
+      const detectedJournal = isJournalNotebook(
+        model.metadata,
+        (model.sharedModel as YNotebook).cells.map(c => c.toJSON()),
+      );
+      setIsJournal(detectedJournal);
+      const opensAsJournal = chosenView(recentsKey(backend.config), path) ?? detectedJournal;
+      journalRef.current = opensAsJournal;
       startAtRef.current = undefined;
       returnToRef.current = undefined;
-      setJournal(isJournal);
+      setJournal(opensAsJournal);
       setOpen(current);
       await joining;
       if (cancelled) return;
@@ -1538,15 +1551,17 @@ export function NotebookPane({
       // Its language, as the file names it; the running kernel's own
       // kernelspec is asked first (#867).
       setLanguage(notebookLanguage(model.metadata));
-      // The journal's eyebrow above the title (#852), for a notebook an agent
-      // keeps: its language and the day it was started. Only the cells'
-      // metadata is read, not their code.
+      // Whether the notebook is a journal (metadata.ganymede.journal or any
+      // cell with agent provenance) and its eyebrow above the title (#852).
+      // Only the notebook and cells' metadata are read, not their code.
       const meta = Array.from({ length: model.cells.length }, (_, i) => {
         const cell = model.cells.get(i);
         return { metadata: (cell?.metadata ?? {}) as Record<string, unknown> };
       });
+      const detectedJournal = isJournalNotebook(model.metadata, meta);
+      setIsJournal(detectedJournal);
       setEyebrow(
-        hasAgentCells(meta) ? journalHeader(model.metadata, meta, basename(path)).eyebrow : '',
+        detectedJournal ? journalHeader(model.metadata, meta, basename(path)).eyebrow : '',
       );
       if (key === last) return;
       last = key;
@@ -1570,12 +1585,14 @@ export function NotebookPane({
         current.add(cell);
         if (!watched.has(cell)) {
           cell.stateChanged.connect(onCellState);
+          cell.metadataChanged.connect(later);
           watched.add(cell);
         }
       }
       for (const cell of watched) {
         if (!current.has(cell)) {
           cell.stateChanged.disconnect(onCellState);
+          cell.metadataChanged.disconnect(later);
           watched.delete(cell);
         }
       }
@@ -1588,12 +1605,17 @@ export function NotebookPane({
     update();
     model.contentChanged.connect(later);
     model.cells.changed.connect(onCellsChanged);
+    model.sharedModel.metadataChanged.connect(now);
     return () => {
       if (timer !== undefined) clearTimeout(timer);
-      for (const cell of watched) cell.stateChanged.disconnect(onCellState);
+      for (const cell of watched) {
+        cell.stateChanged.disconnect(onCellState);
+        cell.metadataChanged.disconnect(later);
+      }
       watched.clear();
       model.contentChanged.disconnect(later);
       model.cells.changed.disconnect(onCellsChanged);
+      model.sharedModel.metadataChanged.disconnect(now);
     };
   }, [open, path]);
 
@@ -2546,6 +2568,7 @@ export function NotebookPane({
         journal ? Promise.resolve(false) : open.language.service.goToDefinition(),
       renameSymbol: newName =>
         journal || away() ? Promise.resolve(false) : open.language.service.rename(newName),
+      isJournal,
       journal,
       toggleJournal: () => {
         const next = !journalRef.current;
@@ -2651,6 +2674,7 @@ export function NotebookPane({
     eyebrow,
     title,
     language,
+    isJournal,
     journal,
     backend,
     onMachine,

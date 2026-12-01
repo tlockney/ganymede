@@ -19,6 +19,7 @@ final class PageStateTests: XCTestCase {
             "accessWanted": ["notebooks.run"],
             "cellType": "markdown",
             "journal": true,
+            "isJournal": true,
             "liveMarkdown": true,
             "kernels": [["name": "cdp", "displayName": "TypeScript", "device": true]],
             "backend": ["label": "Ganymede", "detail": "local server"],
@@ -36,6 +37,8 @@ final class PageStateTests: XCTestCase {
         XCTAssertEqual(state?.hasKernel, true)
         XCTAssertEqual(state?.cellType, "markdown")
         XCTAssertEqual(state?.journal, true)
+        XCTAssertEqual(state?.isJournal, true)
+        XCTAssertEqual(state?.showsJournalPicker, true)
         XCTAssertEqual(state?.journalToggleTitle, "Open as Notebook")
         XCTAssertEqual(state?.journalToggleSymbol, "square.grid.2x2")
         XCTAssertEqual(state?.liveMarkdown, true)
@@ -50,26 +53,37 @@ final class PageStateTests: XCTestCase {
     func testJournalToggleAndEditsCellsDefaultsAndStates() {
         var state = PageState()
         XCTAssertNil(state.journal)
+        XCTAssertNil(state.isJournal)
+        XCTAssertFalse(state.showsJournalPicker, "no notebook open")
         XCTAssertEqual(state.journalToggleTitle, "View as Journal")
         XCTAssertEqual(state.journalToggleSymbol, "text.page")
         XCTAssertFalse(state.editsCells, "no notebook open")
 
         state.path = "moons/Io.ipynb"
         XCTAssertTrue(state.editsCells, "absent journal means notebook cells show")
+        XCTAssertFalse(state.showsJournalPicker, "basic notebook hides the toolbar switch")
 
+        state.isJournal = false
         state.journal = false
+        XCTAssertFalse(state.showsJournalPicker, "basic notebook in Notebook view hides the switch")
         XCTAssertEqual(state.journalToggleTitle, "View as Journal")
         XCTAssertEqual(state.journalToggleSymbol, "text.page")
         XCTAssertTrue(state.editsCells)
 
         state.journal = true
+        XCTAssertTrue(state.showsJournalPicker, "basic notebook opened in Journal view shows the switch")
         XCTAssertEqual(state.journalToggleTitle, "Open as Notebook")
         XCTAssertEqual(state.journalToggleSymbol, "square.grid.2x2")
         XCTAssertFalse(state.editsCells)
 
+        state.isJournal = true
+        state.journal = false
+        XCTAssertTrue(state.showsJournalPicker, "journal notebook keeps the switch in Notebook view")
+
         state.journal = false
         state.path = "moons/Io.csv"
         XCTAssertFalse(state.editsCells, "a data file has no cells to edit")
+        XCTAssertFalse(state.showsJournalPicker, "a data file has no journal switch")
     }
 
     func testReadsTheNotebookTitle() {
@@ -725,5 +739,63 @@ final class PageStateTests: XCTestCase {
         ]))
         XCTAssertNil(older.liveMarkdown)
         XCTAssertEqual(older.liveMarkdownToggleTitle, "Show Live Markdown Preview")
+    }
+
+    /// Verifies that every Apple toolbar/header `JournalViewPicker` call site
+    /// (`NativeChrome`, `IPadToolbar`, `IPadChrome`, `PhoneHeader`) gates on
+    /// `page.state.showsJournalPicker` rather than `page.state.hasNotebook`,
+    /// while menu toggles remain available for all notebooks (#1083).
+    func testJournalViewPickerCallSitesGateOnShowsJournalPicker() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // GanymedeTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // apple
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+
+        func read(_ relativePath: String) throws -> String {
+            try String(
+                contentsOf: sourcesDir.appendingPathComponent(relativePath),
+                encoding: .utf8
+            )
+        }
+
+        for file in [
+            "NativeChrome.swift",
+            "Touch/IPadToolbar.swift",
+            "IPadChrome.swift",
+            "Touch/PhoneHeader.swift",
+        ] {
+            let source = try read(file)
+            let pickerRange = try XCTUnwrap(
+                source.range(of: "JournalViewPicker(page: page)"),
+                "\(file) must still host JournalViewPicker"
+            )
+            // Look at the immediately preceding guard lines around the picker.
+            let prefixStart = source.index(
+                pickerRange.lowerBound,
+                offsetBy: -240,
+                limitedBy: source.startIndex
+            ) ?? source.startIndex
+            let guardWindow = String(source[prefixStart..<pickerRange.lowerBound])
+            XCTAssertTrue(
+                guardWindow.contains("if page.state.showsJournalPicker"),
+                "\(file) must gate JournalViewPicker on page.state.showsJournalPicker"
+            )
+        }
+
+        // View menu and More menu toggles stay available for basic notebooks.
+        let macSource = try read("NativeChrome.swift")
+        XCTAssertTrue(macSource.contains("page.run(\"toggle-journal\")"))
+        XCTAssertTrue(macSource.contains("page?.run(\"toggle-journal\")"))
+        let ipadToolbarSource = try read("Touch/IPadToolbar.swift")
+        XCTAssertTrue(ipadToolbarSource.contains("page.run(\"toggle-journal\")"))
+        let ipadChromeSource = try read("IPadChrome.swift")
+        XCTAssertTrue(ipadChromeSource.contains("page.run(\"toggle-journal\")"))
+        XCTAssertTrue(ipadChromeSource.contains("page?.run(\"toggle-journal\")"))
+
+        // iPhone header strip still renders the kernel chip for basic notebooks.
+        let phoneHeaderSource = try read("Touch/PhoneHeader.swift")
+        XCTAssertTrue(phoneHeaderSource.contains("if page.state.hasNotebook"))
+        XCTAssertTrue(phoneHeaderSource.contains("PhoneKernelChip("))
     }
 }

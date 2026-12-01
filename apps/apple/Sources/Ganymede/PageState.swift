@@ -314,6 +314,9 @@ struct PageState: Decodable, Equatable {
     /// Whether the open notebook shows as a journal (#184); absent from a
     /// page older than #724.
     var journal: Bool?
+    /// Whether the open notebook is a journal (`metadata.ganymede.journal`
+    /// or any cell with `metadata.ganymede.agent`); absent from older pages.
+    var isJournal: Bool?
     /// Whether Live Markdown preview is enabled (#672, #673); absent from
     /// pages older than #673.
     var liveMarkdown: Bool?
@@ -383,6 +386,12 @@ struct PageState: Decodable, Equatable {
     /// Whether the notebook's cells can be edited or run: not while the
     /// journal shows (#184, #724) or another server owns the notebook (#839).
     var editsCells: Bool { hasNotebook && journal != true && readOnly != true }
+
+    /// Whether the toolbar or header shows the `Notebook | Journal` switch:
+    /// shown for journals (`metadata.ganymede.journal` or agent cells), or
+    /// while Journal view is active (for instance after View › View as Journal
+    /// or the Command Palette on a basic notebook).
+    var showsJournalPicker: Bool { hasNotebook && (isJournal == true || journal == true) }
 
     /// What the journal toggle offers: back to the notebook while the
     /// journal shows, otherwise the journal (#724).

@@ -1300,6 +1300,7 @@ export function App() {
       cellCount: shown?.cellCount ?? 0,
       ranCellCount: shown?.ranCellCount ?? 0,
       journal: shown?.journal ?? false,
+      isJournal: shown?.isJournal ?? false,
       liveMarkdown,
       kernels: Object.values(specs?.kernelspecs ?? {}).flatMap(k =>
         k

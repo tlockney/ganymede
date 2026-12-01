@@ -820,8 +820,9 @@ struct NotebookToolbar: ToolbarContent {
                     .help("Notebook Access: this notebook asks for \(wanted.joined(separator: ", "))")
             }
         }
-        // The view the header names (#819), only while a notebook is open.
-        if page.state.hasNotebook {
+        // The view the header names (#819), for journals or while Journal view
+        // is showing; basic notebooks keep View › View as Journal and ⋯.
+        if page.state.showsJournalPicker {
             ToolbarItem(placement: .primaryAction) {
                 JournalViewPicker(page: page)
             }
