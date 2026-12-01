@@ -19,6 +19,11 @@ and where kernels run:
 | [iPad and iPhone app](#the-mac-ipad-and-iphone-app) | The app's Documents, or a folder you pick | cdp-kernel in the app, or a kernel server |
 | [This browser](#with-no-server) | The browser's storage | cdp-kernel or JavaScript, in the page |
 
+> [!NOTE]
+> **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds a
+> Pyodide Python kernel to the Mac, iPad and iPhone, and This browser
+> rows (ganymede-ui#292), not in its latest release.
+
 ## In a browser, from Ganymede
 
 ```sh
