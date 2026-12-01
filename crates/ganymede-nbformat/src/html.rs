@@ -925,33 +925,33 @@ impl<'a> Page<'a> {
 }
 
 /// Escape single-`$` currency collisions that `pulldown_cmark`'s `ENABLE_MATH`
-/// misparses as `Event::InlineMath`:
-/// - a closing `$` immediately followed by an ASCII digit (Pandoc's
-///   `tex_math_dollars` rule, e.g. `($0 ... ($1.20M)`),
-/// - an inline-math body containing an unescaped `$` at brace depth 0
-///   (e.g. `$10 when $x$`).
+/// misparses as `Event::InlineMath` because `pulldown_cmark` does not enforce
+/// Pandoc's rule that a closing `$` cannot be followed by an ASCII digit
+/// (e.g. `($0 and $78,990), Inspire ($1.20M)`).
 ///
-/// Locating candidates through `pulldown_cmark` itself ensures fenced and
-/// indented code blocks, inline code spans, HTML, and links are left alone.
+/// Escapes `range.start` (not `range.end - 1`): `pulldown_cmark` parses fenced
+/// and indented code blocks, closed inline code spans, autolinks, and inline
+/// HTML left-to-right before visiting any `$` inside them, so `range.start`
+/// is always in inline Markdown where `\$` renders as a literal `$`, whereas
+/// `range.end - 1` can fall inside a raw construct like `` `echo ($1)` `` or
+/// `<https://example.com/$1>`.
 fn escape_currency_math(source: &str, options: Options) -> Cow<'_, str> {
     if !source.contains('$') {
         return Cow::Borrowed(source);
     }
     let mut current: Cow<'_, str> = Cow::Borrowed(source);
-    let max_passes = source.bytes().filter(|&b| b == b'$').count().min(64);
+    let max_passes = source.bytes().filter(|&b| b == b'$').count().min(256);
     for _ in 0..max_passes {
         let mut to_escape: Vec<usize> = Vec::new();
         {
             let bytes = current.as_bytes();
             for (event, range) in Parser::new_ext(&current, options).into_offset_iter() {
-                if let Event::InlineMath(ref m) = event {
+                if let Event::InlineMath(_) = event {
                     let close_before_digit = bytes.get(range.end).is_some_and(u8::is_ascii_digit);
                     if close_before_digit
                         && range.end > range.start
-                        && bytes.get(range.end - 1) == Some(&b'$')
+                        && bytes.get(range.start) == Some(&b'$')
                     {
-                        to_escape.push(range.end - 1);
-                    } else if has_top_level_dollar(m) && bytes.get(range.start) == Some(&b'$') {
                         to_escape.push(range.start);
                     }
                 }
@@ -973,26 +973,6 @@ fn escape_currency_math(source: &str, options: Options) -> Cow<'_, str> {
         current = Cow::Owned(next);
     }
     current
-}
-
-fn has_top_level_dollar(tex: &str) -> bool {
-    let bytes = tex.as_bytes();
-    let mut braces: usize = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => {
-                i += 2;
-                continue;
-            }
-            b'{' => braces += 1,
-            b'}' => braces = braces.saturating_sub(1),
-            b'$' if braces == 0 => return true,
-            _ => {}
-        }
-        i += 1;
-    }
-    false
 }
 
 /// The cell's `metadata.ganymede.agent`, set on cells an agent wrote.
@@ -2042,7 +2022,15 @@ mod tests {
             "- **A's flaw:** bills $1,688 a year.",
             "- **B's flaw:** $0 (Horizon) or $78,990. Inspire Communities ($1.20M) sits at B #32.",
             "",
-            "It costs **$10** (was $20) when $x + 1$ is large, or $\\text{if $x > 0$}$ and $\\$5 + \\$10$.",
+            "Rescued formatting: ($0 and **bold** ($1.20M)), plus $x + 1$, $\\text{if $x > 0$}$, and $\\$5 + \\$10$.",
+            "",
+            "$$x_1 < y$$",
+            "",
+            "Code spans: Cost is $0 and run `echo ($1.20M)` or check `$1`.",
+            "",
+            "Autolink: Cost is $0, see <https://example.com/$1>.",
+            "",
+            "Inline HTML: Cost is $0 <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"($1)\">.",
             "",
             "    const literal = \"($0 and ($1.20M))\";",
             "",
@@ -2062,7 +2050,7 @@ mod tests {
             "{page}"
         );
         assert!(
-            page.contains("<strong>$10</strong> (was $20) when <code>x + 1</code>"),
+            page.contains("($0 and <strong>bold</strong> ($1.20M)), plus <code>x + 1</code>"),
             "{page}"
         );
         assert!(
@@ -2071,12 +2059,37 @@ mod tests {
         );
         assert!(page.contains("<code>\\$5 + \\$10</code>"), "{page}");
         assert!(
-            page.contains("const literal = &quot;($0 and ($1.20M))&quot;;"),
+            page.contains("<code class=\"math\">x_1 &lt; y</code>"),
+            "{page}"
+        );
+        // Raw constructs following a currency `$` must not get a synthetic `\`.
+        assert!(
+            page.contains(
+                "Cost is $0 and run <code>echo ($1.20M)</code> or check <code>$1</code>."
+            ),
             "{page}"
         );
         assert!(
-            !page.contains("\\$1.20M"),
-            "code blocks must stay unescaped: {page}"
+            page.contains(
+                "Cost is $0, see <a href=\"https://example.com/$1\">https://example.com/$1</a>."
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains("<img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"($1)\">"),
+            "{page}"
+        );
+        assert!(
+            page.contains("const literal = &quot;($0 and ($1.20M))&quot;;"),
+            "{page}"
+        );
+        // Positive assertion on the highlighted `sh` fenced block (also checks no `\` was injected).
+        assert!(
+            page.contains(&format!(
+                "<pre><code class=\"language-sh\">{}</code></pre>",
+                highlight("echo ($0 and ($1.20M))\n", "sh")
+            )),
+            "{page}"
         );
     }
 }
