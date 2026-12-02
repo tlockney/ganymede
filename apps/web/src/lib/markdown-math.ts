@@ -247,7 +247,10 @@ function startsWithListMarker(text: string, contentStart: number, scanTo: number
   return listMarkerEnd(text, contentStart, scanTo) !== -1;
 }
 
-/** A setext `===` underline: up to 3 leading spaces, only `=`, optional trailing blanks. */
+/**
+ * A setext underline: up to 3 leading spaces, one or more of a single
+ * character, `=` or `-` (`==`, `--`), optional trailing blanks.
+ */
 function isSetextUnderlineStart(text: string, contentStart: number, scanTo: number): boolean {
   let j = contentStart;
   let spaces = 0;
@@ -255,17 +258,17 @@ function isSetextUnderlineStart(text: string, contentStart: number, scanTo: numb
     spaces++;
     j++;
   }
-  const first = j;
-  while (j < scanTo && text.charCodeAt(j) === 61 /* '=' */) j++;
-  if (j === first) return false;
+  const ch = j < scanTo ? text.charCodeAt(j) : -1;
+  if (ch !== 61 /* '=' */ && ch !== 45 /* '-' */) return false;
+  while (j < scanTo && text.charCodeAt(j) === ch) j++;
   while (j < scanTo && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
   return j >= scanTo || text.charCodeAt(j) === 10 || text.charCodeAt(j) === 13;
 }
 
 /**
  * Whether the line starting at `lineStart` begins a new Markdown block
- * (blank line, blockquote depth change, ATX heading, code fence, list item,
- * or thematic break) that terminates an unclosed single-`$` inline span.
+ * (blank line, blockquote depth change, ATX heading, setext underline, code
+ * fence, list item, or thematic break) that terminates an unclosed single-`$` inline span.
  */
 function isInlineMathLineBreakBoundary(
   text: string,

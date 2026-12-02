@@ -556,6 +556,27 @@ describe('markdown-math', () => {
       expect(collectMarkdownCodeSkips(code)).toEqual([{ from: 4, to: 11 }]);
     });
 
+    it('treats a setext `--` underline as a block boundary (#1116)', () => {
+      expect(scan('Price $10\n--\nNormal cost$')).toEqual([]);
+      expect(scan('Price $10\n   --  \nNormal cost$')).toEqual([]);
+      const tick = 'Title `a\n--\nb` and $y$';
+      const y = tick.indexOf('$y$');
+      expect(collectMarkdownCodeSkips(tick)).toEqual([]);
+      expect(scan(tick)).toEqual([{ from: y, to: y + 3, raw: '$y$' }]);
+      // `--` inside a line, or followed by other text, is not an underline; nor is a mixed `-=` line.
+      for (const src of [
+        'Price $a -- b\nc$ done',
+        'Price $a\n-- b$ done',
+        'Price $a\n-=\nb$ done',
+      ]) {
+        const from = src.indexOf('$');
+        const to = src.indexOf('$', from + 1) + 1;
+        expect(scan(src), src).toEqual([{ from, to, raw: src.slice(from, to) }]);
+      }
+      const code = 'Use `a\n-- b` here';
+      expect(collectMarkdownCodeSkips(code)).toEqual([{ from: 4, to: 12 }]);
+    });
+
     it('still renders math that closes on the heading line, and math across a paragraph soft break', () => {
       const heading = '## Energy $E=mc^2$ and `c`\nNormal text';
       expect(scan(heading)).toEqual([inline(heading, '$E=mc^2$')]);
