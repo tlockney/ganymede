@@ -91,6 +91,11 @@ const shut = async page => {
   await page.waitForTimeout(200);
   check(await page.evaluate(() => scrollY) === y, 'desktop: the page does not scroll behind the overlay');
   await page.screenshot({ path: path.join(out, 'desktop.png') });
+  await page.emulateMedia({ media: 'print' });
+  check(await page.evaluate(() => getComputedStyle(document.documentElement).overflow === 'visible'
+    && getComputedStyle(document.querySelector('.lightbox')).display === 'none'),
+    'desktop: printing while zoomed hides the overlay and drops the scroll lock');
+  await page.emulateMedia({ media: 'screen' });
   const s = await shut(page);
   check(!s.open && !s.zoomed && s.focus, 'desktop: Escape closes and returns focus');
   const b = await open(page, 2);

@@ -144,4 +144,5 @@ html.zoomed { overflow: hidden; }
   .layout.with-toc { display: block; max-width: 48rem; }
   .table-scroll { max-height: none; overflow: visible; }
   .lightbox { display: none !important; }
+  html.zoomed { overflow: visible; }
 }
