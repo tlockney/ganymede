@@ -357,9 +357,10 @@ function describeCell(cell: ISharedNotebook['cells'][number], index: number): st
   const all =
     cell.cell_type === 'code'
       ? ((json.outputs as Record<string, unknown>[] | undefined) ?? [])
-          .map(outputText)
+          .map(o => outputText(o).replace(/\n$/, ''))
+          // Filter after the trim, so an output that is only a newline isn't a blank line.
           .filter(Boolean)
-          .map(o => clipText(o.replace(/\n$/, ''), READ_OUTPUT_CHARS, READ_OUTPUT_LINES, 'output'))
+          .map(o => clipText(o, READ_OUTPUT_CHARS, READ_OUTPUT_LINES, 'output'))
       : [];
   const kept =
     all.length > READ_CELL_OUTPUTS

@@ -1443,6 +1443,34 @@ describe('notebook_read on large notebooks (#1133)', () => {
     expect(page).toContain('--- cell 1 (markdown) ---\nafter');
   });
 
+  it('does not split a surrogate pair at the source cap (#1138)', async () => {
+    const notebook = YNotebook.create();
+    // 9,999 ASCII characters then an emoji: the cap (10,000) falls between its two halves.
+    notebook.insertCell(0, { cell_type: 'code', source: `${'a'.repeat(9_999)}\u{1F600}` });
+    const { results } = await runTools([call('notebook_read', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+    });
+    const page = results[0]!.text;
+    expect(page).toContain(`${'a'.repeat(9_999)}\n[... 2 more characters of source]`);
+    expect(page).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  it("joins a cell's outputs with a newline and drops outputs that are only a newline (#1138)", async () => {
+    const notebook = YNotebook.create();
+    const stream = (text: string) => ({ output_type: 'stream', name: 'stdout', text });
+    notebook.insertCell(0, {
+      cell_type: 'code',
+      source: 'run()',
+      outputs: [stream('a'), stream('\n'), stream('b')],
+    } as never);
+    const { results } = await runTools([call('notebook_read', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+    });
+    expect(results[0]!.text).toContain('--- cell 0 (code, unrun) ---\nrun()\n[output]\na\nb');
+  });
+
   it('clips each output on its own and keeps the last one, where errors are', async () => {
     const notebook = YNotebook.create();
     const stream = (text: string) => ({ output_type: 'stream', name: 'stdout', text });
