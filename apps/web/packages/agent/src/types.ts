@@ -101,6 +101,12 @@ export interface AgentSnapshot {
   maxAutoRuns: number;
   /** True while the open notebook is untrusted, which pauses auto-approval. */
   untrustedNotebook?: boolean;
+  /**
+   * The open notebook's kernel language (`typescript`, `python`, ...),
+   * lowercased, for highlighting code in tool cards (#1139). Absent when the
+   * notebook's metadata names none.
+   */
+  kernelLanguage?: string;
   modelLabel: string;
   error?: string;
 }

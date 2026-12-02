@@ -241,6 +241,25 @@ final class AgentInspectorTests: XCTestCase {
         XCTAssertNil(snapshot?.pendingApproval?.sessionButtonTitle)
     }
 
+    func testDecodesKernelLanguageWithAndWithoutIt() {
+        let withKernel: [String: Any] = [
+            "enabled": true,
+            "status": "idle",
+            "modelLabel": "OpenAI · gpt-5.5",
+            "sessionAllowed": false,
+            "kernelLanguage": "typescript",
+            "messages": [],
+            "pendingEdits": [],
+        ]
+        XCTAssertEqual(AgentSnapshot(body: withKernel)?.kernelLanguage, "typescript")
+
+        var withoutKernel = withKernel
+        withoutKernel.removeValue(forKey: "kernelLanguage")
+        let decoded = AgentSnapshot(body: withoutKernel)
+        XCTAssertNotNil(decoded)
+        XCTAssertNil(decoded?.kernelLanguage)
+    }
+
     func testMessageDisplayModes() {
         let userMessage = AgentMessage(
             id: "u1",

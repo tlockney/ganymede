@@ -206,6 +206,56 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// The code argument a tool card shows as a highlighted block (#1139).
+struct AgentToolCode: Equatable, Sendable {
+    /// `code` for `kernel_execute`, `command` for `shell_run`.
+    let key: String
+    let code: String
+    /// A fence info word for the highlighter; nil means plain text.
+    let language: String?
+    /// The tool's other arguments, pretty-printed JSON, or empty.
+    let rest: String
+}
+
+/// Splits a tool call's arguments into the code it runs and the JSON block
+/// of everything else. `kernel_execute` code takes the open notebook's kernel
+/// language; `shell_run` commands are Bash. Other tools have no code
+/// argument and keep their existing argument display.
+enum AgentToolCodeArguments {
+    static func split(
+        name: String,
+        arguments: [String: AgentJSONValue],
+        kernelLanguage: String?
+    ) -> AgentToolCode? {
+        let key: String
+        let language: String?
+        switch name {
+        case "kernel_execute":
+            key = "code"
+            language = kernelLanguage.flatMap { $0.isEmpty ? nil : $0 }
+        case "shell_run":
+            key = "command"
+            language = "bash"
+        default:
+            return nil
+        }
+        // An empty string (a call still streaming its arguments) is not a code
+        // block yet: the card shows the arguments as it does for other tools.
+        guard let code = arguments[key]?.stringValue, !code.isEmpty else { return nil }
+        var rest = arguments
+        rest.removeValue(forKey: key)
+        var restText = ""
+        if !rest.isEmpty {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(rest) {
+                restText = String(decoding: data, as: UTF8.self)
+            }
+        }
+        return AgentToolCode(key: key, code: code, language: language, rest: restText)
+    }
+}
+
 /// How an `AgentMessage` body should be rendered in `AgentMessageRow`.
 enum AgentMessageDisplay: Equatable, Sendable {
     case userPlainText(String)
@@ -245,6 +295,9 @@ struct AgentSnapshot: Codable, Equatable, Sendable {
     let autoRunCount: Int
     let maxAutoRuns: Int
     let untrustedNotebook: Bool
+    /// The open notebook's kernel language, for tool-card code (#1139).
+    /// Optional so pages built before it still decode.
+    let kernelLanguage: String?
     let modelLabel: String
     let error: String?
 
@@ -262,6 +315,7 @@ struct AgentSnapshot: Codable, Equatable, Sendable {
         case autoRunCount
         case maxAutoRuns
         case untrustedNotebook
+        case kernelLanguage
         case modelLabel
         case error
     }
@@ -290,6 +344,7 @@ struct AgentSnapshot: Codable, Equatable, Sendable {
         autoRunCount = try c.decodeIfPresent(Int.self, forKey: .autoRunCount) ?? 0
         maxAutoRuns = try c.decodeIfPresent(Int.self, forKey: .maxAutoRuns) ?? AgentPanel.defaultMaxAutoRuns
         untrustedNotebook = try c.decodeIfPresent(Bool.self, forKey: .untrustedNotebook) ?? false
+        kernelLanguage = try c.decodeIfPresent(String.self, forKey: .kernelLanguage)
         modelLabel = try c.decode(String.self, forKey: .modelLabel)
         error = try c.decodeIfPresent(String.self, forKey: .error)
     }
@@ -306,6 +361,7 @@ struct AgentSnapshot: Codable, Equatable, Sendable {
         autoRunCount: Int = 0,
         maxAutoRuns: Int = AgentPanel.defaultMaxAutoRuns,
         untrustedNotebook: Bool = false,
+        kernelLanguage: String? = nil,
         modelLabel: String = "",
         error: String? = nil
     ) {
@@ -320,6 +376,7 @@ struct AgentSnapshot: Codable, Equatable, Sendable {
         self.autoRunCount = autoRunCount
         self.maxAutoRuns = maxAutoRuns
         self.untrustedNotebook = untrustedNotebook
+        self.kernelLanguage = kernelLanguage
         self.modelLabel = modelLabel
         self.error = error
     }
@@ -576,12 +633,12 @@ struct AgentInspectorView: View {
                             .padding(.vertical, 24)
                     } else {
                         ForEach(snapshot.messages) { message in
-                            AgentMessageRow(message: message)
+                            AgentMessageRow(message: message, kernelLanguage: snapshot.kernelLanguage)
                         }
                     }
 
                     if let approval = snapshot.pendingApproval {
-                        approvalCard(approval)
+                        approvalCard(approval, kernelLanguage: snapshot.kernelLanguage)
                     }
 
                     ForEach(snapshot.pendingEdits) { edit in
@@ -619,8 +676,13 @@ struct AgentInspectorView: View {
         }
     }
 
-    private func approvalCard(_ approval: AgentPendingApproval) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func approvalCard(_ approval: AgentPendingApproval, kernelLanguage: String?) -> some View {
+        let toolCode = AgentToolCodeArguments.split(
+            name: approval.toolName,
+            arguments: approval.arguments,
+            kernelLanguage: kernelLanguage
+        )
+        return VStack(alignment: .leading, spacing: 8) {
             Text(approval.title)
                 .font(.caption.weight(.semibold))
             if let valve = approval.safetyValve {
@@ -635,12 +697,31 @@ struct AgentInspectorView: View {
                             .stroke(Color.orange.opacity(0.45), lineWidth: 0.5)
                     )
             }
-            Text(approval.summary)
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
+            if let toolCode {
+                AgentHighlightedCodeView(
+                    code: toolCode.code,
+                    language: toolCode.language,
+                    font: .system(.caption, design: .monospaced)
+                )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(6)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+                if !toolCode.rest.isEmpty {
+                    Text(toolCode.rest)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+                }
+            } else {
+                Text(approval.summary)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+            }
             if let sessionTitle = approval.sessionButtonTitle {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
@@ -816,6 +897,7 @@ struct AgentInspectorView: View {
 
 private struct AgentMessageRow: View {
     let message: AgentMessage
+    let kernelLanguage: String?
     @Environment(\.appTheme) private var appTheme
     @Environment(\.colorScheme) private var colorScheme
 
@@ -839,7 +921,7 @@ private struct AgentMessageRow: View {
             }
             if let calls = message.toolCalls, !calls.isEmpty {
                 ForEach(calls) { call in
-                    AgentToolCallRow(call: call)
+                    AgentToolCallRow(call: call, kernelLanguage: kernelLanguage)
                 }
             }
         }
@@ -854,18 +936,44 @@ private struct AgentMessageRow: View {
 
 private struct AgentToolCallRow: View {
     let call: AgentToolCall
+    let kernelLanguage: String?
 
     var body: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 4) {
-                let args = call.formattedArguments
-                if !args.isEmpty {
-                    Text(args)
-                        .font(.system(.caption2, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4))
+                // `kernel_execute` code and `shell_run` commands are colored
+                // like a fence; their other arguments stay JSON (#1139).
+                if let toolCode = AgentToolCodeArguments.split(
+                    name: call.name,
+                    arguments: call.arguments,
+                    kernelLanguage: kernelLanguage
+                ) {
+                    AgentHighlightedCodeView(
+                        code: toolCode.code,
+                        language: toolCode.language,
+                        font: .system(.caption2, design: .monospaced)
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4))
+                    if !toolCode.rest.isEmpty {
+                        Text(toolCode.rest)
+                            .font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                } else {
+                    let args = call.formattedArguments
+                    if !args.isEmpty {
+                        Text(args)
+                            .font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4))
+                    }
                 }
                 if let output = call.output, !output.isEmpty {
                     Text(output)

@@ -1232,10 +1232,13 @@ private struct AgentMarkdownCodeBlockView: View {
                 Divider()
             }
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(code)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(7)
+                AgentHighlightedCodeView(
+                    code: code,
+                    language: language,
+                    font: .system(.caption, design: .monospaced)
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(7)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

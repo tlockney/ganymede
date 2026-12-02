@@ -2992,6 +2992,16 @@ button {
   word-break: break-word;
 }
 
+/* The highlighted code inside a tool card carries the block's own font and
+ * background; only the token spans add color. */
+.agent-code-block code {
+  font: inherit;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
 .agent-code-error {
   border-color: color-mix(in srgb, var(--red) 45%, transparent);
 }

@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import '../test/notebook-env';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSnapshot } from '@ganymede-ui/agent/types';
@@ -340,5 +341,105 @@ describe('AgentPanel', () => {
     // Streaming whitespace-only turn still shows Thinking… rather than an empty bubble.
     expect(articles[3]?.querySelector('.agent-md')).toBeNull();
     expect(articles[3]?.querySelector('.agent-thinking')?.textContent).toBe('Thinking…');
+  });
+
+  it('highlights kernel_execute code in the notebook language, outside the JSON (#1139)', async () => {
+    const code = 'const answer = 42;';
+    const { container } = renderPanel({
+      kernelLanguage: 'typescript',
+      messages: [
+        {
+          id: 'a1',
+          role: 'assistant',
+          text: '',
+          toolCalls: [
+            {
+              id: 'tc-exec',
+              name: 'kernel_execute',
+              arguments: { code, timeout: 30 },
+              status: 'done',
+            },
+          ],
+        },
+      ],
+    });
+
+    // The first highlight in this file loads the grammar cold.
+    await waitFor(
+      () => {
+        expect(container.querySelectorAll('.agent-tool-body code span').length).toBeGreaterThan(0);
+      },
+      { timeout: 5000 },
+    );
+    const blocks = container.querySelectorAll('.agent-tool-body .agent-code-block');
+    expect(blocks[0]?.textContent).toBe(code);
+    // Other arguments stay in the JSON block, which no longer carries `code`.
+    expect(blocks[1]?.textContent).toContain('"timeout": 30');
+    expect(container.textContent).not.toContain('"code"');
+  });
+
+  it('highlights the kernel_execute approval card code, outside the JSON (#1139)', async () => {
+    const code = 'const answer = 42;';
+    const { container } = renderPanel({
+      status: 'running',
+      kernelLanguage: 'typescript',
+      pendingApproval: {
+        id: 'approval-exec',
+        toolName: 'kernel_execute',
+        scope: 'kernel',
+        summary: code,
+        arguments: { code, timeout: 30 },
+      },
+    });
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('.agent-approval code span').length).toBeGreaterThan(0);
+    });
+    const blocks = container.querySelectorAll('.agent-approval .agent-code-block');
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]?.textContent).toBe(code);
+    expect(blocks[1]?.textContent).toContain('"timeout": 30');
+    expect(blocks[1]?.textContent).not.toContain('"code"');
+  });
+
+  it('mounts the notebook highlight style for the panel (#1139)', async () => {
+    document.head.querySelector('style[data-reference-highlight]')?.remove();
+    renderPanel();
+    await waitFor(() => {
+      expect(document.head.querySelector('style[data-reference-highlight]')).not.toBeNull();
+    });
+  });
+
+  it('highlights shell_run commands as Bash and leaves unknown kernel languages plain', async () => {
+    const bash = 'for f in *.md; do echo "$f"; done';
+    const { container } = renderPanel({
+      kernelLanguage: 'nonsuch',
+      messages: [
+        {
+          id: 'a1',
+          role: 'assistant',
+          text: '',
+          toolCalls: [
+            { id: 'tc-a', name: 'shell_run', arguments: { command: bash }, status: 'done' },
+            {
+              id: 'tc-b',
+              name: 'kernel_execute',
+              arguments: { code: 'const x = 1' },
+              status: 'done',
+            },
+          ],
+        },
+      ],
+    });
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('.agent-tool-body code span').length).toBeGreaterThan(0);
+    });
+    // The Bash command is colored; the unknown kernel language renders plain.
+    const codes = container.querySelectorAll('.agent-tool-body code');
+    expect(codes[0]?.textContent).toBe(bash);
+    // A keyword, so the block would have spans if `nonsuch` resolved.
+    expect(codes[1]?.textContent).toBe('const x = 1');
+    expect(codes[1]?.querySelectorAll('span')).toHaveLength(0);
   });
 });

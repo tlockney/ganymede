@@ -1295,6 +1295,7 @@ export function createNotebookExtension(
           const hasWorkspace = !!target.contents?.() && root !== null;
           const parts = [
             'You help with the Jupyter notebook the person has open in Ganymede.',
+            'Format replies in Markdown, and label every fenced code block with its language (```ts, ```python, ```bash).',
             readOnly
               ? 'This notebook is currently read-only: you can read and discuss it, but cannot edit cells or execute code in its kernel.'
               : 'Read the notebook before changing it, keep edits small, and explain what you changed. Prefer notebook_run_cells (in a single batched call when running multiple cells) over kernel_execute whenever running existing cells so outputs update in the notebook.',

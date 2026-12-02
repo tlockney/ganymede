@@ -1,6 +1,7 @@
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import type { SyntaxNode } from '@lezer/common';
 import { Fragment, useMemo, type CSSProperties, type ReactNode } from 'react';
+import { AgentHighlightedCode } from './AgentHighlightedCode';
 
 type TableAlign = 'left' | 'center' | 'right' | undefined;
 
@@ -562,7 +563,8 @@ function renderBlock(node: SyntaxNode, src: string, ctx: RenderContext, key: str
 
   if (name === 'FencedCode') {
     const infoNode = node.getChild('CodeInfo');
-    const lang = infoNode ? src.slice(infoNode.from, infoNode.to).trim().split(/\s+/)[0] : '';
+    const info = infoNode ? src.slice(infoNode.from, infoNode.to).trim() : '';
+    const lang = info.split(/\s+/)[0] ?? '';
     const codeParts: string[] = [];
     for (let c = node.firstChild; c; c = c.nextSibling) {
       if (c.name === 'CodeText') codeParts.push(src.slice(c.from, c.to));
@@ -572,7 +574,7 @@ function renderBlock(node: SyntaxNode, src: string, ctx: RenderContext, key: str
       <div key={key} className="agent-md-code-wrap">
         {lang && <div className="agent-md-code-lang">{lang}</div>}
         <pre className="agent-md-pre">
-          <code>{code}</code>
+          <AgentHighlightedCode code={code} info={info} />
         </pre>
       </div>
     );

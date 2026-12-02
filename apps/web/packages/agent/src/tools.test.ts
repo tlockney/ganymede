@@ -834,6 +834,11 @@ describe('preamble workspace-relative cwd formatting', () => {
       cwd: () => 'Users/me/project',
     });
     expect(atRoot).toContain('You help with the Jupyter notebook');
+    // Replies are Markdown with labelled fences, so the panel can highlight
+    // them (#1139).
+    expect(atRoot).toContain(
+      'Format replies in Markdown, and label every fenced code block with its language',
+    );
     expect(atRoot).not.toContain('Users/me/project');
     expect(atRoot).not.toContain('The open notebook is in folder');
 

@@ -94,13 +94,31 @@ enum Highlighting {
     }
 
     /// A query file from a grammar's bundle, wherever the build put it.
+    ///
+    /// The app finds the SwiftPM resource bundles in its own main bundle. The
+    /// test targets compile this file too and put the same bundles in their
+    /// `.xctest` resources, so look in the bundle this code was built into as
+    /// well; `Bundle.main` is the xctest runner there.
     private static func query(_ bundle: String, _ file: String) -> Data? {
-        guard let url = Bundle.main.url(forResource: bundle, withExtension: "bundle") else { return nil }
+        guard let url = resourceBundles()
+            .lazy
+            .compactMap({ $0.url(forResource: bundle, withExtension: "bundle") })
+            .first
+        else { return nil }
         for folder in ["queries", "Contents/Resources/queries"] {
             let path = url.appendingPathComponent(folder).appendingPathComponent(file + ".scm")
             if let data = try? Data(contentsOf: path) { return data }
         }
         return nil
+    }
+
+    /// Where a grammar's resource bundle can be: the app (or host) bundle,
+    /// the bundle this code was compiled into, and any bundles loaded so far.
+    private static func resourceBundles() -> [Bundle] {
+        var bundles = [Bundle.main, Bundle(for: HighlightingBundleToken.self)]
+        bundles.append(contentsOf: Bundle.allBundles)
+        bundles.append(contentsOf: Bundle.allFrameworks)
+        return bundles
     }
 
     /// The code font setting's face and size (#354).
@@ -154,3 +172,7 @@ enum Highlighting {
         }
     }
 }
+
+/// Names the bundle this module's code was compiled into, so `Highlighting`
+/// can find the grammar resource bundles there as well as in `Bundle.main`.
+private final class HighlightingBundleToken {}

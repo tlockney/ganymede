@@ -12,6 +12,8 @@ import type {
   PendingEdit,
 } from '@ganymede-ui/agent/types';
 import { clampJumpCellIndex } from '../lib/agent-workspace';
+import { splitToolCode } from '../lib/tool-code';
+import { AgentHighlightedCode } from './AgentHighlightedCode';
 import { AgentMarkdown } from './AgentMarkdown';
 
 type Props = {
@@ -111,8 +113,9 @@ function formatArgs(args: Record<string, unknown>): string {
   }
 }
 
-function ToolCallRow({ call }: { call: AgentToolCall }) {
-  const argsText = formatArgs(call.arguments);
+function ToolCallRow({ call, kernelLanguage }: { call: AgentToolCall; kernelLanguage?: string }) {
+  const split = splitToolCode(call.name, call.arguments, kernelLanguage);
+  const argsText = split.code ? split.rest : formatArgs(call.arguments);
   return (
     <details className={`agent-tool agent-tool-${call.status}`}>
       <summary className="agent-tool-summary">
@@ -120,6 +123,11 @@ function ToolCallRow({ call }: { call: AgentToolCall }) {
         <span className="agent-tool-status">{call.status}</span>
       </summary>
       <div className="agent-tool-body">
+        {split.code && (
+          <pre className="agent-code-block">
+            <AgentHighlightedCode code={split.code.code} info={split.code.language} />
+          </pre>
+        )}
         {argsText && <pre className="agent-code-block">{argsText}</pre>}
         {call.output && (
           <pre className={`agent-code-block${call.isError ? ' agent-code-error' : ''}`}>
@@ -131,7 +139,13 @@ function ToolCallRow({ call }: { call: AgentToolCall }) {
   );
 }
 
-function MessageBubble({ message }: { message: AgentMessage }) {
+function MessageBubble({
+  message,
+  kernelLanguage,
+}: {
+  message: AgentMessage;
+  kernelLanguage?: string;
+}) {
   const hasText = message.text.trim().length > 0;
   return (
     <article
@@ -150,7 +164,7 @@ function MessageBubble({ message }: { message: AgentMessage }) {
       {message.toolCalls && message.toolCalls.length > 0 && (
         <div className="agent-tools">
           {message.toolCalls.map(tc => (
-            <ToolCallRow key={tc.id} call={tc} />
+            <ToolCallRow key={tc.id} call={tc} kernelLanguage={kernelLanguage} />
           ))}
         </div>
       )}
@@ -188,6 +202,20 @@ export function AgentPanel({
       : `${modeInfo.description} (${snapshot.autoRunCount}/${snapshot.maxAutoRuns} auto-runs used on this request)`;
 
   useEffect(() => {
+    // The style outlives the panel: reference pages mount it too. Loading it
+    // on demand keeps CodeMirror out of the panel's first render.
+    let cancelled = false;
+    import('../lib/code-highlight')
+      .then(({ mountSyntaxHighlightStyles }) => {
+        if (!cancelled) mountSyntaxHighlightStyles();
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: 'end' });
   }, [snapshot.messages.length, snapshot.pendingApproval?.id, snapshot.pendingEdits.length]);
 
@@ -200,6 +228,15 @@ export function AgentPanel({
 
   const sessionAllowLabel = snapshot.pendingApproval
     ? sessionButtonLabel(snapshot.pendingApproval)
+    : null;
+  // `kernel_execute` shows its code in the notebook's language; `shell_run`
+  // shows its command as Bash. Other approvals keep their plain summary.
+  const approvalCode = snapshot.pendingApproval
+    ? splitToolCode(
+        snapshot.pendingApproval.toolName,
+        snapshot.pendingApproval.arguments,
+        snapshot.kernelLanguage,
+      )
     : null;
 
   return (
@@ -259,7 +296,9 @@ export function AgentPanel({
             Ask the agent to read, edit, or run cells in this notebook.
           </p>
         ) : (
-          snapshot.messages.map(msg => <MessageBubble key={msg.id} message={msg} />)
+          snapshot.messages.map(msg => (
+            <MessageBubble key={msg.id} message={msg} kernelLanguage={snapshot.kernelLanguage} />
+          ))
         )}
 
         {snapshot.pendingApproval && (
@@ -270,7 +309,19 @@ export function AgentPanel({
                 {snapshot.pendingApproval.safetyValve.message}
               </p>
             )}
-            <pre className="agent-code-block">{snapshot.pendingApproval.summary}</pre>
+            {approvalCode?.code ? (
+              <>
+                <pre className="agent-code-block">
+                  <AgentHighlightedCode
+                    code={approvalCode.code.code}
+                    info={approvalCode.code.language}
+                  />
+                </pre>
+                {approvalCode.rest && <pre className="agent-code-block">{approvalCode.rest}</pre>}
+              </>
+            ) : (
+              <pre className="agent-code-block">{snapshot.pendingApproval.summary}</pre>
+            )}
             <div className="agent-card-actions">
               <button
                 type="button"

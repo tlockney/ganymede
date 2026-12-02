@@ -23,6 +23,7 @@ import {
   agentStorageName,
   buildMessages,
   normalizeToolSlotStatus,
+  notebookKernelLanguage,
 } from './controller';
 import { AGENT_CELL_METADATA_KEY, DEFAULT_SETTINGS, type AgentSettings } from './settings';
 import type { AgentSnapshot } from './types';
@@ -1212,5 +1213,40 @@ describe('AgentSessionController', () => {
         status: 'running',
       },
     ]);
+  });
+});
+
+describe('notebookKernelLanguage', () => {
+  it('prefers language_info.name, then kernelspec.language, lowercased', () => {
+    const notebook = YNotebook.create();
+    notebook.setMetadata('language_info', { name: 'TypeScript' });
+    notebook.setMetadata('kernelspec', { name: 'x', display_name: 'X', language: 'javascript' });
+    expect(notebookKernelLanguage(notebook.metadata)).toBe('typescript');
+
+    notebook.deleteMetadata('language_info');
+    expect(notebookKernelLanguage(notebook.metadata)).toBe('javascript');
+
+    notebook.deleteMetadata('kernelspec');
+    expect(notebookKernelLanguage(notebook.metadata)).toBeUndefined();
+    expect(notebookKernelLanguage(undefined)).toBeUndefined();
+  });
+
+  it('carries the notebook language in the controller snapshot', () => {
+    const notebook = YNotebook.create();
+    notebook.setMetadata('language_info', { name: 'Python' });
+    const metadata = vi.spyOn(notebook, 'metadata', 'get');
+    const settings = settingsHarness();
+    const faux = fauxEnv();
+    const controller = new AgentSessionController({
+      storageKey: 'test:kernel-language',
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage: async () => new MemoryStorage(),
+      createModels: faux.createModels,
+      modelRef: faux.modelRef,
+      settingsSource: settings.source,
+    });
+    expect(controller.snapshot.kernelLanguage).toBe('python');
+    // The snapshot reads only the two keys; `.metadata` deep-copies the map.
+    expect(metadata).not.toHaveBeenCalled();
   });
 });

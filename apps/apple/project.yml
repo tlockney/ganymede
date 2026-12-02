@@ -709,6 +709,9 @@ targets:
       - path: Sources/Ganymede/InspectorController.swift
       - path: Sources/Ganymede/AgentInspector.swift
       - path: Sources/Ganymede/AgentMarkdown.swift
+      # The agent code fence's language, captures and colors (#1139).
+      - path: Sources/Ganymede/AgentCodeHighlight.swift
+      - path: Sources/Ganymede/Editor/Highlighting.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
       - path: Sources/Ganymede/KernelPopoverPresenter.swift
       - path: Sources/Ganymede/WindowLayout.swift
@@ -836,6 +839,17 @@ targets:
       - package: Sparkle
       - package: GanymedeDevice
         product: DeviceBridge
+      # Agent code fences highlight with the editor's grammars (#1139).
+      - package: Neon
+      - package: SwiftTreeSitter
+      - package: TreeSitterBash
+      - package: TreeSitterJavaScript
+      - package: TreeSitterJSON
+      - package: TreeSitterMarkdown
+      - package: TreeSitterPython
+      - package: TreeSitterTOML
+      - package: TreeSitterTypeScript
+      - package: TreeSitterYAML
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -858,6 +872,9 @@ targets:
       - path: Sources/Ganymede/InspectorController.swift
       - path: Sources/Ganymede/AgentInspector.swift
       - path: Sources/Ganymede/AgentMarkdown.swift
+      # The agent code fence's language, captures and colors (#1139).
+      - path: Sources/Ganymede/AgentCodeHighlight.swift
+      - path: Sources/Ganymede/Editor/Highlighting.swift
       - path: Sources/Ganymede/ToolbarMenu.swift
       - path: Sources/Ganymede/KernelPopoverPresenter.swift
       - path: Sources/Ganymede/WindowLayout.swift
@@ -972,6 +989,17 @@ targets:
         embed: false
       - package: GanymedeDevice
         product: DeviceBridge
+      # Agent code fences highlight with the editor's grammars (#1139).
+      - package: Neon
+      - package: SwiftTreeSitter
+      - package: TreeSitterBash
+      - package: TreeSitterJavaScript
+      - package: TreeSitterJSON
+      - package: TreeSitterMarkdown
+      - package: TreeSitterPython
+      - package: TreeSitterTOML
+      - package: TreeSitterTypeScript
+      - package: TreeSitterYAML
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

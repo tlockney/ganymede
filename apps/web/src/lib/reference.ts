@@ -8,13 +8,13 @@
  * reference docs resolves offline.
  */
 import { Sanitizer } from '@jupyterlab/apputils';
-import {
-  EditorLanguageRegistry,
-  jupyterHighlightStyle,
-  type IEditorLanguage,
-} from '@jupyterlab/codemirror';
+import { EditorLanguageRegistry, type IEditorLanguage } from '@jupyterlab/codemirror';
 import { createMarkdownParser } from '@jupyterlab/markedparser-extension';
-import { highlightTree } from '@lezer/highlight';
+import {
+  highlightCodeRuns,
+  mountSyntaxHighlightStyles,
+  notebookLanguageRegistry,
+} from './code-highlight';
 import {
   DEFAULT_THEME_ID,
   PAGE_TOKEN_CSS_VARS,
@@ -278,7 +278,6 @@ function decodeHash(raw: string): string {
 }
 
 let cachedParser: ReturnType<typeof createMarkdownParser> | undefined;
-let cachedLanguages: EditorLanguageRegistry | undefined;
 let cachedSanitizer: Sanitizer | undefined;
 
 class NoHighlightLanguageRegistry extends EditorLanguageRegistry {
@@ -296,24 +295,13 @@ function getMarkdownParser() {
   return cachedParser;
 }
 
-function getHighlightLanguages(): EditorLanguageRegistry {
-  if (!cachedLanguages) {
-    const languages = new EditorLanguageRegistry();
-    for (const lang of EditorLanguageRegistry.getDefaultLanguages()) {
-      languages.addLanguage(lang);
-    }
-    cachedLanguages = languages;
-  }
-  return cachedLanguages;
-}
-
 function getSanitizer(): Sanitizer {
   cachedSanitizer ??= new Sanitizer();
   return cachedSanitizer;
 }
 
 async function highlightCodeBlocks(container: ParentNode, doc: Document): Promise<void> {
-  const languages = getHighlightLanguages();
+  const languages = notebookLanguageRegistry();
   const blocks = Array.from(container.querySelectorAll<HTMLElement>('pre > code'));
   const specsByName = new Map<string, IEditorLanguage | null>();
   const pending: Array<{ el: HTMLElement; spec: IEditorLanguage; source: string }> = [];
@@ -338,25 +326,20 @@ async function highlightCodeBlocks(container: ParentNode, doc: Document): Promis
   await Promise.allSettled(Array.from(uniqueSpecs, spec => languages.getLanguage(spec)));
 
   for (const { el, spec, source } of pending) {
-    const parser = spec.support?.language.parser;
-    if (!parser) continue;
-    try {
-      const tree = parser.parse(source);
-      const frag = doc.createDocumentFragment();
-      let pos = 0;
-      highlightTree(tree, jupyterHighlightStyle, (from, to, classes) => {
-        if (from > pos) frag.append(doc.createTextNode(source.slice(pos, from)));
+    const runs = await highlightCodeRuns(source, spec, { maxLength: Infinity });
+    if (!runs) continue;
+    const frag = doc.createDocumentFragment();
+    for (const run of runs) {
+      if (run.className) {
         const span = doc.createElement('span');
-        span.className = classes;
-        span.textContent = source.slice(from, to);
+        span.className = run.className;
+        span.textContent = run.text;
         frag.append(span);
-        pos = to;
-      });
-      if (pos < source.length) frag.append(doc.createTextNode(source.slice(pos)));
-      el.replaceChildren(frag);
-    } catch {
-      // Keep plain sanitized code if a grammar fails to parse.
+      } else {
+        frag.append(doc.createTextNode(run.text));
+      }
     }
+    el.replaceChildren(frag);
   }
 }
 
@@ -528,19 +511,6 @@ export async function renderReferenceMarkdown(
   const { fragment, headings } = await renderReferenceFragment(host.ownerDocument, markdown);
   host.replaceChildren(fragment);
   return { headings };
-}
-
-/** Mounts CodeMirror's `jupyterHighlightStyle` CSS rules for highlighted code blocks. */
-export function mountSyntaxHighlightStyles(doc: Document = document): () => void {
-  const existing = doc.head.querySelector('style[data-reference-highlight]');
-  if (existing) return () => {};
-  const rules = jupyterHighlightStyle.module?.getRules();
-  if (!rules) return () => {};
-  const style = doc.createElement('style');
-  style.dataset.referenceHighlight = '';
-  style.textContent = rules;
-  doc.head.append(style);
-  return () => style.remove();
 }
 
 function parseThemeValue(value: string | null | undefined): ThemeChoice | null {

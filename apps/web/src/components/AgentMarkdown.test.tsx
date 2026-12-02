@@ -1,4 +1,5 @@
-import { render, screen, within } from '@testing-library/react';
+import '../test/notebook-env';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { AgentMarkdown } from './AgentMarkdown';
 
@@ -131,6 +132,50 @@ describe('AgentMarkdown', () => {
     expect(langs).toEqual(['ts', 'python']);
     const pres = Array.from(container.querySelectorAll('pre code')).map(el => el.textContent);
     expect(pres[1]).toBe('def streaming():\n    return 42');
+  });
+
+  it('highlights a ts fence, keeps unknown fences plain, and renders markup as text', async () => {
+    const { container, rerender } = render(
+      <AgentMarkdown text={'```ts\nconst x = 1 // hi\n```'} />,
+    );
+    const code = () => container.querySelector('pre code')!;
+
+    // The TypeScript grammar loads cold here, which can take over waitFor's
+    // default second.
+    await waitFor(() => expect(code().querySelectorAll('span').length).toBeGreaterThan(0), {
+      timeout: 5000,
+    });
+    expect(code().textContent).toBe('const x = 1 // hi');
+
+    // A streaming update highlights the new code, never the old parse.
+    rerender(<AgentMarkdown text={'```ts\nconst x = 1 // hi\nconst y = 2\n```'} />);
+    await waitFor(() => expect(code().textContent).toBe('const x = 1 // hi\nconst y = 2'));
+    await waitFor(() => expect(code().querySelectorAll('span').length).toBeGreaterThan(0));
+    expect(code().textContent).not.toContain('const y = 2const');
+
+    // Unknown and unlabelled fences stay one plain text node.
+    const plain = render(
+      <AgentMarkdown text={'```nosuchlang\nconst x = 1\n```\n\n```\nplain\n```'} />,
+    );
+    const blocks = Array.from(plain.container.querySelectorAll('pre code'));
+    expect(blocks).toHaveLength(2);
+    for (const block of blocks) {
+      expect(block.querySelector('span')).toBeNull();
+      expect(block.childNodes).toHaveLength(1);
+      expect(block.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+    }
+
+    // A script tag in code is text, not markup.
+    const scripted = render(
+      <AgentMarkdown text={'```ts\nconst s = "<script>alert(1)</script>"\n```'} />,
+    );
+    await waitFor(() =>
+      expect(scripted.container.querySelector('pre code')?.textContent).toContain('<script>'),
+    );
+    expect(scripted.container.querySelector('script')).toBeNull();
+    expect(scripted.container.querySelector('pre code')?.textContent).toBe(
+      'const s = "<script>alert(1)</script>"',
+    );
   });
 
   it('blocks raw HTML/XSS, strips unsafe link schemes, and avoids loading remote images', () => {
