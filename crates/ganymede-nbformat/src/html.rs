@@ -1490,8 +1490,8 @@ const FRAME_CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe-in
 /// Last, image zoom: a click, tap, Enter or Space on an article image
 /// (one not inside a link) opens it over the page at the largest size
 /// that fits, SVG scaled up and bitmaps no larger than their own size;
-/// below 640px wide an image shows at least at its own size and its
-/// frame scrolls sideways. The caption is the alt text, unless it is the exporter's
+/// below 640px wide an image shows at its own size where the height
+/// allows, and its frame scrolls sideways. The caption is the alt text, unless it is the exporter's
 /// stand-in "Output image". A click anywhere or Escape closes it and
 /// focus goes back. Focus goes to the dialog, not its button, so the key
 /// that opened it can't close it.
@@ -1525,11 +1525,11 @@ document.body.append(box);
 const big=box.querySelector('img'),cap=box.querySelector('p'),close=box.querySelector('button');let from=null;
 const shut=()=>{if(box.hidden)return;box.hidden=true;big.removeAttribute('src');document.documentElement.classList.remove('zoomed');if(from)from.focus();from=null;};
 const fit=()=>{if(!from)return;const w=from.naturalWidth,h=from.naturalHeight;big.style.width=big.style.height='';if(!w||!h)return;
-const kh=(innerHeight-(cap.hidden?96:136)-24)/h;let k=Math.min((Math.min(innerWidth-32,1600)-24)/w,kh);
+const kh=(innerHeight-96-(cap.hidden?0:cap.offsetHeight+12)-24)/h;let k=Math.min((Math.min(innerWidth-32,1600)-24)/w,kh);
 if(!big.src.startsWith('data:image/svg'))k=Math.min(k,1);if(innerWidth<640)k=Math.max(k,Math.min(1,kh));
 big.style.width=Math.round(w*k+24)+'px';big.style.height=Math.round(h*k+24)+'px';};
 const show=img=>{from=img;big.src=img.currentSrc||img.src;big.alt=img.alt;
-cap.textContent=img.alt;cap.hidden=!img.alt||img.alt==='Output image';fit();if(!img.complete)img.addEventListener('load',()=>{if(from===img)fit();},{once:true});box.hidden=false;document.documentElement.classList.add('zoomed');box.focus();};
+cap.textContent=img.alt;cap.hidden=!img.alt||img.alt==='Output image';box.hidden=false;fit();if(!img.complete)img.addEventListener('load',()=>{if(from===img)fit();},{once:true});document.documentElement.classList.add('zoomed');box.focus();};
 addEventListener('resize',fit);
 for(const img of imgs){img.classList.add('zoomable');img.tabIndex=0;img.setAttribute('role','button');
 img.setAttribute('aria-label',img.alt?'Zoom image: '+img.alt:'Zoom image');

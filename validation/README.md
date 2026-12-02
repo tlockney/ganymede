@@ -2,9 +2,8 @@
 
 Scripts that drive real Jupyter clients against a running server. They
 need a kernel and a browser. CI's `workstation` job runs `login.mjs`,
-`trust.mjs`, `widgets.mjs`, `jupyterlab.mjs`, `page-zoom.mjs`, and
-`nb-cli.sh` on
-cdp-kernel through
+`trust.mjs`, `widgets.mjs`, `jupyterlab.mjs`, and `nb-cli.sh` on
+cdp-kernel, and `page-zoom.mjs` (no kernel or server), through
 [`../scripts/test-workstation.sh`](../scripts/test-workstation.sh); the
 rest, and the python3 runs, are by hand. Results and what broke are recorded in
 the [development log](../docs/notes.md), one file per entry in
