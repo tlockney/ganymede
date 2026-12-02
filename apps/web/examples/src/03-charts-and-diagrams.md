@@ -119,7 +119,8 @@ jupyter.chart(Plot, {
 language. `@hpcc-js/wasm-graphviz` is Graphviz compiled to WebAssembly.
 
 ```ts
-import { Graphviz } from "npm:@hpcc-js/wasm-graphviz@1";
+// 1.32 needs a Canvas 2D context, which Deno lacks, so this stays on 1.30.
+import { Graphviz } from "npm:@hpcc-js/wasm-graphviz@1.30.0";
 const graphviz = await Graphviz.load();
 const dot = (source: string) => jupyter.svg`${graphviz.dot(source)}`;
 
