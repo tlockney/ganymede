@@ -1775,4 +1775,286 @@ describe('useVariables', () => {
     const finalEval = result.current.state.kind === 'ready' ? result.current.state.evalState : null;
     expect(finalEval?.kind === 'result' && finalEval.node.children?.[0]?.value).toBe('"fresh"');
   });
+
+  it('drops a stale pinned retry reply that spans two idle refreshes (#1101)', async () => {
+    // Each evaluate of `w` takes the next behaviour: fail fast, hold, or succeed.
+    const plan: Array<'fail' | 'hold' | 'fresh'> = ['fail', 'fail', 'hold', 'fail', 'fresh'];
+    let resolveHeld!: (v: unknown) => void;
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: true },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+        }
+        if (content.command === 'evaluate') {
+          const step = plan.shift();
+          if (step === 'hold') {
+            return {
+              done: new Promise(resolve => {
+                resolveHeld = resolve;
+              }),
+            };
+          }
+          if (step === 'fresh') {
+            return {
+              done: Promise.resolve({
+                content: {
+                  success: true,
+                  body: { result: 'fresh', type: 'string', variablesReference: 0 },
+                },
+              }),
+            };
+          }
+          return {
+            done: Promise.resolve({
+              content: { success: false, message: 'ReferenceError: w is not defined' },
+            }),
+          };
+        }
+        return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const pinnedOf = () =>
+      result.current.state.kind === 'ready' ? (result.current.state.pinned ?? []) : [];
+    const refresh = async () => {
+      const before = plan.length;
+      const entry = pinnedOf()[0];
+      rerender({ status: 'busy' });
+      rerender({ status: 'idle' });
+      await waitFor(() => expect(plan.length).toBe(before - 1));
+      // `load()` commits a new pinned entry (and deletes the pin's sequence entry).
+      await waitFor(() => expect(pinnedOf()[0]).not.toBe(entry));
+    };
+
+    // The first pin fails, and an idle refresh re-evaluates it (and fails).
+    await act(async () => {
+      await result.current.pinExpression('w');
+    });
+    expect(pinnedOf()[0]?.error).toBeDefined();
+    await refresh();
+
+    // A slow retry starts, another idle refresh passes, then a fast retry wins.
+    let slow!: Promise<boolean>;
+    act(() => {
+      slow = result.current.pinExpression('w');
+    });
+    await waitFor(() => expect(resolveHeld).toBeDefined());
+    await refresh();
+    await act(async () => {
+      await result.current.pinExpression('w');
+    });
+    expect(pinnedOf()[0]?.node?.value).toBe('fresh');
+
+    // The slow retry's reply arrives last and must not overwrite the newer result.
+    let slowCommitted!: boolean;
+    await act(async () => {
+      resolveHeld({
+        content: {
+          success: true,
+          body: { result: 'stale', type: 'string', variablesReference: 0 },
+        },
+      });
+      slowCommitted = await slow;
+    });
+    expect(slowCommitted).toBe(false);
+    expect(pinnedOf()[0]?.node?.value).toBe('fresh');
+    expect(pinnedOf()).toHaveLength(1);
+  });
+
+  it('ignores a stale evaluation page rejection while a newer evaluate is pending (#1101)', async () => {
+    const pendingVars = new Map<number, { reject: (e: unknown) => void }>();
+    let resolveSecond!: (v: unknown) => void;
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: true },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+        }
+        if (content.command === 'evaluate') {
+          const expr = String(content.arguments?.expression ?? '');
+          const reply = {
+            content: {
+              success: true,
+              body: {
+                result: `${expr}(1)`,
+                type: 'Array',
+                variablesReference: expr === 'firstExpr' ? 91 : 92,
+                indexedVariables: 1,
+              },
+            },
+          };
+          if (expr === 'secondExpr') {
+            return {
+              done: new Promise(resolve => {
+                resolveSecond = () => resolve(reply);
+              }),
+            };
+          }
+          return { done: Promise.resolve(reply) };
+        }
+        const ref = Number(content.arguments?.variablesReference);
+        return {
+          done: new Promise((_resolve, reject) => {
+            pendingVars.set(ref, { reject });
+          }),
+        };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result } = renderHook(() => useVariables(kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+
+    await act(async () => {
+      await result.current.evaluate('firstExpr');
+    });
+    const firstEval =
+      result.current.state.kind === 'ready' && result.current.state.evalState?.kind === 'result'
+        ? result.current.state.evalState.node
+        : undefined;
+    expect(firstEval?.variablesReference).toBe(91);
+    act(() => {
+      void result.current.toggle(firstEval!);
+    });
+    await waitFor(() => expect(pendingVars.has(91)).toBe(true));
+
+    // Start a newer evaluation and keep it pending.
+    let second!: Promise<void>;
+    act(() => {
+      second = result.current.evaluate('secondExpr');
+    });
+    await waitFor(() => expect(resolveSecond).toBeDefined());
+
+    // firstExpr's page request now fails: only the stale-evaluation check drops it.
+    await act(async () => {
+      pendingVars.get(91)!.reject(new Error('stale page failed'));
+      await Promise.resolve();
+    });
+    expect(result.current.state.kind).toBe('ready');
+
+    await act(async () => {
+      resolveSecond(undefined);
+      await second;
+    });
+    const finalEval = result.current.state.kind === 'ready' ? result.current.state.evalState : null;
+    expect(finalEval?.kind).toBe('result');
+    expect(finalEval?.kind === 'result' && finalEval.node.variablesReference).toBe(92);
+  });
+
+  it('keeps a pin retry result that commits while an older idle refresh is in flight (#1101)', async () => {
+    const plan: Array<'fail' | 'hold' | 'fresh'> = ['fail', 'hold', 'fresh'];
+    let resolveHeld!: (v: unknown) => void;
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: true },
+              },
+            }),
+          };
+        }
+        if (content.command === 'inspectVariables') {
+          return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+        }
+        if (content.command === 'evaluate') {
+          const step = plan.shift();
+          if (step === 'hold') {
+            return {
+              done: new Promise(resolve => {
+                resolveHeld = resolve;
+              }),
+            };
+          }
+          if (step === 'fresh') {
+            return {
+              done: Promise.resolve({
+                content: {
+                  success: true,
+                  body: { result: 'fresh', type: 'string', variablesReference: 0 },
+                },
+              }),
+            };
+          }
+          return {
+            done: Promise.resolve({
+              content: { success: false, message: 'ReferenceError: w is not defined' },
+            }),
+          };
+        }
+        return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+
+    const { result, rerender } = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const pinnedOf = () =>
+      result.current.state.kind === 'ready' ? (result.current.state.pinned ?? []) : [];
+
+    await act(async () => {
+      await result.current.pinExpression('w');
+    });
+    expect(pinnedOf()[0]?.error).toBeDefined();
+
+    // An idle refresh sends its evaluation of the pin and waits.
+    rerender({ status: 'busy' });
+    rerender({ status: 'idle' });
+    await waitFor(() => expect(resolveHeld).toBeDefined());
+
+    // A retry sent after it commits a fresh value first.
+    await act(async () => {
+      expect(await result.current.pinExpression('w')).toBe(true);
+    });
+    expect(pinnedOf()[0]?.node?.value).toBe('fresh');
+
+    // The refresh's older failure arrives and must not replace it.
+    await act(async () => {
+      resolveHeld({ content: { success: false, message: 'ReferenceError: w is not defined' } });
+      await Promise.resolve();
+    });
+    // Let `load()` finish its commit before checking.
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(pinnedOf()[0]?.error).toBeUndefined();
+    expect(pinnedOf()[0]?.node?.value).toBe('fresh');
+  });
 });
