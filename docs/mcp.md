@@ -543,8 +543,8 @@ notebook first if its outputs may be stale. Not in read-only mode.
 
 A click or tap on a chart or image in the page opens it large over the
 page, with its description as a caption: SVG charts scale up to fill the
-window, other images show up to their own size. On a phone a wide chart
-shows at least at its own size and scrolls sideways. Enter or Space
+window, other images show up to their own size. On a phone a chart
+shows at least at its own size and scrolls sideways when wider. Enter or Space
 opens a focused image too. A click anywhere or Escape closes it. Images inside a
 link follow the link instead, and images inside an HTML output's frame
 don't zoom. Printing leaves the overlay out.

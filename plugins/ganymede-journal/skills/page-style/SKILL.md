@@ -14,6 +14,8 @@ for a person, a page an artifact tool hosts. For a notebook itself, call
 The stylesheet is [page.css](page.css), the one the exporter embeds.
 Put it in a `<style>` element as it is; don't restyle what it covers.
 Add rules after it only for parts it lacks, built from its variables.
+Its `.zoomable` and `.lightbox` rules style the image zoom that the
+exporter's script builds; without that script they match nothing.
 
 ## Rules
 

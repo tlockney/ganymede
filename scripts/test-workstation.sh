@@ -217,6 +217,8 @@ RELOAD=1 node widgets.mjs "$base" "$token" cdp-node "$out/widgets.json" || fail 
 # Open a notebook, run a TypeScript cell, save, and check the saved output.
 CODE='const n: number = 6 * 7; console.log("hi from " + n)' EXPECT='hi from 42' \
 	node jupyterlab.mjs "$base" "$token" cdp-node "$out/jupyterlab.json" || fail "JupyterLab runs and saves a cell"
+# Image zoom in a published page (#1075); needs only the binary.
+node page-zoom.mjs ganymede "$out/page-zoom" || fail "image zoom in a published page"
 cd "$work"
 stop_server
 
