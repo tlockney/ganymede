@@ -356,8 +356,9 @@ badges, inline 50-item paging, context-menu copy actions, Focus drill-in
 breadcrumbs, filter and sort controls with a sticky `ƒ` functions toggle
 (off by default), pinned watch expressions, a capability-gated read-only
 expression bar, and **Open in Modal** (`⤢` on hover/header or via context menu)
-to inspect any variable, pinned watch, or expression result in the full-window
-Table/Tree/Raw modal viewer),
+to inspect any variable, pinned watch, or expression result in the
+Table/Tree/Raw modal viewer, a dialog over the notebook whose drill-in
+breadcrumbs return to the page and scroll position you left),
 read again after each run from a kernel that speaks the debugger protocol or
 advertises `variable_inspector` (such as `cdp-kernel`'s Node, Deno, and
 `variable_inspector`-enabled targets, the in-app TypeScript kernel,
@@ -395,7 +396,7 @@ notebook.
 > to the native inspector, pausing variable and agent updates while the
 > inspector is folded, and compact Variables rows with paging, Focus
 > drill-in, filter/sort controls, sticky function hiding, pinned watches,
-> the read-only expression bar, the expanded full-window variable modal
+> the read-only expression bar, the expanded variable modal
 > viewer, and in-app Python (Pyodide) / `variable_inspector` kernel support
 > are not in the latest release. Variables for the in-app TypeScript kernel
 > and `cdp-kernel`'s browser, Bun, workerd and celld targets (read-only,
@@ -1214,7 +1215,7 @@ controls with a sticky `ƒ` functions toggle (off by default), pinned
 watch expressions, a capability-gated read-only expression bar, and
 **Open in Modal** via context menu or breadcrumb/eval expand button —
 automatically dismissing the portrait sheet or exiting column fill so the
-full-window Table/Tree/Raw viewer is immediately visible — from a kernel
+Table/Tree/Raw viewer is immediately visible — from a kernel
 that speaks the debugger protocol or advertises `variable_inspector`,
 including in-app Python via Pyodide) and **Agent** (the optional
 built-in agent, off by default in Settings › Agent until turned on,

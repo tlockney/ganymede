@@ -2,7 +2,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'r
 import { useModalFocus } from '../lib/modal-focus';
 import type { KernelSource } from '../lib/table-output';
 import type { VariableNode, VariablePageInfo } from '../lib/useVariables';
-import { useVariableModal } from '../lib/useVariableModal';
+import { type ModalLevelState, useVariableModal } from '../lib/useVariableModal';
 import {
   type CollectionSortBy,
   type DebugKernel,
@@ -72,6 +72,12 @@ function keyColumnHeading(v: Variable): string {
     return 'Index';
   }
   return 'Name';
+}
+
+/** The 1-based range a breadcrumb returns to, when that level was past its first page (#1135). */
+function crumbRangeLabel(state: ModalLevelState | undefined): string | null {
+  if (!state || state.start <= 0 || state.end <= state.start) return null;
+  return `${(state.start + 1).toLocaleString('en-US')}–${state.end.toLocaleString('en-US')}`;
 }
 
 function encodeSort(by: CollectionSortBy, dir: SortDir): string {
@@ -169,6 +175,7 @@ function ModalTreeBranch({
             <div
               className="variable-row"
               role="row"
+              data-path={node.path.join('\u0000')}
               aria-level={depth + 1}
               aria-expanded={expandable ? isOpen : undefined}
               style={{ paddingLeft: `${8 + depth * 14}px` }}
@@ -282,6 +289,8 @@ export function VariableModal({
   const closeRef = useRef<HTMLButtonElement>(null);
   const richTableHostRef = useRef<HTMLDivElement>(null);
   const richHtmlHostRef = useRef<HTMLDivElement>(null);
+  // The Table or Tree list that scrolls; its offset is saved on drill-in (#1135).
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const [wrapRaw, setWrapRaw] = useState(true);
   const [rawMode, setRawMode] = useState<'rendered' | 'text'>('rendered');
@@ -318,13 +327,35 @@ export function VariableModal({
     richStatus,
     richContent,
     expanded,
-    drillInto,
+    drillInto: drillIntoAt,
     jumpToBreadcrumb,
+    levelStates,
+    pendingScroll,
+    consumePendingScroll,
     goToPage,
     toggleTreeNode,
     setTreeNodePage,
     refresh,
   } = modal;
+
+  const drillInto = (child: Variable) => drillIntoAt(child, scrollRef.current?.scrollTop ?? 0);
+
+  // Back at a level via its breadcrumb: put the list where it was once the page renders.
+  useLayoutEffect(() => {
+    if (pendingScroll === null || loading) return;
+    const list = scrollRef.current;
+    if (list && items.length > 0) {
+      if (pendingScroll.anchor !== null) {
+        const row = Array.from(list.querySelectorAll<HTMLElement>('[data-path]')).find(
+          el => el.dataset.path === pendingScroll.anchor,
+        );
+        row?.scrollIntoView?.({ block: 'center' });
+      } else {
+        list.scrollTop = pendingScroll.top;
+      }
+    }
+    consumePendingScroll();
+  }, [pendingScroll, loading, items, consumePendingScroll]);
 
   useEffect(
     () => () => {
@@ -477,433 +508,450 @@ export function VariableModal({
     { id: 'raw', label: 'Raw', enabled: availability.raw },
   ];
 
+  const rangeLabels = levelStates.map(crumbRangeLabel);
   const keyColLabel = keyColumnHeading(active);
   const keySortAttr = sortBy === 'key' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
   const valSortAttr =
     sortBy === 'value' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
 
   return (
-    <div
-      ref={rootRef}
-      className="expanded-view variable-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
-      data-kind="variable"
-    >
-      <header className="expanded-header">
-        <div className="variable-modal-heading">
-          <h2 id={titleId} className="expanded-title">
-            {active.name}
-          </h2>
-          {badge && <span className="variable-badge">{badge}</span>}
-          {active.type && <span className="variable-modal-type">{active.type}</span>}
-        </div>
-        <div className="expanded-actions">
-          <div className="variable-modal-views" role="group" aria-label="View mode">
-            {viewTabs.map(tab => (
-              <button
-                key={tab.id}
-                type="button"
-                className={`variable-modal-view-btn${view === tab.id ? ' is-active' : ''}`}
-                aria-pressed={view === tab.id}
-                disabled={!tab.enabled}
-                onClick={() => setView(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
+    <>
+      {/* Dims the notebook around the dialog; a click on it closes (#1134). The dialog is
+          a sibling, not a child, so a text selection dragged out of it never lands here. */}
+      <div
+        className="variable-modal-backdrop"
+        data-testid="variable-modal-backdrop"
+        aria-hidden="true"
+        onClick={onClose}
+      />
+      <div
+        ref={rootRef}
+        className="expanded-view variable-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        data-kind="variable"
+      >
+        <header className="expanded-header">
+          <div className="variable-modal-heading">
+            <h2 id={titleId} className="expanded-title">
+              {active.name}
+            </h2>
+            {badge && <span className="variable-badge">{badge}</span>}
+            {active.type && <span className="variable-modal-type">{active.type}</span>}
           </div>
-          <button
-            type="button"
-            className="push-button"
-            onClick={handleCopy}
-            aria-label={view === 'raw' ? 'Copy raw text' : `Copy value of ${active.name}`}
+          <div className="expanded-actions">
+            <div className="variable-modal-views" role="group" aria-label="View mode">
+              {viewTabs.map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`variable-modal-view-btn${view === tab.id ? ' is-active' : ''}`}
+                  aria-pressed={view === tab.id}
+                  disabled={!tab.enabled}
+                  onClick={() => setView(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="push-button"
+              onClick={handleCopy}
+              aria-label={view === 'raw' ? 'Copy raw text' : `Copy value of ${active.name}`}
+            >
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+            <button
+              type="button"
+              className="push-button"
+              disabled={refreshing || !kernel}
+              onClick={() => void refresh()}
+            >
+              {refreshing ? 'Refreshing…' : 'Refresh'}
+            </button>
+            <button
+              ref={closeRef}
+              type="button"
+              className="push-button primary expanded-close"
+              onClick={onClose}
+            >
+              Close
+            </button>
+          </div>
+        </header>
+
+        {trail.length > 1 && (
+          <nav
+            className="inspector-breadcrumbs variable-modal-breadcrumbs"
+            aria-label="Variable path"
           >
-            {copied ? 'Copied' : 'Copy'}
-          </button>
-          <button
-            type="button"
-            className="push-button"
-            disabled={refreshing || !kernel}
-            onClick={() => void refresh()}
-          >
-            {refreshing ? 'Refreshing…' : 'Refresh'}
-          </button>
-          <button
-            ref={closeRef}
-            type="button"
-            className="push-button primary expanded-close"
-            onClick={onClose}
-          >
-            Close
-          </button>
-        </div>
-      </header>
-
-      {trail.length > 1 && (
-        <nav
-          className="inspector-breadcrumbs variable-modal-breadcrumbs"
-          aria-label="Variable path"
-        >
-          {trail.map((crumb, index) => {
-            const isLast = index === trail.length - 1;
-            return (
-              <span key={`${index}:${crumb.name}`} className="inspector-crumb-item">
-                {index > 0 && (
-                  <span className="inspector-crumb-sep" aria-hidden="true">
-                    ›
-                  </span>
-                )}
-                {isLast ? (
-                  <span className="inspector-crumb-current" aria-current="location">
-                    {crumb.name}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="inspector-crumb"
-                    onClick={() => jumpToBreadcrumb(index)}
-                  >
-                    {crumb.name}
-                  </button>
-                )}
-              </span>
-            );
-          })}
-        </nav>
-      )}
-
-      {showControls && (
-        <div className="variable-modal-controls">
-          <input
-            type="search"
-            className="inspector-filter-input"
-            placeholder={`Filter ${active.name}…`}
-            aria-label={`Filter ${active.name}`}
-            value={filter}
-            onChange={e => setFilter(e.target.value)}
-          />
-          <select
-            className="inspector-sort-select"
-            aria-label={`Sort ${active.name}`}
-            value={encodeSort(sortBy, sortDir)}
-            onChange={e => {
-              const [by, dir] = decodeSort(e.target.value);
-              setSort(by, dir);
-            }}
-          >
-            <option value="natural">Natural</option>
-            <option value="key:asc">Key A–Z</option>
-            <option value="key:desc">Key Z–A</option>
-            <option value="value:asc">Value ↑</option>
-            <option value="value:desc">Value ↓</option>
-          </select>
-        </div>
-      )}
-
-      {showControls && clientFallbackMode && (
-        <div className="inspector-fallback-note" role="status">
-          {clientFallbackMode === 'both'
-            ? 'Filtering and sorting'
-            : clientFallbackMode === 'filter'
-              ? 'Filtering'
-              : 'Sorting'}{' '}
-          current page only (kernel does not support full-collection{' '}
-          {clientFallbackMode === 'both' ? 'filter/sort' : clientFallbackMode}).
-        </div>
-      )}
-
-      {notice && (
-        <div className="variable-modal-notice" role="status">
-          {notice}
-        </div>
-      )}
-
-      {error && (
-        <div className="variable-modal-error" role="alert">
-          <span>Couldn’t read entries: {error}</span>
-          <button type="button" className="inspector-link-btn" onClick={() => void refresh()}>
-            Retry
-          </button>
-        </div>
-      )}
-
-      <div className="expanded-body variable-modal-body">
-        {view === 'table' && showingRichTable && (
-          <div ref={richTableHostRef} className="expanded-table-host" />
+            {trail.map((crumb, index) => {
+              const isLast = index === trail.length - 1;
+              return (
+                <span key={`${index}:${crumb.name}`} className="inspector-crumb-item">
+                  {index > 0 && (
+                    <span className="inspector-crumb-sep" aria-hidden="true">
+                      ›
+                    </span>
+                  )}
+                  {isLast ? (
+                    <span className="inspector-crumb-current" aria-current="location">
+                      {crumb.name}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="inspector-crumb"
+                      onClick={() => jumpToBreadcrumb(index)}
+                    >
+                      {crumb.name}
+                      {rangeLabels[index] && (
+                        <span className="variable-modal-crumb-range">
+                          {' · '}
+                          {rangeLabels[index]}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+          </nav>
         )}
 
-        {view === 'table' && !showingRichTable && (
-          <div className="variable-modal-table-wrap">
-            {(loading || (isTabularVariable(active) && richStatus === 'loading')) &&
-            items.length === 0 ? (
-              <p className="variable-modal-empty">Reading {active.name}…</p>
-            ) : items.length === 0 ? (
-              <p className="variable-modal-empty">
-                {filter.trim()
-                  ? `No matches for “${filter.trim()}” in ${active.name}.`
-                  : `No entries in ${active.name}.`}
-              </p>
-            ) : (
-              <table className="variable-modal-table">
-                <thead>
-                  <tr>
-                    <th scope="col" aria-sort={keySortAttr} className="variable-modal-col-key">
-                      <button
-                        type="button"
-                        className="variable-modal-sort-btn"
-                        onClick={() => cycleColumnSort('key')}
-                      >
-                        <span>{keyColLabel}</span>
-                        {sortBy === 'key' && (
-                          <span aria-hidden="true">{sortDir === 'asc' ? ' ↑' : ' ↓'}</span>
-                        )}
-                      </button>
-                    </th>
-                    <th scope="col" className="variable-modal-col-type">
-                      Type
-                    </th>
-                    <th scope="col" aria-sort={valSortAttr} className="variable-modal-col-value">
-                      <button
-                        type="button"
-                        className="variable-modal-sort-btn"
-                        onClick={() => cycleColumnSort('value')}
-                      >
-                        <span>Value</span>
-                        {sortBy === 'value' && (
-                          <span aria-hidden="true">{sortDir === 'asc' ? ' ↑' : ' ↓'}</span>
-                        )}
-                      </button>
-                    </th>
-                    <th scope="col" className="variable-modal-col-actions">
-                      <span className="variable-modal-sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map(row => {
-                    const rowExpandable = row.variablesReference > 0;
-                    const rowTone = valueTone(row);
-                    const rowBadge = variableBadge(row);
-                    const displayVal = compactValueText(row);
-                    return (
-                      <tr
-                        key={row.path.join('\u0000')}
-                        className={rowExpandable ? 'is-expandable' : undefined}
-                        onDoubleClick={() => {
-                          if (rowExpandable) drillInto(row);
-                        }}
-                      >
-                        <td
-                          className={`variable-modal-cell-key${row.entryKind === 'index' ? ' is-index' : ''}`}
+        {showControls && (
+          <div className="variable-modal-controls">
+            <input
+              type="search"
+              className="inspector-filter-input"
+              placeholder={`Filter ${active.name}…`}
+              aria-label={`Filter ${active.name}`}
+              value={filter}
+              onChange={e => setFilter(e.target.value)}
+            />
+            <select
+              className="inspector-sort-select"
+              aria-label={`Sort ${active.name}`}
+              value={encodeSort(sortBy, sortDir)}
+              onChange={e => {
+                const [by, dir] = decodeSort(e.target.value);
+                setSort(by, dir);
+              }}
+            >
+              <option value="natural">Natural</option>
+              <option value="key:asc">Key A–Z</option>
+              <option value="key:desc">Key Z–A</option>
+              <option value="value:asc">Value ↑</option>
+              <option value="value:desc">Value ↓</option>
+            </select>
+          </div>
+        )}
+
+        {showControls && clientFallbackMode && (
+          <div className="inspector-fallback-note" role="status">
+            {clientFallbackMode === 'both'
+              ? 'Filtering and sorting'
+              : clientFallbackMode === 'filter'
+                ? 'Filtering'
+                : 'Sorting'}{' '}
+            current page only (kernel does not support full-collection{' '}
+            {clientFallbackMode === 'both' ? 'filter/sort' : clientFallbackMode}).
+          </div>
+        )}
+
+        {notice && (
+          <div className="variable-modal-notice" role="status">
+            {notice}
+          </div>
+        )}
+
+        {error && (
+          <div className="variable-modal-error" role="alert">
+            <span>Couldn’t read entries: {error}</span>
+            <button type="button" className="inspector-link-btn" onClick={() => void refresh()}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        <div className="expanded-body variable-modal-body">
+          {view === 'table' && showingRichTable && (
+            <div ref={richTableHostRef} className="expanded-table-host" />
+          )}
+
+          {view === 'table' && !showingRichTable && (
+            <div ref={scrollRef} className="variable-modal-table-wrap">
+              {(loading || (isTabularVariable(active) && richStatus === 'loading')) &&
+              items.length === 0 ? (
+                <p className="variable-modal-empty">Reading {active.name}…</p>
+              ) : items.length === 0 ? (
+                <p className="variable-modal-empty">
+                  {filter.trim()
+                    ? `No matches for “${filter.trim()}” in ${active.name}.`
+                    : `No entries in ${active.name}.`}
+                </p>
+              ) : (
+                <table className="variable-modal-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" aria-sort={keySortAttr} className="variable-modal-col-key">
+                        <button
+                          type="button"
+                          className="variable-modal-sort-btn"
+                          onClick={() => cycleColumnSort('key')}
                         >
-                          {row.name}
-                        </td>
-                        <td className="variable-modal-cell-type">
-                          {row.type || (rowBadge ?? '—')}
-                        </td>
-                        <td className="variable-modal-cell-value">
-                          <span className={`variable-tone-${rowTone}`}>
-                            {displayVal || row.value}
-                          </span>
-                          {rowBadge && (
-                            <span className="variable-badge variable-modal-cell-badge">
-                              {rowBadge}
-                            </span>
+                          <span>{keyColLabel}</span>
+                          {sortBy === 'key' && (
+                            <span aria-hidden="true">{sortDir === 'asc' ? ' ↑' : ' ↓'}</span>
                           )}
-                        </td>
-                        <td
-                          className="variable-modal-cell-actions"
-                          onDoubleClick={e => e.stopPropagation()}
+                        </button>
+                      </th>
+                      <th scope="col" className="variable-modal-col-type">
+                        Type
+                      </th>
+                      <th scope="col" aria-sort={valSortAttr} className="variable-modal-col-value">
+                        <button
+                          type="button"
+                          className="variable-modal-sort-btn"
+                          onClick={() => cycleColumnSort('value')}
                         >
-                          <button
-                            type="button"
-                            className="variable-modal-row-btn"
-                            aria-label={`Copy value of ${row.name}`}
-                            onClick={e => {
-                              e.stopPropagation();
-                              copyText(row.value);
-                            }}
+                          <span>Value</span>
+                          {sortBy === 'value' && (
+                            <span aria-hidden="true">{sortDir === 'asc' ? ' ↑' : ' ↓'}</span>
+                          )}
+                        </button>
+                      </th>
+                      <th scope="col" className="variable-modal-col-actions">
+                        <span className="variable-modal-sr-only">Actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map(row => {
+                      const rowExpandable = row.variablesReference > 0;
+                      const rowTone = valueTone(row);
+                      const rowBadge = variableBadge(row);
+                      const displayVal = compactValueText(row);
+                      return (
+                        <tr
+                          key={row.path.join('\u0000')}
+                          className={rowExpandable ? 'is-expandable' : undefined}
+                          onDoubleClick={() => {
+                            if (rowExpandable) drillInto(row);
+                          }}
+                        >
+                          <td
+                            className={`variable-modal-cell-key${row.entryKind === 'index' ? ' is-index' : ''}`}
                           >
-                            Copy
-                          </button>
-                          {rowExpandable && (
+                            {row.name}
+                          </td>
+                          <td className="variable-modal-cell-type">
+                            {row.type || (rowBadge ?? '—')}
+                          </td>
+                          <td className="variable-modal-cell-value">
+                            <span className={`variable-tone-${rowTone}`}>
+                              {displayVal || row.value}
+                            </span>
+                            {rowBadge && (
+                              <span className="variable-badge variable-modal-cell-badge">
+                                {rowBadge}
+                              </span>
+                            )}
+                          </td>
+                          <td
+                            className="variable-modal-cell-actions"
+                            onDoubleClick={e => e.stopPropagation()}
+                          >
                             <button
                               type="button"
                               className="variable-modal-row-btn"
-                              aria-label={`Drill into ${row.name}`}
+                              aria-label={`Copy value of ${row.name}`}
                               onClick={e => {
                                 e.stopPropagation();
-                                drillInto(row);
+                                copyText(row.value);
                               }}
                             >
-                              Drill in
+                              Copy
                             </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
-        )}
-
-        {view === 'tree' && (
-          <div className="variable-modal-tree-wrap">
-            {loading && items.length === 0 ? (
-              <p className="variable-modal-empty">Reading {active.name}…</p>
-            ) : items.length === 0 ? (
-              <p className="variable-modal-empty">
-                {filter.trim()
-                  ? `No matches for “${filter.trim()}” in ${active.name}.`
-                  : `No entries in ${active.name}.`}
-              </p>
-            ) : (
-              <div
-                className="variables-tree variable-modal-tree"
-                role="treegrid"
-                aria-label={`${active.name} tree`}
-              >
-                <ModalTreeBranch
-                  nodes={items}
-                  expanded={expanded}
-                  onToggle={n => void toggleTreeNode(n)}
-                  onPage={(n, start) => void setTreeNodePage(n, start)}
-                  onDrillIn={drillInto}
-                />
-              </div>
-            )}
-          </div>
-        )}
-
-        {view === 'raw' && (
-          <div className="variable-modal-raw-wrap">
-            <div className="variable-modal-raw-bar">
-              <span className="variable-modal-raw-kind">
-                {richContent.html && rawMode === 'rendered'
-                  ? 'HTML'
-                  : richContent.imageSrc && rawMode === 'rendered'
-                    ? 'Image'
-                    : richContent.textKind === 'json'
-                      ? 'JSON'
-                      : 'Text'}
-              </span>
-              <div className="variable-modal-raw-actions">
-                {hasRenderedRich && (
-                  <button
-                    type="button"
-                    className="inspector-eval-btn"
-                    onClick={() => setRawMode(m => (m === 'rendered' ? 'text' : 'rendered'))}
-                  >
-                    {rawMode === 'rendered' ? 'Plain text' : 'Rendered'}
-                  </button>
-                )}
-                {(!hasRenderedRich || rawMode === 'text') && (
-                  <button
-                    type="button"
-                    className="inspector-eval-btn"
-                    aria-pressed={wrapRaw}
-                    onClick={() => setWrapRaw(w => !w)}
-                  >
-                    Wrap
-                  </button>
-                )}
-              </div>
+                            {rowExpandable && (
+                              <button
+                                type="button"
+                                className="variable-modal-row-btn"
+                                aria-label={`Drill into ${row.name}`}
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  drillInto(row);
+                                }}
+                              >
+                                Drill in
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
             </div>
-            {richStatus === 'loading' ? (
-              <p className="variable-modal-empty">Loading full representation…</p>
-            ) : rawMode === 'rendered' && richContent.html ? (
-              trusted ? (
-                <div ref={richHtmlHostRef} className="expanded-html-host" />
+          )}
+
+          {view === 'tree' && (
+            <div ref={scrollRef} className="variable-modal-tree-wrap">
+              {loading && items.length === 0 ? (
+                <p className="variable-modal-empty">Reading {active.name}…</p>
+              ) : items.length === 0 ? (
+                <p className="variable-modal-empty">
+                  {filter.trim()
+                    ? `No matches for “${filter.trim()}” in ${active.name}.`
+                    : `No entries in ${active.name}.`}
+                </p>
               ) : (
                 <div
-                  className="variable-modal-html-sanitized"
-                  dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
-                />
-              )
-            ) : rawMode === 'rendered' && richContent.imageSrc ? (
-              <div className="variable-modal-image-wrap">
-                <img
-                  src={richContent.imageSrc}
-                  alt={active.name}
-                  className="variable-modal-image"
-                />
-              </div>
-            ) : (
-              <pre className={`variable-modal-raw-pre${wrapRaw ? ' is-wrapped' : ''}`}>
-                {richContent.text}
-              </pre>
-            )}
-          </div>
-        )}
-      </div>
+                  className="variables-tree variable-modal-tree"
+                  role="treegrid"
+                  aria-label={`${active.name} tree`}
+                >
+                  <ModalTreeBranch
+                    nodes={items}
+                    expanded={expanded}
+                    onToggle={n => void toggleTreeNode(n)}
+                    onPage={(n, start) => void setTreeNodePage(n, start)}
+                    onDrillIn={drillInto}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
-      {showFooter && page && (
-        <footer className="inspector-footer-pager variable-modal-footer">
-          <div className="variable-pager-inner">
-            <span className="variable-pager-range">{pageRangeLabel(page)}</span>
-            <div className="variable-pager-nav">
-              <select
-                className="variable-pager-size"
-                aria-label="Modal page size"
-                value={pageSize}
-                disabled={loading}
-                onChange={e => goToPage(0, Number(e.target.value))}
-              >
-                {MODAL_PAGE_SIZES.map(size => (
-                  <option key={size} value={size}>
-                    {size}/page
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="variable-pager-btn"
-                disabled={page.start <= 0 || loading}
-                aria-label={`First page of ${active.name}`}
-                onClick={() => goToPage(0)}
-              >
-                «
-              </button>
-              <button
-                type="button"
-                className="variable-pager-btn"
-                disabled={page.start <= 0 || loading}
-                aria-label={`Previous page of ${active.name}`}
-                onClick={() => goToPage(Math.max(0, page.start - page.pageSize))}
-              >
-                ‹
-              </button>
-              <span className="variable-pager-index">
-                {totalPages !== null ? `${pageNum}/${totalPages}` : `${pageNum}`}
-              </span>
-              <button
-                type="button"
-                className="variable-pager-btn"
-                disabled={!page.hasMore || loading}
-                aria-label={`Next page of ${active.name}`}
-                onClick={() => goToPage(page.start + page.pageSize)}
-              >
-                ›
-              </button>
-              {totalPages !== null && (
+          {view === 'raw' && (
+            <div className="variable-modal-raw-wrap">
+              <div className="variable-modal-raw-bar">
+                <span className="variable-modal-raw-kind">
+                  {richContent.html && rawMode === 'rendered'
+                    ? 'HTML'
+                    : richContent.imageSrc && rawMode === 'rendered'
+                      ? 'Image'
+                      : richContent.textKind === 'json'
+                        ? 'JSON'
+                        : 'Text'}
+                </span>
+                <div className="variable-modal-raw-actions">
+                  {hasRenderedRich && (
+                    <button
+                      type="button"
+                      className="inspector-eval-btn"
+                      onClick={() => setRawMode(m => (m === 'rendered' ? 'text' : 'rendered'))}
+                    >
+                      {rawMode === 'rendered' ? 'Plain text' : 'Rendered'}
+                    </button>
+                  )}
+                  {(!hasRenderedRich || rawMode === 'text') && (
+                    <button
+                      type="button"
+                      className="inspector-eval-btn"
+                      aria-pressed={wrapRaw}
+                      onClick={() => setWrapRaw(w => !w)}
+                    >
+                      Wrap
+                    </button>
+                  )}
+                </div>
+              </div>
+              {richStatus === 'loading' ? (
+                <p className="variable-modal-empty">Loading full representation…</p>
+              ) : rawMode === 'rendered' && richContent.html ? (
+                trusted ? (
+                  <div ref={richHtmlHostRef} className="expanded-html-host" />
+                ) : (
+                  <div
+                    className="variable-modal-html-sanitized"
+                    dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
+                  />
+                )
+              ) : rawMode === 'rendered' && richContent.imageSrc ? (
+                <div className="variable-modal-image-wrap">
+                  <img
+                    src={richContent.imageSrc}
+                    alt={active.name}
+                    className="variable-modal-image"
+                  />
+                </div>
+              ) : (
+                <pre className={`variable-modal-raw-pre${wrapRaw ? ' is-wrapped' : ''}`}>
+                  {richContent.text}
+                </pre>
+              )}
+            </div>
+          )}
+        </div>
+
+        {showFooter && page && (
+          <footer className="inspector-footer-pager variable-modal-footer">
+            <div className="variable-pager-inner">
+              <span className="variable-pager-range">{pageRangeLabel(page)}</span>
+              <div className="variable-pager-nav">
+                <select
+                  className="variable-pager-size"
+                  aria-label="Modal page size"
+                  value={pageSize}
+                  disabled={loading}
+                  onChange={e => goToPage(0, Number(e.target.value))}
+                >
+                  {MODAL_PAGE_SIZES.map(size => (
+                    <option key={size} value={size}>
+                      {size}/page
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="button"
                   className="variable-pager-btn"
-                  disabled={pageNum >= totalPages || loading}
-                  aria-label={`Last page of ${active.name}`}
-                  onClick={() => goToPage((totalPages - 1) * page.pageSize)}
+                  disabled={page.start <= 0 || loading}
+                  aria-label={`First page of ${active.name}`}
+                  onClick={() => goToPage(0)}
                 >
-                  »
+                  «
                 </button>
-              )}
+                <button
+                  type="button"
+                  className="variable-pager-btn"
+                  disabled={page.start <= 0 || loading}
+                  aria-label={`Previous page of ${active.name}`}
+                  onClick={() => goToPage(Math.max(0, page.start - page.pageSize))}
+                >
+                  ‹
+                </button>
+                <span className="variable-pager-index">
+                  {totalPages !== null ? `${pageNum}/${totalPages}` : `${pageNum}`}
+                </span>
+                <button
+                  type="button"
+                  className="variable-pager-btn"
+                  disabled={!page.hasMore || loading}
+                  aria-label={`Next page of ${active.name}`}
+                  onClick={() => goToPage(page.start + page.pageSize)}
+                >
+                  ›
+                </button>
+                {totalPages !== null && (
+                  <button
+                    type="button"
+                    className="variable-pager-btn"
+                    disabled={pageNum >= totalPages || loading}
+                    aria-label={`Last page of ${active.name}`}
+                    onClick={() => goToPage((totalPages - 1) * page.pageSize)}
+                  >
+                    »
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        </footer>
-      )}
-    </div>
+          </footer>
+        )}
+      </div>
+    </>
   );
 }

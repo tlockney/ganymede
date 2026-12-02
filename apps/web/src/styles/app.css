@@ -5008,6 +5008,44 @@ button {
 
 /* ---------- Expanded variable modal (#1105) ---------- */
 
+/* A dialog over a dimmed notebook, not a full-window page (#1134). Phones keep the
+   full-window layout. The backdrop is the dialog's sibling, just under it. */
+.variable-modal-backdrop {
+  display: none;
+}
+
+.variable-modal-crumb-range {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 601px) {
+  .variable-modal-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 95;
+    background: rgba(0, 0, 0, 0.28);
+    animation: fade 0.2s ease-out;
+  }
+
+  .expanded-view.variable-modal {
+    inset: max(24px, var(--safe-top)) max(24px, var(--safe-right)) max(24px, var(--safe-bottom))
+      max(24px, var(--safe-left));
+    max-width: 1100px;
+    max-height: 860px;
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--separator);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sheet);
+  }
+
+  .variable-modal .expanded-header {
+    padding-top: 10px;
+  }
+}
+
 .variable-modal-heading {
   display: flex;
   align-items: center;

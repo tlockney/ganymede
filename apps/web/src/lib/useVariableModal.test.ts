@@ -1094,4 +1094,206 @@ describe('useVariableModal (#1105)', () => {
     expect(pureDfHook.result.current.active.collectionKind).toBe('object');
     pureDfHook.unmount();
   });
+
+  // A 260-item array of objects; each object has one `id` field.
+  function rowsKernel() {
+    return debugKernel({
+      evaluate: (args: Record<string, unknown>) =>
+        args.expression === 'rows'
+          ? {
+              result: 'Array(260)',
+              type: 'Array',
+              variablesReference: 700,
+              indexedVariables: 260,
+              collectionKind: 'array',
+            }
+          : {
+              result: 'Object',
+              type: 'Object',
+              variablesReference: 900,
+              namedVariables: 1,
+              collectionKind: 'object',
+            },
+      variables: (args: Record<string, unknown>) => {
+        if (Number(args.variablesReference) >= 800) {
+          return {
+            variables: [{ name: 'id', value: '"x"', type: 'string', variablesReference: 0 }],
+            total: 1,
+          };
+        }
+        const start = Number(args.start ?? 0);
+        const count = Number(args.count ?? 100);
+        return {
+          variables: Array.from({ length: Math.min(count, Math.max(0, 260 - start)) }, (_, i) => ({
+            name: String(start + i),
+            value: '{…}',
+            type: 'Object',
+            variablesReference: 800 + start + i,
+            namedVariables: 1,
+            collectionKind: 'object',
+            entryKind: 'index',
+            evaluateName: `rows[${start + i}]`,
+          })),
+          total: 260,
+        };
+      },
+    });
+  }
+
+  const rowsVar: Variable = {
+    name: 'rows',
+    value: 'Array(260)',
+    type: 'Array',
+    variablesReference: 70,
+    indexedVariables: 260,
+    collectionKind: 'array',
+    evaluateName: 'rows',
+  };
+
+  async function openRowsAtPage(start: number, size: number) {
+    const kernel = rowsKernel();
+    const hook = renderHook(
+      ({ variable }: { variable: Variable }) =>
+        useVariableModal({
+          kernel,
+          capabilities: fullCaps,
+          initialVariable: variable,
+          rootPath: [variable.name],
+        }),
+      { initialProps: { variable: rowsVar } },
+    );
+    await waitFor(() => expect(hook.result.current.items).toHaveLength(100));
+    act(() => hook.result.current.goToPage(0, size));
+    await waitFor(() => expect(hook.result.current.page?.pageSize).toBe(size));
+    act(() => hook.result.current.goToPage(start));
+    await waitFor(() => expect(hook.result.current.items[0]?.name).toBe(String(start)));
+    return hook;
+  }
+
+  it('returns to the page, page size, filter, sort, view and scroll a breadcrumb was left at (#1135)', async () => {
+    const { result } = await openRowsAtPage(150, 50);
+    act(() => result.current.setView('tree'));
+    expect(result.current.levelStates).toEqual([]);
+
+    act(() => result.current.drillInto(result.current.items[3]!, 420));
+    await waitFor(() => expect(result.current.trail.map(t => t.name)).toEqual(['rows', '153']));
+    await waitFor(() => expect(result.current.items[0]?.name).toBe('id'));
+    expect(result.current.levelStates).toEqual([
+      {
+        start: 150,
+        pageSize: 50,
+        end: 200,
+        filter: '',
+        sortBy: 'natural',
+        sortDir: 'asc',
+        view: 'tree',
+        scrollTop: 420,
+        anchor: '153',
+        branchesOpen: false,
+      },
+    ]);
+    expect(result.current.pendingScroll).toBeNull();
+
+    // A different page size at the child level doesn't leak back to the parent.
+    act(() => result.current.goToPage(0, 250));
+    await waitFor(() => expect(result.current.pageSize).toBe(250));
+
+    act(() => result.current.jumpToBreadcrumb(0));
+    await waitFor(() => expect(result.current.trail.map(t => t.name)).toEqual(['rows']));
+    await waitFor(() => expect(result.current.items[0]?.name).toBe('150'));
+    expect(result.current.page?.start).toBe(150);
+    expect(result.current.pageSize).toBe(50);
+    expect(result.current.page?.pageSize).toBe(50);
+    expect(result.current.view).toBe('tree');
+    expect(result.current.levelStates).toEqual([]);
+    expect(result.current.pendingScroll).toEqual({ top: 420, anchor: null });
+    act(() => result.current.consumePendingScroll());
+    expect(result.current.pendingScroll).toBeNull();
+
+    // Filter and sort come back too.
+    act(() => result.current.setSort('key', 'desc'));
+    act(() => result.current.setFilter('1'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => result.current.drillInto(result.current.items[0]!));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    expect(result.current.filter).toBe('');
+    expect(result.current.sortBy).toBe('natural');
+    act(() => result.current.jumpToBreadcrumb(0));
+    await waitFor(() => expect(result.current.trail).toHaveLength(1));
+    expect(result.current.filter).toBe('1');
+    expect(result.current.sortBy).toBe('key');
+    expect(result.current.sortDir).toBe('desc');
+    // No scroll to restore when the list was at the top.
+    expect(result.current.pendingScroll).toBeNull();
+  });
+
+  it('anchors on the drilled row instead of the offset when Tree branches were open (#1135)', async () => {
+    const { result } = await openRowsAtPage(100, 100);
+    act(() => result.current.setView('tree'));
+    await act(() => result.current.toggleTreeNode(result.current.items[2]!));
+    await waitFor(() => expect(result.current.items[2]?.children).toHaveLength(1));
+    const nested = result.current.items[5]!;
+    act(() => result.current.drillInto(nested, 900));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    expect(result.current.levelStates[0]).toMatchObject({ anchor: '105', branchesOpen: true });
+    act(() => result.current.jumpToBreadcrumb(0));
+    await waitFor(() => expect(result.current.trail).toHaveLength(1));
+    expect(result.current.pendingScroll).toEqual({ top: 0, anchor: '105' });
+
+    // Switching to Table keeps the open branch, but Table shows no nested rows, so the
+    // saved offset is exact there and is used instead of the anchor.
+    act(() => result.current.setView('table'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(() => result.current.toggleTreeNode(result.current.items[2]!));
+    act(() => result.current.setView('table'));
+    act(() => result.current.drillInto(result.current.items[5]!, 640));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    expect(result.current.levelStates[0]).toMatchObject({ view: 'table', branchesOpen: false });
+    act(() => result.current.jumpToBreadcrumb(0));
+    expect(result.current.pendingScroll).toEqual({ top: 640, anchor: null });
+  });
+
+  it('drops a pending scroll when the person pages, filters, sorts, refreshes or opens another variable (#1135)', async () => {
+    const hook = await openRowsAtPage(100, 100);
+    const { result } = hook;
+    const leaveAndComeBack = async () => {
+      act(() => result.current.drillInto(result.current.items[0]!, 300));
+      await waitFor(() => expect(result.current.trail).toHaveLength(2));
+      act(() => result.current.jumpToBreadcrumb(0));
+      expect(result.current.pendingScroll).toEqual({ top: 300, anchor: null });
+    };
+
+    await leaveAndComeBack();
+    act(() => result.current.goToPage(200));
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await leaveAndComeBack();
+    act(() => result.current.setFilter('2'));
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await leaveAndComeBack();
+    act(() => result.current.setSort('key', 'desc'));
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await leaveAndComeBack();
+    await act(() => result.current.refresh());
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    // Opening another variable drops a pending scroll...
+    await leaveAndComeBack();
+    hook.rerender({ variable: { ...rowsVar } });
+    expect(result.current.pendingScroll).toBeNull();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    // ...and the saved levels.
+    act(() => result.current.drillInto(result.current.items[0]!, 300));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    expect(result.current.levelStates).toHaveLength(1);
+    hook.rerender({ variable: { ...rowsVar } });
+    expect(result.current.levelStates).toEqual([]);
+    expect(result.current.trail).toHaveLength(1);
+  });
 });
