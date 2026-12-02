@@ -319,7 +319,8 @@ final class MenuBarTests: XCTestCase {
                 XCTAssertEqual(endpoints, [endpoint])
                 return sample
             },
-            fetchExecutions: { _ in .unsupported }
+            fetchExecutions: { _ in .unsupported },
+            fetchStatus: { _ in nil }
         )
         await controller.refresh(endpoints: [endpoint])
         XCTAssertEqual(controller.kernels, sample)
@@ -358,7 +359,8 @@ final class MenuBarTests: XCTestCase {
             fetchKernels: { endpoints in
                 try await fetcher.fetch(endpoints)
             },
-            fetchExecutions: { _ in .unsupported }
+            fetchExecutions: { _ in .unsupported },
+            fetchStatus: { _ in nil }
         )
 
         await controller.refresh(endpoints: [endpoint])
@@ -447,6 +449,7 @@ final class MenuBarTests: XCTestCase {
                 return []
             },
             fetchExecutions: { _ in .unsupported },
+            fetchStatus: { _ in nil },
             performAction: { request in
                 try recorder.record(request)
             }
@@ -563,7 +566,8 @@ final class MenuBarTests: XCTestCase {
         let controller = MenuBarController(
             service: service,
             fetchKernels: { _ in [] },
-            fetchExecutions: { _ in .unsupported }
+            fetchExecutions: { _ in .unsupported },
+            fetchStatus: { _ in nil }
         )
         await controller.refresh(endpoints: [endpoint])
         XCTAssertNil(controller.executions)
@@ -610,7 +614,8 @@ final class MenuBarTests: XCTestCase {
         let activeController = MenuBarController(
             service: service,
             fetchKernels: { _ in [] },
-            fetchExecutions: { _ in loaded }
+            fetchExecutions: { _ in loaded },
+            fetchStatus: { _ in nil }
         )
         await activeController.refresh(endpoints: [endpoint])
         let shownSnapshot = activeController.snapshot(
@@ -1161,6 +1166,7 @@ final class MenuBarTests: XCTestCase {
                 executionsRequested.record(endpoints)
                 return .unsupported
             },
+            fetchStatus: { _ in nil },
             performAction: { request in
                 try actionRecorder.record(request)
                 otherKernelsBox.current = []
@@ -1395,6 +1401,7 @@ final class MenuBarTests: XCTestCase {
                 executionFetches.record(endpoints)
                 return .loaded([])
             },
+            fetchStatus: { _ in nil },
             performAction: { _ in
                 await actionGate.pauseUntilReleased()
             }
@@ -1458,6 +1465,7 @@ final class MenuBarTests: XCTestCase {
                 return [pk1]
             },
             fetchExecutions: { _ in .unsupported },
+            fetchStatus: { _ in nil },
             performAction: { request in
                 try recordedRequests.record(request)
                 if !pauseAction.current.isEmpty {
@@ -1520,6 +1528,7 @@ final class MenuBarTests: XCTestCase {
                 executionFetches.record(endpoints)
                 return .loaded([])
             },
+            fetchStatus: { _ in nil },
             performAction: { _ in
                 await actionGate.pauseUntilReleased()
             }
@@ -1592,7 +1601,8 @@ final class MenuBarTests: XCTestCase {
                 default: return []
                 }
             },
-            fetchExecutions: { _ in .unsupported }
+            fetchExecutions: { _ in .unsupported },
+            fetchStatus: { _ in nil }
         )
 
         // Initial refresh populates all three other servers with non-empty kernels.
@@ -1623,6 +1633,414 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(controller.otherServers.map(\.server.pid), [2001, 2002, 2003])
         XCTAssertEqual(controller.otherServers.map { $0.kernels.map(\.id) }, [["k1"], ["k2"], ["k3"]])
         XCTAssertFalse(fetched.calls.contains([server3.endpoint]))
+    }
+
+    // MARK: Phase 4b — Live /api/status metadata (tlockney/ganymede#1059)
+
+    func testParseLiveServerStatusHandlesAllModesTailscaleAndRejectsMalformedFields() throws {
+        // Every MCP mode maps cleanly and optional ganymede_version / tailscale parse.
+        let modePairs: [(String, MCPMode)] = [
+            ("off", .off),
+            ("read_only", .readOnly),
+            ("edit_only", .editOnly),
+            ("full", .full),
+        ]
+        for (wireMode, expected) in modePairs {
+            let json = Data("""
+            {
+              "started": "2026-12-01T10:00:00Z",
+              "kernels": 1,
+              "ganymede_version": "0.20.0",
+              "mcp_mode": "\(wireMode)",
+              "tailscale": {"enabled": true, "allow_count": 2, "whois": true}
+            }
+            """.utf8)
+            let parsed = try XCTUnwrap(MenuBarLiveServerStatus.parse(json: json))
+            XCTAssertEqual(parsed.ganymedeVersion, "0.20.0")
+            XCTAssertEqual(parsed.mcpMode, expected)
+            XCTAssertEqual(parsed.tailscale, MenuBarTailscaleSummary(enabled: true, allowCount: 2, whois: true))
+        }
+
+        // Older server `/api/status` omitting Ganymede metadata keys parses with nil optional fields.
+        let older = try XCTUnwrap(MenuBarLiveServerStatus.parse(
+            json: Data("{\"started\":\"2026-12-01T10:00:00Z\",\"kernels\":0}".utf8)
+        ))
+        XCTAssertNil(older.ganymedeVersion)
+        XCTAssertNil(older.mcpMode)
+        XCTAssertNil(older.tailscale)
+
+        // Unknown / non-string `mcp_mode` and empty `ganymede_version` become nil.
+        let unknownMode = try XCTUnwrap(MenuBarLiveServerStatus.parse(
+            json: Data("{\"ganymede_version\":\"\",\"mcp_mode\":\"admin\"}".utf8)
+        ))
+        XCTAssertNil(unknownMode.ganymedeVersion)
+        XCTAssertNil(unknownMode.mcpMode)
+
+        // Strict type validation on `tailscale`: wrong types or negative `allow_count`
+        // reject only `tailscale` (falling back safely) while preserving valid `mcp_mode`.
+        let malformedTailscalePayloads = [
+            "{\"mcp_mode\":\"full\",\"tailscale\":{\"enabled\":1,\"allow_count\":2,\"whois\":true}}",
+            "{\"mcp_mode\":\"full\",\"tailscale\":{\"enabled\":true,\"allow_count\":true,\"whois\":true}}",
+            "{\"mcp_mode\":\"full\",\"tailscale\":{\"enabled\":true,\"allow_count\":-1,\"whois\":true}}",
+            "{\"mcp_mode\":\"full\",\"tailscale\":{\"enabled\":true,\"allow_count\":1.5,\"whois\":true}}",
+            "{\"mcp_mode\":\"full\",\"tailscale\":{\"enabled\":true,\"allow_count\":2,\"whois\":1}}",
+            "{\"mcp_mode\":\"full\",\"tailscale\":{\"enabled\":true,\"allow_count\":2}}",
+            "{\"mcp_mode\":\"full\",\"tailscale\":\"yes\"}",
+        ]
+        for raw in malformedTailscalePayloads {
+            let parsed = try XCTUnwrap(MenuBarLiveServerStatus.parse(json: Data(raw.utf8)))
+            XCTAssertEqual(parsed.mcpMode, .full)
+            XCTAssertNil(parsed.tailscale, "expected malformed tailscale to be rejected: \(raw)")
+        }
+
+        // Non-object / invalid JSON returns nil.
+        XCTAssertNil(MenuBarLiveServerStatus.parse(json: Data("[]".utf8)))
+        XCTAssertNil(MenuBarLiveServerStatus.parse(json: Data("not-json".utf8)))
+    }
+
+    func testLoadServerStatusFetchesEndpointAndFallsThroughErrors() async throws {
+        let ep1 = ServerEndpoint(base: URL(string: "http://127.0.0.1:42001/")!, token: "tok1")
+        let ep2 = ServerEndpoint(base: URL(string: "http://127.0.0.1:42002/")!, token: "tok2")
+
+        // First endpoint fails (500) -> falls through to second endpoint and parses cleanly.
+        let requests = ActionRecorder()
+        let result = await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+            try requests.record(req)
+            if req.url?.port == 42001 {
+                return (Data("{\"message\":\"err\"}".utf8), 500)
+            }
+            return (Data("{\"mcp_mode\":\"read_only\",\"tailscale\":{\"enabled\":false,\"allow_count\":0,\"whois\":false}}".utf8), 200)
+        }
+        XCTAssertEqual(requests.requests.count, 2)
+        XCTAssertEqual(requests.requests[0].httpMethod, "GET")
+        XCTAssertEqual(requests.requests[0].url?.path, "/api/status")
+        XCTAssertEqual(requests.requests[0].value(forHTTPHeaderField: "Authorization"), "token tok1")
+        XCTAssertEqual(requests.requests[1].value(forHTTPHeaderField: "Authorization"), "token tok2")
+        XCTAssertEqual(
+            result,
+            MenuBarLiveServerStatus(
+                ganymedeVersion: nil,
+                mcpMode: .readOnly,
+                tailscale: MenuBarTailscaleSummary(enabled: false, allowCount: 0, whois: false)
+            )
+        )
+
+        // First endpoint throws a transport error -> falls through to second endpoint and succeeds.
+        let throwFallthrough = ActionRecorder()
+        let recovered = await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+            try throwFallthrough.record(req)
+            if req.url?.port == 42001 {
+                throw FakeError(message: "connection refused")
+            }
+            return (Data("{\"mcp_mode\":\"full\"}".utf8), 200)
+        }
+        XCTAssertEqual(throwFallthrough.requests.count, 2)
+        XCTAssertEqual(recovered?.mcpMode, .full)
+
+        // Transport failure on every endpoint or invalid JSON returns nil cleanly without throwing.
+        let transportFailed = await MenuBarController.loadServerStatus(from: [ep1]) { _ in
+            throw FakeError(message: "connection refused")
+        }
+        XCTAssertNil(transportFailed)
+
+        let badJSON = await MenuBarController.loadServerStatus(from: [ep1]) { _ in
+            (Data("not-json".utf8), 200)
+        }
+        XCTAssertNil(badJSON)
+
+        // Cancellation stops immediately without touching remaining endpoints:
+        // (a) pre-cancelled task makes zero transport calls.
+        let preCancelled = ActionRecorder()
+        let preCancelTask = Task<MenuBarLiveServerStatus?, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+                try preCancelled.record(req)
+                return (Data("{\"mcp_mode\":\"full\"}".utf8), 200)
+            }
+        }
+        let preCancelResult = await preCancelTask.value
+        XCTAssertNil(preCancelResult)
+        XCTAssertEqual(preCancelled.requests.count, 0)
+
+        // (b) `CancellationError` thrown by ep1 stops without querying ep2.
+        let cancelErrRequests = ActionRecorder()
+        let cancelErrResult = await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+            try cancelErrRequests.record(req)
+            throw CancellationError()
+        }
+        XCTAssertNil(cancelErrResult)
+        XCTAssertEqual(cancelErrRequests.requests.count, 1)
+
+        // (c) cancellation during ep1 returning 200 discards result and stops before ep2.
+        let cancelDuringSuccess = ActionRecorder()
+        let gateSuccess = CancelGate()
+        gateSuccess.arm(.returnEmptyOnCancel)
+        let cancelSuccessTask = Task<MenuBarLiveServerStatus?, Never> {
+            await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+                try cancelDuringSuccess.record(req)
+                await gateSuccess.waitForCancel()
+                return (Data("{\"mcp_mode\":\"full\"}".utf8), 200)
+            }
+        }
+        await gateSuccess.waitUntilEntered()
+        cancelSuccessTask.cancel()
+        let cancelSuccessResult = await cancelSuccessTask.value
+        XCTAssertNil(cancelSuccessResult)
+        XCTAssertEqual(cancelDuringSuccess.requests.count, 1)
+
+        // (d) cancellation during ep1 throwing a non-CancellationError stops before ep2.
+        let cancelDuringError = ActionRecorder()
+        let gateError = CancelGate()
+        gateError.arm(.throwOnCancel)
+        let cancelErrorTask = Task<MenuBarLiveServerStatus?, Never> {
+            await MenuBarController.loadServerStatus(from: [ep1, ep2]) { req in
+                try cancelDuringError.record(req)
+                await gateError.waitForCancel()
+                throw FakeError(message: "cancelled io")
+            }
+        }
+        await gateError.waitUntilEntered()
+        cancelErrorTask.cancel()
+        let cancelErrorResult = await cancelErrorTask.value
+        XCTAssertNil(cancelErrorResult)
+        XCTAssertEqual(cancelDuringError.requests.count, 1)
+    }
+
+    func testSnapshotPrefersLiveServerStatusWhenBackgroundRunningAndFallsBackCleanly() {
+        // Live MCP + Tailnet override fallback values when background server is running.
+        let liveFull = MenuBarLiveServerStatus(
+            ganymedeVersion: "0.20.0",
+            mcpMode: .full,
+            tailscale: MenuBarTailscaleSummary(enabled: true, allowCount: 2, whois: true)
+        )
+        let running = MenuBarSnapshot.make(
+            backgroundStatus: .enabled,
+            backgroundRunning: true,
+            embeddedRunning: false,
+            embeddedError: nil,
+            mcpMode: .off,
+            tailnetShare: false,
+            tailnetURL: nil,
+            tailnetError: nil,
+            kernels: [],
+            liveServerStatus: liveFull
+        )
+        XCTAssertEqual(running.mcpMode, .full)
+        XCTAssertEqual(running.mcpLine, "MCP: Edit and run")
+        XCTAssertEqual(running.tailnet, .backgroundShared(allowCount: 2, whois: true))
+        XCTAssertEqual(running.tailnetLine, "Tailnet: Shared (2 logins)")
+
+        // Live MCP "off" overrides configured fallback ".full"; live tailscale disabled -> .off.
+        let liveOff = MenuBarLiveServerStatus(
+            ganymedeVersion: "0.20.0",
+            mcpMode: .off,
+            tailscale: MenuBarTailscaleSummary(enabled: false, allowCount: 0, whois: false)
+        )
+        let runningOff = MenuBarSnapshot.make(
+            backgroundStatus: .enabled,
+            backgroundRunning: true,
+            embeddedRunning: false,
+            embeddedError: nil,
+            mcpMode: .full,
+            tailnetShare: true,
+            tailnetURL: nil,
+            tailnetError: nil,
+            kernels: [],
+            liveServerStatus: liveOff
+        )
+        XCTAssertEqual(runningOff.mcpMode, .off)
+        XCTAssertEqual(runningOff.tailnet, .off)
+        XCTAssertEqual(runningOff.tailnetLine, "Tailnet: Off")
+
+        // Tailnet formatting matrix: singular/plural, 0 logins, with/without whois.
+        let formatCases: [(Int, Bool, String)] = [
+            (0, true, "Tailnet: Shared"),
+            (0, false, "Tailnet: Shared (headers only)"),
+            (1, true, "Tailnet: Shared (1 login)"),
+            (1, false, "Tailnet: Shared (1 login, headers only)"),
+            (3, true, "Tailnet: Shared (3 logins)"),
+            (3, false, "Tailnet: Shared (3 logins, headers only)"),
+        ]
+        for (count, whois, expectedLine) in formatCases {
+            let snap = MenuBarSnapshot.make(
+                backgroundStatus: .enabled,
+                backgroundRunning: true,
+                embeddedRunning: false,
+                embeddedError: nil,
+                mcpMode: .off,
+                tailnetShare: false,
+                tailnetURL: nil,
+                tailnetError: nil,
+                kernels: [],
+                liveServerStatus: MenuBarLiveServerStatus(
+                    ganymedeVersion: nil,
+                    mcpMode: nil,
+                    tailscale: MenuBarTailscaleSummary(enabled: true, allowCount: count, whois: whois)
+                )
+            )
+            XCTAssertEqual(snap.tailnetLine, expectedLine)
+        }
+
+        // Older server returning empty live metadata falls back to configured MCP and .backgroundManaged.
+        let olderFallback = MenuBarSnapshot.make(
+            backgroundStatus: .enabled,
+            backgroundRunning: true,
+            embeddedRunning: false,
+            embeddedError: nil,
+            mcpMode: .editOnly,
+            tailnetShare: false,
+            tailnetURL: nil,
+            tailnetError: nil,
+            kernels: [],
+            liveServerStatus: MenuBarLiveServerStatus(ganymedeVersion: nil, mcpMode: nil, tailscale: nil)
+        )
+        XCTAssertEqual(olderFallback.mcpMode, .editOnly)
+        XCTAssertEqual(olderFallback.tailnet, .backgroundManaged)
+        XCTAssertEqual(olderFallback.tailnetLine, "Tailnet: Background server (ganymede.toml)")
+
+        // When background server is NOT running, stale liveServerStatus is ignored.
+        let notRunning = MenuBarSnapshot.make(
+            backgroundStatus: .enabled,
+            backgroundRunning: false,
+            embeddedRunning: false,
+            embeddedError: nil,
+            mcpMode: .readOnly,
+            tailnetShare: false,
+            tailnetURL: nil,
+            tailnetError: nil,
+            kernels: [],
+            liveServerStatus: liveFull
+        )
+        XCTAssertEqual(notRunning.mcpMode, .readOnly)
+        XCTAssertEqual(notRunning.tailnet, .backgroundManaged)
+
+        // Embedded mode (background not registered) ignores liveServerStatus for BOTH
+        // mcpMode and tailscale — even if a stale `backgroundRunning == true` is passed.
+        let embedded = MenuBarSnapshot.make(
+            backgroundStatus: .notRegistered,
+            backgroundRunning: true,
+            embeddedRunning: true,
+            embeddedError: nil,
+            mcpMode: .readOnly,
+            tailnetShare: true,
+            tailnetURL: URL(string: "https://mac.tail1234.ts.net"),
+            tailnetError: nil,
+            kernels: [],
+            liveServerStatus: liveFull
+        )
+        XCTAssertEqual(embedded.serverMode, .embeddedRunning)
+        XCTAssertEqual(embedded.mcpMode, .readOnly)
+        XCTAssertEqual(embedded.tailnet, .shared("mac.tail1234.ts.net"))
+    }
+
+    @MainActor
+    func testControllerRefreshTracksPrimaryServerStatusClearsWhenStoppedAndRespectsCancellation() async {
+        final class StatusBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var value: MenuBarLiveServerStatus?
+            func set(_ v: MenuBarLiveServerStatus?) { lock.withLock { value = v } }
+            func get() -> MenuBarLiveServerStatus? { lock.withLock { value } }
+        }
+
+        let service = FakeService()
+        service.status = .enabled
+        let primary = MenuBarDiscoveredServer(
+            pid: 5100,
+            url: URL(string: "http://127.0.0.1:42100/")!,
+            token: "bg-tok",
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true),
+            version: "0.20.0",
+            role: "background",
+            kind: .primaryBackground,
+            isVerifiedBundled: true,
+            isVersionMismatched: false,
+            openHTMLURL: nil
+        )
+        let liveStatus = MenuBarLiveServerStatus(
+            ganymedeVersion: "0.20.0",
+            mcpMode: .readOnly,
+            tailscale: MenuBarTailscaleSummary(enabled: true, allowCount: 1, whois: true)
+        )
+        let box = StatusBox()
+        box.set(liveStatus)
+        let statusGate = CancelGate()
+        let execGate = CancelGate()
+        let statusRequests = EndpointRecorder()
+
+        let controller = MenuBarController(
+            service: service,
+            fetchKernels: { _ in [] },
+            fetchExecutions: { _ in
+                if execGate.mode != .disabled {
+                    await execGate.waitForCancel()
+                    throw CancellationError()
+                }
+                return .unsupported
+            },
+            fetchStatus: { endpoints in
+                statusRequests.record(endpoints)
+                if statusGate.mode != .disabled {
+                    await statusGate.waitForCancel()
+                    return nil
+                }
+                return box.get()
+            }
+        )
+
+        // 1. Primary server discovered -> fetches /api/status and flows live status into snapshot.
+        let discovery = MenuBarDiscoveryResult(primaryBackground: primary, otherServers: [])
+        await controller.refresh(discovery: discovery)
+        XCTAssertEqual(statusRequests.calls, [[primary.endpoint]])
+        XCTAssertEqual(controller.primaryServerStatus, liveStatus)
+        let snap = controller.snapshot(
+            backgroundRunning: true,
+            embeddedRunning: false,
+            embeddedError: nil,
+            mcpMode: .off,
+            tailnetShare: false,
+            tailnetURL: nil,
+            tailnetError: nil
+        )
+        XCTAssertEqual(snap.mcpMode, .readOnly)
+        XCTAssertEqual(snap.tailnet, .backgroundShared(allowCount: 1, whois: true))
+
+        // 2a. Cancelled refresh during fetchExecutions skips fetchStatus altogether and preserves primaryServerStatus.
+        statusRequests.reset()
+        execGate.arm(.throwOnCancel)
+        let cancelExecTask = Task { await controller.refresh(discovery: discovery) }
+        await execGate.waitUntilEntered()
+        cancelExecTask.cancel()
+        await cancelExecTask.value
+        XCTAssertTrue(statusRequests.calls.isEmpty)
+        XCTAssertEqual(controller.primaryServerStatus, liveStatus)
+        execGate.arm(.disabled)
+
+        // 2b. Cancelled refresh while fetchStatus is suspended must NOT clobber primaryServerStatus.
+        statusGate.arm(.returnEmptyOnCancel)
+        let cancelTask = Task { await controller.refresh(discovery: discovery) }
+        await statusGate.waitUntilEntered()
+        cancelTask.cancel()
+        await cancelTask.value
+        XCTAssertEqual(controller.primaryServerStatus, liveStatus)
+        statusGate.arm(.disabled)
+
+        // 3. Subsequent non-cancelled refresh where fetchStatus returns nil clears live status.
+        box.set(nil)
+        await controller.refresh(discovery: discovery)
+        XCTAssertNil(controller.primaryServerStatus)
+
+        // 4. Re-populate then stop primary server (discovery.primaryBackground == nil) -> clears status.
+        box.set(liveStatus)
+        await controller.refresh(discovery: discovery)
+        XCTAssertEqual(controller.primaryServerStatus, liveStatus)
+        await controller.refresh(discovery: MenuBarDiscoveryResult())
+        XCTAssertNil(controller.primaryServerStatus)
+
+        // 5. Empty endpoints direct refresh clears primaryServerStatus too.
+        await controller.refresh(endpoints: [primary.endpoint])
+        XCTAssertEqual(controller.primaryServerStatus, liveStatus)
+        await controller.refresh(endpoints: [])
+        XCTAssertNil(controller.primaryServerStatus)
     }
 
     private final class CancelGate: @unchecked Sendable {

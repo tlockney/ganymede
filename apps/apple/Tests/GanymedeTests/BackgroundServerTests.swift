@@ -464,6 +464,8 @@ final class BackgroundServerTests: XCTestCase {
                 "--path-from-login-shell",
                 "--log-file",
                 "~/Library/Logs/Ganymede/server.log",
+                "--role",
+                "background",
             ]
         )
         XCTAssertEqual(plist["RunAtLoad"] as? Bool, true)

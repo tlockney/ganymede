@@ -434,6 +434,67 @@ enum MenuBarExecutionsResult: Equatable, Sendable {
     case loaded([MenuBarExecution])
 }
 
+/// Non-secret `[tailscale]` summary reported by `GET /api/status`
+/// (tlockney/ganymede#1059). Never carries logins or credentials.
+struct MenuBarTailscaleSummary: Equatable, Sendable {
+    var enabled: Bool
+    var allowCount: Int
+    var whois: Bool
+}
+
+/// Optional live server metadata parsed from `GET /api/status`
+/// (tlockney/ganymede#1059). Older servers omit these keys, in which case the
+/// fields remain `nil` and callers fall back to `ganymede.toml` / LaunchAgent
+/// defaults. Never reads or stores tokens or login identities.
+struct MenuBarLiveServerStatus: Equatable, Sendable {
+    var ganymedeVersion: String?
+    var mcpMode: MCPMode?
+    var tailscale: MenuBarTailscaleSummary?
+
+    static func parse(json data: Data) -> MenuBarLiveServerStatus? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        let ganymedeVersion = (object["ganymede_version"] as? String).flatMap {
+            $0.isEmpty ? nil : $0
+        }
+
+        let mcpMode: MCPMode?
+        if let rawMode = object["mcp_mode"] as? String {
+            switch rawMode {
+            case "off": mcpMode = .off
+            case "read_only": mcpMode = .readOnly
+            case "edit_only": mcpMode = .editOnly
+            case "full": mcpMode = .full
+            default: mcpMode = nil
+            }
+        } else {
+            mcpMode = nil
+        }
+
+        let tailscale: MenuBarTailscaleSummary?
+        if let rawTailscale = object["tailscale"] as? [String: Any],
+           let enabled = ThisMacVerifier.strictBool(rawTailscale["enabled"]),
+           let allowCount = ThisMacVerifier.strictInt(rawTailscale["allow_count"]),
+           allowCount >= 0,
+           let whois = ThisMacVerifier.strictBool(rawTailscale["whois"])
+        {
+            tailscale = MenuBarTailscaleSummary(
+                enabled: enabled, allowCount: allowCount, whois: whois
+            )
+        } else {
+            tailscale = nil
+        }
+
+        return MenuBarLiveServerStatus(
+            ganymedeVersion: ganymedeVersion,
+            mcpMode: mcpMode,
+            tailscale: tailscale
+        )
+    }
+}
+
 /// Pure view-model snapshot for the Mac menu bar menu (#924, #953, #1091):
 /// server mode, icon badge state, MCP and Tailnet status, running kernels,
 /// other discovered local Ganymede servers, action errors, and recent
@@ -452,6 +513,7 @@ struct MenuBarSnapshot: Equatable, Sendable {
         case off
         case starting
         case shared(String)
+        case backgroundShared(allowCount: Int, whois: Bool)
         case backgroundManaged
         case error(String)
     }
@@ -468,7 +530,10 @@ struct MenuBarSnapshot: Equatable, Sendable {
     /// Other live local Ganymede servers discovered beside the primary server (#1091).
     var otherServers: [MenuBarServerInstance] = []
 
-    /// Builds a snapshot from raw app and LaunchAgent states.
+    /// Builds a snapshot from raw app and LaunchAgent states. When
+    /// `backgroundRunning` is true and `liveServerStatus` includes live
+    /// `/api/status` metadata (tlockney/ganymede#1059), live `mcp_mode` and
+    /// `tailscale` summary take precedence over the configured fallbacks.
     static func make(
         backgroundStatus: SMAppService.Status,
         backgroundRunning: Bool,
@@ -483,7 +548,8 @@ struct MenuBarSnapshot: Equatable, Sendable {
         actionError: String? = nil,
         executions: [MenuBarExecution]? = nil,
         executionsError: String? = nil,
-        otherServers: [MenuBarServerInstance] = []
+        otherServers: [MenuBarServerInstance] = [],
+        liveServerStatus: MenuBarLiveServerStatus? = nil
     ) -> MenuBarSnapshot {
         let serverMode: ServerMode
         if backgroundStatus == .enabled {
@@ -498,9 +564,24 @@ struct MenuBarSnapshot: Equatable, Sendable {
             serverMode = .stopped
         }
 
+        let effectiveMCPMode = (serverMode == .backgroundRunning)
+            ? (liveServerStatus?.mcpMode ?? mcpMode)
+            : mcpMode
+
         let tailnet: TailnetStatus
         if BackgroundServer.backgroundOwnsTailnet(backgroundStatus) {
-            tailnet = .backgroundManaged
+            if backgroundRunning, let liveTailscale = liveServerStatus?.tailscale {
+                if liveTailscale.enabled {
+                    tailnet = .backgroundShared(
+                        allowCount: liveTailscale.allowCount,
+                        whois: liveTailscale.whois
+                    )
+                } else {
+                    tailnet = .off
+                }
+            } else {
+                tailnet = .backgroundManaged
+            }
         } else if !tailnetShare {
             tailnet = .off
         } else if let tailnetURL {
@@ -513,7 +594,7 @@ struct MenuBarSnapshot: Equatable, Sendable {
 
         return MenuBarSnapshot(
             serverMode: serverMode,
-            mcpMode: mcpMode,
+            mcpMode: effectiveMCPMode,
             tailnet: tailnet,
             kernels: kernels,
             kernelsError: kernelsError,
@@ -623,15 +704,23 @@ struct MenuBarSnapshot: Equatable, Sendable {
     var tailnetLine: String {
         switch tailnet {
         case .off:
-            "Tailnet: Off"
+            return "Tailnet: Off"
         case .starting:
-            "Tailnet: Sharing…"
+            return "Tailnet: Sharing…"
         case .shared(let host):
-            "Tailnet: Shared (\(host))"
+            return "Tailnet: Shared (\(host))"
+        case .backgroundShared(let allowCount, let whois):
+            if allowCount <= 0 {
+                return whois ? "Tailnet: Shared" : "Tailnet: Shared (headers only)"
+            }
+            let unit = allowCount == 1 ? "login" : "logins"
+            return whois
+                ? "Tailnet: Shared (\(allowCount) \(unit))"
+                : "Tailnet: Shared (\(allowCount) \(unit), headers only)"
         case .backgroundManaged:
-            "Tailnet: Background server (ganymede.toml)"
+            return "Tailnet: Background server (ganymede.toml)"
         case .error(let message):
-            "Tailnet: Error (\(message))"
+            return "Tailnet: Error (\(message))"
         }
     }
 
@@ -801,6 +890,7 @@ final class MenuBarController {
     typealias HTTPTransport = @Sendable (URLRequest) async throws -> (Data, Int)
     typealias SignalPerformer = @Sendable (Int32) throws -> Void
     typealias SocketVerifier = @Sendable (Int32, Int, String) -> Bool
+    typealias StatusFetcher = @Sendable ([ServerEndpoint]) async -> MenuBarLiveServerStatus?
 
     struct HTTPFailure: LocalizedError, Equatable {
         let statusCode: Int
@@ -828,11 +918,13 @@ final class MenuBarController {
     private(set) var executions: [MenuBarExecution]?
     private(set) var executionsError: String?
     private(set) var primaryServer: MenuBarDiscoveredServer?
+    private(set) var primaryServerStatus: MenuBarLiveServerStatus?
     private(set) var otherServers: [MenuBarServerInstance] = []
 
     @ObservationIgnored private let service: any BackgroundServerService
     @ObservationIgnored private let fetchKernels: KernelFetcher
     @ObservationIgnored private let fetchExecutions: ExecutionFetcher
+    @ObservationIgnored private let fetchStatus: StatusFetcher
     @ObservationIgnored private let performAction: ActionPerformer
     @ObservationIgnored private let sendSignal: SignalPerformer
     @ObservationIgnored private let verifyListening: SocketVerifier
@@ -850,6 +942,9 @@ final class MenuBarController {
                 from: endpoints, limit: MenuBarController.defaultExecutionsLimit
             )
         },
+        fetchStatus: @escaping StatusFetcher = { endpoints in
+            await MenuBarController.loadServerStatus(from: endpoints)
+        },
         performAction: @escaping ActionPerformer = { try await MenuBarController.sendAction($0) },
         sendSignal: @escaping SignalPerformer = { try MenuBarController.terminateProcess($0) },
         verifyListening: @escaping SocketVerifier = { pid, port, host in
@@ -860,6 +955,7 @@ final class MenuBarController {
         self.service = service
         self.fetchKernels = fetchKernels
         self.fetchExecutions = fetchExecutions
+        self.fetchStatus = fetchStatus
         self.performAction = performAction
         self.sendSignal = sendSignal
         self.verifyListening = verifyListening
@@ -894,8 +990,8 @@ final class MenuBarController {
         backgroundStatus = service.status
     }
 
-    /// Refreshes LaunchAgent status, running kernels, and recent executions
-    /// from `endpoints`.
+    /// Refreshes LaunchAgent status, running kernels, recent executions, and
+    /// optional live `/api/status` metadata from `endpoints`.
     func refresh(endpoints: [ServerEndpoint]) async {
         backgroundStatus = service.status
         guard !endpoints.isEmpty else {
@@ -903,6 +999,7 @@ final class MenuBarController {
             kernelsError = nil
             executions = nil
             executionsError = nil
+            primaryServerStatus = nil
             return
         }
         do {
@@ -929,6 +1026,11 @@ final class MenuBarController {
                 executionsError = error.localizedDescription
             }
         }
+        guard !Task.isCancelled else { return }
+        let status = await fetchStatus(endpoints)
+        if !Task.isCancelled {
+            primaryServerStatus = status
+        }
     }
 
     /// Refreshes primary background server kernels/executions, each discovered
@@ -949,6 +1051,7 @@ final class MenuBarController {
             kernelsError = nil
             executions = nil
             executionsError = nil
+            primaryServerStatus = nil
         }
 
         var refreshedOthers: [MenuBarServerInstance] = []
@@ -1170,7 +1273,7 @@ final class MenuBarController {
         tailnetError: String?,
         otherServers: [MenuBarServerInstance]? = nil
     ) -> MenuBarSnapshot {
-        MenuBarSnapshot.make(
+        return MenuBarSnapshot.make(
             backgroundStatus: backgroundStatus,
             backgroundRunning: backgroundRunning,
             embeddedRunning: embeddedRunning,
@@ -1184,8 +1287,36 @@ final class MenuBarController {
             actionError: actionError,
             executions: executions,
             executionsError: executionsError,
-            otherServers: otherServers ?? self.otherServers
+            otherServers: otherServers ?? self.otherServers,
+            liveServerStatus: primaryServerStatus
         )
+    }
+
+    /// Queries `GET /api/status` for optional live non-secret server metadata
+    /// (`ganymede_version`, `mcp_mode`, `tailscale`; tlockney/ganymede#1059).
+    /// Returns `nil` cleanly on non-2xx, invalid JSON, or transport failures so
+    /// older servers and transient errors fall back without surfacing an error.
+    nonisolated static func loadServerStatus(
+        from endpoints: [ServerEndpoint],
+        transport: HTTPTransport = { try await MenuBarController.performHTTP($0) }
+    ) async -> MenuBarLiveServerStatus? {
+        for endpoint in endpoints {
+            if Task.isCancelled { return nil }
+            do {
+                let (data, status) = try await transport(endpoint.request("api/status"))
+                if Task.isCancelled { return nil }
+                guard (200..<300).contains(status),
+                      let parsed = MenuBarLiveServerStatus.parse(json: data)
+                else { continue }
+                return parsed
+            } catch is CancellationError {
+                return nil
+            } catch {
+                if Task.isCancelled { return nil }
+                continue
+            }
+        }
+        return nil
     }
 
     /// Queries `/api/sessions`, `/api/kernels`, and optional `/api/kernelspecs`

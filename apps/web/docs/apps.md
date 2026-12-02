@@ -707,14 +707,16 @@ Settings › General › **Keep Ganymede running in the background** registers
 a macOS LaunchAgent (`com.ganymede-server.Ganymede.server`) through
 `SMAppService` that runs the app's bundled `ganymede serve --own-server
 --port 0 --path-from-login-shell --log-file
-~/Library/Logs/Ganymede/server.log` in the background (`RunAtLoad`,
-`KeepAlive`, `ProcessType` `Interactive`). Passing `--own-server` keeps
-`launchd` running its own server instead of attaching to an existing
-session, `--path-from-login-shell` gives background kernels your login
-shell's `PATH`, and `--log-file` writes server logs to
-`~/Library/Logs/Ganymede/server.log` (expanding `~/` with `0700` directory
-and `0600` file permissions). It is off by default, and the section is
-hidden in builds that do not bundle the command line tool.
+~/Library/Logs/Ganymede/server.log --role background` in the background
+(`RunAtLoad`, `KeepAlive`, `ProcessType` `Interactive`). Passing `--own-server`
+keeps `launchd` running its own server instead of attaching to an existing
+session, `--path-from-login-shell` gives background kernels your login shell's
+`PATH`, `--log-file` writes server logs to `~/Library/Logs/Ganymede/server.log`
+(expanding `~/` with `0700` directory and `0600` file permissions), and
+`--role background` stamps `"role": "background"` in `jpserver-<pid>.json` so
+the menu bar helper identifies the managed background server unambiguously. It
+is off by default, and the section is hidden in builds that do not bundle the
+command line tool.
 
 Under the toggle, Settings shows the service status: **Enabled**, **Needs
 approval in System Settings › Login Items** (with an **Open Login Items…**
@@ -742,8 +744,9 @@ continues unchanged when the background server is off.
 
 > [!NOTE]
 > **Unreleased.** Registering the in-app Python (Pyodide, `python`) kernel
-> with the Mac background server is available only from a build of `main`
-> (HEAD); the latest release registers `cdp-browser` alone.
+> with the Mac background server and passing `--role background` from the
+> background server LaunchAgent are available only from a build of `main`
+> (HEAD); the latest release registers `cdp-browser` alone and omits `--role`.
 
 When the background server is enabled and verified as a This Mac server,
 local folders and notebooks under its root open through the background
@@ -795,7 +798,9 @@ servers are active, and a plain outline icon when all servers are stopped.
 - **Background Server** reports status and provides **Start Server**,
   **Restart Server**, **Stop Server** (prompting for confirmation whenever one
   or more kernels are running on it), **Open Login Items…** (when approval is
-  needed), **View Server Log**, and MCP/Tailnet summary lines.
+  needed), **View Server Log**, and live MCP/Tailnet summary lines (read from
+  `GET /api/status` when the running background server reports them, falling
+  back to `ganymede.toml` / LaunchAgent state on older servers).
 - **Running Kernels** lists active non-in-app OS kernels on the primary
   background server (excluding in-app WebView kernels such as `cdp-browser` and
   Pyodide `python`), refreshed automatically and on menu open. Each kernel's

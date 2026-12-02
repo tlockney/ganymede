@@ -18,6 +18,8 @@
 		<string>--path-from-login-shell</string>
 		<string>--log-file</string>
 		<string>~/Library/Logs/Ganymede/server.log</string>
+		<string>--role</string>
+		<string>background</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

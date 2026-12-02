@@ -108,9 +108,11 @@ plutil -lint "$agent" > /dev/null || fail "LaunchAgent plist is not valid"
   fail "LaunchAgent ProgramArguments missing --path-from-login-shell"
 [[ "$(plist "$agent" ProgramArguments:6)" == --log-file && "$(plist "$agent" ProgramArguments:7)" == "~/Library/Logs/Ganymede/server.log" ]] ||
   fail "LaunchAgent ProgramArguments missing --log-file ~/Library/Logs/Ganymede/server.log"
+[[ "$(plist "$agent" ProgramArguments:8)" == --role && "$(plist "$agent" ProgramArguments:9)" == background ]] ||
+  fail "LaunchAgent ProgramArguments missing --role background"
 if [[ -x "$cli" ]]; then
   serve_help=$("$cli" serve --help) || fail "Contents/Helpers/ganymede serve --help fails"
-  for flag in --own-server --port --path-from-login-shell --log-file; do
+  for flag in --own-server --port --path-from-login-shell --log-file --role; do
     grep -q -- "$flag" <<< "$serve_help" ||
       fail "Contents/Helpers/ganymede serve --help does not list LaunchAgent flag $flag"
   done

@@ -738,6 +738,7 @@ final class EmbeddedKernelBridgeTests: XCTestCase {
             service: FakeService(),
             fetchKernels: { _ in [] },
             fetchExecutions: { _ in .unsupported },
+            fetchStatus: { _ in nil },
             performAction: { _ in httpActions.update { $0 += 1 } },
             sendSignal: { _ in signalsSent.update { $0 += 1 } },
             verifyListening: { _, _, _ in true },

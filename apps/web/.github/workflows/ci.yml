@@ -23,7 +23,8 @@ permissions:
 # read it from this file.
 env:
   # A tag downloads the release's XCFramework; a commit builds it.
-  GANYMEDE_REF: v0.19.1
+  # ganymede#1059 (/api/status mcp_mode + tailscale summary, kernel provider flag, serve --role).
+  GANYMEDE_REF: c876760b0661f402d2f61583304666d14e46997f
 
 # A new push to a pull request cancels its older run; runs on main finish.
 concurrency:
