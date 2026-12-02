@@ -778,6 +778,102 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertEqual(controller.activePlace(using: resolve), .thisMac(bgID))
     }
 
+    /// The sidebar's New Notebook / New Notebook Here from a local editor or
+    /// terminal tab, rerouted onto the background server (#1115): the
+    /// clicked folder keeps its subfolder under the server's root, and a
+    /// folder outside that root falls back to the rerouted sidebar root.
+    func testResolveNewNotebookDestinationReroutesSidebarFolderOntoBackgroundServer() {
+        let defaultRoot = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let proj = defaultRoot.appendingPathComponent("proj", isDirectory: true)
+        let bgID = ThisMacServers.backgroundMountID
+        let resolvePlace: (WindowTarget) -> Place = { target in
+            if target.place.machineID == bgID { return .thisMac(bgID) }
+            return target.place
+        }
+        let routeToBackground: (WindowTarget) -> WindowTarget = { target in
+            if case .folder(let url) = target,
+               let rel = NotebookActions.apiPath(for: url, root: defaultRoot),
+               let routed = WindowTarget.machine(bgID, path: rel, isFolder: true) {
+                return routed
+            }
+            return target
+        }
+        func resolve(_ controller: WorkspaceTabController, _ folder: String)
+            -> WorkspaceTabController.NewNotebookDestination {
+            controller.resolveNewNotebookDestination(
+                requestedFolder: folder,
+                defaultRoot: defaultRoot,
+                placeResolver: resolvePlace,
+                startFolder: { _ in nil },
+                routeLocal: routeToBackground
+            )
+        }
+
+        let terminal = WorkspaceTabController(target: .folder(defaultRoot), root: defaultRoot)
+        _ = terminal.addTerminalTab(target: .local(folder: proj), sidebarRoot: proj)
+        // New Notebook on the sidebar root.
+        let atRoot = resolve(terminal, "Users/tester/Notebooks/proj")
+        XCTAssertEqual(atRoot.target, .machineFolder(machine: bgID, path: "/proj"))
+        XCTAssertEqual(atRoot.serverFolder, "proj")
+        // New Notebook Here on a clicked subfolder.
+        let atSub = resolve(terminal, "Users/tester/Notebooks/proj/sub")
+        XCTAssertEqual(atSub.target, .machineFolder(machine: bgID, path: "/proj"))
+        XCTAssertEqual(atSub.serverFolder, "proj/sub")
+        // A clicked folder outside the background server's root.
+        let outside = resolve(terminal, "Users/tester/Elsewhere")
+        XCTAssertEqual(outside.serverFolder, "proj")
+
+        let editor = WorkspaceTabController(target: .folder(defaultRoot), root: defaultRoot)
+        _ = editor.addEditorTab(
+            request: EditorRequest(path: proj.appendingPathComponent("a.md").path),
+            machineName: nil,
+            sidebarRoot: proj
+        )
+        let fromEditor = resolve(editor, "Users/tester/Notebooks/proj/sub/deeper")
+        XCTAssertEqual(fromEditor.target, .machineFolder(machine: bgID, path: "/proj"))
+        XCTAssertEqual(fromEditor.serverFolder, "proj/sub/deeper")
+    }
+
+    /// The tab the sidebar's New Notebook Here and ⌘N open (#1115): a new
+    /// page tab on the background server's folder, whose first command is
+    /// `new-notebook` in the clicked subfolder, relative to that server's root.
+    func testOpenNewNotebookTabRunsNewNotebookInReroutedSubfolder() throws {
+        let defaultRoot = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let proj = defaultRoot.appendingPathComponent("proj", isDirectory: true)
+        let bgID = ThisMacServers.backgroundMountID
+        let controller = WorkspaceTabController(target: .folder(defaultRoot), root: defaultRoot)
+        let terminalID = controller.addTerminalTab(target: .local(folder: proj), sidebarRoot: proj)
+        var askedNames: [Place] = []
+        var askedRoots: [Place] = []
+
+        let id = controller.openNewNotebookTab(
+            requestedFolder: "Users/tester/Notebooks/proj/sub",
+            defaultRoot: defaultRoot,
+            placeResolver: { target in
+                target.place.machineID == bgID ? .thisMac(bgID) : target.place
+            },
+            startFolder: { _ in nil },
+            routeLocal: { target in
+                if case .folder(let url) = target,
+                   let rel = NotebookActions.apiPath(for: url, root: defaultRoot),
+                   let routed = WindowTarget.machine(bgID, path: rel, isFolder: true) {
+                    return routed
+                }
+                return target
+            },
+            machineName: { askedNames.append($0); return "This Mac" },
+            thisMacRoot: { askedRoots.append($0); return defaultRoot.path }
+        )
+
+        XCTAssertNotEqual(id, terminalID)
+        XCTAssertEqual(controller.selectedID, id)
+        let tab = try XCTUnwrap(controller.sessions.first(where: { $0.id == id })?.pageTab)
+        XCTAssertEqual(tab.target, WindowTarget.machineFolder(machine: bgID, path: "/proj"))
+        XCTAssertEqual(tab.page.pendingCommands, [PageCommand.script("new-notebook", arg: "proj/sub")])
+        XCTAssertEqual(askedNames, [.thisMac(bgID)])
+        XCTAssertEqual(askedRoots, [.thisMac(bgID)])
+    }
+
     func testResolveNewNotebookDestinationHandlesRoutingMismatchAndNilFolder() throws {
         let defaultRoot = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
         let proj = defaultRoot.appendingPathComponent("proj", isDirectory: true)

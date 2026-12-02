@@ -162,25 +162,15 @@ struct WorkspaceTabHost: View {
 
     private func openNewNotebookInWindow(serverFolder: String?) -> Bool {
         let model = AppModel.shared
-        let destination = controller.resolveNewNotebookDestination(
+        controller.openNewNotebookTab(
             requestedFolder: serverFolder,
             defaultRoot: model.root,
             placeResolver: { model.place(for: $0) },
             startFolder: { model.startFolder(for: $0) },
-            routeLocal: { model.routeLocalTarget($0) }
+            routeLocal: { model.routeLocalTarget($0) },
+            machineName: { $0.machineID.flatMap(model.machineName(_:)) },
+            thisMacRoot: { model.thisMacRoot(for: $0)?.path }
         )
-        let resolvedPlace = model.place(for: destination.target)
-        let machineName = resolvedPlace.machineID.flatMap(model.machineName(_:))
-        let id = controller.addPageTab(
-            target: destination.target,
-            place: resolvedPlace,
-            machineName: machineName,
-            thisMacRoot: model.thisMacRoot(for: resolvedPlace)?.path,
-            reuseExisting: false
-        )
-        if let page = controller.sessions.first(where: { $0.id == id })?.pageTab?.page {
-            page.run("new-notebook", arg: destination.serverFolder)
-        }
         return true
     }
 
