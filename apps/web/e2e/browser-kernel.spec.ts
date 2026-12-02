@@ -83,3 +83,26 @@ test('switching backends ends the kernels in this page', async ({ page }) => {
   await expect(backendButton).toBeVisible({ timeout: 60_000 });
   await expect.poll(() => page.workers().length).toBeLessThan(kernelWorkers);
 });
+
+// cdp-kernel's browser kernel advertises `variable_inspector` from 0.18.0
+// (#1126), so the Variables view lists what its cells define.
+test('lists the browser kernel variables', async ({ page }) => {
+  await page.goto('/');
+  await useThisBrowser(page);
+  await expect(page.getByRole('button', { name: /This browser/ })).toBeVisible({
+    timeout: 60_000,
+  });
+  await page.getByRole('button', { name: 'New Notebook' }).first().click();
+  await expect(page.locator('.jp-Cell').first()).toBeVisible({ timeout: 60_000 });
+  await waitForReady(page);
+  await page.locator('.jp-Cell .cm-content').first().click();
+  await page.keyboard.type('const moons = ["Io", "Europa", "Ganymede", "Callisto"];\nmoons.length');
+  await page.keyboard.press('Shift+Enter');
+  await expect(outputs(page).filter({ hasText: '4' })).toBeVisible({ timeout: 60_000 });
+
+  await toolbarMenu(page, 'More', 'Show Variables');
+  const view = page.getByRole('complementary', { name: 'Variables' });
+  await expect(view.getByRole('row').filter({ hasText: /^▸?moons/ })).toBeVisible({
+    timeout: 30_000,
+  });
+});

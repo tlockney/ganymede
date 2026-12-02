@@ -25,7 +25,7 @@ on:
         type: boolean
 
 env:
-  CDP_KERNEL_VERSION: '0.17.0'
+  CDP_KERNEL_VERSION: '0.18.0'
 
 concurrency:
   group: ui-tests-${{ github.ref }}-${{ inputs.platform || 'all' }}
