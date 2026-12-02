@@ -390,6 +390,12 @@ a loopback check doesn't exclude a proxy:
   app's optional background server turns it on (with a macOS
   code-signature reservation in signed builds) so the app can register
   its in-app TypeScript kernel over the socket.
+
+  > [!NOTE]
+  > **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` also
+  > registers its in-app Python kernel (`python`, Pyodide) over a second
+  > provider connection (ganymede-ui#292), not in its latest release.
+
 - Unix only. On Windows the server doesn't open the socket; with
   `enabled` set it warns and serves as usual.
 - The socket file is `0600` and lives in the Jupyter runtime dir, which

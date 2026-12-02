@@ -73,10 +73,21 @@ covers problems with the install itself.
   [Ganymede's app](app.md#the-mac-ipad-and-iphone-app).
 - The iPad and iPhone run only cdp-kernel's TypeScript kernel on the
   device; other kernels need a kernel server.
+
+  > [!NOTE]
+  > **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` also
+  > runs Python on the device, as the in-app Pyodide kernel `python`
+  > (ganymede-ui#292), not in the apps' latest release.
+
 - Multi-root named mounts are implemented in the server
   ([Multi-root named mounts](multi-root.md)), but the iPad and iPhone
   sidebar still lists one open folder at a time
   ([ganymede-ui#465](https://github.com/tlockney/ganymede-ui/issues/465)).
+
+  > [!NOTE]
+  > **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` lists
+  > several folders in the iPad and iPhone sidebar (ganymede-ui#465), not
+  > in the apps' latest release.
 
 ## Embedding
 

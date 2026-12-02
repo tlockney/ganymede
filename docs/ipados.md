@@ -22,6 +22,12 @@ the [Roadmap](roadmap.md).
   second web view. That kernel is registered with the app's server
   ([In-app kernel](in-app-kernel.md), #266), which messages it like any
   kernel.
+
+  > [!NOTE]
+  > **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` runs a
+  > Pyodide Python kernel (`python`) in the same web view
+  > (ganymede-ui#292), not in the apps' latest release.
+
 - **Remote kernels.** With a kernel server set, Ganymede in the app sends
   kernels to it through the gateway, as `jupyter_server --gateway-url`
   does, and notebooks stay on the iPad. The kernel server is any Jupyter

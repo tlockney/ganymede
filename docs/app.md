@@ -19,6 +19,11 @@ and where kernels run:
 | [iPad and iPhone app](#the-mac-ipad-and-iphone-app) | The app's Documents, or a folder you pick | cdp-kernel in the app, or a kernel server |
 | [This browser](#with-no-server) | The browser's storage | cdp-kernel or JavaScript, in the page |
 
+> [!NOTE]
+> **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds a
+> Pyodide Python kernel to the Mac, iPad and iPhone, and This browser
+> rows (ganymede-ui#292), not in its latest release.
+
 ## In a browser, from Ganymede
 
 ```sh
@@ -119,6 +124,10 @@ embedded/background server status, MCP and Tailnet status, active kernels
 > discovered local Ganymede servers under **Other Servers**, and offers
 > **Quit Menu Bar**, rather than showing the foreground app's embedded
 > server. Not in its latest release.
+>
+> A build of ganymede-ui's `main` also registers its in-app Python kernel
+> (Pyodide, `python`) over its own provider socket (ganymede-ui#292), not
+> in the apps' latest release.
 
 Settings the Mac app shares with `ganymede serve` — MCP (`mcp_*`),
 Tailnet (`[tailscale] allow`), and host read defaults (`[host] read`,
@@ -150,6 +159,14 @@ outlives a window's reload.
   **Run** pill (switching to a compact section bar in Journal mode); and
   an Outline sheet with **Run all ▾**, progress summary, section status
   dots and `+ Code` / `+ Text` buttons.
+
+> [!NOTE]
+> **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds an
+> in-app Python kernel (Pyodide, `python`) beside the TypeScript one on
+> the Mac, iPad and iPhone (ganymede-ui#292), and on the iPad merges the
+> sidebar's Search and Outline tabs into one Find tab (Files, Find,
+> Running, Recents, Journals) without the pinned outline card
+> (ganymede-ui#1073). Neither is in the apps' latest release.
 
 CSV, TSV, JSON and Parquet files open read-only in a data view across Mac,
 iPad, iPhone and the browser, and **New Notebook from File** plus
@@ -200,6 +217,12 @@ local data-file loading in `jupyter.sql` up to the data view's memory
 caps). The apps don't use it: they run their kernel as a kernel of their
 server. Unsaved edits are also snapshotted locally in IndexedDB so a tab
 or web-view reload can offer recovery if a save failed.
+
+> [!NOTE]
+> **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds
+> JupyterLite's Pyodide Python kernel to the kernels that run in the
+> page, and the apps run two kernels of their own, TypeScript and Python
+> (ganymede-ui#292), not in ganymede-ui's latest release.
 
 A first open in the browser starts on **Try a Notebook** (a sample in this
 browser), **Open a Notebook…** and **Connect to a Server…**, which opens
