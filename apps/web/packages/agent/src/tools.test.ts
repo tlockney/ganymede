@@ -1023,3 +1023,167 @@ describe('notebook_edit proposals, cell-deletion safety, and readOnly gating (#2
     expect(approve).not.toHaveBeenCalled();
   });
 });
+
+describe('notebook_read on large notebooks (#1133)', () => {
+  // Shaped like the journal in the issue: 56 cells, prose between code
+  // cells whose outputs are mostly SVG and HTML, about 230 KB in all.
+  function largeNotebook() {
+    const notebook = YNotebook.create();
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg">${'<rect width="1" height="1"/>'.repeat(150)}</svg>`;
+    for (let i = 0; i < 56; i++) {
+      if (i % 2 === 0) {
+        notebook.insertCell(i, {
+          cell_type: 'markdown',
+          source: `## Step ${i}\n\nmarker-${i} ${'Prose about the analysis. '.repeat(30)}`,
+        });
+      } else {
+        notebook.insertCell(i, {
+          cell_type: 'code',
+          source: `// marker-${i}\nconst rows${i} = load(${i});`,
+          outputs: [
+            {
+              output_type: 'display_data',
+              data: {
+                'image/svg+xml': svg,
+                'text/html': `<table>${'<tr><td>x</td></tr>'.repeat(200)}</table>`,
+              },
+              metadata: {},
+            },
+            ...(i === 1
+              ? [{ output_type: 'stream', name: 'stdout', text: `big-${'y'.repeat(20_000)}\n` }]
+              : []),
+          ],
+        } as never);
+      }
+    }
+    return notebook;
+  }
+
+  it('reads every cell source across pages, with large outputs clipped and rich outputs named', async () => {
+    const notebook = largeNotebook();
+    const raw = JSON.stringify(notebook.toJSON()).length;
+    expect(raw).toBeGreaterThan(200_000);
+
+    const pages: string[] = [];
+    let start: number | undefined = 0;
+    while (start !== undefined && pages.length < 10) {
+      const { results } = await runTools([call('notebook_read', { start })], {
+        notebook: () => notebook,
+        kernel: () => null,
+      });
+      expect(results[0]).toMatchObject({ tool: 'notebook_read', error: false });
+      const page = results[0]!.text;
+      expect(new TextEncoder().encode(page).length).toBeLessThanOrEqual(48 * 1024);
+      pages.push(page);
+      const next = /start: (\d+) to read on/.exec(page);
+      start = next ? Number(next[1]) : undefined;
+    }
+    const all = pages.join('\n');
+    expect(pages[0]).toMatch(/^The notebook has 56 cells/);
+    for (let i = 0; i < 56; i++) expect(all).toContain(`marker-${i}`);
+    // Each cell appears once across the pages.
+    expect(all.match(/--- cell \d+ /g)).toHaveLength(56);
+    // The SVG is named, not inlined; the long stream is clipped in its cell.
+    expect(all).toContain('[image/svg+xml, text/html]');
+    expect(all).not.toContain('<rect');
+    expect(all).toContain('more characters of output]');
+    expect(all).not.toContain('y'.repeat(1001));
+  });
+
+  it('pages a notebook larger than one page and reads on from start', async () => {
+    const notebook = YNotebook.create();
+    for (let i = 0; i < 40; i++) {
+      notebook.insertCell(i, { cell_type: 'markdown', source: `cell-${i} ${'z'.repeat(3000)}` });
+    }
+    const { results } = await runTools(
+      [
+        call('notebook_read', {}),
+        call('notebook_read', { start: 39 }),
+        call('notebook_read', { start: 40 }),
+      ],
+      { notebook: () => notebook, kernel: () => null },
+    );
+    const [first, last, past] = results.map(r => r.text);
+    expect(first).toMatch(/^The notebook has 40 cells; this shows cells 0 to \d+\./);
+    expect(first).toMatch(
+      /\[Not shown: cells \d+ to 39\. Call notebook_read with start: \d+ to read on\.\]$/,
+    );
+    expect(first).toContain('cell-0 ');
+    expect(first).not.toContain('cell-39 ');
+    expect(last).toMatch(/^The notebook has 40 cells; this shows cell 39\./);
+    expect(last).toContain('cell-39 ');
+    expect(last).not.toContain('Not shown');
+    expect(past).toBe('The notebook has 40 cells (cells 0 to 39); there is no cell 40.');
+  });
+
+  it('clips one very long source and still shows the cells after it', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'x\n'.repeat(5000) });
+    notebook.insertCell(1, { cell_type: 'markdown', source: 'after' });
+    const { results } = await runTools([call('notebook_read', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+    });
+    const page = results[0]!.text;
+    expect(page).toMatch(/^The notebook has 2 cells\./);
+    expect(page).toContain('more characters of source]');
+    expect(page).toContain('--- cell 1 (markdown) ---\nafter');
+  });
+
+  it('keeps each page within the line budget and its footer', async () => {
+    const notebook = YNotebook.create();
+    for (let i = 0; i < 30; i++) {
+      notebook.insertCell(i, { cell_type: 'markdown', source: `lines-${i}\n${'a\n'.repeat(900)}` });
+    }
+    const { results } = await runTools([call('notebook_read', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+    });
+    const page = results[0]!.text;
+    expect(page.split('\n').length).toBeLessThanOrEqual(1500);
+    expect(page).toMatch(/Call notebook_read with start: \d+ to read on\.\]$/);
+  });
+
+  it('clips a one-line source over the character cap', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: `const data = "${'q'.repeat(200_000)}";` });
+    notebook.insertCell(1, { cell_type: 'markdown', source: 'after' });
+    const { results } = await runTools([call('notebook_read', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+    });
+    const page = results[0]!.text;
+    expect(page).toContain('more characters of source]');
+    expect(new TextEncoder().encode(page).length).toBeLessThanOrEqual(48 * 1024);
+    expect(page).toContain('--- cell 1 (markdown) ---\nafter');
+  });
+
+  it('clips each output on its own and keeps the last one, where errors are', async () => {
+    const notebook = YNotebook.create();
+    const stream = (text: string) => ({ output_type: 'stream', name: 'stdout', text });
+    notebook.insertCell(0, {
+      cell_type: 'code',
+      source: 'run()',
+      outputs: [
+        stream('progress\n'.repeat(600)),
+        stream(`${'l\n'.repeat(60)}`),
+        stream('two\n'),
+        stream('three\n'),
+        stream('four\n'),
+        { output_type: 'error', ename: 'ValueError', evalue: 'bad column', traceback: [] },
+      ],
+    } as never);
+    const { results } = await runTools([call('notebook_read', {})], {
+      notebook: () => notebook,
+      kernel: () => null,
+    });
+    const page = results[0]!.text;
+    expect(page).toContain('ValueError: bad column');
+    expect(page.match(/more characters of output\]/g)).toHaveLength(2);
+    // The 60-line output is cut at its line cap though it is under the character cap.
+    expect(page).not.toContain('l\n'.repeat(21));
+    expect(page).toContain('two');
+    expect(page).toContain('[... 2 more outputs]');
+    expect(page).not.toContain('three');
+  });
+});

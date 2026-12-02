@@ -279,23 +279,107 @@ function joinSource(value: unknown): string {
   return Array.isArray(value) ? value.join('') : String(value ?? '');
 }
 
-function describeNotebook(notebook: ISharedNotebook): string {
-  if (notebook.cells.length === 0) return 'The notebook has no cells.';
-  return notebook.cells
-    .map((cell, index) => {
-      const head = `--- cell ${index} (${cell.cell_type}) ---`;
-      const outputs =
-        cell.cell_type === 'code'
-          ? (cell.toJSON().outputs as Record<string, unknown>[] | undefined)
-              ?.map(outputText)
-              .filter(Boolean)
-              .join('')
-          : '';
-      return [head, cell.getSource(), outputs ? `[output]\n${outputs}` : '']
-        .filter(Boolean)
-        .join('\n');
-    })
+/** `notebook_read` pages stay under this many UTF-8 bytes and lines, below pi-durable's output limits. */
+export const READ_PAGE_BYTES = 48 * 1024;
+export const READ_PAGE_LINES = 1500;
+/**
+ * One cell's source is shown up to this many characters and lines, each
+ * output up to these, and at most `READ_CELL_OUTPUTS` outputs a cell (the
+ * first ones and the last, where an error usually is). So one cell always
+ * fits in a page: 10,000 UTF-16 units are at most 30 KB of UTF-8, and four
+ * outputs at most 12 KB.
+ */
+export const READ_SOURCE_CHARS = 10_000;
+export const READ_SOURCE_LINES = 1000;
+export const READ_OUTPUT_CHARS = 1000;
+export const READ_OUTPUT_LINES = 20;
+export const READ_CELL_OUTPUTS = 4;
+
+const utf8 = new TextEncoder();
+
+function lineCount(text: string): number {
+  let n = 1;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++;
+  return n;
+}
+
+/** `text` cut to `chars` characters and `lines` lines, with a note on what was left out. */
+function clipText(text: string, chars: number, lines: number, what: string): string {
+  let cut = text.length > chars ? chars : text.length;
+  let seen = 1;
+  for (let i = 0; i < cut; i++) {
+    if (text.charCodeAt(i) === 10 && ++seen > lines) {
+      cut = i;
+      break;
+    }
+  }
+  if (cut >= text.length) return text;
+  // Don't split a surrogate pair.
+  const code = text.charCodeAt(cut - 1);
+  if (cut > 0 && code >= 0xd800 && code <= 0xdbff) cut--;
+  return `${text.slice(0, cut)}\n[... ${text.length - cut} more characters of ${what}]`;
+}
+
+function describeCell(cell: ISharedNotebook['cells'][number], index: number): string {
+  const head = `--- cell ${index} (${cell.cell_type}) ---`;
+  const shown = clipText(cell.getSource(), READ_SOURCE_CHARS, READ_SOURCE_LINES, 'source');
+  const all =
+    cell.cell_type === 'code'
+      ? ((cell.toJSON().outputs as Record<string, unknown>[] | undefined) ?? [])
+          .map(outputText)
+          .filter(Boolean)
+          .map(o => clipText(o.replace(/\n$/, ''), READ_OUTPUT_CHARS, READ_OUTPUT_LINES, 'output'))
+      : [];
+  const kept =
+    all.length > READ_CELL_OUTPUTS
+      ? [
+          ...all.slice(0, READ_CELL_OUTPUTS - 1),
+          `[... ${all.length - READ_CELL_OUTPUTS} more outputs]`,
+          all[all.length - 1]!,
+        ]
+      : all;
+  return [head, shown, kept.length ? `[output]\n${kept.join('\n')}` : '']
+    .filter(Boolean)
     .join('\n');
+}
+
+/**
+ * The notebook from cell `start`, as many whole cells as fit in one page
+ * (at least one), with a first line that says which cells it shows and a
+ * last line that says how to read the rest (#1133).
+ */
+export function describeNotebook(notebook: ISharedNotebook, start = 0): string {
+  const total = notebook.cells.length;
+  if (total === 0) return 'The notebook has no cells.';
+  const has = `The notebook has ${total} cell${total === 1 ? '' : 's'}`;
+  const span = (a: number, b: number) => (a === b ? `cell ${a}` : `cells ${a} to ${b}`);
+  if (start >= total) return `${has} (${span(0, total - 1)}); there is no cell ${start}.`;
+  // Room for the first and last lines.
+  let bytes = 256;
+  let lines = 2;
+  const parts: string[] = [];
+  let end = start;
+  for (; end < total; end++) {
+    const part = describeCell(notebook.cells[end]!, end);
+    const partBytes = utf8.encode(part).length + 1;
+    const partLines = lineCount(part);
+    if (
+      parts.length > 0 &&
+      (bytes + partBytes > READ_PAGE_BYTES || lines + partLines > READ_PAGE_LINES)
+    ) {
+      break;
+    }
+    parts.push(part);
+    bytes += partBytes;
+    lines += partLines;
+  }
+  const first =
+    start === 0 && end === total ? `${has}.` : `${has}; this shows ${span(start, end - 1)}.`;
+  const last =
+    end < total
+      ? `[Not shown: ${span(end, total - 1)}. Call notebook_read with start: ${end} to read on.]`
+      : '';
+  return [first, ...parts, last].filter(Boolean).join('\n');
 }
 
 function markAgentCell(cell: unknown): void {
@@ -713,13 +797,20 @@ export function createNotebookExtension(
   const read = defineTool({
     name: 'notebook_read',
     description:
-      'Read the open notebook: every cell with its index, type, source and text outputs.',
-    parameters: obj({}),
+      'Read the open notebook: each cell with its index, type and source, and its outputs as short text ' +
+      '(images, SVG and HTML are named by type, not shown). A large notebook comes in pages: the result says ' +
+      'which cells it shows, and `start` (a cell index) reads on from there.',
+    parameters: obj({ start: opt(int({ minimum: 0 })) }),
     replay: 'safe',
-    execute: async () => {
+    outputLimits: {
+      maxBytes: READ_PAGE_BYTES + 1024,
+      maxLines: READ_PAGE_LINES + 100,
+      retain: 'head',
+    },
+    execute: async args => {
       const notebook = target.notebook();
       if (!notebook) return fail('No notebook is open.');
-      return text(clip(describeNotebook(notebook)));
+      return text(describeNotebook(notebook, args.start ?? 0));
     },
   });
 
