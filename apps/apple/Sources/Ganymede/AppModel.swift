@@ -145,6 +145,10 @@ final class AppModel {
     /// so `ganymede serve`, `ui` and `mcp` can discover it (carrying `mcp_token`
     /// only while MCP is on).
     @ObservationIgnored private var serverInfoFile: URL?
+    /// Authenticated App Group Unix socket bridge allowing `GanymedeMenuBar.app`
+    /// to monitor and control non-in-app OS kernels on the embedded server
+    /// without exposing the embedded session token on disk or over the wire (#1093).
+    @ObservationIgnored private var embeddedBridge: EmbeddedKernelBridgeServer?
     /// Whether the server is shared on the tailnet through `tailscale
     /// serve` (`AppTailnet`); off by default.
     private(set) var tailnetShare: Bool
@@ -405,6 +409,7 @@ final class AppModel {
             error = nil
             failedRoot = nil
             #if os(macOS)
+            stopEmbeddedBridge()
             await path?.value
             let serverVersion = await Task.detached(priority: .utility) {
                 SystemThisMacProbe().bundledVersion
@@ -505,6 +510,7 @@ final class AppModel {
                 url = pageURL(host.url)
                 #if os(macOS)
                 writeServerInfo(host.url, settings: launched, version: serverVersion)
+                startEmbeddedBridge(for: host.url, root: launchedRoot, version: serverVersion)
                 #endif
                 if let port = host.url.port {
                     defaults.set(port, forKey: Keys.port)
@@ -525,6 +531,7 @@ final class AppModel {
                 sshTunnels.stopAll()
                 #if os(macOS)
                 removeServerInfo()
+                stopEmbeddedBridge()
                 #endif
                 failedRoot = launchedRoot
                 error = failure.localizedDescription
@@ -1025,6 +1032,7 @@ final class AppModel {
         sshTunnels.stopAll()
         #if os(macOS)
         removeServerInfo()
+        stopEmbeddedBridge()
         kernelProviders.disconnectAll(synchronous: false)
         // Its mounts go with it, and what they made this Mac's own (#883).
         stopThisMacTrust()
@@ -1051,6 +1059,7 @@ final class AppModel {
         sshTunnels.stopAll()
         #if os(macOS)
         removeServerInfo()
+        stopEmbeddedBridge()
         kernelProviders.disconnectAll(synchronous: true)
         stopThisMacTrust()
         #endif
@@ -1506,6 +1515,40 @@ final class AppModel {
         guard let file = serverInfoFile else { return }
         try? FileManager.default.removeItem(at: file)
         serverInfoFile = nil
+    }
+
+    /// Starts the same-team code-signature-verified App Group Unix socket
+    /// bridge for `GanymedeMenuBar.app` (#1093). Skipped under `-UITesting` and
+    /// on unsigned/ad-hoc builds with no team ID or App Group container.
+    private func startEmbeddedBridge(for serverURL: URL, root: URL, version: String?) {
+        stopEmbeddedBridge()
+        guard !UITestHarness.isActive else { return }
+        guard let endpoint = ServerEndpoint(serverURL: serverURL),
+              let socketURL = EmbeddedKernelBridgePath.defaultSocketURL()
+        else { return }
+        let verifier = CodeSignatureBridgePeerVerifier()
+        guard verifier.isEnabled else { return }
+        let handler = EmbeddedLoopbackBridgeHandler(
+            endpoint: endpoint,
+            rootDir: root.path,
+            version: version
+        )
+        let bridge = EmbeddedKernelBridgeServer(
+            socketURL: socketURL,
+            peerVerifier: verifier,
+            handler: handler
+        )
+        do {
+            try bridge.start()
+            embeddedBridge = bridge
+        } catch {
+            NSLog("Ganymede: embedded kernel bridge didn't start: %@", error.localizedDescription)
+        }
+    }
+
+    private func stopEmbeddedBridge() {
+        embeddedBridge?.stop()
+        embeddedBridge = nil
     }
 
     /// The token in the keychain, or a new one stored there. A token

@@ -1095,9 +1095,12 @@ final class MenuBarHelperTests: XCTestCase {
     }
 
     func testRefreshTriggerCoalescerAndPollPolicy() {
-        // Periodic timer never spawns Ganymede --service-control or re-scans discovery.
+        // Periodic timer and app-lifecycle notifications never spawn
+        // Ganymede --service-control or re-scan ~/Library/Jupyter/runtime/.
         XCTAssertFalse(MenuBarRefreshTrigger.timer.queriesServiceControl)
         XCTAssertFalse(MenuBarRefreshTrigger.timer.scansDiscovery)
+        XCTAssertFalse(MenuBarRefreshTrigger.appLifecycle.queriesServiceControl)
+        XCTAssertFalse(MenuBarRefreshTrigger.appLifecycle.scansDiscovery)
 
         // Every lifecycle/user trigger queries service control and scans discovery.
         let fullTriggers: [MenuBarRefreshTrigger] = [
@@ -1108,13 +1111,20 @@ final class MenuBarHelperTests: XCTestCase {
             XCTAssertTrue(trigger.scansDiscovery, "\(trigger) must scan discovery")
         }
 
-        // Coalescer upgrades pending .timer to .menuOpen and never downgrades .menuOpen to .timer.
+        // Coalescer upgrades pending .timer -> .appLifecycle -> .menuOpen and
+        // never downgrades higher-priority pending triggers.
         var coalescer = MenuBarRefreshCoalescer()
         XCTAssertEqual(coalescer.request(.launch), .launch)
         XCTAssertTrue(coalescer.isRefreshing)
         XCTAssertNil(coalescer.request(.timer))
         XCTAssertEqual(coalescer.pending, .timer)
+        XCTAssertNil(coalescer.request(.appLifecycle))
+        XCTAssertEqual(coalescer.pending, .appLifecycle)
+        XCTAssertNil(coalescer.request(.timer))
+        XCTAssertEqual(coalescer.pending, .appLifecycle)
         XCTAssertNil(coalescer.request(.menuOpen))
+        XCTAssertEqual(coalescer.pending, .menuOpen)
+        XCTAssertNil(coalescer.request(.appLifecycle))
         XCTAssertEqual(coalescer.pending, .menuOpen)
         XCTAssertNil(coalescer.request(.timer))
         XCTAssertEqual(coalescer.pending, .menuOpen)
@@ -1141,6 +1151,46 @@ final class MenuBarHelperTests: XCTestCase {
             MenuBarRefreshPolicy.pollInterval(menuIsOpen: false, hasRunningServers: false, hasActiveKernels: false),
             .seconds(30)
         )
+
+        // Live refresh policy skips idle timer ticks when nothing is running,
+        // but always runs when a stale Other Server (e.g. embedded app) remains,
+        // when Ganymede.app is running, or on .appLifecycle / discovery triggers.
+        XCTAssertFalse(MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: false,
+            isMainAppRunning: false,
+            hasOtherServers: false,
+            trigger: .timer
+        ))
+        XCTAssertTrue(MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: false,
+            isMainAppRunning: false,
+            hasOtherServers: true,
+            trigger: .timer
+        ))
+        XCTAssertTrue(MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: false,
+            isMainAppRunning: false,
+            hasOtherServers: false,
+            trigger: .appLifecycle
+        ))
+        XCTAssertTrue(MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: true,
+            isMainAppRunning: false,
+            hasOtherServers: false,
+            trigger: .timer
+        ))
+        XCTAssertTrue(MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: false,
+            isMainAppRunning: true,
+            hasOtherServers: false,
+            trigger: .timer
+        ))
+        XCTAssertTrue(MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: false,
+            isMainAppRunning: false,
+            hasOtherServers: false,
+            trigger: .menuOpen
+        ))
     }
 
     func testSharedValidatorsMatchAcrossAppAndHelperTargets() throws {

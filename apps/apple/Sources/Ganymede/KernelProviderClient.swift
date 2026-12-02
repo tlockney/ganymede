@@ -10,30 +10,14 @@ import Security
 /// (`cdp-browser`) to this signed app (#941, tlockney/ganymede#986).
 enum KernelProviderReservation {
     /// The running app's Developer ID identity: bundle identifier and Apple
-    /// Developer team ID.
-    struct AppIdentity: Equatable, Sendable {
-        let bundleIdentifier: String
-        let teamIdentifier: String
-    }
+    /// Developer team ID (shared with `EmbeddedKernelBridge` via `CodeSigningIdentity`).
+    typealias AppIdentity = CodeSigningIdentity.AppIdentity
 
     /// Reads the running app's signing identifier and team ID from
     /// `SecCodeCopySelf`. Returns `nil` on unsigned or ad-hoc-signed debug
     /// builds (which carry no team ID).
     static func currentIdentity() -> AppIdentity? {
-        var code: SecCode?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
-        var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else {
-            return nil
-        }
-        var info: CFDictionary?
-        guard SecCodeCopySigningInformation(
-            staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let dict = info as? [String: Any],
-              let team = dict[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty,
-              let identifier = dict[kSecCodeInfoIdentifier as String] as? String, !identifier.isEmpty
-        else { return nil }
-        return AppIdentity(bundleIdentifier: identifier, teamIdentifier: team)
+        CodeSigningIdentity.current()
     }
 
     /// Formats a macOS `csreq` code requirement matching a Developer ID signed
@@ -41,11 +25,9 @@ enum KernelProviderReservation {
     /// either value is absent, empty, or contains characters that are not
     /// valid in an identifier or team ID (preventing requirement injection).
     static func codeRequirement(bundleIdentifier: String?, teamIdentifier: String?) -> String? {
-        guard let bundleIdentifier, isValidIdentifier(bundleIdentifier),
-              let teamIdentifier, isValidTeamIdentifier(teamIdentifier)
-        else { return nil }
-        return "identifier \"\(bundleIdentifier)\" and anchor apple generic"
-            + " and certificate leaf[subject.OU] = \"\(teamIdentifier)\""
+        CodeSigningIdentity.developerIDRequirement(
+            bundleIdentifier: bundleIdentifier, teamIdentifier: teamIdentifier
+        )
     }
 
     /// Builds a JSON-compatible `ganymede.toml` patch for `[kernel_providers]`.
@@ -74,25 +56,6 @@ enum KernelProviderReservation {
             }
         }
         return ["kernel_providers": table]
-    }
-
-    private static func isValidIdentifier(_ value: String) -> Bool {
-        guard !value.isEmpty else { return false }
-        return value.unicodeScalars.allSatisfy { scalar in
-            (scalar >= "a" && scalar <= "z")
-                || (scalar >= "A" && scalar <= "Z")
-                || (scalar >= "0" && scalar <= "9")
-                || scalar == "." || scalar == "-" || scalar == "_"
-        }
-    }
-
-    private static func isValidTeamIdentifier(_ value: String) -> Bool {
-        guard !value.isEmpty else { return false }
-        return value.unicodeScalars.allSatisfy { scalar in
-            (scalar >= "A" && scalar <= "Z")
-                || (scalar >= "a" && scalar <= "z")
-                || (scalar >= "0" && scalar <= "9")
-        }
     }
 }
 

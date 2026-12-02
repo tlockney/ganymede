@@ -809,7 +809,15 @@ servers are active, and a plain outline icon when all servers are stopped.
   manual CLI `ganymede serve`, Homebrew/`cargo` installs, or version-mismatched
   bundled helpers) with its folder, port, version badge, per-kernel submenu,
   **Open in Browser**, and **Stop Server** (`SIGTERM` after socket-ownership
-  re-verification, prompting when kernels are running).
+  re-verification, prompting when kernels are running). On signed Developer ID
+  builds while `Ganymede.app` is running with the background server stopped (or
+  bypassed) and its embedded server hosts at least one non-in-app OS kernel,
+  **Ganymede App (Embedded)** also appears here over an authenticated App Group
+  Unix domain socket bridge (same-UID + same-team `GanymedeMenuBar` code
+  signature; the embedded session token never leaves `Ganymede.app`), offering
+  per-kernel **Open Notebook**, **Interrupt**, **Restart**, and **Shut Down**
+  controls without exposing **Stop Server** (use **Quit Ganymede** to quit the
+  app).
 - **Quit Ganymede** (shown only while `Ganymede.app` is running) quits the main
   app cleanly while leaving the menu bar helper and background server running.
 - **Quit Menu Bar** unregisters `com.ganymede-server.Ganymede.menubar` cleanly

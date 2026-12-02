@@ -50,6 +50,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var cachedTailnetShare = false
     private var isServerTransitioning = false
     private var serviceError: String?
+    private var lastMainAppRunning = false
 
     private var runtimeWatch: DispatchSourceFileSystemObject?
     private var parentWatch: DispatchSourceFileSystemObject?
@@ -60,7 +61,10 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var refreshCoalescer = MenuBarRefreshCoalescer()
 
     override init() {
-        self.controller = MenuBarController(service: cachedService)
+        self.controller = MenuBarController(
+            service: cachedService,
+            embeddedBridge: UnixSocketEmbeddedBridgeClient()
+        )
         self.discovery = MenuBarServerDiscovery()
         self.runtimeDirectory = AppMCP.runtimeDirectory()
         self.homeDirectory = FileManager.default.homeDirectoryForCurrentUser
@@ -146,6 +150,12 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     @objc private func runningAppsDidChange(_ notification: Notification) {
         if exitIfUpdatedOnDisk() { return }
+        let mainRunning = isMainAppRunning()
+        if mainRunning != lastMainAppRunning {
+            lastMainAppRunning = mainRunning
+            scheduleRefresh(.appLifecycle)
+            startPollLoop()
+        }
         renderUI(forceMenuRebuild: false)
     }
 
@@ -247,6 +257,7 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 let hasRunningServers = !(self?.lastDiscovery.allServers.isEmpty ?? true)
+                    || (self?.isMainAppRunning() == true)
                 let hasActiveKernels = self.map {
                     !$0.controller.kernels.isEmpty
                         || $0.controller.otherServers.contains { !$0.kernels.isEmpty }
@@ -336,9 +347,20 @@ final class MenuBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             updateProcessWatches(for: lastDiscovery)
         }
 
-        // 3. Refresh live kernels + recent executions for discovered servers.
-        if !lastDiscovery.allServers.isEmpty || trigger.scansDiscovery {
-            await controller.refresh(discovery: lastDiscovery)
+        // 3. Refresh live kernels + recent executions for discovered servers
+        // and (when Ganymede.app is running) its foreground embedded server
+        // over the authenticated App Group bridge (#1093). Also refresh if
+        // `controller.otherServers` still holds a stale embedded entry after
+        // `Ganymede.app` exits so it is always cleared.
+        let mainRunning = isMainAppRunning()
+        lastMainAppRunning = mainRunning
+        if MenuBarRefreshPolicy.shouldRefreshLiveState(
+            hasDiscoveredServers: !lastDiscovery.allServers.isEmpty,
+            isMainAppRunning: mainRunning,
+            hasOtherServers: !controller.otherServers.isEmpty,
+            trigger: trigger
+        ) {
+            await controller.refresh(discovery: lastDiscovery, includeEmbedded: mainRunning)
         }
 
         renderUI(forceMenuRebuild: false)

@@ -88,6 +88,9 @@ struct MenuBarKernel: Equatable, Identifiable, Sendable {
     var state: String?
     /// The server hosting this kernel, used for Interrupt / Restart / Shut Down (#953).
     var endpoint: ServerEndpoint? = nil
+    /// True when this kernel lives on `Ganymede.app`'s foreground embedded
+    /// server and actions route over the authenticated App Group bridge (#1093).
+    var isEmbeddedBridge: Bool = false
 
     /// Whether the kernel is actively executing code.
     var isBusy: Bool {
@@ -300,8 +303,8 @@ enum MenuBarIconState: Equatable, Sendable {
 }
 
 /// One execution returned by `GET /api/executions` (tlockney/ganymede#1006, #953).
-struct MenuBarExecution: Equatable, Identifiable, Sendable, Decodable {
-    enum Status: String, Equatable, Sendable, Decodable {
+struct MenuBarExecution: Equatable, Identifiable, Sendable, Codable {
+    enum Status: String, Equatable, Sendable, Codable {
         case running
         case ok
         case error
@@ -833,6 +836,7 @@ final class MenuBarController {
     @ObservationIgnored private let performAction: ActionPerformer
     @ObservationIgnored private let sendSignal: SignalPerformer
     @ObservationIgnored private let verifyListening: SocketVerifier
+    @ObservationIgnored private let embeddedBridge: (any EmbeddedKernelBridgeClientProtocol)?
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var endpointsProvider: () -> [ServerEndpoint] = { [] }
 
@@ -850,7 +854,8 @@ final class MenuBarController {
         sendSignal: @escaping SignalPerformer = { try MenuBarController.terminateProcess($0) },
         verifyListening: @escaping SocketVerifier = { pid, port, host in
             SystemThisMacProbe(bundledTool: nil).isListening(pid: pid, port: port, host: host)
-        }
+        },
+        embeddedBridge: (any EmbeddedKernelBridgeClientProtocol)? = nil
     ) {
         self.service = service
         self.fetchKernels = fetchKernels
@@ -858,6 +863,7 @@ final class MenuBarController {
         self.performAction = performAction
         self.sendSignal = sendSignal
         self.verifyListening = verifyListening
+        self.embeddedBridge = embeddedBridge
         backgroundStatus = service.status
     }
 
@@ -925,10 +931,14 @@ final class MenuBarController {
         }
     }
 
-    /// Refreshes primary background server kernels/executions and each
-    /// discovered **Other Server**'s kernel list independently so a failure on
-    /// one server never hides kernels on another (#1091).
-    func refresh(discovery: MenuBarDiscoveryResult) async {
+    /// Refreshes primary background server kernels/executions, each discovered
+    /// **Other Server**'s kernel list independently, and (when `Ganymede.app` is
+    /// running and has ≥ 1 non-in-app kernel) `Ganymede App (Embedded)` over the
+    /// authenticated App Group bridge (#1091, #1093).
+    func refresh(
+        discovery: MenuBarDiscoveryResult,
+        includeEmbedded: Bool = false
+    ) async {
         backgroundStatus = service.status
         primaryServer = discovery.primaryBackground
 
@@ -942,7 +952,7 @@ final class MenuBarController {
         }
 
         var refreshedOthers: [MenuBarServerInstance] = []
-        refreshedOthers.reserveCapacity(discovery.otherServers.count)
+        refreshedOthers.reserveCapacity(discovery.otherServers.count + (includeEmbedded ? 1 : 0))
         for server in discovery.otherServers {
             if Task.isCancelled { return }
             do {
@@ -964,8 +974,43 @@ final class MenuBarController {
                 ))
             }
         }
+        if includeEmbedded, let embeddedBridge {
+            if let payload = await embeddedBridge.fetchEmbedded(),
+               !Task.isCancelled,
+               let instance = Self.embeddedServerInstance(from: payload)
+            {
+                refreshedOthers.append(instance)
+            }
+        }
         guard !Task.isCancelled else { return }
         otherServers = refreshedOthers
+    }
+
+    /// Converts an `EmbeddedBridgeListPayload` into an **Other Servers**
+    /// entry only when at least one non-in-app OS kernel is running (#1093).
+    nonisolated static func embeddedServerInstance(
+        from payload: EmbeddedBridgeListPayload
+    ) -> MenuBarServerInstance? {
+        let kernels = payload.kernels.map { $0.toMenuBarKernel() }
+        guard !kernels.isEmpty else { return nil }
+        let server = MenuBarDiscoveredServer(
+            pid: payload.pid,
+            url: URL(string: "http://127.0.0.1/")!,
+            token: "",
+            root: URL(fileURLWithPath: payload.rootDir, isDirectory: true),
+            version: payload.version ?? "",
+            role: "embedded",
+            kind: .embeddedApp,
+            isVerifiedBundled: true,
+            isVersionMismatched: false,
+            openHTMLURL: nil
+        )
+        return MenuBarServerInstance(
+            server: server,
+            kernels: kernels,
+            kernelsError: nil,
+            canStop: false
+        )
     }
 
     /// Refreshes using the configured endpoint provider.
@@ -982,6 +1027,21 @@ final class MenuBarController {
     /// an Other Server kernel), and surfaces any error in `actionError` without
     /// dropping it (#953, #1091).
     func perform(_ action: MenuBarKernelAction, on kernel: MenuBarKernel) async {
+        if kernel.isEmbeddedBridge {
+            guard let embeddedBridge else {
+                actionError = "\(action.failurePrefix) \(kernel.displayTitle): embedded server bridge unavailable."
+                return
+            }
+            do {
+                try await embeddedBridge.perform(action, kernelID: kernel.id)
+                actionError = nil
+                await refreshEmbeddedServerAfterAction(using: embeddedBridge)
+            } catch {
+                actionError = "\(action.failurePrefix) \(kernel.displayTitle): \(error.localizedDescription)"
+            }
+            return
+        }
+
         let fallbackEndpoint = endpointsProvider().first ?? primaryServer?.endpoint
         guard let endpoint = kernel.endpoint ?? fallbackEndpoint else {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): no active server."
@@ -1004,6 +1064,23 @@ final class MenuBarController {
             )
         } catch {
             actionError = "\(action.failurePrefix) \(kernel.displayTitle): \(error.localizedDescription)"
+        }
+    }
+
+    private func refreshEmbeddedServerAfterAction(
+        using bridge: any EmbeddedKernelBridgeClientProtocol
+    ) async {
+        guard otherServers.contains(where: { $0.server.kind == .embeddedApp }) else { return }
+        let payload = await bridge.fetchEmbedded()
+        guard !Task.isCancelled else { return }
+        let updated = payload.flatMap(Self.embeddedServerInstance(from:))
+        guard let index = otherServers.firstIndex(where: { $0.server.kind == .embeddedApp }) else {
+            return
+        }
+        if let updated {
+            otherServers[index] = updated
+        } else {
+            otherServers.remove(at: index)
         }
     }
 
@@ -1054,6 +1131,10 @@ final class MenuBarController {
         let title = server.menuTitle(homeDirectory: homeDirectory)
         guard server.kind != .primaryBackground else {
             actionError = "Couldn’t stop \(title): stop the background server via LaunchAgent controls."
+            return
+        }
+        guard server.kind != .embeddedApp else {
+            actionError = "Couldn’t stop \(title): use Quit Ganymede to quit the app."
             return
         }
         guard server.pid > 0,

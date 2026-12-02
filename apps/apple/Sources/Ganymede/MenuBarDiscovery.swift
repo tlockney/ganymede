@@ -112,6 +112,9 @@ struct MenuBarDiscoveredServer: Equatable, Identifiable, Sendable {
         /// Another live local Ganymede server (manual CLI, Homebrew/cargo,
         /// or version-mismatched bundled helper).
         case otherLocal
+        /// `Ganymede.app`'s foreground embedded server queried over the
+        /// authenticated App Group Unix socket bridge (#1093).
+        case embeddedApp
     }
 
     var pid: Int32
@@ -157,8 +160,12 @@ struct MenuBarDiscoveredServer: Equatable, Identifiable, Sendable {
         return standardizedRoot
     }
 
-    /// Concise title for Other Servers menus, e.g. `fremont (:8891)`.
+    /// Concise title for Other Servers menus, e.g. `fremont (:8891)` or
+    /// `Ganymede App (Embedded)`.
     func menuTitle(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+        if kind == .embeddedApp {
+            return "Ganymede App (Embedded)"
+        }
         let base = displayName(homeDirectory: homeDirectory)
         if let port {
             return "\(base) (:\(port))"
@@ -172,6 +179,9 @@ struct MenuBarDiscoveredServer: Equatable, Identifiable, Sendable {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         bundledVersion: String? = nil
     ) -> String {
+        if kind == .embeddedApp {
+            return version.isEmpty ? "Ganymede.app" : "Ganymede.app · v\(version)"
+        }
         let path = abbreviatedRoot(homeDirectory: homeDirectory)
         if isVersionMismatched, let bundledVersion, !bundledVersion.isEmpty {
             return "\(path) · v\(version) (app v\(bundledVersion))"

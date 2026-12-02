@@ -299,6 +299,7 @@ targets:
       - path: Sources/Ganymede/CommandLineTool.swift
       - path: Sources/Ganymede/BackgroundServer.swift
       - path: Sources/Ganymede/ServiceControl.swift
+      - path: Sources/Ganymede/EmbeddedKernelBridge.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift
       - path: Sources/Ganymede/MenuBarDiscovery.swift
       - path: Sources/Ganymede/MenuBar.swift
@@ -724,7 +725,7 @@ targets:
       - path: Sources/Ganymede/PlaceReachability.swift
       # What checks a server is this Mac's own (#883), and the lifecycle of
       # those checks; plus the optional LaunchAgent background server (#912)
-      # and persistent Mac menu bar helper (#924, #1091, #1092).
+      # and persistent Mac menu bar helper (#924, #1091, #1092, #1093).
       - path: Sources/Ganymede/BackgroundServer.swift
       - path: Sources/Ganymede/BackgroundServerRouting.swift
       - path: Sources/Ganymede/ServiceControl.swift
@@ -732,6 +733,7 @@ targets:
       - path: Sources/Ganymede/MenuBar.swift
       - path: Sources/Ganymede/MenuBarDiscovery.swift
       - path: Sources/Ganymede/MenuBarTree.swift
+      - path: Sources/Ganymede/EmbeddedKernelBridge.swift
       - path: Sources/Ganymede/KernelProviderClient.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift
       - path: Sources/Ganymede/ThisMacChecks.swift
@@ -869,7 +871,7 @@ targets:
       - path: Sources/Ganymede/PlaceReachability.swift
       # What checks a server is this Mac's own (#883), and the lifecycle of
       # those checks; plus the optional LaunchAgent background server (#912)
-      # and persistent Mac menu bar helper (#924, #1091, #1092).
+      # and persistent Mac menu bar helper (#924, #1091, #1092, #1093).
       - path: Sources/Ganymede/BackgroundServer.swift
       - path: Sources/Ganymede/BackgroundServerRouting.swift
       - path: Sources/Ganymede/ServiceControl.swift
@@ -877,6 +879,7 @@ targets:
       - path: Sources/Ganymede/MenuBar.swift
       - path: Sources/Ganymede/MenuBarDiscovery.swift
       - path: Sources/Ganymede/MenuBarTree.swift
+      - path: Sources/Ganymede/EmbeddedKernelBridge.swift
       - path: Sources/Ganymede/KernelProviderClient.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift
       - path: Sources/Ganymede/ThisMacChecks.swift
