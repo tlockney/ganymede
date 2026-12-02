@@ -957,14 +957,15 @@ impl<'a> Page<'a> {
 ///   (`($0), ($1 + 2$), ($3 + 4$)`): it is left alone and `D` is forgotten.
 ///   When the rest of the block after `C` (`current[C..block_end]`, where
 ///   `block_end` is the end of the innermost enclosing block) is on one line
-///   and the span's text `current[D..C]` holds no backtick or `<`, the trial
+///   and the span's text `current[D..C]` holds no backtick, `<` or `]`, the trial
 ///   parses just that slice, which keeps the cost linear in the block rather
 ///   than the cell. That equals re-parsing the whole cell with `D` escaped:
 ///   `C` is a closing `$` in inline Markdown, nothing opened before `D`
 ///   encloses it, and inline math never crosses the block end. Once `D` is
-///   escaped, though, a backtick or `<` between `D` and `C` can open a code
-///   span, inline HTML or an autolink that encloses `C`
-///   (`($0), ($1 + `x$`) and ($y$)`), and a slice with a newline would lose
+///   escaped, though, a backtick, `<` or `]` between `D` and `C` can open a
+///   code span, inline HTML, an autolink, or a link or image destination or
+///   title that encloses `C` (`($0), ($1 + `x$`) and ($y$)`,
+///   `($0), ($1 + [x](u/$-y$z) w`), and a slice with a newline would lose
 ///   the line prefixes (`> ` of a blockquote, list indentation) that the full
 ///   parse strips. In either case the trial re-parses the whole cell with `D`
 ///   escaped.
@@ -1123,9 +1124,10 @@ fn trial_reopens_math(
     }
     let block_end = block_end.min(text.len()).max(close);
     // The slice is equivalent only when escaping `open` cannot open a raw
-    // construct (code span, inline HTML, autolink) between `open` and `close`
-    // that would enclose `close`.
-    if text[close..block_end].contains('\n') || text[open..close].contains(['`', '<']) {
+    // construct (code span, inline HTML, autolink, or a link or image
+    // destination or title after a `]`) between `open` and `close` that would
+    // enclose `close`.
+    if text[close..block_end].contains('\n') || text[open..close].contains(['`', '<', ']']) {
         let mut trial = String::with_capacity(text.len() + 1);
         trial.push_str(&text[..open]);
         trial.push('\\');
@@ -2474,19 +2476,23 @@ mod tests {
 
     #[test]
     fn raw_construct_opened_inside_the_span_uses_the_whole_cell_trial() {
-        // Escaping the remembered dollar lets the backtick or `<` between it
-        // and the closing `$` open a code span or inline HTML that encloses
-        // the closing `$`, so the one-line slice trial would decide wrongly.
+        // Escaping the remembered dollar lets a backtick, `<` or `]` between
+        // it and the closing `$` open a code span, inline HTML or a link
+        // destination or title that encloses the closing `$`, so the one-line slice trial would decide wrongly.
         // The decision must not depend on whether the block wraps.
         for src in [
             "($0), ($1 + `x$`) and ($y$)",
             "($0), ($1 + <b x=\"$\">) and ($y$)",
+            "($0), ($1 + [x](http://e.com/$-y$z) w",
+            "($0), ($1 + [x](u \"t$-y$z\") w",
+            "($0), ($1 + ![x](u/$-y$z) w",
+            "[a ($0), ($1](u/$-y$z) w",
         ] {
             let one_line = escape_currency_math(src, Options::ENABLE_MATH);
             let wrapped_src = format!("{src}\nmore");
             let wrapped = escape_currency_math(&wrapped_src, Options::ENABLE_MATH);
             assert_eq!(format!("{one_line}\nmore"), wrapped, "{src}");
-            assert!(one_line.starts_with("(\\$0), ($1"), "{src}: {one_line}");
+            assert!(one_line.contains("\\$0), ($1"), "{src}: {one_line}");
         }
         let page = render_md("($0), ($1 + `x$`) and ($y$)");
         assert!(page.contains("(<code>1 + `x</code>`)"), "{page}");
