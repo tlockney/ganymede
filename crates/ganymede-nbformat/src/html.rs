@@ -929,62 +929,219 @@ impl<'a> Page<'a> {
 /// Pandoc's rule that a closing `$` cannot be followed by an ASCII digit
 /// (e.g. `($0 and $78,990), Inspire ($1.20M)`).
 ///
-/// Always escapes `range.start` (never `range.end - 1` directly): `pulldown_cmark`
-/// parses fenced/indented code blocks, closed inline code spans, autolinks, and
-/// inline HTML left-to-right before visiting any `$` inside them, so `range.start`
-/// is always in inline Markdown where `\$` renders as a literal `$`, whereas
-/// `range.end - 1` can fall inside a raw construct like `` `echo ($1)` `` or
-/// `<https://example.com/$1>`. Each digit-followed `range.end - 1` is remembered
-/// in `digit_dollars` (shifted as backslashes are inserted): if it stays inside a
-/// raw construct it is never visited as `range.start`, whereas if it later opens a
-/// bogus span against a following valid math span (e.g. `($0), ($1.20M), ($x + 1$)`),
-/// escaping it as `range.start` rescues the following math without touching raw constructs.
+/// Only `range.start` of a span is ever escaped (never `range.end - 1`
+/// directly): `pulldown_cmark` parses fenced/indented code blocks, closed
+/// inline code spans, autolinks, and inline HTML left-to-right before visiting
+/// any `$` inside them, so `range.start` is always in inline Markdown where `\$`
+/// renders as a literal `$`, whereas `range.end - 1` can fall inside a raw
+/// construct like `` `echo ($1)` `` or `<https://example.com/$1>`.
+///
+/// The rules, applied to each `InlineMath` span:
+///
+/// - A span whose closing `$` is followed by an ASCII digit is currency: its
+///   opening `$` is escaped, and its closing `$` is remembered in
+///   `digit_dollars`. If that closing `$` is in inline Markdown it is visited
+///   as a `range.start` on a later pass; if it sits in a raw construct it never is.
+/// - A span (not closed before a digit) that opens at a remembered dollar `D`
+///   and closes at `C` is decided by a trial: with `D` escaped, what would
+///   `C` do as an opening `$`? `D` is escaped, because it was currency that
+///   opened a bogus span against what follows, if (a) a valid math span
+///   (one not closed before a digit) starts at `C`
+///   (`($0), ($1.20M), ($x + 1$)`), or (b) `C` is followed by an ASCII
+///   alphanumeric, so it looks like currency or a variable itself
+///   (`$N`, `$HOME`, `$x`, `$12`, as in `($0), ($12/mo), ($N/seat, min $50)`),
+///   whether or not a span starts there. Rule (a) does not count when the byte
+///   after `C` is whitespace or closing punctuation (`) ] } , . ; : ! ?`):
+///   `$), ($` after `($1 + 2$)` is a bogus pairing, not an opening. Otherwise
+///   `D..C` is real math that merely starts with a digit
+///   (`($0), ($1 + 2$), ($3 + 4$)`): it is left alone and `D` is forgotten.
+///   When the rest of the block after `C` (`current[C..block_end]`, where
+///   `block_end` is the end of the innermost enclosing block) is on one line,
+///   the trial parses just that slice, which keeps the cost linear in the
+///   block rather than the cell. That equals re-parsing the whole cell with
+///   `D` escaped: `C` is a closing `$` in inline Markdown, so nothing opened
+///   before it encloses it, and inline math never crosses the block end. A
+///   slice with a newline would lose the line prefixes (`> ` of a blockquote,
+///   list indentation) that the full parse strips, so then the trial really
+///   does re-parse the whole cell with `D` escaped.
+///
+/// Passes re-parse the cell until one changes nothing. Inline math never
+/// crosses a block boundary, so each pass takes at most one decision (an escape
+/// or a trial) per block, the leftmost, and the blocks are independent: trials
+/// are evaluated against the pre-pass text and all of a pass's escapes are
+/// applied together, from the end, shifting `digit_dollars` by the backslashes
+/// inserted before each entry. Within a block only the leftmost decision is
+/// taken per pass, because an escape changes how the later `$` pair. Passes are
+/// capped at 256, which bounds a chain of collisions inside one block (the cell
+/// as a whole needs no more passes than its longest chain). A single block
+/// with more than 256 chained collisions therefore still leaves its tail
+/// misparsed as math.
 fn escape_currency_math(source: &str, options: Options) -> Cow<'_, str> {
+    escape_currency_math_counted(source, options).0
+}
+
+/// [`escape_currency_math`], also returning the number of passes that ran.
+fn escape_currency_math_counted(source: &str, options: Options) -> (Cow<'_, str>, usize) {
+    const MAX_PASSES: usize = 256;
     if !source.contains('$') {
-        return Cow::Borrowed(source);
+        return (Cow::Borrowed(source), 0);
     }
+    let mut passes = 0;
     let mut current: Cow<'_, str> = Cow::Borrowed(source);
     let mut digit_dollars: HashSet<usize> = HashSet::new();
-    let max_passes = source.bytes().filter(|&b| b == b'$').count().min(256);
-    for _ in 0..max_passes {
-        let mut escape_pos: Option<usize> = None;
+    for _ in 0..MAX_PASSES {
+        passes += 1;
+        let mut escapes: Vec<usize> = Vec::new();
+        let mut forgotten: Vec<usize> = Vec::new();
+        let mut added: Vec<usize> = Vec::new();
         {
             let bytes = current.as_bytes();
+            let mut block = 0usize;
+            let mut block_ends: Vec<usize> = Vec::new();
+            let mut decided_block: Option<usize> = None;
             for (event, range) in Parser::new_ext(&current, options).into_offset_iter() {
-                if let Event::InlineMath(_) = event {
-                    let close_before_digit = bytes.get(range.end).is_some_and(u8::is_ascii_digit);
-                    if close_before_digit && range.end > range.start {
-                        if bytes.get(range.start) == Some(&b'$') {
-                            escape_pos = Some(range.start);
-                            if bytes.get(range.end - 1) == Some(&b'$') {
-                                digit_dollars.insert(range.end - 1);
-                            }
-                            break;
-                        }
-                    } else if digit_dollars.contains(&range.start)
-                        && bytes.get(range.start) == Some(&b'$')
-                    {
-                        escape_pos = Some(range.start);
-                        break;
+                match &event {
+                    Event::Start(tag) if !is_inline_tag(tag) => {
+                        block += 1;
+                        block_ends.push(range.end);
                     }
+                    Event::End(tag) if !is_inline_tag_end(tag) => {
+                        block += 1;
+                        block_ends.pop();
+                    }
+                    Event::InlineMath(_) if decided_block != Some(block) => {
+                        if bytes.get(range.start) != Some(&b'$') || range.end <= range.start {
+                            continue;
+                        }
+                        if bytes.get(range.end).is_some_and(u8::is_ascii_digit) {
+                            escapes.push(range.start);
+                            if bytes.get(range.end - 1) == Some(&b'$') {
+                                added.push(range.end - 1);
+                            }
+                            decided_block = Some(block);
+                        } else if digit_dollars.contains(&range.start) {
+                            let block_end = block_ends.last().copied().unwrap_or(bytes.len());
+                            if trial_reopens_math(
+                                &current,
+                                options,
+                                range.start,
+                                range.end - 1,
+                                block_end,
+                            ) {
+                                escapes.push(range.start);
+                            } else {
+                                forgotten.push(range.start);
+                            }
+                            // Conservative, not required: a forget changes nothing
+                            // in this pass, so a later decision here would be sound.
+                            decided_block = Some(block);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
-        let Some(pos) = escape_pos else {
+        if escapes.is_empty() && forgotten.is_empty() {
             break;
-        };
-        let mut next = String::with_capacity(current.len() + 1);
-        next.push_str(&current[..pos]);
-        next.push('\\');
-        next.push_str(&current[pos..]);
+        }
+        for p in &forgotten {
+            digit_dollars.remove(p);
+        }
+        digit_dollars.extend(added);
+        escapes.sort_unstable();
+        let mut next = String::with_capacity(current.len() + escapes.len());
+        let mut last = 0;
+        for &pos in &escapes {
+            next.push_str(&current[last..pos]);
+            next.push('\\');
+            last = pos;
+        }
+        next.push_str(&current[last..]);
+        // Dropping escaped entries is hygiene, not behavior: a kept entry would
+        // shift onto the inserted `\`, and only a `$` byte is ever acted on.
         digit_dollars = digit_dollars
             .into_iter()
-            .filter(|&p| p != pos)
-            .map(|p| if p > pos { p + 1 } else { p })
+            .filter(|p| escapes.binary_search(p).is_err())
+            .map(|p| p + escapes.partition_point(|&e| e < p))
             .collect();
         current = Cow::Owned(next);
     }
-    current
+    (current, passes)
+}
+
+/// Whether `tag` is an inline container (inline math cannot cross any other tag).
+fn is_inline_tag(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::Emphasis
+            | Tag::Strong
+            | Tag::Strikethrough
+            | Tag::Superscript
+            | Tag::Subscript
+            | Tag::Link { .. }
+            | Tag::Image { .. }
+    )
+}
+
+/// [`is_inline_tag`] for the closing event.
+fn is_inline_tag_end(tag: &TagEnd) -> bool {
+    matches!(
+        tag,
+        TagEnd::Emphasis
+            | TagEnd::Strong
+            | TagEnd::Strikethrough
+            | TagEnd::Superscript
+            | TagEnd::Subscript
+            | TagEnd::Link
+            | TagEnd::Image
+    )
+}
+
+/// The trial for a math span `open..=close` that opens at a remembered dollar
+/// (see [`escape_currency_math`]): does `close` look like currency or a
+/// variable itself, or does a valid math span start there once `open` is
+/// escaped?
+fn trial_reopens_math(
+    text: &str,
+    options: Options,
+    open: usize,
+    close: usize,
+    block_end: usize,
+) -> bool {
+    let after = text.as_bytes().get(close + 1).copied();
+    // Rule (b): `$N`, `$HOME`, `$x`, `$12` after the closing `$`.
+    if after.is_some_and(|b| b.is_ascii_alphanumeric()) {
+        return true;
+    }
+    // Rule (a) needs an opening `$`: not before whitespace or closing punctuation.
+    if after.is_none_or(|b| b.is_ascii_whitespace() || b")]},.;:!?".contains(&b)) {
+        return false;
+    }
+    let block_end = block_end.min(text.len()).max(close);
+    if text[close..block_end].contains('\n') {
+        let mut trial = String::with_capacity(text.len() + 1);
+        trial.push_str(&text[..open]);
+        trial.push('\\');
+        trial.push_str(&text[open..]);
+        let bytes = trial.as_bytes();
+        // The old closing `$` is now at `close + 1`.
+        return Parser::new_ext(&trial, options)
+            .into_offset_iter()
+            .any(|(event, range)| {
+                matches!(event, Event::InlineMath(_) | Event::DisplayMath(_))
+                    && range.start == close + 1
+                    && !bytes.get(range.end).is_some_and(u8::is_ascii_digit)
+            });
+    }
+    let slice = &text[close..block_end];
+    let bytes = slice.as_bytes();
+    Parser::new_ext(slice, options)
+        .into_offset_iter()
+        .any(|(event, range)| {
+            matches!(event, Event::InlineMath(_) | Event::DisplayMath(_))
+                && range.start == 0
+                && !bytes.get(range.end).is_some_and(u8::is_ascii_digit)
+        })
 }
 
 /// The cell's `metadata.ganymede.agent`, set on cells an agent wrote.
@@ -2111,5 +2268,209 @@ mod tests {
             )),
             "{page}"
         );
+    }
+
+    fn render_md(src: &str) -> String {
+        let n = nb(json!([{"cell_type": "markdown", "metadata": {}, "source": src}]));
+        html(&n, &HtmlOptions::default())
+    }
+
+    #[test]
+    fn currency_before_digit_starting_math_keeps_the_math() {
+        let cases = [
+            (
+                "($0), ($1.20M), ($2x + 1$).",
+                "($0), ($1.20M), (<code>2x + 1</code>).",
+            ),
+            ("($0) and ($1 + 2$).", "($0) and (<code>1 + 2</code>)."),
+            (
+                "Price is $5 so **$2n + 1$** is prime.",
+                "Price is $5 so <strong><code>2n + 1</code></strong> is prime.",
+            ),
+            (
+                "Revenue is $0 ($2^n$ rows).",
+                "Revenue is $0 (<code>2^n</code> rows).",
+            ),
+            (
+                "($0) and ($1 + 2$), ($3 + 4$).",
+                "($0) and (<code>1 + 2</code>), (<code>3 + 4</code>).",
+            ),
+            (
+                "($1), ($2x$) and ($3), ($4)",
+                "($1), (<code>2x</code>) and ($3), ($4)",
+            ),
+            (
+                "Pay $1 and $2x$ then $3y$.",
+                "Pay $1 and <code>2x</code> then <code>3y</code>.",
+            ),
+            (
+                "($0), ($1.20M), ($x + 1$)",
+                "($0), ($1.20M), (<code>x + 1</code>)",
+            ),
+        ];
+        for (src, want) in cases {
+            let page = render_md(src);
+            assert!(page.contains(want), "{src}\n{page}");
+        }
+    }
+
+    #[test]
+    fn currency_collisions_in_a_long_list_are_all_escaped() {
+        // Each item collides (`$0), ($` closes before the `5`), so the cell
+        // needs more than 256 escapes, one per block per pass.
+        let src = (1..=300)
+            .map(|i| format!("- item {i} ($0), ($5)"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let page = render_md(&src);
+        for i in [1, 2, 255, 256, 257, 260, 299, 300] {
+            assert!(
+                page.contains(&format!("<li>item {i} ($0), ($5)</li>")),
+                "item {i}"
+            );
+        }
+        assert_eq!(page.matches("($0), ($5)</li>").count(), 300);
+        assert!(!page.contains("<code>"), "no math expected");
+    }
+
+    #[test]
+    fn plans_and_variables_after_currency_stay_literal() {
+        for (src, want) in [
+            (
+                "Plans: Free ($0), Pro ($12/mo), Team ($N/seat, min $50).",
+                "Plans: Free ($0), Pro ($12/mo), Team ($N/seat, min $50).",
+            ),
+            ("($0), ($1.20M), ($x), ($5)", "($0), ($1.20M), ($x), ($5)"),
+            (
+                "Args ($0), ($1) and ($HOME/$2).",
+                "Args ($0), ($1) and ($HOME/$2).",
+            ),
+        ] {
+            let page = render_md(src);
+            assert!(page.contains(want), "{src}\n{page}");
+            assert!(!page.contains("<code>"), "{src}\n{page}");
+        }
+    }
+
+    #[test]
+    fn forgotten_dollar_is_not_reconsidered() {
+        // `$1 + 2$` is real math (forgotten after its trial); `$3` and `$4`
+        // are a later collision that must not drag `$1 + 2$` back in.
+        let page = render_md("($0) and ($1 + 2$) then ($3), ($4) end.");
+        assert!(
+            page.contains("($0) and (<code>1 + 2</code>) then ($3), ($4) end."),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn one_paragraph_chain_past_the_pass_cap_leaves_its_tail() {
+        // Each pass escapes one `$` in the block, so a chain of 300 collisions
+        // in one paragraph needs 300 passes; the cap of 256 stops after `$256`.
+        let src = (1..=300)
+            .map(|i| format!("(${i})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let page = render_md(&src);
+        assert!(
+            page.contains("($255), ($256), (<code>257), (</code>258), (<code>259), (</code>260)"),
+            "{page}"
+        );
+        assert!(page.contains("($1), ($2), ($3)"), "{page}");
+    }
+
+    #[test]
+    fn raw_constructs_before_real_math_get_no_backslash() {
+        let page = render_md("Cost is $0 and run `echo ($1)` then ($x + 1$).");
+        assert!(
+            page.contains("Cost is $0 and run <code>echo ($1)</code> then (<code>x + 1</code>)."),
+            "{page}"
+        );
+        let page = render_md("Cost is $0, see <https://example.com/$1> and ($x + 1$).");
+        assert!(
+            page.contains(
+                "Cost is $0, see <a href=\"https://example.com/$1\">https://example.com/$1</a> and (<code>x + 1</code>)."
+            ),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn only_the_leftmost_candidate_in_a_block_is_escaped_per_pass() {
+        // From the first parse alone, `$) and ($` (before `3`) is a second
+        // collision, but it is the closing `$` of the real `$2x$`: escaping
+        // it too would break that math. It pairs differently after `$1` is
+        // escaped, so it is only judged on the next pass.
+        let page = render_md("($1), ($2x$) and ($3), ($4)");
+        assert!(
+            page.contains("<p>($1), (<code>2x</code>) and ($3), ($4)</p>"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn inline_tags_do_not_split_a_block_for_the_per_pass_limit() {
+        // As above, but the second stale collision comes after a `**..**` pair
+        // that only exists in the first parse (it is inside real math later).
+        let page = render_md("($1), ($2 **x** y$) and ($3), ($4)");
+        assert!(
+            page.contains("<p>($1), (<code>2 **x** y</code>) and ($3), ($4)</p>"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn digit_dollars_shift_with_escapes_from_earlier_blocks_and_positions() {
+        let page = render_md("A $0 and $5.\n\n($0), ($1.20M), ($x + 1$)\n\nB $0 and $5.\n\n($0), ($1.20M), ($2x + 1$)");
+        assert!(page.contains("<p>A $0 and $5.</p>"), "{page}");
+        assert!(
+            page.contains("<p>($0), ($1.20M), (<code>x + 1</code>)</p>"),
+            "{page}"
+        );
+        assert!(page.contains("<p>B $0 and $5.</p>"), "{page}");
+        assert!(
+            page.contains("<p>($0), ($1.20M), (<code>2x + 1</code>)</p>"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn multi_line_math_in_blockquotes_and_list_items_survives_the_trial() {
+        let page = render_md("> ($0), ($1.20M), ($\\alpha +\n> 1$)");
+        assert!(
+            page.contains("($0), ($1.20M), (<code>\\alpha +\n1</code>)"),
+            "{page}"
+        );
+        let page = render_md("- ($0), ($1.20M), ($\\alpha +\n  1$)");
+        assert!(
+            page.contains("($0), ($1.20M), (<code>\\alpha +\n1</code>)"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn closing_punctuation_after_a_real_math_close_is_not_an_opening() {
+        for (src, want) in [
+            (
+                "($0) and ($1 + 2$), ($x$)",
+                "($0) and (<code>1 + 2</code>), (<code>x</code>)",
+            ),
+            (
+                "($0) and ($1 + 2$), ($\\gamma$)",
+                "($0) and (<code>1 + 2</code>), (<code>\\gamma</code>)",
+            ),
+        ] {
+            let page = render_md(src);
+            assert!(page.contains(want), "{src}\n{page}");
+        }
+    }
+
+    #[test]
+    fn real_math_after_currency_settles_in_few_passes() {
+        // Without forgetting the remembered dollar every pass re-runs the trial.
+        let (text, passes) =
+            escape_currency_math_counted("($0) and ($1 + 2$).", Options::ENABLE_MATH);
+        assert_eq!(text, "(\\$0) and ($1 + 2$).");
+        assert!(passes <= 3, "{passes} passes");
     }
 }
