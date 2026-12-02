@@ -61,7 +61,7 @@ const open = (page, n) => page.evaluate(n => {
   const big = box.querySelector('img'), cap = box.querySelector('.lightbox-cap');
   return {
     open: !box.hidden, zoomed: document.documentElement.classList.contains('zoomed'),
-    focus: document.activeElement === box, caption: cap.hidden ? null : cap.textContent,
+    focus: document.activeElement === box, caption: getComputedStyle(cap).display === 'none' ? null : cap.textContent,
     width: big.getBoundingClientRect().width, height: big.getBoundingClientRect().height,
     clipX: frame.scrollWidth > frame.clientWidth, clipY: frame.scrollHeight > frame.clientHeight,
   };
@@ -156,8 +156,9 @@ const shut = async page => {
     close: document.querySelector('.lightbox-close').getBoundingClientRect(),
     cap: document.querySelector('.lightbox-cap').getBoundingClientRect(),
   }));
-  check(t.frame.top >= t.close.bottom && t.cap.bottom <= 740,
-    `phone: a long caption leaves the frame clear of Close (${t.frame.top} vs ${t.close.bottom}, caption to ${t.cap.bottom})`);
+  // Inside the overlay's padding: 3.5rem above (clear of Close), 1.25rem below.
+  check(t.frame.top >= 55.5 && t.frame.top >= t.close.bottom && t.cap.bottom <= 720.5,
+    `phone: a long caption leaves the frame clear of Close (${JSON.stringify(t)})`);
   check(errors.length === 0, `phone: no errors or requests: ${errors.join('; ')}`);
   await page.close();
 }
