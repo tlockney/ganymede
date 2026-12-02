@@ -115,15 +115,18 @@ embedded/background server status, MCP and Tailnet status, active kernels
 
 > [!NOTE]
 > **Unreleased in ganymede-ui.** In a build of ganymede-ui's `main`, the
-> menu bar item is a persistent standalone helper (`GanymedeMenuBar.app`,
+> background server LaunchAgent passes `--role background`, and the menu
+> bar item is a persistent standalone helper (`GanymedeMenuBar.app`,
 > `com.ganymede-server.Ganymede.menubar` LaunchAgent, enabled by default
 > and toggled in Settings › General › **Show Ganymede in the menu bar**)
 > that stays running after you quit Ganymede. It focuses on the background
-> server (with Start, Restart and Stop Server controls and confirmation
-> before stopping or restarting with running kernels), lists other
-> discovered local Ganymede servers under **Other Servers**, and offers
-> **Quit Menu Bar**, rather than showing the foreground app's embedded
-> server. Not in its latest release.
+> server (with Start, Restart and Stop Server controls, confirmation before
+> stopping or restarting with running kernels, and live MCP/Tailnet status
+> from `GET /api/status`), lists other discovered local Ganymede servers
+> under **Other Servers** (including **Ganymede App (Embedded)** over a
+> same-team code-signature-verified App Group Unix socket bridge on signed
+> builds when the app's embedded server hosts OS kernels), excludes in-app
+> WebView kernels, and offers **Quit Menu Bar**. Not in its latest release.
 >
 > A build of ganymede-ui's `main` also registers its in-app Python kernel
 > (Pyodide, `python`) over its own provider socket (ganymede-ui#292), not
