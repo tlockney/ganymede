@@ -183,8 +183,9 @@ Settings > Remotes.
 
   > [!NOTE]
   > **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
-  > states (and Retry Save in the kernel popover) are available only from a
-  > build of `main` (HEAD), not in the latest release.
+  > states, red warning emphasis for save warnings in the toolbar's save
+  > note, and warning details and **Retry Save** in the kernel popover are
+  > available only from a build of `main` (HEAD), not in the latest release.
 
 - The toolbar's controls stay in one order, so none moves under the
   pointer: the title and the kernel's button; Trust and Notebook Access, which
