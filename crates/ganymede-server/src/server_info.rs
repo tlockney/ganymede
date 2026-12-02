@@ -38,6 +38,9 @@ pub struct ServerInfo<'a> {
     /// The kernel provider socket (`docs/kernel-provider.md`), when the
     /// server opened one. Left out of the file when `None`.
     pub kernel_providers_socket: Option<&'a Path>,
+    /// Optional server role tag (`--role`, e.g. `"background"`, #1059).
+    /// Left out of the file when `None`.
+    pub role: Option<&'a str>,
 }
 
 impl ServerInfo<'_> {
@@ -79,6 +82,9 @@ impl ServerInfo<'_> {
         }
         if let Some(sock) = self.kernel_providers_socket {
             v["kernel_providers_socket"] = sock.to_string_lossy().into_owned().into();
+        }
+        if let Some(role) = self.role {
+            v["role"] = role.into();
         }
         v
     }
@@ -253,6 +259,7 @@ mod tests {
             mounts: None,
             page: "lab",
             kernel_providers_socket: None,
+            role: None,
         }
     }
 
@@ -313,6 +320,7 @@ mod tests {
             mounts: Some(&mounts),
             page: "",
             kernel_providers_socket: None,
+            role: None,
         };
         let v = i.to_json();
         assert!(v.get("root_dir").is_none());
@@ -336,6 +344,15 @@ mod tests {
             v["kernel_providers_socket"],
             sock.to_string_lossy().as_ref()
         );
+    }
+
+    #[test]
+    fn the_json_records_role_only_when_set() {
+        let root = Path::new("/notebooks");
+        let mut i = info(root, Some("abc"));
+        assert!(i.to_json().get("role").is_none());
+        i.role = Some("background");
+        assert_eq!(i.to_json()["role"], "background");
     }
 
     #[test]
@@ -413,6 +430,7 @@ mod tests {
                 mounts: Some(&initial),
                 page: "",
                 kernel_providers_socket: None,
+                role: None,
             },
         );
         let updated = [

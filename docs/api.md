@@ -22,6 +22,15 @@ Every request carries the token, in a header or as `?token=`:
 curl -H 'Authorization: token tok' http://127.0.0.1:8888/api/status
 ```
 
+> [!NOTE]
+> **Unreleased.** On a build of `main` (HEAD), `GET /api/status` also returns
+> non-secret runtime metadata alongside `jupyter_server`'s `started`,
+> `last_activity`, `connections`, and `kernels` keys: `ganymede_version`,
+> `mcp_mode` (`"off"`, `"read_only"`, `"edit_only"`, or `"full"`), and
+> `tailscale` (`{"enabled": bool, "allow_count": number, "whois": bool}`).
+> Neither `token`, `mcp_token`, nor individual `[tailscale] allow` entries are
+> included. Not in the latest release.
+
 Without it the API answers `403`. A browser opening a page with
 `?token=` is logged in with a cookie and redirected without the token:
 
@@ -138,6 +147,13 @@ waiting for the kernel and goes ahead. A restart cut short this way, by a
 delete or by another restart, answers 409; the kernel is still shut down
 or restarted. `POST /api/sessions` does the same
 for a notebook path, and is what JupyterLab and VS Code call.
+
+> [!NOTE]
+> **Unreleased.** On a build of `main` (HEAD), kernel models returned by
+> `/api/kernels` and `/api/sessions` include `"provider": true` for kernels
+> backed by an external [kernel provider](kernel-provider.md)
+> (`[kernel_providers]`) and omit the key for OS subprocess and embedded app
+> kernels. Not in the latest release.
 
 ## Run code over the websocket
 
@@ -495,7 +511,7 @@ server runs no process for, an in-process one or one on a gateway, gets
 ## List recent executions
 
 These routes are Ganymede extensions (`jupyter_server` answers them 404,
-while `/api/kernels` keeps `jupyter_server`'s exact response shape). Each
+keeping execution history separate from `/api/kernels`). Each
 running kernel keeps a bounded ring buffer of its last 50 executions —
 whether started over the kernel websocket, through
 `/api/kernels/{id}/execute`, via MCP, or via `/api/notebooks/run`. Both

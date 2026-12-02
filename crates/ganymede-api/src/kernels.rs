@@ -219,6 +219,9 @@ pub struct RunningKernel {
     notebook: Mutex<Option<String>>,
     /// Recent executions on this kernel, newest last inside the ring buffer.
     executions: ExecutionHistory,
+    /// True when this kernel is backed by an external kernel provider
+    /// (`[kernel_providers]`, #1059). Refreshed on relaunch.
+    provider: AtomicBool,
 }
 
 impl std::fmt::Debug for RunningKernel {
@@ -252,6 +255,7 @@ impl RunningKernel {
             last_activity: self.last_activity.lock().unwrap().clone(),
             execution_state: self.execution_state.lock().unwrap().clone(),
             connections: self.clients.lock().unwrap().connections(),
+            provider: self.provider.load(Ordering::SeqCst).then_some(true),
         }
     }
 
@@ -870,6 +874,7 @@ impl KernelManager {
             .core
             .launch(&spec, cwd.clone(), session_name.clone(), &env, &id, &log)
             .await?;
+        let provider = launched.process.is_provider();
         let kernel = Arc::new(RunningKernel {
             id: id.clone(),
             name: spec.name.clone(),
@@ -896,6 +901,7 @@ impl KernelManager {
             log,
             notebook: Mutex::new(None),
             executions: ExecutionHistory::default(),
+            provider: AtomicBool::new(provider),
         });
         let guard = kernel.lifecycle.clone().lock_owned().await;
         kernel.pump(&session, Arc::downgrade(&self.core));
@@ -1540,8 +1546,10 @@ impl Core {
                 &kernel.log,
             )
             .await?;
+        let is_provider = launched.process.is_provider();
         *kernel.session.write().unwrap() = session.clone();
         *kernel.launched.lock().unwrap() = Some(launched);
+        kernel.provider.store(is_provider, Ordering::SeqCst);
         // Requests to the old session will never be answered by this one.
         kernel.unanswered.lock().unwrap().clear();
         kernel

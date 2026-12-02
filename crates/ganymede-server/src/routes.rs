@@ -6,7 +6,9 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ganymede_api::{ApiError, KernelStart, SessionCreate, SessionPatch, StatusModel};
+use ganymede_api::{
+    ApiError, KernelStart, SessionCreate, SessionPatch, StatusModel, TailscaleStatusModel,
+};
 use ganymede_contents::{ContentType, Format, GetOptions, IfMatch, SaveRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -573,11 +575,23 @@ fn nbconvert_zip(filename: &str, export: ganymede_nbformat::Export) -> HttpResul
 // ----- status, kernelspecs --------------------------------------------------
 
 async fn status(State(s): State<AppState>) -> Json<StatusModel> {
+    let mcp_mode = match &s.mcp {
+        None => "off",
+        Some(mcp) => mcp.mode_str(),
+    };
+    let tailscale = TailscaleStatusModel {
+        enabled: !s.tailnet_allow.is_empty(),
+        allow_count: s.tailnet_allow.len(),
+        whois: s.tailnet_whois.is_some(),
+    };
     Json(StatusModel {
         started: s.kernels.started.clone(),
         last_activity: s.kernels.last_activity(),
         connections: s.kernels.connections(),
         kernels: s.kernels.list().len(),
+        ganymede_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        mcp_mode: Some(mcp_mode.to_string()),
+        tailscale: Some(tailscale),
     })
 }
 

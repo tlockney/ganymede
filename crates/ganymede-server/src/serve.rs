@@ -144,6 +144,11 @@ pub struct ServeArgs {
     /// default; see `path_from_login_shell` in the config file.
     #[arg(long)]
     pub path_from_login_shell: bool,
+    /// Optional server role tag written as `"role"` in `jpserver-<pid>.json`
+    /// (for example `--role background` for a managed background service).
+    /// Omitted from the info file when unset.
+    #[arg(long, value_name = "ROLE", value_parser = parse_role)]
+    pub role: Option<String>,
 }
 
 /// The file name looked for in [`ganymede_config_dir`] when `--config`
@@ -380,11 +385,30 @@ impl ServeArgs {
         if cli.path_from_login_shell {
             cfg.path_from_login_shell = true;
         }
+        if let Some(role) = cli.role {
+            cfg.role = Some(role);
+        }
         cfg.kernelspec_roots.extend(cli.kernelspec_root);
         cfg.labextensions_paths.extend(cli.labextensions_path);
 
         Ok(cfg)
     }
+}
+
+/// Validates `--role <ROLE>`: 1..=64 ASCII `[A-Za-z0-9_-]` characters.
+fn parse_role(s: &str) -> std::result::Result<String, String> {
+    if s.is_empty() || s.len() > 64 {
+        return Err("role must be 1 to 64 characters long".into());
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(format!(
+            "role {s:?} may contain only ASCII letters, digits, '-' and '_'"
+        ));
+    }
+    Ok(s.to_owned())
 }
 
 /// Parse `--mount NAME=PATH` into a [`MountSpec`].
@@ -1540,6 +1564,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
                 kernel_providers_socket: kernel_providers.as_ref().map(|l| l.path()),
                 #[cfg(not(unix))]
                 kernel_providers_socket: None,
+                role: cfg.role.as_deref(),
             },
         ))
     });
@@ -2307,5 +2332,24 @@ mod tests {
             .expect("graceful shutdown closed the idle connection")
             .unwrap()
             .unwrap();
+    }
+
+    #[test]
+    fn parse_role_accepts_safe_tags_and_rejects_invalid_or_toml_role() {
+        use super::{parse_role, Config};
+        assert_eq!(parse_role("background").unwrap(), "background");
+        assert_eq!(parse_role("launchd_bg-1").unwrap(), "launchd_bg-1");
+        let max_len = "a".repeat(64);
+        assert_eq!(parse_role(&max_len).unwrap(), max_len);
+        assert!(parse_role("").is_err());
+        assert!(parse_role("bad/slash").is_err());
+        assert!(parse_role("bad space").is_err());
+        assert!(parse_role("café").is_err());
+        assert!(parse_role("日本語").is_err());
+        assert!(parse_role(&"x".repeat(65)).is_err());
+        assert!(
+            Config::from_toml("role = \"background\"\n").is_err(),
+            "role is CLI-only and must be rejected in ganymede.toml"
+        );
     }
 }

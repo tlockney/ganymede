@@ -44,6 +44,12 @@ pub trait KernelProcess: Send + Sync {
     fn restartable(&self) -> bool {
         true
     }
+    /// Whether this kernel is run by an external kernel provider connected
+    /// over the kernel provider socket (`Origin::Provider`, #983, #1059).
+    /// False for OS subprocesses and embedded in-app kernels.
+    fn is_provider(&self) -> bool {
+        false
+    }
 }
 
 pub struct LaunchedKernel {
