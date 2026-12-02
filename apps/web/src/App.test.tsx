@@ -1626,6 +1626,10 @@ describe('App', () => {
       pendingApproval: null,
       pendingEdits: [],
       sessionAllowed: false,
+      approvalMode: 'ask',
+      sessionScopes: [],
+      autoRunCount: 0,
+      maxAutoRuns: 8,
       modelLabel: 'Anthropic · claude-sonnet-5-5',
     };
     const emit = (next: AgentSnapshot) => {
@@ -1649,6 +1653,7 @@ describe('App', () => {
           pendingApproval: {
             id: 'apr-1',
             toolName: 'kernel_execute',
+            scope: 'kernel',
             summary: '1 + 1',
             arguments: { code: '1 + 1' },
           },
@@ -1668,6 +1673,8 @@ describe('App', () => {
       }),
       resolveApproval: vi.fn(() => true),
       resolveEdit: vi.fn(() => true),
+      setApprovalMode: vi.fn(),
+      refreshTargetState: vi.fn(),
       reset: vi.fn(async () => {
         emit({
           ...currentSnapshot,
@@ -1684,14 +1691,17 @@ describe('App', () => {
     const sharedModel = { cells: [] };
     const kernel = { id: 'k-1' };
     const goToCell = vi.fn(() => true);
+    const runCells = vi.fn(async () => ({ ok: true, results: [] }));
     mocks.controller = {
       dirty: false,
       save: vi.fn(async () => true),
       sharedModel,
       kernel,
       readOnly: true,
+      trusted: false,
       cellCount: 2,
       goToCell,
+      runCells,
     };
     const realServerSettings = ServerConnection.makeSettings({
       baseUrl: 'http://127.0.0.1:8888/',
@@ -1735,6 +1745,8 @@ describe('App', () => {
         notebookPath: () => string | undefined;
         cwd: () => string | undefined;
         readOnly: () => boolean;
+        trusted: () => boolean;
+        runCells: (indices: number[]) => Promise<{ ok: boolean; results: unknown[] }>;
       };
     };
     expect(createdOptions.target.notebook()).toBe(sharedModel);
@@ -1747,6 +1759,9 @@ describe('App', () => {
     expect(createdOptions.target.notebookPath()).toBe('Users/me/project/Io.ipynb');
     expect(createdOptions.target.cwd()).toBe('Users/me/project');
     expect(createdOptions.target.readOnly()).toBe(true);
+    expect(createdOptions.target.trusted()).toBe(false);
+    expect(await createdOptions.target.runCells([0, 1])).toEqual({ ok: true, results: [] });
+    expect(runCells).toHaveBeenCalledWith([0, 1], undefined);
 
     await waitFor(() =>
       expect(postedAgent.at(-1)).toMatchObject({
@@ -1774,6 +1789,10 @@ describe('App', () => {
       true,
     );
     expect(fakeSession.resolveEdit).toHaveBeenCalledWith('edit-1', 'accept');
+
+    expect(await run('agent-mode', 'invalid')).toBe(false);
+    expect(await run('agent-mode', 'notebook')).toBe(true);
+    expect(fakeSession.setApprovalMode).toHaveBeenCalledWith('notebook');
 
     // Browser Agent panel renders lazily too, and Jump to cell clamps append index === cellCount.
     expect(await run('toggle-agent')).toBe(true);
@@ -1809,6 +1828,10 @@ describe('App', () => {
         pendingApproval: null,
         pendingEdits: [],
         sessionAllowed: false,
+        approvalMode: 'ask' as const,
+        sessionScopes: [],
+        autoRunCount: 0,
+        maxAutoRuns: 8,
         modelLabel: 'Anthropic · claude-sonnet-5-5',
       },
       subscribe: vi.fn(() => () => {}),
@@ -1817,6 +1840,8 @@ describe('App', () => {
       stop: vi.fn(async () => {}),
       resolveApproval: vi.fn(() => true),
       resolveEdit: vi.fn(() => true),
+      setApprovalMode: vi.fn(),
+      refreshTargetState: vi.fn(),
       reset: vi.fn(async () => {}),
       dispose: vi.fn(async () => {}),
     } as unknown as AgentSessionHandle;
@@ -1879,6 +1904,10 @@ describe('App', () => {
           pendingApproval: null,
           pendingEdits: [],
           sessionAllowed: false,
+          approvalMode: 'ask' as const,
+          sessionScopes: [],
+          autoRunCount: 0,
+          maxAutoRuns: 8,
           modelLabel: 'Anthropic · claude-sonnet-5-5',
         },
         subscribe: vi.fn(() => () => {}),
@@ -1887,6 +1916,8 @@ describe('App', () => {
         stop: vi.fn(async () => {}),
         resolveApproval: vi.fn(() => true),
         resolveEdit: vi.fn(() => true),
+        setApprovalMode: vi.fn(),
+        refreshTargetState: vi.fn(),
         reset: vi.fn(async () => {}),
         dispose: vi.fn(async () => {}),
       }) as unknown as AgentSessionHandle;

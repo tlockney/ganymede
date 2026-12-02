@@ -95,6 +95,10 @@ final class AgentInspectorTests: XCTestCase {
         let edit = AgentCommand.edit(id: "edit-2", decision: .accept)
         XCTAssertEqual(edit.id, "agent-edit")
         XCTAssertEqual(edit.arg, #"{"decision":"accept","id":"edit-2"}"#)
+
+        let mode = AgentCommand.setMode(.notebook)
+        XCTAssertEqual(mode.id, "agent-mode")
+        XCTAssertEqual(mode.arg, "notebook")
     }
 
     func testPageModelStoresAndResetsAgentSnapshot() {
@@ -128,17 +132,61 @@ final class AgentInspectorTests: XCTestCase {
 
     func testPendingApprovalTitlesAndJumpIndexClamping() {
         let kernelApproval = AgentPendingApproval(
-            id: "a1", toolName: "kernel_execute", summary: "1+1", arguments: [:]
+            id: "a1", toolName: "kernel_execute", summary: "1+1", arguments: [:], scope: .kernel
+        )
+        let runCellsApproval = AgentPendingApproval(
+            id: "a1b", toolName: "notebook_run_cells", summary: "Cells 2, 6", arguments: [:], scope: .kernel
         )
         let shellApproval = AgentPendingApproval(
-            id: "a2", toolName: "shell_run", summary: "ls", arguments: [:]
+            id: "a2", toolName: "shell_run", summary: "ls", arguments: [:], scope: .shell
         )
         let writeApproval = AgentPendingApproval(
-            id: "a3", toolName: "file_write", summary: "notes.txt (5 chars)", arguments: [:]
+            id: "a3", toolName: "file_write", summary: "notes.txt (5 chars)", arguments: [:], scope: .fileWrite
+        )
+        let budgetApproval = AgentPendingApproval(
+            id: "a4",
+            toolName: "kernel_execute",
+            summary: "1+1",
+            arguments: [:],
+            scope: .kernel,
+            safetyValve: AgentSafetyValveNotice(
+                reason: "budget_exceeded",
+                message: "Safety valve: reached 8 auto-runs.",
+                canContinueAuto: true
+            )
+        )
+        let destructiveApproval = AgentPendingApproval(
+            id: "a5",
+            toolName: "shell_run",
+            summary: "rm -rf build",
+            arguments: [:],
+            scope: .shell,
+            safetyValve: AgentSafetyValveNotice(
+                reason: "destructive_command",
+                message: "Safety valve: command deletes files.",
+                canContinueAuto: false
+            )
         )
         XCTAssertEqual(kernelApproval.title, "Run code in kernel?")
+        XCTAssertEqual(kernelApproval.sessionButtonTitle, "Allow kernel runs")
+        XCTAssertEqual(runCellsApproval.title, "Run notebook cells?")
         XCTAssertEqual(shellApproval.title, "Run shell command?")
+        XCTAssertEqual(shellApproval.sessionButtonTitle, "Allow shell (safe)")
         XCTAssertEqual(writeApproval.title, "Write workspace file?")
+        XCTAssertEqual(writeApproval.sessionButtonTitle, "Allow file writes")
+        XCTAssertEqual(budgetApproval.sessionButtonTitle, "Continue auto-run")
+        XCTAssertNil(destructiveApproval.sessionButtonTitle)
+
+        let runCellsCall = AgentToolCall(
+            id: "tc-run",
+            name: "notebook_run_cells",
+            arguments: ["indices": .array([.number(2), .number(6)])],
+            status: "done",
+            output: nil,
+            isError: false
+        )
+        XCTAssertEqual(runCellsCall.displayName, "Run notebook cells")
+        XCTAssertEqual(runCellsCall.formattedArguments, "Cells: 2, 6")
 
         let appendEdit = AgentPendingEdit(
             id: "e1",
@@ -153,6 +201,44 @@ final class AgentInspectorTests: XCTestCase {
         XCTAssertEqual(appendEdit.jumpIndex(cellCount: 5), 3)
         XCTAssertNil(appendEdit.jumpIndex(cellCount: 0))
         XCTAssertEqual(appendEdit.jumpIndex(cellCount: nil), 3)
+    }
+
+    func testDecodesApprovalModeAndSafetyValveSnapshotFields() {
+        let body: [String: Any] = [
+            "enabled": true,
+            "status": "running",
+            "modelLabel": "Anthropic · claude-sonnet-5-5",
+            "sessionAllowed": true,
+            "approvalMode": "full",
+            "sessionScopes": ["kernel", "shell"],
+            "autoRunCount": 3,
+            "maxAutoRuns": 10,
+            "untrustedNotebook": true,
+            "messages": [],
+            "pendingApproval": [
+                "id": "apr-valve",
+                "toolName": "shell_run",
+                "summary": "rm -rf tmp",
+                "arguments": ["command": "rm -rf tmp"],
+                "scope": "shell",
+                "safetyValve": [
+                    "reason": "destructive_command",
+                    "message": "Safety valve: command deletes files.",
+                    "canContinueAuto": false,
+                ],
+            ],
+            "pendingEdits": [],
+        ]
+        let snapshot = AgentSnapshot(body: body)
+        XCTAssertEqual(snapshot?.approvalMode, .full)
+        XCTAssertEqual(snapshot?.sessionScopes, [.kernel, .shell])
+        XCTAssertEqual(snapshot?.autoRunCount, 3)
+        XCTAssertEqual(snapshot?.maxAutoRuns, 10)
+        XCTAssertEqual(snapshot?.untrustedNotebook, true)
+        XCTAssertEqual(snapshot?.pendingApproval?.scope, .shell)
+        XCTAssertEqual(snapshot?.pendingApproval?.safetyValve?.reason, "destructive_command")
+        XCTAssertEqual(snapshot?.pendingApproval?.safetyValve?.canContinueAuto, false)
+        XCTAssertNil(snapshot?.pendingApproval?.sessionButtonTitle)
     }
 
     func testMessageDisplayModes() {

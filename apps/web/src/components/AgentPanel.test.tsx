@@ -13,6 +13,10 @@ function snapshot(over: Partial<AgentSnapshot> = {}): AgentSnapshot {
     pendingApproval: null,
     pendingEdits: [],
     sessionAllowed: false,
+    approvalMode: 'ask',
+    sessionScopes: [],
+    autoRunCount: 0,
+    maxAutoRuns: 8,
     modelLabel: 'Anthropic · claude-sonnet-5-5',
     ...over,
   };
@@ -24,6 +28,7 @@ function renderPanel(over: Partial<AgentSnapshot> = {}, cellCount?: number) {
     onStop: vi.fn(),
     onApprove: vi.fn(),
     onResolveEdit: vi.fn(),
+    onSetApprovalMode: vi.fn(),
     onJumpToCell: vi.fn(),
     onReset: vi.fn(),
     onOpenSettings: vi.fn(),
@@ -34,9 +39,14 @@ function renderPanel(over: Partial<AgentSnapshot> = {}, cellCount?: number) {
 
 describe('AgentPanel', () => {
   it('renders empty state, sends prompt on Enter, and inserts newline on Shift+Enter', async () => {
-    const { onSend, onReset, onOpenSettings } = renderPanel();
+    const { onSend, onReset, onOpenSettings, onSetApprovalMode } = renderPanel();
     expect(screen.getByText('Anthropic · claude-sonnet-5-5')).toBeInTheDocument();
     expect(screen.getByText(/Ask the agent to read/)).toBeInTheDocument();
+
+    const modeSelect = screen.getByRole('combobox', { name: 'Approval mode' });
+    expect(modeSelect).toHaveValue('ask');
+    await userEvent.selectOptions(modeSelect, 'notebook');
+    expect(onSetApprovalMode).toHaveBeenCalledWith('notebook');
 
     const input = screen.getByRole('textbox', { name: 'Message the agent' });
     await userEvent.type(input, 'Line 1{Shift>}{Enter}{/Shift}Line 2');
@@ -53,10 +63,12 @@ describe('AgentPanel', () => {
     expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 
-  it('shows transcript, collapsible tool calls, and Stop button while running', async () => {
-    const { onStop } = renderPanel({
+  it('shows transcript, collapsible tool calls, active mode, and Stop button while running', async () => {
+    const { onStop, onSetApprovalMode } = renderPanel({
       status: 'running',
       sessionAllowed: true,
+      approvalMode: 'ask',
+      sessionScopes: ['kernel'],
       messages: [
         { id: '1', role: 'user', text: 'Inspect the data' },
         {
@@ -72,18 +84,41 @@ describe('AgentPanel', () => {
               status: 'done',
               output: '--- cell 0 (code) ---\nconst x = 1;',
             },
+            {
+              id: 'tc-2',
+              name: 'notebook_run_cells',
+              arguments: { indices: [2, 6] },
+              status: 'running',
+            },
           ],
         },
       ],
     });
 
-    expect(screen.getByText('Auto-run')).toBeInTheDocument();
+    const scopePill = screen.getByRole('button', { name: /Auto: kernel/ });
+    await userEvent.click(scopePill);
+    expect(onSetApprovalMode).toHaveBeenCalledWith('ask');
+
     expect(screen.getByText('Inspect the data')).toBeInTheDocument();
     expect(screen.getByText('Reading the notebook now.')).toBeInTheDocument();
     expect(screen.getByText('Read notebook')).toBeInTheDocument();
+    expect(screen.getByText('Run notebook cells')).toBeInTheDocument();
+    expect(screen.getByText('Cells: 2, 6')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(onStop).toHaveBeenCalledOnce();
+  });
+
+  it('clears extra session scopes without downgrading approvalMode (#1121)', async () => {
+    const { onSetApprovalMode } = renderPanel({
+      status: 'idle',
+      approvalMode: 'notebook',
+      sessionScopes: ['shell'],
+      sessionAllowed: true,
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: /Auto: shell/ }));
+    expect(onSetApprovalMode).toHaveBeenCalledWith('notebook');
   });
 
   it('renders inline approval actions and pending edit cards', async () => {
@@ -92,6 +127,7 @@ describe('AgentPanel', () => {
       pendingApproval: {
         id: 'approval-1',
         toolName: 'shell_run',
+        scope: 'shell',
         summary: 'ls -la',
         arguments: { command: 'ls -la' },
       },
@@ -112,7 +148,7 @@ describe('AgentPanel', () => {
     expect(screen.getByText('ls -la')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Allow once' }));
     expect(onApprove).toHaveBeenCalledWith('approval-1', 'allow_once');
-    await userEvent.click(screen.getByRole('button', { name: 'Allow for this session' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Allow shell (safe)' }));
     expect(onApprove).toHaveBeenCalledWith('approval-1', 'allow_session');
     await userEvent.click(screen.getByRole('button', { name: 'Decline' }));
     expect(onApprove).toHaveBeenCalledWith('approval-1', 'deny');
@@ -127,6 +163,66 @@ describe('AgentPanel', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Something happened');
   });
 
+  it('renders safety-valve notices, hides session bypass on hard valves, and shows Continue auto-run on soft valves (#1121)', async () => {
+    const { onApprove, rerender } = renderPanel({
+      status: 'running',
+      approvalMode: 'full',
+      sessionAllowed: true,
+      pendingApproval: {
+        id: 'apr-hard',
+        toolName: 'shell_run',
+        scope: 'shell',
+        summary: 'rm -rf build/',
+        arguments: { command: 'rm -rf build/' },
+        safetyValve: {
+          reason: 'destructive_command',
+          message: 'Safety valve: command deletes files.',
+          canContinueAuto: false,
+        },
+      },
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent('Safety valve: command deletes files.');
+    expect(screen.queryByRole('button', { name: /Allow shell|Continue/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }));
+    expect(onApprove).toHaveBeenCalledWith('apr-hard', 'allow_once');
+
+    rerender(
+      <AgentPanel
+        snapshot={snapshot({
+          status: 'running',
+          approvalMode: 'notebook',
+          sessionAllowed: true,
+          pendingApproval: {
+            id: 'apr-soft',
+            toolName: 'notebook_run_cells',
+            scope: 'kernel',
+            summary: 'Cells 2, 6',
+            arguments: { indices: [2, 6] },
+            safetyValve: {
+              reason: 'budget_exceeded',
+              message: 'Safety valve: reached 8 auto-runs on this request.',
+              canContinueAuto: true,
+            },
+          },
+        })}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onApprove={onApprove}
+        onResolveEdit={vi.fn()}
+        onSetApprovalMode={vi.fn()}
+        onJumpToCell={vi.fn()}
+        onReset={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Run notebook cells?')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('reached 8 auto-runs');
+    await userEvent.click(screen.getByRole('button', { name: 'Continue auto-run' }));
+    expect(onApprove).toHaveBeenCalledWith('apr-soft', 'allow_session');
+  });
+
   it('shows file_write approval title, clamps append-proposal jumps, and ignores IME Enter', async () => {
     expect(clampJumpCellIndex(3, 3)).toBe(2);
     expect(clampJumpCellIndex(0, 3)).toBe(0);
@@ -138,6 +234,7 @@ describe('AgentPanel', () => {
         pendingApproval: {
           id: 'apr-write',
           toolName: 'file_write',
+          scope: 'file_write',
           summary: 'notes.txt (12 chars)',
           arguments: { path: 'notes.txt', content: 'hello world!' },
         },
@@ -156,6 +253,7 @@ describe('AgentPanel', () => {
 
     expect(screen.getByText('Write workspace file?')).toBeInTheDocument();
     expect(screen.getByText('notes.txt (12 chars)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Allow file writes' })).toBeInTheDocument();
 
     // Append proposal at index === cellCount (3) clamps to last existing cell (2).
     await userEvent.click(screen.getByRole('button', { name: 'Jump to cell' }));

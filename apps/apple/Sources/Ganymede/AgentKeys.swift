@@ -98,10 +98,50 @@ enum AgentModelChoice: Hashable {
     }
 }
 
+/// How the built-in agent approves notebook edits, code/cell runs, file writes,
+/// and shell commands (`ApprovalMode` in `packages/agent/src/types.ts`, #1121).
+enum AgentApprovalMode: String, Codable, CaseIterable, Equatable, Hashable, Identifiable, Sendable {
+    case ask
+    case notebook
+    case full
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .ask: return "Ask every time"
+        case .notebook: return "Auto-run notebook"
+        case .full: return "Full auto (guarded)"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .ask: return "Ask"
+        case .notebook: return "Auto: Notebook"
+        case .full: return "Full auto"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .ask:
+            return "Prompt before every notebook edit, kernel or cell run, workspace file write, and shell command."
+        case .notebook:
+            return "Auto-apply notebook edits and run cells/kernel code up to the safety-valve limit; still ask for workspace file writes and shell commands."
+        case .full:
+            return "Also allow workspace file writes and non-destructive shell commands; pauses on best-effort destructive shell checks, untrusted notebooks, repeated failures, or the auto-run limit."
+        }
+    }
+}
+
 /// The agent's settings as the app's Settings screen edits them (#210):
 /// the page's `AgentPanel` (src/lib/native-agent.ts). The page keeps them;
 /// the API key is the Keychain's (`AgentKeys`).
 struct AgentPanel: Equatable {
+    static let defaultMaxAutoRuns = 8
+    static let maxAutoRunsRange = 1...50
+
     struct Provider: Equatable, Identifiable {
         let id: String
         let name: String
@@ -116,6 +156,10 @@ struct AgentPanel: Equatable {
     var model: String
     /// The server's base URL; used by providers where `needsBaseUrl` is true.
     var baseUrl: String
+    /// Default approval mode for new agent sessions (#1121).
+    var approvalMode: String
+    /// Safety-valve auto-run limit per user request (#1121).
+    var maxAutoRuns: Int
     let providers: [Provider]
 
     /// From the page's `agent-settings` answer; nil when it isn't one.
@@ -143,10 +187,30 @@ struct AgentPanel: Equatable {
             )
         }
         guard !providers.isEmpty else { return nil }
+        let rawMode = fields["approvalMode"] as? String
+        let approvalMode = rawMode.flatMap(AgentApprovalMode.init(rawValue:))?.rawValue
+            ?? AgentApprovalMode.ask.rawValue
+        let parsedMax: Int?
+        if fields["maxAutoRuns"] is Bool {
+            parsedMax = nil
+        } else if let n = fields["maxAutoRuns"] as? Int {
+            parsedMax = n
+        } else if let d = fields["maxAutoRuns"] as? Double, d.isFinite {
+            parsedMax = Int(d.rounded())
+        } else if let num = fields["maxAutoRuns"] as? NSNumber {
+            parsedMax = num.intValue
+        } else {
+            parsedMax = nil
+        }
+        let maxAutoRuns = parsedMax.map {
+            min(Self.maxAutoRunsRange.upperBound, max(Self.maxAutoRunsRange.lowerBound, $0))
+        } ?? Self.defaultMaxAutoRuns
         self.enabled = enabled
         self.provider = provider
         self.model = model
         self.baseUrl = baseUrl
+        self.approvalMode = approvalMode
+        self.maxAutoRuns = maxAutoRuns
         self.providers = providers
     }
 
@@ -171,7 +235,14 @@ struct AgentPanel: Equatable {
     /// The settings for `save-agent-settings`, and with `key` for
     /// `test-agent`.
     func json(key: String? = nil) -> String {
-        var fields: [String: Any] = ["enabled": enabled, "provider": provider, "model": model, "baseUrl": baseUrl]
+        var fields: [String: Any] = [
+            "enabled": enabled,
+            "provider": provider,
+            "model": model,
+            "baseUrl": baseUrl,
+            "approvalMode": approvalMode,
+            "maxAutoRuns": maxAutoRuns,
+        ]
         if let key { fields["key"] = key }
         let data = (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data("{}".utf8)
         return String(decoding: data, as: UTF8.self)

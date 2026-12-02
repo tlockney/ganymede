@@ -1,5 +1,10 @@
 import type { KernelSpec, Session } from '@jupyterlab/services';
-import type { AgentSnapshot, ApprovalDecision, EditDecision } from '@ganymede-ui/agent/types';
+import type {
+  AgentSnapshot,
+  ApprovalDecision,
+  ApprovalMode,
+  EditDecision,
+} from '@ganymede-ui/agent/types';
 import type { KernelsRemote } from './kernel-place';
 import type { SearchState } from './search';
 import type { OutlineItem } from './outline';
@@ -103,8 +108,9 @@ export type NativeHooks = {
  * Agent tab, so the page posts `AgentSnapshot` updates to the `agent`
  * handler (#123, #249). `agent-send` takes a prompt string, `agent-stop`
  * aborts the active run, `agent-approve` takes `{ id, decision }` JSON,
- * `agent-edit` takes `{ id, decision }` JSON, and `agent-reset` starts a
- * new conversation.
+ * `agent-edit` takes `{ id, decision }` JSON, `agent-mode` takes an approval
+ * mode (`ask` | `notebook` | `full`, #1121), and `agent-reset` starts a new
+ * conversation.
  */
 export const PAGE_COMMANDS = {
   open: 'arg',
@@ -168,6 +174,7 @@ export const PAGE_COMMANDS = {
   'agent-stop': '',
   'agent-approve': 'arg',
   'agent-edit': 'arg',
+  'agent-mode': 'arg',
   'agent-reset': '',
   'review-recovery': '',
 } as const;
@@ -736,6 +743,14 @@ export function agentEditArg(
   } catch {
     return null;
   }
+}
+
+const APPROVAL_MODES_SET: ReadonlySet<string> = new Set<ApprovalMode>(['ask', 'notebook', 'full']);
+
+/** The `agent-mode` command's argument (`'ask' | 'notebook' | 'full'`), or null when invalid (#1121). */
+export function agentModeArg(arg: string | undefined): ApprovalMode | null {
+  if (typeof arg !== 'string') return null;
+  return APPROVAL_MODES_SET.has(arg) ? (arg as ApprovalMode) : null;
 }
 
 /** A sidebar search's results, as the page's sidebar shows them (#215, #240). */

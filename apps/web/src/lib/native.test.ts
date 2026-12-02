@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   agentApprovalArg,
   agentEditArg,
+  agentModeArg,
   canOpenFiles,
   canOpenTabs,
   exposeHooks,
@@ -386,6 +387,12 @@ describe('native', () => {
     expect(agentEditArg(JSON.stringify({ id: 'e1', decision: 'ignore' }))).toBeNull();
     expect(agentEditArg(undefined)).toBeNull();
 
+    expect(agentModeArg('ask')).toBe('ask');
+    expect(agentModeArg('notebook')).toBe('notebook');
+    expect(agentModeArg('full')).toBe('full');
+    expect(agentModeArg('yolo')).toBeNull();
+    expect(agentModeArg(undefined)).toBeNull();
+
     const postMessage = vi.fn();
     vi.stubGlobal('webkit', { messageHandlers: { agent: { postMessage } } });
     const snapshot = {
@@ -395,6 +402,10 @@ describe('native', () => {
       pendingApproval: null,
       pendingEdits: [],
       sessionAllowed: false,
+      approvalMode: 'ask' as const,
+      sessionScopes: [],
+      autoRunCount: 0,
+      maxAutoRuns: 8,
       modelLabel: 'Anthropic · claude-sonnet-5-5',
     };
     postAgent(snapshot);

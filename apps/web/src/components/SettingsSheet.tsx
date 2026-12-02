@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  APPROVAL_MODES,
   type AgentSettings,
+  type ApprovalMode,
   DEFAULT_LOCAL_URL,
   DEFAULT_SETTINGS,
+  MAX_MAX_AUTO_RUNS,
+  MIN_MAX_AUTO_RUNS,
   PROVIDERS,
   type KeyStore,
   type ProviderId,
+  approvalModeInfo,
+  clampMaxAutoRuns,
   credentials as pageCredentials,
   keyOnly,
   loadAgentSettings,
@@ -77,6 +83,7 @@ export function SettingsSheet({
   const [sendReports, setSendReports] = useState(reports.enabled);
   const [testSent, setTestSent] = useState(false);
   const [settings, setSettings] = useState<AgentSettings>(() => loadAgentSettings());
+  const [maxAutoRunsText, setMaxAutoRunsText] = useState(() => String(settings.maxAutoRuns));
   const [key, setKey] = useState('');
   const [remember, setRemember] = useState(false);
   const [models, setModels] = useState<AgentModels>();
@@ -192,11 +199,15 @@ export function SettingsSheet({
     setRemember(false);
   };
 
-  const trimmed = (): AgentSettings => ({
-    ...settings,
-    model: settings.model.trim(),
-    baseUrl: settings.baseUrl.trim(),
-  });
+  const trimmed = (): AgentSettings => {
+    const parsedMax = Number.parseInt(maxAutoRunsText, 10);
+    return {
+      ...settings,
+      model: settings.model.trim(),
+      baseUrl: settings.baseUrl.trim(),
+      maxAutoRuns: clampMaxAutoRuns(Number.isFinite(parsedMax) ? parsedMax : settings.maxAutoRuns),
+    };
+  };
 
   const form = useRef<HTMLFormElement>(null);
 
@@ -395,6 +406,41 @@ export function SettingsSheet({
                     </span>
                   )}
                 </div>
+                <label>
+                  <span>Approvals</span>
+                  <select
+                    value={settings.approvalMode}
+                    onChange={e => update({ approvalMode: e.target.value as ApprovalMode })}
+                  >
+                    {APPROVAL_MODES.map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {settings.approvalMode !== 'ask' && (
+                  <label>
+                    <span>Pause after</span>
+                    <input
+                      type="number"
+                      min={MIN_MAX_AUTO_RUNS}
+                      max={MAX_MAX_AUTO_RUNS}
+                      step={1}
+                      required
+                      aria-label="Pause after auto-runs per request"
+                      value={maxAutoRunsText}
+                      onChange={e => setMaxAutoRunsText(e.target.value)}
+                    />
+                  </label>
+                )}
+                <p className="hint">
+                  {approvalModeInfo(settings.approvalMode).description} Safety valves pause on
+                  untrusted notebooks, 3 consecutive failures, the auto-run limit, and a best-effort
+                  destructive-command check on <code>shell_run</code> (auto-run kernel code and
+                  cells are not parsed). You can also switch modes per session in the Agent panel
+                  header.
+                </p>
               </>
             )}
           </div>

@@ -105,10 +105,34 @@ describe('SettingsSheet', () => {
     expect(screen.getByText(/OLLAMA_ORIGINS=/)).toBeInTheDocument();
     await userEvent.click(save());
     expect(loadAgentSettings()).toEqual({
+      ...DEFAULT_SETTINGS,
       enabled: true,
       provider: 'local',
       model: 'qwen3',
       baseUrl: 'http://localhost:1234/v1',
+    });
+  });
+
+  it('configures approval mode and safety-valve auto-run limit (#1121)', async () => {
+    renderSheet();
+    await userEvent.click(toggle());
+    const approvals = screen.getByRole('combobox', { name: 'Approvals' });
+    expect(approvals).toHaveValue('ask');
+    expect(
+      screen.queryByRole('spinbutton', { name: 'Pause after auto-runs per request' }),
+    ).not.toBeInTheDocument();
+
+    await userEvent.selectOptions(approvals, 'notebook');
+    const limit = screen.getByRole('spinbutton', { name: 'Pause after auto-runs per request' });
+    expect(limit).toHaveValue(8);
+    await userEvent.clear(limit);
+    await userEvent.type(limit, '15');
+    await userEvent.click(save());
+
+    expect(loadAgentSettings()).toMatchObject({
+      enabled: true,
+      approvalMode: 'notebook',
+      maxAutoRuns: 15,
     });
   });
 
@@ -154,6 +178,7 @@ describe('SettingsSheet', () => {
     expect(screen.getByText(/OpenRouter or Ollama Cloud/)).toBeInTheDocument();
     await userEvent.click(save());
     expect(loadAgentSettings()).toEqual({
+      ...DEFAULT_SETTINGS,
       enabled: true,
       provider: 'openai-compatible',
       model: 'anthropic/claude-sonnet-4',

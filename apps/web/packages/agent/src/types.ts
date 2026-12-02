@@ -5,13 +5,41 @@
 /** User's decision on a code, shell, or file-write approval request. */
 export type ApprovalDecision = 'allow_once' | 'allow_session' | 'deny';
 
-/** Pending approval request for `kernel_execute`, `shell_run`, or `file_write`. */
+/**
+ * How the built-in agent approves notebook edits, code execution, file writes,
+ * and shell commands (#1121).
+ */
+export type ApprovalMode = 'ask' | 'notebook' | 'full';
+
+/**
+ * Risk class for per-session approval grants so approving kernel execution
+ * never silently grants workspace file writes or shell commands (#1121).
+ */
+export type ApprovalScope = 'kernel' | 'file_write' | 'shell';
+
+/** Why a safety valve forced a prompt despite auto-approval (#1121). */
+export type SafetyValveReason =
+  'untrusted_notebook' | 'budget_exceeded' | 'consecutive_errors' | 'destructive_command';
+
+/** Safety-valve details attached to a pending approval card (#1121). */
+export interface SafetyValveNotice {
+  reason: SafetyValveReason;
+  message: string;
+  /** False for hard valves (untrusted notebook, destructive shell) that only allow Allow once / Decline. */
+  canContinueAuto: boolean;
+}
+
+/** Pending approval request for `kernel_execute`, `notebook_run_cells`, `shell_run`, or `file_write`. */
 export interface PendingApproval {
   id: string;
   toolName: string;
   /** Concise description of what will run or be written (code snippet, shell command, or target path). */
   summary: string;
   arguments: Record<string, unknown>;
+  /** Tool risk scope for per-session approval grants. */
+  scope?: ApprovalScope;
+  /** Present when a safety valve forced this prompt despite auto-mode. */
+  safetyValve?: SafetyValveNotice;
 }
 
 /** Cell edit operation supported by `notebook_edit`. */
@@ -61,7 +89,33 @@ export interface AgentSnapshot {
   messages: AgentMessage[];
   pendingApproval: PendingApproval | null;
   pendingEdits: PendingEdit[];
+  /** True when the active mode is auto or any tool scope is granted for the session. */
   sessionAllowed: boolean;
+  /** Effective approval mode for this session (default from settings, or per-session override). */
+  approvalMode: ApprovalMode;
+  /** Extra tool scopes granted via "Allow for session" in this conversation. */
+  sessionScopes: ApprovalScope[];
+  /** Auto-approved tool runs completed in the current user turn. */
+  autoRunCount: number;
+  /** Configured per-turn auto-run safety valve limit. */
+  maxAutoRuns: number;
+  /** True while the open notebook is untrusted, which pauses auto-approval. */
+  untrustedNotebook?: boolean;
   modelLabel: string;
+  error?: string;
+}
+
+/** Per-cell execution outcome returned by `NotebookTarget.runCells` (#1121). */
+export interface CellRunResult {
+  index: number;
+  cellType: 'code' | 'markdown' | 'raw';
+  ok: boolean;
+  output: string;
+}
+
+/** Batch execution outcome returned by `NotebookTarget.runCells` (#1121). */
+export interface RunCellsResult {
+  ok: boolean;
+  results: CellRunResult[];
   error?: string;
 }

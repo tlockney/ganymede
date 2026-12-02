@@ -38,15 +38,19 @@ import {
   type AgentSettings,
 } from './settings';
 import { openAgent } from './index';
-import type { NotebookTarget, ProposedEditRequest, SessionApprovalPolicy } from './tools';
+import { ApprovalPolicy, isModeUpgrade, scopeForTool } from './policy';
+import { formatRunCellsSummary, type NotebookTarget, type ProposedEditRequest } from './tools';
 import type {
   AgentMessage,
   AgentSnapshot,
   AgentToolCall,
   ApprovalDecision,
+  ApprovalMode,
+  ApprovalScope,
   EditDecision,
   PendingApproval,
   PendingEdit,
+  SafetyValveNotice,
 } from './types';
 
 export interface AgentSessionControllerOptions {
@@ -146,8 +150,16 @@ function describeRunFailure(failure: RunFailure): string {
   }
 }
 
-function approvalSummary(name: string, args: Record<string, unknown>): string {
+function approvalSummary(
+  name: string,
+  args: Record<string, unknown>,
+  target: NotebookTarget,
+): string {
   if (name === 'kernel_execute' && typeof args.code === 'string') return args.code;
+  if (name === 'notebook_run_cells' && Array.isArray(args.indices)) {
+    const indices = args.indices.filter((n): n is number => typeof n === 'number');
+    return formatRunCellsSummary(target.notebook(), indices);
+  }
   if (name === 'shell_run' && typeof args.command === 'string') return args.command;
   if (name === 'file_write' && typeof args.path === 'string') {
     const content = typeof args.content === 'string' ? args.content : '';
@@ -291,7 +303,7 @@ export class AgentSessionController {
   private disposed = false;
   private seq = 0;
 
-  private sessionAllowed = false;
+  private readonly policy: ApprovalPolicy;
   private messages: AgentMessage[] = [];
   private lastLive: LiveState | undefined;
   private transientError: string | undefined;
@@ -309,6 +321,10 @@ export class AgentSessionController {
       onChange: listener => onAgentSettingsChange(listener),
     };
     this.settings = this.settingsSource.load();
+    this.policy = new ApprovalPolicy({
+      approvalMode: this.settings.approvalMode,
+      maxAutoRuns: this.settings.maxAutoRuns,
+    });
     this.currentSnapshot = this.buildSnapshot();
     this.unsubSettings = this.settingsSource.onChange(() => {
       void this.handleSettingsChange();
@@ -340,6 +356,7 @@ export class AgentSessionController {
       this.emit();
       return;
     }
+    this.policy.onNewTurn();
     this.transientError = undefined;
     this.emit();
     try {
@@ -351,6 +368,29 @@ export class AgentSessionController {
       );
     } catch (err) {
       this.transientError = err instanceof Error ? err.message : String(err);
+      this.emit();
+    }
+  }
+
+  /** Overrides the approval mode for this session (e.g., header switcher or clearing scopes). */
+  setApprovalMode(mode: ApprovalMode): void {
+    if (this.disposed) return;
+    const prevMode = this.policy.effectiveMode;
+    this.policy.setSessionMode(mode);
+    // Only strict mode upgrades may drain queued approvals/edits; clearing extra scopes
+    // or downgrading must never reset or bypass an active safety valve.
+    if (isModeUpgrade(prevMode, mode)) {
+      this.drainEligibleApprovals();
+      this.drainEligibleEdits();
+    }
+    this.emit();
+  }
+
+  /** Re-emits snapshot if external notebook target state (such as trust) changed. */
+  refreshTargetState(): void {
+    if (this.disposed) return;
+    const untrusted = !this.isTargetTrusted();
+    if (Boolean(this.currentSnapshot.untrustedNotebook) !== untrusted) {
       this.emit();
     }
   }
@@ -378,15 +418,28 @@ export class AgentSessionController {
     const [entry] = this.approvalQueue.splice(idx, 1);
     entry!.cleanup?.();
     if (decision === 'allow_session') {
-      this.sessionAllowed = true;
-      // Auto-allow any other queued approvals waiting behind this one.
-      while (this.approvalQueue.length > 0) {
-        const next = this.approvalQueue.shift()!;
-        next.cleanup?.();
-        next.resolve('allow_session');
+      const valve = entry!.item.safetyValve;
+      if (valve) {
+        if (valve.canContinueAuto) {
+          this.policy.continueAutoRun();
+          this.drainEligibleApprovals();
+        }
+        // Hard safety valves (untrusted notebook, destructive shell) never grant
+        // session-wide auto-approval even if a caller sends `allow_session`.
+      } else {
+        const scope = entry!.item.scope ?? scopeForTool(entry!.item.toolName);
+        if (scope) {
+          this.policy.grantSessionScope(scope);
+        }
+        this.drainEligibleApprovals();
       }
+      // Policy mutations and queue draining are already applied above; resolve with
+      // `allow_once` so `beforeTool` does not re-run `continueAutoRun()` after drained
+      // items already incremented `autoRuns`.
+      entry!.resolve('allow_once');
+    } else {
+      entry!.resolve(decision);
     }
-    entry!.resolve(decision);
     this.emit();
     return true;
   }
@@ -403,7 +456,7 @@ export class AgentSessionController {
 
   async reset(): Promise<void> {
     this.cancelPendingInteractions();
-    this.sessionAllowed = false;
+    this.policy.reset();
     this.transientError = undefined;
     const session =
       this.session ??
@@ -464,14 +517,6 @@ export class AgentSessionController {
           return undefined;
         }
 
-        const sessionPolicy: SessionApprovalPolicy = {
-          isAllowed: () => this.sessionAllowed,
-          allowSession: () => {
-            this.sessionAllowed = true;
-            this.emit();
-          },
-        };
-
         const wrappedTarget: NotebookTarget = {
           ...this.options.target,
           ...(this.options.proposeEdits !== false && !this.options.target.proposeEdit
@@ -487,7 +532,10 @@ export class AgentSessionController {
           model: this.resolveModelRef(settings),
           target: wrappedTarget,
           approve: (call, signal) => this.requestApproval(call, signal),
-          sessionPolicy,
+          approvalPolicy: this.policy,
+          onPolicyChange: () => {
+            if (!this.disposed) this.emit();
+          },
           shellTimeoutMs: this.options.shellTimeoutMs,
         });
 
@@ -578,6 +626,7 @@ export class AgentSessionController {
   private async handleSettingsChange(): Promise<void> {
     if (this.disposed) return;
     const generation = ++this.settingsGeneration;
+    const prev = this.settings;
     const next = this.settingsSource.load();
     this.settings = next;
 
@@ -588,11 +637,13 @@ export class AgentSessionController {
       }
       this.messages = [];
       this.lastLive = undefined;
-      this.sessionAllowed = false;
+      this.policy.reset();
       this.transientError = undefined;
       this.emit();
       return;
     }
+
+    this.policy.syncSettings(next, prev);
 
     try {
       this.currentModels = this.buildModels(next);
@@ -656,6 +707,37 @@ export class AgentSessionController {
     }
   }
 
+  private isTargetTrusted(): boolean {
+    return this.options.target.trusted ? this.options.target.trusted() : true;
+  }
+
+  private drainEligibleApprovals(): void {
+    const trusted = this.isTargetTrusted();
+    const remaining: QueuedApproval[] = [];
+    for (const queued of this.approvalQueue) {
+      const evaluation = this.policy.evaluateTool(queued.item.toolName, queued.item.arguments, {
+        trusted,
+      });
+      if (evaluation.autoApprove) {
+        queued.cleanup?.();
+        this.policy.recordAutoRun();
+        queued.resolve('allow_once');
+      } else {
+        remaining.push(queued);
+      }
+    }
+    this.approvalQueue = remaining;
+  }
+
+  private drainEligibleEdits(): void {
+    if (!this.policy.canAutoApproveEdit({ trusted: this.isTargetTrusted() })) return;
+    while (this.editQueue.length > 0) {
+      const next = this.editQueue.shift()!;
+      next.cleanup?.();
+      next.resolve('accept');
+    }
+  }
+
   private cancelPendingInteractions(): void {
     while (this.approvalQueue.length > 0) {
       const next = this.approvalQueue.shift()!;
@@ -670,19 +752,26 @@ export class AgentSessionController {
   }
 
   private requestApproval(
-    call: { name: string; arguments: Record<string, unknown> },
+    call: {
+      name: string;
+      arguments: Record<string, unknown>;
+      scope?: ApprovalScope;
+      safetyValve?: SafetyValveNotice;
+    },
     signal?: AbortSignal,
   ): Promise<ApprovalDecision> {
     if (this.disposed || signal?.aborted) return Promise.resolve('deny');
-    if (this.sessionAllowed) return Promise.resolve('allow_session');
 
     return new Promise<ApprovalDecision>(resolve => {
       const id = `approval-${++this.seq}`;
+      const scope = call.scope ?? scopeForTool(call.name);
       const item: PendingApproval = {
         id,
         toolName: call.name,
-        summary: approvalSummary(call.name, call.arguments),
+        summary: approvalSummary(call.name, call.arguments, this.options.target),
         arguments: call.arguments,
+        ...(scope ? { scope } : {}),
+        ...(call.safetyValve ? { safetyValve: call.safetyValve } : {}),
       };
       const entry: QueuedApproval = { item, resolve };
       if (signal) {
@@ -704,6 +793,9 @@ export class AgentSessionController {
 
   private requestEdit(edit: ProposedEditRequest, signal?: AbortSignal): Promise<EditDecision> {
     if (this.disposed || signal?.aborted) return Promise.resolve('reject');
+    if (this.policy.canAutoApproveEdit({ trusted: this.isTargetTrusted() })) {
+      return Promise.resolve('accept');
+    }
 
     return new Promise<EditDecision>(resolve => {
       const id = `edit-${++this.seq}`;
@@ -755,6 +847,9 @@ export class AgentSessionController {
       error = describeRunFailure(failure);
     }
 
+    const untrusted = !this.isTargetTrusted();
+    const firstApproval = this.approvalQueue[0]?.item;
+
     return {
       enabled: this.settings.enabled,
       status,
@@ -762,9 +857,19 @@ export class AgentSessionController {
         ...m,
         ...(m.toolCalls ? { toolCalls: m.toolCalls.map(tc => ({ ...tc })) } : {}),
       })),
-      pendingApproval: this.approvalQueue[0] ? { ...this.approvalQueue[0].item } : null,
+      pendingApproval: firstApproval
+        ? {
+            ...firstApproval,
+            ...(firstApproval.safetyValve ? { safetyValve: { ...firstApproval.safetyValve } } : {}),
+          }
+        : null,
       pendingEdits: this.editQueue.map(e => ({ ...e.item })),
-      sessionAllowed: this.sessionAllowed,
+      sessionAllowed: this.policy.isAnyAutoEnabled(),
+      approvalMode: this.policy.effectiveMode,
+      sessionScopes: this.policy.scopes(),
+      autoRunCount: this.policy.autoRunCount,
+      maxAutoRuns: this.policy.maxAutoRuns,
+      ...(untrusted ? { untrustedNotebook: true } : {}),
       modelLabel: formatModelLabel(this.settings),
       ...(error ? { error } : {}),
     };

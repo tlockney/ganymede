@@ -16,11 +16,14 @@ import {
 import { MemoryStorage, ToolResultEntry } from '@earendil-works/pi-durable';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ApprovalPolicy,
+  createNotebookExtension,
   openAgent,
   probeTerminalsAvailable,
   resolveWorkspacePath,
   runShellCommand,
   stripAnsi,
+  type Approve,
   type ApproveResult,
   type NotebookTarget,
   type ProposedEditRequest,
@@ -268,11 +271,8 @@ function fakeTerminalServer(behavior: FakeTerminalServerBehavior = {}) {
 async function runTools(
   responses: ReturnType<typeof fauxAssistantMessage>[],
   target: NotebookTarget,
-  approve: (call: {
-    name: string;
-    arguments: Record<string, unknown>;
-  }) => Promise<ApproveResult> = async () => true,
-  extensionOptions?: { shellTimeoutMs?: number },
+  approve: Approve = async () => true,
+  extensionOptions?: { shellTimeoutMs?: number; approvalPolicy?: ApprovalPolicy },
 ) {
   const faux = fauxProvider();
   const models = createModels();
@@ -593,7 +593,9 @@ describe('shell_run over /api/terminals and per-session approval', () => {
       },
     );
 
-    expect(asked).toEqual(['shell_run']);
+    // allow_session on shell_run auto-approves the second shell_run but stays scoped to
+    // shell, so kernel_execute still prompts once (#1121).
+    expect(asked).toEqual(['shell_run', 'kernel_execute']);
     expect(server.createdCwds).toEqual(['work', 'work']);
     expect(server.deletedNames).toEqual(['term-1', 'term-2']);
     expect(server.openedSockets).toEqual([
@@ -1021,6 +1023,289 @@ describe('notebook_edit proposals, cell-deletion safety, and readOnly gating (#2
     expect(notebook.cells[0]!.getSource()).toBe('const x = 1;');
     expect(ran).toEqual([]);
     expect(approve).not.toHaveBeenCalled();
+  });
+});
+
+describe('notebook_run_cells and safety-valve enforcement (#1121)', () => {
+  it('runs multiple existing cells in one batched approval via target.runCells and reports outputs', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'markdown', source: '# Title' });
+    notebook.insertCell(1, { cell_type: 'code', source: 'const moons = [1, 2];' });
+    notebook.insertCell(2, { cell_type: 'code', source: 'moons.length' });
+
+    const runCells = vi.fn(async (indices: number[]) => ({
+      ok: true,
+      results: indices.map(index => ({
+        index,
+        cellType: 'code' as const,
+        ok: true,
+        output: index === 1 ? '' : '2',
+      })),
+    }));
+    const approve = vi.fn<Approve>(async () => 'allow_once');
+
+    const { results } = await runTools(
+      [call('notebook_read', {}), call('notebook_run_cells', { indices: [1, 2] })],
+      {
+        notebook: () => notebook,
+        kernel: () => null,
+        runCells,
+      },
+      approve,
+    );
+
+    expect(results[0]!.text).toContain('--- cell 1 (code, unrun) ---');
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(approve.mock.calls[0]![0]).toMatchObject({
+      name: 'notebook_run_cells',
+      scope: 'kernel',
+      arguments: { indices: [1, 2] },
+    });
+    expect(runCells).toHaveBeenCalledWith([1, 2], expect.anything());
+    expect(results[1]).toMatchObject({ tool: 'notebook_run_cells', error: false });
+    expect(results[1]!.text).toContain('--- cell 1 (ok) ---');
+    expect(results[1]!.text).toContain('--- cell 2 (ok) ---\n2');
+  });
+
+  it('falls back to executing code cells on kernel() in order and stops on the first error', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'markdown', source: 'intro' });
+    notebook.insertCell(1, { cell_type: 'code', source: 'good()' });
+    notebook.insertCell(2, { cell_type: 'code', source: 'bad()' });
+    notebook.insertCell(3, { cell_type: 'code', source: 'never()' });
+
+    const ran: string[] = [];
+    const kernel = {
+      requestExecute(content: { code: string }) {
+        ran.push(content.code);
+        const failThis = content.code === 'bad()';
+        const future: {
+          onIOPub?: (msg: KernelMessage.IIOPubMessage) => void;
+          done: Promise<unknown>;
+        } = {
+          done: Promise.resolve().then(() => {
+            future.onIOPub?.({
+              header: { msg_type: failThis ? 'error' : 'stream' },
+              content: failThis
+                ? { ename: 'Error', evalue: 'boom' }
+                : { name: 'stdout', text: 'ok\n' },
+            } as unknown as KernelMessage.IIOPubMessage);
+            return { content: { status: failThis ? 'error' : 'ok' } };
+          }),
+        };
+        return future;
+      },
+    } as unknown as Kernel.IKernelConnection;
+
+    const { results } = await runTools(
+      [call('notebook_run_cells', { indices: [0, 1, 2, 3] })],
+      { notebook: () => notebook, kernel: () => kernel },
+      async () => 'allow_once',
+    );
+
+    expect(ran).toEqual(['good()', 'bad()']);
+    expect(results[0]).toMatchObject({ tool: 'notebook_run_cells', error: true });
+    expect(results[0]!.text).toContain('--- cell 0 (ok) ---\n(markdown cell)');
+    expect(results[0]!.text).toContain('--- cell 1 (ok) ---\nok');
+    expect(results[0]!.text).toContain('--- cell 2 (error) ---\nError: boom');
+    expect(results[0]!.text).not.toContain('cell 3');
+  });
+
+  it('interrupts the kernel and stops remaining cells when aborted mid-run in headless fallback', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'slow()' });
+    notebook.insertCell(1, { cell_type: 'code', source: 'later()' });
+
+    const makeSlowKernel = () => {
+      const ran: string[] = [];
+      let markCell0Started!: () => void;
+      const cell0Started = new Promise<void>(resolve => {
+        markCell0Started = resolve;
+      });
+      let resolveCell0!: (val: unknown) => void;
+      const interrupt = vi.fn(async () => {
+        resolveCell0({ content: { status: 'abort' } });
+      });
+      const kernel = {
+        requestExecute(content: { code: string }) {
+          ran.push(content.code);
+          const future: {
+            onIOPub?: (msg: KernelMessage.IIOPubMessage) => void;
+            done: Promise<unknown>;
+          } = {
+            done: new Promise(resolve => {
+              resolveCell0 = resolve;
+              queueMicrotask(() => {
+                future.onIOPub?.({
+                  header: { msg_type: 'stream' },
+                  content: { name: 'stdout', text: 'partial\n' },
+                } as unknown as KernelMessage.IIOPubMessage);
+                markCell0Started();
+              });
+            }),
+          };
+          return future;
+        },
+        interrupt,
+      } as unknown as Kernel.IKernelConnection;
+      return { kernel, ran, interrupt, cell0Started };
+    };
+
+    // Direct tool execution verifies `Execution aborted.` is formatted even after partial output.
+    const direct = makeSlowKernel();
+    const ext = createNotebookExtension(
+      { notebook: () => notebook, kernel: () => direct.kernel },
+      async () => 'allow_once',
+    );
+    const runCellsTool = ext.tools?.find(t => t.name === 'notebook_run_cells') as unknown as {
+      execute: (
+        args: { indices: number[] },
+        api: unknown,
+        ctx: { abortSignal: AbortSignal },
+      ) => Promise<{ isError?: boolean; output: { text: string }[] }>;
+    };
+    const ac = new AbortController();
+    const directPromise = runCellsTool.execute({ indices: [0, 1] }, {}, { abortSignal: ac.signal });
+    await direct.cell0Started;
+    ac.abort();
+    const directResult = await directPromise;
+    expect(direct.interrupt).toHaveBeenCalledTimes(1);
+    expect(direct.ran).toEqual(['slow()']);
+    expect(directResult.isError).toBe(true);
+    expect(directResult.output[0]?.text).toContain('Execution aborted.');
+    expect(directResult.output[0]?.text).not.toContain('cell 1');
+
+    // End-to-end harness abort also interrupts the kernel and skips remaining cells.
+    const e2e = makeSlowKernel();
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const model = faux.getModel();
+    faux.setResponses([
+      call('notebook_run_cells', { indices: [0, 1] }),
+      fauxAssistantMessage(fauxText('Stopped.')),
+    ]);
+
+    const { harness, root, context } = await openAgent({
+      storage: new MemoryStorage(),
+      models,
+      model: { provider: model.provider, modelId: model.id },
+      target: { notebook: () => notebook, kernel: () => e2e.kernel },
+      approve: async () => 'allow_once',
+    });
+
+    const handle = await root.submit({ type: 'input', content: 'run both' }, context);
+    await e2e.cell0Started;
+    await root.abort(context);
+    await handle.wait(context);
+
+    const page = await root.entries({ order: 'ascending' }, 100, undefined, context);
+    const toolResults = page.items
+      .filter(entry => ToolResultEntry.is(entry))
+      .map(entry => {
+        const m = entry.model?.[0] as {
+          toolName: string;
+          isError: boolean;
+          content: { text: string }[];
+        };
+        return { tool: m.toolName, error: m.isError, text: m.content[0]?.text ?? '' };
+      });
+    await harness.close(context);
+
+    expect(e2e.interrupt).toHaveBeenCalledTimes(1);
+    expect(e2e.ran).toEqual(['slow()']);
+    expect(toolResults).toHaveLength(1);
+    expect(toolResults[0]).toMatchObject({ tool: 'notebook_run_cells', error: true });
+    expect(toolResults[0]!.text).toMatch(/aborted/i);
+    expect(toolResults[0]!.text).not.toContain('cell 1');
+  });
+
+  it('blocks invalid or read-only notebook_run_cells calls before asking approval', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: '1 + 1' });
+    const { kernel } = fakeKernel();
+    const approve = vi.fn<Approve>(async () => 'allow_once');
+
+    const { results } = await runTools(
+      [call('notebook_run_cells', { indices: [] }), call('notebook_run_cells', { indices: [5] })],
+      { notebook: () => notebook, kernel: () => kernel },
+      approve,
+    );
+    expect(results[0]).toMatchObject({ tool: 'notebook_run_cells', error: true });
+    expect(results[1]).toMatchObject({ tool: 'notebook_run_cells', error: true });
+    expect(approve).not.toHaveBeenCalled();
+
+    const ro = await runTools(
+      [call('notebook_run_cells', { indices: [0] })],
+      { notebook: () => notebook, kernel: () => kernel, readOnly: () => true },
+      approve,
+    );
+    expect(ro.results[0]).toMatchObject({ tool: 'notebook_run_cells', error: true });
+    expect(ro.results[0]!.text).toMatch(/read-only/i);
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('forces one-time approval on destructive shell commands even in full auto mode', async () => {
+    const notebook = YNotebook.create();
+    const server = fakeTerminalServer({
+      onCommand: (_raw, socket, token) => {
+        socket.sendFrame(['stdout', `__GN_S_${token}__\nok\n__GN_E_${token}:0__\n`]);
+      },
+    });
+    const policy = new ApprovalPolicy({ approvalMode: 'full', maxAutoRuns: 8 });
+    const asked: { name: string; reason?: string; canContinueAuto?: boolean }[] = [];
+
+    const { results } = await runTools(
+      [
+        call('shell_run', { command: 'ls -la' }),
+        call('shell_run', { command: 'rm -rf tmp/' }),
+        call('shell_run', { command: 'rm -rf tmp2/' }),
+      ],
+      { notebook: () => notebook, kernel: () => null, serverSettings: () => server.settings },
+      async c => {
+        asked.push({
+          name: c.name,
+          reason: c.safetyValve?.reason,
+          canContinueAuto: c.safetyValve?.canContinueAuto,
+        });
+        // Even if a caller returns allow_session, destructive commands never grant bypass.
+        return 'allow_session';
+      },
+      { approvalPolicy: policy },
+    );
+
+    expect(results.every(r => !r.error)).toBe(true);
+    expect(asked).toEqual([
+      { name: 'shell_run', reason: 'destructive_command', canContinueAuto: false },
+      { name: 'shell_run', reason: 'destructive_command', canContinueAuto: false },
+    ]);
+  });
+
+  it('pauses auto-run on untrusted notebooks until trusted', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: '1 + 1' });
+    const { kernel } = fakeKernel();
+    const policy = new ApprovalPolicy({ approvalMode: 'notebook', maxAutoRuns: 8 });
+    const asked: { reason?: string; canContinueAuto?: boolean }[] = [];
+
+    const { results } = await runTools(
+      [call('notebook_run_cells', { indices: [0] }), call('kernel_execute', { code: '2 + 2' })],
+      { notebook: () => notebook, kernel: () => kernel, trusted: () => false },
+      async c => {
+        asked.push({
+          reason: c.safetyValve?.reason,
+          canContinueAuto: c.safetyValve?.canContinueAuto,
+        });
+        return 'allow_session';
+      },
+      { approvalPolicy: policy },
+    );
+
+    expect(results.every(r => !r.error)).toBe(true);
+    expect(asked).toEqual([
+      { reason: 'untrusted_notebook', canContinueAuto: false },
+      { reason: 'untrusted_notebook', canContinueAuto: false },
+    ]);
   });
 });
 

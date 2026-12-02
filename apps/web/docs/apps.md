@@ -376,11 +376,17 @@ panel.
 > inspectors. When the optional built-in agent is turned on in
 > Settings > Agent (off by default, with zero agent runtime code loaded
 > until enabled), the Agent tab lets you chat about the open notebook,
-> inspect workspace files, review inline **Accept / Reject** proposals for
-> cell edits, and approve kernel execution, server shell commands, or
-> workspace file writes (**Allow once**, **Allow for session**, or
-> **Decline**). Cells authored or edited by the built-in agent carry a
-> subtle attribution mark in the cell gutter.
+> inspect workspace files, run existing cells in batches (updating
+> outputs in place), and approve kernel execution, server shell commands,
+> or workspace file writes. Settings > Agent configures the default
+> approval mode (**Ask every time**, **Auto-run notebook**, or **Full
+> auto (guarded)**) and per-request auto-run safety-valve limit, with a
+> quick mode switcher in the Agent header, tool-scoped session grants,
+> and safety valves for untrusted notebooks, repeated failures, the
+> auto-run limit, and a best-effort destructive-command check on
+> `shell_run` (auto-run kernel code and cells are not parsed). Cells
+> authored or edited by the built-in agent carry a subtle attribution
+> mark in the cell gutter.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Variables, so they show

@@ -811,15 +811,15 @@ describe('AgentSessionController', () => {
     await controller.dispose();
   });
 
-  it('auto-allows queued approvals when allow_session is chosen', async () => {
+  it('auto-allows only matching-scope queued approvals when allow_session is chosen (#1121)', async () => {
     const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'b()' });
     const controller = new AgentSessionController({
       storageKey: 'test:multi-approval-queue',
       target: { notebook: () => notebook, kernel: () => null },
       openStorage: async () => new MemoryStorage(),
       settingsSource: settingsHarness({ enabled: true }).source,
     });
-    // Exercise the internal approval queue directly with two concurrent requests.
     const ask = (
       controller as unknown as {
         requestApproval: (
@@ -830,16 +830,339 @@ describe('AgentSessionController', () => {
     ).requestApproval.bind(controller);
 
     const p1 = ask({ name: 'kernel_execute', arguments: { code: 'a()' } });
-    const p2 = ask({ name: 'shell_run', arguments: { command: 'ls' } });
+    const p2 = ask({ name: 'notebook_run_cells', arguments: { indices: [0] } });
+    const p3 = ask({ name: 'shell_run', arguments: { command: 'ls' } });
     expect(controller.snapshot.pendingApproval?.summary).toBe('a()');
 
-    // allow_session on the first resolves both queued approvals immediately.
+    // allow_session on kernel_execute drains notebook_run_cells (same kernel scope)
+    // while leaving shell_run queued for explicit approval.
     expect(
       controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'allow_session'),
     ).toBe(true);
-    expect(await Promise.all([p1, p2])).toEqual(['allow_session', 'allow_session']);
-    expect(controller.snapshot.pendingApproval).toBeNull();
+    expect(await Promise.all([p1, p2])).toEqual(['allow_once', 'allow_once']);
+    expect(controller.snapshot.pendingApproval?.toolName).toBe('shell_run');
+    expect(controller.snapshot.sessionScopes).toEqual(['kernel']);
+    expect(controller.snapshot.autoRunCount).toBe(1);
     expect(controller.snapshot.sessionAllowed).toBe(true);
+
+    // Switching back to Ask clears session scopes without wiping the conversation.
+    controller.setApprovalMode('ask');
+    expect(controller.snapshot.sessionScopes).toEqual([]);
+    expect(controller.snapshot.sessionAllowed).toBe(false);
+    expect(controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'deny')).toBe(true);
+    expect(await p3).toBe('deny');
+    await controller.dispose();
+  });
+
+  it('auto-applies edits and runs cells in notebook mode while still gating file_write (#1121)', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'const x = 1;' });
+    const { kernel, ran } = fakeKernel();
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+    const savedFiles: { path: string; content: string }[] = [];
+    const contents = {
+      save: vi.fn(async (path: string, model: { content: string }) => {
+        savedFiles.push({ path, content: model.content });
+        return {};
+      }),
+    } as unknown as Contents.IManager;
+
+    faux.setResponses([
+      call('notebook_edit', { op: 'replace', index: 0, source: 'const x = 42;' }),
+      call('notebook_run_cells', { indices: [0] }),
+      call('file_write', { path: 'notes.txt', content: 'hi' }),
+      fauxAssistantMessage(fauxText('All done.')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:notebook-mode',
+      target: {
+        notebook: () => notebook,
+        kernel: () => kernel,
+        contents: () => contents,
+        workspaceRoot: () => '',
+      },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settingsHarness({
+        enabled: true,
+        approvalMode: 'notebook',
+        maxAutoRuns: 5,
+      }).source,
+    });
+
+    await controller.send('Update, run, and write notes');
+    // Edit and notebook_run_cells ran automatically; file_write stopped for approval.
+    await expect.poll(() => controller.snapshot.pendingApproval?.toolName).toBe('file_write');
+    expect(notebook.cells[0]!.getSource()).toBe('const x = 42;');
+    expect(ran).toEqual(['const x = 42;']);
+    expect(controller.snapshot.pendingEdits).toEqual([]);
+    expect(controller.snapshot.approvalMode).toBe('notebook');
+    expect(controller.snapshot.autoRunCount).toBe(1);
+    expect(controller.snapshot.pendingApproval?.scope).toBe('file_write');
+
+    controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'allow_once');
+    await expect.poll(() => controller.snapshot.status).toBe('idle');
+    expect(savedFiles).toEqual([{ path: 'notes.txt', content: 'hi' }]);
+    await controller.dispose();
+  });
+
+  it('trips the auto-run budget safety valve and resumes on Continue auto-run (#1121)', async () => {
+    const notebook = YNotebook.create();
+    const { kernel, ran } = fakeKernel();
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+
+    faux.setResponses([
+      call('kernel_execute', { code: 'step(1)' }),
+      call('kernel_execute', { code: 'step(2)' }),
+      call('kernel_execute', { code: 'step(3)' }),
+      call('kernel_execute', { code: 'step(4)' }),
+      fauxAssistantMessage(fauxText('Done 4 steps.')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:budget-valve',
+      target: { notebook: () => notebook, kernel: () => kernel },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settingsHarness({
+        enabled: true,
+        approvalMode: 'notebook',
+        maxAutoRuns: 2,
+      }).source,
+    });
+
+    await controller.send('Run 4 steps');
+    await expect
+      .poll(() => controller.snapshot.pendingApproval?.safetyValve?.reason)
+      .toBe('budget_exceeded');
+    expect(ran).toEqual(['step(1)', 'step(2)']);
+    expect(controller.snapshot.pendingApproval?.safetyValve?.canContinueAuto).toBe(true);
+    expect(controller.snapshot.autoRunCount).toBe(2);
+
+    // Continue auto-run resets the per-turn budget so steps 3 and 4 finish automatically.
+    controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'allow_session');
+    await expect.poll(() => controller.snapshot.status).toBe('idle');
+    expect(ran).toEqual(['step(1)', 'step(2)', 'step(3)', 'step(4)']);
+    await controller.dispose();
+  });
+
+  it('trips the consecutive-error circuit breaker after 3 failures and pauses auto-run (#1121)', async () => {
+    const notebook = YNotebook.create();
+    const ran: string[] = [];
+    const failingKernel = {
+      requestExecute(content: { code: string }) {
+        ran.push(content.code);
+        const failThis = content.code !== 'recover()';
+        const future: {
+          onIOPub?: (msg: KernelMessage.IIOPubMessage) => void;
+          done: Promise<unknown>;
+        } = {
+          done: Promise.resolve().then(() => {
+            future.onIOPub?.({
+              header: { msg_type: failThis ? 'error' : 'stream' },
+              content: failThis
+                ? { ename: 'Error', evalue: 'nope' }
+                : { name: 'stdout', text: 'ok' },
+            } as unknown as KernelMessage.IIOPubMessage);
+            return { content: { status: failThis ? 'error' : 'ok' } };
+          }),
+        };
+        return future;
+      },
+    } as unknown as Kernel.IKernelConnection;
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+
+    faux.setResponses([
+      call('kernel_execute', { code: 'bad1()' }),
+      call('kernel_execute', { code: 'bad2()' }),
+      call('kernel_execute', { code: 'bad3()' }),
+      call('kernel_execute', { code: 'recover()' }),
+      fauxAssistantMessage(fauxText('Recovered.')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:error-valve',
+      target: { notebook: () => notebook, kernel: () => failingKernel },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settingsHarness({
+        enabled: true,
+        approvalMode: 'notebook',
+        maxAutoRuns: 10,
+      }).source,
+    });
+
+    await controller.send('Keep trying');
+    await expect
+      .poll(() => controller.snapshot.pendingApproval?.safetyValve?.reason)
+      .toBe('consecutive_errors');
+    expect(ran).toEqual(['bad1()', 'bad2()', 'bad3()']);
+
+    controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'allow_session');
+    await expect.poll(() => controller.snapshot.status).toBe('idle');
+    expect(ran).toEqual(['bad1()', 'bad2()', 'bad3()', 'recover()']);
+    await controller.dispose();
+  });
+
+  it('pauses auto-run on untrusted notebooks and updates live via refreshTargetState (#1121)', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'x = 1' });
+    const { kernel, ran } = fakeKernel();
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+    let trusted = false;
+
+    faux.setResponses([
+      call('notebook_edit', { op: 'replace', index: 0, source: 'x = 2' }),
+      call('kernel_execute', { code: 'x' }),
+      fauxAssistantMessage(fauxText('Finished.')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:untrusted-valve',
+      target: { notebook: () => notebook, kernel: () => kernel, trusted: () => trusted },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settingsHarness({ enabled: true, approvalMode: 'notebook' }).source,
+    });
+
+    expect(controller.snapshot.untrustedNotebook).toBe(true);
+    await controller.send('Edit and run');
+
+    // Untrusted notebook forces manual edit proposal even in notebook auto mode.
+    await expect.poll(() => controller.snapshot.pendingEdits.length).toBe(1);
+    controller.resolveEdit(controller.snapshot.pendingEdits[0]!.id, 'accept');
+
+    // Kernel run also pauses with untrusted_notebook hard safety valve.
+    await expect
+      .poll(() => controller.snapshot.pendingApproval?.safetyValve?.reason)
+      .toBe('untrusted_notebook');
+    expect(controller.snapshot.pendingApproval?.safetyValve?.canContinueAuto).toBe(false);
+
+    // Trusting the notebook clears the untrusted indicator live.
+    trusted = true;
+    controller.refreshTargetState();
+    expect(controller.snapshot.untrustedNotebook).toBeUndefined();
+
+    controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'allow_once');
+    await expect.poll(() => controller.snapshot.status).toBe('idle');
+    expect(ran).toEqual(['x']);
+    await controller.dispose();
+  });
+
+  it('drains eligible pending approvals and edits when upgrading mode mid-session (#1121)', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'x = 1' });
+    const { kernel, ran } = fakeKernel();
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+
+    faux.setResponses([
+      call('notebook_edit', { op: 'replace', index: 0, source: 'x = 9' }),
+      call('kernel_execute', { code: 'x' }),
+      fauxAssistantMessage(fauxText('Done.')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:mode-upgrade-drain',
+      target: { notebook: () => notebook, kernel: () => kernel },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settingsHarness({ enabled: true, approvalMode: 'ask' }).source,
+    });
+
+    await controller.send('Edit and run');
+    await expect.poll(() => controller.snapshot.pendingEdits.length).toBe(1);
+
+    // Upgrading from ask -> notebook accepts the queued edit and auto-runs the next kernel call.
+    controller.setApprovalMode('notebook');
+    await expect.poll(() => controller.snapshot.status).toBe('idle');
+    expect(notebook.cells[0]!.getSource()).toBe('x = 9');
+    expect(ran).toEqual(['x']);
+    await controller.dispose();
+  });
+
+  it('does not reset safety valves or drain queued approvals/edits when clearing extra scopes (#1121)', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'x = 1' });
+    const controller = new AgentSessionController({
+      storageKey: 'test:clear-scopes-preserves-valve',
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage: async () => new MemoryStorage(),
+      settingsSource: settingsHarness({
+        enabled: true,
+        approvalMode: 'notebook',
+        maxAutoRuns: 2,
+      }).source,
+    });
+
+    const internal = controller as unknown as {
+      policy: {
+        grantSessionScope(scope: 'shell'): void;
+        recordAutoRun(): void;
+        recordExecutionResult(ok: boolean): void;
+      };
+      requestApproval(call: {
+        name: string;
+        arguments: Record<string, unknown>;
+        safetyValve?: { reason: string; message: string; canContinueAuto: boolean };
+      }): Promise<string>;
+      requestEdit(edit: {
+        op: 'replace';
+        index: number;
+        cellType: 'code';
+        originalSource: string;
+        proposedSource: string;
+      }): Promise<string>;
+    };
+
+    // Simulate notebook mode + extra shell scope + tripped budget & error safety valves.
+    internal.policy.grantSessionScope('shell');
+    internal.policy.recordAutoRun();
+    internal.policy.recordAutoRun();
+    internal.policy.recordExecutionResult(false);
+    internal.policy.recordExecutionResult(false);
+    internal.policy.recordExecutionResult(false);
+
+    const approvalPromise = internal.requestApproval({
+      name: 'kernel_execute',
+      arguments: { code: 'danger()' },
+      safetyValve: {
+        reason: 'consecutive_errors',
+        message: 'Safety valve: 3 executions failed in a row.',
+        canContinueAuto: true,
+      },
+    });
+    const editPromise = internal.requestEdit({
+      op: 'replace',
+      index: 0,
+      cellType: 'code',
+      originalSource: 'x = 1',
+      proposedSource: 'x = 99',
+    });
+
+    expect(controller.snapshot.sessionScopes).toEqual(['shell']);
+    expect(controller.snapshot.pendingApproval?.safetyValve?.reason).toBe('consecutive_errors');
+    expect(controller.snapshot.pendingEdits).toHaveLength(1);
+
+    // Clicking "Clear session approvals" sends the current mode ('notebook').
+    // It must clear `shell` without resetting autoRunCount/errorStreak or draining the queues.
+    controller.setApprovalMode('notebook');
+    expect(controller.snapshot.approvalMode).toBe('notebook');
+    expect(controller.snapshot.sessionScopes).toEqual([]);
+    expect(controller.snapshot.autoRunCount).toBe(2);
+    expect(controller.snapshot.pendingApproval?.safetyValve?.reason).toBe('consecutive_errors');
+    expect(controller.snapshot.pendingEdits).toHaveLength(1);
+
+    // Cleanly reject queued items before dispose.
+    controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'deny');
+    controller.resolveEdit(controller.snapshot.pendingEdits[0]!.id, 'reject');
+    expect(await approvalPromise).toBe('deny');
+    expect(await editPromise).toBe('reject');
     await controller.dispose();
   });
 

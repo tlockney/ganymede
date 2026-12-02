@@ -51,6 +51,8 @@ describe('agent settings', () => {
       provider: 'local' as const,
       model: 'qwen3',
       baseUrl: 'http://localhost:1234/v1',
+      approvalMode: 'notebook' as const,
+      maxAutoRuns: 12,
     };
     saveAgentSettings(settings, store);
     stop();
@@ -61,12 +63,19 @@ describe('agent settings', () => {
 
   it('fall back to defaults for malformed values', () => {
     const store = new MemoryStore();
-    store.setItem('ganymede-ui:agent', JSON.stringify({ enabled: 'yes', provider: 'acme' }));
+    store.setItem(
+      'ganymede-ui:agent',
+      JSON.stringify({ enabled: 'yes', provider: 'acme', approvalMode: 'yolo', maxAutoRuns: 'x' }),
+    );
     expect(loadAgentSettings(store)).toEqual(DEFAULT_SETTINGS);
     store.setItem('ganymede-ui:agent', '{not json');
     expect(loadAgentSettings(store)).toEqual(DEFAULT_SETTINGS);
     store.setItem('ganymede-ui:agent', JSON.stringify({ provider: 'google' }));
     expect(loadAgentSettings(store).model).toBe('gemini-3.5-flash');
+    store.setItem('ganymede-ui:agent', JSON.stringify({ approvalMode: 'full', maxAutoRuns: 999 }));
+    expect(loadAgentSettings(store)).toMatchObject({ approvalMode: 'full', maxAutoRuns: 50 });
+    store.setItem('ganymede-ui:agent', JSON.stringify({ maxAutoRuns: 0 }));
+    expect(loadAgentSettings(store).maxAutoRuns).toBe(1);
   });
 
   it('keeps blank model and base URL empty for openai-compatible servers', () => {
@@ -76,12 +85,14 @@ describe('agent settings', () => {
       JSON.stringify({ enabled: true, provider: 'openai-compatible', model: '', baseUrl: '' }),
     );
     expect(loadAgentSettings(store)).toEqual({
+      ...DEFAULT_SETTINGS,
       enabled: true,
       provider: 'openai-compatible',
       model: '',
       baseUrl: '',
     });
     const configured = {
+      ...DEFAULT_SETTINGS,
       enabled: true,
       provider: 'openai-compatible' as const,
       model: 'anthropic/claude-sonnet-4',

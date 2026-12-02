@@ -4,6 +4,7 @@ import { modelIds, modelsFor, testModel } from './models';
 import { DEFAULT_SETTINGS, keyOnly, type AgentSettings } from './settings';
 
 const local: AgentSettings = {
+  ...DEFAULT_SETTINGS,
   enabled: true,
   provider: 'local',
   model: 'llama3.1',
@@ -11,6 +12,7 @@ const local: AgentSettings = {
 };
 
 const openAICompatible: AgentSettings = {
+  ...DEFAULT_SETTINGS,
   enabled: true,
   provider: 'openai-compatible',
   model: 'anthropic/claude-sonnet-4',

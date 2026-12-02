@@ -210,12 +210,40 @@ final class AgentKeysTests: XCTestCase {
 
     func testWritesTheSettingsForThePage() throws {
         let panel = try XCTUnwrap(AgentPanel(body: answer))
+        XCTAssertEqual(panel.approvalMode, "ask")
+        XCTAssertEqual(panel.maxAutoRuns, AgentPanel.defaultMaxAutoRuns)
         let saved = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(panel.json().utf8)) as? [String: Any])
-        XCTAssertEqual(Set(saved.keys), ["enabled", "provider", "model", "baseUrl"])
+        XCTAssertEqual(
+            Set(saved.keys),
+            ["enabled", "provider", "model", "baseUrl", "approvalMode", "maxAutoRuns"]
+        )
         XCTAssertEqual(saved["model"] as? String, "claude-sonnet-5-5")
+        XCTAssertEqual(saved["approvalMode"] as? String, "ask")
+        XCTAssertEqual(saved["maxAutoRuns"] as? Int, 8)
         let test = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(panel.json(key: "sk-1").utf8)) as? [String: Any])
         XCTAssertEqual(test["key"] as? String, "sk-1")
+    }
+
+    func testParsesAndClampsApprovalSettings() throws {
+        var body = answer
+        body["approvalMode"] = "notebook"
+        body["maxAutoRuns"] = 15
+        let valid = try XCTUnwrap(AgentPanel(body: body))
+        XCTAssertEqual(valid.approvalMode, "notebook")
+        XCTAssertEqual(valid.maxAutoRuns, 15)
+
+        body["approvalMode"] = "unknown"
+        body["maxAutoRuns"] = 999
+        let clampedHigh = try XCTUnwrap(AgentPanel(body: body))
+        XCTAssertEqual(clampedHigh.approvalMode, "ask")
+        XCTAssertEqual(clampedHigh.maxAutoRuns, 50)
+
+        body["approvalMode"] = "full"
+        body["maxAutoRuns"] = true
+        let boolIgnored = try XCTUnwrap(AgentPanel(body: body))
+        XCTAssertEqual(boolIgnored.approvalMode, "full")
+        XCTAssertEqual(boolIgnored.maxAutoRuns, AgentPanel.defaultMaxAutoRuns)
     }
 }

@@ -61,7 +61,12 @@ import {
   SHOW_SETTINGS_EVENT,
   type AgentSettings,
 } from '@ganymede-ui/agent/settings';
-import type { AgentSnapshot, ApprovalDecision, EditDecision } from '@ganymede-ui/agent/types';
+import type {
+  AgentSnapshot,
+  ApprovalDecision,
+  ApprovalMode,
+  EditDecision,
+} from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
 import {
   moveAgentStorageKeys,
@@ -83,6 +88,7 @@ import {
 import {
   agentApprovalArg,
   agentEditArg,
+  agentModeArg,
   canOpenFiles,
   canOpenTabs,
   exposeHooks,
@@ -174,7 +180,11 @@ function emptyAgentSnapshot(settings: AgentSettings): AgentSnapshot {
     messages: [],
     pendingApproval: null,
     pendingEdits: [],
-    sessionAllowed: false,
+    sessionAllowed: settings.approvalMode !== 'ask',
+    approvalMode: settings.approvalMode,
+    sessionScopes: [],
+    autoRunCount: 0,
+    maxAutoRuns: settings.maxAutoRuns,
     modelLabel: settings.enabled ? (model ? `${providerName} · ${model}` : providerName) : '',
   };
 }
@@ -1220,6 +1230,14 @@ export function App() {
         if (!parsed || !agentSessionRef.current) return false;
         return agentSessionRef.current.resolveEdit(parsed.id, parsed.decision);
       }
+      case 'agent-mode': {
+        const mode = agentModeArg(arg);
+        if (!mode) return false;
+        const session = agentSessionRef.current ?? (await agentReadyRef.current);
+        if (!session) return false;
+        session.setApprovalMode(mode);
+        return true;
+      }
       case 'agent-reset': {
         const session = agentSessionRef.current ?? (await agentReadyRef.current);
         if (!session) return false;
@@ -1512,6 +1530,18 @@ export function App() {
               return sidebarRootRef.current;
             },
             readOnly: () => !!shownRef.current?.readOnly,
+            trusted: () => shownRef.current?.trusted ?? true,
+            runCells: (indices, signal) => {
+              const current = shownRef.current;
+              if (!current?.runCells) {
+                return Promise.resolve({
+                  ok: false,
+                  results: [],
+                  error: 'No notebook is open.',
+                });
+              }
+              return current.runCells(indices, signal);
+            },
           },
         });
         agentSessionRef.current = session;
@@ -1542,6 +1572,10 @@ export function App() {
       if (session) void session.dispose();
     };
   }, [loadedAgentKey, backend]);
+  // Refresh the agent snapshot when notebook trust changes so the safety-valve badge stays current.
+  useEffect(() => {
+    agentSessionRef.current?.refreshTargetState();
+  }, [shown?.trusted]);
   // Post agent snapshots to the native app's dedicated `agent` handler while its Agent tab shows.
   useEffect(() => {
     if (!appAgent) return;
@@ -1562,6 +1596,13 @@ export function App() {
   }, []);
   const handleAgentResolveEdit = useCallback((id: string, decision: EditDecision) => {
     agentSessionRef.current?.resolveEdit(id, decision);
+  }, []);
+  const handleAgentSetApprovalMode = useCallback((mode: ApprovalMode) => {
+    if (agentSessionRef.current) {
+      agentSessionRef.current.setApprovalMode(mode);
+    } else {
+      void agentReadyRef.current?.then(s => s?.setApprovalMode(mode));
+    }
   }, []);
   const handleAgentReset = useCallback(() => {
     void (agentSessionRef.current
@@ -2019,6 +2060,7 @@ export function App() {
                       onStop={handleAgentStop}
                       onApprove={handleAgentApprove}
                       onResolveEdit={handleAgentResolveEdit}
+                      onSetApprovalMode={handleAgentSetApprovalMode}
                       onJumpToCell={index => {
                         if (!shown || shown.cellCount === 0) return;
                         shown.goToCell(Math.max(0, Math.min(index, shown.cellCount - 1)));

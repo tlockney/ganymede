@@ -5,6 +5,58 @@
 // loads only once the agent is on, turns these settings into Pi's models.
 
 import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
+import type { ApprovalMode } from './types';
+
+export type { ApprovalMode } from './types';
+
+export interface ApprovalModeInfo {
+  id: ApprovalMode;
+  name: string;
+  shortName: string;
+  description: string;
+}
+
+export const APPROVAL_MODES: readonly ApprovalModeInfo[] = [
+  {
+    id: 'ask',
+    name: 'Ask every time',
+    shortName: 'Ask',
+    description:
+      'Prompt before every notebook edit, kernel or cell run, workspace file write, and shell command.',
+  },
+  {
+    id: 'notebook',
+    name: 'Auto-run notebook',
+    shortName: 'Auto: Notebook',
+    description:
+      'Auto-apply notebook edits and run cells/kernel code up to the safety-valve limit; still ask for workspace file writes and shell commands.',
+  },
+  {
+    id: 'full',
+    name: 'Full auto (guarded)',
+    shortName: 'Full auto',
+    description:
+      'Also allow workspace file writes and non-destructive shell commands; pauses on best-effort destructive shell checks, untrusted notebooks, repeated failures, or the auto-run limit.',
+  },
+];
+
+export const DEFAULT_APPROVAL_MODE: ApprovalMode = 'ask';
+export const DEFAULT_MAX_AUTO_RUNS = 8;
+export const MIN_MAX_AUTO_RUNS = 1;
+export const MAX_MAX_AUTO_RUNS = 50;
+
+export function isApprovalMode(value: unknown): value is ApprovalMode {
+  return APPROVAL_MODES.some(m => m.id === value);
+}
+
+export function approvalModeInfo(mode: ApprovalMode): ApprovalModeInfo {
+  return APPROVAL_MODES.find(m => m.id === mode) ?? APPROVAL_MODES[0]!;
+}
+
+export function clampMaxAutoRuns(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_MAX_AUTO_RUNS;
+  return Math.min(MAX_MAX_AUTO_RUNS, Math.max(MIN_MAX_AUTO_RUNS, Math.round(value)));
+}
 
 /**
  * Where the agent's model runs. `openai-compatible` is an external
@@ -83,6 +135,10 @@ export interface AgentSettings {
   model: string;
   /** The server's base URL. Used with providers where `needsBaseUrl` is true. */
   baseUrl: string;
+  /** Default approval mode for new agent sessions (#1121). */
+  approvalMode: ApprovalMode;
+  /** Safety-valve limit: max consecutive auto-approved executions per user request (#1121). */
+  maxAutoRuns: number;
 }
 
 export const DEFAULT_SETTINGS: AgentSettings = {
@@ -90,6 +146,8 @@ export const DEFAULT_SETTINGS: AgentSettings = {
   provider: 'anthropic',
   model: providerInfo('anthropic').defaultModel,
   baseUrl: DEFAULT_LOCAL_URL,
+  approvalMode: DEFAULT_APPROVAL_MODE,
+  maxAutoRuns: DEFAULT_MAX_AUTO_RUNS,
 };
 
 const SETTINGS_KEY = 'ganymede-ui:agent';
@@ -134,6 +192,8 @@ export function loadAgentSettings(store: Storage | null = storage('localStorage'
         : info.needsBaseUrl
           ? info.defaultBaseUrl
           : DEFAULT_LOCAL_URL,
+    approvalMode: isApprovalMode(raw.approvalMode) ? raw.approvalMode : DEFAULT_APPROVAL_MODE,
+    maxAutoRuns: clampMaxAutoRuns(raw.maxAutoRuns),
   };
 }
 

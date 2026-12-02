@@ -294,6 +294,7 @@ struct AgentSettingsView: View {
                 } footer: {
                     Text("Sends one short request to the model.")
                 }
+                approvalsSection(panel)
             } else if savedKeys {
                 Section {
                     Button("Forget Saved Keys", role: .destructive, action: forgetKeys)
@@ -304,6 +305,31 @@ struct AgentSettingsView: View {
         }
         .formStyle(.grouped)
         .task(id: panel.enabled ? panel.provider : nil) { await loadModels(panel) }
+    }
+
+    private func approvalsSection(_ panel: AgentPanel) -> some View {
+        let currentMode = AgentApprovalMode(rawValue: panel.approvalMode) ?? .ask
+        return Section {
+            Picker("Approvals", selection: binding(\.approvalMode)) {
+                ForEach(AgentApprovalMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode.rawValue)
+                }
+            }
+            if currentMode != .ask {
+                Stepper(
+                    "Pause after \(panel.maxAutoRuns) auto-runs",
+                    value: binding(\.maxAutoRuns),
+                    in: AgentPanel.maxAutoRunsRange
+                )
+            }
+        } header: {
+            Text("Approvals")
+        } footer: {
+            Text(
+                currentMode.summary
+                + " Safety valves pause on untrusted notebooks, 3 consecutive failures, the auto-run limit, and a best-effort destructive-command check on shell_run (auto-run kernel code and cells are not parsed). You can also switch modes per session in the Agent tab."
+            )
+        }
     }
 
     private func modelSection(_ panel: AgentPanel) -> some View {

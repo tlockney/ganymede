@@ -34,17 +34,31 @@ describe('the agent for the apps’ Settings (#210)', () => {
   it('saves the settings the page reads, trimmed and with defaults', async () => {
     const saved = await agentCall(
       'save-agent-settings',
-      JSON.stringify({ enabled: true, provider: 'local', model: ' llama ', baseUrl: '' }),
+      JSON.stringify({
+        enabled: true,
+        provider: 'local',
+        model: ' llama ',
+        baseUrl: '',
+        approvalMode: 'notebook',
+        maxAutoRuns: 12,
+      }),
     );
     expect(saved).toEqual({
       enabled: true,
       provider: 'local',
       model: 'llama',
       baseUrl: 'http://localhost:11434/v1',
+      approvalMode: 'notebook',
+      maxAutoRuns: 12,
     });
     expect(loadAgentSettings()).toEqual(saved);
     // Nonsense becomes the defaults rather than a broken agent.
-    expect(agentSettingsFrom('not json')).toMatchObject({ enabled: false, provider: 'anthropic' });
+    expect(agentSettingsFrom('not json')).toMatchObject({
+      enabled: false,
+      provider: 'anthropic',
+      approvalMode: 'ask',
+      maxAutoRuns: 8,
+    });
     expect(agentSettingsFrom('{"provider":"elsewhere"}').provider).toBe('anthropic');
     expect(agentSettingsFrom('{"provider":"local","model":"  ","baseUrl":"  "}')).toMatchObject({
       model: 'llama3.1',

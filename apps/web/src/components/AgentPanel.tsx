@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
+import { APPROVAL_MODES, approvalModeInfo } from '@ganymede-ui/agent/settings';
 import type {
   AgentMessage,
   AgentSnapshot,
   AgentToolCall,
   ApprovalDecision,
+  ApprovalMode,
+  ApprovalScope,
   EditDecision,
+  PendingApproval,
   PendingEdit,
 } from '@ganymede-ui/agent/types';
 import { clampJumpCellIndex } from '../lib/agent-workspace';
@@ -18,6 +22,7 @@ type Props = {
   onStop(): void;
   onApprove(id: string, decision: ApprovalDecision): void;
   onResolveEdit(id: string, decision: EditDecision): void;
+  onSetApprovalMode?(mode: ApprovalMode): void;
   onJumpToCell(index: number): void;
   onReset(): void;
   onOpenSettings(): void;
@@ -25,6 +30,8 @@ type Props = {
 
 function approvalTitle(toolName: string): string {
   switch (toolName) {
+    case 'notebook_run_cells':
+      return 'Run notebook cells?';
     case 'shell_run':
       return 'Run shell command?';
     case 'file_write':
@@ -34,12 +41,41 @@ function approvalTitle(toolName: string): string {
   }
 }
 
+function sessionButtonLabel(approval: PendingApproval): string | null {
+  if (approval.safetyValve) {
+    return approval.safetyValve.canContinueAuto ? 'Continue auto-run' : null;
+  }
+  switch (approval.scope) {
+    case 'kernel':
+      return 'Allow kernel runs';
+    case 'file_write':
+      return 'Allow file writes';
+    case 'shell':
+      return 'Allow shell (safe)';
+    default:
+      return 'Allow for this session';
+  }
+}
+
+function scopeLabel(scope: ApprovalScope): string {
+  switch (scope) {
+    case 'kernel':
+      return 'kernel';
+    case 'file_write':
+      return 'files';
+    case 'shell':
+      return 'shell';
+  }
+}
+
 function toolLabel(name: string): string {
   switch (name) {
     case 'notebook_read':
       return 'Read notebook';
     case 'notebook_edit':
       return 'Edit notebook';
+    case 'notebook_run_cells':
+      return 'Run notebook cells';
     case 'kernel_execute':
       return 'Run in kernel';
     case 'shell_run':
@@ -65,6 +101,9 @@ function editLabel(edit: PendingEdit): string {
 function formatArgs(args: Record<string, unknown>): string {
   if (typeof args.code === 'string') return args.code;
   if (typeof args.command === 'string') return args.command;
+  if (Array.isArray(args.indices)) {
+    return `Cells: ${args.indices.join(', ')}`;
+  }
   try {
     return JSON.stringify(args, null, 2);
   } catch {
@@ -120,10 +159,10 @@ function MessageBubble({ message }: { message: AgentMessage }) {
 }
 
 /**
- * Built-in Agent panel (#123, #249), loaded lazily only when enabled in
+ * Built-in Agent panel (#123, #249, #1121), loaded lazily only when enabled in
  * Settings and opened. Shows conversation transcript, collapsible tool calls,
- * inline approval cards for code/shell execution, pending cell edit controls,
- * and the prompt composer.
+ * interactive approval mode switcher, inline approval cards with safety-valve
+ * notices, pending cell edit controls, and the prompt composer.
  */
 export function AgentPanel({
   snapshot,
@@ -132,6 +171,7 @@ export function AgentPanel({
   onStop,
   onApprove,
   onResolveEdit,
+  onSetApprovalMode,
   onJumpToCell,
   onReset,
   onOpenSettings,
@@ -139,6 +179,13 @@ export function AgentPanel({
   const [draft, setDraft] = useState('');
   const endRef = useRef<HTMLDivElement>(null);
   const running = snapshot.status === 'running';
+  const modeInfo = approvalModeInfo(snapshot.approvalMode);
+  const autoPausedUntrusted = Boolean(snapshot.untrustedNotebook) && snapshot.sessionAllowed;
+  const modeTooltip = autoPausedUntrusted
+    ? `${modeInfo.name} — paused because this notebook is untrusted`
+    : snapshot.approvalMode === 'ask'
+      ? modeInfo.description
+      : `${modeInfo.description} (${snapshot.autoRunCount}/${snapshot.maxAutoRuns} auto-runs used on this request)`;
 
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: 'end' });
@@ -151,6 +198,10 @@ export function AgentPanel({
     onSend(text);
   };
 
+  const sessionAllowLabel = snapshot.pendingApproval
+    ? sessionButtonLabel(snapshot.pendingApproval)
+    : null;
+
   return (
     <div className="agent-panel">
       <div className="agent-meta-bar">
@@ -158,13 +209,30 @@ export function AgentPanel({
           {snapshot.modelLabel || 'Agent'}
         </span>
         <div className="agent-meta-actions">
-          {snapshot.sessionAllowed && (
-            <span
+          <select
+            className={`agent-mode-select${
+              autoPausedUntrusted ? ' is-paused' : snapshot.approvalMode !== 'ask' ? ' is-auto' : ''
+            }`}
+            aria-label="Approval mode"
+            title={modeTooltip}
+            value={snapshot.approvalMode}
+            onChange={e => onSetApprovalMode?.(e.target.value as ApprovalMode)}
+          >
+            {APPROVAL_MODES.map(mode => (
+              <option key={mode.id} value={mode.id}>
+                {mode.shortName}
+              </option>
+            ))}
+          </select>
+          {snapshot.sessionScopes.length > 0 && (
+            <button
+              type="button"
               className="agent-session-badge"
-              title="Code, shell commands, and file writes run without asking for the rest of this conversation"
+              title="Click to clear session auto-approvals"
+              onClick={() => onSetApprovalMode?.(snapshot.approvalMode)}
             >
-              Auto-run
-            </span>
+              Auto: {snapshot.sessionScopes.map(scopeLabel).join(', ')} ×
+            </button>
           )}
           <button
             type="button"
@@ -197,6 +265,11 @@ export function AgentPanel({
         {snapshot.pendingApproval && (
           <section className="agent-card agent-approval" aria-label="Approval required">
             <h3 className="agent-card-title">{approvalTitle(snapshot.pendingApproval.toolName)}</h3>
+            {snapshot.pendingApproval.safetyValve && (
+              <p className="agent-safety-notice" role="status">
+                {snapshot.pendingApproval.safetyValve.message}
+              </p>
+            )}
             <pre className="agent-code-block">{snapshot.pendingApproval.summary}</pre>
             <div className="agent-card-actions">
               <button
@@ -206,13 +279,15 @@ export function AgentPanel({
               >
                 Allow once
               </button>
-              <button
-                type="button"
-                className="push-button"
-                onClick={() => onApprove(snapshot.pendingApproval!.id, 'allow_session')}
-              >
-                Allow for this session
-              </button>
+              {sessionAllowLabel && (
+                <button
+                  type="button"
+                  className="push-button"
+                  onClick={() => onApprove(snapshot.pendingApproval!.id, 'allow_session')}
+                >
+                  {sessionAllowLabel}
+                </button>
+              )}
               <button
                 type="button"
                 className="push-button"

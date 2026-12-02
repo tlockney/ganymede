@@ -548,12 +548,19 @@ covers tokens, cookies and cross-origin access on the server side.
 > and proposed cell editing (inline **Accept / Reject** diff banners on
 > cells plus a subtle gutter mark on agent-edited cells), workspace file
 > listing/reading/writing (confined to the active workspace folder),
-> kernel code execution, and POSIX server shell execution over
-> `/api/terminals` (when connected to a server with terminals). Code
-> execution, shell commands, and workspace file writes pause for inline
-> approval (**Allow once**, **Allow for this session**, or **Decline**),
-> read-only notebooks refuse mutations and execution, and conversations
-> persist per notebook in IndexedDB.
+> kernel code execution, batched existing-cell execution (updating cell
+> outputs and execution counts in place), and POSIX server shell
+> execution over `/api/terminals` (when connected to a server with
+> terminals). Approval defaults are configurable in Settings > Agent
+> (**Ask every time**, **Auto-run notebook**, or **Full auto (guarded)**)
+> and overridable per session from the Agent panel header; per-session
+> grants are scoped by tool class (`kernel`, `file_write`, `shell`), and
+> safety valves pause on untrusted notebooks, 3 consecutive failures, the
+> per-request auto-run limit (default 8), and a best-effort
+> destructive-command pattern check on `shell_run` (auto-run kernel code
+> and notebook cells are not parsed and can still modify or delete files
+> through kernel APIs). Read-only notebooks refuse mutations and
+> execution, and conversations persist per notebook in IndexedDB.
 
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
   Offline SQL has fetched it, DuckDB's wasm and worker stay in the

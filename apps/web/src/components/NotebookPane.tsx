@@ -7,7 +7,12 @@ import type { Contents, Kernel, KernelSpec } from '@jupyterlab/services';
 import type { IDisposable } from '@lumino/disposable';
 import type { CommandRegistry } from '@lumino/commands';
 import { Widget } from '@lumino/widgets';
-import type { EditDecision, PendingEdit } from '@ganymede-ui/agent/types';
+import type {
+  CellRunResult,
+  EditDecision,
+  PendingEdit,
+  RunCellsResult,
+} from '@ganymede-ui/agent/types';
 import { type Backend, trustNotebook } from '../lib/backends';
 import {
   type GanymedeNotebook,
@@ -242,6 +247,11 @@ export type NotebookController = {
   hostWants(): string[];
   run(): Promise<void>;
   runAll(): Promise<void>;
+  /**
+   * Run specific cells in order through JupyterLab's NotebookActions so their
+   * outputs and execution counts update in place (#1121).
+   */
+  runCells?(indices: number[], signal?: AbortSignal): Promise<RunCellsResult>;
   /** Clear every cell's outputs and execution counts: an edit, saved as one. */
   clearOutputs(): void;
   insert(type: 'code' | 'markdown'): void;
@@ -2322,6 +2332,127 @@ export function NotebookPane({
       if (journal) return;
       if (await open.ensureKernel(true)) await NotebookActions.runAll(notebook, session);
     };
+    const cellOutputText = (output: nbformat.IOutput): string => {
+      switch (output.output_type) {
+        case 'stream': {
+          const t = (output as nbformat.IStream).text;
+          return Array.isArray(t) ? t.join('') : String(t ?? '');
+        }
+        case 'error': {
+          const err = output as nbformat.IError;
+          return `${err.ename}: ${err.evalue}`;
+        }
+        case 'execute_result':
+        case 'display_data': {
+          const data = ((output as nbformat.IDisplayData).data ?? {}) as Record<string, unknown>;
+          if ('text/plain' in data) {
+            const plain = data['text/plain'];
+            return Array.isArray(plain) ? plain.join('') : String(plain ?? '');
+          }
+          return `[${Object.keys(data).join(', ')}]`;
+        }
+        default:
+          return '';
+      }
+    };
+    const runCells = async (indices: number[], signal?: AbortSignal): Promise<RunCellsResult> => {
+      if (signal?.aborted) {
+        return { ok: false, results: [], error: 'Execution aborted.' };
+      }
+      if (openRef.current !== open || model.isDisposed || gone.current) {
+        return { ok: false, results: [], error: 'The notebook was closed.' };
+      }
+      if (away()) {
+        return {
+          ok: false,
+          results: [],
+          error: 'This notebook is read-only; running cells is disabled.',
+        };
+      }
+      for (const idx of indices) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= notebook.widgets.length) {
+          return {
+            ok: false,
+            results: [],
+            error: `No cell ${idx} (${notebook.widgets.length} cells).`,
+          };
+        }
+      }
+      const hasCode = indices.some(idx => notebook.widgets[idx]?.model.type === 'code');
+      if (hasCode) {
+        const ready = await open.ensureKernel(true);
+        if (!ready || !session.session?.kernel) {
+          return { ok: false, results: [], error: 'Could not start a kernel for this notebook.' };
+        }
+      }
+
+      let onAbort: (() => void) | undefined;
+      if (signal) {
+        onAbort = () => {
+          void session.session?.kernel?.interrupt().catch(() => {});
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      const results: CellRunResult[] = [];
+      let allOk = true;
+      let runError: string | undefined;
+
+      try {
+        for (const idx of indices) {
+          if (signal?.aborted) {
+            allOk = false;
+            runError = 'Execution aborted.';
+            break;
+          }
+          if (openRef.current !== open || model.isDisposed || gone.current) {
+            allOk = false;
+            runError = 'The notebook was closed during execution.';
+            break;
+          }
+          if (away()) {
+            allOk = false;
+            runError = 'This notebook became read-only; running cells stopped.';
+            break;
+          }
+          const cell = notebook.widgets[idx];
+          if (!cell || cell.isDisposed) {
+            allOk = false;
+            runError = `No cell ${idx} (${notebook.widgets.length} cells).`;
+            break;
+          }
+          const cellType =
+            cell.model.type === 'markdown' || cell.model.type === 'raw' ? cell.model.type : 'code';
+          let ok = false;
+          try {
+            ok = await NotebookActions.runCells(notebook, [cell], session);
+          } catch (e) {
+            allOk = false;
+            results.push({ index: idx, cellType, ok: false, output: messageOf(e) });
+            break;
+          }
+          if (cellType !== 'code') {
+            results.push({ index: idx, cellType, ok: true, output: `(${cellType} cell)` });
+            continue;
+          }
+          const json = cell.model.sharedModel.toJSON() as nbformat.ICodeCell;
+          const outputs = Array.isArray(json.outputs) ? json.outputs : [];
+          const hasErrorOutput = outputs.some(o => o.output_type === 'error');
+          const output = outputs.map(cellOutputText).filter(Boolean).join('');
+          const cellOk = ok && !hasErrorOutput && !signal?.aborted;
+          results.push({ index: idx, cellType: 'code', ok: cellOk, output });
+          if (!cellOk) {
+            allOk = false;
+            if (signal?.aborted) runError = 'Execution aborted.';
+            break;
+          }
+        }
+      } finally {
+        if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+      }
+
+      return { ok: allOk, results, ...(runError ? { error: runError } : {}) };
+    };
     // Restart & Run All, from the run menu and the state-reset notice.
     // A failed restart leaves the cells alone: its notice says so and
     // Retry does both. Once the restart is done, Retry only runs the cells.
@@ -2502,6 +2633,7 @@ export function NotebookPane({
         if (await open.ensureKernel()) await NotebookActions.runAndAdvance(notebook, session);
       }),
       runAll: reportRun('run all cells', runAll),
+      runCells,
       clearOutputs: () => {
         if (journal || away()) return;
         // As NotebookActions.clearAllOutputs, which needs an active cell;

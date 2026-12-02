@@ -5408,4 +5408,137 @@ describe('standard Jupyter server without jupyter-collaboration (#706)', () => {
       view.unmount();
     }
   });
+
+  it('runs specific cells in order via controller.runCells, returns outputs, and stops on error (#1121)', async () => {
+    const nb = {
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: { kernelspec: { name: 'python3', display_name: 'Python 3', language: 'python' } },
+      cells: [
+        { cell_type: 'markdown', id: 'm0', metadata: {}, source: '# Intro' },
+        {
+          cell_type: 'code',
+          id: 'c1',
+          metadata: {},
+          execution_count: null,
+          outputs: [],
+          source: 'x = 1',
+        },
+        {
+          cell_type: 'code',
+          id: 'c2',
+          metadata: {},
+          execution_count: null,
+          outputs: [],
+          source: 'boom()',
+        },
+        {
+          cell_type: 'code',
+          id: 'c3',
+          metadata: {},
+          execution_count: null,
+          outputs: [],
+          source: 'x + 2',
+        },
+      ],
+    };
+    const fake = fakeServices();
+    fake.contents.get = vi.fn(async () => ({
+      name: 'Io.ipynb',
+      path: 'moons/Io.ipynb',
+      type: 'notebook',
+      format: 'json',
+      content: nb,
+      writable: true,
+      created: '',
+      last_modified: '2026-12-01T00:00:00Z',
+      mimetype: null,
+    })) as never;
+    const backend = fakeBackend(fake.services);
+    const controllers: (NotebookController | undefined)[] = [];
+    const executedIds: string[] = [];
+    const runSpy = vi
+      .spyOn(NotebookActions, 'runCells')
+      .mockImplementation(async (_notebook, cells) => {
+        const cell = cells[0]!;
+        executedIds.push(cell.model.id);
+        if (cell.model.id === 'c1') {
+          (cell.model as ICodeCellModel).outputs.fromJSON([
+            { output_type: 'stream', name: 'stdout', text: 'ready\n' },
+          ]);
+          return true;
+        }
+        if (cell.model.id === 'c2') {
+          (cell.model as ICodeCellModel).outputs.fromJSON([
+            { output_type: 'error', ename: 'ValueError', evalue: 'bad', traceback: [] },
+          ]);
+          return false;
+        }
+        return true;
+      });
+
+    const view = render(
+      <NotebookPane
+        backend={backend}
+        path="moons/Io.ipynb"
+        onController={c => controllers.push(c)}
+      />,
+    );
+    try {
+      await waitFor(() => expect(controllers.at(-1)?.path).toBe('moons/Io.ipynb'));
+      const ctrl = controllers.at(-1)!;
+      expect(ctrl.runCells).toBeDefined();
+      (fakes.sessions.at(-1) as { session: unknown }).session = {
+        kernel: {
+          interrupt: vi.fn(async () => {}),
+          anyMessage: { connect: vi.fn(), disconnect: vi.fn() },
+          info: Promise.resolve({}),
+        },
+      };
+
+      // Out-of-range indices fail without calling NotebookActions.runCells.
+      const invalid = await ctrl.runCells!([99]);
+      expect(invalid.ok).toBe(false);
+      expect(invalid.error).toMatch(/No cell 99/);
+      expect(executedIds).toEqual([]);
+
+      // Running [0, 1, 2, 3] runs markdown + c1 + c2 and stops before c3 when c2 errors.
+      const res = await ctrl.runCells!([0, 1, 2, 3]);
+      expect(executedIds).toEqual(['m0', 'c1', 'c2']);
+      expect(res.ok).toBe(false);
+      expect(res.results).toEqual([
+        { index: 0, cellType: 'markdown', ok: true, output: '(markdown cell)' },
+        { index: 1, cellType: 'code', ok: true, output: 'ready\n' },
+        { index: 2, cellType: 'code', ok: false, output: 'ValueError: bad' },
+      ]);
+
+      // Aborting during cell 1 interrupts the kernel, skips cell 3, and reports Execution aborted.
+      executedIds.length = 0;
+      const interrupt = vi.fn(async () => {});
+      (fakes.sessions.at(-1) as { session: unknown }).session = {
+        kernel: {
+          interrupt,
+          anyMessage: { connect: vi.fn(), disconnect: vi.fn() },
+          info: Promise.resolve({}),
+        },
+      };
+      const ac = new AbortController();
+      runSpy.mockImplementationOnce(async (_notebook, cells) => {
+        const cell = cells[0]!;
+        executedIds.push(cell.model.id);
+        ac.abort();
+        return true;
+      });
+      const aborted = await ctrl.runCells!([1, 3], ac.signal);
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(executedIds).toEqual(['c1']);
+      expect(aborted.ok).toBe(false);
+      expect(aborted.error).toBe('Execution aborted.');
+      expect(aborted.results).toHaveLength(1);
+      expect(aborted.results[0]).toMatchObject({ index: 1, cellType: 'code', ok: false });
+    } finally {
+      runSpy.mockRestore();
+      view.unmount();
+    }
+  });
 });

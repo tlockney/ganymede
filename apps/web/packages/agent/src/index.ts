@@ -15,23 +15,36 @@ import {
 export {
   createNotebookExtension,
   execute,
+  formatRunCellsSummary,
   outputText,
   probeTerminalsAvailable,
   resolveWorkspacePath,
   RUNS_CODE,
   runShellCommand,
   stripAnsi,
+  validateCellIndices,
 } from './tools';
 export type {
   Approve,
   ApproveResult,
+  CellRunResult,
   NotebookExtensionOptions,
   NotebookTarget,
   ProposedEditRequest,
-  SessionApprovalPolicy,
+  RunCellsResult,
   ShellRunOptions,
   ShellRunResult,
 } from './tools';
+export {
+  ApprovalPolicy,
+  detectDestructiveShellCommand,
+  isModeUpgrade,
+  MAX_CONSECUTIVE_ERRORS,
+  modeAllowsAutoEdit,
+  modeAllowsScope,
+  scopeForTool,
+} from './policy';
+export type { PolicyContext, PolicyDecision } from './policy';
 export { AgentSessionController, agentStorageName } from './controller';
 export type { AgentSessionControllerOptions } from './controller';
 export type {
@@ -40,10 +53,14 @@ export type {
   AgentStatus,
   AgentToolCall,
   ApprovalDecision,
+  ApprovalMode,
+  ApprovalScope,
   CellEditOp,
   EditDecision,
   PendingApproval,
   PendingEdit,
+  SafetyValveNotice,
+  SafetyValveReason,
 } from './types';
 
 export interface AgentOptions extends NotebookExtensionOptions {
@@ -59,7 +76,8 @@ export async function openAgent(options: AgentOptions) {
   const registry = createRegistry();
   registry.install(
     createNotebookExtension(options.target, options.approve, {
-      sessionPolicy: options.sessionPolicy,
+      approvalPolicy: options.approvalPolicy,
+      onPolicyChange: options.onPolicyChange,
       shellTimeoutMs: options.shellTimeoutMs,
     }),
   );
