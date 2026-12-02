@@ -154,4 +154,59 @@ final class AgentInspectorTests: XCTestCase {
         XCTAssertNil(appendEdit.jumpIndex(cellCount: 0))
         XCTAssertEqual(appendEdit.jumpIndex(cellCount: nil), 3)
     }
+
+    func testMessageDisplayModes() {
+        let userMessage = AgentMessage(
+            id: "u1",
+            role: "user",
+            text: "  Keep **literal** `syntax`\nSecond line  \n",
+            streaming: nil,
+            toolCalls: nil,
+            timestamp: nil
+        )
+        XCTAssertEqual(
+            userMessage.display,
+            .userPlainText("Keep **literal** `syntax`\nSecond line")
+        )
+
+        let assistantMessage = AgentMessage(
+            id: "a1",
+            role: "assistant",
+            text: "Summary for **TypeScript**.\n\n",
+            streaming: false,
+            toolCalls: nil,
+            timestamp: nil
+        )
+        XCTAssertEqual(assistantMessage.display, .assistantMarkdown("Summary for **TypeScript**.\n\n"))
+
+        let whitespaceFinished = AgentMessage(
+            id: "a2",
+            role: "assistant",
+            text: "  \n\t\n",
+            streaming: false,
+            toolCalls: nil,
+            timestamp: nil
+        )
+        XCTAssertEqual(whitespaceFinished.display, .empty)
+
+        let whitespaceStreaming = AgentMessage(
+            id: "a3",
+            role: "assistant",
+            text: "  \n\n",
+            streaming: true,
+            toolCalls: nil,
+            timestamp: nil
+        )
+        XCTAssertEqual(whitespaceStreaming.display, .thinking)
+
+        let emptyStreaming = AgentMessage(
+            id: "a4",
+            role: "assistant",
+            text: "",
+            streaming: true,
+            toolCalls: nil,
+            timestamp: nil
+        )
+        XCTAssertEqual(emptyStreaming.display, .thinking)
+    }
 }

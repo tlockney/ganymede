@@ -39,6 +39,14 @@ describe('vite.config.ts built-in agent chunking & Workbox precache exclusion', 
         { importers: ['/repo/packages/agent/src/controller.ts'], dynamicImporters: [] },
       ],
       [
+        '/repo/src/components/AgentPanel.tsx',
+        { importers: [], dynamicImporters: ['/repo/src/App.tsx'] },
+      ],
+      [
+        '/repo/src/components/AgentMarkdown.tsx',
+        { importers: ['/repo/src/components/AgentPanel.tsx'], dynamicImporters: [] },
+      ],
+      [
         '/repo/node_modules/shared-dep/index.js',
         {
           importers: ['/repo/src/App.tsx', '/repo/packages/agent/src/controller.ts'],
@@ -49,10 +57,14 @@ describe('vite.config.ts built-in agent chunking & Workbox precache exclusion', 
     const info = id => graph.get(id) ?? null;
 
     expect(onlyForAgent('/repo/node_modules/agent-only-dep/index.js', info)).toBe(true);
+    expect(onlyForAgent('/repo/src/components/AgentMarkdown.tsx', info)).toBe(true);
     expect(onlyForAgent('/repo/node_modules/shared-dep/index.js', info)).toBe(false);
     expect(onlyForAgent('/repo/src/App.tsx', info)).toBe(false);
 
     expect(agentChunkFileName(['/repo/src/components/AgentPanel.tsx'], info)).toBe(
+      'assets/agent-[name]-[hash].js',
+    );
+    expect(agentChunkFileName(['/repo/src/components/AgentMarkdown.tsx'], info)).toBe(
       'assets/agent-[name]-[hash].js',
     );
     expect(agentChunkFileName(['/repo/node_modules/agent-only-dep/index.js'], info)).toBe(
@@ -100,6 +112,9 @@ describe('vite.config.ts built-in agent chunking & Workbox precache exclusion', 
     // App.tsx only imports AgentPanel and agent-runtime dynamically (or type-only).
     expect(appSource).not.toMatch(
       /^import\s+(?!type\s).*from\s+['"]\.\/components\/AgentPanel['"]/m,
+    );
+    expect(appSource).not.toMatch(
+      /^import\s+(?!type\s).*from\s+['"]\.\/components\/AgentMarkdown['"]/m,
     );
     expect(appSource).not.toMatch(/^import\s+(?!type\s).*from\s+['"]\.\/lib\/agent-runtime['"]/m);
     expect(appSource).not.toMatch(

@@ -2679,6 +2679,10 @@ button {
   border-radius: 8px;
   font-size: 12.5px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.agent-msg-text {
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -2694,6 +2698,202 @@ button {
   background: var(--cell-bg);
   border: 0.5px solid var(--separator);
   color: var(--text);
+}
+
+.agent-md {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.agent-md > :first-child {
+  margin-top: 0;
+}
+
+.agent-md > :last-child {
+  margin-bottom: 0;
+}
+
+.agent-md p {
+  margin: 0;
+}
+
+.agent-md h1,
+.agent-md h2,
+.agent-md h3,
+.agent-md h4,
+.agent-md h5,
+.agent-md h6 {
+  margin: 4px 0 0;
+  color: var(--heading);
+  line-height: 1.3;
+  font-weight: 650;
+}
+
+.agent-md h1 {
+  font-size: 15px;
+}
+
+.agent-md h2 {
+  font-size: 14px;
+}
+
+.agent-md h3 {
+  font-size: 13px;
+}
+
+.agent-md h4,
+.agent-md h5,
+.agent-md h6 {
+  font-size: 12.5px;
+}
+
+.agent-md a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.agent-md code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--cell-output-bg);
+  border: 0.5px solid var(--separator);
+}
+
+.agent-md-code-wrap {
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--window-bg);
+  overflow: hidden;
+}
+
+.agent-md-code-lang {
+  padding: 3px 8px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--cell-output-bg);
+  color: var(--meta-color);
+  font: 10.5px/1.3 var(--font-mono);
+}
+
+.agent-md-pre {
+  margin: 0;
+  padding: 7px 9px;
+  overflow-x: auto;
+  font: 11.5px/1.45 var(--font-mono);
+  white-space: pre;
+  word-break: normal;
+}
+
+.agent-md-pre code {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+.agent-md ul,
+.agent-md ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agent-md li > p {
+  margin: 0;
+}
+
+.agent-md li > p + p {
+  margin-top: 4px;
+}
+
+.agent-md li > ul,
+.agent-md li > ol {
+  margin-top: 3px;
+}
+
+.agent-md-task-item {
+  list-style: none;
+  margin-left: -14px;
+}
+
+.agent-md-task {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.agent-md-checkbox {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.agent-md blockquote {
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 2.5px solid var(--separator);
+  background: var(--cell-output-bg);
+  border-radius: 0 5px 5px 0;
+  color: var(--meta-color);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agent-md hr {
+  margin: 2px 0;
+  border: 0;
+  border-top: 0.5px solid var(--separator);
+}
+
+.agent-md-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--window-bg);
+}
+
+.agent-md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.agent-md :is(th, td) {
+  padding: 5px 7px;
+  border-bottom: 0.5px solid var(--separator);
+  text-align: left;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.agent-md tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.agent-md th {
+  background: var(--cell-output-bg);
+  color: var(--heading);
+  font-weight: 600;
+}
+
+.agent-md td code,
+.agent-md th code {
+  font-size: 0.9em;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .agent-thinking {

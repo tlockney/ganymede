@@ -143,6 +143,14 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// How an `AgentMessage` body should be rendered in `AgentMessageRow`.
+enum AgentMessageDisplay: Equatable, Sendable {
+    case userPlainText(String)
+    case assistantMarkdown(String)
+    case thinking
+    case empty
+}
+
 /// One user or assistant message in the agent transcript.
 struct AgentMessage: Codable, Equatable, Identifiable, Sendable {
     let id: String
@@ -151,6 +159,14 @@ struct AgentMessage: Codable, Equatable, Identifiable, Sendable {
     let streaming: Bool?
     let toolCalls: [AgentToolCall]?
     let timestamp: Double?
+
+    var display: AgentMessageDisplay {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return role == "user" ? .userPlainText(trimmed) : .assistantMarkdown(text)
+        }
+        return streaming == true ? .thinking : .empty
+    }
 }
 
 /// Serializable built-in agent state posted by the page to `webkit.messageHandlers.agent` (#123).
@@ -603,15 +619,20 @@ private struct AgentMessageRow: View {
     var body: some View {
         let isUser = message.role == "user"
         VStack(alignment: .leading, spacing: 6) {
-            if !message.text.isEmpty {
-                Text(message.text)
+            switch message.display {
+            case .userPlainText(let plain):
+                Text(plain)
                     .font(.callout)
                     .textSelection(.enabled)
-            } else if message.streaming == true {
+            case .assistantMarkdown(let markdown):
+                AgentMarkdownView(markdown: markdown)
+            case .thinking:
                 Text("Thinking…")
                     .font(.callout)
                     .italic()
                     .foregroundStyle(.secondary)
+            case .empty:
+                EmptyView()
             }
             if let calls = message.toolCalls, !calls.isEmpty {
                 ForEach(calls) { call in

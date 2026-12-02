@@ -8,6 +8,7 @@ import type {
   PendingEdit,
 } from '@ganymede-ui/agent/types';
 import { clampJumpCellIndex } from '../lib/agent-workspace';
+import { AgentMarkdown } from './AgentMarkdown';
 
 type Props = {
   snapshot: AgentSnapshot;
@@ -92,13 +93,19 @@ function ToolCallRow({ call }: { call: AgentToolCall }) {
 }
 
 function MessageBubble({ message }: { message: AgentMessage }) {
+  const hasText = message.text.trim().length > 0;
   return (
     <article
       className={`agent-msg agent-msg-${message.role}${message.streaming ? ' is-streaming' : ''}`}
       aria-label={message.role === 'user' ? 'You' : 'Agent'}
     >
-      {message.text && <div className="agent-msg-text">{message.text}</div>}
-      {message.streaming && !message.text && (
+      {hasText &&
+        (message.role === 'user' ? (
+          <div className="agent-msg-text">{message.text}</div>
+        ) : (
+          <AgentMarkdown text={message.text} />
+        ))}
+      {message.streaming && !hasText && (
         <div className="agent-msg-text agent-thinking">Thinking…</div>
       )}
       {message.toolCalls && message.toolCalls.length > 0 && (
