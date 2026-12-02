@@ -387,6 +387,110 @@ describe('output frames', () => {
     }
   });
 
+  describe('SanitizedMarkdown._typesetPending render guards (#1104)', () => {
+    type Gate = { promise: Promise<void>; open: () => void };
+    const gate = (): Gate => {
+      let open!: () => void;
+      const promise = new Promise<void>(resolve => {
+        open = resolve;
+      });
+      return { promise, open };
+    };
+
+    /** A renderer whose parser holds back any source containing `Slow` until its gate opens. */
+    function gatedRenderer(typesetter: IRenderMime.ILatexTypesetter) {
+      const parseGates = new Map<string, Gate>();
+      const parser: IRenderMime.IMarkdownParser = {
+        render: async (src: string) => {
+          const slow = /Slow\d/.exec(src)?.[0];
+          if (slow) {
+            const g = gate();
+            parseGates.set(slow, g);
+            await g.promise;
+          }
+          return `<p>${src}</p>`;
+        },
+      };
+      const renderer = rendermime
+        .clone({ markdownParser: parser, latexTypesetter: typesetter })
+        .createRenderer('text/markdown');
+      renderers.push(renderer);
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const model = (md: string) => new MimeModel({ data: { 'text/markdown': md }, trusted: true });
+      return { renderer, host, parseGates, model };
+    }
+
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+    it('ignores a stale onAfterAttach callback that runs after a newer render set its math but before it typesets', async () => {
+      const calls: string[] = [];
+      const { renderer, host, parseGates, model } = gatedRenderer({
+        typeset: async (el: HTMLElement) => {
+          calls.push(el.textContent ?? '');
+          await Promise.resolve();
+        },
+      });
+      try {
+        // Render 1 is held in its parser; attaching queues a callback holding seq 1.
+        const first = renderer.renderModel(model('Slow1 $a$'));
+        await vi.waitFor(() => expect(parseGates.has('Slow1')).toBe(true));
+        // `_lastRender` settles when render 1 does. Hooking it before the attach below puts
+        // this re-attach ahead of the stale callback, so render 2's own callback (queued by
+        // the re-attach) runs behind it: the stale seq-1 callback sees render 2's math pending
+        // and the widget attached, and only its `seq` guard stands in the way.
+        const lastRender = (renderer as unknown as { _lastRender: Promise<void> })._lastRender;
+        void lastRender.then(() => Widget.attach(renderer, host));
+        Widget.attach(renderer, host);
+        Widget.detach(renderer);
+        // Render 2 finishes while detached: `_pendingMath` holds both of its nodes, untypeset.
+        await renderer.renderModel(model('Fresh2 $b$ and $c$'));
+        expect(calls).toEqual([]);
+        parseGates.get('Slow1')!.open();
+        await first;
+        await vi.waitFor(() => expect(calls).toEqual(['$b$', '$c$']));
+        await settle();
+        expect(calls).toEqual(['$b$', '$c$']);
+        expect(renderer.node.querySelectorAll('.gn-math')).toHaveLength(2);
+      } finally {
+        if (renderer.isAttached) Widget.detach(renderer);
+        host.remove();
+      }
+    });
+
+    it('stops typesetting superseded math even while its nodes are still connected', async () => {
+      const calls: string[] = [];
+      const typesetGate = gate();
+      const { renderer, host, parseGates, model } = gatedRenderer({
+        typeset: async (el: HTMLElement) => {
+          calls.push(el.textContent ?? '');
+          if (el.textContent === '$a$') await typesetGate.promise;
+        },
+      });
+      try {
+        Widget.attach(renderer, host);
+        const first = renderer.renderModel(model('Fresh1 $a$ and $b$'));
+        await vi.waitFor(() => expect(calls).toEqual(['$a$']));
+        const [nodeA, nodeB] = Array.from(renderer.node.querySelectorAll<HTMLElement>('.gn-math'));
+        // Render 2's parser is held, so render 1's DOM is not replaced: its nodes stay connected.
+        const second = renderer.renderModel(model('Slow2 $c$'));
+        await vi.waitFor(() => expect(parseGates.has('Slow2')).toBe(true));
+        expect(nodeA!.isConnected && nodeB!.isConnected).toBe(true);
+        typesetGate.open();
+        await first;
+        await settle();
+        // Only the `seq` guard (not `isConnected`) can keep render 1 from typesetting `$b$`.
+        expect(calls).toEqual(['$a$']);
+        parseGates.get('Slow2')!.open();
+        await second;
+        await vi.waitFor(() => expect(calls).toEqual(['$a$', '$c$']));
+      } finally {
+        if (renderer.isAttached) Widget.detach(renderer);
+        host.remove();
+      }
+    });
+  });
+
   it('resumes remaining math nodes after mid-typeset detach/reattach and keeps indented code literal', async () => {
     let releaseFirst!: () => void;
     const firstGate = new Promise<void>(resolve => {

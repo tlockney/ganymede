@@ -687,6 +687,30 @@ describe('follow-up enhancements and review coverage (#673)', () => {
     v.destroy();
   });
 
+  it('keeps an unclosed `$` in a heading block from reaching the next paragraph in live preview (#1104)', async () => {
+    setLiveMarkdownEnabled(true);
+    const { typesetter, calls } = fakeTypesetter();
+    const doc = [
+      'start',
+      '',
+      '## Price $10',
+      'Normal cost$ and $y$ here',
+      '',
+      'Sum $a +',
+      'b$ done.',
+      '',
+      'end',
+    ].join('\n');
+    const v = makeView(doc, 0, { latexTypesetter: typesetter });
+
+    await vi.waitFor(() => {
+      expect(v.dom.querySelectorAll('mjx-container').length).toBe(2);
+    });
+    expect(calls).toEqual(['$y$', '$a +\nb$']);
+    expect(v.contentDOM.textContent).toContain('$10');
+    v.destroy();
+  });
+
   it('renders safe inline images (external, attachment, relative resolver) and blocks unsafe URLs', async () => {
     setLiveMarkdownEnabled(true);
     const pngBase64 = 'iVBORw0KGgo=';
