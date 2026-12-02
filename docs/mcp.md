@@ -539,6 +539,21 @@ published page there, but another file only with `overwrite: true`.
 under the title (default: today's date). It runs nothing, so run the
 notebook first if its outputs may be stale. Not in read-only mode.
 
+### Zooming into images
+
+A click or tap on a chart or image in the page opens it large over the
+page, with its description as a caption: SVG charts scale up to fill the
+window, other images show up to their own size. In a window under 640px
+wide, such as a phone held upright, an image shows at its own size
+where the height allows, and scrolls sideways when it is wider. Enter or Space
+opens a focused image too. A click anywhere or Escape closes it. Images inside a
+link follow the link instead, and images inside an HTML output's frame
+don't zoom. Printing leaves the overlay out.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 ### The page's style
 
 The page's stylesheet is one file,

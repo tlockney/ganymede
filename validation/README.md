@@ -3,7 +3,7 @@
 Scripts that drive real Jupyter clients against a running server. They
 need a kernel and a browser. CI's `workstation` job runs `login.mjs`,
 `trust.mjs`, `widgets.mjs`, `jupyterlab.mjs`, and `nb-cli.sh` on
-cdp-kernel through
+cdp-kernel, and `page-zoom.mjs` (no kernel or server), through
 [`../scripts/test-workstation.sh`](../scripts/test-workstation.sh); the
 rest, and the python3 runs, are by hand. Results and what broke are recorded in
 the [development log](../docs/notes.md), one file per entry in
@@ -30,6 +30,9 @@ WS_TOKEN=1 node trust.mjs http://127.0.0.1:8888 tok python3 out/trust.json
 # same @jupyterlab/services settings, Request, and WebSocket overrides.
 CODE='print(6*7)' STDIN_CODE='print(input())' SLEEP_CODE='import time; time.sleep(30)' \
   node vscode.cjs 'http://127.0.0.1:8888/?token=tok' <kernel>
+# Image zoom in a page `ganymede nb publish` wrote, opened from file://
+# (no server). CHROMIUM=<binary> uses another Chromium.
+node page-zoom.mjs ganymede out/page-zoom
 ```
 
 `lsp.mjs` opens a `.ts` file and a Python notebook in JupyterLab with

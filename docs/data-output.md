@@ -159,8 +159,8 @@ The same renderer shows a pandas or Polars table from any notebook.
 
 ### In `ganymede nb publish`
 
-The published page has no scripts, so the page renders the table
-itself, in Rust, from the JSON: the first 100 rows in a scrolling box
+The published page runs no script from an output, so the exporter
+renders the table itself, in Rust, from the JSON: the first 100 rows in a scrolling box
 with the page's own table styles, and the "N of M rows" line. It does
 not use the kernel's HTML, so every table on a page looks the same and
 nothing from the output is passed through as markup. The Markdown
