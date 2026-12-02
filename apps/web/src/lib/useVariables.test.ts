@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugKernel } from '../test/debug-kernel';
 import { EVAL_PATH_ROOT, resetHideFunctionsForTests, type DebugKernel } from './variables';
-import { findVariableNode, useVariables } from './useVariables';
+import { findVariableNode, pinSucceeded, useVariables, type PinResult } from './useVariables';
 
 afterEach(() => {
   resetHideFunctionsForTests();
@@ -1354,7 +1354,7 @@ describe('useVariables', () => {
     await waitFor(() => expect(resolvePinRefresh).toBeDefined());
 
     // While load() is awaiting watchA, unpin watchA AND add a brand-new watchB!
-    let pinBPromise!: Promise<boolean>;
+    let pinBPromise!: Promise<PinResult>;
     act(() => {
       result.current.unpinExpression(watchAPin.id);
       pinBPromise = result.current.pinExpression('watchB');
@@ -1852,7 +1852,7 @@ describe('useVariables', () => {
     await refresh();
 
     // A slow retry starts, another idle refresh passes, then a fast retry wins.
-    let slow!: Promise<boolean>;
+    let slow!: Promise<PinResult>;
     act(() => {
       slow = result.current.pinExpression('w');
     });
@@ -1864,7 +1864,7 @@ describe('useVariables', () => {
     expect(pinnedOf()[0]?.node?.value).toBe('fresh');
 
     // The slow retry's reply arrives last and must not overwrite the newer result.
-    let slowCommitted!: boolean;
+    let slowResult!: PinResult;
     await act(async () => {
       resolveHeld({
         content: {
@@ -1872,9 +1872,11 @@ describe('useVariables', () => {
           body: { result: 'stale', type: 'string', variablesReference: 0 },
         },
       });
-      slowCommitted = await slow;
+      slowResult = await slow;
     });
-    expect(slowCommitted).toBe(false);
+    // The pin exists with the newer value, so `pin-variable` reports success (#1132).
+    expect(slowResult).toBe('superseded');
+    expect(pinSucceeded(slowResult)).toBe(true);
     expect(pinnedOf()[0]?.node?.value).toBe('fresh');
     expect(pinnedOf()).toHaveLength(1);
   });
@@ -2041,20 +2043,129 @@ describe('useVariables', () => {
 
     // A retry sent after it commits a fresh value first.
     await act(async () => {
-      expect(await result.current.pinExpression('w')).toBe(true);
+      expect(await result.current.pinExpression('w')).toBe('pinned');
     });
     expect(pinnedOf()[0]?.node?.value).toBe('fresh');
+    const beforeCommit = pinnedOf();
 
     // The refresh's older failure arrives and must not replace it.
     await act(async () => {
       resolveHeld({ content: { success: false, message: 'ReferenceError: w is not defined' } });
-      await Promise.resolve();
     });
-    // Let `load()` finish its commit before checking.
-    await act(async () => {
-      await new Promise(r => setTimeout(r, 0));
-    });
+    // Wait for `load()` to commit (it always sets a new pinned array) before checking (#1132).
+    await waitFor(() => expect(pinnedOf()).not.toBe(beforeCommit));
     expect(pinnedOf()[0]?.error).toBeUndefined();
     expect(pinnedOf()[0]?.node?.value).toBe('fresh');
+  });
+
+  it('pinSucceeded treats a superseded pin as success and the rest as failure (#1132)', () => {
+    expect(pinSucceeded('pinned')).toBe(true);
+    expect(pinSucceeded('superseded')).toBe(true);
+    expect(pinSucceeded('limit')).toBe(false);
+    expect(pinSucceeded('unsupported')).toBe(false);
+    expect(pinSucceeded('dropped')).toBe(false);
+  });
+
+  /** A kernel whose `evaluate` replies wait until the test releases them (#1132). */
+  function heldEvalKernel(pureEvaluate = true) {
+    const held: Array<(v: unknown) => void> = [];
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        if (content.command === 'debugInfo') {
+          return {
+            done: Promise.resolve({
+              content: {
+                success: true,
+                body: { supportsVariablePaging: true, supportsPureEvaluate: pureEvaluate },
+              },
+            }),
+          };
+        }
+        if (content.command === 'evaluate') {
+          return { done: new Promise(resolve => held.push(resolve)) };
+        }
+        return { done: Promise.resolve({ content: { success: true, body: { variables: [] } } }) };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+    const fresh = {
+      content: { success: true, body: { result: '1', type: 'number', variablesReference: 0 } },
+    };
+    return { kernel, held, fresh };
+  }
+
+  it('returns dropped when the pin is unpinned while it evaluates (#1132)', async () => {
+    const { kernel, held, fresh } = heldEvalKernel();
+    const { result } = renderHook(() => useVariables(kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    let pending!: Promise<PinResult>;
+    act(() => {
+      pending = result.current.pinExpression('w');
+    });
+    await waitFor(() => expect(held).toHaveLength(1));
+    const id =
+      result.current.state.kind === 'ready' ? result.current.state.pinned?.[0]?.id : undefined;
+    expect(id).toBeDefined();
+    act(() => {
+      result.current.unpinExpression(id!);
+    });
+    let res!: PinResult;
+    await act(async () => {
+      held[0]!(fresh);
+      res = await pending;
+    });
+    expect(res).toBe('dropped');
+    expect(pinSucceeded(res)).toBe(false);
+  });
+
+  it('returns dropped when the kernel changes while a pin evaluates (#1132)', async () => {
+    const first = heldEvalKernel();
+    const second = heldEvalKernel();
+    const { result, rerender } = renderHook(({ kernel }) => useVariables(kernel, 'idle', true), {
+      initialProps: { kernel: first.kernel },
+    });
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    let pending!: Promise<PinResult>;
+    act(() => {
+      pending = result.current.pinExpression('w');
+    });
+    await waitFor(() => expect(first.held).toHaveLength(1));
+    rerender({ kernel: second.kernel });
+    let res!: PinResult;
+    await act(async () => {
+      first.held[0]!(first.fresh);
+      res = await pending;
+    });
+    expect(res).toBe('dropped');
+  });
+
+  it('returns unsupported without pure evaluate and limit at the pin cap (#1132)', async () => {
+    const none = heldEvalKernel(false);
+    const { result: noEval } = renderHook(() => useVariables(none.kernel, 'idle', true));
+    await waitFor(() => expect(noEval.current.state.kind).toBe('ready'));
+    expect(await noEval.current.pinExpression('w')).toBe('unsupported');
+    expect(await noEval.current.pinExpression('   ')).toBe('unsupported');
+
+    const full = heldEvalKernel();
+    const { result } = renderHook(() => useVariables(full.kernel, 'idle', true));
+    await waitFor(() => expect(result.current.state.kind).toBe('ready'));
+    const pins: Promise<PinResult>[] = [];
+    act(() => {
+      for (let i = 0; i < 12; i++) pins.push(result.current.pinExpression(`e${i}`));
+    });
+    await waitFor(() => expect(full.held).toHaveLength(12));
+    let over!: PinResult;
+    await act(async () => {
+      over = await result.current.pinExpression('e12');
+    });
+    expect(over).toBe('limit');
+    expect(pinSucceeded(over)).toBe(false);
+    await act(async () => {
+      for (const release of full.held) release(full.fresh);
+      expect(await Promise.all(pins)).toEqual(Array(12).fill('pinned'));
+    });
   });
 });

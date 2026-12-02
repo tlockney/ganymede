@@ -241,6 +241,21 @@ async function fetchNodePage(
   };
 }
 
+/**
+ * What `pinExpression` did (#1132): `pinned` (its reply committed, or the
+ * expression was already pinned with a value), `superseded` (a newer request
+ * for the same pin, a retry or an idle refresh, owns its value now),
+ * `limit` (the pin limit is reached), `unsupported` (empty expression, no
+ * kernel, or no pure evaluate), `dropped` (the pin was removed or the kernel
+ * changed while it evaluated).
+ */
+export type PinResult = 'pinned' | 'superseded' | 'limit' | 'unsupported' | 'dropped';
+
+/** Whether a pin command succeeded: the pin exists, and this request or a newer one owns its value. */
+export function pinSucceeded(result: PinResult): boolean {
+  return result === 'pinned' || result === 'superseded';
+}
+
 /** Finds a node in root variables, pinned watch trees, or the ephemeral eval tree. Pure. */
 export function findVariableNode(state: VariablesState, path: string[]): VariableNode | undefined {
   if (state.kind !== 'ready' || !path.length) return undefined;
@@ -951,12 +966,12 @@ export function useVariables(
   }, []);
 
   const pinExpression = useCallback(
-    async (expression: string): Promise<boolean> => {
+    async (expression: string): Promise<PinResult> => {
       const trimmed = expression.trim();
-      if (!trimmed || !kernel || !capabilitiesRef.current.pureEvaluate) return false;
+      if (!trimmed || !kernel || !capabilitiesRef.current.pureEvaluate) return 'unsupported';
       const existing = pinnedRef.current.find(p => p.expression === trimmed);
-      if (existing && !existing.error && existing.node) return true;
-      if (!existing && pinnedRef.current.length >= MAX_PINNED) return false;
+      if (existing && !existing.error && existing.node) return 'pinned';
+      if (!existing && pinnedRef.current.length >= MAX_PINNED) return 'limit';
 
       const id = existing ? existing.id : String(++pinIdRef.current);
       const seq = ++nextPinSeqRef.current;
@@ -970,13 +985,12 @@ export function useVariables(
       setState(s => (s.kind === 'ready' ? { ...s, pinned: nextList } : s));
 
       const res = await evaluateReadOnly(kernel, trimmed);
-      if (
-        lastKernelRef.current !== snapKernel ||
-        pinSeqRef.current.get(id) !== seq ||
-        !pinnedRef.current.some(p => p.id === id)
-      ) {
-        return false;
+      if (lastKernelRef.current !== snapKernel || !pinnedRef.current.some(p => p.id === id)) {
+        return 'dropped';
       }
+      // A newer request for this pin (a retry, or an idle refresh) owns it now:
+      // the pin exists and that request's reply is the one that commits.
+      if (pinSeqRef.current.get(id) !== seq) return 'superseded';
 
       const rootSegment = `${PIN_PATH_PREFIX}${id}`;
       const updated: PinnedExpression = res.ok
@@ -991,7 +1005,7 @@ export function useVariables(
       const committed = pinnedRef.current.map(p => (p.id === id ? updated : p));
       pinnedRef.current = committed;
       setState(s => (s.kind === 'ready' ? { ...s, pinned: committed } : s));
-      return true;
+      return 'pinned';
     },
     [kernel],
   );

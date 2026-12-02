@@ -140,7 +140,13 @@ import { CommandPalette } from './components/CommandPalette';
 import { VariableModal } from './components/VariableModal';
 import { VariablesPanel } from './components/VariablesPanel';
 import { useKernelMemory } from './lib/kernel-usage';
-import { type VariableNode, findVariableNode, nodeAt, useVariables } from './lib/useVariables';
+import {
+  type VariableNode,
+  findVariableNode,
+  nodeAt,
+  pinSucceeded,
+  useVariables,
+} from './lib/useVariables';
 import { type InspectorCapabilities, isSyntheticVariablePath } from './lib/variables';
 import { copyIntoFolder, useFileDrop } from './lib/file-drop';
 import {
@@ -1185,7 +1191,7 @@ export function App() {
         const expr = arg?.trim();
         const vars = appVariablesRef.current;
         if (!expr || vars.state.kind !== 'ready') return false;
-        return await vars.pinExpression(expr);
+        return pinSucceeded(await vars.pinExpression(expr));
       }
       case 'unpin-variable': {
         const id = arg?.trim();

@@ -1435,6 +1435,63 @@ describe('App', () => {
     await waitFor(() => expect(states.at(-1)?.variables).toBeNull());
   });
 
+  it('pin-variable reports success for a superseded pin and failure at the pin cap (#1132)', async () => {
+    const states: Record<string, unknown>[] = [];
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: (m: Record<string, unknown>) => states.push(m) },
+      },
+    });
+    const kernel = debugKernel({
+      debugInfo: { supportsVariablePaging: true, supportsPureEvaluate: true },
+      inspectVariables: { variables: [] },
+      variables: { variables: [] },
+    });
+    // The first `evaluate` waits for the test; the rest answer at once.
+    let releaseFirst: ((v: unknown) => void) | undefined;
+    const answered = {
+      content: { success: true, body: { result: '1', type: 'number', variablesReference: 0 } },
+    };
+    const base = kernel.requestDebug.getMockImplementation()!;
+    kernel.requestDebug.mockImplementation(content => {
+      if (content.command !== 'evaluate') return base(content);
+      if (!releaseFirst)
+        return {
+          done: new Promise(resolve => {
+            releaseFirst = resolve as (v: unknown) => void;
+          }),
+        };
+      return { done: Promise.resolve(answered) };
+    });
+    mocks.controller = {
+      dirty: false,
+      save: vi.fn(async () => true),
+      discard: vi.fn(),
+      kernelName: 'python3',
+      kernel,
+    };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await waitFor(() => expect(states.at(-1)).toMatchObject({ path: 'Io.ipynb' }));
+    const run = window.ganymede!.command;
+    expect(await run('inspect-variables', 'on')).toBe(true);
+    await waitFor(() => expect(states.at(-1)?.variables).toMatchObject({ state: 'ready' }));
+
+    // A slow pin, then a retry of the same pin that commits first: the slow
+    // reply is superseded, and the pin exists, so both report success.
+    const slow = run('pin-variable', 'w');
+    await waitFor(() => expect(releaseFirst).toBeDefined());
+    expect(await run('pin-variable', 'w')).toBe(true);
+    releaseFirst!(answered);
+    expect(await slow).toBe(true);
+
+    // At the cap (12 pins) a new pin is refused.
+    for (let i = 1; i < 12; i++) expect(await run('pin-variable', `e${i}`)).toBe(true);
+    expect(await run('pin-variable', 'e12')).toBe(false);
+  });
+
   it('wires web VariablesPanel to VariableModal, resets on reopen, closes on kernel swap, fails closed on trust, and guards sheet shortcuts (#1105)', async () => {
     vi.stubGlobal(
       'matchMedia',
