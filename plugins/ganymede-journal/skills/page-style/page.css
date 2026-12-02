@@ -118,6 +118,17 @@ pre.error { background: var(--error-soft); color: var(--error); }
 .download button:hover { background: var(--surface); }
 .download button:disabled { opacity: .6; cursor: default; }
 .download button[hidden] { display: none; }
+.zoomable { cursor: zoom-in; }
+.zoomable:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.lightbox { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .75rem; padding: 3.5rem 1rem 1.25rem; background: rgba(10, 12, 14, .96); cursor: zoom-out; }
+.lightbox[hidden] { display: none; }
+.lightbox:focus { outline: none; }
+.lightbox-frame { flex: none; max-width: 100%; max-height: calc(100vh - 6rem); overflow: auto; border-radius: 10px; background: var(--figure); }
+.lightbox img { display: block; max-width: none; padding: .75rem; }
+.lightbox-cap { margin: 0; max-width: 48rem; text-align: center; font: .85rem/1.5 var(--sans); color: #e6e8ea; }
+.lightbox-close { position: absolute; top: 1rem; right: 1rem; font: 500 .85rem/1 var(--sans); color: #fff; background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .3); border-radius: 999px; padding: .5rem .9rem; cursor: pointer; }
+.lightbox-close:hover { background: rgba(255, 255, 255, .22); }
+html.zoomed { overflow: hidden; }
 @media (max-width: 40rem) {
   body { font-size: 17px; }
   .layout { padding-top: 2.25rem; }
@@ -131,4 +142,5 @@ pre.error { background: var(--error-soft); color: var(--error); }
   .toc { display: none !important; }
   .layout.with-toc { display: block; max-width: 48rem; }
   .table-scroll { max-height: none; overflow: visible; }
+  .lightbox { display: none !important; }
 }

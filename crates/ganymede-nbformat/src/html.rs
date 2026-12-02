@@ -1487,6 +1487,14 @@ const FRAME_CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe-in
 /// shows the download button. In a claude.ai artifact the save goes
 /// through its `downloads` capability, which takes no `.ipynb`, so the
 /// file goes in a zip there; elsewhere it is a plain `.ipynb` download.
+/// Last, image zoom: a click, tap, Enter or Space on an article image
+/// (one not inside a link) opens it over the page at the largest size
+/// that fits, SVG scaled up and bitmaps no larger than their own size;
+/// on a phone a wide chart shows at least at its own size and scrolls
+/// sideways. The caption is the alt text, unless it is the exporter's
+/// stand-in "Output image". A click anywhere or Escape closes it and
+/// focus goes back. Focus goes to the dialog, not its button, so the key
+/// that opened it can't close it.
 const SCRIPT: &str = r#"for(const f of document.querySelectorAll('iframe.frame')){const fit=()=>{try{const d=f.contentDocument;if(d&&d.documentElement){f.style.height=Math.ceil(d.body.getBoundingClientRect().height+4)+'px';}}catch(e){}};f.addEventListener('load',fit);fit();}
 {const nb=document.getElementById('notebook'),dl=document.getElementById('download'),st=document.getElementById('download-status');
 if(nb&&dl&&st){const file=dl.dataset.file;
@@ -1508,7 +1516,27 @@ if(d){dl.disabled=true;try{await d.save({filename:file+'.zip',data:zip(file,new 
 catch(err){const code=err&&err.code;st.textContent=code==='declined'?'Not saved.':code==='rate_limited'?'A save prompt is already open.':'Downloads are not available here.';}
 finally{dl.disabled=false;}return;}
 const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([text],{type:'application/x-ipynb+json'}));link.download=file;
-document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000);});}}"#;
+document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000);});}}
+{const imgs=[...document.querySelectorAll('article img')].filter(i=>!i.closest('a'));
+if(imgs.length){const box=document.createElement('div');box.className='lightbox';box.hidden=true;box.tabIndex=-1;
+box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label','Image');
+box.innerHTML='<button type="button" class="lightbox-close">Close</button><div class="lightbox-frame"><img alt=""></div><p class="lightbox-cap"></p>';
+document.body.append(box);
+const big=box.querySelector('img'),cap=box.querySelector('p'),close=box.querySelector('button');let from=null;
+const shut=()=>{if(box.hidden)return;box.hidden=true;big.removeAttribute('src');document.documentElement.classList.remove('zoomed');if(from)from.focus();from=null;};
+const fit=()=>{if(!from)return;const w=from.naturalWidth,h=from.naturalHeight;if(!w||!h)return;
+const kh=(innerHeight-(cap.hidden?96:136))/h;let k=Math.min((Math.min(innerWidth*.96,1600)-24)/w,kh);
+if(!big.src.startsWith('data:image/svg'))k=Math.min(k,1);if(innerWidth<640)k=Math.max(k,Math.min(1,kh));
+big.style.width=Math.round(w*k+24)+'px';big.style.height=Math.round(h*k+24)+'px';};
+const show=img=>{from=img;big.src=img.currentSrc||img.src;big.alt=img.alt;
+cap.textContent=img.alt;cap.hidden=!img.alt||img.alt==='Output image';fit();box.hidden=false;document.documentElement.classList.add('zoomed');box.focus();};
+addEventListener('resize',fit);
+for(const img of imgs){img.classList.add('zoomable');img.tabIndex=0;img.setAttribute('role','button');
+img.setAttribute('aria-label',img.alt?'Zoom image: '+img.alt:'Zoom image');
+img.addEventListener('click',()=>show(img));
+img.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();show(img);}});}
+box.addEventListener('click',shut);
+document.addEventListener('keydown',e=>{if(box.hidden)return;if(e.key==='Escape'){e.preventDefault();shut();}else if(e.key==='Tab'){e.preventDefault();close.focus();}});}}"#;
 
 /// The style inside output frames: tables as the page sets them.
 const FRAME_CSS: &str = "\
@@ -1693,6 +1721,29 @@ mod tests {
         assert!(page.contains("<pre class=\"stream stderr\">warn</pre>"));
         assert!(page.contains("<pre class=\"error\">TypeError: &lt;bad&gt;</pre>"));
         // The page's own script is the only one.
+        assert_eq!(page.matches("<script>").count(), 1);
+    }
+
+    /// Image zoom is in the page's one script and style, adds no request,
+    /// and leaves the markup as it was (the script finds the images).
+    #[test]
+    fn images_zoom_from_the_page_script() {
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG fake");
+        let n = nb(
+            json!([{"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "x",
+            "outputs": [{"output_type": "display_data", "metadata": {}, "data": {"image/png": png, "text/plain": "Chart"}}]}]),
+        );
+        let page = html(&n, &HtmlOptions::default());
+        assert!(page.contains("<figure class=\"image\"><img src=\"data:image/png;base64,"));
+        assert!(page.contains("querySelectorAll('article img')"));
+        assert!(page.contains(".lightbox[hidden] { display: none; }"));
+        assert!(page.contains("@media print"));
+        assert!(page.contains(".lightbox { display: none !important; }"));
+        for request in ["fetch(", "XMLHttpRequest", "import(", "http:", "https:"] {
+            assert!(!SCRIPT.contains(request), "script holds {request}");
+        }
+        // The script hides the caption for the stand-in alt text in `output`.
+        assert!(SCRIPT.contains("img.alt==='Output image'"));
         assert_eq!(page.matches("<script>").count(), 1);
     }
 

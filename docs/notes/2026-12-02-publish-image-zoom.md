@@ -1,0 +1,9 @@
+## 2026-12-02, image zoom in published pages (#1075)
+
+Thomas asked for the image zoom that his `field-dossier-html` and `editorial-longform-html` page skills have, in a published notebook page. Charts sit at the width of the text column, which is narrow for a wide chart and narrower on a phone.
+
+The skills' lightbox wraps each image in a `<button>` with the image's source repeated in `data-zoom-src`. Doing that here would put every image in the page twice, and pages with images are already about twice the size from the notebook copy. So the zoom lives entirely in the page's one script: it finds the article's images, makes each a focusable button, and builds the overlay when the page loads. The markup doesn't change, and without script the page is as before. Styles go in `page.css` (and the `page-style` skill copy), from the skills' overlay: dark backdrop, close button, caption from the alt text.
+
+The script sizes the overlay image from the image's own size: the largest that fits the window, so SVG charts scale up crisply, while bitmaps stop at their own size, since scaling them up only blurs them. A first try with a fixed box and `object-fit: contain` left a wide chart in a tall empty frame. On a phone in portrait, fitting the width gains nothing for a wide chart, so below 640px wide the image shows at least at its own size (as far as the height allows) and its frame scrolls sideways. The caption is the alt text, left out when it is the exporter's stand-in "Output image". The image sits on the page's figure colour, as in the page, so a chart with a transparent background stays readable over the dark backdrop.
+
+Images inside a link keep following the link. Images inside an HTML output's frame don't zoom: the frame runs no script. Focus goes to the overlay itself rather than its Close button, so the Space that opened it can't land on the button and close it at once; Tab keeps focus in the overlay, and closing returns focus to the image.
