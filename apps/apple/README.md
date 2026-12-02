@@ -58,6 +58,11 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
   access (`credentials: 'omit'`, keeping `kernel.html` free of login
   cookies).
 
+  > [!NOTE]
+  > **Unreleased.** The in-app Python (`python`, Pyodide) kernel and its
+  > cross-origin isolation headers are available only from a build of
+  > `main` (HEAD); the latest release runs the TypeScript kernel alone.
+
 - Not sandboxed on the Mac: the App Sandbox does not allow launching
   kernels. Releases are signed with a Developer ID and notarized instead
   (see [Download](#download)).
