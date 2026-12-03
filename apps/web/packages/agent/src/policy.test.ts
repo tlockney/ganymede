@@ -13,7 +13,9 @@ describe('scope and mode helpers', () => {
   it('maps mutating tools to their risk scopes and leaves read tools unscoped', () => {
     expect(scopeForTool('kernel_execute')).toBe('kernel');
     expect(scopeForTool('notebook_run_cells')).toBe('kernel');
+    expect(scopeForTool('notebook_run_all')).toBe('kernel');
     expect(scopeForTool('file_write')).toBe('file_write');
+    expect(scopeForTool('notebook_publish')).toBe('file_write');
     expect(scopeForTool('shell_run')).toBe('shell');
     expect(scopeForTool('notebook_read')).toBeUndefined();
     expect(scopeForTool('file_read')).toBeUndefined();

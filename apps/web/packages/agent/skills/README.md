@@ -58,9 +58,10 @@ its `files` map by file name; `skill_read(name, file)` returns one.
 `plugins/ganymede-journal/skills/journal/` (tlockney/ganymede). The
 plugin's version names MCP tools the built-in agent doesn't have, so the
 copy maps them onto this agent's tools: `notebook_edit`,
-`notebook_run_cells`, `kernel_execute`, `notebook_read`, `file_list` and
-`file_read`. Keep its method, order and wording where they still fit;
-change only what the built-in agent can't do.
+`notebook_run_cells`, `notebook_run_all`, `notebook_publish`,
+`kernel_execute`, `notebook_read`, `file_list` and `file_read`. Keep its
+method, order and wording where they still fit; change only what the
+built-in agent can't do.
 
 `UPSTREAM.json` records the Ganymede ref (`GANYMEDE_REF`: a commit, or a release tag after a release moves the pin) the copy follows and the
 sha256 of each upstream file at that commit. CI runs:

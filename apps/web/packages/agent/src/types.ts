@@ -29,7 +29,7 @@ export interface SafetyValveNotice {
   canContinueAuto: boolean;
 }
 
-/** Pending approval request for `kernel_execute`, `notebook_run_cells`, `shell_run`, or `file_write`. */
+/** Pending approval request for `kernel_execute`, `notebook_run_cells`, `notebook_run_all`, `notebook_publish`, `shell_run`, or `file_write`. */
 export interface PendingApproval {
   id: string;
   toolName: string;
@@ -54,6 +54,8 @@ export interface PendingEdit {
   cellType: 'code' | 'markdown';
   originalSource?: string;
   proposedSource?: string;
+  /** The edit folds (`true`) or unfolds (`false`) the code cell (#1150). */
+  collapse?: boolean;
 }
 
 /** User's decision on a proposed notebook cell edit. */
@@ -130,4 +132,6 @@ export interface RunCellsResult {
   ok: boolean;
   results: CellRunResult[];
   error?: string;
+  /** `restartAndRunAll` restarted the kernel before running (#1150). */
+  restarted?: boolean;
 }

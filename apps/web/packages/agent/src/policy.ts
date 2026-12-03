@@ -21,8 +21,10 @@ export function scopeForTool(toolName: string): ApprovalScope | undefined {
   switch (toolName) {
     case 'kernel_execute':
     case 'notebook_run_cells':
+    case 'notebook_run_all':
       return 'kernel';
     case 'file_write':
+    case 'notebook_publish':
       return 'file_write';
     case 'shell_run':
       return 'shell';

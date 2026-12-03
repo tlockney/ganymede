@@ -789,6 +789,40 @@ describe('AgentSessionController', () => {
     await controller.dispose();
   });
 
+  it('shows where notebook_publish will write the page on its approval card', async () => {
+    const notebook = YNotebook.create();
+    const { kernel } = fakeKernel();
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+    faux.setResponses([
+      call('notebook_publish', { code: 'shown', byline: 'Ada' }),
+      fauxAssistantMessage(fauxText('Not published.')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:publish-summary',
+      target: {
+        notebook: () => notebook,
+        kernel: () => kernel,
+        contents: () => ({}) as unknown as Contents.IManager,
+        notebookPath: () => 'work/reports/Sales.ipynb',
+        workspaceRoot: () => 'work',
+        publishPage: async () => '<html></html>',
+      },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settingsHarness({ enabled: true }).source,
+    });
+
+    await controller.send('Publish it');
+    await expect.poll(() => controller.snapshot.pendingApproval?.toolName).toBe('notebook_publish');
+    expect(controller.snapshot.pendingApproval!.summary).toBe(
+      'Write: reports/published/Sales.html\nCode: shown\nByline: Ada',
+    );
+    expect(controller.resolveApproval(controller.snapshot.pendingApproval!.id, 'deny')).toBe(true);
+    await controller.dispose();
+  });
+
   it('handles deny, file_write approval summary, and multi-approval queuing', async () => {
     const notebook = YNotebook.create();
     const { kernel, ran } = fakeKernel();

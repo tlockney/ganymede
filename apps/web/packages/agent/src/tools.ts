@@ -15,7 +15,7 @@ import {
   type KernelMessage,
 } from '@jupyterlab/services';
 import type { ISharedNotebook } from '@jupyter/ydoc';
-import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import {
   defineExtension,
   defineTool,
@@ -47,6 +47,8 @@ export interface ProposedEditRequest {
   cellType: 'code' | 'markdown';
   originalSource?: string;
   proposedSource?: string;
+  /** `notebook_edit`'s `collapse`: the edit folds (`true`) or unfolds (`false`) the code cell (#1150). */
+  collapse?: boolean;
 }
 
 /** What the tools act on. Getters, so they follow the notebook the person has open now. */
@@ -91,6 +93,23 @@ export interface NotebookTarget {
    */
   runCells?(indices: number[], signal?: AbortSignal): Promise<RunCellsResult>;
   /**
+   * Restart the kernel, then run every cell in order through the UI, stopping
+   * at the first error (#1150). Rejects when the restart fails; the cells
+   * don't run then. When omitted, `notebook_run_all` restarts `kernel()` and
+   * runs each code cell's source against it.
+   */
+  restartAndRunAll?(signal?: AbortSignal): Promise<RunCellsResult>;
+  /**
+   * The open notebook as one self-contained web page, made by the server from
+   * the saved file after saving unsaved edits (#1150), as Publish as Web Page
+   * does. Absent on backends that can't publish (only a Ganymede server can).
+   */
+  publishPage?(options: {
+    code: 'folded' | 'shown' | 'hidden';
+    byline: string;
+    copy: boolean;
+  }): Promise<string>;
+  /**
    * Optional proposal gate for `notebook_edit` (#249). When supplied, edits
    * wait for user Accept / Reject before mutating the notebook; when omitted,
    * edits apply immediately.
@@ -132,6 +151,8 @@ export interface NotebookExtensionOptions {
 export const RUNS_CODE: ReadonlySet<string> = new Set([
   'kernel_execute',
   'notebook_run_cells',
+  'notebook_run_all',
+  'notebook_publish',
   'shell_run',
   'file_write',
 ]);
@@ -442,7 +463,10 @@ function describeCell(cell: ISharedNotebook['cells'][number], index: number): st
         ? `, [${json.execution_count}]`
         : ', unrun'
       : '';
-  const head = `--- cell ${index} (${cell.cell_type}${execMeta}) ---`;
+  // A helper cell's source is folded behind its outputs in the apps (#1150),
+  // so say so rather than leave the agent guessing why it looks empty.
+  const collapsed = cell.cell_type === 'code' && isCellCollapsed(cell) ? ', collapsed' : '';
+  const head = `--- cell ${index} (${cell.cell_type}${execMeta}${collapsed}) ---`;
   const shown = clipText(cell.getSource(), READ_SOURCE_CHARS, READ_SOURCE_LINES, 'source');
   const all =
     cell.cell_type === 'code'
@@ -556,6 +580,167 @@ function formatRunCellsOutput(result: RunCellsResult): string {
 function markAgentCell(cell: unknown): void {
   const maybe = cell as { setMetadata?: (key: string, value: unknown) => void } | undefined;
   maybe?.setMetadata?.(AGENT_CELL_METADATA_KEY, true);
+}
+
+/** The value type of a shared cell's metadata, for `setMetadata`. */
+type CellMetadataValue = Parameters<ISharedNotebook['cells'][number]['setMetadata']>[1];
+type CellMetadataMap = { [key: string]: CellMetadataValue };
+
+/**
+ * Folds a code cell's source behind its outputs, or unfolds it (#1150), as
+ * JupyterLab's own collapse does: `metadata.jupyter.source_hidden`. Other
+ * keys under `jupyter` stay; unfolding that leaves the map empty removes it.
+ */
+function setCellCollapsed(cell: ISharedNotebook['cells'][number], collapsed: boolean): void {
+  const jupyter = (cell.getMetadata('jupyter') ?? {}) as CellMetadataMap;
+  if (collapsed) {
+    cell.setMetadata('jupyter', { ...jupyter, source_hidden: true } as CellMetadataMap);
+    return;
+  }
+  if (!('source_hidden' in jupyter)) return;
+  const { source_hidden: _hidden, ...rest } = jupyter;
+  if (Object.keys(rest).length === 0) cell.deleteMetadata('jupyter');
+  else cell.setMetadata('jupyter', rest as CellMetadataMap);
+}
+
+/** Whether a code cell's source is folded (#1150). */
+function isCellCollapsed(cell: ISharedNotebook['cells'][number]): boolean {
+  const jupyter = cell.getMetadata('jupyter') as { source_hidden?: unknown } | undefined;
+  return jupyter?.source_hidden === true;
+}
+
+/** The date as `defaultByline` in `src/lib/publish.ts` writes it: `3 December 2026`. */
+export function defaultByline(date = new Date()): string {
+  const month = date.toLocaleString('en', { month: 'long' });
+  return `${date.getDate()} ${month} ${date.getFullYear()}`;
+}
+
+/** `dir/My notebook.ipynb` → `My notebook.html`, as `pageName` in `src/lib/publish.ts`. */
+export function publishedPageName(path: string): string {
+  const base = path.split('/').pop() ?? path;
+  return `${base.replace(/\.ipynb$/i, '')}.html`;
+}
+
+/**
+ * Where `notebook_publish` writes the page for `notebookPath`: a `published`
+ * folder beside the notebook, resolved through the same workspace check
+ * `file_write` uses, so it can't land outside the workspace. `path` is the
+ * resolved path, `shown` the workspace-relative one the approval card and
+ * result show. Undefined when it would fall outside the workspace.
+ */
+export function publishedPagePath(
+  notebookPath: string,
+  root: string | null | undefined,
+): { path: string; shown: string } | undefined {
+  const relative = displayWorkspacePath(notebookPath, root);
+  if (!relative) return undefined;
+  const folder = relative.includes('/') ? relative.slice(0, relative.lastIndexOf('/')) : '';
+  const pageRelative = [folder, 'published', publishedPageName(notebookPath)]
+    .filter(Boolean)
+    .join('/');
+  const resolved = resolveWorkspacePath(pageRelative, { root });
+  const shown = resolved.ok ? displayWorkspacePath(resolved.path, root) : '';
+  if (!resolved.ok || !shown) return undefined;
+  return { path: resolved.path, shown };
+}
+
+/**
+ * Runs `indices` on `kernel` in order, stopping at the first error. The
+ * fallback both `notebook_run_cells` and `notebook_run_all` use when the UI
+ * supplies no batched runner.
+ */
+async function runCellsWithKernel(
+  target: NotebookTarget,
+  notebook: ISharedNotebook,
+  kernel: Kernel.IKernelConnection,
+  indices: readonly number[],
+  signal: AbortSignal | undefined,
+): Promise<RunCellsResult> {
+  const results: CellRunResult[] = [];
+  let allOk = true;
+  let runError: string | undefined;
+
+  for (const idx of indices) {
+    if (signal?.aborted) {
+      allOk = false;
+      runError = 'Execution aborted.';
+      break;
+    }
+    const currentNotebook = target.notebook();
+    if (!currentNotebook || currentNotebook !== notebook) {
+      allOk = false;
+      runError = 'The notebook changed or was closed during execution.';
+      break;
+    }
+    if (target.readOnly?.()) {
+      allOk = false;
+      runError = 'This notebook became read-only; running cells stopped.';
+      break;
+    }
+    const cell = currentNotebook.cells[idx];
+    if (!cell) {
+      allOk = false;
+      runError = `No cell ${idx} (${currentNotebook.cells.length} cells).`;
+      break;
+    }
+    const cellType =
+      cell.cell_type === 'markdown' || cell.cell_type === 'raw' ? cell.cell_type : 'code';
+    if (cellType !== 'code') {
+      results.push({ index: idx, cellType, ok: true, output: `(${cellType} cell)` });
+      continue;
+    }
+    const exec = await execute(kernel, cell.getSource(), signal);
+    const cellOk = exec.ok && !signal?.aborted;
+    results.push({ index: idx, cellType: 'code', ok: cellOk, output: exec.text });
+    if (!cellOk) {
+      allOk = false;
+      if (signal?.aborted) runError = 'Execution aborted.';
+      break;
+    }
+  }
+
+  return { ok: allOk, results, ...(runError ? { error: runError } : {}) };
+}
+
+/**
+ * Writes `content` as a text file through the Contents API: `file_write`'s
+ * text branch, shared with `notebook_publish` (#1150).
+ */
+async function saveTextFile(
+  contents: Contents.IManager,
+  path: string,
+  content: string,
+): Promise<void> {
+  await contents.save(path, { type: 'file', format: 'text', content });
+}
+
+/**
+ * Makes sure `path` exists as a folder before a file goes into it (#1150):
+ * `notebook_publish` writes into `published/`, which is usually not there
+ * yet. The Contents API has no mkdir, so make one with `newUntitled` and
+ * rename it. Some backends make the folder on save instead; the save's own
+ * error says when neither worked.
+ */
+async function ensureFolder(contents: Contents.IManager, path: string): Promise<void> {
+  try {
+    const model = await contents.get(path, { type: 'directory', content: false });
+    if (model.type === 'directory') return;
+  } catch {
+    // Not there yet: make it below.
+  }
+  try {
+    const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+    const created = await contents.newUntitled({ path: parent, type: 'directory' });
+    try {
+      await contents.rename(created.path, path);
+    } catch (err) {
+      // Don't leave an "Untitled Folder" behind.
+      await contents.delete(created.path).catch(() => undefined);
+      throw err;
+    }
+  } catch {
+    // Let the save that follows report what went wrong.
+  }
 }
 
 /** Runs `code` and collects what the kernel prints, as a person would see it. */
@@ -986,12 +1171,14 @@ export function createNotebookExtension(
     name: 'notebook_edit',
     description:
       'Change the open notebook. "insert" adds a cell before `index` (use the cell count to append), ' +
-      '"replace" sets the source of the cell at `index`, "delete" removes it.',
+      '"replace" sets the source of the cell at `index`, "delete" removes it. ' +
+      "`collapse: true` hides a code cell's source behind its outputs (helper cells), `false` shows it again.",
     parameters: obj({
       op: oneOf(['insert', 'replace', 'delete']),
       index: int({ minimum: 0 }),
       cell_type: opt(oneOf(['code', 'markdown'])),
       source: opt(str()),
+      collapse: opt(bool()),
     }),
     executionMode: 'sequential',
     execute: async (args, _api, context) => {
@@ -1017,6 +1204,21 @@ export function createNotebookExtension(
           : existing?.cell_type === 'markdown'
             ? 'markdown'
             : 'code';
+      const collapse = args.collapse;
+      if (collapse !== undefined && args.op === 'delete') {
+        return fail('collapse does not apply to delete.');
+      }
+      if (
+        collapse !== undefined &&
+        (cellType === 'markdown' || (existing && existing.cell_type !== 'code'))
+      ) {
+        return fail('collapse applies only to code cells.');
+      }
+      // `collapse` alone keeps a replaced cell's source: the edit folds or
+      // unfolds what is there, it doesn't empty the cell.
+      const keepsSource =
+        args.op === 'replace' && args.source === undefined && collapse !== undefined;
+      const nextSource = keepsSource ? (existing?.getSource() ?? '') : (args.source ?? '');
 
       let notebook = originalNotebook;
       if (target.proposeEdit) {
@@ -1026,7 +1228,8 @@ export function createNotebookExtension(
           ...(existingId ? { cellId: existingId } : {}),
           cellType,
           ...(existing ? { originalSource: existing.getSource() } : {}),
-          ...(args.op !== 'delete' ? { proposedSource: args.source ?? '' } : {}),
+          ...(args.op !== 'delete' ? { proposedSource: nextSource } : {}),
+          ...(collapse !== undefined ? { collapse } : {}),
         };
         const decision = await target.proposeEdit(proposal, context.abortSignal);
         if (decision === 'reject') {
@@ -1042,16 +1245,19 @@ export function createNotebookExtension(
         notebook = current;
       }
 
+      const collapseNote = collapse === undefined ? '' : collapse ? ' (collapsed)' : ' (expanded)';
+
       if (args.op === 'insert') {
         const insertAt = Math.min(args.index, notebook.cells.length);
         const created = notebook.insertCell(insertAt, {
           cell_type: cellType,
-          source: args.source ?? '',
+          source: nextSource,
           metadata: { [AGENT_CELL_METADATA_KEY]: true },
         });
         markAgentCell(created);
+        if (collapse !== undefined) setCellCollapsed(created, collapse);
         target.onNotebookMutated?.();
-        return text(`Inserted a ${cellType} cell at ${insertAt}.`);
+        return text(`Inserted a ${cellType} cell at ${insertAt}.${collapseNote}`);
       }
 
       // Resolve by id so shifts during review still target the right cell,
@@ -1069,10 +1275,13 @@ export function createNotebookExtension(
 
       if (args.op === 'replace') {
         const cell = notebook.cells[targetIndex]!;
-        cell.setSource(args.source ?? '');
+        // A fold alone leaves the source as it is now, with any edit the
+        // person made while the proposal was up.
+        if (!keepsSource) cell.setSource(nextSource);
+        if (collapse !== undefined) setCellCollapsed(cell, collapse);
         markAgentCell(cell);
         target.onNotebookMutated?.();
-        return text(`Replaced the source of cell ${targetIndex}.`);
+        return text(`Replaced the source of cell ${targetIndex}.${collapseNote}`);
       }
 
       notebook.deleteCell(targetIndex);
@@ -1119,56 +1328,152 @@ export function createNotebookExtension(
         return fail('The notebook has no running kernel.');
       }
 
-      const results: CellRunResult[] = [];
-      let allOk = true;
-      let runError: string | undefined;
+      const result = await runCellsWithKernel(
+        target,
+        notebook,
+        kernel!,
+        valid.indices,
+        context.abortSignal,
+      );
+      recordResult(result.ok);
+      const summary = formatRunCellsOutput(result);
+      return result.ok ? text(summary) : fail(summary);
+    },
+  });
 
-      for (const idx of valid.indices) {
-        if (context.abortSignal?.aborted) {
-          allOk = false;
-          runError = 'Execution aborted.';
-          break;
-        }
-        const currentNotebook = target.notebook();
-        if (!currentNotebook || currentNotebook !== notebook) {
-          allOk = false;
-          runError = 'The notebook changed or was closed during execution.';
-          break;
-        }
-        if (target.readOnly?.()) {
-          allOk = false;
-          runError = 'This notebook became read-only; running cells stopped.';
-          break;
-        }
-        const cell = currentNotebook.cells[idx];
-        if (!cell) {
-          allOk = false;
-          runError = `No cell ${idx} (${currentNotebook.cells.length} cells).`;
-          break;
-        }
-        const cellType =
-          cell.cell_type === 'markdown' || cell.cell_type === 'raw' ? cell.cell_type : 'code';
-        if (cellType !== 'code') {
-          results.push({ index: idx, cellType, ok: true, output: `(${cellType} cell)` });
-          continue;
-        }
-        const exec = await execute(kernel!, cell.getSource(), context.abortSignal);
-        const cellOk = exec.ok && !context.abortSignal?.aborted;
-        results.push({ index: idx, cellType: 'code', ok: cellOk, output: exec.text });
-        if (!cellOk) {
-          allOk = false;
-          if (context.abortSignal?.aborted) runError = 'Execution aborted.';
-          break;
-        }
+  const runAll = defineTool({
+    name: 'notebook_run_all',
+    description:
+      "Restart the open notebook's kernel and run every cell in order, top to bottom, updating " +
+      'outputs in the notebook. Stops at the first error and reports it. Restarting clears every ' +
+      'variable. Use it to check that the notebook reproduces from a clean start.',
+    parameters: obj({}),
+    executionMode: 'sequential',
+    execute: async (_args, _api, context) => {
+      const notebook = target.notebook();
+      if (!notebook) return fail('No notebook is open.');
+      if (target.readOnly?.()) {
+        recordResult(false);
+        return fail('This notebook is read-only; running cells is disabled.');
+      }
+      if (notebook.cells.length === 0) {
+        recordResult(false);
+        return fail('The notebook has no cells.');
       }
 
-      recordResult(allOk);
-      const summary = formatRunCellsOutput({
-        ok: allOk,
-        results,
-        ...(runError ? { error: runError } : {}),
-      });
-      return allOk ? text(summary) : fail(summary);
+      let result: RunCellsResult;
+      if (target.restartAndRunAll) {
+        try {
+          result = await target.restartAndRunAll(context.abortSignal);
+        } catch (err) {
+          recordResult(false);
+          return fail(`Could not restart the kernel and run all cells: ${errorMessage(err)}`);
+        }
+      } else {
+        const kernel = target.kernel();
+        if (!kernel) {
+          recordResult(false);
+          return fail('The notebook has no running kernel.');
+        }
+        try {
+          // Stop ends the wait on a restart that never settles.
+          await new Promise<void>((resolve, reject) => {
+            const signal = context.abortSignal;
+            if (signal?.aborted) {
+              reject(new Error('Execution aborted.'));
+              return;
+            }
+            const onAbort = () => reject(new Error('Execution aborted.'));
+            signal?.addEventListener('abort', onAbort, { once: true });
+            kernel
+              .restart()
+              .then(resolve, reject)
+              .finally(() => {
+                signal?.removeEventListener('abort', onAbort);
+              });
+          });
+        } catch (err) {
+          recordResult(false);
+          return fail(`Could not restart the kernel and run all cells: ${errorMessage(err)}`);
+        }
+        const restarted = target.kernel() ?? kernel;
+        const indices = notebook.cells.map((_cell, idx) => idx);
+        result = {
+          ...(await runCellsWithKernel(target, notebook, restarted, indices, context.abortSignal)),
+          restarted: true,
+        };
+      }
+
+      recordResult(result.ok);
+      // Only when it did: the pane can refuse before restarting (Journal view, away).
+      const summary = `${result.restarted ? 'Restarted the kernel. ' : ''}${formatRunCellsOutput(result)}`;
+      return result.ok ? text(summary) : fail(summary);
+    },
+  });
+
+  const publish = defineTool({
+    name: 'notebook_publish',
+    description:
+      'Publish the open notebook as one self-contained web page, written beside it as ' +
+      'published/<name>.html. code: folded (default), shown or hidden. Saves unsaved edits first. ' +
+      'Only on a Ganymede server.',
+    parameters: obj({
+      code: opt(oneOf(['folded', 'shown', 'hidden'])),
+      byline: opt(str()),
+    }),
+    executionMode: 'sequential',
+    execute: async args => {
+      const notebookPath = target.notebookPath?.();
+      if (!target.notebook()) return fail('No notebook is open.');
+      if (!target.publishPage) {
+        recordResult(false);
+        return fail(
+          "Publishing needs a Ganymede server; this notebook's backend can't make the page.",
+        );
+      }
+      const contents = target.contents?.();
+      const root = target.workspaceRoot?.();
+      if (!contents || root === null) {
+        recordResult(false);
+        return fail('Workspace file access is not available.');
+      }
+      if (!notebookPath) {
+        recordResult(false);
+        return fail('The notebook has no saved path to publish beside.');
+      }
+      // A read-only notebook can publish: it has no unsaved edits to save.
+      const page = publishedPagePath(notebookPath, root);
+      if (!page) {
+        recordResult(false);
+        return fail('The page would fall outside the workspace, so it is not written.');
+      }
+      const { path: pagePath, shown } = page;
+      const code = args.code ?? 'folded';
+      const options = {
+        code,
+        byline: args.byline ?? defaultByline(),
+        copy: code !== 'hidden',
+      };
+
+      let html: string;
+      try {
+        html = await target.publishPage(options);
+      } catch (err) {
+        recordResult(false);
+        return fail(`Could not publish: ${errorMessage(err)}`);
+      }
+      try {
+        const pageFolder = pagePath.includes('/')
+          ? pagePath.slice(0, pagePath.lastIndexOf('/'))
+          : '';
+        if (pageFolder) await ensureFolder(contents, pageFolder);
+        await saveTextFile(contents, pagePath, html);
+      } catch (err) {
+        recordResult(false);
+        return fail(`Could not write "${shown}": ${errorMessage(err)}`);
+      }
+      recordResult(true);
+      return text(`Published ${shown} (code ${code}).`);
     },
   });
 
@@ -1330,11 +1635,7 @@ export function createNotebookExtension(
             content: parsed,
           });
         } else {
-          await contents.save(resolved.path, {
-            type: 'file',
-            format: 'text',
-            content: args.content,
-          });
+          await saveTextFile(contents, resolved.path, args.content);
         }
         recordResult(true);
         return text(`Wrote ${args.content.length} characters to ${shown}.`);
@@ -1390,7 +1691,19 @@ export function createNotebookExtension(
 
   return defineExtension({
     name: 'ganymede-notebook',
-    tools: [read, edit, runCells, run, fileList, fileRead, fileWrite, shellRun, skillRead],
+    tools: [
+      read,
+      edit,
+      runCells,
+      runAll,
+      publish,
+      run,
+      fileList,
+      fileRead,
+      fileWrite,
+      shellRun,
+      skillRead,
+    ],
     sections: [
       section(
         'preamble',
@@ -1433,7 +1746,7 @@ export function createNotebookExtension(
               block: 'This notebook is read-only; kernel execution is disabled.',
             };
           }
-          if (call.name === 'notebook_run_cells') {
+          if (call.name === 'notebook_run_cells' || call.name === 'notebook_run_all') {
             const notebook = target.notebook();
             if (!notebook) {
               return { block: 'No notebook is open.' };
@@ -1441,16 +1754,43 @@ export function createNotebookExtension(
             if (target.readOnly?.()) {
               return { block: 'This notebook is read-only; running cells is disabled.' };
             }
-            const valid = validateCellIndices(args.indices, notebook.cells.length);
-            if (!valid.ok) {
-              return { block: valid.error };
+            if (call.name === 'notebook_run_all') {
+              if (notebook.cells.length === 0) {
+                return { block: 'The notebook has no cells.' };
+              }
+              if (!target.restartAndRunAll && !target.kernel()) {
+                return { block: 'The notebook has no running kernel.' };
+              }
             }
-            if (
-              !target.runCells &&
-              valid.indices.some(idx => notebook.cells[idx]?.cell_type === 'code') &&
-              !target.kernel()
-            ) {
-              return { block: 'The notebook has no running kernel.' };
+            if (call.name === 'notebook_run_cells') {
+              const valid = validateCellIndices(args.indices, notebook.cells.length);
+              if (!valid.ok) {
+                return { block: valid.error };
+              }
+              if (
+                !target.runCells &&
+                valid.indices.some(idx => notebook.cells[idx]?.cell_type === 'code') &&
+                !target.kernel()
+              ) {
+                return { block: 'The notebook has no running kernel.' };
+              }
+            }
+          }
+          if (call.name === 'notebook_publish') {
+            if (!target.notebook()) {
+              return { block: 'No notebook is open.' };
+            }
+            if (!target.publishPage) {
+              return {
+                block:
+                  "Publishing needs a Ganymede server; this notebook's backend can't make the page.",
+              };
+            }
+            if (!target.contents?.() || target.workspaceRoot?.() === null) {
+              return { block: 'Workspace file access is not available.' };
+            }
+            if (!target.notebookPath?.()) {
+              return { block: 'The notebook has no saved path to publish beside.' };
             }
           }
           if (call.name === 'shell_run') {
@@ -1519,9 +1859,13 @@ export function createNotebookExtension(
                 ? 'The person declined to run this shell command.'
                 : call.name === 'file_write'
                   ? 'The person declined to write this file.'
-                  : call.name === 'notebook_run_cells'
-                    ? 'The person declined to run these notebook cells.'
-                    : 'The person declined to run this code.',
+                  : call.name === 'notebook_publish'
+                    ? 'The person declined to publish the notebook.'
+                    : call.name === 'notebook_run_cells'
+                      ? 'The person declined to run these notebook cells.'
+                      : call.name === 'notebook_run_all'
+                        ? 'The person declined to restart the kernel and run all the cells.'
+                        : 'The person declined to run this code.',
           };
         },
       }),

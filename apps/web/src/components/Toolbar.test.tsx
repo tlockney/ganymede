@@ -32,6 +32,7 @@ function controller(over: Partial<NotebookController> = {}): NotebookController 
     save: vi.fn(async () => true),
     download: vi.fn(),
     publish: vi.fn(async () => {}),
+    publishedPage: vi.fn(async () => ''),
     trust: vi.fn(async () => {}),
     hostWants: vi.fn(() => []),
     recordedParams: vi.fn(() => '{}'),

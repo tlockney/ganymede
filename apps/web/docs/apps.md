@@ -377,7 +377,11 @@ panel.
 > Settings > Agent (off by default, with zero agent runtime code loaded
 > until enabled), the Agent tab lets you chat about the open notebook,
 > inspect workspace files, run existing cells in batches (updating
-> outputs in place), and approve kernel execution, server shell commands,
+> outputs in place), restart the kernel and run every cell, and publish
+> the notebook as a page beside it (on a Ganymede server), each with the
+> same approval as running cells or writing a file; folding a helper
+> cell's code is an edit proposal you accept or reject like any other.
+> You approve kernel execution, server shell commands,
 > or workspace file writes. Settings > Agent configures the default
 > approval mode (**Ask every time**, **Auto-run notebook**, or **Full
 > auto (guarded)**) and per-request auto-run safety-valve limit, with a

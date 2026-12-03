@@ -34,6 +34,10 @@ function approvalTitle(toolName: string): string {
   switch (toolName) {
     case 'notebook_run_cells':
       return 'Run notebook cells?';
+    case 'notebook_run_all':
+      return 'Restart and run all cells?';
+    case 'notebook_publish':
+      return 'Publish notebook as a page?';
     case 'shell_run':
       return 'Run shell command?';
     case 'file_write':
@@ -78,6 +82,10 @@ function toolLabel(name: string): string {
       return 'Edit notebook';
     case 'notebook_run_cells':
       return 'Run notebook cells';
+    case 'notebook_run_all':
+      return 'Run all cells';
+    case 'notebook_publish':
+      return 'Publish notebook';
     case 'kernel_execute':
       return 'Run in kernel';
     case 'shell_run':
@@ -99,10 +107,24 @@ function editLabel(edit: PendingEdit): string {
   const kind = edit.cellType === 'markdown' ? 'Markdown' : 'code';
   if (edit.op === 'insert') return `Insert ${kind} cell at ${edit.index}`;
   if (edit.op === 'delete') return `Delete ${kind} cell ${edit.index}`;
+  if (edit.collapse !== undefined) {
+    // `collapse` alone keeps the source: the edit only folds or unfolds (#1150).
+    const fold = edit.collapse ? 'fold' : 'unfold';
+    if (edit.proposedSource === edit.originalSource) {
+      return `${edit.collapse ? 'Fold' : 'Unfold'} ${kind} cell ${edit.index}`;
+    }
+    return `Edit and ${fold} ${kind} cell ${edit.index}`;
+  }
   return `Edit ${kind} cell ${edit.index}`;
 }
 
-function formatArgs(args: Record<string, unknown>): string {
+function formatArgs(name: string, args: Record<string, unknown>): string {
+  if (name === 'notebook_run_all') return 'All cells, after a kernel restart';
+  if (name === 'notebook_publish') {
+    const code = typeof args.code === 'string' ? args.code : 'folded';
+    const byline = typeof args.byline === 'string' ? args.byline.trim() : '';
+    return byline ? `Code: ${code}\nByline: ${byline}` : `Code: ${code}`;
+  }
   if (typeof args.code === 'string') return args.code;
   if (typeof args.command === 'string') return args.command;
   if (Array.isArray(args.indices)) {
@@ -119,7 +141,7 @@ function ToolCallRow({ call, kernelLanguage }: { call: AgentToolCall; kernelLang
   // A call that recorded the language it ran in keeps it after the notebook's
   // kernel changes (#1146); older calls use the current one.
   const split = splitToolCode(call.name, call.arguments, call.language ?? kernelLanguage);
-  const argsText = split.code ? split.rest : formatArgs(call.arguments);
+  const argsText = split.code ? split.rest : formatArgs(call.name, call.arguments);
   return (
     <details className={`agent-tool agent-tool-${call.status}`}>
       <summary className="agent-tool-summary">

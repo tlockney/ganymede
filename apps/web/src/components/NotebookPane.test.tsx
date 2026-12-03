@@ -1161,6 +1161,148 @@ describe('NotebookPane', () => {
     request.mockRestore();
   });
 
+  it('hands the agent the published page without downloading it (#1150)', async () => {
+    const { fake, latest } = setup();
+    await waitFor(() => expect(latest()).toBeDefined());
+    act(() => modelOf().cells.get(0).sharedModel.setSource('print(4)'));
+    await waitFor(() => expect(latest()!.dirty).toBe(true));
+    Object.assign(fake.contents, {
+      serverSettings: ServerConnection.makeSettings({ baseUrl: 'http://server/' }),
+    });
+    const order: string[] = [];
+    fake.contents.save.mockImplementation(async (path: string) => {
+      order.push('save');
+      return entry({ name: path, path, type: 'notebook' });
+    });
+    const request = vi.spyOn(ServerConnection, 'makeRequest').mockImplementation(async url => {
+      order.push(`get ${String(url)}`);
+      const head =
+        '<meta name="generator" content="Ganymede 0.11.0">' +
+        '<meta name="ganymede-code" content="folded">';
+      return new Response(
+        `${head}</head><script type="application/json" id="notebook">{}</script><h1>Io</h1>`,
+        { headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    });
+    const create = vi.spyOn(URL, 'createObjectURL');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click');
+    let page = '';
+    await act(async () => {
+      page = await latest()!.publishedPage({
+        code: 'folded',
+        byline: '3 December 2026',
+        copy: true,
+      });
+    });
+    expect(page).toContain('<h1>Io</h1>');
+    // The unsaved edit went to the server first, and the page came back
+    // without a download: the agent writes it itself.
+    expect(order).toEqual([
+      'save',
+      'get http://server/nbconvert/html/moons/Io.ipynb?code=folded&copy=true&byline=3+December+2026',
+    ]);
+    expect(create).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+    request.mockRestore();
+    create.mockRestore();
+    click.mockRestore();
+  });
+
+  it('restarts the kernel and then runs every cell for the agent (#1150)', async () => {
+    const { latest } = setup();
+    await waitFor(() => expect(latest()).toBeDefined());
+    const count = modelOf().cells.length;
+    const order: string[] = [];
+    const restart = vi.fn(async () => {
+      order.push('restart');
+    });
+    const session = fakes.sessions[0] as {
+      session: { kernel: Record<string, unknown> } | null;
+    };
+    session.session = { kernel: { name: 'python3', status: 'idle', restart } };
+    const run = vi.spyOn(NotebookActions, 'runCells').mockImplementation(async (_nb, cells) => {
+      order.push(`run ${(cells as unknown[]).length}`);
+      return true;
+    });
+    const result = await latest()!.restartAndRunCells!();
+    expect(order).toEqual(['restart', ...Array.from({ length: count }, () => 'run 1')]);
+    expect(result.ok).toBe(true);
+    expect(result.restarted).toBe(true);
+    expect(result.results.map(r => r.index)).toEqual(Array.from({ length: count }, (_, i) => i));
+    run.mockRestore();
+  });
+
+  it('ends the agent’s wait on a restart that never settles when stopped (#1150)', async () => {
+    const { latest } = setup();
+    await waitFor(() => expect(latest()).toBeDefined());
+    let restartCalled!: () => void;
+    const started = new Promise<void>(resolve => (restartCalled = resolve));
+    const restart = vi.fn(() => {
+      restartCalled();
+      return new Promise<void>(() => {});
+    });
+    const session = fakes.sessions[0] as {
+      session: { kernel: Record<string, unknown> } | null;
+    };
+    session.session = { kernel: { name: 'python3', status: 'idle', restart } };
+    const run = vi.spyOn(NotebookActions, 'runCells');
+    const ac = new AbortController();
+    const pending = latest()!.restartAndRunCells!(ac.signal);
+    await started;
+    ac.abort();
+    await expect(pending).rejects.toThrow('Execution aborted.');
+    expect(run).not.toHaveBeenCalled();
+    run.mockRestore();
+  });
+
+  it('runs no cell when the kernel restart fails, for the agent (#1150)', async () => {
+    const { latest } = setup();
+    await waitFor(() => expect(latest()).toBeDefined());
+    const restart = vi.fn(async () => {
+      throw new Error('Failed to fetch');
+    });
+    const session = fakes.sessions[0] as {
+      session: { kernel: Record<string, unknown> } | null;
+    };
+    session.session = { kernel: { name: 'python3', status: 'idle', restart } };
+    const run = vi.spyOn(NotebookActions, 'runCells');
+    await expect(latest()!.restartAndRunCells!()).rejects.toThrow('Failed to fetch');
+    expect(restart).toHaveBeenCalledOnce();
+    expect(run).not.toHaveBeenCalled();
+    run.mockRestore();
+  });
+
+  it('refuses the agent’s run all when the notebook has no kernel (#1150)', async () => {
+    const { latest } = setup();
+    await waitFor(() => expect(latest()).toBeDefined());
+    const session = fakes.sessions[0] as { session: unknown };
+    session.session = null;
+    const run = vi.spyOn(NotebookActions, 'runCells');
+    const result = await latest()!.restartAndRunCells!();
+    expect(result).toEqual({
+      ok: false,
+      results: [],
+      error: 'The notebook has no running kernel.',
+    });
+    expect(run).not.toHaveBeenCalled();
+    run.mockRestore();
+  });
+
+  it('runs nothing from the journal, for the agent’s run all (#1150)', async () => {
+    const { latest } = await journalWithOutput();
+    const session = fakes.sessions[0] as {
+      session: { kernel: Record<string, unknown> } | null;
+    };
+    const restart = vi.fn(async () => {});
+    session.session = { kernel: { name: 'python3', status: 'idle', restart } };
+    const run = vi.spyOn(NotebookActions, 'runCells');
+    const result = await latest()!.restartAndRunCells!();
+    expect(result).toEqual({ ok: false, results: [], error: 'Journal view can’t run cells.' });
+    expect(restart).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    run.mockRestore();
+  });
+
   it("shows a kernel that fails to start once: the notice, not also JupyterLab's dialog (#869)", async () => {
     const { latest } = setup();
     await waitFor(() => expect(latest()).toBeDefined());
@@ -3489,6 +3631,24 @@ describe('NotebookPane on a connected machine that is away (#701)', () => {
         name: 'Mini runs kernels on workmbp, which isn’t answering',
       }),
     ).toBeDisabled();
+  });
+
+  it('neither restarts the kernel nor runs a cell for the agent’s run all (#1150)', async () => {
+    const { latest } = await inRoom(false);
+    const session = fakes.sessions[0] as {
+      session: { kernel: Record<string, unknown> } | null;
+    };
+    const restart = vi.fn(async () => {});
+    session.session = { kernel: { name: 'python3', status: 'idle', restart } };
+    const run = vi.spyOn(NotebookActions, 'runCells');
+    const result = await latest()!.restartAndRunCells!();
+    expect(result).toEqual({
+      ok: false,
+      results: [],
+      error: 'This notebook is read-only; running cells is disabled.',
+    });
+    expect(restart).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('runs when the machine is answering', async () => {

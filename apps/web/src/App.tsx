@@ -1548,6 +1548,35 @@ export function App() {
               }
               return current.runCells(indices, signal);
             },
+            restartAndRunAll: signal => {
+              const current = shownRef.current;
+              if (!current?.restartAndRunCells) {
+                return Promise.resolve({
+                  ok: false,
+                  results: [],
+                  error: 'No notebook is open.',
+                });
+              }
+              return current.restartAndRunCells(signal);
+            },
+            // Only a Ganymede server makes the page (#1150): elsewhere the
+            // hook stays undefined and `notebook_publish` refuses. Read the
+            // backend now, as the other hooks do, not when the session was
+            // made.
+            publishPage: publishAvailable(backend)
+              ? opts => {
+                  const current = shownRef.current;
+                  if (!current?.publishedPage) {
+                    return Promise.reject(new Error('No notebook is open.'));
+                  }
+                  if (!publishAvailable(backendRef.current)) {
+                    return Promise.reject(
+                      new Error("This notebook's backend can't make the page."),
+                    );
+                  }
+                  return current.publishedPage(opts);
+                }
+              : undefined,
           },
         });
         agentSessionRef.current = session;

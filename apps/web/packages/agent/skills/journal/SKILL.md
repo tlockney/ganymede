@@ -41,12 +41,15 @@ every result in the notebook came from the code above it. Never write
    of its own near the top, after the goal, not in a module next to the
    notebook. When shared code turns up mid-analysis, insert it at the
    index after the goal cell (or after the last helper), run it so the
-   move is checked, and delete the cell where it first appeared. The
-   notebook then holds the whole analysis and re-runs anywhere the kernel
-   and data are. Start each helper with a one-line comment saying what it
-   defines. Use a module only when another notebook imports the same code
-   or the code is too long to read as a cell; say in a note why. Leave
-   modules the person already has as they are.
+   move is checked, and delete the cell
+   where it first appeared. The notebook then holds the whole analysis
+   and re-runs anywhere the kernel and data are. Insert or update a
+   helper cell with `notebook_edit` and `collapse: true`, so the page
+   shows its output, not its code. Start each helper with a one-line
+   comment saying what it defines. Use a module only when another
+   notebook imports the same code or the code is too long to read as a
+   cell; say in a note why. Leave modules the person already has as they
+   are.
 6. Probe with `kernel_execute`: peeking at a value, checking a column
    name, trying a call. Probes run on the same kernel and leave nothing
    in the notebook, but the names they declare stay defined. In
@@ -118,10 +121,9 @@ the work there. Keep both sides usable:
   a kernel restart (or `importlib.reload` in Python) in every notebook
   that imported it.
 - Keep the journal runnable in plain Jupyter: no step should depend on
-  Ganymede to re-run. After the person restarts the kernel, running
-  every code cell in order with one `notebook_run_cells` call checks the
-  order; without a restart, names left from deleted or moved cells can
-  hide an order bug.
+  Ganymede to re-run. `notebook_run_all` restarts the kernel and runs
+  every cell in order, which checks the order; without a restart, names
+  left from deleted or moved cells can hide an order bug.
 - When the person worked by hand since your last turn, read the notebook
   again (`notebook_read`) before you build on it, and say how you used
   it.
@@ -176,21 +178,23 @@ the work there. Keep both sides usable:
 
 ## Finish
 
-18. Ask the person to restart the kernel (the app's Restart; you can't),
-    then run every code cell in order with one `notebook_run_cells`
-    call; fix anything that fails, or say plainly why it can't
-    reproduce. Outputs saved in the notebook survive the restart.
+18. Run `notebook_run_all`: it restarts the kernel and runs every cell
+    in order. Fix anything that fails and run it again, or say plainly
+    why it can't reproduce. Outputs saved in the notebook survive the
+    restart.
 19. Add a Markdown summary after the title: the findings as a short
     numbered list, and what is still open. Insert it at index 1 with
     `notebook_edit`.
 
 ## Publish
 
-20. When the person asks to publish or share the journal, finish it
-    first (18-19), then tell them they can use Publish as Web Page in
-    the app, from the toolbar or the command palette.
-21. Before they publish anywhere, read the notebook once for what
-    shouldn't leave the machine. The server replaces its root path, the
-    home directory and its token in a published page, but not other
-    hosts, names or values a cell printed: replace or delete those cells
-    and say what you removed.
+20. Before the page leaves the machine, read the notebook once for what
+    shouldn't leave it. The server replaces its root path, the home
+    directory and its token in a published page, but not other hosts,
+    names or values a cell printed: replace or delete those cells and
+    say what you removed.
+21. When the person asks to publish or share the journal, finish it
+    first (18-19), then run `notebook_publish` (code folded unless the
+    person asks otherwise) and give them the page's path. On a backend
+    that can't publish, tell them Publish as Web Page needs a Ganymede
+    server.

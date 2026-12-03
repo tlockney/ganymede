@@ -12,8 +12,8 @@ what's missing from the notebook so the next run knows it needs it.
 
 Put the install in a cell of its own near the top, with exact versions,
 and run it with `notebook_run_cells` so it stays in the notebook.
-After installing a package that was already imported, ask the person to
-restart the kernel; you can't.
+After installing a package that was already imported, run
+`notebook_run_all` to restart the kernel and run every cell again.
 A probe that checks for a package (`import polars`) can run with
 `kernel_execute`; an install can't, since the next run needs it too.
 

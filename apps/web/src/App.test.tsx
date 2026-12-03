@@ -1749,6 +1749,8 @@ describe('App', () => {
     const kernel = { id: 'k-1' };
     const goToCell = vi.fn(() => true);
     const runCells = vi.fn(async () => ({ ok: true, results: [] }));
+    const restartAndRunCells = vi.fn(async () => ({ ok: true, results: [], restarted: true }));
+    const publishedPage = vi.fn(async () => '<html>page</html>');
     mocks.controller = {
       dirty: false,
       save: vi.fn(async () => true),
@@ -1759,6 +1761,8 @@ describe('App', () => {
       cellCount: 2,
       goToCell,
       runCells,
+      restartAndRunCells,
+      publishedPage,
     };
     const realServerSettings = ServerConnection.makeSettings({
       baseUrl: 'http://127.0.0.1:8888/',
@@ -1804,6 +1808,8 @@ describe('App', () => {
         readOnly: () => boolean;
         trusted: () => boolean;
         runCells: (indices: number[]) => Promise<{ ok: boolean; results: unknown[] }>;
+        restartAndRunAll: (signal?: AbortSignal) => Promise<unknown>;
+        publishPage?: (opts: Record<string, unknown>) => Promise<string>;
       };
     };
     expect(createdOptions.target.notebook()).toBe(sharedModel);
@@ -1819,6 +1825,16 @@ describe('App', () => {
     expect(createdOptions.target.trusted()).toBe(false);
     expect(await createdOptions.target.runCells([0, 1])).toEqual({ ok: true, results: [] });
     expect(runCells).toHaveBeenCalledWith([0, 1], undefined);
+    // Run all and publish reach the pane (#1150); publish only on a Ganymede server.
+    expect(await createdOptions.target.restartAndRunAll()).toEqual({
+      ok: true,
+      results: [],
+      restarted: true,
+    });
+    expect(restartAndRunCells).toHaveBeenCalledWith(undefined);
+    const publishOptions = { code: 'folded', byline: 'Ada', copy: true };
+    expect(await createdOptions.target.publishPage!(publishOptions)).toBe('<html>page</html>');
+    expect(publishedPage).toHaveBeenCalledWith(publishOptions);
 
     await waitFor(() =>
       expect(postedAgent.at(-1)).toMatchObject({
@@ -1873,6 +1889,65 @@ describe('App', () => {
     expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
     expect(originalStorageKey).toContain('Users/me/project/Io.ipynb');
     vi.unstubAllGlobals();
+  });
+
+  it('gives the agent no publish hook on the in-app backend, and refuses run all with no pane hook (#1150)', async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+    const fakeSession = {
+      snapshot: {
+        enabled: true,
+        status: 'idle' as const,
+        messages: [],
+        pendingApproval: null,
+        pendingEdits: [],
+        sessionAllowed: false,
+        approvalMode: 'ask' as const,
+        sessionScopes: [],
+        autoRunCount: 0,
+        maxAutoRuns: 8,
+        modelLabel: 'Anthropic · claude-sonnet-5-5',
+      },
+      subscribe: vi.fn(() => () => {}),
+      ready: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+      resolveApproval: vi.fn(() => true),
+      resolveEdit: vi.fn(() => true),
+      setApprovalMode: vi.fn(),
+      refreshTargetState: vi.fn(),
+      reset: vi.fn(async () => {}),
+      dispose: vi.fn(async () => {}),
+    } as unknown as AgentSessionHandle;
+    mocks.createAgentSession.mockReturnValue(fakeSession);
+
+    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+    const backendConfig: BackendConfig = { kind: 'browser' };
+    const fake = fakeServices({
+      'Users/me/project': [{ name: 'Io.ipynb', type: 'notebook' }],
+    });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services, backendConfig));
+    history.replaceState(
+      null,
+      '',
+      '/?kernels=server&dir=/Users/me/project&open=/Users/me/project/Io.ipynb',
+    );
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    expect(await window.ganymede!.command('agent-open', 'on')).toBe(true);
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledTimes(1));
+    const createdOptions = mocks.createAgentSession.mock.calls[0]![0] as {
+      target: {
+        restartAndRunAll: (signal?: AbortSignal) => Promise<unknown>;
+        publishPage?: unknown;
+      };
+    };
+    expect(createdOptions.target.publishPage).toBeUndefined();
+    expect(await createdOptions.target.restartAndRunAll()).toEqual({
+      ok: false,
+      results: [],
+      error: 'No notebook is open.',
+    });
   });
 
   it('preserves the durable agent storageKey when an enclosing folder is renamed via file-moved (#123, #249)', async () => {

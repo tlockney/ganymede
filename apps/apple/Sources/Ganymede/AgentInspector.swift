@@ -83,7 +83,7 @@ struct AgentSafetyValveNotice: Codable, Equatable, Sendable {
     let canContinueAuto: Bool
 }
 
-/// Pending approval request for `kernel_execute`, `notebook_run_cells`, `shell_run`, or `file_write`.
+/// Pending approval request for `kernel_execute`, `notebook_run_cells`, `notebook_run_all`, `notebook_publish`, `shell_run`, or `file_write`.
 struct AgentPendingApproval: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let toolName: String
@@ -111,6 +111,8 @@ struct AgentPendingApproval: Codable, Equatable, Identifiable, Sendable {
     var title: String {
         switch toolName {
         case "notebook_run_cells": return "Run notebook cells?"
+        case "notebook_run_all": return "Restart and run all cells?"
+        case "notebook_publish": return "Publish notebook as a page?"
         case "shell_run": return "Run shell command?"
         case "file_write": return "Write workspace file?"
         default: return "Run code in kernel?"
@@ -141,13 +143,21 @@ struct AgentPendingEdit: Codable, Equatable, Identifiable, Sendable {
     let cellType: String
     let originalSource: String?
     let proposedSource: String?
+    /// The edit folds (`true`) or unfolds (`false`) the code cell (#1150).
+    var collapse: Bool? = nil
 
     var title: String {
         let kind = cellType == "markdown" ? "Markdown" : "code"
         switch op {
         case "insert": return "Insert \(kind) cell at \(index)"
         case "delete": return "Delete \(kind) cell \(index)"
-        default: return "Edit \(kind) cell \(index)"
+        default:
+            guard let collapse else { return "Edit \(kind) cell \(index)" }
+            // `collapse` alone keeps the source: the edit only folds or unfolds.
+            if proposedSource == originalSource {
+                return "\(collapse ? "Fold" : "Unfold") \(kind) cell \(index)"
+            }
+            return "Edit and \(collapse ? "fold" : "unfold") \(kind) cell \(index)"
         }
     }
 
@@ -184,6 +194,8 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
         case "notebook_read": return "Read notebook"
         case "notebook_edit": return "Edit notebook"
         case "notebook_run_cells": return "Run notebook cells"
+        case "notebook_run_all": return "Run all cells"
+        case "notebook_publish": return "Publish notebook"
         case "kernel_execute": return "Run in kernel"
         case "shell_run": return "Run shell command"
         case "file_list": return "List files"
@@ -195,6 +207,12 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
     }
 
     var formattedArguments: String {
+        if name == "notebook_run_all" { return "All cells, after a kernel restart" }
+        if name == "notebook_publish" {
+            let code = arguments["code"]?.stringValue ?? "folded"
+            let byline = arguments["byline"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? ""
+            return byline.isEmpty ? "Code: \(code)" : "Code: \(code)\nByline: \(byline)"
+        }
         if let code = arguments["code"]?.stringValue { return code }
         if let command = arguments["command"]?.stringValue { return command }
         if case .array(let indices) = arguments["indices"], !indices.isEmpty {
