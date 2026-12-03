@@ -34,6 +34,7 @@ check_web_bundle() {
   local web=$app/$rel
   [[ -f "$web/index.html" ]] || fail "$rel/index.html is missing"
   [[ -f "$web/reference.html" ]] || fail "$rel/reference.html is missing"
+  [[ -f "$web/reference-index.json" ]] || fail "$rel/reference-index.json is missing"
   [[ -f "$web/kernel.html" ]] || fail "$rel/kernel.html is missing"
   shopt -s nullglob
   require_glob_file "$rel/pyodide/ is missing pyodide.mjs" "$web"/pyodide/pyodide-*/pyodide.mjs

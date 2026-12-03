@@ -808,6 +808,8 @@ targets:
       - path: Sources/Ganymede/AppTailnet.swift
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/APIReference.swift
+      # The bundled reference's index (#1160).
+      - path: Sources/Ganymede/ReferenceIndex.swift
       - path: Sources/Ganymede/Terminal/ProcessTerminalTransport.swift
       - path: Sources/Ganymede/UpdateFeed.swift
       - path: Sources/Ganymede/AppUpdater.swift
@@ -969,6 +971,8 @@ targets:
       - path: Sources/Ganymede/AppTailnet.swift
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/APIReference.swift
+      # The bundled reference's index (#1160).
+      - path: Sources/Ganymede/ReferenceIndex.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift
       - path: Sources/Ganymede/Runner/ScriptIntents.swift
       - path: Sources/Ganymede/WidgetCleanup.swift
