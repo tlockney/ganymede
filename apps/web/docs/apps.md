@@ -386,7 +386,11 @@ panel.
 > auto-run limit, and a best-effort destructive-command check on
 > `shell_run` (auto-run kernel code and cells are not parsed). Cells
 > authored or edited by the built-in agent carry a subtle attribution
-> mark in the cell gutter.
+> mark in the cell gutter. The agent also carries skills: short Markdown
+> guides for keeping a journal, writing TypeScript notebook cells, and
+> running a notebook as a program with parameters and results. Its
+> instructions list them by name and description, and it reads one in
+> full with its `skill_read` tool when a task calls for it.
 
 On the Mac the inspector is only for a tab that shows a notebook. A DuckDB
 console, a data file and the start screen have no Variables, so they show

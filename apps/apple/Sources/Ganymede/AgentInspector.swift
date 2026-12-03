@@ -189,6 +189,7 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
         case "file_list": return "List files"
         case "file_read": return "Read file"
         case "file_write": return "Write file"
+        case "skill_read": return "Read skill"
         default: return name
         }
     }

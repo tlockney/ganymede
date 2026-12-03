@@ -88,6 +88,8 @@ function toolLabel(name: string): string {
       return 'Read file';
     case 'file_write':
       return 'Write file';
+    case 'skill_read':
+      return 'Read skill';
     default:
       return name;
   }

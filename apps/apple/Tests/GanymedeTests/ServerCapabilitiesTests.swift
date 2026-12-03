@@ -809,6 +809,20 @@ final class ServerCapabilitiesTests: XCTestCase {
         }
     }
 
+    // Polls `condition` on the main actor until it holds or `timeout` passes.
+    // A fixed number of `Task.yield()`s is not enough on a loaded CI
+    // simulator: the probe task may not have run yet (#1156).
+    @MainActor
+    private func waitUntil(
+        timeout: Duration = .seconds(5),
+        _ condition: @MainActor () -> Bool
+    ) async {
+        let deadline = ContinuousClock.now + timeout
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     // MARK: - RemoteCapabilitiesStore lifecycle
 
     @MainActor
@@ -832,6 +846,10 @@ final class ServerCapabilitiesTests: XCTestCase {
                 }
             }
 
+            func isWaiting(_ base: URL) -> Bool {
+                lock.withLock { continuations[base] != nil }
+            }
+
             func resolve(_ base: URL, with caps: ServerCapabilities) {
                 let cont = lock.withLock { continuations.removeValue(forKey: base) }
                 cont?.resume(returning: caps)
@@ -847,14 +865,15 @@ final class ServerCapabilitiesTests: XCTestCase {
         let t1 = RemoteProbeTarget(endpoint: ep1, fallbackMounted: nil)
         store.sync(targets: [id: t1], startProbing: true)
         XCTAssertEqual(store.state(for: id, matching: ep1), .probing)
-        await Task.yield()
+        await waitUntil { gate.isWaiting(ep1.base) }
 
         // Switch to ep2 while ep1 probe is still in flight: stale entry clears immediately.
         let t2 = RemoteProbeTarget(endpoint: ep2, fallbackMounted: nil)
         store.sync(targets: [id: t2], startProbing: true)
         XCTAssertNil(store.state(for: id, matching: ep1))
         XCTAssertEqual(store.state(for: id, matching: ep2), .probing)
-        await Task.yield()
+        // Resolving before the probe reaches the gate would drop the result.
+        await waitUntil { gate.isWaiting(ep2.base) }
 
         // Late resolution for ep1 must NOT overwrite ep2's probing state.
         let ganymede = ServerCapabilities(serverKind: .ganymede, roomsList: true, collaboration: true, resourceUsage: true)
@@ -865,9 +884,7 @@ final class ServerCapabilitiesTests: XCTestCase {
         // Resolve ep2 as stock Jupyter.
         let jupyter = ServerCapabilities(serverKind: .jupyter, roomsList: false, collaboration: false, resourceUsage: false)
         gate.resolve(ep2.base, with: jupyter)
-        for _ in 0..<10 where store.capabilities(for: id, matching: ep2) == nil {
-            await Task.yield()
-        }
+        await waitUntil { store.capabilities(for: id, matching: ep2) != nil }
         XCTAssertEqual(store.capabilities(for: id, matching: ep2), jupyter)
 
         // Syncing again with the same endpoint reuses the cached result (no new probe).
@@ -914,16 +931,12 @@ final class ServerCapabilitiesTests: XCTestCase {
         }
 
         store.sync(targets: [id: target], startProbing: true)
-        for _ in 0..<20 where store.capabilities(for: id) == nil {
-            await Task.yield()
-        }
+        await waitUntil { store.capabilities(for: id) != nil }
         XCTAssertEqual(store.capabilities(for: id), .unknown)
 
         // Reopening Settings (`sync(startProbing: true)`) retries the previously `.unknown` server.
         store.sync(targets: [id: target], startProbing: true)
-        for _ in 0..<20 where store.capabilities(for: id)?.serverKind != .jupyter {
-            await Task.yield()
-        }
+        await waitUntil { store.capabilities(for: id)?.serverKind == .jupyter }
         XCTAssertEqual(store.capabilities(for: id)?.serverKind, .jupyter)
         XCTAssertEqual(counter.calls, 2)
     }
@@ -971,24 +984,24 @@ final class ServerCapabilitiesTests: XCTestCase {
         // 1. `refresh` on the same endpoint replaces a cached non-unknown result.
         store.refresh(id: id, target: target)
         XCTAssertEqual(store.state(for: id, matching: ep), .probing)
-        for _ in 0..<20 where gate.pendingCount < 1 { await Task.yield() }
+        await waitUntil { gate.pendingCount >= 1 }
         XCTAssertEqual(gate.pendingCount, 1)
         gate.resolve(at: 0, with: jupyter)
-        for _ in 0..<20 where store.capabilities(for: id, matching: ep) != jupyter { await Task.yield() }
+        await waitUntil { store.capabilities(for: id, matching: ep) == jupyter }
         XCTAssertEqual(store.capabilities(for: id, matching: ep), jupyter)
 
         // 2. Concurrent same-endpoint `refresh` race: generation guard blocks probe #1 from
         //    overwriting probe #2 even when probe #1 ignores cancellation and finishes last.
         store.refresh(id: id, target: target) // index 1 (generation A)
-        for _ in 0..<20 where gate.pendingCount < 2 { await Task.yield() }
+        await waitUntil { gate.pendingCount >= 2 }
         XCTAssertEqual(gate.pendingCount, 2)
         store.refresh(id: id, target: target) // index 2 (generation B, same endpoint)
-        for _ in 0..<20 where gate.pendingCount < 3 { await Task.yield() }
+        await waitUntil { gate.pendingCount >= 3 }
         XCTAssertEqual(gate.pendingCount, 3)
 
         // Resolve newer generation B first with `.ganymede`.
         gate.resolve(at: 2, with: ganymede)
-        for _ in 0..<20 where store.capabilities(for: id, matching: ep) != ganymede { await Task.yield() }
+        await waitUntil { store.capabilities(for: id, matching: ep) == ganymede }
         XCTAssertEqual(store.capabilities(for: id, matching: ep), ganymede)
 
         // Now resolve stale generation A late with `.jupyter` — must NOT overwrite `.ganymede`.
@@ -1046,7 +1059,7 @@ final class ServerCapabilitiesTests: XCTestCase {
         store.sync(targets: [id1: t1, id2: t2], startProbing: true)
         XCTAssertEqual(store.state(for: id1), .probing)
         XCTAssertEqual(store.state(for: id2), .probing)
-        for _ in 0..<20 where tracker.pendingCount < 2 { await Task.yield() }
+        await waitUntil { tracker.pendingCount >= 2 }
 
         store.cancelAll()
         XCTAssertNil(store.state(for: id1))
@@ -1097,11 +1110,11 @@ final class ServerCapabilitiesTests: XCTestCase {
         let gate1 = MountGate()
         let store1 = RemoteCapabilitiesStore { target in await gate1.wait(for: target) }
         store1.sync(targets: [id: RemoteProbeTarget(endpoint: ep, fallbackMounted: nil)], startProbing: true)
-        for _ in 0..<20 where gate1.count < 1 { await Task.yield() }
+        await waitUntil { gate1.count >= 1 }
         XCTAssertEqual(gate1.count, 1)
         store1.sync(targets: [id: RemoteProbeTarget(endpoint: ep, fallbackMounted: mount)], startProbing: false)
         gate1.resolve(at: 0, with: ganymede)
-        for _ in 0..<20 where store1.capabilities(for: id) != ganymede { await Task.yield() }
+        await waitUntil { store1.capabilities(for: id) == ganymede }
         XCTAssertEqual(store1.target(for: id)?.fallbackMounted, mount)
 
         // Case 2: `fallbackMounted` arrives mid-flight while ATS-blocked pre-mount probe returns
@@ -1109,7 +1122,7 @@ final class ServerCapabilitiesTests: XCTestCase {
         let gate2 = MountGate()
         let store2 = RemoteCapabilitiesStore { target in await gate2.wait(for: target) }
         store2.sync(targets: [id: RemoteProbeTarget(endpoint: ep, fallbackMounted: nil)], startProbing: true)
-        for _ in 0..<20 where gate2.count < 1 { await Task.yield() }
+        await waitUntil { gate2.count >= 1 }
         XCTAssertEqual(gate2.count, 1)
         XCTAssertNil(gate2.target(at: 0)?.fallbackMounted)
 
@@ -1118,11 +1131,11 @@ final class ServerCapabilitiesTests: XCTestCase {
         gate2.resolve(at: 0, with: .unknown)
 
         // Store immediately launches retry probe with `fallbackMounted == mount`.
-        for _ in 0..<20 where gate2.count < 2 { await Task.yield() }
+        await waitUntil { gate2.count >= 2 }
         XCTAssertEqual(gate2.count, 2)
         XCTAssertEqual(gate2.target(at: 1)?.fallbackMounted, mount)
         gate2.resolve(at: 1, with: jupyter)
-        for _ in 0..<20 where store2.capabilities(for: id) != jupyter { await Task.yield() }
+        await waitUntil { store2.capabilities(for: id) == jupyter }
         XCTAssertEqual(store2.capabilities(for: id), jupyter)
         XCTAssertEqual(store2.target(for: id)?.fallbackMounted, mount)
     }

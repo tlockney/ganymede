@@ -25,6 +25,7 @@ import {
   type Extension,
 } from '@earendil-works/pi-durable';
 import { ApprovalPolicy } from './policy';
+import { createSkillTool, skillIndex } from './skills';
 import { AGENT_CELL_METADATA_KEY } from './settings';
 import type {
   ApprovalDecision,
@@ -1385,9 +1386,11 @@ export function createNotebookExtension(
     },
   });
 
+  const skillRead = createSkillTool();
+
   return defineExtension({
     name: 'ganymede-notebook',
-    tools: [read, edit, runCells, run, fileList, fileRead, fileWrite, shellRun],
+    tools: [read, edit, runCells, run, fileList, fileRead, fileWrite, shellRun, skillRead],
     sections: [
       section(
         'preamble',
@@ -1413,6 +1416,7 @@ export function createNotebookExtension(
               : hasTerminals
                 ? 'Workspace file access is not available. You can run POSIX shell commands (subject to user approval).'
                 : 'Workspace file access and server shell terminals are not available on this backend.',
+            skillIndex(),
           ];
           return parts.filter(Boolean).join(' ');
         },

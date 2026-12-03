@@ -823,7 +823,8 @@ describe('Sidebar multi-root mounts (#465)', () => {
     const newBtn = screen.getByRole('button', { name: /New Notebook/ });
     expect(newBtn).toBeDisabled();
     expect(newBtn).toHaveAttribute('title', 'Open a folder to create a notebook');
-    expect(onDirWritableChange).toHaveBeenLastCalledWith(false);
+    // Reported from an effect, which can land after the header renders (#1156).
+    await waitFor(() => expect(onDirWritableChange).toHaveBeenLastCalledWith(false));
 
     // Dragging and dropping a notebook onto the virtual root is disabled.
     const sidebar = container.querySelector('.sidebar')!;

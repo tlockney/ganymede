@@ -22,6 +22,8 @@ cdp-kernel and for the ganymede-ui release `ganymede ui install`
 installs, so that default is the ganymede-ui release before this one
 until Ganymede's next release.
 
+Moving `GANYMEDE_REF` can fail the build job's `node scripts/check-agent-skills.mjs` step when Ganymede's journal plugin skill changed since the last pin: update the built-in agent's copy in `packages/agent/skills/journal/` and run `node scripts/check-agent-skills.mjs --update` ([its README](../packages/agent/skills/README.md)).
+
 Before a round moves the cdp-kernel pin, check the latest run of
 `.github/workflows/e2e-cdp-kernel-main.yml` (Actions, "e2e against
 cdp-kernel main"): it runs the e2e suite against cdp-kernel's `main`

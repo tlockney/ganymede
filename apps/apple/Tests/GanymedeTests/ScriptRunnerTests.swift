@@ -113,6 +113,19 @@ final class ScriptRunnerTests: XCTestCase {
         // jitter on loaded CI runners cannot starve the measurement window.
         // Once the widget save fires on @MainActor, the JS worker thread
         // immediately enters a 2.5s tight synchronous loop while timeLimit is 0.45s.
+        //
+        // On a loaded simulator, JSC startup alone can use up the 0.45s limit,
+        // so the run stops before the script reaches the widget call and there
+        // is no loop to measure. That attempt says nothing about the main
+        // thread, so it is tried again, up to three times (#1156).
+        for attempt in 1...3 {
+            if try await measureNonYieldingLoop(lastAttempt: attempt == 3) { return }
+        }
+    }
+
+    /// Runs the tight loop once and checks it. Returns false when the run
+    /// stopped before reaching the loop and this is not the last attempt.
+    private func measureNonYieldingLoop(lastAttempt: Bool) async throws -> Bool {
         let bridge = DeviceBridge()
         let widgetStore = RunnerMemoryWidgetStore()
         bridge.addWidgets(PublishedWidgets(store: widgetStore), enabled: { true })
@@ -135,6 +148,12 @@ final class ScriptRunnerTests: XCTestCase {
         // Wait until JSC has finished startup and is entering the tight loop.
         // `defer { entered.signal() }` guarantees we never hang if `runTask` exits early.
         await entered.wait()
+        if widgetStore.widgets.isEmpty, !lastAttempt {
+            // Only a time-out before the loop earns a retry; any other end is a failure.
+            let early = await runTask.value
+            XCTAssertEqual(early.error, "the run took longer than 0.45 seconds and was stopped")
+            return false
+        }
         XCTAssertEqual(widgetStore.widgets.count, 1, "JS should have called device.widget.update before entering the tight loop")
         let enteredAt = ContinuousClock.now
         // Give the background JS thread a moment to enter the `while` loop,
@@ -163,6 +182,7 @@ final class ScriptRunnerTests: XCTestCase {
             .milliseconds(1600),
             "run() must time out promptly instead of waiting for the 2.5s tight loop"
         )
+        return true
     }
 
     func testScriptCallsFetchEndToEndThroughRun() async throws {

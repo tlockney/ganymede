@@ -71,6 +71,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      # Fetches the journal plugin skill at GANYMEDE_REF and compares its
+      # hashes with packages/agent/skills/journal/UPSTREAM.json (#1149).
+      - run: node scripts/check-agent-skills.mjs
       - run: npm test
       - run: npm run build
 
