@@ -261,6 +261,149 @@ final class AgentCodeHighlightTests: XCTestCase {
         XCTAssertNotEqual(color(of: "undefined", in: attributed), palette.atom.color)
     }
 
+    func testMethodNamesTakeThePropertyColorLikeCells() {
+        let code = """
+        class Foo { bar() { return 1 } }
+        const o = { baz() {}, qux: () => 1 }
+        o.baz()
+        run()
+        o.foo = () => 1
+        Foo.prototype.bar2 = function () {}
+        f9 = () => 1
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            // Method names and function-valued keys are properties; the
+            // class and the object are still declared names.
+            XCTAssertEqual(color(of: "bar(", in: attributed), palette.property.color, "\(language)")
+            XCTAssertEqual(color(of: "baz() {", in: attributed), palette.property.color, "\(language)")
+            XCTAssertEqual(color(of: "qux", in: attributed), palette.property.color, "\(language)")
+            XCTAssertEqual(color(of: "Foo", in: attributed), palette.definition.color, "\(language)")
+            XCTAssertEqual(color(of: "o =", in: attributed), palette.definition.color, "\(language)")
+            // A member call is a property, a plain call is uncolored.
+            XCTAssertEqual(color(of: "baz()\nrun", in: attributed), palette.property.color, "\(language)")
+            XCTAssertNotEqual(color(of: "run(", in: attributed), palette.definition.color, "\(language)")
+            // Member assignments set a property; `f9 = ...` assigns a plain variable.
+            XCTAssertEqual(color(of: "foo =", in: attributed), palette.property.color, "\(language)")
+            XCTAssertEqual(color(of: "bar2 =", in: attributed), palette.property.color, "\(language)")
+            XCTAssertNotEqual(color(of: "f9 =", in: attributed), palette.definition.color, "\(language)")
+            XCTAssertNotEqual(color(of: "f9 =", in: attributed), palette.property.color, "\(language)")
+        }
+        // Python's `def` name stays a definition.
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function.method", parentType: "function_definition", grandparentType: "block", field: "name",
+                text: "get"),
+            "function.method")
+    }
+
+    func testDestructuredBindingsAreDefinitionsLikeCells() {
+        let code = """
+        const {dd, aa: bb, ...rr} = oo
+        let [ee, ff = gg0] = arr
+        const vo = ini
+        const {zd = z0, [kc]: vv} = o3
+        for (const kk of ks) {}
+        for (k0 of ks0) {}
+        for ([a1, b1] of xs) {}
+        function gg(xx = 1, {yy}) {}
+        try {} catch ({w}) {}
+        try {} catch (err) {}
+        ;[mm, nn] = [nn, mm]
+        ;({aa2, bb2: cc2} = o2)
+        x9 = 1
+        const [require] = rq
+        function fr(console) {}
+        const f5 = x5 => y5
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            let definitions = [
+                "dd,", "bb,", "rr}", "ee,", "ff =", "vo =", "zd =", "vv}", "kk of", "a1,", "b1]", "gg(", "xx =",
+                "yy}", "w}", "err)", "mm,", "nn]", "aa2,", "cc2}",
+                // Bound builtin names are definitions too.
+                "require]", "console)",
+            ]
+            // Every name a pattern binds is a definition, as in a cell, even
+            // in an assignment (`[mm, nn] = ...`, `({aa2} = o2)`).
+            for name in definitions {
+                XCTAssertEqual(color(of: name, in: attributed), palette.definition.color, "\(name) \(language)")
+            }
+            let notDefinitions = [
+                // Keys, computed keys, and values read or assigned.
+                "aa:", "bb2:", "kc]", "gg0", "z0", "ini", "arr", "ks)",
+                // An arrow function's body, beside its parameter.
+                "y5",
+                // A bare identifier on the left of a `for` without a
+                // declaration, or of an assignment.
+                "k0 of", "x9 =",
+            ]
+            for name in notDefinitions {
+                XCTAssertNotEqual(color(of: name, in: attributed), palette.definition.color, "\(name) \(language)")
+            }
+        }
+    }
+
+    func testTypeScriptParametersAreDefinitionsLikeCells() {
+        let code = "function h({p}: T, [q]?: U, r = r0) {}\nfunction th(this: Window) {}"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        guard let attributed = AgentCodeHighlighter.highlight(code, language: .typescript, palette: palette) else {
+            return XCTFail(grammarFailure("TypeScript"))
+        }
+        XCTAssertEqual(color(of: "p}", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "q]", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "r =", in: attributed), palette.definition.color)
+        XCTAssertNotEqual(color(of: "r0", in: attributed), palette.definition.color)
+        // A `this` parameter keeps the `this` color (variable-2), as in a cell.
+        XCTAssertEqual(color(of: "this:", in: attributed), palette.variable2.color)
+    }
+
+    func testBindingFlagMakesAnIdentifierADefinition() {
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "variable", parentType: "array_pattern", grandparentType: "variable_declarator", binding: true,
+                text: "e"),
+            "definition")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "variable", parentType: "array_pattern", grandparentType: "assignment_expression", binding: false,
+                text: "m"),
+            "variable")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function.builtin", parentType: "array_pattern", grandparentType: "variable_declarator",
+                binding: true, text: "require"),
+            "definition")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function.builtin", parentType: "arguments", grandparentType: "call_expression", text: "require"),
+            "function.builtin")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function.method", parentType: "method_definition", grandparentType: "class_body", field: "name",
+                text: "bar"),
+            "property")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function.method", parentType: "pair", grandparentType: "object", field: "key", text: "qux"),
+            "property")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function.method", parentType: "member_expression", grandparentType: "assignment_expression",
+                text: "foo"),
+            "property")
+        XCTAssertEqual(
+            AgentCodeHighlighter.refinedName(
+                "function", parentType: "assignment_expression", grandparentType: "expression_statement", text: "f"),
+            "variable")
+    }
+
     func testPythonNoneAndSelfMatchCells() {
         let code = "class Box:\n    def get(self):\n        return None"
         let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
