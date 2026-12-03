@@ -1751,6 +1751,7 @@ describe('App', () => {
     const runCells = vi.fn(async () => ({ ok: true, results: [] }));
     const restartAndRunCells = vi.fn(async () => ({ ok: true, results: [], restarted: true }));
     const publishedPage = vi.fn(async () => '<html>page</html>');
+    const agentLanguage = { check: vi.fn(), definition: vi.fn() };
     mocks.controller = {
       dirty: false,
       save: vi.fn(async () => true),
@@ -1763,6 +1764,7 @@ describe('App', () => {
       runCells,
       restartAndRunCells,
       publishedPage,
+      languageService: () => agentLanguage,
     };
     const realServerSettings = ServerConnection.makeSettings({
       baseUrl: 'http://127.0.0.1:8888/',
@@ -1810,6 +1812,7 @@ describe('App', () => {
         runCells: (indices: number[]) => Promise<{ ok: boolean; results: unknown[] }>;
         restartAndRunAll: (signal?: AbortSignal) => Promise<unknown>;
         publishPage?: (opts: Record<string, unknown>) => Promise<string>;
+        languageService: () => unknown;
       };
     };
     expect(createdOptions.target.notebook()).toBe(sharedModel);
@@ -1835,6 +1838,8 @@ describe('App', () => {
     const publishOptions = { code: 'folded', byline: 'Ada', copy: true };
     expect(await createdOptions.target.publishPage!(publishOptions)).toBe('<html>page</html>');
     expect(publishedPage).toHaveBeenCalledWith(publishOptions);
+    // The code tools reach the pane's language service (#1151).
+    expect(createdOptions.target.languageService()).toBe(agentLanguage);
 
     await waitFor(() =>
       expect(postedAgent.at(-1)).toMatchObject({

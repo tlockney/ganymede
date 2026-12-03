@@ -48,6 +48,7 @@ export type { PolicyContext, PolicyDecision } from './policy';
 export { AgentSessionController, agentStorageName } from './controller';
 export type { AgentSessionControllerOptions } from './controller';
 export type {
+  AgentLanguageService,
   AgentMessage,
   AgentSnapshot,
   AgentStatus,
@@ -56,7 +57,9 @@ export type {
   ApprovalMode,
   ApprovalScope,
   CellEditOp,
+  DefinitionSpot,
   EditDecision,
+  KernelDiagnostic,
   PendingApproval,
   PendingEdit,
   SafetyValveNotice,

@@ -27,6 +27,27 @@ very end of a cell is shown.
 To keep an output out of the notebook while still running the code, run
 it with the agent's `kernel_execute` tool instead of a cell.
 
+## Check before you run
+
+The kernel can answer questions about code before a cell runs, as an
+editor's language server does. Use them before running code, instead of
+running it to find out whether it works:
+
+- `code_check` type-checks the code you are about to write, or an
+  existing cell, against the cells that ran. Each error comes as
+  `line:column severity TS<code>: message`. It needs the notebook's type
+  errors on, and a kernel that checks.
+- `code_inspect` describes the name at a code-point cursor in some code —
+  its type and documentation — so you can check an API before calling it.
+- `code_complete` lists the kernel's completions at a cursor, with their
+  types, and says which code points a chosen one replaces.
+- `code_definition` finds where a name in a cell is defined, naming each
+  place by notebook cell index, line and column, with that line's text.
+
+None of them runs the code or needs approval. A type error doesn't stop
+a cell, since types are stripped, but it is usually a mistake worth
+fixing before the cell runs.
+
 ## Imports
 
 Import specifiers can be `./local.ts`, bare packages from the notebook's

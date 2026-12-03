@@ -216,6 +216,23 @@ final class AgentInspectorTests: XCTestCase {
         XCTAssertEqual(runAllCall.displayName, "Run all cells")
         XCTAssertEqual(runAllCall.formattedArguments, "All cells, after a kernel restart")
 
+        for (name, label) in [
+            ("code_check", "Check code"),
+            ("code_inspect", "Inspect name"),
+            ("code_complete", "Complete code"),
+            ("code_definition", "Find definition"),
+        ] {
+            let call = AgentToolCall(
+                id: name,
+                name: name,
+                arguments: [:],
+                status: "done",
+                output: nil,
+                isError: false
+            )
+            XCTAssertEqual(call.displayName, label)
+        }
+
         let publishCall = AgentToolCall(
             id: "tc-publish",
             name: "notebook_publish",

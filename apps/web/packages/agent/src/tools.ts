@@ -25,9 +25,13 @@ import {
   type Extension,
 } from '@earendil-works/pi-durable';
 import { ApprovalPolicy } from './policy';
+import { createCodeTools } from './code-tools';
 import { createSkillTool, skillIndex } from './skills';
 import { AGENT_CELL_METADATA_KEY } from './settings';
+import { clip, fail, text } from './output';
+import { stripAnsi } from './ansi';
 import type {
+  AgentLanguageService,
   ApprovalDecision,
   ApprovalScope,
   CellEditOp,
@@ -37,6 +41,7 @@ import type {
   SafetyValveNotice,
 } from './types';
 
+export { stripAnsi } from './ansi';
 export type { CellRunResult, RunCellsResult } from './types';
 
 /** Proposal passed to `NotebookTarget.proposeEdit` before mutating a cell. */
@@ -117,6 +122,14 @@ export interface NotebookTarget {
   proposeEdit?(edit: ProposedEditRequest, signal?: AbortSignal): Promise<EditDecision>;
   /** Optional notification after a cell edit commits, so UIs can refresh attribution marks. */
   onNotebookMutated?(): void;
+  /**
+   * The kernel's language service for the code tools (#1151): type checks and
+   * go-to-definition for a TypeScript or JavaScript cdp-kernel notebook.
+   * Returns undefined when the open notebook's kernel isn't one the app
+   * serves those for, so `code_check` and `code_definition` fail with what
+   * the kernel needs rather than guess.
+   */
+  languageService?(): AgentLanguageService | undefined;
 }
 
 /** Return value accepted from an `Approve` callback (boolean kept for compatibility). */
@@ -157,26 +170,11 @@ export const RUNS_CODE: ReadonlySet<string> = new Set([
   'file_write',
 ]);
 
-const MAX_TEXT = 4000;
 const MAX_FILE_CHARS = 64 * 1024;
 const MAX_LIST_ENTRIES = 200;
 const MAX_RUN_CELLS = 200;
 const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
 const MAX_SHELL_TIMEOUT_MS = 120_000;
-
-// Built via character codes so eslint `no-control-regex` stays clean.
-const ESC = String.fromCharCode(27);
-const BEL = String.fromCharCode(7);
-const ANSI_ESCAPE = new RegExp(
-  `${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|\\r`,
-  'g',
-);
-
-function clip(text: string, limit = MAX_TEXT): string {
-  return text.length > limit
-    ? `${text.slice(0, limit)}\n[... ${text.length - limit} more characters]`
-    : text;
-}
 
 /**
  * The open notebook's kernel language, for highlighting `kernel_execute`
@@ -267,21 +265,8 @@ function withKernelLanguage<T extends object>(
   return kernelLanguage ? { ...result, details: { kernelLanguage } } : result;
 }
 
-function text(value: string) {
-  return { output: [{ type: 'text' as const, text: value }] };
-}
-
-function fail(message: string) {
-  return { ...text(message), isError: true };
-}
-
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-/** Strip ANSI escape sequences and carriage returns from PTY terminal output. */
-export function stripAnsi(raw: string): string {
-  return raw.replace(ANSI_ESCAPE, '');
 }
 
 function normalizeServerPath(raw: string | undefined): string {
@@ -1688,11 +1673,16 @@ export function createNotebookExtension(
   });
 
   const skillRead = createSkillTool();
+  const [codeCheck, codeInspect, codeComplete, codeDefinition] = createCodeTools(target);
 
   return defineExtension({
     name: 'ganymede-notebook',
     tools: [
       read,
+      codeCheck,
+      codeInspect,
+      codeComplete,
+      codeDefinition,
       edit,
       runCells,
       runAll,

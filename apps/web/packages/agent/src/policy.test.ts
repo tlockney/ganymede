@@ -20,6 +20,11 @@ describe('scope and mode helpers', () => {
     expect(scopeForTool('notebook_read')).toBeUndefined();
     expect(scopeForTool('file_read')).toBeUndefined();
     expect(scopeForTool('file_list')).toBeUndefined();
+    // The code tools read: nothing runs, nothing is written (#1151).
+    expect(scopeForTool('code_check')).toBeUndefined();
+    expect(scopeForTool('code_inspect')).toBeUndefined();
+    expect(scopeForTool('code_complete')).toBeUndefined();
+    expect(scopeForTool('code_definition')).toBeUndefined();
   });
 
   it('matches each ApprovalMode to allowed scopes and auto-edit behavior', () => {

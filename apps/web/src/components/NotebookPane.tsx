@@ -8,6 +8,7 @@ import type { IDisposable } from '@lumino/disposable';
 import type { CommandRegistry } from '@lumino/commands';
 import { Widget } from '@lumino/widgets';
 import type {
+  AgentLanguageService,
   CellRunResult,
   EditDecision,
   PendingEdit,
@@ -30,7 +31,9 @@ import {
   attachOutputLabels,
 } from '../lib/output-labels';
 import { attachSourceExpand } from '../lib/source-expand';
-import { attachTypeErrors } from '../lib/type-errors';
+import { createAgentLanguageService } from '../lib/agent-language';
+import { LANGUAGES } from '../lib/kernel-comm';
+import { attachTypeErrors, type TypeErrorsHandle } from '../lib/type-errors';
 import { attachLanguageFeatures, type LanguageFeatures } from '../lib/language-editor';
 import { installTableOutput } from '../lib/table-output';
 import { CellMenu } from './CellMenu';
@@ -317,6 +320,12 @@ export type NotebookController = {
   kernel?: Kernel.IKernelConnection;
   /** The open notebook's shared Yjs model, for built-in agent tools (#123). */
   sharedModel?: ISharedNotebook;
+  /**
+   * The kernel's language service for the built-in agent's code tools
+   * (#1151): type checks and go-to-definition, or undefined when the open
+   * notebook's kernel isn't one the app serves those for.
+   */
+  languageService?(): AgentLanguageService | undefined;
   /** The Markdown cells' headings, in order (#212). */
   outline: OutlineItem[];
   /**
@@ -444,6 +453,8 @@ type Open = {
   commands: CommandRegistry;
   /** Go to definition and rename, through the kernel's language service (#676). */
   language: LanguageFeatures;
+  /** The kernel's diagnostics comm, for type errors and the agent's check (#669, #1151). */
+  typeErrors: TypeErrorsHandle;
   /** Which cells run and wait, shown on them. */
   runStatus: RunStatus;
   /** Each code cell's left-margin Run button, refreshed when read-only changes. */
@@ -1164,6 +1175,7 @@ export function NotebookPane({
         runActive,
         commands,
         language,
+        typeErrors,
         runStatus,
         cellGutter,
         cellProposals,
@@ -2682,6 +2694,10 @@ export function NotebookPane({
       }),
       runAll: reportRun('run all cells', runAll),
       runCells,
+      languageService: () =>
+        language && LANGUAGES.test(language)
+          ? createAgentLanguageService(notebook, open.typeErrors, open.language.service)
+          : undefined,
       restartAndRunCells,
       clearOutputs: () => {
         if (journal || away()) return;

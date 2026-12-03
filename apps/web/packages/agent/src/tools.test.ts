@@ -1605,3 +1605,47 @@ describe('notebook_read on large notebooks (#1133)', () => {
     expect(page).not.toContain('three');
   });
 });
+
+describe('code tools and approval (#1151)', () => {
+  it('runs code_check, code_inspect, code_complete and code_definition without asking', async () => {
+    const notebook = YNotebook.create();
+    notebook.insertCell(0, { cell_type: 'code', source: 'const total = 1;' });
+    const kernel = {
+      requestInspect: vi.fn(async () => ({
+        content: { status: 'ok', found: true, data: { 'text/plain': 'const total: number' } },
+      })),
+      requestComplete: vi.fn(async () => ({
+        content: { status: 'ok', matches: ['total'], cursor_start: 0, cursor_end: 3 },
+      })),
+    } as unknown as Kernel.IKernelConnection;
+    const approve = vi.fn(async (): Promise<ApproveResult> => true);
+    const languageService = () => ({
+      check: async () => [],
+      definition: async () => [{ cell: 0, start: 6, end: 11 }],
+    });
+
+    const { results } = await runTools(
+      [
+        call('code_check', { code: 'const n: string = 1' }),
+        call('code_inspect', { code: 'const total' }),
+        call('code_complete', { code: 'tot' }),
+        call('code_definition', { cell: 0, line: 1, column: 7 }),
+      ],
+      { notebook: () => notebook, kernel: () => kernel, languageService },
+      approve,
+    );
+
+    expect(results.map(result => result.tool)).toEqual([
+      'code_check',
+      'code_inspect',
+      'code_complete',
+      'code_definition',
+    ]);
+    expect(results.map(result => result.error)).toEqual([false, false, false, false]);
+    expect(results[0]!.text).toBe('No type errors.');
+    expect(results[1]!.text).toBe('const total: number');
+    expect(results[2]!.text).toBe('total\nReplaces code points 0-3.');
+    expect(results[3]!.text).toBe('cell 0, line 1, column 7: const total = 1;');
+    expect(approve).not.toHaveBeenCalled();
+  });
+});

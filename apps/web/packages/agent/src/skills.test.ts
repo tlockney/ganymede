@@ -150,10 +150,11 @@ describe('preamble', () => {
   });
 });
 
-describe('journal skill tool names', () => {
+describe('skill tool names', () => {
   it('names only tools the built-in agent has', () => {
     const agentTools = new Set(extension().tools!.map(tool => tool.name));
     expect(agentTools.has('notebook_edit')).toBe(true);
+    expect(agentTools.has('code_check')).toBe(true);
     const prefixes = [
       'notebook_',
       'cell_',
@@ -163,20 +164,27 @@ describe('journal skill tool names', () => {
       'skill_',
       'notebooks_',
       'kernelspecs_',
+      'code_',
     ];
-    const journal = SKILLS.find(skill => skill.name === 'journal')!;
-    const texts = [journal.body, ...Object.values(journal.files)];
+    // The journal copy and the TypeScript skill both name agent tools.
+    for (const name of ['journal', 'typescript-notebooks']) {
+      const skill = SKILLS.find(candidate => candidate.name === name)!;
+      const texts = [skill.body, ...Object.values(skill.files)];
 
-    const named = new Set<string>();
-    for (const text of texts) {
-      for (const match of text.matchAll(/`([a-z]+_[a-z_]+)\(?/g)) {
-        const name = match[1]!;
-        if (prefixes.some(prefix => name.startsWith(prefix))) named.add(name);
+      const named = new Set<string>();
+      for (const text of texts) {
+        for (const match of text.matchAll(/`([a-z]+_[a-z_]+)\(?/g)) {
+          const tool = match[1]!;
+          if (prefixes.some(prefix => tool.startsWith(prefix))) named.add(tool);
+        }
       }
-    }
 
-    expect(named.size).toBeGreaterThan(0);
-    expect([...named].filter(name => !agentTools.has(name))).toEqual([]);
+      expect(named.size, `${name} names a tool`).toBeGreaterThan(0);
+      expect(
+        [...named].filter(tool => !agentTools.has(tool)),
+        `${name} names only tools the agent has`,
+      ).toEqual([]);
+    }
   });
 });
 

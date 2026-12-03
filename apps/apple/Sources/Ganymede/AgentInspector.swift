@@ -192,6 +192,10 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
     var displayName: String {
         switch name {
         case "notebook_read": return "Read notebook"
+        case "code_check": return "Check code"
+        case "code_inspect": return "Inspect name"
+        case "code_complete": return "Complete code"
+        case "code_definition": return "Find definition"
         case "notebook_edit": return "Edit notebook"
         case "notebook_run_cells": return "Run notebook cells"
         case "notebook_run_all": return "Run all cells"

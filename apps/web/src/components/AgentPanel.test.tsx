@@ -110,6 +110,33 @@ describe('AgentPanel', () => {
     expect(onStop).toHaveBeenCalledOnce();
   });
 
+  it('names the code tools’ calls (#1151)', () => {
+    renderPanel({
+      messages: [
+        {
+          id: '1',
+          role: 'assistant',
+          text: '',
+          toolCalls: [
+            { id: 'a', name: 'code_check', arguments: { cell: 2 }, status: 'done' },
+            { id: 'b', name: 'code_inspect', arguments: { code: 'total' }, status: 'done' },
+            { id: 'c', name: 'code_complete', arguments: { code: 'total.' }, status: 'done' },
+            {
+              id: 'd',
+              name: 'code_definition',
+              arguments: { cell: 2, line: 1, column: 7 },
+              status: 'done',
+            },
+          ],
+        },
+      ],
+    });
+
+    for (const label of ['Check code', 'Inspect name', 'Complete code', 'Find definition']) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+  });
+
   it('clears extra session scopes without downgrading approvalMode (#1121)', async () => {
     const { onSetApprovalMode } = renderPanel({
       status: 'idle',

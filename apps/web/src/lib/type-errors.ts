@@ -19,10 +19,11 @@ import type { ISessionContext } from '@jupyterlab/apputils';
 import type { Cell } from '@jupyterlab/cells';
 import type { CodeMirrorEditor } from '@jupyterlab/codemirror';
 import type { Notebook } from '@jupyterlab/notebook';
-import { DisposableDelegate, type IDisposable } from '@lumino/disposable';
+import type { IDisposable } from '@lumino/disposable';
 import { Signal } from '@lumino/signaling';
 import { codePointToOffset } from './code-points';
 import { attachKernelComm } from './kernel-comm';
+import type { KernelDiagnostic } from '@ganymede-ui/agent/types';
 
 export { codePointToOffset };
 
@@ -125,6 +126,48 @@ interface Answer {
   diagnostics?: unknown;
 }
 
+/** How long the agent's `code_check` waits for an answer before giving up (#1151). */
+export const TYPE_ERRORS_CHECK_TIMEOUT_MS = 10_000;
+
+/**
+ * The type-errors handle's agent side (#1151): type-check code the notebook
+ * hasn't run, over the same comm, without touching the marks on its cells.
+ */
+export interface TypeErrorsHandle extends IDisposable {
+  /**
+   * Type errors in `code`, checked against the cells that ran (#1151).
+   * `null` when the kernel can't tell yet or the check went over its
+   * budget; `'unavailable'` when the comm isn't open, so this kernel
+   * doesn't check.
+   */
+  check(code: string, signal?: AbortSignal): Promise<KernelDiagnostic[] | null | 'unavailable'>;
+}
+
+/**
+ * The kernel's answer as `KernelDiagnostic[]`, keeping its code-point
+ * offsets (#1151). Entries that aren't well formed are left out, as
+ * `toDiagnostics` leaves them out of the marks.
+ */
+export function toKernelDiagnostics(raw: unknown): KernelDiagnostic[] {
+  if (!Array.isArray(raw)) return [];
+  const out: KernelDiagnostic[] = [];
+  for (const entry of raw as unknown[]) {
+    if (!entry || typeof entry !== 'object') continue;
+    const d = entry as Record<string, unknown>;
+    if (!Number.isInteger(d.start) || !Number.isInteger(d.end) || typeof d.message !== 'string') {
+      continue;
+    }
+    out.push({
+      start: d.start as number,
+      end: d.end as number,
+      severity: d.severity === 'warning' ? 'warning' : d.severity === 'error' ? 'error' : 'info',
+      ...(typeof d.code === 'number' ? { code: d.code } : {}),
+      message: d.message,
+    });
+  }
+  return out;
+}
+
 /**
  * Check the code cells of `notebook` as they are edited, while its kernel
  * answers the diagnostics comm and the switch is on.
@@ -133,17 +176,36 @@ export function attachTypeErrors(
   notebook: Notebook,
   session: ISessionContext,
   delay = TYPE_ERRORS_DELAY_MS,
-): IDisposable {
+): TypeErrorsHandle {
   /** Each cell's latest request and the text it checked, by the cell model's id. */
   const latest = new Map<string, { request: number; code: string }>();
   /** How many "can't tell" answers in a row each cell has had for its text. */
   const unknown = new Map<string, number>();
+  /** The agent's checks waiting on an answer, by their request (#1151). */
+  const checks = new Map<
+    number,
+    { resolve(answer: KernelDiagnostic[] | null | 'unavailable'): void; stop(): void }
+  >();
   let nextRequest = 0;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Cells whose editor has marks of ours. */
   const marked = new Set<string>();
   const watched = new Map<string, () => void>();
   let disposed = false;
+
+  /** Answer a waiting check, and forget it (#1151). */
+  const settle = (request: number, answer: KernelDiagnostic[] | null | 'unavailable') => {
+    const wait = checks.get(request);
+    if (!wait) return;
+    checks.delete(request);
+    wait.stop();
+    wait.resolve(answer);
+  };
+
+  /** Answer every waiting check: the comm is gone (#1151). */
+  const settleAll = () => {
+    for (const request of [...checks.keys()]) settle(request, 'unavailable');
+  };
 
   const cellOf = (id: string): Cell | undefined =>
     notebook.isDisposed ? undefined : notebook.widgets.find(w => w.model.id === id);
@@ -163,6 +225,14 @@ export function attachTypeErrors(
   };
 
   const receive = (data: Answer) => {
+    // The agent's check, if that is what answered (#1151).
+    if (typeof data.request === 'number' && checks.has(data.request)) {
+      settle(
+        data.request,
+        Array.isArray(data.diagnostics) ? toKernelDiagnostics(data.diagnostics) : null,
+      );
+      return;
+    }
     for (const [id, entry] of latest) {
       if (entry.request !== data.request) continue;
       latest.delete(id);
@@ -201,6 +271,7 @@ export function attachTypeErrors(
       timers.clear();
       latest.clear();
       unknown.clear();
+      settleAll();
       clearMarks();
     },
   });
@@ -226,6 +297,36 @@ export function attachTypeErrors(
   }
 
   const onSwitch = () => link.refresh();
+
+  /**
+   * Type-check `code` for the agent (#1151): the same comm, its own request,
+   * and no marks on any cell. Gives up with `null` after
+   * `TYPE_ERRORS_CHECK_TIMEOUT_MS` or on abort.
+   */
+  const checkCode = (code: string, signal?: AbortSignal) =>
+    new Promise<KernelDiagnostic[] | null | 'unavailable'>(resolve => {
+      if (disposed || !link.isOpen) {
+        resolve('unavailable');
+        return;
+      }
+      if (signal?.aborted) {
+        resolve(null);
+        return;
+      }
+      const request = ++nextRequest;
+      const onAbort = () => settle(request, null);
+      const timer = setTimeout(() => settle(request, null), TYPE_ERRORS_CHECK_TIMEOUT_MS);
+      checks.set(request, {
+        resolve,
+        stop: () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        },
+      });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      // A send that fails drops the comm, which answers what waited on it.
+      link.send({ request, code });
+    });
 
   // Edits: one watcher per code cell of the model.
   const syncCells = () => {
@@ -264,12 +365,20 @@ export function attachTypeErrors(
   changed.connect(onSwitch);
   syncCells();
 
-  return new DisposableDelegate(() => {
-    disposed = true;
-    link.dispose();
-    for (const unwatch of watched.values()) unwatch();
-    watched.clear();
-    changed.disconnect(onSwitch);
-    if (!notebook.isDisposed) notebook.model?.cells.changed.disconnect(syncCells);
-  });
+  return {
+    check: checkCode,
+    get isDisposed() {
+      return disposed;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      link.dispose();
+      settleAll();
+      for (const unwatch of watched.values()) unwatch();
+      watched.clear();
+      changed.disconnect(onSwitch);
+      if (!notebook.isDisposed) notebook.model?.cells.changed.disconnect(syncCells);
+    },
+  };
 }

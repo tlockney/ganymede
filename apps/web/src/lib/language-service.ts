@@ -22,6 +22,7 @@ import type { Cell } from '@jupyterlab/cells';
 import type { CodeMirrorEditor } from '@jupyterlab/codemirror';
 import type { Notebook } from '@jupyterlab/notebook';
 import type { IDisposable } from '@lumino/disposable';
+import type { DefinitionSpot } from '@ganymede-ui/agent/types';
 import { codePointLength, codePointToOffset, offsetToCodePoint } from './code-points';
 import { attachKernelComm } from './kernel-comm';
 
@@ -218,6 +219,17 @@ export interface LanguageService extends IDisposable {
    */
   goToDefinition(cell?: Cell): Promise<boolean>;
   /**
+   * Where the name at code-point `cursor` of `cell` is defined, for the
+   * agent's `code_definition` (#1151): code-point positions and indexes
+   * into the notebook's code cells. `'unavailable'` when the comm isn't
+   * open; null when there is no answer or no definition.
+   */
+  definitionAt(
+    cell: Cell,
+    cursor: number,
+    signal?: AbortSignal,
+  ): Promise<DefinitionSpot[] | null | 'unavailable'>;
+  /**
    * Rename the name at the cursor of `cell` (the active cell by default),
    * asking for the new name unless `newName` is given; false when nothing
    * changed.
@@ -240,14 +252,15 @@ export function createLanguageService(
     number,
     {
       resolve: (data: Record<string, unknown> | null) => void;
-      timer: ReturnType<typeof setTimeout>;
+      /** Drop the timer and the abort listener, once this request is over. */
+      cancel: () => void;
     }
   >();
   let disposed = false;
 
   const settleAll = () => {
-    for (const { resolve, timer } of pending.values()) {
-      clearTimeout(timer);
+    for (const { resolve, cancel } of pending.values()) {
+      cancel();
       resolve(null);
     }
     pending.clear();
@@ -260,25 +273,48 @@ export function createLanguageService(
       const wait = pending.get(data.request);
       if (!wait) return;
       pending.delete(data.request);
-      clearTimeout(wait.timer);
+      wait.cancel();
       wait.resolve(data);
     },
     // A request that waits on a comm that went is never answered.
     onClosed: settleAll,
   });
 
-  /** The kernel's answer to `op`; null when it can't be asked or didn't answer. */
-  const ask = (op: string, payload: Record<string, unknown>) =>
+  /**
+   * The kernel's answer to `op`; null when it can't be asked, didn't
+   * answer within `timeout`, or `signal` was aborted first.
+   */
+  const ask = (op: string, payload: Record<string, unknown>, signal?: AbortSignal) =>
     new Promise<Record<string, unknown> | null>(resolve => {
+      if (signal?.aborted) {
+        resolve(null);
+        return;
+      }
       const request = ++nextRequest;
-      const timer = setTimeout(() => {
+      const onAbort = () => {
+        if (pending.get(request) !== wait) return;
         pending.delete(request);
+        wait.cancel();
+        resolve(null);
+      };
+      const wait = {
+        resolve,
+        cancel() {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        },
+      };
+      const timer = setTimeout(() => {
+        if (pending.get(request) !== wait) return;
+        pending.delete(request);
+        wait.cancel();
         resolve(null);
       }, timeout);
-      pending.set(request, { resolve, timer });
+      pending.set(request, wait);
+      signal?.addEventListener('abort', onAbort, { once: true });
       if (!link.send({ request, op, ...payload })) {
         pending.delete(request);
-        clearTimeout(timer);
+        wait.cancel();
         resolve(null);
       }
     });
@@ -359,6 +395,26 @@ export function createLanguageService(
       });
       view.focus();
       return true;
+    },
+
+    async definitionAt(cell, cursor, signal) {
+      if (!link.isOpen) return 'unavailable';
+      if (!servable(cell)) return null;
+      const cells = codeCells();
+      const index = cells.indexOf(cell);
+      if (index < 0) return null;
+      const texts = cells.map(source);
+      const code = texts[index]!;
+      if (!Number.isInteger(cursor) || cursor < 0 || cursor > codePointLength(code)) return null;
+      const data = await ask('definition', { cells: texts, cell: index, cursor }, signal);
+      if (!data || disposed) return null;
+      const found = toLocations(texts, data.locations);
+      if (!found) return null;
+      return found.map(spot => ({
+        cell: spot.cell,
+        start: offsetToCodePoint(texts[spot.cell]!, spot.from),
+        end: offsetToCodePoint(texts[spot.cell]!, spot.to),
+      }));
     },
 
     async rename(newName, cell) {

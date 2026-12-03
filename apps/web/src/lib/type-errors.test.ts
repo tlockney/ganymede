@@ -7,6 +7,7 @@ import type * as nbformat from '@jupyterlab/nbformat';
 import type { Notebook } from '@jupyterlab/notebook';
 import type { Contents } from '@jupyterlab/services';
 import type { IDisposable } from '@lumino/disposable';
+import type { TypeErrorsHandle } from './type-errors';
 import { Signal } from '@lumino/signaling';
 
 // JupyterLab's real Notebook and CodeMirror editors in jsdom, with a fake
@@ -18,6 +19,7 @@ const { createNotebook, createRendermime } = await import('./jupyterlab');
 const { NotebookModel, NotebookActions } = await import('@jupyterlab/notebook');
 const { Widget } = await import('@lumino/widgets');
 const {
+  TYPE_ERRORS_CHECK_TIMEOUT_MS,
   TYPE_ERRORS_DELAY_MS,
   TYPE_ERRORS_RETRIES,
   TYPE_ERRORS_RETRY_MS,
@@ -881,5 +883,102 @@ describe('attachTypeErrors', () => {
     await pause();
     k.answer([error(16, 17)]);
     expect(marks()).toHaveLength(1);
+  });
+});
+
+describe('check for the agent (#1151)', () => {
+  it('checks code over the same comm without marking any cell', async () => {
+    const k = fakeKernel();
+    start(k);
+    await settle();
+    const answer = (attached as TypeErrorsHandle).check('const n: string = 1');
+    const sent = k.comms.at(-1)!.sent.at(-1)!;
+    expect(sent.code).toBe('const n: string = 1');
+    k.answer([error(6, 7, 'bad')], sent.request);
+    expect(await answer).toEqual([
+      { start: 6, end: 7, severity: 'error', code: 2322, message: 'bad' },
+    ]);
+    // The answer is the agent's: no lint mark went on a cell.
+    expect(marks()).toEqual([]);
+  });
+
+  it('keeps the cell’s answer and the agent’s apart when both are in flight', async () => {
+    const k = fakeKernel();
+    start(k);
+    await settle();
+    setSource(0, 'let n: string = 1');
+    await pause();
+    const agent = (attached as TypeErrorsHandle).check('agent code');
+    const agentCheck = k.comms[0]!.sent.at(-1)!;
+    const cellCheck = k.comms[0]!.sent.find(sent => sent.request !== agentCheck.request)!;
+
+    // The agent's answer arrives first, and the cell keeps no mark from it.
+    k.answer([error(0, 5, 'agent')], agentCheck.request);
+    expect(await agent).toEqual([
+      { start: 0, end: 5, severity: 'error', code: 2322, message: 'agent' },
+    ]);
+    expect(marks()).toEqual([]);
+
+    k.answer([error(16, 17)], cellCheck.request);
+    expect(marks()).toHaveLength(1);
+  });
+
+  it('leaves a well-formed entry’s severity and code as the kernel sent them', async () => {
+    const k = fakeKernel();
+    start(k);
+    await settle();
+    const answer = (attached as TypeErrorsHandle).check('x');
+    k.answer(
+      [
+        { start: 0, end: 1, severity: 'info', message: 'fyi' },
+        { start: 'no', end: 1, message: 'bad entry' },
+        { start: 2, end: 1, severity: 'warning', code: 6133, message: 'unused' },
+      ],
+      k.comms.at(-1)!.sent.at(-1)!.request,
+    );
+    expect(await answer).toEqual([
+      { start: 0, end: 1, severity: 'info', message: 'fyi' },
+      { start: 2, end: 1, severity: 'warning', code: 6133, message: 'unused' },
+    ]);
+  });
+
+  it('answers null when the kernel cannot tell, and unavailable when the comm is not open', async () => {
+    const k = fakeKernel();
+    start(k);
+    await settle();
+    const answer = (attached as TypeErrorsHandle).check('x');
+    k.answer(null, k.comms.at(-1)!.sent.at(-1)!.request);
+    expect(await answer).toBeNull();
+
+    attached.dispose();
+    expect(await (attached as TypeErrorsHandle).check('x')).toBe('unavailable');
+  });
+
+  it('gives up after 10 seconds, and on abort', async () => {
+    const k = fakeKernel();
+    start(k);
+    await settle();
+    const slow = (attached as TypeErrorsHandle).check('x');
+    await vi.advanceTimersByTimeAsync(TYPE_ERRORS_CHECK_TIMEOUT_MS);
+    expect(await slow).toBeNull();
+
+    const controller = new AbortController();
+    const aborted = (attached as TypeErrorsHandle).check('y', controller.signal);
+    controller.abort();
+    expect(await aborted).toBeNull();
+
+    // Already stopped: answered at once, nothing sent.
+    const sent = k.comms.at(-1)!.sent.length;
+    expect(await (attached as TypeErrorsHandle).check('z', controller.signal)).toBeNull();
+    expect(k.comms.at(-1)!.sent).toHaveLength(sent);
+  });
+
+  it('answers what waits when the comm closes', async () => {
+    const k = fakeKernel();
+    start(k);
+    await settle();
+    const waiting = (attached as TypeErrorsHandle).check('x');
+    k.comms.at(-1)!.onClose({});
+    expect(await waiting).toBe('unavailable');
   });
 });

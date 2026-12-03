@@ -825,3 +825,62 @@ describe('go to definition and the service’s end', () => {
     expect(view(0).state.selection.main.from).toBe(0);
   });
 });
+
+describe('definitionAt for the agent (#1151)', () => {
+  it('answers in code points and code-cell indexes, without moving the notebook', async () => {
+    const k = start({
+      answer: () => ({ locations: [{ cell: 0, start: T0.cp[0], end: T0.cp[1] }] }),
+    })!;
+    await settle();
+    notebook.activeCellIndex = 2;
+    const answer = await service.definitionAt(cell(2), 'console.log('.length);
+    expect(answer).toEqual([{ cell: 0, start: T0.cp[0], end: T0.cp[1] }]);
+    expect(k.comms[0]!.sent[0]).toMatchObject({
+      op: 'definition',
+      cells: [CELL0, CELL2],
+      cell: 1,
+      cursor: 12,
+    });
+    expect(notebook.activeCellIndex).toBe(2);
+  });
+
+  it('is null for no definition, no answer, a cursor past the code, and a Markdown cell', async () => {
+    start({ answer: () => ({ locations: [] }) });
+    await settle();
+    expect(await service.definitionAt(cell(0), T0.cp[0])).toEqual([]);
+    expect(await service.definitionAt(cell(0), 999)).toBeNull();
+    expect(await service.definitionAt(cell(1), 0)).toBeNull();
+
+    start({ answer: () => ({ locations: null }) });
+    await settle();
+    expect(await service.definitionAt(cell(0), T0.cp[0])).toBeNull();
+  });
+
+  it('is unavailable with the comm closed, and null when the run is stopped', async () => {
+    const k = start()!;
+    await settle();
+    const controller = new AbortController();
+    const pending = service.definitionAt(cell(0), T0.cp[0], controller.signal);
+    controller.abort();
+    expect(await pending).toBeNull();
+    // The answer that arrives after the stop finds nothing waiting.
+    k.reply({ locations: [{ cell: 0, start: T0.cp[0], end: T0.cp[1] }] });
+    // Already stopped: answered at once, nothing sent.
+    const sent = k.comms[0]!.sent.length;
+    expect(await service.definitionAt(cell(0), T0.cp[0], controller.signal)).toBeNull();
+    expect(k.comms[0]!.sent).toHaveLength(sent);
+
+    service.dispose();
+    expect(await service.definitionAt(cell(0), T0.cp[0])).toBe('unavailable');
+  });
+});
+
+describe('definitionAt’s budget (#1151)', () => {
+  it('gives up when no answer comes', async () => {
+    start();
+    await settle();
+    const pending = service.definitionAt(cell(0), T0.cp[0]);
+    await vi.advanceTimersByTimeAsync(LANGUAGE_TIMEOUT_MS);
+    expect(await pending).toBeNull();
+  });
+});

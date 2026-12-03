@@ -135,3 +135,48 @@ export interface RunCellsResult {
   /** `restartAndRunAll` restarted the kernel before running (#1150). */
   restarted?: boolean;
 }
+
+/**
+ * One type error from the kernel's TypeScript check (#1151), as the app's
+ * type-errors comm reports it: `start` and `end` are code-point offsets
+ * into the checked code, kept rather than line/column so the agent's code
+ * stays in the units tools take.
+ */
+export interface KernelDiagnostic {
+  start: number;
+  end: number;
+  severity: 'error' | 'warning' | 'info';
+  /** The TypeScript error code (`2339` for a missing property), when it has one. */
+  code?: number;
+  message: string;
+}
+
+/**
+ * Where a name is defined (#1151): a code cell's index in the notebook and
+ * the code-point range the name spans in that cell's source.
+ */
+export interface DefinitionSpot {
+  cell: number;
+  start: number;
+  end: number;
+}
+
+/**
+ * The kernel's language service as the agent's code tools see it (#1151):
+ * the app's type-errors comm and its TypeScript language service, reached
+ * through `NotebookTarget.languageService`. Offsets are code points, cell
+ * indexes are the notebook's own (Markdown cells included), and `null`
+ * means the kernel couldn't tell yet (no answer, or the check went over
+ * its budget); `'unavailable'` means the comm is closed, so the notebook
+ * isn't one whose kernel serves these.
+ */
+export interface AgentLanguageService {
+  /** Type errors in `code`, checked against the cells that ran (#1151). */
+  check(code: string, signal?: AbortSignal): Promise<KernelDiagnostic[] | null | 'unavailable'>;
+  /** Where the name at code-point `cursor` in notebook cell `cell` is defined (#1151). */
+  definition(
+    cell: number,
+    cursor: number,
+    signal?: AbortSignal,
+  ): Promise<DefinitionSpot[] | null | 'unavailable'>;
+}

@@ -78,6 +78,14 @@ function toolLabel(name: string): string {
   switch (name) {
     case 'notebook_read':
       return 'Read notebook';
+    case 'code_check':
+      return 'Check code';
+    case 'code_inspect':
+      return 'Inspect name';
+    case 'code_complete':
+      return 'Complete code';
+    case 'code_definition':
+      return 'Find definition';
     case 'notebook_edit':
       return 'Edit notebook';
     case 'notebook_run_cells':

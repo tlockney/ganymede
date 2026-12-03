@@ -1537,6 +1537,7 @@ export function App() {
             },
             readOnly: () => !!shownRef.current?.readOnly,
             trusted: () => shownRef.current?.trusted ?? true,
+            languageService: () => shownRef.current?.languageService?.(),
             runCells: (indices, signal) => {
               const current = shownRef.current;
               if (!current?.runCells) {

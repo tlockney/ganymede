@@ -181,8 +181,9 @@ vi.mock('../lib/code-collapse', async importOriginal => ({
 }));
 
 // Type errors need JupyterLab's cells and a kernel; type-errors.test.ts covers them.
+const typeErrorsCheck = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 vi.mock('../lib/type-errors', () => ({
-  attachTypeErrors: vi.fn(() => ({ dispose: vi.fn(), isDisposed: false })),
+  attachTypeErrors: vi.fn(() => ({ dispose: vi.fn(), isDisposed: false, check: typeErrorsCheck })),
 }));
 
 // Signature help, definition and rename need JupyterLab's cells and a
@@ -190,6 +191,7 @@ vi.mock('../lib/type-errors', () => ({
 const language = vi.hoisted(() => ({
   goToDefinition: vi.fn(async () => true),
   rename: vi.fn(async () => true),
+  definitionAt: vi.fn(async () => null as unknown),
   notify: undefined as ((message: string) => void) | undefined,
 }));
 vi.mock('../lib/language-editor', () => ({
@@ -197,7 +199,11 @@ vi.mock('../lib/language-editor', () => ({
     (_notebook: unknown, _session: unknown, notify: (m: string) => void) => {
       language.notify = notify;
       return {
-        service: { goToDefinition: language.goToDefinition, rename: language.rename },
+        service: {
+          goToDefinition: language.goToDefinition,
+          rename: language.rename,
+          definitionAt: language.definitionAt,
+        },
         dispose: vi.fn(),
         isDisposed: false,
       };
@@ -1206,6 +1212,27 @@ describe('NotebookPane', () => {
     request.mockRestore();
     create.mockRestore();
     click.mockRestore();
+  });
+
+  it('gives the agent a language service on a TypeScript notebook only (#1151)', async () => {
+    const python = setup();
+    await waitFor(() => expect(python.latest()).toBeDefined());
+    expect(python.latest()!.languageService?.()).toBeUndefined();
+    python.unmount();
+
+    const content = structuredClone(NOTEBOOK);
+    content.metadata.kernelspec = {
+      name: 'cdp-typescript',
+      display_name: 'TypeScript',
+      language: 'typescript',
+    };
+    const ts = setup(vi.fn(async () => ({ path: 'moons/Io.ipynb', content })));
+    await waitFor(() => expect(ts.latest()?.languageService?.()).toBeDefined());
+    const service = ts.latest()!.languageService!()!;
+    // The check reaches the pane's type-errors handle; agent-language.test.ts
+    // covers the definition's cell mapping.
+    expect(await service.check('const n = 1;')).toEqual([]);
+    expect(typeErrorsCheck).toHaveBeenCalledWith('const n = 1;', undefined);
   });
 
   it('restarts the kernel and then runs every cell for the agent (#1150)', async () => {

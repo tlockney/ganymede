@@ -45,8 +45,9 @@ its `files` map by file name; `skill_read(name, file)` returns one.
    `files` map when it has other files.
 
 3. Add tests to `src/skills.test.ts` if the skill names tools or has
-   files worth checking. The tool-name test covers the journal skill
-   only; a skill that names agent tools should get its own.
+   files worth checking. The tool-name test checks every skill that
+   names agent tools — the journal copy and the TypeScript notebooks
+   copy — and a new skill that names tools should be added to its list.
 
 4. Run `npm run check && npm test && npm run build`. The build must keep
    the Markdown in `agent-*` chunks, out of the main bundle and the PWA
