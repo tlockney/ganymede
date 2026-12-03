@@ -44,8 +44,20 @@ struct IPadTabCommands {
 }
 
 /// Focused scene action for Help › API Reference in the iPadOS menu bar (#423).
+/// `id` names the scene that publishes it.
 struct APIReferenceAction {
+    var id: UUID
     var open: () -> Void
+}
+
+extension APIReferenceAction: Equatable {
+    // The menu item over this value disables itself while it's nil. In the
+    // iPadOS 26 simulator, Help › API Reference stayed disabled after the scene
+    // published the action until the value conformed to `Equatable` (#1159).
+    // Actions from the same scene are equal (each body pass makes a new closure
+    // over the same state); another scene's action differs, so the item takes
+    // that scene's closure.
+    static func == (lhs: APIReferenceAction, rhs: APIReferenceAction) -> Bool { lhs.id == rhs.id }
 }
 
 private struct APIReferenceActionKey: FocusedValueKey {

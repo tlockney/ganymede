@@ -681,10 +681,11 @@ struct APIReferenceSheet: View {
 /// (`TerminalScene`, `EditorScene`) so the iPadOS menu bar works everywhere (#423).
 private struct APIReferencePresenterModifier: ViewModifier {
     @State private var shown = false
+    @State private var actionID = UUID()
 
     func body(content: Content) -> some View {
         content
-            .focusedSceneValue(\.showAPIReference, APIReferenceAction { shown = true })
+            .focusedSceneValue(\.showAPIReference, APIReferenceAction(id: actionID) { shown = true })
             .sheet(isPresented: $shown) {
                 APIReferenceSheet { shown = false }
             }

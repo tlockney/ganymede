@@ -908,7 +908,7 @@ struct ContentView: View {
             \.iPadServerFolder,
             currentPlace.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : MountedFolders.appFolderName
         )
-        .focusedSceneValue(\.showAPIReference, coverShown ? nil : APIReferenceAction(open: showAPIReferenceSheet))
+        .focusedSceneValue(\.showAPIReference, coverShown ? nil : APIReferenceAction(id: windowID, open: showAPIReferenceSheet))
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
         // the Settings sheet, or a cover. Only one of them takes it.

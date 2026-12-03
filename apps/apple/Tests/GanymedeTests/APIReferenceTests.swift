@@ -658,6 +658,20 @@ final class APIReferenceTests: XCTestCase {
 
     // MARK: - iOS sheet / full-screen cover state machine
 
+    #if os(iOS)
+    /// Help › API Reference's focused value (#1159): equal within one scene, so
+    /// the menu item re-renders only when the scene changes or the value goes
+    /// nil, and unequal across scenes, so the item takes the focused scene's action.
+    func testAPIReferenceActionEqualityFollowsSceneID() {
+        let scene = UUID()
+        let first = APIReferenceAction(id: scene) {}
+        let second = APIReferenceAction(id: scene) {}
+        let other = APIReferenceAction(id: UUID()) {}
+        XCTAssertEqual(first, second)
+        XCTAssertNotEqual(first, other)
+    }
+    #endif
+
     func testIOSSheetCoordinatorPreventsOverlappingSheetsAndClearsStalePendingFlags() {
         var state = IOSSheetCoordinator()
         XCTAssertTrue(state.rootAlertsEnabled(coverShown: false))
