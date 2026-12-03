@@ -440,14 +440,7 @@ enum AgentMarkdownParser {
         var j = start + 2
         while j < lines.count {
             let rowLine = lines[j]
-            if rowLine.trimmingCharacters(in: .whitespaces).isEmpty
-                || !rowLine.contains("|")
-                || parseFenceOpen(rowLine) != nil
-                || parseATXHeading(rowLine) != nil
-                || isThematicBreak(rowLine)
-                || isBlockquoteLine(rowLine)
-                || parseListItem(rowLine) != nil
-            {
+            if !continuesTable(rowLine) {
                 break
             }
             var cells = splitTableRow(rowLine)
@@ -732,6 +725,29 @@ enum AgentMarkdownParser {
         return parseTable(lines: [lines[index], lines[next]], start: 0) != nil
     }
 
+    /// Whether `parse()` tries a table at the line at `index`: it does so after fences, headings,
+    /// thematic breaks and blockquote lines, so none of those is a table header.
+    private static func startsTableHeader(_ lines: [String], at index: Int) -> Bool {
+        let line = lines[index]
+        return !line.trimmingCharacters(in: .whitespaces).isEmpty
+            && parseFenceOpen(line) == nil
+            && parseATXHeading(line) == nil
+            && !isThematicBreak(line)
+            && !isBlockquoteLine(line)
+            && startsTable(lines, at: index)
+    }
+
+    /// Whether `line`, after a table's delimiter row, is a body row: `parseTable`'s rule.
+    private static func continuesTable(_ line: String) -> Bool {
+        !line.trimmingCharacters(in: .whitespaces).isEmpty
+            && line.contains("|")
+            && parseFenceOpen(line) == nil
+            && parseATXHeading(line) == nil
+            && !isThematicBreak(line)
+            && !isBlockquoteLine(line)
+            && parseListItem(line) == nil
+    }
+
     /// Whether the line at `index` keeps an open list going, by the rules `parseList` uses.
     /// `itemOpen` mirrors `parseList`'s non-empty `items`: an indented fence inside the list
     /// closes the current item, and until the next item a plain indented line ends the list.
@@ -757,8 +773,10 @@ enum AgentMarkdownParser {
     }
 
     /// Pulls reference link definitions out of `lines`, leaving lines inside code fences alone.
-    /// It tracks lists the way `parse()` reads them, so an indented fence counts as a fence only
-    /// where `parseList` would treat it as one.
+    /// It tracks lists and tables the way `parse()` reads them, so an indented fence counts as a
+    /// fence only where `parseList` would treat it as one, and a `- | -` line counts as a table row
+    /// only under a table header or inside a table, never under a heading, a blockquote line or
+    /// after a table's last row.
     private static func extractLinkDefinitions(from lines: [String]) -> ([String], [String: String]) {
         var defs: [String: String] = [:]
         var remaining: [String] = []
@@ -766,7 +784,10 @@ enum AgentMarkdownParser {
         var openFence: (fence: FenceOpen, allowIndentedClose: Bool)?
         var inList = false
         var itemOpen = false
-        var topLevelLine: String?
+        // A table `parse()` reads: its header line was taken and its delimiter row is next, or its
+        // delimiter row was taken and body rows may follow.
+        var tableDelimiterPending = false
+        var tableRowsOpen = false
 
         for index in lines.indices {
             let line = lines[index]
@@ -797,12 +818,36 @@ enum AgentMarkdownParser {
                 itemOpen = false
             }
 
+            // Outside a list, follow the table `parse()` reads: a header line, its delimiter row
+            // (always a row), then body rows until `parseTable`'s break conditions. Table lines
+            // are neither list items nor paragraph lines, so a `- | -` line after a table's last
+            // row starts a list, and one under a heading or blockquote line is no delimiter row.
+            if !inList {
+                if tableDelimiterPending {
+                    tableDelimiterPending = false
+                    tableRowsOpen = true
+                    remaining.append(line)
+                    continue
+                }
+                if tableRowsOpen {
+                    if continuesTable(line) {
+                        remaining.append(line)
+                        continue
+                    }
+                    tableRowsOpen = false
+                }
+                if startsTableHeader(lines, at: index) {
+                    tableDelimiterPending = true
+                    remaining.append(line)
+                    continue
+                }
+            }
+
             if inList, leadingIndentWidth(line) >= 2,
                let fence = parseFenceOpen(line, allowAnyIndent: true)
             {
                 openFence = (fence, true)
                 itemOpen = false
-                topLevelLine = nil
                 remaining.append(line)
                 continue
             }
@@ -811,30 +856,17 @@ enum AgentMarkdownParser {
                 openFence = (fence, false)
                 inList = false
                 itemOpen = false
-                topLevelLine = nil
                 remaining.append(line)
                 continue
             }
 
-            // `parse()` checks thematic breaks and tables before list items, so `- - -`, a
-            // `- a | b` row over a delimiter row, and a `- | -` delimiter row under a header line
-            // don't start a list. Inside a list, `parseList` takes an item line before any table
-            // check.
-            let tableRow = !inList
-                && (startsTable(lines, at: index)
-                    || topLevelLine.map { parseTable(lines: [$0, line], start: 0) != nil } == true)
-            if !isThematicBreak(line), parseListItem(line) != nil, !tableRow {
+            // `parse()` checks thematic breaks, then tables, then list items, so `- - -` doesn't
+            // start a list and `- a | b` over a delimiter row starts a table (taken above). Inside
+            // a list, `parseList` takes an item line before any table check.
+            if !isThematicBreak(line), parseListItem(line) != nil {
                 inList = true
                 itemOpen = true
-                topLevelLine = nil
-                remaining.append(line)
-                continue
             }
-
-            // The last line outside lists and fences, which a following delimiter row can make a
-            // table header.
-            let blank = line.trimmingCharacters(in: .whitespaces).isEmpty
-            topLevelLine = inList || blank ? nil : line
             remaining.append(line)
         }
         return (remaining, defs)

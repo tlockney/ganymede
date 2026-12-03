@@ -381,6 +381,80 @@ final class AgentMarkdownTests: XCTestCase {
         )
     }
 
+    func testDelimiterRowAfterATableOrHeadingStartsAList() {
+        let item = AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "| -")
+        let tail = "- | -\n    ```\n[x]: https://x.example.com\n    ```"
+        let listAndCode: [AgentMarkdownBlock] = [
+            .list([item]),
+            .codeBlock(language: nil, code: "[x]: https://x.example.com"),
+        ]
+
+        // `parse()` reads `- | -` as a list item after a table's last row, a heading or a
+        // blockquote line, so its in-list fence stays code and the definition-shaped line in it
+        // is not a definition.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("| h | i |\n|---|---|\n| r | s |\n\(tail)"),
+            [.table(headers: ["h", "i"], alignments: [.leading, .leading], rows: [["r", "s"]])]
+                + listAndCode
+        )
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("# H | x\n\(tail)"),
+            [.heading(level: 1, text: "H | x")] + listAndCode
+        )
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("> a | b\n\(tail)"),
+            [.blockquote([.paragraph("a | b")])] + listAndCode
+        )
+    }
+
+    func testTableRowsAndHeadersFollowParseTheWayParseTableDoes() {
+        let def = "[x]: https://x.example.com"
+        let table = AgentMarkdownBlock.table(
+            headers: ["h", "i"], alignments: [.leading, .leading], rows: [["r", "s"]]
+        )
+        let tableXY = AgentMarkdownBlock.table(
+            headers: ["x", "y"], alignments: [.leading, .leading], rows: []
+        )
+        // The `x | y` table's delimiter row is `- | -`, so `parse()` sees no list. The 4-space
+        // fence lines are paragraph lines, and the definition line is removed.
+        let fencePara = AgentMarkdownBlock.paragraph("```\n```")
+        let head = "| h | i |\n|---|---|\n| r | s |"
+
+        // A fence open is no table header, though `- | -` would be its delimiter row.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("```a | b\n- | -\n\(def)\n```\n\nSee [x]."),
+            [.codeBlock(language: "a", code: "- | -\n\(def)"), .paragraph("See [x].")]
+        )
+
+        // A thematic break is no table header, though `- |` would be a one-column delimiter row.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("***\n- |\n    ```\n\(def)\n    ```"),
+            [
+                .thematicBreak,
+                .list([AgentMarkdownListItem(orderedNumber: nil, taskChecked: nil, indent: 0, text: "|")]),
+                .codeBlock(language: nil, code: def),
+            ]
+        )
+
+        // A heading, a blockquote line, a line without a pipe and a fence open each end a table.
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("\(head)\n# H | x\nx | y\n- | -\n    ```\n\(def)\n    ```"),
+            [table, .heading(level: 1, text: "H | x"), tableXY, fencePara]
+        )
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("\(head)\n> q | r\nx | y\n- | -\n    ```\n\(def)\n    ```"),
+            [table, .blockquote([.paragraph("q | r")]), tableXY, fencePara]
+        )
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("\(head)\ntext\nx | y\n- | -\n    ```\n\(def)\n    ```"),
+            [table, .paragraph("text"), tableXY, fencePara]
+        )
+        XCTAssertEqual(
+            AgentMarkdownParser.parse("\(head)\n```a|b\n\(def)\n```\n\nSee [x]."),
+            [table, .codeBlock(language: "a|b", code: def), .paragraph("See [x].")]
+        )
+    }
+
     func testTableChecksSeeTheLinesParseSees() {
         let resolved = AgentMarkdownBlock.paragraph("See [docs](https://docs.example.com).")
         let definition = "[docs]: https://docs.example.com\n\nSee [docs]."
