@@ -12,6 +12,7 @@ import {
 import {
   AssistantEntry,
   MemoryStorage,
+  ToolResultEntry,
   type EntryRecord,
   type LiveState,
   type Storage,
@@ -23,8 +24,8 @@ import {
   agentStorageName,
   buildMessages,
   normalizeToolSlotStatus,
-  notebookKernelLanguage,
 } from './controller';
+import { notebookKernelLanguage } from './tools';
 import { AGENT_CELL_METADATA_KEY, DEFAULT_SETTINGS, type AgentSettings } from './settings';
 import type { AgentSnapshot } from './types';
 import type { Contents } from '@jupyterlab/services';
@@ -248,6 +249,46 @@ describe('AgentSessionController', () => {
     await expect.poll(() => controller.snapshot.status).toBe('idle');
     expect(controller.snapshot.pendingApproval).toBeNull();
     expect(controller.snapshot.error).toBeUndefined();
+    expect(ran).toEqual([]);
+    await controller.dispose();
+  });
+
+  it('stops a Run in kernel call whose kernel never answers kernel_info (#1146)', async () => {
+    const notebook = YNotebook.create();
+    notebook.setMetadata('language_info', { name: 'python' });
+    const { kernel, ran } = fakeKernel();
+    // A kernel that is still starting, or died before replying: `info` never settles.
+    Object.assign(kernel, { info: new Promise(() => {}) });
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+    const settings = settingsHarness({ enabled: true, approvalMode: 'notebook' });
+
+    faux.setResponses([
+      call('kernel_execute', { code: 'slow()' }),
+      fauxAssistantMessage(fauxText('Never reached')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:stop-kernel-info',
+      target: { notebook: () => notebook, kernel: () => kernel },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settings.source,
+    });
+
+    await controller.send('Run slow');
+    await expect
+      .poll(() =>
+        controller.snapshot.messages.some(m => m.toolCalls?.some(tc => tc.status === 'running')),
+      )
+      .toBe(true);
+    // Stop ends the wait for kernel_info at once, not after KERNEL_INFO_WAIT_MS.
+    const started = Date.now();
+    await controller.stop();
+    expect(Date.now() - started).toBeLessThan(1000);
+
+    await expect.poll(() => controller.snapshot.status).toBe('idle');
+    // Stopped while waiting for kernel_info, before any code ran.
     expect(ran).toEqual([]);
     await controller.dispose();
   });
@@ -1213,6 +1254,66 @@ describe('AgentSessionController', () => {
         status: 'running',
       },
     ]);
+  });
+});
+
+describe('kernel language recorded on tool calls (#1146)', () => {
+  const assistantRecord = {
+    id: 1,
+    kind: AssistantEntry.kind,
+    model: [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: 'tc-py', name: 'kernel_execute', arguments: { code: '1' } },
+          { type: 'toolCall', id: 'tc-old', name: 'kernel_execute', arguments: { code: '2' } },
+          { type: 'toolCall', id: 'tc-live', name: 'kernel_execute', arguments: { code: '3' } },
+        ],
+        timestamp: 1000,
+      },
+    ],
+  } as unknown as EntryRecord;
+  const result = (id: number, toolCallId: string, details?: unknown) =>
+    ({
+      id,
+      kind: ToolResultEntry.kind,
+      model: [
+        {
+          role: 'toolResult',
+          toolCallId,
+          toolName: 'kernel_execute',
+          content: [{ type: 'text', text: 'ok' }],
+          ...(details !== undefined ? { details } : {}),
+          isError: false,
+          timestamp: 1001,
+        },
+      ],
+    }) as unknown as EntryRecord;
+
+  it('takes each call language from its result or live slot details, and leaves older calls without one', () => {
+    const live = {
+      tools: [{ callId: 'tc-live', status: 'running', details: { kernelLanguage: 'typescript' } }],
+    } as unknown as LiveState;
+    const messages = buildMessages(
+      [assistantRecord, result(2, 'tc-py', { kernelLanguage: 'python' }), result(3, 'tc-old')],
+      live,
+    );
+    const calls = messages[0]!.toolCalls!;
+    expect(calls[0]).toMatchObject({ id: 'tc-py', status: 'done', language: 'python' });
+    expect(calls[1]).toMatchObject({ id: 'tc-old', status: 'done' });
+    expect(calls[1]).not.toHaveProperty('language');
+    expect(calls[2]).toMatchObject({ id: 'tc-live', status: 'running', language: 'typescript' });
+  });
+
+  it('ignores details that carry no language string', () => {
+    const messages = buildMessages(
+      [assistantRecord, result(2, 'tc-py', { kernelLanguage: 7 }), result(3, 'tc-old', ['python'])],
+      undefined,
+    );
+    const calls = messages[0]!.toolCalls!;
+    expect(calls[0]).not.toHaveProperty('language');
+    expect(calls[1]).not.toHaveProperty('language');
+    expect(calls[2]).not.toHaveProperty('language');
   });
 });
 

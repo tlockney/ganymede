@@ -173,6 +173,11 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
     let status: String
     let output: String?
     let isError: Bool?
+    /// `kernel_execute` only: the kernel language the call ran in, recorded
+    /// when it ran (#1146). Absent on calls from before, which use the open
+    /// notebook's current language. A `var` with a default so the memberwise
+    /// init and decoding both take it as optional.
+    var language: String? = nil
 
     var displayName: String {
         switch name {
@@ -253,6 +258,15 @@ enum AgentToolCodeArguments {
             }
         }
         return AgentToolCode(key: key, code: code, language: language, rest: restText)
+    }
+
+    /// A tool card's code. A `kernel_execute` call highlights in the language
+    /// it recorded when it ran (#1146), so an earlier card keeps its colors
+    /// after the notebook's kernel changes; a call without one uses the open
+    /// notebook's current language.
+    static func split(call: AgentToolCall, kernelLanguage: String?) -> AgentToolCode? {
+        let recorded = call.language.flatMap { $0.isEmpty ? nil : $0 }
+        return split(name: call.name, arguments: call.arguments, kernelLanguage: recorded ?? kernelLanguage)
     }
 }
 
@@ -943,11 +957,7 @@ private struct AgentToolCallRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 // `kernel_execute` code and `shell_run` commands are colored
                 // like a fence; their other arguments stay JSON (#1139).
-                if let toolCode = AgentToolCodeArguments.split(
-                    name: call.name,
-                    arguments: call.arguments,
-                    kernelLanguage: kernelLanguage
-                ) {
+                if let toolCode = AgentToolCodeArguments.split(call: call, kernelLanguage: kernelLanguage) {
                     AgentHighlightedCodeView(
                         code: toolCode.code,
                         language: toolCode.language,

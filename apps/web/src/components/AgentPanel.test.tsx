@@ -442,4 +442,47 @@ describe('AgentPanel', () => {
     expect(codes[1]?.textContent).toBe('const x = 1');
     expect(codes[1]?.querySelectorAll('span')).toHaveLength(0);
   });
+  it('highlights a kernel_execute card in the language it ran in, else the current one (#1146)', async () => {
+    const { container } = renderPanel({
+      // The notebook's kernel is now one with no grammar.
+      kernelLanguage: 'nonsuch',
+      messages: [
+        {
+          id: 'a1',
+          role: 'assistant',
+          text: '',
+          toolCalls: [
+            {
+              id: 'tc-then',
+              name: 'kernel_execute',
+              arguments: { code: 'const x = 1' },
+              status: 'done',
+              language: 'typescript',
+            },
+            {
+              id: 'tc-old',
+              name: 'kernel_execute',
+              arguments: { code: 'const y = 2' },
+              status: 'done',
+            },
+          ],
+        },
+      ],
+    });
+
+    // The grammar may load cold when this test runs alone.
+    await waitFor(
+      () => {
+        expect(container.querySelectorAll('.agent-tool-body code span').length).toBeGreaterThan(0);
+      },
+      { timeout: 5000 },
+    );
+    const codes = container.querySelectorAll('.agent-tool-body code');
+    // The call that recorded TypeScript keeps its colors.
+    expect(codes[0]?.textContent).toBe('const x = 1');
+    expect(codes[0]?.querySelectorAll('span').length).toBeGreaterThan(0);
+    // A call from before #1146 follows the current kernel, as it did.
+    expect(codes[1]?.textContent).toBe('const y = 2');
+    expect(codes[1]?.querySelectorAll('span')).toHaveLength(0);
+  });
 });

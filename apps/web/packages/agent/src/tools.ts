@@ -156,6 +156,95 @@ function clip(text: string, limit = MAX_TEXT): string {
     : text;
 }
 
+/**
+ * The open notebook's kernel language, for highlighting `kernel_execute`
+ * code in tool cards (#1139): `metadata.language_info.name`, else
+ * `metadata.kernelspec.language`, lowercased. Undefined when neither names
+ * one, which leaves the card's code plain.
+ */
+export function notebookKernelLanguage(
+  metadata:
+    | {
+        language_info?: { name?: unknown } | undefined;
+        // `name` is here only so nbformat's kernelspec type is assignable;
+        // kernelspecs may also carry a `language` the TS type omits.
+        kernelspec?: { name?: unknown; language?: unknown } | undefined;
+      }
+    | undefined,
+): string | undefined {
+  const name = metadata?.language_info?.name;
+  const fallback = metadata?.kernelspec?.language;
+  const language =
+    typeof name === 'string' ? name : typeof fallback === 'string' ? fallback : undefined;
+  const normalized = language?.trim().toLowerCase();
+  return normalized ? normalized : undefined;
+}
+
+/**
+ * `notebookKernelLanguage` for a live shared notebook. Reads the two keys,
+ * not `.metadata`: on a YNotebook that getter deep-copies the whole map.
+ */
+export function sharedNotebookKernelLanguage(
+  notebook: ISharedNotebook | undefined,
+): string | undefined {
+  return notebook
+    ? notebookKernelLanguage({
+        language_info: notebook.getMetadata('language_info') as { name?: unknown } | undefined,
+        kernelspec: notebook.getMetadata('kernelspec') as { language?: unknown } | undefined,
+      })
+    : undefined;
+}
+
+/** How long `kernel_execute` waits for a kernel_info reply before using the notebook's metadata. */
+export const KERNEL_INFO_WAIT_MS = 2000;
+
+/**
+ * The running kernel's language from its kernel_info reply, normalized like
+ * `notebookKernelLanguage`. Undefined when the reply names none or fails, and
+ * when it hasn't come within `timeoutMs` or the call is aborted first:
+ * `kernel.info` stays pending until a starting kernel answers and never
+ * rejects when a kernel dies, so it must not hold up a run or Stop.
+ */
+export async function runningKernelLanguage(
+  kernel: Kernel.IKernelConnection,
+  signal?: AbortSignal,
+  timeoutMs: number = KERNEL_INFO_WAIT_MS,
+): Promise<string | undefined> {
+  if (signal?.aborted) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const giveUp = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), timeoutMs);
+    if (signal) {
+      onAbort = () => resolve(undefined);
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+  try {
+    const info = await Promise.race([kernel.info, giveUp]);
+    return notebookKernelLanguage({
+      language_info: info?.language_info as { name?: unknown } | undefined,
+    });
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * A `kernel_execute` result with the kernel language it ran in as `details`
+ * (#1146). Pi Durable stores `details` with the result for UIs and doesn't
+ * send it to the model.
+ */
+function withKernelLanguage<T extends object>(
+  result: T,
+  kernelLanguage: string | undefined,
+): T | (T & { details: { kernelLanguage: string } }) {
+  return kernelLanguage ? { ...result, details: { kernelLanguage } } : result;
+}
+
 function text(value: string) {
   return { output: [{ type: 'text' as const, text: value }] };
 }
@@ -1092,16 +1181,33 @@ export function createNotebookExtension(
     executionMode: 'sequential',
     execute: async (args, _api, context) => {
       if (target.readOnly?.()) {
-        return fail('This notebook is read-only; kernel execution is disabled.');
+        return withKernelLanguage(
+          fail('This notebook is read-only; kernel execution is disabled.'),
+          sharedNotebookKernelLanguage(target.notebook()),
+        );
       }
       const kernel = target.kernel();
       if (!kernel) {
         recordResult(false);
-        return fail('The notebook has no running kernel.');
+        return withKernelLanguage(
+          fail('The notebook has no running kernel.'),
+          sharedNotebookKernelLanguage(target.notebook()),
+        );
       }
+      // The language of the kernel the code runs on, so the card keeps that
+      // highlighting after the notebook's kernel changes (#1146). The
+      // notebook's metadata catches up with a kernel switch only after the
+      // new kernel answers, so it is the fallback. The wait for the kernel's
+      // reply gives up on Stop or after KERNEL_INFO_WAIT_MS.
+      const kernelLanguage =
+        (await runningKernelLanguage(kernel, context.abortSignal)) ??
+        sharedNotebookKernelLanguage(target.notebook());
       const result = await execute(kernel, args.code, context.abortSignal);
       recordResult(result.ok);
-      return result.ok ? text(clip(result.text) || '(no output)') : fail(clip(result.text));
+      return withKernelLanguage(
+        result.ok ? text(clip(result.text) || '(no output)') : fail(clip(result.text)),
+        kernelLanguage,
+      );
     },
   });
 

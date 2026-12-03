@@ -39,7 +39,12 @@ import {
 } from './settings';
 import { openAgent } from './index';
 import { ApprovalPolicy, isModeUpgrade, scopeForTool } from './policy';
-import { formatRunCellsSummary, type NotebookTarget, type ProposedEditRequest } from './tools';
+import {
+  formatRunCellsSummary,
+  sharedNotebookKernelLanguage,
+  type NotebookTarget,
+  type ProposedEditRequest,
+} from './tools';
 import type {
   AgentMessage,
   AgentSnapshot,
@@ -173,27 +178,14 @@ function approvalSummary(
 }
 
 /**
- * The open notebook's kernel language, for highlighting `kernel_execute`
- * code in tool cards (#1139): `metadata.language_info.name`, else
- * `metadata.kernelspec.language`, lowercased. Undefined when neither names
- * one, which leaves the card's code plain.
+ * The kernel language a `kernel_execute` call recorded in its details when it
+ * ran (#1146), or undefined for calls that recorded none (results written
+ * before #1146, blocked calls, other tools).
  */
-export function notebookKernelLanguage(
-  metadata:
-    | {
-        language_info?: { name?: unknown } | undefined;
-        // `name` is here only so nbformat's kernelspec type is assignable;
-        // kernelspecs may also carry a `language` the TS type omits.
-        kernelspec?: { name?: unknown; language?: unknown } | undefined;
-      }
-    | undefined,
-): string | undefined {
-  const name = metadata?.language_info?.name;
-  const fallback = metadata?.kernelspec?.language;
-  const language =
-    typeof name === 'string' ? name : typeof fallback === 'string' ? fallback : undefined;
-  const normalized = language?.trim().toLowerCase();
-  return normalized ? normalized : undefined;
+function recordedLanguage(details: unknown): string | undefined {
+  if (!details || typeof details !== 'object') return undefined;
+  const language = (details as { kernelLanguage?: unknown }).kernelLanguage;
+  return typeof language === 'string' && language ? language : undefined;
 }
 
 /**
@@ -253,6 +245,8 @@ export function buildMessages(
         tc.status = model.isError ? 'error' : 'done';
         tc.isError = model.isError;
         tc.output = toolResultText(model);
+        const language = recordedLanguage(model.details);
+        if (language) tc.language = language;
       }
     }
   }
@@ -265,6 +259,8 @@ export function buildMessages(
       if (tc.status !== 'done' && tc.status !== 'error') {
         tc.status = normalizeToolSlotStatus(slot.status);
         if (slot.output) tc.output = slot.output;
+        const language = recordedLanguage(slot.details);
+        if (language) tc.language = language;
       }
     }
   }
@@ -874,13 +870,7 @@ export class AgentSessionController {
     const untrusted = !this.isTargetTrusted();
     // Read the two keys, not `.metadata`: on a YNotebook that getter deep-copies
     // the whole map, and this runs on every streamed update.
-    const notebook = this.options.target.notebook();
-    const kernelLanguage = notebook
-      ? notebookKernelLanguage({
-          language_info: notebook.getMetadata('language_info') as { name?: unknown } | undefined,
-          kernelspec: notebook.getMetadata('kernelspec') as { language?: unknown } | undefined,
-        })
-      : undefined;
+    const kernelLanguage = sharedNotebookKernelLanguage(this.options.target.notebook());
     const firstApproval = this.approvalQueue[0]?.item;
 
     return {

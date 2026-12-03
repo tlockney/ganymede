@@ -83,4 +83,69 @@ final class AgentToolCodeTests: XCTestCase {
             )
         )
     }
+
+    /// A card keeps the language its call ran in after the kernel changes;
+    /// calls from before #1146 follow the current kernel (#1146).
+    func testKernelExecuteCardUsesTheLanguageItRanIn() throws {
+        let body: [String: Any] = [
+            "enabled": true,
+            "status": "idle",
+            "modelLabel": "OpenAI · gpt-5.5",
+            "sessionAllowed": false,
+            "kernelLanguage": "typescript",
+            "messages": [
+                [
+                    "id": "a1",
+                    "role": "assistant",
+                    "text": "",
+                    "toolCalls": [
+                        [
+                            "id": "tc-then",
+                            "name": "kernel_execute",
+                            "arguments": ["code": "print(1)"],
+                            "status": "done",
+                            "language": "python",
+                        ],
+                        [
+                            "id": "tc-old",
+                            "name": "kernel_execute",
+                            "arguments": ["code": "const y = 2"],
+                            "status": "done",
+                        ],
+                        [
+                            "id": "tc-empty",
+                            "name": "kernel_execute",
+                            "arguments": ["code": "const z = 3"],
+                            "status": "done",
+                            "language": "",
+                        ],
+                    ],
+                ],
+            ],
+            "pendingEdits": [],
+        ]
+        let snapshot = try XCTUnwrap(AgentSnapshot(body: body))
+        let calls = try XCTUnwrap(snapshot.messages.first?.toolCalls)
+        XCTAssertEqual(calls.map(\.language), ["python", nil, ""])
+
+        let then = try XCTUnwrap(AgentToolCodeArguments.split(call: calls[0], kernelLanguage: snapshot.kernelLanguage))
+        XCTAssertEqual(then.language, "python")
+        XCTAssertEqual(then.code, "print(1)")
+        let old = try XCTUnwrap(AgentToolCodeArguments.split(call: calls[1], kernelLanguage: snapshot.kernelLanguage))
+        XCTAssertEqual(old.language, "typescript")
+        let empty = try XCTUnwrap(AgentToolCodeArguments.split(call: calls[2], kernelLanguage: snapshot.kernelLanguage))
+        XCTAssertEqual(empty.language, "typescript")
+
+        // shell_run stays Bash whatever a call records.
+        let shell = AgentToolCall(
+            id: "tc-sh",
+            name: "shell_run",
+            arguments: ["command": .string("ls")],
+            status: "done",
+            output: nil,
+            isError: nil,
+            language: "python"
+        )
+        XCTAssertEqual(AgentToolCodeArguments.split(call: shell, kernelLanguage: nil)?.language, "bash")
+    }
 }

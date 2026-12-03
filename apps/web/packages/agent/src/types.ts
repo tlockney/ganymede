@@ -67,6 +67,12 @@ export interface AgentToolCall {
   status: 'pending' | 'running' | 'done' | 'error';
   output?: string;
   isError?: boolean;
+  /**
+   * `kernel_execute` only: the kernel language (`python`, `typescript`, ...)
+   * the call ran in, recorded when it ran (#1146). Its card highlights in this
+   * language; calls without one use the snapshot's `kernelLanguage`.
+   */
+  language?: string;
 }
 
 /** One user or assistant message in the agent transcript. */

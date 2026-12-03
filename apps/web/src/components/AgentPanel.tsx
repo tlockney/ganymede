@@ -114,7 +114,9 @@ function formatArgs(args: Record<string, unknown>): string {
 }
 
 function ToolCallRow({ call, kernelLanguage }: { call: AgentToolCall; kernelLanguage?: string }) {
-  const split = splitToolCode(call.name, call.arguments, kernelLanguage);
+  // A call that recorded the language it ran in keeps it after the notebook's
+  // kernel changes (#1146); older calls use the current one.
+  const split = splitToolCode(call.name, call.arguments, call.language ?? kernelLanguage);
   const argsText = split.code ? split.rest : formatArgs(call.arguments);
   return (
     <details className={`agent-tool agent-tool-${call.status}`}>
