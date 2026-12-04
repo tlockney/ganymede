@@ -76,6 +76,8 @@ jobs:
       - run: node scripts/check-agent-skills.mjs
       - run: npm test
       - run: npm run build
+      # The e2e hook is compiled out of production builds (#1174).
+      - run: node scripts/check-no-e2e-hooks.mjs
       # The bundled API reference stays out of the page's start-up chunks (#1158).
       - run: npm run check:agent-reference
 
@@ -196,7 +198,8 @@ jobs:
       - run: |
           npx playwright install chromium
           timeout 5m npx playwright install-deps chromium || { sudo pkill -x apt-get || true; echo "::warning::apt failed; using the runner image's libraries"; }
-      - run: npm run build
+      # The e2e build adds test hooks the specs use (#1174).
+      - run: npm run build:e2e
       - run: npm run e2e
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

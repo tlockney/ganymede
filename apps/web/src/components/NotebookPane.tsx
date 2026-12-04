@@ -32,6 +32,7 @@ import {
 } from '../lib/output-labels';
 import { attachSourceExpand } from '../lib/source-expand';
 import { createAgentLanguageService } from '../lib/agent-language';
+import { E2E_HOOKS, exposeForE2E } from '../lib/e2e-hooks';
 import { LANGUAGES } from '../lib/kernel-comm';
 import { attachTypeErrors, type TypeErrorsHandle } from '../lib/type-errors';
 import { attachLanguageFeatures, type LanguageFeatures } from '../lib/language-editor';
@@ -2903,6 +2904,12 @@ export function NotebookPane({
   ]);
 
   useEffect(() => () => onController(undefined), [onController]);
+
+  // The e2e build reaches the agent's language service by notebook path (#1174).
+  useEffect(() => {
+    if (!E2E_HOOKS || !open) return;
+    return exposeForE2E(`agentLanguage:${path}`, () => controllerRef.current?.languageService?.());
+  }, [open, path]);
 
   useEffect(() => {
     open?.cellProposals.update(pendingEdits ?? []);

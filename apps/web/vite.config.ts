@@ -364,6 +364,7 @@ function runner(): UserConfig {
   };
 }
 
+// Any other mode is the normal app: `--mode e2e` adds the e2e hooks (src/lib/e2e-hooks.ts).
 export default defineConfig(({ mode }) =>
   mode === 'quicklook' ? quickLook(config) : mode === 'runner' ? runner() : config,
 );

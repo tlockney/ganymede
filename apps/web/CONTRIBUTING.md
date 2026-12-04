@@ -27,10 +27,14 @@ runs ESLint and Prettier's check
 [docs/shortcuts.md](docs/shortcuts.md) matches `src/lib/shortcuts.ts`;
 `UPDATE_DOCS=1 npx vitest run shortcuts-doc` rewrites its tables.
 
-`npm run build && npm run e2e` runs the Playwright suite in `e2e/`
+`npm run build:e2e && npm run e2e` runs the Playwright suite in `e2e/`
 against a real `ganymede serve` it starts on a copy of
 `e2e/fixtures/Galilean moons.ipynb`. It needs `ganymede` on `PATH` (or
 `GANYMEDE_BIN`) and cdp-kernel's `cdp-node` kernelspec, and no Python.
+`build:e2e` is the production build plus test hooks (`window.__ganymedeE2E`,
+`src/lib/e2e-hooks.ts`, #1174) that some specs call; production builds have
+none, and CI's build job checks that (`scripts/check-no-e2e-hooks.mjs`). Those
+specs fail, not skip, on a plain `npm run build`.
 It also writes light and dark screenshots to `test-results/screenshots/`,
 the source of the images in `screenshots/`. `npm run e2e:webkit` runs the
 WebKit desktop, iPad and iPhone viewport projects (`e2e-webkit.yml` runs it

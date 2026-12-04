@@ -90,9 +90,10 @@ const projects: Project[] = useWebkit
       },
     ];
 
-// End-to-end tests: the production build (`vite preview`, which proxies
-// /api to GANYMEDE_URL) against a real `ganymede serve` that global-setup
-// starts. Build first: `npm run build && npm run e2e`.
+// End-to-end tests: the e2e build (the production app plus test-only hooks,
+// `vite build --mode e2e`, served by `vite preview`, which proxies /api to
+// GANYMEDE_URL) against a real `ganymede serve` that global-setup starts.
+// Build first: `npm run build:e2e && npm run e2e`.
 export default defineConfig({
   testDir: 'e2e',
   testMatch: '**/*.spec.ts',

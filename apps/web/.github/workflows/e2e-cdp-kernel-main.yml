@@ -85,7 +85,7 @@ jobs:
       - run: |
           npx playwright install chromium
           timeout 5m npx playwright install-deps chromium || { sudo pkill -x apt-get || true; echo "::warning::apt failed; using the runner image's libraries"; }
-      - run: npm run build
+      - run: npm run build:e2e
       # A run that hits the job's timeout ends as cancelled, which sends no
       # failure notice: stop a hanging suite first, as a failure.
       - run: npm run e2e -- --global-timeout=1200000

@@ -841,7 +841,8 @@ Unit tests (Vitest, jsdom) sit next to the code as `*.test.ts(x)`, and
 `packages/device` has its own TypeScript unit/browser tests and Swift
 `DeviceBridge` tests (`swift test`). The Playwright suite in `e2e/` runs
 the built app against a real `ganymede serve` with cdp-kernel's `cdp-node`
-kernelspec, and no Python: `npm run e2e` runs Chromium in PR CI, and
+kernelspec, and no Python: `npm run e2e` runs Chromium in PR CI (against
+`npm run build:e2e`, the app plus test hooks that production builds lack, #1174), and
 `npm run e2e:webkit` runs desktop WebKit plus iPad and iPhone viewports
 (`.github/workflows/e2e-webkit.yml`, #918). Swift unit tests live in
 `apple/Tests/GanymedeTests/`, and native XCUITest suites
