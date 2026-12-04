@@ -118,7 +118,7 @@ final class IOSConnectedMachineUITests: GanymedeUITestCase {
         waitForTextInWebView("jupyter.display", timeout: 25)
         element("run-button").tap()
 
-        let web = app.webViews.firstMatch
+        let web = selectedWebView(timeout: 25)
         waitFor(web.links["RefusedRun"], timeout: 25)
         web.links["RefusedRun"].tap()
         let refusedAlert = app.alerts.staticTexts.containing(
