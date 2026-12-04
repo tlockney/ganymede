@@ -950,13 +950,7 @@ struct ContentView: View {
         )
         .focusedSceneValue(
             \.iPadFill,
-            IPadFillToggle(filled: workspaceLayout.filled) {
-                if workspaceLayout.filled != nil {
-                    workspaceLayout.restore()
-                } else {
-                    workspaceLayout.toggleMainFill()
-                }
-            }
+            IPadFillToggle(filled: workspaceLayout.filled, toggle: toggleIPadFill)
         )
         .focusedSceneValue(\.iPadTabCommands, iPadTabCommandsValue)
         .focusedSceneValue(\.iPadEditorDocument, iPadTabStore.activeEditorTab?.document)
@@ -989,6 +983,8 @@ struct ContentView: View {
         // inspector are the scene's, so the page is told what they say, and
         // told again when a freshly loaded page first posts its state.
         .onChange(of: iPadAppCommandState) { _, _ in sendAppCommands() }
+        // The iPad menu's commands in it too (#1167).
+        .onChange(of: iPadMenuState) { _, _ in sendAppCommands() }
         .onChange(of: panel.height) { _, new in panelHeight = new }
         // However the last terminal closed, the next one opens
         // under the notebook, not filling the screen.
@@ -1083,20 +1079,7 @@ struct ContentView: View {
         // page as a screen from the list.
         .focusedSceneValue(
             \.showAPIReference,
-            coverShown ? nil : APIReferenceAction(id: windowID, open: {
-                if isIPadTabbed {
-                    // Settings closes first, as Settings › Help does, so
-                    // the tab isn't selected under the sheet (#1160).
-                    sheetState.pendingSettings = false
-                    sheetState.dismissSettings()
-                    iPadTabStore.openReference(page: nil, anchor: nil)
-                    // A filling panel or inspector mustn't hide the tab
-                    // Help just asked for (#1160).
-                    workspaceLayout.noteContentOpened()
-                } else {
-                    openReferenceOnPhone()
-                }
-            })
+            coverShown ? nil : APIReferenceAction(id: windowID, open: openAPIReference)
         )
         .modifier(KeychainAlert(model: model))
         // A link's alert shows on the topmost thing presented: the window,
@@ -2958,14 +2941,20 @@ struct ContentView: View {
 
     /// Sends the active page the app's commands (#1166), for its palette.
     private func sendAppCommands() {
-        currentPageModel.run("app-commands", arg: AppCommandList.json(AppCommandList.items(
-            sidebarShown: iPadAppCommandState.sidebarShown,
-            sidebarAvailable: iPadAppCommandState.sidebarAvailable,
-            inspectorShown: iPadAppCommandState.inspectorShown,
-            inspectorAvailable: iPadAppCommandState.inspectorAvailable,
-            zen: iPadAppCommandState.zen,
-            toolbarShown: iPadAppCommandState.toolbarShown
-        )))
+        currentPageModel.run("app-commands", arg: AppCommandList.json(
+            IPadMenuCommands.sentItems(app: iPadAppCommandState, menu: iPadMenuState)))
+    }
+
+    /// What the iPad menu's commands in the page's palette depend on (#1167).
+    private var iPadMenuState: IPadMenuState {
+        IPadMenuState(
+            panelShown: panelShown,
+            filled: workspaceLayout.filled != nil,
+            hasTabs: isIPadTabbed,
+            canClose: iPadTabCommandsValue.canClose,
+            canCycle: iPadTabCommandsValue.canCycle,
+            apiReferenceAvailable: !coverShown
+        )
     }
 
     /// Runs one of the app's commands from the page's palette (#1166), as the
@@ -2976,7 +2965,34 @@ struct ContentView: View {
         case "toggle-inspector": toggleInspector()
         case ZenMenu.zenID: toggleZen()
         case ZenMenu.toolbarID: toolbarShown.toggle()
-        default: break
+        case "app-commands":
+            // The page asks for a fresh list when its palette opens (#1167).
+            sendAppCommands()
+        default:
+            guard id.hasPrefix("menu:") else { break }
+            // After this WebKit callback returns, as on the Mac: Close Tab
+            // would otherwise close the web view whose callback is running.
+            DispatchQueue.main.async { runIPadMenuCommand(id) }
+        }
+    }
+
+    /// Runs an iPad menu command from the palette (#1167), as its menu item
+    /// does; `IPadMenuCommands.action` is nil for an id that isn't listed or
+    /// is disabled, which does nothing.
+    private func runIPadMenuCommand(_ id: String) {
+        guard let action = IPadMenuCommands.action(for: id, state: iPadMenuState) else { return }
+        let tabs = iPadTabCommandsValue
+        switch action {
+        case .newTab: tabs.newTab()
+        case .closeTab: tabs.closeTab()
+        case .nextTab: tabs.nextTab()
+        case .previousTab: tabs.previousTab()
+        case .togglePanel: togglePanel()
+        case .toggleFill: toggleIPadFill()
+        case .codeFontBigger: CodeFont.adjustSize(by: 1)
+        case .codeFontSmaller: CodeFont.adjustSize(by: -1)
+        case .codeFontActualSize: CodeFont.resetSize()
+        case .apiReference: openAPIReference()
         }
     }
 
@@ -3199,6 +3215,32 @@ struct ContentView: View {
             return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         }
         return currentPlace.isMachine ? (currentMachineName ?? "Machine") : MountedFolders.appFolderName
+    }
+
+    /// View › Fill Screen / Restore Layout, and the palette's row (#1167).
+    private func toggleIPadFill() {
+        if workspaceLayout.filled != nil {
+            workspaceLayout.restore()
+        } else {
+            workspaceLayout.toggleMainFill()
+        }
+    }
+
+    /// Help › API Reference, and the palette's row (#1167): on the iPad it
+    /// opens the scene's reference tab, on the iPhone the page as a screen.
+    private func openAPIReference() {
+        if isIPadTabbed {
+            // Settings closes first, as Settings › Help does, so
+            // the tab isn't selected under the sheet (#1160).
+            sheetState.pendingSettings = false
+            sheetState.dismissSettings()
+            iPadTabStore.openReference(page: nil, anchor: nil)
+            // A filling panel or inspector mustn't hide the tab
+            // Help just asked for (#1160).
+            workspaceLayout.noteContentOpened()
+        } else {
+            openReferenceOnPhone()
+        }
     }
 
     /// Shows or hides the iPad's bottom panel. Shown, it leaves a filled

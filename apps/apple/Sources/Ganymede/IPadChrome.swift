@@ -2032,8 +2032,8 @@ private struct IPadPanelButton: View {
     @FocusedValue(\.iPadPanel) private var panel
 
     var body: some View {
-        Button(panel?.shown == true ? "Hide Terminal Panel" : "Show Terminal Panel") { panel?.toggle() }
-            .keyboardShortcut("`", modifiers: [.control])
+        Button(ToolbarMenu.terminalPanelTitle(shown: panel?.shown == true)) { panel?.toggle() }
+            .keyboardShortcut(IPadMenuShortcut.terminalPanel)
             .disabled(panel == nil)
     }
 }
@@ -2093,7 +2093,7 @@ private struct IPadFillButton: View {
     @FocusedValue(\.iPadFill) private var fill
 
     var body: some View {
-        Button(fill?.filled == nil ? "Fill Screen" : "Restore Layout") {
+        Button(fill?.filled == nil ? IPadMenuTitle.fillScreen : IPadMenuTitle.restoreLayout) {
             fill?.toggle()
         }
         .disabled(fill == nil)
@@ -2115,11 +2115,11 @@ private struct IPadTabNavigationButtons: View {
     @FocusedValue(\.iPadTabCommands) private var tabs
 
     var body: some View {
-        Button("Select Previous Tab") { tabs?.previousTab() }
-            .keyboardShortcut(.tab, modifiers: [.control, .shift])
+        Button(IPadMenuTitle.previousTab) { tabs?.previousTab() }
+            .keyboardShortcut(IPadMenuShortcut.previousTab)
             .disabled(tabs?.canCycle != true)
-        Button("Select Next Tab") { tabs?.nextTab() }
-            .keyboardShortcut(.tab, modifiers: [.control])
+        Button(IPadMenuTitle.nextTab) { tabs?.nextTab() }
+            .keyboardShortcut(IPadMenuShortcut.nextTab)
             .disabled(tabs?.canCycle != true)
     }
 }
@@ -2166,8 +2166,8 @@ private struct IPadNewNotebook: View {
         .disabled(tabs == nil && page == nil)
 
         if let tabs {
-            Button("New Tab") { tabs.newTab() }
-                .keyboardShortcut("t")
+            Button(IPadMenuTitle.newTab) { tabs.newTab() }
+                .keyboardShortcut(IPadMenuShortcut.newTab)
         }
 
         // A DuckDB prompt in the page, for the notebook folder (#679).
@@ -2186,8 +2186,8 @@ private struct IPadNewNotebook: View {
 
         if let tabs {
             Divider()
-            Button("Close Tab") { tabs.closeTab() }
-                .keyboardShortcut("w")
+            Button(IPadMenuTitle.closeTab) { tabs.closeTab() }
+                .keyboardShortcut(IPadMenuShortcut.closeTab)
                 .disabled(!tabs.canClose)
         }
     }

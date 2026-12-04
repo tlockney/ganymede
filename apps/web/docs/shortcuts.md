@@ -51,9 +51,12 @@ with those keys. See [Zen mode](apps.md#zen-mode).
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release.
 
-In the Mac app the palette also lists the app's menu commands (New Tab,
-Open Folder…, Show Status Bar, Bigger Code Font and others) with their menu
-keys, dimmed when the menu item is, and runs the menu item.
+In the Mac and iPad apps the palette also lists the app's menu commands
+(New Tab, Bigger Code Font and others) with their menu keys, dimmed when the
+menu item is, and runs the menu item. The Mac lists most of its menus; the
+iPad lists a subset (the tab, terminal panel, fill, code font and API
+Reference commands), as the [iPad
+chapter](apps.md#ipad-and-iphone) describes.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

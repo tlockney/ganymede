@@ -1288,6 +1288,16 @@ keys are kept in the keychain too.
   > tabs, and tab shortcuts) are available only from a build of `main`
   > (HEAD), not in the latest release.
 
+- On the iPad, the Command Palette also lists the iPad menu's commands that
+  it doesn't list itself, such as New Tab, Close Tab, Select Next Tab,
+  Show or Hide Terminal Panel, Fill Screen, Bigger Code Font and API
+  Reference, each with its menu key, if it has one. A row says what its menu item says
+  now, is dimmed when the item is, and does what the item does.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
 - Text files open as sibling tabs alongside notebooks (showing **Save** in
   the toolbar and prompting to save if closed with unsaved edits).
 - Terminals open in a bottom panel under the notebook, as tabs: drag its
