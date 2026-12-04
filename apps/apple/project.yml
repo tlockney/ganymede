@@ -749,6 +749,8 @@ targets:
       - path: Sources/Ganymede/DocumentWindow.swift
       - path: Sources/Ganymede/PageState.swift
       - path: Sources/Ganymede/PageModel.swift
+      # The app's own commands in the page's palette (#1166).
+      - path: Sources/Ganymede/AppCommands.swift
       - path: Sources/Ganymede/SwitchSaveGuard.swift
       - path: Sources/Ganymede/RecentHosts.swift
       - path: Sources/Ganymede/KernelSpecs.swift
@@ -912,6 +914,8 @@ targets:
       - path: Sources/Ganymede/DocumentWindow.swift
       - path: Sources/Ganymede/PageState.swift
       - path: Sources/Ganymede/PageModel.swift
+      # The app's own commands in the page's palette (#1166).
+      - path: Sources/Ganymede/AppCommands.swift
       - path: Sources/Ganymede/SwitchSaveGuard.swift
       - path: Sources/Ganymede/RecentHosts.swift
       - path: Sources/Ganymede/KernelSpecs.swift

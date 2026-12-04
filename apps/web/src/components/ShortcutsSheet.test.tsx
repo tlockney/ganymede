@@ -26,6 +26,23 @@ describe('ShortcutsSheet', () => {
     expect(row.querySelectorAll('kbd')).toHaveLength(2);
     expect(row.querySelectorAll('kbd')[1]).toHaveTextContent('K');
     expect(screen.getByText('Delete cells').nextSibling).toHaveTextContent('D D');
+    expect(
+      (screen.getByText('Toggle Sidebar').nextSibling as HTMLElement).querySelector('kbd'),
+    ).toHaveTextContent(/^(⌃⌥S|Ctrl\+Alt\+S)$/);
+  });
+
+  it('leaves the browser’s sidebar and inspector rows out in the apps (#1166)', () => {
+    // The URL Settings › Shortcuts loads: `view=shortcuts`, `chrome=native`.
+    history.replaceState(null, '', '/?view=shortcuts&chrome=native');
+    try {
+      render(<ShortcutsSheet embedded onClose={vi.fn()} />);
+      expect(screen.queryByText('Toggle Sidebar')).not.toBeInTheDocument();
+      expect(screen.queryByText('Toggle Inspector')).not.toBeInTheDocument();
+      // The rest of the App group stays.
+      expect(screen.getByText('Command palette')).toBeInTheDocument();
+    } finally {
+      history.replaceState(null, '', '/');
+    }
   });
 
   it('fills the page with no title or Done when embedded in the app’s Settings (#332)', () => {

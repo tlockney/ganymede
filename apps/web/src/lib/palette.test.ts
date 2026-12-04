@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { type PaletteContext, filterEntries, paletteEntries } from './palette';
-import { resetKeys, setKeys } from './shortcuts';
+import { formatKeys, keysFor, resetKeys, setKeys } from './shortcuts';
 
 const CONTEXT: PaletteContext = {
   path: 'moons/Io.ipynb',
@@ -72,6 +72,59 @@ describe('paletteEntries', () => {
     });
     expect(find('Show or Hide Agent')!.disabled).toBeFalsy();
     expect(find('Show or Hide Agent', { ...CONTEXT, path: undefined })?.disabled).toBe(true);
+  });
+
+  it('offers the page’s sidebar and inspector with the state in their labels (#1166)', () => {
+    const firstKeys = (id: string) => formatKeys(keysFor(id)[0]!);
+    expect(find('Show Sidebar')).toMatchObject({
+      id: 'toggle-sidebar',
+      group: 'View',
+      keys: firstKeys('toggle-sidebar'),
+    });
+    expect(find('Show Inspector')).toMatchObject({
+      id: 'toggle-inspector',
+      group: 'View',
+      keys: firstKeys('toggle-inspector'),
+    });
+    expect(find('Hide Sidebar', { ...CONTEXT, sidebarOpen: true })?.id).toBe('toggle-sidebar');
+    expect(find('Hide Inspector', { ...CONTEXT, inspectorOpen: true })?.id).toBe(
+      'toggle-inspector',
+    );
+    expect(find('Show Sidebar')!.disabled).toBeFalsy();
+  });
+
+  it('lists the app’s own commands in place of the page’s, as app: entries (#1166)', () => {
+    const appCommands = [
+      {
+        id: 'toggle-sidebar',
+        label: 'Hide Sidebar',
+        group: 'View',
+        keys: '⌃⌘S',
+        enabled: true,
+      },
+      {
+        id: 'toggle-inspector',
+        label: 'Show Inspector',
+        group: 'View',
+        keys: '⌃⌘0',
+        enabled: false,
+      },
+    ];
+    // A Mac or iPad: it draws its own sidebar and inspector, and its own commands.
+    const native = { ...CONTEXT, native: true, appCommandsAvailable: true, appCommands };
+    const entries = paletteEntries(native);
+    expect(entries.find(e => e.id === 'app:toggle-sidebar')).toMatchObject({
+      label: 'Hide Sidebar',
+      group: 'View',
+      keys: '⌃⌘S',
+    });
+    expect(entries.find(e => e.id === 'app:toggle-inspector')).toMatchObject({
+      disabled: true,
+    });
+    // The page's own would toggle what the app doesn't draw.
+    expect(entries.map(e => e.id)).not.toContain('toggle-sidebar');
+    expect(entries.map(e => e.id)).not.toContain('toggle-inspector');
+    expect(entries.find(e => e.id === 'app:toggle-inspector')!.disabled).toBe(true);
   });
 
   it('offers go to definition and rename symbol as page commands, the second asking for the name (#676)', () => {

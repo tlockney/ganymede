@@ -18,6 +18,9 @@ struct WebView: NSViewRepresentable {
     var onOpenFile: ((String) -> Void)? = nil
     /// Toggles the native inspector on the requested tab (#249).
     var onInspector: ((InspectorTab) -> Void)? = nil
+    /// Runs one of the app's own commands, by id, from the page's palette
+    /// (#1166).
+    var onAppCommand: ((String) -> Void)? = nil
     /// Where the window's notebooks live (#701): a machine's window gets
     /// none of the app's native handlers.
     var place: Place = .thisDevice
@@ -64,6 +67,7 @@ struct WebView: NSViewRepresentable {
         context.coordinator.onOpenTab = onOpenTab
         context.coordinator.onOpenFile = onOpenFile
         context.coordinator.onInspector = onInspector
+        context.coordinator.onAppCommand = onAppCommand
         context.coordinator.onLoad = onLoad
         context.coordinator.load(url, in: view)
     }
@@ -107,6 +111,7 @@ final class PageWebViewStore: PageWebViewRetiring {
         coordinator.onOpenTab = nil
         coordinator.onOpenFile = nil
         coordinator.onInspector = nil
+        coordinator.onAppCommand = nil
         coordinator.onLoad = nil
         webView.stopLoading()
         webView.removeFromSuperview()
@@ -123,6 +128,9 @@ struct WebView: UIViewRepresentable {
     var onOpenTab: ((TabRequest) -> Void)? = nil
     /// Toggles the iPad's native inspector on the requested tab (#276).
     var onInspector: ((InspectorTab) -> Void)? = nil
+    /// Runs one of the app's own commands, by id, from the page's palette
+    /// (#1166).
+    var onAppCommand: ((String) -> Void)? = nil
     /// Called when the WebContent process terminates; returning true means the
     /// caller handled it (e.g., hibernated a background iPad tab) and skips
     /// automatic reload.
@@ -186,6 +194,7 @@ struct WebView: UIViewRepresentable {
                 coordinator.onOpenFile = nil
                 coordinator.onOpenTab = nil
                 coordinator.onInspector = nil
+                coordinator.onAppCommand = nil
                 coordinator.onProcessTerminated = nil
                 coordinator.reloadURL = nil
             }
@@ -197,6 +206,7 @@ struct WebView: UIViewRepresentable {
         if coordinator.park == nil {
             coordinator.page = nil
             coordinator.onInspector = nil
+            coordinator.onAppCommand = nil
             coordinator.onOpenTab = nil
             coordinator.onProcessTerminated = nil
             coordinator.reloadURL = nil
@@ -215,6 +225,7 @@ struct WebView: UIViewRepresentable {
         context.coordinator.onOpenFile = onOpenFile
         context.coordinator.onOpenTab = onOpenTab
         context.coordinator.onInspector = onInspector
+        context.coordinator.onAppCommand = onAppCommand
         context.coordinator.onProcessTerminated = onProcessTerminated
         context.coordinator.reloadURL = reloadURL
         context.coordinator.load(url, in: view)
@@ -256,6 +267,7 @@ final class IPadPageWebViewStore: IPadWebViewRetiring {
         coordinator.onOpenFile = nil
         coordinator.onOpenTab = nil
         coordinator.onInspector = nil
+        coordinator.onAppCommand = nil
         coordinator.onProcessTerminated = nil
         coordinator.reloadURL = nil
         coordinator.detach()
@@ -271,6 +283,7 @@ final class IPadPageWebViewStore: IPadWebViewRetiring {
             coordinator.onOpenFile = nil
             coordinator.onOpenTab = nil
             coordinator.onInspector = nil
+            coordinator.onAppCommand = nil
             coordinator.onProcessTerminated = nil
             coordinator.reloadURL = nil
             coordinator.detach()
@@ -450,6 +463,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     var onOpenFile: ((String) -> Void)?
     /// The page's `inspector` message (#249, #276): toggles the native inspector.
     var onInspector: ((InspectorTab) -> Void)?
+    /// The page's `appCommand` message (#1166): runs one of the app's own
+    /// commands, by id, from the page's palette.
+    var onAppCommand: ((String) -> Void)?
     /// The page's `openTab` message (#729, #1082). Set by Mac windows and
     /// iPad tabs (`!isPhone && drawsNativeChrome`), which register the handler.
     var onOpenTab: ((TabRequest) -> Void)?
@@ -665,10 +681,14 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // native inspector on Mac and iPad (#123, #249, #276); iPhone has no
         // native inspector so it keeps the page's own inspector panel.
         #if os(macOS)
-        if names.contains("state") { handlers.add(InspectorHandler(self), name: "inspector") }
+        if names.contains("state") {
+            handlers.add(InspectorHandler(self), name: "inspector")
+            handlers.add(AppCommandHandler(self), name: "appCommand")
+        }
         #else
         if !isPhone, drawsNativeChrome, names.contains("state") {
             handlers.add(InspectorHandler(self), name: "inspector")
+            handlers.add(AppCommandHandler(self), name: "appCommand")
         }
         #endif
         #if os(macOS)
@@ -1294,6 +1314,33 @@ private final class InspectorHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         coordinator?.received(inspector: message)
+    }
+}
+
+extension WebViewCoordinator {
+    /// The page's `appCommand` message (#1166): one of the app's own commands,
+    /// by id, from the page's palette. Only the page itself may send it, not
+    /// an output frame.
+    func received(appCommand message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame,
+              let body = message.body as? [String: Any],
+              let id = body["id"] as? String, !id.isEmpty
+        else { return }
+        onAppCommand?(id)
+    }
+}
+
+/// The `appCommand` handler; weak, since the content controller keeps its
+/// handlers.
+private final class AppCommandHandler: NSObject, WKScriptMessageHandler {
+    weak var coordinator: WebViewCoordinator?
+
+    init(_ coordinator: WebViewCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        coordinator?.received(appCommand: message)
     }
 }
 

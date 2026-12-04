@@ -29,6 +29,19 @@ for a private window, so there use the menu item or rebind the
 palette in the Shortcuts sheet. In the Mac app the menu's `⇧⌘P` stays as
 it is when you rebind it.
 
+Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector, open
+and close the sidebar and the inspector, labelled by whatever they would do
+next. In a browser they are the page's own panels, on `Ctrl+Alt+S` and
+`Ctrl+Alt+0` (`⌃⌥S` and `⌃⌥0` in a Mac browser), and they work while you
+edit a cell too. In the Mac and iPad apps the sidebar and inspector are the
+apps' own, so the palette lists the app's View commands in their place:
+`⌃⌘S` and `⌥⌘0`, as the app's menus write them. The iPhone keeps the page's
+inspector, so its palette keeps Show Inspector and Hide Inspector.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The latest release's palette lists neither.
+
 ## On a touch screen
 
 While you edit a cell with the on-screen keyboard (an iPhone, or an iPad
@@ -111,9 +124,19 @@ origin across launches, so changes there last.
 
 ### App
 
-| Action          | Mac   | Windows, Linux |
-| --------------- | ----- | -------------- |
-| Save            | `⌘S`  | `Ctrl+S`       |
-| Command palette | `⌘⇧P` | `Ctrl+Shift+P` |
+| Action           | Mac   | Windows, Linux |
+| ---------------- | ----- | -------------- |
+| Save             | `⌘S`  | `Ctrl+S`       |
+| Command palette  | `⌘⇧P` | `Ctrl+Shift+P` |
+| Toggle Sidebar   | `⌃⌥S` | `Ctrl+Alt+S`   |
+| Toggle Inspector | `⌃⌥0` | `Ctrl+Alt+0`   |
 
 <!-- shortcuts:end -->
+
+The two Toggle rows are a browser's: the Mac and iPad apps draw their own
+sidebar and inspector, and the palette lists the apps' commands instead.
+
+> [!NOTE]
+> **Unreleased.** The two Toggle rows are available only from a build of
+> `main` (HEAD), not in the latest release. In the apps the sheets leave
+> them out.

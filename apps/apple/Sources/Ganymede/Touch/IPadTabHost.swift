@@ -14,6 +14,7 @@ struct IPadTabHost: View {
     let onOpenFile: (String, Place) -> Void
     let onOpenTabRequest: (TabRequest, Place) -> Void
     let onInspector: (InspectorTab) -> Void
+    var onAppCommand: (String) -> Void = { _ in }
 
     var body: some View {
         ZStack {
@@ -38,6 +39,7 @@ struct IPadTabHost: View {
                 let openFile = onOpenFile
                 let openTabRequest = onOpenTabRequest
                 let inspectorAction = onInspector
+                let appCommand = onAppCommand
                 IPadPageTabContentView(
                     tab: tab,
                     isSelected: isSelected,
@@ -52,6 +54,10 @@ struct IPadTabHost: View {
                     onInspector: { [weak tabStore] inspectorTab in
                         guard tabStore?.selectedID == sessionID else { return }
                         inspectorAction(inspectorTab)
+                    },
+                    onAppCommand: { [weak tabStore] id in
+                        guard tabStore?.selectedID == sessionID else { return }
+                        appCommand(id)
                     },
                     onBackgroundProcessTerminated: { [weak tabStore, weak tab] in
                         guard let tabStore, let tab else { return false }
@@ -77,6 +83,7 @@ private struct IPadPageTabContentView: View {
     let onOpenFile: (String) -> Void
     let onOpenTabRequest: (TabRequest) -> Void
     let onInspector: (InspectorTab) -> Void
+    let onAppCommand: (String) -> Void
     let onBackgroundProcessTerminated: () -> Bool
 
     @Environment(AppModel.self) private var model
@@ -145,6 +152,7 @@ private struct IPadPageTabContentView: View {
                     onOpenFile: onOpenFile,
                     onOpenTab: onOpenTabRequest,
                     onInspector: onInspector,
+                    onAppCommand: onAppCommand,
                     onProcessTerminated: onBackgroundProcessTerminated,
                     reloadURL: { [weak tab, weak model] in
                         guard let tab, let model else { return nil }

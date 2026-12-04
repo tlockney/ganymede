@@ -17,6 +17,12 @@ export type Shortcut = {
   label: string;
   group: ShortcutGroup;
   keys: readonly (readonly string[])[];
+  /**
+   * Bound and listed only in a browser (#1166): the apps draw their own
+   * sidebar, on the app's own keys, so the page's would be a second
+   * toggle of the wrong one.
+   */
+  browserOnly?: true;
 };
 
 export const SHORTCUTS: readonly Shortcut[] = [
@@ -116,6 +122,20 @@ export const SHORTCUTS: readonly Shortcut[] = [
     label: 'Command palette',
     group: 'App',
     keys: [['Accel Shift P']],
+  },
+  {
+    id: 'toggle-sidebar',
+    label: 'Toggle Sidebar',
+    group: 'App',
+    keys: [['Ctrl Alt S']],
+    browserOnly: true,
+  },
+  {
+    id: 'toggle-inspector',
+    label: 'Toggle Inspector',
+    group: 'App',
+    keys: [['Ctrl Alt 0']],
+    browserOnly: true,
   },
 ];
 
@@ -313,4 +333,23 @@ export function matches(event: KeyboardEvent, id: string): boolean {
   return keysFor(id).some(
     keys => keys.length === 1 && CommandRegistry.normalizeKeystroke(keys[0]!) === pressed,
   );
+}
+
+/**
+ * Whether a keydown is AltGr typing a character instead of a Ctrl+Alt
+ * binding of the shortcut `id` (#1166). Windows reports AltGr as Ctrl+Alt,
+ * so AltGr+0 would look like the inspector's default binding and AltGr+S
+ * the sidebar's, swallowing `}` on a German layout, `@` on a French one
+ * and `ś` on a Polish one. The binding's own key comes from the shortcut's
+ * current bindings, so a rebound key still works.
+ */
+export function isAltGrText(event: KeyboardEvent, id: string): boolean {
+  if (event.getModifierState?.('AltGraph')) return true;
+  // Off a Mac, a Ctrl+Alt keydown whose character isn't the binding's own
+  // is the layout's AltGr; a Mac's ⌃⌥ types nothing, so it never is.
+  if (IS_MAC || !event.ctrlKey || !event.altKey || event.key.length !== 1) return false;
+  const own = keysFor(id)
+    .filter(keys => keys.length === 1)
+    .map(keys => keys[0]!.trim().split(/\s+/).pop()!.toLowerCase());
+  return !own.includes(event.key.toLowerCase());
 }

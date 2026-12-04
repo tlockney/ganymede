@@ -365,8 +365,14 @@ Settings > Remotes.
 
 ### Inspector
 
+> [!NOTE]
+> **Unreleased.** The palette's Show Inspector / Hide Inspector (and Show
+> Sidebar / Hide Sidebar) entries are available only from a build of
+> `main` (HEAD), not in the latest release.
+
 The inspector on the window's right, shown with View > Show Inspector
-(⌥⌘0) or the toolbar button, shows **Variables**: what the open notebook's
+(⌥⌘0), the toolbar button or Command Palette's **Show Inspector** /
+**Hide Inspector**, shows **Variables**: what the open notebook's
 cells defined (compact single-line rows with syntax-tinted values, count
 badges, inline 50-item paging, context-menu copy actions, Focus drill-in
 breadcrumbs, filter and sort controls with a sticky `ƒ` functions toggle
@@ -1251,12 +1257,14 @@ keys are kept in the keychain too.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
+> the latest release. That includes the palette's Show Inspector / Hide
+> Inspector entries.
 
 The iPad inspector, toggled from the trailing toolbar button, View ›
-Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show or Hide
-Variables** / **Show or Hide Agent** (which toggle the native inspector
-on their tabs instead of opening a separate web panel), has two tabs:
+Show/Hide Inspector (`⌥⌘0`), or Command Palette's **Show Inspector** /
+**Hide Inspector**, **Show or Hide Variables** or **Show or Hide Agent** (the
+last two toggle the native inspector on their tabs instead of opening a
+separate web panel), has two tabs:
 **Variables** (compact single-line rows with syntax-tinted values, count
 badges, inline 50-item paging, Focus drill-in breadcrumbs, filter/sort
 controls with a sticky `ƒ` functions toggle (off by default), pinned

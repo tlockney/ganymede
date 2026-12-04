@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CommandRegistry } from '@lumino/commands';
+import { nativeChrome } from '../lib/native';
 import {
   GROUPS,
   GROUP_NOTES,
@@ -136,13 +137,16 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
     );
   };
 
+  // The apps draw their own sidebar and inspector (#1166), so the page's
+  // browser-only rows would name keys that do something else there.
+  const native = nativeChrome();
   const list = (
     <div className="shortcuts-list">
       {GROUPS.map(group => (
         <section key={group}>
           <h3>{group}</h3>
           {GROUP_NOTES[group] && <p className="shortcut-group-note">{GROUP_NOTES[group]}</p>}
-          <dl>{SHORTCUTS.filter(s => s.group === group).map(row)}</dl>
+          <dl>{SHORTCUTS.filter(s => s.group === group && !(s.browserOnly && native)).map(row)}</dl>
         </section>
       ))}
     </div>

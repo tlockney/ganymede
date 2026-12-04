@@ -5,7 +5,9 @@ import WebKit
 /// page keeps them (`shortcuts.ts`, in its local storage), so this is the
 /// page's own list, loaded alone (`view=shortcuts`) from the app's server:
 /// the same origin as the notebook windows, whose pages take a change as
-/// it is made.
+/// it is made. It loads with `chrome=native` too, though the page draws no
+/// chrome there: the list leaves out the rows that are a browser's only
+/// (#1166), as the apps' own sidebar and inspector have their own keys.
 struct ShortcutsPane: View {
     let server: URL
 
@@ -13,11 +15,15 @@ struct ShortcutsPane: View {
         ShortcutsWebView(url: Self.url(server: server))
     }
 
-    /// The server's page with `view=shortcuts` beside its own query.
+    /// The server's page with `view=shortcuts` and `chrome=native` beside
+    /// its own query.
     static func url(server: URL) -> URL {
         guard var parts = URLComponents(url: server, resolvingAgainstBaseURL: false) else { return server }
-        parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "view" }
-            + [URLQueryItem(name: "view", value: "shortcuts")]
+        parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "view" && $0.name != "chrome" }
+            + [
+                URLQueryItem(name: "view", value: "shortcuts"),
+                URLQueryItem(name: "chrome", value: "native"),
+            ]
         return parts.url ?? server
     }
 }

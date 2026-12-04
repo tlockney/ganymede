@@ -104,6 +104,11 @@ export type NativeHooks = {
  * drills into a collection (or returns to Globals with `[]`): its `path`
  * as JSON (#1085).
  * `toggle-agent` shows or hides the browser Agent panel (#123).
+ * `app-commands` takes a JSON array of the app's own commands (`AppCommand`)
+ * for the command palette (#1166); `toggle-sidebar` and `toggle-inspector`
+ * show or hide the page's own sidebar and inspector. The page's sidebar is
+ * a browser's, since the apps draw theirs; its inspector is a browser's and
+ * the iPhone's, which has no app command handler (`canRunAppCommands`).
  * `agent-open` takes `on` or `off`: whether the app's inspector shows the
  * Agent tab, so the page posts `AgentSnapshot` updates to the `agent`
  * handler (#123, #249). `agent-send` takes a prompt string, `agent-stop`
@@ -169,6 +174,9 @@ export const PAGE_COMMANDS = {
   'pin-variable': 'arg',
   'unpin-variable': 'arg',
   'expand-variable': 'arg',
+  'app-commands': 'arg',
+  'toggle-sidebar': '',
+  'toggle-inspector': '',
   'agent-open': 'arg',
   'agent-send': 'arg',
   'agent-stop': '',
@@ -220,6 +228,50 @@ export function fileMove(arg: string | undefined): { from: string; to: string | 
     if (typeof from !== 'string' || !from) return null;
     if (to !== null && (typeof to !== 'string' || !to)) return null;
     return { from, to };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A command the app's menus own, listed in the palette (#1166). The app
+ * sends a JSON array of them with its `app-commands` command, and the page
+ * runs one by its `id` through the `appCommand` handler.
+ */
+export type AppCommand = {
+  /** e.g. 'toggle-sidebar', 'toggle-inspector'. */
+  id: string;
+  /** Its current label: 'Hide Sidebar' or 'Show Sidebar'. */
+  label: string;
+  /** The palette group: 'View'. */
+  group: string;
+  /** The menu's key as the app writes it: '⌃⌘S'; '' for none. */
+  keys: string;
+  enabled: boolean;
+};
+
+/**
+ * The `app-commands` command's argument (#1166): the app's commands for the
+ * palette, or null when it isn't an array. Items missing a field, or with one
+ * of the wrong type, are dropped; the rest are kept.
+ */
+export function appCommands(arg: string | undefined): AppCommand[] | null {
+  if (!arg) return null;
+  try {
+    const value: unknown = JSON.parse(arg);
+    if (!Array.isArray(value)) return null;
+    const commands: AppCommand[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== 'object') continue;
+      const { id, label, group, keys, enabled } = item as Record<string, unknown>;
+      if (typeof id !== 'string' || !id) continue;
+      if (typeof label !== 'string' || !label) continue;
+      if (typeof group !== 'string') continue;
+      if (typeof keys !== 'string') continue;
+      if (typeof enabled !== 'boolean') continue;
+      commands.push({ id, label, group, keys, enabled });
+    }
+    return commands;
   } catch {
     return null;
   }
@@ -883,6 +935,29 @@ export function postState(state: PageState): void {
 }
 
 /**
+ * Asks the app to run one of its own commands (#1166), the palette's
+ * `app:<id>` entries: false in a browser, which has no `appCommand` handler
+ * and runs the page's own commands instead.
+ */
+export function runAppCommand(id: string): boolean {
+  const h = handler('appCommand');
+  if (!h) return false;
+  h.postMessage({ id });
+  return true;
+}
+
+/**
+ * Whether the app runs its own commands through an `appCommand` handler
+ * (#1166): the Mac and iPad apps do, and list the View commands they own in
+ * the palette in place of the page's. The iPhone registers none (it has no
+ * sidebar column to toggle and keeps the page's inspector), so there the
+ * page's own `toggle-inspector` stays.
+ */
+export function canRunAppCommands(): boolean {
+  return !!handler('appCommand');
+}
+
+/**
  * Posts the built-in agent's state snapshot to the app's dedicated `agent`
  * handler so large transcripts stay out of `PageState` (#123, #249).
  */
@@ -910,6 +985,7 @@ const APP_HANDLERS = [
   'document',
   'settings',
   'inspector',
+  'appCommand',
   'openFile',
   'openTab',
   'agent',

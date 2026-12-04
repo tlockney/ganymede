@@ -4,6 +4,7 @@ import {
   agentApprovalArg,
   agentEditArg,
   agentModeArg,
+  appCommands,
   canOpenFiles,
   canOpenTabs,
   exposeHooks,
@@ -19,6 +20,7 @@ import {
   PAGE_COMMANDS,
   postState,
   runningSessions,
+  runAppCommand,
   searchRequest,
   showAppSettings,
   showNativeInspector,
@@ -159,6 +161,51 @@ describe('native', () => {
   it('runs find-in-notebook with a query, and clears it with none (#879)', () => {
     expect(PAGE_COMMANDS['find-in-notebook']).toBe('arg');
     expect(PAGE_COMMANDS['review-recovery']).toBe('');
+  });
+
+  it('takes the app’s commands as an argument, and the toggles without one (#1166)', () => {
+    expect(PAGE_COMMANDS['app-commands']).toBe('arg');
+    expect(PAGE_COMMANDS['toggle-sidebar']).toBe('');
+    expect(PAGE_COMMANDS['toggle-inspector']).toBe('');
+  });
+
+  it('reads the app’s commands, dropping the malformed ones (#1166)', () => {
+    expect(appCommands(undefined)).toBeNull();
+    expect(appCommands('')).toBeNull();
+    expect(appCommands('{')).toBeNull();
+    expect(appCommands('{"id":"toggle-sidebar"}')).toBeNull();
+    expect(appCommands('[]')).toEqual([]);
+    const command = {
+      id: 'toggle-sidebar',
+      label: 'Hide Sidebar',
+      group: 'View',
+      keys: '⌃⌘S',
+      enabled: true,
+    };
+    expect(appCommands(JSON.stringify([command]))).toEqual([command]);
+    expect(
+      appCommands(
+        JSON.stringify([
+          command,
+          { ...command, id: 7 },
+          { ...command, label: '' },
+          { ...command, group: undefined },
+          { ...command, keys: 7 },
+          { ...command, enabled: 'yes' },
+          { ...command, enabled: undefined },
+          null,
+          'toggle-inspector',
+        ]),
+      ),
+    ).toEqual([command]);
+  });
+
+  it('runs an app command through the appCommand handler, and says when there is none (#1166)', () => {
+    expect(runAppCommand('toggle-sidebar')).toBe(false);
+    const postMessage = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage } } });
+    expect(runAppCommand('toggle-inspector')).toBe(true);
+    expect(postMessage).toHaveBeenCalledWith({ id: 'toggle-inspector' });
   });
 
   it('lists running sessions by display name, with the kernel’s state', () => {

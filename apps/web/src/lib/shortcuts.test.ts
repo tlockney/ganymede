@@ -5,6 +5,7 @@ import {
   SHORTCUTS,
   bindShortcuts,
   formatKeys,
+  isAltGrText,
   isCustomized,
   keysFor,
   matches,
@@ -119,6 +120,112 @@ describe('customized shortcuts', () => {
     expect(keys()).toEqual(['N@.a', 'N@.b', 'Ctrl N@.a', 'Ctrl N@.b']);
     bindings.dispose();
     expect(keys()).toEqual([]);
+  });
+});
+
+describe('AltGr (#1166)', () => {
+  it('leaves an AltGraph keystroke to the cell', () => {
+    const s = new KeyboardEvent('keydown', {
+      key: 's',
+      code: 'KeyS',
+      keyCode: 83,
+      ctrlKey: true,
+      altKey: true,
+      modifierAltGraph: true,
+    });
+    expect(isAltGrText(s, 'toggle-sidebar')).toBe(true);
+    const zero = new KeyboardEvent('keydown', {
+      key: '0',
+      code: 'Digit0',
+      keyCode: 48,
+      ctrlKey: true,
+      altKey: true,
+      modifierAltGraph: true,
+    });
+    expect(isAltGrText(zero, 'toggle-inspector')).toBe(true);
+  });
+
+  it('off a Mac, takes another character for the layout’s AltGr', () => {
+    const brace = new KeyboardEvent('keydown', {
+      key: '}',
+      code: 'Digit0',
+      keyCode: 48,
+      ctrlKey: true,
+      altKey: true,
+    });
+    expect(isAltGrText(brace, 'toggle-inspector')).toBe(true);
+    const acute = new KeyboardEvent('keydown', {
+      key: 'ś',
+      code: 'KeyS',
+      keyCode: 83,
+      ctrlKey: true,
+      altKey: true,
+    });
+    expect(isAltGrText(acute, 'toggle-sidebar')).toBe(true);
+  });
+
+  it('takes the bound key’s own character, in either case', () => {
+    const ctrlAlt = { ctrlKey: true, altKey: true };
+    expect(
+      isAltGrText(key({ key: 's', code: 'KeyS', keyCode: 83, ...ctrlAlt }), 'toggle-sidebar'),
+    ).toBe(false);
+    expect(
+      isAltGrText(key({ key: 'S', code: 'KeyS', keyCode: 83, ...ctrlAlt }), 'toggle-sidebar'),
+    ).toBe(false);
+    expect(
+      isAltGrText(key({ key: '0', code: 'Digit0', keyCode: 48, ...ctrlAlt }), 'toggle-inspector'),
+    ).toBe(false);
+  });
+
+  it('takes a rebound key’s own character (#1166)', () => {
+    setKeys('toggle-sidebar', [['Ctrl Alt B']]);
+    try {
+      const ctrlAlt = { ctrlKey: true, altKey: true };
+      const b = key({ key: 'b', code: 'KeyB', keyCode: 66, ...ctrlAlt });
+      expect(matches(b, 'toggle-sidebar')).toBe(true);
+      expect(isAltGrText(b, 'toggle-sidebar')).toBe(false);
+      // The old key's character is now the layout's.
+      expect(
+        isAltGrText(key({ key: 'ś', code: 'KeyS', keyCode: 83, ...ctrlAlt }), 'toggle-sidebar'),
+      ).toBe(true);
+    } finally {
+      resetKeys('toggle-sidebar');
+    }
+  });
+
+  it('leaves a rebinding without Ctrl+Alt alone', () => {
+    setKeys('toggle-sidebar', [['Ctrl Shift E']]);
+    try {
+      const e = key({ key: 'E', code: 'KeyE', keyCode: 69, ctrlKey: true, shiftKey: true });
+      expect(matches(e, 'toggle-sidebar')).toBe(true);
+      expect(isAltGrText(e, 'toggle-sidebar')).toBe(false);
+    } finally {
+      resetKeys('toggle-sidebar');
+    }
+  });
+
+  it('on a Mac, keeps the binding whatever the key says: ⌃⌥ types nothing', async () => {
+    const { Platform } = await import('@lumino/domutils');
+    const wasMac = Platform.IS_MAC;
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    Reflect.set(Platform, 'IS_MAC', true);
+    vi.resetModules();
+    try {
+      const macShortcuts = await import('./shortcuts');
+      expect(macShortcuts.IS_MAC).toBe(true);
+      const brace = new KeyboardEvent('keydown', {
+        key: '}',
+        code: 'Digit0',
+        keyCode: 48,
+        ctrlKey: true,
+        altKey: true,
+      });
+      expect(macShortcuts.isAltGrText(brace, 'toggle-inspector')).toBe(false);
+    } finally {
+      Reflect.set(Platform, 'IS_MAC', wasMac);
+      vi.restoreAllMocks();
+      vi.resetModules();
+    }
   });
 });
 
