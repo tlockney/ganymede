@@ -32,8 +32,8 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         // A sidebar shortcut still reaches the sidebar while the reference
         // pane stands in for its list (#1160): ⌘4 switches it to Find at
         // once, rather than waiting to replay and overriding a later tap.
-        app.typeKey("4", modifierFlags: .command)
-        waitFor(element("find-field"), timeout: 15)
+        // Typed again if the first press is lost (#1218).
+        XCTAssertTrue(typeShortcut("4", modifierFlags: .command) { self.element("find-field").exists })
         XCTAssertFalse(element("reference-pages").exists, "the index gave way to Find")
 
         // Back to the index for a pick.

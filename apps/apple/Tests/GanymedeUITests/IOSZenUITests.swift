@@ -17,15 +17,12 @@ final class IOSZenUITests: GanymedeUITestCase {
         waitFor(sidebar, timeout: 10)
         waitFor(toolbarItem, timeout: 10)
 
-        // Give the scene a native first responder before typing, as the
-        // reference tab test does before ⌘4: right after the notebook opens
-        // no key command reaches the scene (#1217).
-        sidebar.tap()
-
         // A hidden split-view column stays in the tree, off screen, so
         // "hidden" means not hittable, as the rotation test checks (#208).
-        app.typeKey("z", modifierFlags: [.control, .command])
-        XCTAssertTrue(waitUntil(timeout: 10) { !sidebar.exists || !sidebar.isHittable })
+        // `typeShortcut` types it again if the first press is lost (#1218).
+        XCTAssertTrue(typeShortcut("z", modifierFlags: [.control, .command]) {
+            !sidebar.exists || !sidebar.isHittable
+        })
         XCTAssertTrue(waitUntil(timeout: 10) { !toolbarItem.exists || !toolbarItem.isHittable })
 
         // Rotating to portrait and back in Zen mode leaves the sidebar hidden.
@@ -37,6 +34,7 @@ final class IOSZenUITests: GanymedeUITestCase {
         XCTAssertFalse(sidebar.exists && sidebar.isHittable, "widening in Zen mode keeps the sidebar hidden")
         XCTAssertFalse(toolbarItem.exists && toolbarItem.isHittable)
 
+        // Keys are registered by now, so later presses must work first time.
         app.typeKey("z", modifierFlags: [.control, .command])
         XCTAssertTrue(waitUntil(timeout: 10) { sidebar.isHittable })
         XCTAssertTrue(waitUntil(timeout: 10) { toolbarItem.isHittable })
@@ -57,11 +55,9 @@ final class IOSZenUITests: GanymedeUITestCase {
         waitFor(sidebar, timeout: 10)
         waitFor(toolbarItem, timeout: 10)
 
-        // As above: a native first responder before the key.
-        sidebar.tap()
-
-        app.typeKey("t", modifierFlags: [.command, .option])
-        XCTAssertTrue(waitUntil(timeout: 10) { !toolbarItem.exists || !toolbarItem.isHittable })
+        XCTAssertTrue(typeShortcut("t", modifierFlags: [.command, .option]) {
+            !toolbarItem.exists || !toolbarItem.isHittable
+        })
         XCTAssertTrue(sidebar.isHittable, "only the toolbar goes")
 
         app.typeKey("t", modifierFlags: [.command, .option])
