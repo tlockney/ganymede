@@ -220,6 +220,11 @@ struct WebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        // Where a parked page returns to when the notebook screen comes back
+        // from under a reference (#1185).
+        if let superview = view.superview, superview !== store?.parking {
+            store?.hostContainer = superview
+        }
         context.coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
         context.coordinator.page = page
         context.coordinator.onOpenFile = onOpenFile
@@ -345,6 +350,9 @@ final class WebViewStore {
         view.isUserInteractionEnabled = false
         return view
     }()
+    /// The view SwiftUI gave the page on the notebook screen, recorded by
+    /// `WebView.updateUIView`: where a parked page goes back to (#1185).
+    weak var hostContainer: UIView?
 
     /// Loads the page off screen, if it isn't already.
     func load(_ url: URL, page: PageModel, pageRoot: PageRoot, onOpenFile: @escaping (String) -> Void) {
@@ -383,11 +391,47 @@ final class WebViewStore {
     }
 
     /// Puts the web view back in `parking` when no screen in the window
-    /// holds it.
-    func park() {
-        guard coordinator.hostedCount == 0 else { return }
-        guard webView.window == nil || webView.superview == nil else { return }
-        parking.addSubview(webView)
+    /// holds it — or when `coveredByReference`, a reference screen covers the
+    /// notebook screen that does (#1185). UIKit takes a covered screen's views
+    /// out of the window while SwiftUI still counts it host, and WebKit
+    /// suspends a web view in no window: the page waits in `parking`, which is
+    /// kept in a window of its own, so going Back finds it running.
+    func park(coveredByReference: Bool = false) {
+        guard phonePageShouldPark(hostedCount: coordinator.hostedCount, coveredByReference: coveredByReference)
+        else { return }
+        // Nothing made (no page yet) has nowhere to go.
+        guard let view = made, view.superview !== parking else { return }
+        // A plain park waits for SwiftUI to let the view go. A reference
+        // covering the notebook parks at once: UIKit takes the covered
+        // screen's views out of the window when the push ends, and a page in
+        // no window is suspended, then reloaded (#1185).
+        if !coveredByReference, view.window != nil, view.superview != nil { return }
+        // `parking` is the list's background while the list shows; a notebook
+        // and the reference over it leave that out of the window.
+        if parking.window == nil { attachParkingToWindow() }
+        parking.addSubview(view)
+    }
+
+    /// Puts a parked page back on the notebook screen (#1185): the view
+    /// SwiftUI gave it, which `updateUIView` recorded before the reference
+    /// covered the screen.
+    func rehost() {
+        guard let view = made, view.superview === parking, let host = hostContainer else { return }
+        view.frame = host.bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.addSubview(view)
+    }
+
+    /// Moves `parking` into the scene's window, where a covered page can wait
+    /// in it (#1185). Only when it is out of one: the list's background holds
+    /// it while the list shows.
+    private func attachParkingToWindow() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+        guard let host = window?.rootViewController?.view else { return }
+        parking.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        host.insertSubview(parking, at: 0)
     }
 }
 

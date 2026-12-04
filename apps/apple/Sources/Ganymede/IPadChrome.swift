@@ -53,8 +53,12 @@ struct IPadSidebar: View {
     var onNewNotebook: ((String) -> Void)? = nil
     /// Opens a reference page, or one of its entries, in the scene's reference
     /// tab: the page's id, and the heading's anchor when one is picked
-    /// (#1160). Nil on the iPhone, whose list has no Reference tab yet.
+    /// (#1160). Nil on the iPhone, whose list has no Reference tab.
     var onOpenReference: ((String?, String?) -> Void)? = nil
+    /// The iPhone's API Reference row (#1185): pushes the reference's index
+    /// as a screen from this list. Nil on the iPad, whose sidebar has the
+    /// Reference tab instead.
+    var onOpenReferenceIndex: (() -> Void)? = nil
     /// Notifies all tabs on this place after a sidebar rename or delete.
     var onFileMoved: ((String, String?) -> Void)? = nil
     /// Checks whether any open tab (active or background) at/inside `serverPath` is open.
@@ -215,6 +219,16 @@ struct IPadSidebar: View {
                 searchResults
             }
             runningSection
+            if let onOpenReferenceIndex {
+                // The iPhone's way in (#1185): the reference's index is a
+                // screen from this list, under Help as Settings' is.
+                Section("Help") {
+                    Button(action: onOpenReferenceIndex) {
+                        Label(APIReferenceResources.title, systemImage: "books.vertical")
+                    }
+                    .accessibilityIdentifier("phone-api-reference")
+                }
+            }
         }
     }
 

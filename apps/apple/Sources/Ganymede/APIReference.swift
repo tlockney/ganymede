@@ -452,21 +452,17 @@ final class ForegroundObserver {
     }
 }
 
-/// Coordinates mutually exclusive Settings and API Reference sheets on iOS so
-/// UIKit never receives overlapping modal presentations and full-screen covers
-/// never hide a sheet behind them (#423).
+/// Coordinates the Settings sheet on iOS so UIKit never receives overlapping
+/// modal presentations and full-screen covers never hide a sheet behind them
+/// (#423). The API Reference is a screen or a tab now, not a sheet (#1185).
 struct IOSSheetCoordinator: Equatable, Sendable {
     var settings = false
-    var apiReference = false
     var pendingSettings = false
-    var pendingAPIReference = false
     private(set) var dismissingSettings = false
-    private(set) var dismissingAPIReference = false
 
     enum GrantPickerTarget: Equatable, Sendable {
         case cover
         case settings
-        case apiReference
         case root
     }
 
@@ -477,83 +473,35 @@ struct IOSSheetCoordinator: Equatable, Sendable {
         }
     }
 
-    mutating func dismissAPIReference() {
-        if apiReference {
-            apiReference = false
-            dismissingAPIReference = true
-        }
-    }
-
     mutating func requestSettings(coverShown: Bool) {
-        pendingAPIReference = false
         guard !coverShown else {
             pendingSettings = false
             return
         }
-        if apiReference {
-            apiReference = false
-            dismissingAPIReference = true
-            pendingSettings = true
-        } else if dismissingAPIReference || dismissingSettings {
+        if dismissingSettings {
             pendingSettings = true
         } else {
             pendingSettings = false
             settings = true
-        }
-    }
-
-    mutating func requestAPIReference(coverShown: Bool) {
-        pendingSettings = false
-        guard !coverShown else {
-            pendingAPIReference = false
-            return
-        }
-        if settings {
-            settings = false
-            dismissingSettings = true
-            pendingAPIReference = true
-        } else if dismissingSettings || dismissingAPIReference {
-            pendingAPIReference = true
-        } else {
-            pendingAPIReference = false
-            apiReference = true
         }
     }
 
     mutating func settingsDismissed(coverShown: Bool) {
         settings = false
         dismissingSettings = false
-        presentPendingIfReady(coverShown: coverShown)
-    }
-
-    mutating func apiReferenceDismissed(coverShown: Bool) {
-        apiReference = false
-        dismissingAPIReference = false
-        presentPendingIfReady(coverShown: coverShown)
-    }
-
-    private mutating func presentPendingIfReady(coverShown: Bool) {
-        guard !dismissingSettings, !dismissingAPIReference, !settings, !apiReference else { return }
         let wantSettings = pendingSettings
-        let wantAPIReference = pendingAPIReference
         pendingSettings = false
-        pendingAPIReference = false
-        guard !coverShown else { return }
-        if wantSettings {
-            settings = true
-        } else if wantAPIReference {
-            apiReference = true
-        }
+        guard !coverShown, wantSettings else { return }
+        settings = true
     }
 
     func rootAlertsEnabled(coverShown: Bool) -> Bool {
-        !settings && !apiReference && !coverShown
+        !settings && !coverShown
     }
 
     func grantPickerTarget(coverShown: Bool) -> GrantPickerTarget {
         if coverShown { return .cover }
         if settings { return .settings }
-        if apiReference { return .apiReference }
         return .root
     }
 }
@@ -686,7 +634,25 @@ struct APIReferenceWindow: View {
     }
 }
 #else
-/// Offline API reference screen pushed inside iPad/iPhone Settings › Help (#423).
+/// The iPhone's pushed reference screens (#1185): the theme's window
+/// background behind the index or the page, and the navigation bar drawn in
+/// it, as `APIReferenceScreen` does for a secondary scene's sheet, so both
+/// follow the app theme in light and dark.
+struct PhoneReferenceChrome: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var appTheme
+
+    func body(content: Content) -> some View {
+        content
+            .background(ThemeColor(.windowBackground), ignoresSafeAreaEdges: .all)
+            .toolbarBackground(appTheme.color(.windowBackground, for: colorScheme), for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+    }
+}
+
+/// Offline API reference screen inside a secondary iOS scene's sheet (#423).
+/// The main window's reference is the iPad's tab or the iPhone's pushed
+/// screens (#1160, #1185), not this.
 struct APIReferenceScreen: View {
     let done: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -706,8 +672,9 @@ struct APIReferenceScreen: View {
     }
 }
 
-/// Offline API reference presented as a page-sized sheet from the iPad menu
-/// bar's Help › API Reference item (#423).
+/// Offline API reference presented as a page-sized sheet from a secondary iOS
+/// scene's menu bar Help › API Reference item (#423). The main window's iPad
+/// tab and iPhone screens don't use it (#1160, #1185).
 struct APIReferenceSheet: View {
     let done: () -> Void
 

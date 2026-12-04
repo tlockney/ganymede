@@ -689,309 +689,141 @@ final class APIReferenceTests: XCTestCase {
     }
     #endif
 
-    func testIOSSheetCoordinatorPreventsOverlappingSheetsAndClearsStalePendingFlags() {
+    func testIOSSheetCoordinatorQueuesSettingsUntilDismissAndDropsItBehindACover() {
         var state = IOSSheetCoordinator()
         XCTAssertTrue(state.rootAlertsEnabled(coverShown: false))
         XCTAssertEqual(state.grantPickerTarget(coverShown: false), .root)
 
-        // Open API Reference -> press ⌘, (requestSettings): closes API Reference, queues Settings.
-        state.requestAPIReference(coverShown: false)
-        XCTAssertTrue(state.apiReference)
+        // Idle dismisses leave the flags clean and don't block presentation.
+        state.dismissSettings()
         XCTAssertFalse(state.settings)
-        XCTAssertFalse(state.rootAlertsEnabled(coverShown: false))
-        XCTAssertEqual(state.grantPickerTarget(coverShown: false), .apiReference)
-
+        XCTAssertFalse(state.dismissingSettings)
         state.requestSettings(coverShown: false)
-        XCTAssertFalse(state.apiReference)
-        XCTAssertFalse(state.settings, "must wait for UIKit dismiss before presenting Settings")
-        XCTAssertTrue(state.dismissingAPIReference)
-        XCTAssertTrue(state.pendingSettings)
-        XCTAssertFalse(state.pendingAPIReference)
-
-        // Repeated requestSettings while API Reference is still dismissing must stay queued.
-        state.requestSettings(coverShown: false)
-        XCTAssertFalse(state.settings, "repeated requestSettings must not collide with in-flight dismissal")
-        XCTAssertTrue(state.dismissingAPIReference)
-        XCTAssertTrue(state.pendingSettings)
-
-        state.apiReferenceDismissed(coverShown: false)
         XCTAssertTrue(state.settings)
-        XCTAssertFalse(state.dismissingAPIReference)
-        XCTAssertFalse(state.pendingSettings)
         XCTAssertEqual(state.grantPickerTarget(coverShown: false), .settings)
+        XCTAssertFalse(state.rootAlertsEnabled(coverShown: false))
 
-        // Open Settings -> Help › API Reference: closes Settings, queues API Reference.
-        state.requestAPIReference(coverShown: false)
+        // A Done-button dismissal queues a request made before onDismiss runs.
+        state.dismissSettings()
         XCTAssertFalse(state.settings)
-        XCTAssertFalse(state.apiReference)
         XCTAssertTrue(state.dismissingSettings)
-        XCTAssertTrue(state.pendingAPIReference)
+        state.requestSettings(coverShown: false)
+        XCTAssertFalse(state.settings, "must wait for UIKit dismiss before presenting again")
+        XCTAssertTrue(state.pendingSettings)
+        state.settingsDismissed(coverShown: false)
+        XCTAssertTrue(state.settings)
+        XCTAssertFalse(state.dismissingSettings)
         XCTAssertFalse(state.pendingSettings)
 
-        // Repeated requestAPIReference while Settings is still dismissing must stay queued.
-        state.requestAPIReference(coverShown: false)
-        XCTAssertFalse(state.apiReference, "repeated requestAPIReference must not collide with in-flight dismissal")
-        XCTAssertTrue(state.dismissingSettings)
-        XCTAssertTrue(state.pendingAPIReference)
-
-        state.settingsDismissed(coverShown: false)
-        XCTAssertTrue(state.apiReference)
-        XCTAssertFalse(state.dismissingSettings)
-        XCTAssertFalse(state.pendingAPIReference)
-
-        // Opposite transition before onDismiss clears stale pendingSettings and waits for dismiss.
-        state.requestSettings(coverShown: false)
-        XCTAssertTrue(state.dismissingAPIReference)
-        XCTAssertTrue(state.pendingSettings)
-        state.requestAPIReference(coverShown: false)
-        XCTAssertFalse(state.pendingSettings, "requestAPIReference must clear stale pendingSettings")
-        XCTAssertTrue(state.pendingAPIReference)
-        XCTAssertFalse(state.apiReference, "must wait for API Reference dismissal to finish before re-presenting")
-        state.apiReferenceDismissed(coverShown: false)
-        XCTAssertTrue(state.apiReference)
-        XCTAssertFalse(state.settings, "stale Settings sheet must not present after dismiss")
-        XCTAssertFalse(state.dismissingAPIReference)
-        state.dismissAPIReference()
-        XCTAssertTrue(state.dismissingAPIReference)
-        state.apiReferenceDismissed(coverShown: false)
-        XCTAssertFalse(state.apiReference)
-        XCTAssertFalse(state.dismissingAPIReference)
-
-        // Symmetric reverse: Settings -> requestAPIReference -> requestSettings before onDismiss.
-        state.requestSettings(coverShown: false)
-        XCTAssertTrue(state.settings)
-        state.requestAPIReference(coverShown: false)
-        XCTAssertTrue(state.dismissingSettings)
-        XCTAssertTrue(state.pendingAPIReference)
-        state.requestSettings(coverShown: false)
-        XCTAssertFalse(state.pendingAPIReference, "requestSettings must clear stale pendingAPIReference")
-        XCTAssertTrue(state.pendingSettings)
-        XCTAssertFalse(state.settings, "must wait for Settings dismissal to finish before re-presenting")
-        state.settingsDismissed(coverShown: false)
-        XCTAssertTrue(state.settings)
-        XCTAssertFalse(state.apiReference)
-        XCTAssertFalse(state.dismissingSettings)
-
-        // Done-button dismissal followed by immediate request stays queued until onDismiss.
+        // A cover clears the pending request and keeps the sheet closed.
         state.dismissSettings()
-        XCTAssertFalse(state.settings)
-        XCTAssertTrue(state.dismissingSettings)
-        state.requestAPIReference(coverShown: false)
-        XCTAssertFalse(state.apiReference)
-        XCTAssertTrue(state.pendingAPIReference)
-        state.settingsDismissed(coverShown: false)
-        XCTAssertTrue(state.apiReference)
-        state.dismissAPIReference()
-        XCTAssertTrue(state.dismissingAPIReference)
         state.requestSettings(coverShown: false)
-        XCTAssertFalse(state.settings)
         XCTAssertTrue(state.pendingSettings)
-        state.apiReferenceDismissed(coverShown: false)
-        XCTAssertTrue(state.settings)
-        state.dismissSettings()
-        state.settingsDismissed(coverShown: false)
-
-        // Full-screen cover guards: neither sheet opens behind a cover and root alerts stay off.
-        state.requestAPIReference(coverShown: true)
-        XCTAssertFalse(state.apiReference)
-        XCTAssertFalse(state.pendingAPIReference)
         state.requestSettings(coverShown: true)
-        XCTAssertFalse(state.settings)
         XCTAssertFalse(state.pendingSettings)
+        XCTAssertFalse(state.settings)
+        state.settingsDismissed(coverShown: false)
+        XCTAssertFalse(state.settings, "the cover dropped the pending Settings")
         XCTAssertFalse(state.rootAlertsEnabled(coverShown: true))
         XCTAssertEqual(state.grantPickerTarget(coverShown: true), .cover)
+    }
 
-        // Cover requests clear already-dirty pending flags in all four combinations.
-        state.requestAPIReference(coverShown: false)
+    func testPhoneReferencePushAppendsOnceAndKeepsATopReference() {
+        XCTAssertEqual(
+            phonePathAfterOpeningReference([]),
+            [.reference(page: nil, anchor: nil)]
+        )
+        XCTAssertEqual(
+            phonePathAfterOpeningReference([.notebook]),
+            [.notebook, .reference(page: nil, anchor: nil)]
+        )
+
+        // Help or Settings while a reference page shows keeps that screen.
+        let showing: [PhoneScreen] = [
+            .notebook, .referenceIndex,
+            .reference(page: "jupyter", anchor: "jupyter-display-obj-options"),
+        ]
+        XCTAssertEqual(phonePathAfterOpeningReference(showing), showing)
+    }
+
+    /// The page must wait in `parking` while a reference covers the notebook
+    /// screen (#1185): UIKit takes a covered screen's views out of the window,
+    /// and WebKit suspends a page in none.
+    func testPhoneReferenceCoveringTheNotebookScreenAsksForTheParkingSpot() {
+        // No notebook to cover.
+        XCTAssertFalse(phoneReferenceCoversNotebook([]))
+        XCTAssertFalse(phoneReferenceCoversNotebook([.reference(page: nil, anchor: nil)]))
+        XCTAssertFalse(phoneReferenceCoversNotebook([.referenceIndex]))
+
+        // The notebook's own screen, uncovered.
+        XCTAssertFalse(phoneReferenceCoversNotebook([.notebook]))
+
+        // Help › API Reference, or Settings › Help › API Reference, from the
+        // notebook: the page is pushed over it, and the index is too.
+        XCTAssertTrue(phoneReferenceCoversNotebook([.notebook, .reference(page: nil, anchor: nil)]))
+        XCTAssertTrue(phoneReferenceCoversNotebook([.notebook, .referenceIndex]))
+        XCTAssertTrue(
+            phoneReferenceCoversNotebook([
+                .notebook, .referenceIndex,
+                .reference(page: "jupyter", anchor: "jupyter-table-value-options"),
+            ])
+        )
+
+        // Back to the notebook: its screen shows again.
+        XCTAssertFalse(phoneReferenceCoversNotebook([.notebook]))
+    }
+
+    /// A cover dismissed behind a Settings request that waits for UIKit leaves
+    /// nothing pending (#1185): the request was for a sheet the cover took.
+    func testIOSSheetCoordinatorDropsPendingSettingsWhenItsCoverDismisses() {
+        var state = IOSSheetCoordinator()
         state.requestSettings(coverShown: false)
+        XCTAssertTrue(state.settings)
+
+        state.dismissSettings()
+        state.requestSettings(coverShown: false)
+        XCTAssertFalse(state.settings)
         XCTAssertTrue(state.pendingSettings)
-        state.requestSettings(coverShown: true)
-        XCTAssertFalse(state.pendingSettings, "requestSettings(coverShown: true) must clear dirty pendingSettings")
-        XCTAssertFalse(state.settings)
-        state.apiReferenceDismissed(coverShown: false)
-        XCTAssertFalse(state.settings)
 
-        state.requestAPIReference(coverShown: false)
-        state.requestSettings(coverShown: false)
-        XCTAssertTrue(state.pendingSettings)
-        state.requestAPIReference(coverShown: true)
-        XCTAssertFalse(state.pendingSettings, "requestAPIReference(coverShown: true) must clear dirty pendingSettings")
-        XCTAssertFalse(state.pendingAPIReference)
-        state.apiReferenceDismissed(coverShown: false)
-        XCTAssertFalse(state.settings)
-        XCTAssertFalse(state.apiReference)
-
-        state.requestSettings(coverShown: false)
-        state.requestAPIReference(coverShown: false)
-        XCTAssertTrue(state.pendingAPIReference)
-        state.requestAPIReference(coverShown: true)
-        XCTAssertFalse(state.pendingAPIReference, "requestAPIReference(coverShown: true) must clear dirty pendingAPIReference")
-        XCTAssertFalse(state.apiReference)
-        state.settingsDismissed(coverShown: false)
-        XCTAssertFalse(state.apiReference)
-
-        state.requestSettings(coverShown: false)
-        state.requestAPIReference(coverShown: false)
-        XCTAssertTrue(state.pendingAPIReference)
-        state.requestSettings(coverShown: true)
-        XCTAssertFalse(state.pendingAPIReference, "requestSettings(coverShown: true) must clear dirty pendingAPIReference")
-        XCTAssertFalse(state.pendingSettings)
-        state.settingsDismissed(coverShown: false)
-        XCTAssertFalse(state.settings)
-        XCTAssertFalse(state.apiReference)
-
-        // Pending transition dropped if a cover appeared before onDismiss completed (both directions).
-        state.requestSettings(coverShown: false)
-        state.requestAPIReference(coverShown: false)
-        XCTAssertTrue(state.pendingAPIReference)
         state.settingsDismissed(coverShown: true)
-        XCTAssertFalse(state.apiReference)
-        XCTAssertFalse(state.pendingAPIReference)
-        XCTAssertFalse(state.dismissingSettings)
-
-        state.requestAPIReference(coverShown: false)
-        state.requestSettings(coverShown: false)
-        XCTAssertTrue(state.pendingSettings)
-        state.apiReferenceDismissed(coverShown: true)
         XCTAssertFalse(state.settings)
         XCTAssertFalse(state.pendingSettings)
-        XCTAssertFalse(state.dismissingAPIReference)
+        XCTAssertFalse(state.dismissingSettings)
+        XCTAssertFalse(state.rootAlertsEnabled(coverShown: true))
     }
 
-    func testIOSSheetCoordinatorIdleDismissLeavesFlagsCleanAndDoesNotBlockPresentation() {
-        // Calling dismissSettings() when idle must not arm dismissingSettings or block later presentations.
-        var idleSettings = IOSSheetCoordinator()
-        idleSettings.dismissSettings()
-        XCTAssertFalse(idleSettings.settings)
-        XCTAssertFalse(idleSettings.dismissingSettings, "idle dismissSettings must leave dismissingSettings clean")
-        XCTAssertFalse(idleSettings.apiReference)
-        XCTAssertFalse(idleSettings.dismissingAPIReference)
-        XCTAssertFalse(idleSettings.pendingSettings)
-        XCTAssertFalse(idleSettings.pendingAPIReference)
+    // MARK: - iPhone parking rule (#1185)
 
-        idleSettings.requestSettings(coverShown: false)
-        XCTAssertTrue(idleSettings.settings, "idle dismissSettings must not block subsequent requestSettings")
-        XCTAssertFalse(idleSettings.pendingSettings)
-        XCTAssertFalse(idleSettings.dismissingSettings)
-
-        idleSettings.dismissSettings()
-        idleSettings.settingsDismissed(coverShown: false)
-        idleSettings.dismissSettings()
-        XCTAssertFalse(idleSettings.dismissingSettings, "repeated idle dismissSettings after dismissal must stay clean")
-        idleSettings.requestAPIReference(coverShown: false)
-        XCTAssertTrue(idleSettings.apiReference, "idle dismissSettings must not block subsequent requestAPIReference")
-        XCTAssertFalse(idleSettings.pendingAPIReference)
-
-        // Calling dismissSettings() while only API Reference is open leaves API Reference active and flags clean.
-        idleSettings.dismissSettings()
-        XCTAssertTrue(idleSettings.apiReference)
-        XCTAssertFalse(idleSettings.settings)
-        XCTAssertFalse(idleSettings.dismissingSettings)
-        XCTAssertFalse(idleSettings.dismissingAPIReference)
-
-        // Calling dismissAPIReference() when idle must not arm dismissingAPIReference or block later presentations.
-        var idleAPIReference = IOSSheetCoordinator()
-        idleAPIReference.dismissAPIReference()
-        XCTAssertFalse(idleAPIReference.apiReference)
-        XCTAssertFalse(idleAPIReference.dismissingAPIReference, "idle dismissAPIReference must leave dismissingAPIReference clean")
-        XCTAssertFalse(idleAPIReference.settings)
-        XCTAssertFalse(idleAPIReference.dismissingSettings)
-        XCTAssertFalse(idleAPIReference.pendingSettings)
-        XCTAssertFalse(idleAPIReference.pendingAPIReference)
-
-        idleAPIReference.requestAPIReference(coverShown: false)
-        XCTAssertTrue(idleAPIReference.apiReference, "idle dismissAPIReference must not block subsequent requestAPIReference")
-        XCTAssertFalse(idleAPIReference.pendingAPIReference)
-        XCTAssertFalse(idleAPIReference.dismissingAPIReference)
-
-        idleAPIReference.dismissAPIReference()
-        idleAPIReference.apiReferenceDismissed(coverShown: false)
-        idleAPIReference.dismissAPIReference()
-        XCTAssertFalse(idleAPIReference.dismissingAPIReference, "repeated idle dismissAPIReference after dismissal must stay clean")
-        idleAPIReference.requestSettings(coverShown: false)
-        XCTAssertTrue(idleAPIReference.settings, "idle dismissAPIReference must not block subsequent requestSettings")
-        XCTAssertFalse(idleAPIReference.pendingSettings)
-
-        // Calling dismissAPIReference() while only Settings is open leaves Settings active and flags clean.
-        idleAPIReference.dismissAPIReference()
-        XCTAssertTrue(idleAPIReference.settings)
-        XCTAssertFalse(idleAPIReference.apiReference)
-        XCTAssertFalse(idleAPIReference.dismissingAPIReference)
-        XCTAssertFalse(idleAPIReference.dismissingSettings)
+    /// UIKit takes a covered screen's views out of the window while SwiftUI
+    /// still counts the screen the page's host (#1185), so parking on the
+    /// host count alone leaves the page in no window, where WebKit suspends
+    /// it. A reference over the notebook screen must ask for `parking` too.
+    func testACoveredPhonePageAsksForTheParkingSpot() {
+        XCTAssertTrue(phonePageShouldPark(hostedCount: 0, coveredByReference: false))
+        XCTAssertTrue(phonePageShouldPark(hostedCount: 1, coveredByReference: true))
+        XCTAssertTrue(phonePageShouldPark(hostedCount: 3, coveredByReference: true))
+        XCTAssertFalse(phonePageShouldPark(hostedCount: 1, coveredByReference: false))
     }
 
-    func testIOSSheetCoordinatorIgnoresOutOfOrderDismissWhileOppositeSheetIsDismissingOrPresented() {
-        // 1. Out-of-order settingsDismissed while API Reference is still dismissing must not present Settings early.
-        var dismissingAPI = IOSSheetCoordinator()
-        dismissingAPI.requestAPIReference(coverShown: false)
-        dismissingAPI.requestSettings(coverShown: false)
-        XCTAssertTrue(dismissingAPI.dismissingAPIReference)
-        XCTAssertTrue(dismissingAPI.pendingSettings)
-        XCTAssertFalse(dismissingAPI.settings)
-        XCTAssertFalse(dismissingAPI.apiReference)
-
-        dismissingAPI.settingsDismissed(coverShown: false)
-        XCTAssertFalse(dismissingAPI.settings, "out-of-order settingsDismissed must not present Settings while API Reference is dismissing")
-        XCTAssertFalse(dismissingAPI.apiReference)
-        XCTAssertTrue(dismissingAPI.dismissingAPIReference)
-        XCTAssertTrue(dismissingAPI.pendingSettings, "pendingSettings must stay queued until API Reference finishes dismissing")
-
-        dismissingAPI.apiReferenceDismissed(coverShown: false)
-        XCTAssertTrue(dismissingAPI.settings)
-        XCTAssertFalse(dismissingAPI.dismissingAPIReference)
-        XCTAssertFalse(dismissingAPI.pendingSettings)
-
-        // 2. Out-of-order apiReferenceDismissed while Settings is still dismissing must not present API Reference early.
-        var dismissingSettings = IOSSheetCoordinator()
-        dismissingSettings.requestSettings(coverShown: false)
-        dismissingSettings.requestAPIReference(coverShown: false)
-        XCTAssertTrue(dismissingSettings.dismissingSettings)
-        XCTAssertTrue(dismissingSettings.pendingAPIReference)
-        XCTAssertFalse(dismissingSettings.settings)
-        XCTAssertFalse(dismissingSettings.apiReference)
-
-        dismissingSettings.apiReferenceDismissed(coverShown: false)
-        XCTAssertFalse(dismissingSettings.apiReference, "out-of-order apiReferenceDismissed must not present API Reference while Settings is dismissing")
-        XCTAssertFalse(dismissingSettings.settings)
-        XCTAssertTrue(dismissingSettings.dismissingSettings)
-        XCTAssertTrue(dismissingSettings.pendingAPIReference, "pendingAPIReference must stay queued until Settings finishes dismissing")
-
-        dismissingSettings.settingsDismissed(coverShown: false)
-        XCTAssertTrue(dismissingSettings.apiReference)
-        XCTAssertFalse(dismissingSettings.dismissingSettings)
-        XCTAssertFalse(dismissingSettings.pendingAPIReference)
-
-        // 3. Out-of-order settingsDismissed while API Reference is presented must not overlap sheets.
-        var presentingAPI = IOSSheetCoordinator()
-        presentingAPI.requestAPIReference(coverShown: false)
-        presentingAPI.pendingSettings = true
-        presentingAPI.settingsDismissed(coverShown: false)
-        XCTAssertTrue(presentingAPI.apiReference)
-        XCTAssertFalse(presentingAPI.settings, "out-of-order settingsDismissed must not present Settings while API Reference is presented")
-        XCTAssertTrue(presentingAPI.pendingSettings)
-        XCTAssertFalse(presentingAPI.dismissingSettings)
-
-        presentingAPI.dismissAPIReference()
-        presentingAPI.apiReferenceDismissed(coverShown: false)
-        XCTAssertFalse(presentingAPI.apiReference)
-        XCTAssertTrue(presentingAPI.settings)
-        XCTAssertFalse(presentingAPI.pendingSettings)
-
-        // 4. Out-of-order apiReferenceDismissed while Settings is presented must not overlap sheets.
-        var presentingSettings = IOSSheetCoordinator()
-        presentingSettings.requestSettings(coverShown: false)
-        presentingSettings.pendingAPIReference = true
-        presentingSettings.apiReferenceDismissed(coverShown: false)
-        XCTAssertTrue(presentingSettings.settings)
-        XCTAssertFalse(presentingSettings.apiReference, "out-of-order apiReferenceDismissed must not present API Reference while Settings is presented")
-        XCTAssertTrue(presentingSettings.pendingAPIReference)
-        XCTAssertFalse(presentingSettings.dismissingAPIReference)
-
-        presentingSettings.dismissSettings()
-        presentingSettings.settingsDismissed(coverShown: false)
-        XCTAssertFalse(presentingSettings.settings)
-        XCTAssertTrue(presentingSettings.apiReference)
-        XCTAssertFalse(presentingSettings.pendingAPIReference)
+    /// The two say the same thing: a reference over the notebook screen is
+    /// what asks for the parking spot, and Settings or Help opening a
+    /// reference from the notebook screen is exactly that.
+    func testAReferenceOverTheNotebookAsksForTheParkingSpot() {
+        let covered: [[PhoneScreen]] = [
+            [.notebook, .referenceIndex],
+            [.notebook, .reference(page: nil, anchor: nil)],
+            [.notebook, .referenceIndex, .reference(page: "cells", anchor: "jupyter.table")],
+        ]
+        for path in covered {
+            XCTAssertTrue(
+                phonePageShouldPark(hostedCount: 1, coveredByReference: phoneReferenceCoversNotebook(path)),
+                "\(path) covers the notebook screen"
+            )
+        }
+        XCTAssertFalse(
+            phonePageShouldPark(hostedCount: 1, coveredByReference: phoneReferenceCoversNotebook([.notebook])),
+            "a notebook screen alone is hosting the page"
+        )
     }
 
     // MARK: - Theme sync bridge

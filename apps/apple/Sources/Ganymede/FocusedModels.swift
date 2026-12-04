@@ -24,7 +24,9 @@ extension FocusedValues {
     @Entry var iPadTabCommands: IPadTabCommands?
     /// Active text editor document in the focused iPad scene, for File › Save (⌘S).
     @Entry var iPadEditorDocument: EditorDocument?
-    /// Opens the offline cell API reference sheet in the focused iOS scene (#423).
+    /// Opens the offline cell API reference in the focused iOS scene (#423):
+    /// the main window's iPad tab or iPhone screen (#1160, #1185), or a
+    /// secondary scene's sheet.
     var showAPIReference: APIReferenceAction? {
         get { self[APIReferenceActionKey.self] }
         set { self[APIReferenceActionKey.self] = newValue }

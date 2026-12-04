@@ -105,10 +105,9 @@ struct ContentView: View {
     #if os(iOS)
     @Environment(\.scenePhase) private var phase
     @State private var picking = false
-    /// The folder picker for a link, from the Settings/API Reference sheets or
-    /// from a terminal or editor cover, which the window's picker can't show over.
+    /// The folder picker for a link, from the Settings sheet or from a
+    /// terminal or editor cover, which the window's picker can't show over.
     @State private var settingsPicking = false
-    @State private var apiReferencePicking = false
     @State private var coverPicking = false
     /// What the folder picker is for (#640).
     @State private var pickPurpose = FolderPick.openFolder
@@ -118,7 +117,7 @@ struct ContentView: View {
     @State private var placeSwitchGuard = SwitchSaveCoordinator()
     /// This window, in `OpenTextFiles`.
     @State private var windowID = UUID()
-    /// Mutually exclusive Settings and API Reference sheet state (#423).
+    /// Mutually exclusive Settings sheet state (#423, #1185).
     @State private var sheetState = IOSSheetCoordinator()
     /// The place this scene shows (#701): this device, or a connected
     /// machine, whose files and notebooks come through the app's mount. Both
@@ -146,8 +145,12 @@ struct ContentView: View {
     /// The iPhone's page, kept while the folder list shows (#209). A store
     /// is for one place: `switchPlace` makes another.
     @State private var phonePage = WebViewStore(place: .thisDevice, sharesName: true, usesDevice: false)
-    /// The iPhone's screens over the folder list: the notebook, or none.
+    /// The iPhone's screens over the folder list: the notebook, the API
+    /// Reference's index and pages, or none.
     @State private var phonePath: [PhoneScreen] = []
+    /// A reference page's request token: a new value reloads the page even
+    /// when the index picks the same one twice.
+    @State private var referenceRequest = 0
     /// The iPad's bottom panel (#251): terminals on remotes. The iPhone
     /// has none; its sidebar lists this one's (empty) terminals.
     @State private var panel = PanelController()
@@ -706,7 +709,12 @@ struct ContentView: View {
     /// the list shows and the list can open notebooks in it.
     private var iPhoneRoot: some View {
         NavigationStack(path: $phonePath) {
-            sidebar(opened: { phonePath = [.notebook] })
+            // The index is a screen from this list (#1185); the row lives in
+            // its Help section, beside Settings.
+            sidebar(
+                opened: { phonePath = [.notebook] },
+                openReferenceIndex: { phonePath.append(.referenceIndex) }
+            )
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarLeading) { appButtons }
             }
@@ -720,7 +728,44 @@ struct ContentView: View {
             // Keeps the page in the window while the list shows.
             .background(ParkedPage(store: phonePage).frame(width: 1, height: 1))
             .onAppear { phonePage.park() }
-            .navigationDestination(for: PhoneScreen.self) { _ in notebook }
+            .navigationDestination(for: PhoneScreen.self) { screen in
+                switch screen {
+                case .notebook:
+                    notebook
+                        // A reference pushed over this screen takes its views
+                        // out of the window while SwiftUI still counts it host
+                        // (#1185): the page waits in `parking`, which is in a
+                        // window, and comes back here on Back, still running.
+                        .onChange(of: phonePath) { _, path in
+                            if phoneReferenceCoversNotebook(path) {
+                                phonePage.park(coveredByReference: true)
+                            } else if path.last == .notebook {
+                                phonePage.rehost()
+                            }
+                        }
+                        .onDisappear {
+                            phonePage.park(coveredByReference: phoneReferenceCoversNotebook(phonePath))
+                        }
+                        .onAppear { phonePage.rehost() }
+                case .referenceIndex:
+                    // The index lists; a pick pushes the page (#1160, #1185).
+                    ReferenceNavigator { page, anchor in
+                        referenceRequest += 1
+                        phonePath.append(.reference(page: page, anchor: anchor))
+                    }
+                    .navigationTitle(APIReferenceResources.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .modifier(PhoneReferenceChrome())
+                case .reference(let page, let anchor):
+                    APIReferenceView(
+                        url: APIReferenceResources.pageURL(page: page, anchor: anchor),
+                        token: referenceRequest
+                    )
+                    .navigationTitle(APIReferenceResources.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .modifier(PhoneReferenceChrome())
+                }
+            }
         }
         // Another place is another page, and another list (#758).
         .id(place)
@@ -914,8 +959,18 @@ struct ContentView: View {
         sheetState.rootAlertsEnabled(coverShown: coverShown)
     }
 
-    private func showAPIReferenceSheet() {
-        sheetState.requestAPIReference(coverShown: coverShown)
+    /// Opens the API Reference on the iPhone (#1185): Settings closes first,
+    /// as the Mac's and iPad's do, then the page is pushed as a screen — the
+    /// index's pick or the reference's own start. A reference screen already
+    /// on top is kept, not stacked under another.
+    private func openReferenceOnPhone() {
+        sheetState.pendingSettings = false
+        sheetState.dismissSettings()
+        let next = phonePathAfterOpeningReference(phonePath)
+        if next != phonePath {
+            referenceRequest += 1
+            phonePath = next
+        }
     }
 
     private func openSettingsSheet(tab: SettingsTab?) {
@@ -942,8 +997,9 @@ struct ContentView: View {
             \.iPadServerFolder,
             currentPlace.isMachine ? sidebarScope.map { FolderEntry.serverPath($0.folder) } : MountedFolders.appFolderName
         )
-        // Help › API Reference (#423, #1160): on the iPad it opens the scene's
-        // reference tab, beside the notebooks; on the iPhone, still the sheet.
+        // Help › API Reference (#423, #1160, #1185): on the iPad it opens the
+        // scene's reference tab, beside the notebooks; on the iPhone, the
+        // page as a screen from the list.
         .focusedSceneValue(
             \.showAPIReference,
             coverShown ? nil : APIReferenceAction(id: windowID, open: {
@@ -957,7 +1013,7 @@ struct ContentView: View {
                     // Help just asked for (#1160).
                     workspaceLayout.noteContentOpened()
                 } else {
-                    showAPIReferenceSheet()
+                    openReferenceOnPhone()
                 }
             })
         )
@@ -1102,14 +1158,18 @@ struct ContentView: View {
             SettingsScreen(
                 page: currentPageModel,
                 done: { sheetState.dismissSettings() },
-                // Settings › Help › API Reference on the iPad (#1160): the
-                // sheet closes and the scene's reference tab opens or is
-                // selected, as the Mac's Settings does through its window.
-                openReference: isIPadTabbed ? {
-                    sheetState.dismissSettings()
-                    iPadTabStore.openReference(page: nil, anchor: nil)
-                    workspaceLayout.noteContentOpened()
-                } : nil
+                // Settings › Help › API Reference (#1160, #1185): the sheet
+                // closes and the scene opens its reference — the iPad's tab
+                // beside the notebooks, the iPhone's page as a screen.
+                openReference: {
+                    if isIPadTabbed {
+                        sheetState.dismissSettings()
+                        iPadTabStore.openReference(page: nil, anchor: nil)
+                        workspaceLayout.noteContentOpened()
+                    } else {
+                        openReferenceOnPhone()
+                    }
+                }
             )
         }
         .environment(model)
@@ -1117,14 +1177,6 @@ struct ContentView: View {
         .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !coverShown))
         .modifier(FolderErrorAlert(model: model, isEnabled: !coverShown))
         .fileImporter(isPresented: $settingsPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
-    }
-
-    private var iOSAPIReferenceSheet: some View {
-        APIReferenceSheet { sheetState.dismissAPIReference() }
-            .modifier(LinkAlert(links: links, isEnabled: !coverShown, grant: startGrant, change: changeFolder))
-            .modifier(SwitchSaveAlert(coordinator: placeSwitchGuard, isEnabled: !coverShown))
-            .modifier(FolderErrorAlert(model: model, isEnabled: !coverShown))
-            .fileImporter(isPresented: $apiReferencePicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
     }
 
     private func iOSTerminalCover(for request: TerminalRequest) -> some View {
@@ -1170,13 +1222,6 @@ struct ContentView: View {
             }
         }) {
             iOSSettingsSheet
-        }
-        .background {
-            Color.clear.sheet(isPresented: $sheetState.apiReference, onDismiss: {
-                sheetState.apiReferenceDismissed(coverShown: coverShown)
-            }) {
-                iOSAPIReferenceSheet
-            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showAppSettings)) { note in
             let sender = note.object as? PageModel
@@ -2034,6 +2079,7 @@ struct ContentView: View {
     @ViewBuilder
     private func sidebar(
         opened: @escaping () -> Void, tabbed: Bool = false,
+        openReferenceIndex: (() -> Void)? = nil,
         showTerminal: @escaping (PanelTerminal.ID) -> Void = { _ in }
     ) -> some View {
         let activePlace = currentPlace
@@ -2084,6 +2130,7 @@ struct ContentView: View {
                     workspaceLayout.noteContentOpened()
                     if portrait { columns = .hidden }
                 } : nil,
+                onOpenReferenceIndex: openReferenceIndex,
                 onFileMoved: tabbed ? { from, to in
                     iPadTabStore.handleFileMoved(from: from, to: to, in: activePlace)
                 } : nil,
@@ -2231,9 +2278,6 @@ struct ContentView: View {
             }
         )
     }
-
-    /// The iPhone's screens over its folder list (#209).
-    enum PhoneScreen: Hashable { case notebook }
 
     /// The iPad's detail area (#251, #276): the multi-tab notebook/editor
     /// workspace, the bottom panel under it, and the right inspector beside it
@@ -3034,7 +3078,6 @@ struct ContentView: View {
             switch sheetState.grantPickerTarget(coverShown: coverShown) {
             case .cover: coverPicking = true
             case .settings: settingsPicking = true
-            case .apiReference: apiReferencePicking = true
             case .root: picking = true
             }
         }

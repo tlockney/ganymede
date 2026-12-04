@@ -2,14 +2,15 @@ import SwiftUI
 
 /// The Reference navigator tab (#1160): the bundled offline API reference's
 /// index, one section per page, with a filter. It only lists: picking a page
-/// or an entry opens the reference in a tab of the main view, beside the
-/// notebooks, where it can be read while a cell is written. The Mac shows it
-/// in the sidebar's column; the iPad shows it in its sidebar, the pane below
-/// its capsule (a `List` can't hold another `List`, so it replaces the
-/// sidebar's own while the tab shows).
+/// or an entry opens the reference itself, where it can be read while a cell
+/// is written. The Mac shows it in the sidebar's column; the iPad shows it in
+/// its sidebar, the pane below its capsule (a `List` can't hold another
+/// `List`, so it replaces the sidebar's own while the tab shows); the iPhone
+/// pushes it as a screen from its list (#1185).
 struct ReferenceNavigator: View {
-    /// Opens `page`'s section header, or its entry at `anchor`, in the window's
-    /// reference tab.
+    /// Opens `page`'s section header, or its entry at `anchor`, where this
+    /// platform reads the reference: the Mac's and iPad's tab, or the
+    /// iPhone's pushed page.
     var onOpen: (String?, String?) -> Void
 
     /// The filter survives switching sidebar tabs, like the other

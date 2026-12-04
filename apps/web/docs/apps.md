@@ -1349,6 +1349,19 @@ to return to the list.
   > Recovery Copies…** in the kernel chip menu, are available only from a
   > build of `main` (HEAD), not in the latest release.
 
+- **API Reference:** The first screen's Help section has an API Reference
+  row that pushes the bundled reference's index, with its filter and
+  pages; tap a page or an entry and it opens as a screen, scrolled to it,
+  with the system back button returning to the index. Settings > Help >
+  API Reference closes Settings and pushes the reference's first page. It
+  is read in the main view, never in a sheet or the list, and works
+  offline.
+
+  > [!NOTE]
+  > **Unreleased.** The iPhone's API Reference index and reference screens
+  > are available only from a build of `main` (HEAD), not in the latest
+  > release.
+
 - **Floating glass bottom bar:** In Notebook mode, one floating glass
   capsule holds the **Outline** button, a **`< 3 / 14 >` cell stepper**
   (stepping cells with previous/next buttons and showing the current
@@ -1436,13 +1449,17 @@ Terminals and text files cover the screen.
   Reference in the menu bar open the bundled cell API reference in a tab
   beside your notebooks, offline and synced with your chosen theme and
   appearance, as on the Mac: they select the scene's reference tab, or open
-  one at the reference's first page. On the iPhone, Settings > Help > API
-  Reference opens the reference in Settings, as before. The other links
+  one at the reference's first page. On the iPhone, the first screen's
+  Help section and Settings > Help > API Reference open the reference as a
+  screen from the main list: Settings closes first, the list's row pushes
+  the index and Settings pushes the reference's first page, with the system
+  back button returning. The other links
   under Settings > Help and the iPad Help menu open ganymede-server.com, its
   docs and this page in Safari.
 
   > [!NOTE]
-  > **Unreleased.** Settings > Help > API Reference, the iPad menu bar's
+  > **Unreleased.** Settings > Help > API Reference, the iPhone's reference
+  > screens, the iPad menu bar's
   > Help > API Reference and the reference tab are available only from a
   > build of `main` (HEAD), not in the latest release.
 
