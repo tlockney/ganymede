@@ -77,9 +77,10 @@ enum AgentCodeHighlighter {
         var spans: [AgentCodeHighlightSpan] = []
         let text = code as NSString
         // The queries leave a lowercase destructured name (`{d}` in
-        // `const {d} = o`) uncaptured, where a cell colors it as a definition,
-        // so a second query finds those (every such node is a binding). Its
-        // patterns sort after the highlights'.
+        // `const {d} = o`) and statement labels (`outer:`, `break outer`)
+        // uncaptured, where a cell colors them (a definition, and
+        // `t.labelName`'s string-2 color), so a second query finds those.
+        // Its patterns sort after the highlights'.
         let isScript = language == .javascript || language == .typescript || language == .tsx
         var runs: [(query: Query, offset: Int)] = [(query, 0)]
         if let extra = bindingQuery(for: language, configuration: configuration) {
@@ -118,15 +119,20 @@ enum AgentCodeHighlighter {
     /// query's pattern count.
     private static let bindingPatternOffset = 1_000
 
-    /// Each JS/TS language's query for the destructured shorthand names the
-    /// highlight queries skip, compiled once. Nil for other languages or when
-    /// it can't compile.
+    /// Each JS/TS language's query for the names the highlight queries skip,
+    /// compiled once: destructured shorthand names (every one a binding) and
+    /// statement labels, which a cell tags `t.labelName`. Nil for other
+    /// languages or when it can't compile.
     private static var bindingQueries: [TextLanguage: Query?] = [:]
 
     private static func bindingQuery(for language: TextLanguage, configuration: LanguageConfiguration) -> Query? {
         guard language == .javascript || language == .typescript || language == .tsx else { return nil }
         if let cached = bindingQueries[language] { return cached }
-        let source = Data("(shorthand_property_identifier_pattern) @variable".utf8)
+        let source = Data(
+            """
+            (shorthand_property_identifier_pattern) @variable
+            (statement_identifier) @label
+            """.utf8)
         let query = try? Query(language: configuration.language, data: source)
         bindingQueries[language] = .some(query)
         return query
@@ -164,7 +170,12 @@ enum AgentCodeHighlighter {
     /// bare identifier is one only as a declarator's name, a parameter (with
     /// or without a default), a `catch` or single arrow parameter, or the
     /// left of a `for ... of` / `in` that declares (`const`/`let`/`var`);
-    /// `x = 1` and `for (k of ks)` stay plain.
+    /// `x = 1` and `for (k of ks)` stay plain. An import binds its local
+    /// name: the default (`import a`), the namespace (`* as c`), and a named
+    /// import's alias, or its name when it has none (`{a as b}` binds `b`,
+    /// `{c}` binds `c`); `a` in `{a as b}` stays plain, as in a cell.
+    /// TypeScript's `import x = require('y')` and `import y = A.B` bind `x`
+    /// and `y`.
     static func isBinding(_ node: Node) -> Bool {
         var current = node
         var inPattern = false
@@ -190,6 +201,17 @@ enum AgentCodeHighlighter {
                     return parent.child(byFieldName: "kind") != nil && fills(current, "left", of: parent)
                 case "catch_clause", "arrow_function":
                     return fills(current, "parameter", of: parent)
+                case "import_clause", "namespace_import":
+                    return true
+                case "import_specifier":
+                    if parent.child(byFieldName: "alias") != nil {
+                        return fills(current, "alias", of: parent)
+                    }
+                    return fills(current, "name", of: parent)
+                case "import_require_clause", "import_alias":
+                    // TypeScript's `import x = require('y')` and `import y = A.B`
+                    // bind their first name; `A` in `= A` is a read.
+                    return parent.namedChild(at: 0)?.range == current.range
                 default:
                     return false
                 }
@@ -205,6 +227,10 @@ enum AgentCodeHighlighter {
     private static let declarationTypes: Set<String> = [
         "variable_declarator", "class_declaration", "abstract_class_declaration", "class",
         "interface_declaration", "type_alias_declaration", "enum_declaration", "class_definition",
+        // `function* gen() {}` and `const g = function* gen() {}`: the
+        // queries say `@variable` there, where a plain function's name is
+        // `@function`.
+        "generator_function_declaration", "generator_function",
     ]
     /// Heads of the identifier captures a declaration name or parameter can
     /// carry (`@variable`, `@constant`, `@type`, `@constructor`).
@@ -236,7 +262,10 @@ enum AgentCodeHighlighter {
     ///   identifier is one (`isBinding`). Like a cell, that includes every
     ///   name in a pattern, assignments too (`[m, n] = [n, m]`, `({a} = o)`);
     ///   the `a` in `a: b` stays a property, and a bare `x = 1` or
-    ///   `for (k of ks)` binds nothing.
+    ///   `for (k of ks)` binds nothing. Imports bind their local names
+    ///   (`import a`, `* as c`, `{a as b}`'s `b`, `{c}`).
+    /// - A generator's name (`function* gen() {}`) is a definition, like a
+    ///   plain function's.
     /// - A method's name (`bar` in `class Foo { bar() {} }` or `{ bar() {} }`,
     ///   an object key holding a function, `{ bar: () => 1 }`, and a member
     ///   assignment, `o.foo = () => 1`) is `property`, the property color a

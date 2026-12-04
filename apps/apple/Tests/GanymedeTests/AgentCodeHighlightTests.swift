@@ -350,6 +350,86 @@ final class AgentCodeHighlightTests: XCTestCase {
         }
     }
 
+    func testImportBindingsAreDefinitionsLikeCells() {
+        // A cell tags an import's local names `t.definition(t.variableName)`:
+        // the default, the namespace, a named import without an alias, and
+        // an alias; the imported name before `as` is a plain variable name.
+        let code = """
+        import da from 'x1'
+        import * as ns from 'x2'
+        import {na as nb, nc} from 'x3'
+        import dd, {ne} from 'x4'
+        import {Ua as Ub} from 'x5'
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            for name in ["da from", "ns from", "nb,", "nc}", "dd,", "ne}", "Ub}"] {
+                XCTAssertEqual(color(of: name, in: attributed), palette.definition.color, "\(name) \(language)")
+            }
+            for name in ["na as", "Ua as"] {
+                XCTAssertNotEqual(color(of: name, in: attributed), palette.definition.color, "\(name) \(language)")
+            }
+        }
+        // TypeScript's type-only import binds its names too.
+        guard let typed = AgentCodeHighlighter.highlight(
+            "import type {Tt} from 'x'", language: .typescript, palette: palette)
+        else {
+            return XCTFail(grammarFailure("TypeScript"))
+        }
+        XCTAssertEqual(color(of: "Tt}", in: typed), palette.definition.color)
+        // So do `import x = require('y')` and `import y = A.B`; `Aa` is read.
+        guard let aliased = AgentCodeHighlighter.highlight(
+            "import rq = require('y')\nimport al = Aa.Bb\nimport al2 = Ab", language: .typescript, palette: palette)
+        else {
+            return XCTFail(grammarFailure("TypeScript"))
+        }
+        XCTAssertEqual(color(of: "rq =", in: aliased), palette.definition.color)
+        XCTAssertEqual(color(of: "al =", in: aliased), palette.definition.color)
+        XCTAssertEqual(color(of: "al2 =", in: aliased), palette.definition.color)
+        XCTAssertNotEqual(color(of: "Aa.", in: aliased), palette.definition.color)
+        XCTAssertNotEqual(color(of: "Ab", in: aliased), palette.definition.color)
+    }
+
+    func testGeneratorNamesAreDefinitionsLikeCells() {
+        let code = """
+        function* gen() {}
+        async function* agen() {}
+        const gv = function* gnamed() {}
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            for name in ["gen(", "agen(", "gv =", "gnamed("] {
+                XCTAssertEqual(color(of: name, in: attributed), palette.definition.color, "\(name) \(language)")
+            }
+        }
+    }
+
+    func testStatementLabelsTakeTheLabelColorLikeCells() {
+        // A cell tags labels `t.labelName`, which jupyterHighlightStyle
+        // colors string-2, at the label and at `break`/`continue`.
+        let code = """
+        outer: for (;;) {
+          break outer
+          continue outer
+        }
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            for name in ["outer:", "outer\n  continue", "outer\n}"] {
+                XCTAssertEqual(color(of: name, in: attributed), palette.string2.color, "\(name) \(language)")
+            }
+        }
+    }
+
     func testTypeScriptParametersAreDefinitionsLikeCells() {
         let code = "function h({p}: T, [q]?: U, r = r0) {}\nfunction th(this: Window) {}"
         let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
