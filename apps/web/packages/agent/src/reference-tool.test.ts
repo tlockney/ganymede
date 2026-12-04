@@ -418,6 +418,165 @@ describe('preamble', () => {
   });
 });
 
+function page(id: string, markdown: string[]): ReferencePage {
+  return { ...JUPYTER, id, title: `${id} reference`, markdown: markdown.join('\n') };
+}
+
+function realDoc(name: string): URL {
+  return new URL(`../../../node_modules/@tlockney/cdp-kernel/docs/${name}`, import.meta.url);
+}
+
+describe('reference_read across pages', () => {
+  const A = (...lines: string[]) => page('a', lines);
+  const B = (...lines: string[]) => page('b', lines);
+
+  it('prefers an exact match on one page over a prefix match on another', async () => {
+    const { text, error } = await read({ entry: 'Host' }, [
+      A('## `Host`', '', 'The host.'),
+      B('## `HostEvents`', '', 'Events.'),
+    ]);
+
+    expect(error).toBe(false);
+    expect(text).toBe('## `Host`\n\nThe host.');
+  });
+
+  it('prefers a case-insensitive match on one page over a prefix match on another', async () => {
+    const { text, error } = await read({ entry: 'host' }, [
+      A('## `Host`', '', 'The host.'),
+      B('## `HostEvents`', '', 'Events.'),
+    ]);
+
+    expect(error).toBe(false);
+    expect(text).toBe('## `Host`\n\nThe host.');
+  });
+
+  it('fails when two pages match exactly, listing both', async () => {
+    const { text, error } = await read({ entry: 'Host' }, [
+      A('## `Host`', '', 'One.'),
+      B('## `Host`', '', 'Two.'),
+    ]);
+
+    expect(error).toBe(true);
+    expect(text).toBe(
+      '"Host" matches entries on several pages. Pass page and entry: a: Host; b: Host.',
+    );
+  });
+
+  it('fails when two pages match only as a prefix', async () => {
+    const { text, error } = await read({ entry: 'Host' }, [
+      A('## `HostEvents`', '', 'One.'),
+      B('## `HostOptions`', '', 'Two.'),
+    ]);
+
+    expect(error).toBe(true);
+    expect(text).toBe(
+      '"Host" matches entries on several pages. Pass page and entry: a: HostEvents; b: HostOptions.',
+    );
+  });
+
+  it('lists repeated names as Parent > Child across pages', async () => {
+    const { text, error } = await read({ entry: 'Properties' }, [
+      A('## X', '', '### Properties', '', 'x.', '', '## Y', '', '### Properties', '', 'y.'),
+      B('## Properties', '', 'b.'),
+    ]);
+
+    expect(error).toBe(true);
+    expect(text).toBe(
+      '"Properties" matches entries on several pages. Pass page and entry: ' +
+        'a: X > Properties, Y > Properties; b: Properties.',
+    );
+  });
+
+  it('reports ambiguity on the winning page only', async () => {
+    const { text, error } = await read({ entry: 'Properties' }, [
+      A('## X', '', '### Properties', '', 'x.', '', '## Y', '', '### Properties', '', 'y.'),
+      B('## `PropertiesList`', '', 'b.'),
+    ]);
+
+    expect(error).toBe(true);
+    expect(text).toBe(
+      '"Properties" matches several entries: X > Properties, Y > Properties. Pass one of them.',
+    );
+  });
+
+  it('reads host and prompt from the real pages, and lists both widget APIs', async () => {
+    const jupyter = page(
+      'jupyter',
+      readFileSync(realDoc('jupyter-reference.md'), 'utf8').split('\n'),
+    );
+    const widgets = page(
+      'widgets',
+      readFileSync(realDoc('widgets-reference.md'), 'utf8').split('\n'),
+    );
+    const device = page(
+      'device',
+      readFileSync(new URL('../../device/docs/reference.md', import.meta.url), 'utf8').split('\n'),
+    );
+    const pages = [jupyter, widgets, device];
+
+    for (const [entry, heading] of [
+      ['host', '### `jupyter.host('],
+      ['prompt', '### `prompt('],
+    ] as const) {
+      const { text, error } = await read({ entry }, pages);
+      expect(error).toBe(false);
+      expect(text.startsWith(heading)).toBe(true);
+    }
+
+    // `widget` is exact on two pages (jupyter.widget and device.widget), two
+    // different APIs, so it still asks for a page; WidgetOptions no longer counts.
+    const { text, error } = await read({ entry: 'widget' }, pages);
+    expect(error).toBe(true);
+    expect(text).toBe(
+      '"widget" matches entries on several pages. Pass page and entry: ' +
+        'jupyter: jupyter.widget(options); device: device.widget.',
+    );
+  });
+});
+
+describe('reference_read clipped ## entries', () => {
+  const long = 'x'.repeat(MAX_TEXT + 100);
+  const HINT = 'Read single entries with reference_read(page, entry).';
+  const one = (...lines: string[]) => [page('a', lines)];
+
+  it('hints at its ### entries when a clipped ## entry has them', async () => {
+    const pages = one('## Big', '', long, '', '### Small', '', 'tiny.');
+    for (const args of [{ page: 'a', entry: 'Big' }, { entry: 'Big' }]) {
+      const { text, error } = await read(args, pages);
+      expect(error).toBe(false);
+      expect(text).toMatch(/\[\.\.\. \d+ more characters\]\n\nRead single entries with/);
+      expect(text.endsWith(`\n\n${HINT}`)).toBe(true);
+    }
+  });
+
+  it('adds no hint to a clipped ## entry without ### entries', async () => {
+    const { text } = await read(
+      { page: 'a', entry: 'Big' },
+      one('## Big', '', long, '', '## Next'),
+    );
+    expect(text).toContain('more characters]');
+    expect(text).not.toContain(HINT);
+  });
+
+  it('adds no hint to a clipped ### entry', async () => {
+    const { text } = await read(
+      { page: 'a', entry: 'Small' },
+      one('## Big', '', '### Small', '', long, '', '### Other', '', 'o.'),
+    );
+    expect(text).toContain('more characters]');
+    expect(text).not.toContain(HINT);
+  });
+
+  it('adds no hint to a short ## entry with ### entries', async () => {
+    const { text } = await read(
+      { page: 'a', entry: 'Big' },
+      one('## Big', '', 'short.', '', '### Small', '', 'tiny.'),
+    );
+    expect(text).toContain('### Small');
+    expect(text).not.toContain(HINT);
+  });
+});
+
 describe('the real bundled jupyter reference', () => {
   const doc = new URL(
     '../../../node_modules/@tlockney/cdp-kernel/docs/jupyter-reference.md',

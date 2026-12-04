@@ -11,7 +11,7 @@
 
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
-import { clip, fail, text } from './output';
+import { clip, fail, MAX_TEXT, text } from './output';
 import type { ReferencePage } from './types';
 
 /** One `##` or `###` section of a reference page. */
@@ -184,13 +184,19 @@ function parentsOf(entries: readonly ReferenceEntry[]): Map<ReferenceEntry, stri
   return parents;
 }
 
+/** The entries that match best on a page, and the tier they matched at. */
+interface BestMatch {
+  tier: 0 | 1 | 2;
+  matches: ReferenceEntry[];
+}
+
 /**
  * The entries that match best on their page, at the winning tier. A query
  * written `Parent > Child`, as the index and an ambiguous answer print it,
  * matches the child under that parent only, so entries that share a name
  * (the device page's several `Properties`) can each be read.
  */
-function bestMatches(entries: readonly ReferenceEntry[], query: string): ReferenceEntry[] {
+function bestMatch(entries: readonly ReferenceEntry[], query: string): BestMatch | undefined {
   const parents = parentsOf(entries);
   const split = query.split(' > ');
   const parentQuery = split.length === 2 ? split[0]!.trim() : undefined;
@@ -213,7 +219,7 @@ function bestMatches(entries: readonly ReferenceEntry[], query: string): Referen
       matches.push(entry);
     }
   }
-  return matches;
+  return best === undefined ? undefined : { tier: best, matches };
 }
 
 function names(entries: readonly ReferenceEntry[]): string {
@@ -278,6 +284,17 @@ function pageAnswer({ intro, entries }: ParsedPage): string {
   const head = clip(intro, MAX_INTRO);
   const body = head ? `${head}\n\nEntries:\n${list}` : `Entries:\n${list}`;
   return cut ? `${body}\n\n${READ_SINGLE}` : body;
+}
+
+/**
+ * An entry's section, clipped. A clipped `##` entry that holds `###` entries
+ * says they can be read one at a time.
+ */
+function entryAnswer(entries: readonly ReferenceEntry[], entry: ReferenceEntry): string {
+  const clipped = clip(entry.body);
+  if (entry.body.length <= MAX_TEXT || entry.level !== 2) return clipped;
+  const next = entries[entries.indexOf(entry) + 1];
+  return next?.level === 3 ? `${clipped}\n\n${READ_SINGLE}` : clipped;
 }
 
 /** The close matches for a failed lookup: names containing `query`, or the first ten. */
@@ -350,23 +367,29 @@ export function createReferenceTool(pages: readonly ReferencePage[] = []) {
 
       if (args.page === undefined) {
         const entry = args.entry!;
-        const hits = parsed
-          .map(candidate => ({ candidate, matches: bestMatches(candidate.entries, entry) }))
-          .filter(hit => hit.matches.length > 0);
+        const hits = parsed.flatMap(candidate => {
+          const best = bestMatch(candidate.entries, entry);
+          return best ? [{ candidate, ...best }] : [];
+        });
         if (hits.length === 0) {
           return fail(`No entry "${entry}" in the API reference. Pages: ${ids.join(', ')}.`);
         }
-        if (hits.length > 1) {
-          const pairs = hits.map(hit => `${hit.candidate.page.id}: ${names(hit.matches)}`);
+        // A page that matches only as a prefix gives way to one that matches better.
+        const lowest = Math.min(...hits.map(hit => hit.tier));
+        const top = hits.filter(hit => hit.tier === lowest);
+        if (top.length > 1) {
+          const pairs = top.map(
+            hit => `${hit.candidate.page.id}: ${matchNames(hit.candidate.entries, hit.matches)}`,
+          );
           return fail(
             `"${entry}" matches entries on several pages. Pass page and entry: ${pairs.join('; ')}.`,
           );
         }
-        const hit = hits[0]!;
+        const hit = top[0]!;
         if (hit.matches.length > 1) {
           return fail(ambiguous(entry, hit.candidate.entries, hit.matches));
         }
-        return text(clip(hit.matches[0]!.body));
+        return text(entryAnswer(hit.candidate.entries, hit.matches[0]!));
       }
 
       const found = parsed.find(candidate => candidate.page.id === args.page);
@@ -374,10 +397,10 @@ export function createReferenceTool(pages: readonly ReferencePage[] = []) {
 
       if (args.entry === undefined) return text(pageAnswer(found));
 
-      const matches = bestMatches(found.entries, args.entry);
+      const matches = bestMatch(found.entries, args.entry)?.matches ?? [];
       if (matches.length > 1) return fail(ambiguous(args.entry, found.entries, matches));
       if (matches.length === 0) return fail(noEntry(found.page.id, args.entry, found.entries));
-      return text(clip(matches[0]!.body));
+      return text(entryAnswer(found.entries, matches[0]!));
     },
   });
 }
