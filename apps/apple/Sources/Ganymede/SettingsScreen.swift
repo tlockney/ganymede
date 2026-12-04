@@ -11,6 +11,10 @@ import GameController
 struct SettingsScreen: View {
     var page: PageModel
     let done: () -> Void
+    /// The iPad's Settings › Help › API Reference (#1160): the sheet closes and
+    /// the scene opens or selects its reference tab. Nil on the iPhone, whose
+    /// reference is still the pushed `APIReferenceScreen`.
+    var openReference: (() -> Void)? = nil
     @Environment(AppModel.self) private var model
     @State private var hardwareKeyboard = GCKeyboard.coalesced != nil
     /// General's "Show Developer Settings" (#698).
@@ -64,12 +68,21 @@ struct SettingsScreen: View {
             ShowDeveloperSettingsSection()
             // The bundled offline API reference (#423) and online docs (#409).
             Section("Help") {
-                NavigationLink {
-                    APIReferenceScreen(done: done)
-                } label: {
-                    Label(APIReferenceResources.title, systemImage: "books.vertical")
+                if let openReference {
+                    Button {
+                        openReference()
+                    } label: {
+                        Label(APIReferenceResources.title, systemImage: "books.vertical")
+                    }
+                    .accessibilityIdentifier("settings-api-reference")
+                } else {
+                    NavigationLink {
+                        APIReferenceScreen(done: done)
+                    } label: {
+                        Label(APIReferenceResources.title, systemImage: "books.vertical")
+                    }
+                    .accessibilityIdentifier("settings-api-reference")
                 }
-                .accessibilityIdentifier("settings-api-reference")
                 ForEach(HelpLink.allCases, id: \.self) { link in
                     Link(destination: link.url) {
                         Label(link.title, systemImage: link.systemImage)

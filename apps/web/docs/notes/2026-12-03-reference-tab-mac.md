@@ -52,12 +52,14 @@ like Find's, so it survives switching sidebar tabs.
 
 ### Help and Settings Help
 
-Help › API Reference resolves `@FocusedValue(\.openReferenceTab)` and, when a
-notebook window is in front, opens or retargets its reference tab; `APIReferenceOpener`
-(the reference's own window) is used only when there is no notebook window —
-none open. Settings › Help › API Reference goes through the new Help section in
-Settings (`SettingsWindow.swift`), which Mac Settings did not have before, and
-follows the same rule.
+Help › API Reference resolves `@FocusedValue(\.openReferenceTab)` and asks the
+notebook window in front for its reference tab: it selects the tab, or opens it
+at the reference's first page when the window has none; it never retargets a tab
+that already shows a page. `APIReferenceOpener` — Settings › Help's route, and
+Help's when no notebook window is focused — sends the request to the front
+notebook window and opens the dedicated window only when none is open. Settings ›
+Help › API Reference goes through the new Help section in Settings
+(`SettingsWindow.swift`), which Mac Settings did not have before.
 
 ### Tests
 

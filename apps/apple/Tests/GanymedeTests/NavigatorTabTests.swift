@@ -5,8 +5,7 @@ final class NavigatorTabTests: XCTestCase {
     private let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
 
     func testBothMacAndIPadHaveFindInPlaceOfSearchAndOutline() {
-        // The Mac's sidebar also lists the API reference, last (#1160); the
-        // iPad's takes it in a later step.
+        // Both list the API reference last (#1160).
         XCTAssertEqual(
             NavigatorTab.tabs(for: .thisDevice, on: .mac),
             [.files, .find, .running, .recents, .journals, .reference])
@@ -20,19 +19,19 @@ final class NavigatorTabTests: XCTestCase {
         }
         XCTAssertEqual(
             NavigatorTab.tabs(for: .thisDevice, on: .iPad),
-            [.files, .find, .running, .recents, .journals])
+            [.files, .find, .running, .recents, .journals, .reference])
         XCTAssertEqual(
             NavigatorTab.tabs(for: .machine(id), on: .iPad),
-            [.files, .find, .running, .journals])
+            [.files, .find, .running, .journals, .reference])
     }
 
-    /// The Reference tab is the Mac's alone for now (#1160): it comes last on
-    /// the Mac and isn't in the iPad's list, with its own name, symbol and key.
-    func testTheReferenceTabIsTheMacsAndComesLast() {
+    /// The Reference tab comes last on both (#1160), with its own name, symbol
+    /// and key; the iPhone's untabbed list leaves it out.
+    func testTheReferenceTabComesLastOnMacAndIPad() {
         XCTAssertEqual(NavigatorTab.tabs(for: .thisDevice, on: .mac).last, .reference)
         XCTAssertEqual(NavigatorTab.tabs(for: .machine(id), on: .mac).last, .reference)
-        XCTAssertFalse(NavigatorTab.tabs(for: .thisDevice, on: .iPad).contains(.reference))
-        XCTAssertFalse(NavigatorTab.tabs(for: .machine(id), on: .iPad).contains(.reference))
+        XCTAssertEqual(NavigatorTab.tabs(for: .thisDevice, on: .iPad).last, .reference)
+        XCTAssertEqual(NavigatorTab.tabs(for: .machine(id), on: .iPad).last, .reference)
 
         XCTAssertEqual(NavigatorTab.reference.title, "Reference")
         XCTAssertEqual(NavigatorTab.reference.symbol, "books.vertical")
@@ -480,14 +479,15 @@ final class NavigatorTabTests: XCTestCase {
         XCTAssertTrue(NavigatorTab.sidebarColumnShown(.automatic, portrait: true, compact: true))
     }
 
-    /// The capsule's tooltips and shortcuts (#873, #905): Mac uses `⌥⌘1`–`⌥⌘6`
-    /// so `⌘1`–`⌘9` switch workspace tabs, while iPad keeps `⌘1`–`⌘6`.
+    /// The capsule's tooltips and shortcuts (#873, #905): Mac uses `⌥⌘1`–`⌥⌘7`
+    /// so `⌘1`–`⌘9` switch workspace tabs, while iPad keeps `⌘1`–`⌘7`.
     func testEachTabNamesItselfAndItsKey() {
         XCTAssertEqual(NavigatorTab.files.help(for: .mac), "Files (⌥⌘1)")
         XCTAssertEqual(NavigatorTab.find.help(for: .mac), "Find (⌥⌘2)")
         XCTAssertEqual(NavigatorTab.running.help(for: .mac), "Running (⌥⌘3)")
         XCTAssertEqual(NavigatorTab.recents.help(for: .mac), "Recents (⌥⌘5)")
         XCTAssertEqual(NavigatorTab.journals.help(for: .mac), "Journals (⌥⌘6)")
+        XCTAssertEqual(NavigatorTab.reference.help(for: .mac), "Reference (⌥⌘7)")
         XCTAssertEqual(NavigatorTab.shortcutModifiers(for: .mac), [.command, .option])
 
         XCTAssertEqual(NavigatorTab.files.help(for: .iPad), "Files (⌘1)")
@@ -495,6 +495,7 @@ final class NavigatorTabTests: XCTestCase {
         XCTAssertEqual(NavigatorTab.running.help(for: .iPad), "Running (⌘3)")
         XCTAssertEqual(NavigatorTab.recents.help(for: .iPad), "Recents (⌘5)")
         XCTAssertEqual(NavigatorTab.journals.help(for: .iPad), "Journals (⌘6)")
+        XCTAssertEqual(NavigatorTab.reference.help(for: .iPad), "Reference (⌘7)")
         XCTAssertEqual(NavigatorTab.shortcutModifiers(for: .iPad), .command)
 
         #if os(macOS)

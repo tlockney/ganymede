@@ -283,11 +283,55 @@ final class IPadEditorTabState: Identifiable {
     }
 }
 
+/// Per-tab state for the bundled API reference on iPad (#1160). It holds no
+/// document and no kernel: `page` and `anchor` say where the reference opens,
+/// and `place` keeps the scene's place while the tab is selected, so the
+/// sidebar goes on listing the folder it listed.
+@MainActor
+@Observable
+final class IPadReferenceTabState: Identifiable {
+    let id: UUID
+    /// The reference page to open, or nil for the reference's own start.
+    var page: String?
+    /// The heading to scroll to in `page`, when one was picked.
+    var anchor: String?
+    /// The place the scene was on when the tab opened; nothing in the
+    /// reference belongs to a place, but the sidebar does. It moves to
+    /// `.thisDevice` if that machine goes away (#1160).
+    var place: Place
+    /// Bumped by every pick, even one that names the page and anchor the tab
+    /// already shows (#1160). The page navigates itself with `pushState` and
+    /// scrolling, so the URL alone cannot say whether a pick needs acting on.
+    var requestToken: Int
+
+    init(
+        id: UUID = UUID(),
+        page: String? = nil,
+        anchor: String? = nil,
+        place: Place = .thisDevice
+    ) {
+        self.id = id
+        self.page = page
+        self.anchor = anchor
+        self.place = place
+        self.requestToken = 0
+    }
+
+    /// Points the tab at `page`/`anchor` and asks the web view to navigate
+    /// there — loading the page again when that is where it already was.
+    func retarget(page: String?, anchor: String?) {
+        self.page = page
+        self.anchor = anchor
+        requestToken &+= 1
+    }
+}
+
 /// Uniform session entry held by `IPadTabStore`.
 struct IPadTabSession: Identifiable {
     enum Payload {
         case page(IPadPageTabState)
         case editor(IPadEditorTabState)
+        case reference(IPadReferenceTabState)
     }
 
     let id: UUID
@@ -303,6 +347,11 @@ struct IPadTabSession: Identifiable {
         self.payload = .editor(editor)
     }
 
+    init(_ reference: IPadReferenceTabState) {
+        self.id = reference.id
+        self.payload = .reference(reference)
+    }
+
     var pageTab: IPadPageTabState? {
         if case .page(let tab) = payload { return tab }
         return nil
@@ -313,11 +362,17 @@ struct IPadTabSession: Identifiable {
         return nil
     }
 
+    var referenceTab: IPadReferenceTabState? {
+        if case .reference(let tab) = payload { return tab }
+        return nil
+    }
+
     @MainActor
     var place: Place {
         switch payload {
         case .page(let tab): return tab.place
         case .editor(let tab): return tab.place
+        case .reference(let tab): return tab.place
         }
     }
 
@@ -326,7 +381,7 @@ struct IPadTabSession: Identifiable {
         switch payload {
         case .page(let tab):
             return tab.target.isMachineLanding ? .environment : .document
-        case .editor:
+        case .editor, .reference:
             return .document
         }
     }
@@ -345,6 +400,7 @@ struct IPadTabSession: Identifiable {
         switch payload {
         case .page(let tab): return tab.page.state.dirty
         case .editor(let tab): return tab.document.dirty
+        case .reference: return false
         }
     }
 }
@@ -403,6 +459,9 @@ struct IPadRestorableTabSet: Codable, Equatable {
     enum SavedTab: Codable, Equatable {
         case page(target: IPadTabTarget, title: String?, language: String?, machineName: String?)
         case editor(request: EditorRequest)
+        /// The bundled API reference (#1160): the page and heading it showed.
+        /// Nothing in it belongs to a place, so the tab reopens on this device.
+        case reference(page: String?, anchor: String?)
     }
 
     var tabs: [SavedTab]
@@ -423,12 +482,16 @@ struct IPadRestorableTabSet: Codable, Equatable {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Decodes from `@SceneStorage` JSON one tab at a time, as the Mac's
+    /// `RestorableTabSet` does, through `LenientTabRestoration` (#1160): a
+    /// tab of a kind a future build adds and this one doesn't know is
+    /// dropped, and the rest, with the selection moved to a surviving tab,
+    /// still restore. That covers a downgrade to this build; v0.19.0 and
+    /// earlier still decode the set strictly, so they lose all of it then.
     init?(saved: String) {
-        guard !saved.isEmpty,
-              let decoded = try? JSONDecoder().decode(IPadRestorableTabSet.self, from: Data(saved.utf8)),
-              !decoded.tabs.isEmpty
-        else { return nil }
-        self = IPadRestorableTabSet(tabs: decoded.tabs, selectedIndex: decoded.clampedSelectedIndex)
+        guard let restored: LenientTabRestoration.Restored<SavedTab> =
+                LenientTabRestoration.decode(saved) else { return nil }
+        self = IPadRestorableTabSet(tabs: restored.tabs, selectedIndex: restored.selectedIndex)
     }
 }
 
@@ -503,6 +566,10 @@ final class IPadTabStore {
 
     var activeEditorTab: IPadEditorTabState? {
         selectedSession?.editorTab
+    }
+
+    var activeReferenceTab: IPadReferenceTabState? {
+        selectedSession?.referenceTab
     }
 
     var activePlace: Place {
@@ -723,7 +790,9 @@ final class IPadTabStore {
                     select(recentLocal.id)
                     return recentLocal.id
                 }
-                if let anyLocal = sessions.first(where: { $0.place.isThisDevice }) {
+                if let anyLocal = sessions.first(where: {
+                    $0.place.isThisDevice && $0.referenceTab == nil
+                }) {
                     select(anyLocal.id)
                     return anyLocal.id
                 }
@@ -767,6 +836,31 @@ final class IPadTabStore {
         }
         let doc = editorDocumentFactory(request)
         let tab = IPadEditorTabState(request: request, document: doc)
+        insertSession(IPadTabSession(tab))
+        selectedID = tab.id
+        return tab.id
+    }
+
+    /// Opens the scene's API reference tab at `page`, scrolled to `anchor`,
+    /// creating it the first time and reusing it after (#1160): picking
+    /// another page or entry replaces what it shows rather than stacking
+    /// tabs, and bumps its request token even when the pick names the same
+    /// page and anchor. `nil` for both — Help › API Reference, or Settings ›
+    /// Help — leaves the page it shows alone and only selects it.
+    @discardableResult
+    func openReference(page: String?, anchor: String? = nil) -> UUID {
+        if let existing = sessions.first(where: { $0.referenceTab != nil }),
+           let tab = existing.referenceTab {
+            if page != nil || anchor != nil {
+                tab.retarget(page: page, anchor: anchor)
+            }
+            // The tab follows the scene's place, so selecting it doesn't
+            // switch the scene back to the place it was first opened on.
+            tab.place = activePlace
+            select(existing.id)
+            return existing.id
+        }
+        let tab = IPadReferenceTabState(page: page, anchor: anchor, place: activePlace)
         insertSession(IPadTabSession(tab))
         selectedID = tab.id
         return tab.id
@@ -952,6 +1046,8 @@ final class IPadTabStore {
                 return false
             case .editor(let tab):
                 return FolderEntry.path(tab.request.path, isAt: clean)
+            case .reference:
+                return false
             }
         }
     }
@@ -968,6 +1064,8 @@ final class IPadTabStore {
                 return FolderEntry.path(p, isAt: clean)
             case .editor(let tab):
                 return FolderEntry.path(tab.request.path, isAt: clean)
+            case .reference:
+                return false
             }
         }
     }
@@ -1031,6 +1129,9 @@ final class IPadTabStore {
                 } else if FolderEntry.path(tab.request.path, isAt: from) {
                     toClose.append(tab.id)
                 }
+            case .reference:
+                // The reference is bundled: no file of the folder's is in it.
+                continue
             }
         }
 
@@ -1059,6 +1160,9 @@ final class IPadTabStore {
                 if FolderEntry.path(tab.request.path, isAt: mountName) {
                     doomed.append(tab.id)
                 }
+            case .reference:
+                // Nothing of a folder's is in the bundled reference.
+                continue
             }
         }
         for id in doomed {
@@ -1066,9 +1170,19 @@ final class IPadTabStore {
         }
     }
 
-    /// Closes tabs belonging to a disconnected/removed machine.
+    /// Closes tabs belonging to a disconnected/removed machine. The bundled
+    /// reference belongs to no place, though it keeps the scene's while it
+    /// shows, so it stays — rehomed to this device when it showed the
+    /// removed machine (#1160), or the sidebar would go on listing it.
     func handlePlaceRemoved(_ removed: Place) {
-        let doomed = sessions.filter { $0.place == removed }.map(\.id)
+        for session in sessions {
+            if let reference = session.referenceTab, reference.place == removed {
+                reference.place = .thisDevice
+            }
+        }
+        let doomed = sessions
+            .filter { $0.place == removed && $0.referenceTab == nil }
+            .map(\.id)
         for id in doomed {
             closeTab(id)
         }
@@ -1123,6 +1237,25 @@ final class IPadTabStore {
                     isHydrated: true,
                     isRunning: false
                 )
+            case .reference(let tab):
+                // The bundled reference (#1160): no document, no kernel, and
+                // never dirty. Its web view is its own, outside the page
+                // pool: there is one per scene, it loads once, and it goes
+                // when the tab closes.
+                return IPadTabDescriptor(
+                    id: tab.id,
+                    kind: .reference,
+                    title: APIReferenceResources.title,
+                    badge: nil,
+                    kernelKind: nil,
+                    kernelLabel: nil,
+                    machineSymbol: "books.vertical",
+                    isSelected: isSelected,
+                    isCloseable: closeable,
+                    isDirty: false,
+                    isHydrated: true,
+                    isRunning: false
+                )
             }
         }
     }
@@ -1158,6 +1291,8 @@ final class IPadTabStore {
                 )
             case .editor(let tab):
                 return .editor(request: tab.request)
+            case .reference(let tab):
+                return .reference(page: tab.page, anchor: tab.anchor)
             }
         }
         let selectedIndex = sessions.firstIndex { $0.id == selectedID } ?? 0
@@ -1188,6 +1323,9 @@ final class IPadTabStore {
                 restored.append(IPadTabSession(tab))
             case .editor(let request):
                 let tab = IPadEditorTabState(request: request, document: editorDocumentFactory(request))
+                restored.append(IPadTabSession(tab))
+            case .reference(let page, let anchor):
+                let tab = IPadReferenceTabState(page: page, anchor: anchor)
                 restored.append(IPadTabSession(tab))
             }
         }

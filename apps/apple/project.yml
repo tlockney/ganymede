@@ -782,6 +782,8 @@ targets:
       - path: Sources/Ganymede/Tabs/TabDragGeometry.swift
       - path: Sources/Ganymede/Tabs/TabOverviewState.swift
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
+      # The per-tab restore both restorable sets share (#1160).
+      - path: Sources/Ganymede/Tabs/LenientTabRestoration.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
       - path: Sources/Ganymede/Touch/IPadTabStore.swift
@@ -946,6 +948,8 @@ targets:
       - path: Sources/Ganymede/Tabs/TabDragGeometry.swift
       - path: Sources/Ganymede/Tabs/TabOverviewState.swift
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
+      # The per-tab restore both restorable sets share (#1160).
+      - path: Sources/Ganymede/Tabs/LenientTabRestoration.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
       - path: Sources/Ganymede/Touch/IPadTabStore.swift

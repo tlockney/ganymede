@@ -72,6 +72,15 @@ struct IPadTabHost: View {
             }
         case .editor(let tab):
             EditorWindow(document: tab.document, embeddedInTab: true)
+        case .reference(let tab):
+            // The bundled offline reference (#1160), the same viewer the Mac's
+            // reference tab shows; `token` reloads it on every pick. Its web
+            // view is the tab's own, so it needs no hibernation: closing the
+            // tab drops the view with it.
+            APIReferenceView(
+                url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor),
+                token: tab.requestToken
+            )
         }
     }
 }

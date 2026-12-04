@@ -1159,10 +1159,10 @@ keys are kept in the keychain too.
 - The sidebar, toolbar and key commands are the app's own, as on the
   Mac; the page shows just the notebook. The sidebar is tinted warm cream
   in light mode and navy in dark mode, with the Ganymede mark and wordmark
-  at the top and a touch-sized capsule for its five navigator tabs (`⌘1` to
-  `⌘6` with a keyboard, with `⌘4` also opening Find): **Files**, **Find**,
+  at the top and a touch-sized capsule for its six navigator tabs (`⌘1` to
+  `⌘7` with a keyboard, with `⌘4` also opening Find): **Files**, **Find**,
   **Running** (kernels and the panel's terminals, with an orange count
-  badge), **Recents** and **Journals**
+  badge), **Recents**, **Journals** and **Reference**
   ([Connected machines](#connected-machines)). It hides in portrait and
   narrow Split View (under 600 points wide) and comes back with the
   sidebar button or a swipe from the edge, reflowing the page to full
@@ -1196,9 +1196,22 @@ keys are kept in the keychain too.
   the top level it does nothing), and Return opens the selected file or toggles the selected folder. Tapping
   a notebook or data file gives the keyboard to the page.
 
+- **Reference** (`⌘7`) lists the bundled cell API reference's pages and
+  their entries, with a filter at its top, replacing the sidebar's list
+  while it shows. Tap a page or an entry and the reference opens in a tab
+  of the main view beside your notebooks, scrolled to it; tapping another
+  retargets that same tab rather than opening a second, and the index
+  stays in the sidebar. The reference is read in the tab, never in the
+  sidebar, and works offline.
+
+  > [!NOTE]
+  > **Unreleased.** The sidebar's Reference tab and the reference tab are
+  > available only from a build of `main` (HEAD), not in the latest release.
+
 - Above the workspace sits a touch tab strip for open notebooks, DuckDB
-  consoles, text files and connected machines: tapping an item in the
-  sidebar opens it as a tab (or focuses it if already open), keeping up to
+  consoles, text files, the API reference and connected machines: tapping
+  an item in the sidebar opens it as a tab (or focuses it if already open),
+  keeping up to
   four live pages warm so switching preserves scroll position, cell focus,
   undo history, unsaved edits and outputs while older clean background tabs
   hibernate automatically under pool limits or memory warnings. The active
@@ -1408,16 +1421,19 @@ Terminals and text files cover the screen.
   as on the Mac. With a keyboard, ⌘+, ⌘− and ⌘0 change the size. On a touch
   screen a cell being edited stays at 16 points or more, so iOS doesn't
   zoom the page.
-- **Help**: Settings > Help > API Reference, and Help > API Reference in the
-  iPad menu bar, open the bundled cell API reference in-app, offline and synced
-  with your chosen theme and appearance. The other links under Settings > Help
-  and the iPad Help menu open ganymede-server.com, its docs and this page in
-  Safari.
+- **Help**: On the iPad, Settings > Help > API Reference and Help > API
+  Reference in the menu bar open the bundled cell API reference in a tab
+  beside your notebooks, offline and synced with your chosen theme and
+  appearance, as on the Mac: they select the scene's reference tab, or open
+  one at the reference's first page. On the iPhone, Settings > Help > API
+  Reference opens the reference in Settings, as before. The other links
+  under Settings > Help and the iPad Help menu open ganymede-server.com, its
+  docs and this page in Safari.
 
   > [!NOTE]
-  > **Unreleased.** Settings > Help > API Reference and the iPad menu bar's
-  > Help > API Reference are available only from a build of `main` (HEAD), not
-  > in the latest release.
+  > **Unreleased.** Settings > Help > API Reference, the iPad menu bar's
+  > Help > API Reference and the reference tab are available only from a
+  > build of `main` (HEAD), not in the latest release.
 
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app
@@ -1806,8 +1822,8 @@ The iPad and iPhone show a machine the same way: the app's own sidebar,
 toolbar and notebook screen in place of the machine page's, listing the
 machine's files, with the same offline line, dimmed file operations,
 error words and Delete that always asks. The iPad's sidebar has the
-Files, Find, Running and Journals tabs (Journals for this
-device too), and the iPhone's list a Journals section when there are
+same tabs as this device's, all but Recents, with Journals for the
+machine too, and the iPhone's list a Journals section when there are
 journals. The scene shows one place at a time: the place menu (the iPad) or
 the Places section (the iPhone) switches to this device or another
 machine, and loads that place's page. A machine's scene has terminals, in
@@ -1822,6 +1838,11 @@ open over another place's notebook.
 The app reaches a machine through its own server, which forwards a fixed
 list of routes to the machine with the machine's token, so no token is
 handed to a page.
+
+> [!NOTE]
+> **Unreleased.** The iPad sidebar's Reference tab, on a machine as on this
+> device, is available only from a build of `main` (HEAD), not in the latest
+> release.
 
 ## Type errors
 

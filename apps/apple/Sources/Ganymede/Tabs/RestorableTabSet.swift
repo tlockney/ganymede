@@ -34,40 +34,15 @@ struct RestorableTabSet: Codable, Equatable {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Decodes from `@SceneStorage` JSON one tab at a time (#1160): a tab of a
-    /// kind this build doesn't know is dropped, and the rest — with the
-    /// selection moved to a surviving tab — still restores. Returns `nil` on
-    /// empty input, corrupt JSON, or no decodable tab.
+    /// Decodes from `@SceneStorage` JSON one tab at a time (#1160), through
+    /// `LenientTabRestoration`: a tab of a kind a future build adds and this
+    /// one doesn't know is dropped, and the rest still restores. That covers
+    /// a downgrade to this build; v0.19.0 and earlier still decode the set
+    /// strictly, so they lose all of it then.
     init?(saved: String) {
-        guard !saved.isEmpty else { return nil }
-        /// Decodes each element of `tabs` on its own, keeping the ones this
-        /// build understands and `nil` for the ones it doesn't.
-        struct Lenient: Decodable {
-            struct Tab: Decodable {
-                let value: SavedTab?
-                init(from decoder: Decoder) throws {
-                    value = try? SavedTab(from: decoder)
-                }
-            }
-            var tabs: [Tab]
-            var selectedIndex: Int?
-        }
-        guard let decoded = try? JSONDecoder().decode(Lenient.self, from: Data(saved.utf8)) else {
-            return nil
-        }
-        let survivors = decoded.tabs.enumerated().compactMap { offset, tab in
-            tab.value.map { (offset, $0) }
-        }
-        guard !survivors.isEmpty else { return nil }
-        // The selected tab's position among the tabs kept; when it did not
-        // decode, the first kept tab after it. Clamped to the last kept tab.
-        let wanted = decoded.selectedIndex ?? 0
-        let atOrBefore = survivors.prefix { $0.0 <= wanted }.count
-        let index = survivors.contains { $0.0 == wanted } ? atOrBefore - 1 : atOrBefore
-        self = RestorableTabSet(
-            tabs: survivors.map(\.1),
-            selectedIndex: min(index, survivors.count - 1)
-        )
+        guard let restored: LenientTabRestoration.Restored<SavedTab> =
+                LenientTabRestoration.decode(saved) else { return nil }
+        self.init(tabs: restored.tabs, selectedIndex: restored.selectedIndex)
     }
 
     /// Resolves a window's restorable tab set from `@SceneStorage("window.tabs")`,

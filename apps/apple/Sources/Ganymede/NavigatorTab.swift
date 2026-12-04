@@ -34,8 +34,8 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
     }
 
     /// Shortcut digit in tab order: `⌥⌘1`–`⌥⌘7` on Mac (freeing `⌘1`–`⌘9`
-    /// for workspace tabs, #905) and `⌘1`–`⌘6` on iPad; Journals takes 6 and
-    /// the Mac's Reference takes 7, so no existing key moves.
+    /// for workspace tabs, #905) and `⌘1`–`⌘7` on iPad; Journals takes 6 and
+    /// Reference 7 on both, so no existing key moves.
     var shortcut: KeyEquivalent {
         switch self {
         case .files: "1"
@@ -91,12 +91,11 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
     /// old separate Search and Outline tabs on both Mac and iPad; every tab,
     /// but not Recents for a machine, whose notebooks aren't in them
     /// (`Place.indexesLocally`). Journals is for every place. The Reference
-    /// index is the Mac's alone for now (#1160): the iPad and iPhone take it
-    /// in a later step, so it is appended last only for `.mac`.
+    /// index is last on both the Mac and the iPad (#1160); the iPhone's list
+    /// isn't tabbed and leaves it out for now.
     static func tabs(for place: Place, on platform: SidebarPlatform = NavigatorTab.platform) -> [NavigatorTab] {
         let recents: [NavigatorTab] = place.indexesLocally ? [.recents] : []
-        let reference: [NavigatorTab] = platform == .mac ? [.reference] : []
-        return [.files, .find, .running] + recents + [.journals] + reference
+        return [.files, .find, .running] + recents + [.journals, .reference]
     }
 
     /// The tab a window shows (#879): `stored` while it has it; a stored

@@ -1,10 +1,12 @@
-#if os(macOS)
 import SwiftUI
 
 /// The Reference navigator tab (#1160): the bundled offline API reference's
 /// index, one section per page, with a filter. It only lists: picking a page
 /// or an entry opens the reference in a tab of the main view, beside the
-/// notebooks, where it can be read while a cell is written.
+/// notebooks, where it can be read while a cell is written. The Mac shows it
+/// in the sidebar's column; the iPad shows it in its sidebar, the pane below
+/// its capsule (a `List` can't hold another `List`, so it replaces the
+/// sidebar's own while the tab shows).
 struct ReferenceNavigator: View {
     /// Opens `page`'s section header, or its entry at `anchor`, in the window's
     /// reference tab.
@@ -39,35 +41,68 @@ struct ReferenceNavigator: View {
             loaded = true
             index = ReferenceIndex.load(from: APIReferenceResources.bundledRoot())
         }
-        .accessibilityIdentifier("reference-navigator")
     }
 
+    /// The filter: the Mac's rounded field; on the iPad, a field above the
+    /// index list, drawn as the Find tab's field is.
+    @ViewBuilder
     private var field: some View {
+        #if os(macOS)
         TextField("Filter", text: $query)
             .textFieldStyle(.roundedBorder)
             .accessibilityIdentifier("reference-filter")
             .padding(.horizontal, 10)
             .padding(.top, 8)
             .padding(.bottom, 4)
+        #else
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(SidebarCaption())
+                .accessibilityHidden(true)
+            TextField("Filter", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityIdentifier("reference-filter")
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(SidebarCaption())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear Filter")
+                .accessibilityIdentifier("reference-filter-clear")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
+        #endif
     }
 
     private func list(_ pages: [ReferenceIndex.Page]) -> some View {
         List {
-            ForEach(pages) { page in
-                Section {
-                    ForEach(page.entries) { entry in
-                        row(page, entry)
-                            // An entry's id is its anchor, unique only within a
-                            // page: the row's identity pairs it with the page.
-                            .id("\(page.id)#\(entry.anchor)")
-                    }
-                } header: {
-                    header(page)
-                }
-            }
+            sections(pages)
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .accessibilityIdentifier("reference-pages")
+    }
+
+    private func sections(_ pages: [ReferenceIndex.Page]) -> some View {
+        ForEach(pages) { page in
+            Section {
+                ForEach(page.entries) { entry in
+                    row(page, entry)
+                        // An entry's id is its anchor, unique only within a
+                        // page: the row's identity pairs it with the page.
+                        .id("\(page.id)#\(entry.anchor)")
+                }
+            } header: {
+                header(page)
+            }
+        }
     }
 
     /// A page's label and the version of the package it documents; clicking
@@ -108,4 +143,3 @@ struct ReferenceNavigator: View {
         .help(entry.title)
     }
 }
-#endif

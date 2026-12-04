@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// The iPad sidebar's top chrome (#914): Ganymede app mark + wordmark over a
-/// touch-sized capsule navigator control (`>= 44pt` tall) with `⌘1`–`⌘6`
+/// touch-sized capsule navigator control (`>= 44pt` tall) with `⌘1`–`⌘7`
 /// shortcuts (Find on `⌘2`, with `⌘4` also opening Find).
 struct IPadSidebarHeader: View {
     let tabs: [NavigatorTab]
