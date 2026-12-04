@@ -91,8 +91,11 @@ package, which isn't out yet
   connected machine's window asks first
   ([below](#from-a-connected-machine)).
 - In JupyterLab nothing answers, and `connectDevice` gives a `device`
-  whose calls fail `unavailable` after five seconds. Another client on
-  the same kernel never answers for the one that ran the cell.
+  whose calls fail `unavailable` after five seconds (a labextension
+  that answers is planned:
+  [#1221](https://github.com/tlockney/ganymede-ui/issues/1221)).
+  Another client on the same kernel never answers for the one that ran
+  the cell.
 - An interrupt doesn't end a call by itself; pass the cell's signal:
   `device.ui.prompt('Name?', { signal: jupyter.signal })`.
 - If the app goes away (the iPad suspends it, the window closes), calls

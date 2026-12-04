@@ -528,7 +528,7 @@ Settled by 2026-11-01: the package lives in its own repo,
 Swift `DeviceBridge` beside it; and `device` is a global, installed by
 cdp-kernel's `preload` hook (cdp-kernel#384).
 
-## Where things stand (updated 2026-11-29)
+## Where things stand (updated 2026-12-04)
 
 Originally built in `tlockney/ganymede-device`, the package moved into
 `tlockney/ganymede-ui` under `packages/device/` with its history
@@ -642,3 +642,9 @@ Next:
    script runner and Widgets (`ganymede-ui#571`, `#437`, `#446`, `#476`,
    `#494`).
 3. Separate npm/SwiftPM publishing remains deferred (`ganymede-ui#567`).
+4. Phase R's leftovers, filed when `#568` closed: a JupyterLab
+   labextension for the browser fallback (`ganymede-ui#1221`), the
+   per-host mute from "Dialogs from a remote host" (`ganymede-ui#1222`),
+   and `preload` modules on cdp-kernel's Node and Deno targets so a
+   server kernel gets a `device` global without importing
+   `connectDevice` (tlockney/cdp-kernel#569).
