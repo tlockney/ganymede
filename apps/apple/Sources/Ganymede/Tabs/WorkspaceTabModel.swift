@@ -1,14 +1,15 @@
 import Foundation
 
 /// What kind of item a workspace tab represents (#844 Step 6, #903):
-/// notebooks and files, connected machines, standalone terminals, or text
-/// files. Each keeps its own unselected silhouette and top-edge signal when
-/// selected.
+/// notebooks and files, connected machines, standalone terminals, text files,
+/// or the bundled API reference (#1160). Each keeps its own unselected
+/// silhouette and top-edge signal when selected.
 enum WorkspaceTabKind: String, Equatable, Hashable {
     case notebook
     case machine
     case terminal
     case editor
+    case reference
 }
 
 /// Which side of the strip's separator a tab belongs to (#903): document
@@ -125,7 +126,7 @@ struct WorkspaceTabDescriptor: Identifiable, Equatable {
 
     var group: WorkspaceTabGroup {
         switch kind {
-        case .notebook, .editor: .document
+        case .notebook, .editor, .reference: .document
         case .machine, .terminal: .environment
         }
     }
@@ -134,7 +135,7 @@ struct WorkspaceTabDescriptor: Identifiable, Equatable {
         switch kind {
         case .notebook, .editor: .orange
         case .machine: .blue
-        case .terminal: .neutral
+        case .terminal, .reference: .neutral
         }
     }
 
@@ -144,6 +145,7 @@ struct WorkspaceTabDescriptor: Identifiable, Equatable {
         case .machine: "Machine \(title)"
         case .terminal: "Terminal \(title)"
         case .editor: "File \(title)"
+        case .reference: title
         }
     }
 
@@ -296,6 +298,25 @@ struct WorkspaceTabDescriptor: Identifiable, Equatable {
             title: title,
             toolTip: path,
             badge: TabLanguageBadge.resolve(language: nil, isConsole: false, pathExtension: ext),
+            kernelKind: nil,
+            kernelLabel: nil,
+            isPrimary: false,
+            isCloseable: isCloseable
+        )
+    }
+
+    /// Builds a descriptor for the bundled API reference's tab (#1160).
+    static func reference(
+        id: UUID,
+        title: String = APIReferenceResources.title,
+        isCloseable: Bool = true
+    ) -> WorkspaceTabDescriptor {
+        WorkspaceTabDescriptor(
+            id: id,
+            kind: .reference,
+            title: title,
+            toolTip: "Bundled API reference",
+            badge: nil,
             kernelKind: nil,
             kernelLabel: nil,
             isPrimary: false,

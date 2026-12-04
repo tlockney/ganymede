@@ -93,7 +93,7 @@ others the symbol alone, and Running counts what is running. The column
 is a warm cream over the system's sidebar glass in the light, and navy
 in the dark.
 
-The sidebar has five tabs (`⌥⌘1` to `⌥⌘6`, with `⌥⌘4` also opening Find,
+The sidebar has six tabs (`⌥⌘1` to `⌥⌘7`, with `⌥⌘4` also opening Find,
 leaving `⌘1`–`⌘9` for workspace tabs). Each window keeps its sidebar shown or
 hidden, its tab and its expanded folders across launches.
 
@@ -141,6 +141,16 @@ hidden, its tab and its expanded folders across launches.
   asked every 5 seconds while the tab shows; a server without the rooms
   list (a standard Jupyter server or Ganymede before ganymede#893) says
   journals aren't available on that server.
+- **Reference** (`⌥⌘7`) lists the bundled cell API reference's pages and
+  their entries, with a filter at its top. Click a page or an entry and
+  the reference opens in a tab beside your notebooks, scrolled to it;
+  picking another retargets that same tab rather than opening a second.
+  The sidebar tab only lists; the reference itself is read in the main
+  view.
+
+  > [!NOTE]
+  > **Unreleased.** The sidebar's Reference tab is available only from a
+  > build of `main` (HEAD), not in the latest release.
 
 The foot of the sidebar names the window's folder: its name, over the
 folder it is in and the place, as "moons" over "~/notes · This Mac" (the
@@ -219,13 +229,19 @@ Settings > Remotes.
   rest.
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in
-  a dedicated window, completely offline and synced with your chosen theme and
-  appearance. Help > Ganymede Website, Ganymede Documentation and Apps Guide
-  open ganymede-server.com, its docs and this page in the browser.
+  a tab beside your notebooks, completely offline and synced with your chosen
+  theme and appearance. It selects the window's reference tab as it is, or
+  opens one at the reference's first page. Settings > Help > API
+  Reference opens the same tab, as does the sidebar's Reference tab. With no
+  notebook window open, it falls back to the reference's own window. Help >
+  Ganymede Website, Ganymede Documentation
+  and Apps Guide open ganymede-server.com, its docs and this page in the
+  browser.
 
   > [!NOTE]
-  > **Unreleased.** Help > API Reference (bundled offline cell API reference)
-  > is available only from a build of `main` (HEAD), not in the latest release.
+  > **Unreleased.** Help > API Reference, Settings > Help > API Reference and
+  > the reference tab are available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 ### Kernels
 
@@ -987,7 +1003,8 @@ turns crash reports on or off, installs the command line tool
 running in the background ([Background server](#background-server)), lists the notebooks links may run
 ([Links](#links)), turns on MCP for agents
 ([Agents over MCP](#agents-over-mcp)), and shares Ganymede on your
-tailnet ([Sharing on your tailnet](#sharing-on-your-tailnet)). Appearance
+tailnet ([Sharing on your tailnet](#sharing-on-your-tailnet)), and opens
+the bundled cell API reference under Help. Appearance
 sets the theme, appearance, and code font (below). Kernels
 picks where kernels run, this Mac or, as on iPadOS, one remote's server,
 and lists the kernels installed there. Remotes keeps a list of remotes:
@@ -1000,6 +1017,10 @@ shortcuts and rebinds them. Device manages shared named secrets
 controls the experimental Share Sheet, Shortcuts script runner and
 Notebook Widgets toggles. Developer settings stay hidden until General's
 **Show Developer Settings** is on ([Developer settings](#developer-settings)).
+
+> [!NOTE]
+> **Unreleased.** Settings › Help › API Reference and its bundled reference
+> are available only from a build of `main` (HEAD), not in the latest release.
 
 > [!NOTE]
 > **Unreleased.** Settings › Device › Secrets (adding, changing, revealing

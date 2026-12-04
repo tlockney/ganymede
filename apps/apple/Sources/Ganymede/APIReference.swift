@@ -246,6 +246,9 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     private let notificationCenter: NotificationCenter
     private let foregroundNotification: Notification.Name?
     private(set) var loadedURL: URL?
+    /// The request token `load(_:token:in:)` last acted on (#1160): a pick
+    /// that names the page and anchor already shown still navigates.
+    private var loadedToken: Int?
     private weak var webView: WKWebView?
     private var themeObserver: ThemeObserver?
     private var foregroundObserver: ForegroundObserver?
@@ -345,9 +348,14 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         return view
     }
 
-    func load(_ url: URL, in view: WKWebView) {
-        guard loadedURL != url else { return }
+    /// Loads `url` into `view`, or — when `token` names a new pick — loads it
+    /// again even though it is the page already shown (#1160). The page
+    /// navigates itself with `pushState`, so its URL is not evidence that the
+    /// page and anchor the tab asks for are on screen.
+    func load(_ url: URL, token: Int = 0, in view: WKWebView) {
+        guard loadedURL != url || loadedToken != token else { return }
         loadedURL = url
+        loadedToken = token
         webView = view
         needsReloadAfterTermination = false
         terminatedURL = nil
@@ -554,6 +562,7 @@ struct IOSSheetCoordinator: Equatable, Sendable {
 private struct APIReferenceWebView: NSViewRepresentable {
     let root: URL
     let url: URL
+    let token: Int
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -561,18 +570,19 @@ private struct APIReferenceWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let view = context.coordinator.makeWebView()
-        context.coordinator.load(url, in: view)
+        context.coordinator.load(url, token: token, in: view)
         return view
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.load(url, in: view)
+        context.coordinator.load(url, token: token, in: view)
     }
 }
 #else
 private struct APIReferenceWebView: UIViewRepresentable {
     let root: URL
     let url: URL
+    let token: Int
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -580,12 +590,12 @@ private struct APIReferenceWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let view = context.coordinator.makeWebView()
-        context.coordinator.load(url, in: view)
+        context.coordinator.load(url, token: token, in: view)
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        context.coordinator.load(url, in: view)
+        context.coordinator.load(url, token: token, in: view)
     }
 }
 #endif
@@ -594,11 +604,14 @@ private struct APIReferenceWebView: UIViewRepresentable {
 struct APIReferenceView: View {
     var url: URL = APIReferenceResources.pageURL
     var root: URL? = APIReferenceResources.bundledRoot()
+    /// A pick's request token (#1160): a new value navigates even to the page
+    /// the view already shows.
+    var token: Int = 0
 
     var body: some View {
         Group {
             if let root, APIReferenceResources.isAvailable(in: root) {
-                APIReferenceWebView(root: root, url: url)
+                APIReferenceWebView(root: root, url: url, token: token)
             } else {
                 ContentUnavailableView(
                     "API Reference Unavailable",
@@ -613,14 +626,44 @@ struct APIReferenceView: View {
 }
 
 #if os(macOS)
-/// Help › API Reference (#423): opens or focuses the dedicated offline API
-/// reference window, even when no notebook window is open.
+/// Help › API Reference (#423, #1160): opens or focuses the API reference in
+/// a notebook window's own tab: it selects that window's reference tab as it
+/// is, or opens one at the reference's first page. It only falls
+/// back to the dedicated offline window when no notebook window exists —
+/// with Settings in front of a notebook window, the reference opening routes
+/// to that window's tab, not the dedicated window.
 struct APIReferenceCommand: View {
+    @FocusedValue(\.openReferenceTab) private var openReferenceTab
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Button(APIReferenceResources.title) {
             NSApp.activate()
+            if let openReferenceTab {
+                openReferenceTab.open()
+            } else {
+                APIReferenceOpener.open(openWindow: openWindow)
+            }
+        }
+    }
+}
+
+extension Notification.Name {
+    /// Settings › Help › API Reference asks the frontmost notebook window to
+    /// open its reference tab: Settings has no tab store of its own (#1160).
+    static let openAPIReferenceTab = Notification.Name("ganymede.openAPIReferenceTab")
+}
+
+/// Opens the API reference from outside a notebook window — Settings, or the
+/// Help menu with no notebook window focused (#1160). A notebook window in
+/// front takes it as a tab; with none open, the dedicated window opens.
+@MainActor
+enum APIReferenceOpener {
+    static func open(openWindow: OpenWindowAction) {
+        NSApp.activate()
+        if WorkspaceTabs.frontController() != nil {
+            NotificationCenter.default.post(name: .openAPIReferenceTab, object: nil)
+        } else {
             openWindow(id: APIReferenceResources.windowID)
         }
     }

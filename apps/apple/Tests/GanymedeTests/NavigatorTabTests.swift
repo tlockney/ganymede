@@ -5,17 +5,40 @@ final class NavigatorTabTests: XCTestCase {
     private let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
 
     func testBothMacAndIPadHaveFindInPlaceOfSearchAndOutline() {
+        // The Mac's sidebar also lists the API reference, last (#1160); the
+        // iPad's takes it in a later step.
+        XCTAssertEqual(
+            NavigatorTab.tabs(for: .thisDevice, on: .mac),
+            [.files, .find, .running, .recents, .journals, .reference])
+        XCTAssertEqual(
+            NavigatorTab.tabs(for: .machine(id), on: .mac),
+            [.files, .find, .running, .journals, .reference])
         for platform in [NavigatorTab.SidebarPlatform.mac, .iPad] {
-            XCTAssertEqual(
-                NavigatorTab.tabs(for: .thisDevice, on: platform),
-                [.files, .find, .running, .recents, .journals], "\(platform)")
-            XCTAssertEqual(
-                NavigatorTab.tabs(for: .machine(id), on: platform),
-                [.files, .find, .running, .journals], "\(platform)")
             let tabs = NavigatorTab.tabs(for: .thisDevice, on: platform)
             XCTAssertFalse(tabs.contains(.search), "\(platform)")
             XCTAssertFalse(tabs.contains(.outline), "\(platform)")
         }
+        XCTAssertEqual(
+            NavigatorTab.tabs(for: .thisDevice, on: .iPad),
+            [.files, .find, .running, .recents, .journals])
+        XCTAssertEqual(
+            NavigatorTab.tabs(for: .machine(id), on: .iPad),
+            [.files, .find, .running, .journals])
+    }
+
+    /// The Reference tab is the Mac's alone for now (#1160): it comes last on
+    /// the Mac and isn't in the iPad's list, with its own name, symbol and key.
+    func testTheReferenceTabIsTheMacsAndComesLast() {
+        XCTAssertEqual(NavigatorTab.tabs(for: .thisDevice, on: .mac).last, .reference)
+        XCTAssertEqual(NavigatorTab.tabs(for: .machine(id), on: .mac).last, .reference)
+        XCTAssertFalse(NavigatorTab.tabs(for: .thisDevice, on: .iPad).contains(.reference))
+        XCTAssertFalse(NavigatorTab.tabs(for: .machine(id), on: .iPad).contains(.reference))
+
+        XCTAssertEqual(NavigatorTab.reference.title, "Reference")
+        XCTAssertEqual(NavigatorTab.reference.symbol, "books.vertical")
+        XCTAssertEqual(NavigatorTab.reference.shortcut, "7")
+        XCTAssertEqual(NavigatorTab.reference.help(for: .mac), "Reference (⌥⌘7)")
+        XCTAssertEqual(NavigatorTab.reference.help(for: .iPad), "Reference (⌘7)")
     }
 
     func testAMachineHasNoRecents() {

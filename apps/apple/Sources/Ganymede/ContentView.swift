@@ -372,6 +372,28 @@ struct ContentView: View {
         .focusedSceneValue(\.pageModel, activePage?.page)
         .focusedSceneValue(\.editorDocument, activeEditor?.document)
         .focusedSceneValue(\.workspaceTabController, tabController)
+        .focusedSceneValue(\.openReferenceTab, ReferenceTabAction(id: windowID) {
+            openReferenceFromHelp()
+        })
+        // Settings › Help's button lives in another window, which has no tab
+        // store; the frontmost notebook window takes it (#1160).
+        .onReceive(NotificationCenter.default.publisher(for: .openAPIReferenceTab)) { _ in
+            guard WorkspaceTabs.frontController() === tabController else { return }
+            openReferenceFromHelp()
+        }
+    }
+
+    /// Help › API Reference (#423, #1160): the reference opens as a tab of
+    /// this window beside the notebooks: the window's reference tab is selected
+    /// as it is, or one opens at the reference's first page. The
+    /// dedicated window stays for when no notebook window is open.
+    private func openReferenceFromHelp() {
+        NSApp.activate()
+        if let window = tabController.hostWindow {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        _ = tabController.openReference(page: nil, anchor: nil, sidebarRoot: activeSidebarRoot)
     }
 
     private func handleWindowAppear() {
@@ -1206,6 +1228,7 @@ struct ContentView: View {
     private var activeSidebarRoot: URL {
         activePage?.sidebarRoot
             ?? activeEditor?.sidebarRoot
+            ?? tabController.activeReference?.sidebarRoot
             ?? activeTerminal?.sidebarRoot
             ?? model.root
     }
@@ -1337,7 +1360,10 @@ struct ContentView: View {
                         sidebarShown = true
                     },
                     onOpenNotebook: openNotebookFromSidebar,
-                    onNewNotebook: newNotebookFromSidebar
+                    onNewNotebook: newNotebookFromSidebar,
+                    onOpenReference: { page, anchor in
+                        openReferenceFromSidebar(page: page, anchor: anchor)
+                    }
                 ) { path in
                     openFile(path, in: activePlace)
                 }
@@ -1432,6 +1458,16 @@ struct ContentView: View {
         )
     }
 
+    /// A page or an entry picked in the sidebar's Reference tab (#1160):
+    /// opens, or reuses, this window's reference tab in the main view.
+    private func openReferenceFromSidebar(page: String?, anchor: String?) {
+        _ = tabController.openReference(
+            page: page,
+            anchor: anchor,
+            sidebarRoot: activeSidebarRoot
+        )
+    }
+
     /// New Notebook / New Notebook Here from the sidebar while an editor or
     /// terminal tab is active: resolves the tab and folder the same way as
     /// ⌘N, so a folder rerouted onto the background server gets that
@@ -1471,6 +1507,8 @@ struct ContentView: View {
             _ = fallenBackToRoot
         } else if let activeEditor {
             activeEditor.sidebarRoot = newFolder
+        } else if let reference = tabController.activeReference {
+            reference.sidebarRoot = newFolder
         } else if let activeTerminal {
             activeTerminal.sidebarRoot = newFolder
         }
@@ -1619,6 +1657,10 @@ struct ContentView: View {
             return .terminal(canMoveToPanel: canMoveTerminalToPanel(tab)) {
                 moveTerminalTabToPanel(tab)
             }
+        case .reference:
+            // The reference has no toolbar of its own: the strip and the
+            // status bar remain (#1160).
+            return .empty
         case nil:
             return .empty
         }

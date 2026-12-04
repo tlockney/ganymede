@@ -266,6 +266,51 @@ final class EditorTabState: Identifiable {
     }
 }
 
+/// Per-tab state for the bundled API reference tab inside
+/// `WorkspaceTabController` (#1160). It holds no document: what it shows is
+/// the bundled offline reference, and `page`/`anchor` say where it opens.
+@MainActor
+@Observable
+final class ReferenceTabState: Identifiable {
+    let id: UUID
+    /// The reference page to open, or nil for the reference's own start.
+    var page: String?
+    /// The heading to scroll to in `page`, when one was picked.
+    var anchor: String?
+    /// The sidebar this window had when the tab opened, kept so the sidebar
+    /// still lists the notebook's folder while the reference tab is selected.
+    var sidebarRoot: URL
+    /// Bumped by every pick, even one that names the page and anchor the tab
+    /// already shows (#1160). The page navigates itself with `pushState` and
+    /// scrolling, so the URL alone cannot say whether a pick needs acting on.
+    var requestToken: Int
+
+    init(
+        id: UUID = UUID(),
+        page: String? = nil,
+        anchor: String? = nil,
+        sidebarRoot: URL
+    ) {
+        self.id = id
+        self.page = page
+        self.anchor = anchor
+        self.sidebarRoot = sidebarRoot
+        self.requestToken = 0
+    }
+
+    /// Points the tab at `page`/`anchor` and asks the web view to navigate
+    /// there — loading the page again when that is where it already was.
+    func retarget(page: String?, anchor: String?) {
+        self.page = page
+        self.anchor = anchor
+        requestToken &+= 1
+    }
+
+    func descriptor() -> WorkspaceTabDescriptor {
+        WorkspaceTabDescriptor.reference(id: id)
+    }
+}
+
 /// Unified window-owned tab store (#904). Holds every tab in `sessions` without
 /// special-casing Tab 0, manages per-tab document attachment and window chrome,
 /// installs a single window-level `WorkspaceWindowCloseGuard`, and exposes clean
@@ -277,6 +322,7 @@ final class WorkspaceTabController {
         case page(PageTabState)
         case terminal(TerminalTabState)
         case editor(EditorTabState)
+        case reference(ReferenceTabState)
     }
 
     struct Session: Identifiable {
@@ -299,12 +345,18 @@ final class WorkspaceTabController {
             return nil
         }
 
+        var referenceTab: ReferenceTabState? {
+            if case .reference(let tab) = payload { return tab }
+            return nil
+        }
+
         @MainActor
         var sidebarRoot: URL {
             switch payload {
             case .page(let tab): tab.sidebarRoot
             case .editor(let tab): tab.sidebarRoot
             case .terminal(let tab): tab.sidebarRoot
+            case .reference(let tab): tab.sidebarRoot
             }
         }
 
@@ -313,7 +365,7 @@ final class WorkspaceTabController {
             switch payload {
             case .page(let tab): tab.document.dirty
             case .editor(let tab): tab.document.dirty
-            case .terminal: false
+            case .terminal, .reference: false
             }
         }
 
@@ -478,6 +530,10 @@ final class WorkspaceTabController {
         activeSession?.editorTab
     }
 
+    var activeReference: ReferenceTabState? {
+        activeSession?.referenceTab
+    }
+
     var activeWebView: WKWebView? {
         activePage?.page.webView
     }
@@ -496,7 +552,9 @@ final class WorkspaceTabController {
            let target = WindowTarget.machine(id.uuidString, path: "/", isFolder: true) {
             return placeResolver(target)
         }
-        if let sidebarRoot = activeEditor?.sidebarRoot ?? activeTerminal?.sidebarRoot,
+        if let sidebarRoot = activeEditor?.sidebarRoot
+            ?? activeReference?.sidebarRoot
+            ?? activeTerminal?.sidebarRoot,
            let location = FolderEntry.machineLocation(sidebarRoot),
            let target = WindowTarget.machine(location.id, path: "/", isFolder: true) {
             return placeResolver(target)
@@ -526,6 +584,7 @@ final class WorkspaceTabController {
         let basePlace = activePlace(using: placeResolver)
         let baseFolder = activePage?.sidebarRoot
             ?? activeEditor?.sidebarRoot
+            ?? activeReference?.sidebarRoot
             ?? activeTerminal?.sidebarRoot
             ?? defaultRoot
         let rawTarget = WindowTarget.newTab(
@@ -686,6 +745,12 @@ final class WorkspaceTabController {
                     target: tab.target,
                     sidebarRoot: FolderEntry.storageKey(tab.sidebarRoot)
                 )
+            case .reference(let tab):
+                return .reference(
+                    page: tab.page,
+                    anchor: tab.anchor,
+                    sidebarRoot: FolderEntry.storageKey(tab.sidebarRoot)
+                )
             }
         }
         return RestorableTabSet(tabs: saved, selectedIndex: activeIndex ?? 0)
@@ -777,6 +842,29 @@ final class WorkspaceTabController {
                     id: terminalTab.id,
                     descriptor: terminalTab.descriptor(),
                     payload: .terminal(terminalTab)
+                ))
+            case .reference(let page, let anchor, let sidebarKey):
+                // A reference tab keeps the sidebar root it was opened with
+                // (#1160). Derive its place from that saved key, as the
+                // editor and terminal arms do, so a machine's — or this
+                // Mac's background server's — root keeps its place.
+                let place: Place = {
+                    guard let location = FolderEntry.location(storageKey: sidebarKey),
+                          let machine = FolderEntry.machineLocation(location),
+                          let target = WindowTarget.machine(machine.id, path: "/", isFolder: true)
+                    else { return .thisDevice }
+                    return placeResolver(target)
+                }()
+                let sidebarRoot = resolvedSidebar(sidebarKey, in: place, fallback: fallbackRoot)
+                let referenceTab = ReferenceTabState(
+                    page: page,
+                    anchor: anchor,
+                    sidebarRoot: sidebarRoot
+                )
+                restored.append(Session(
+                    id: referenceTab.id,
+                    descriptor: referenceTab.descriptor(),
+                    payload: .reference(referenceTab)
                 ))
             }
         }
@@ -894,6 +982,39 @@ final class WorkspaceTabController {
         insert(session, at: nil)
         select(editorTab.id)
         return editorTab.id
+    }
+
+    /// Opens the window's API reference tab at `page`, scrolled to `anchor`,
+    /// creating it the first time and reusing it after (#1160): picking
+    /// another page or entry replaces what it shows rather than stacking
+    /// tabs, and bumps its request token even when the pick names the same
+    /// page and anchor. `nil` for both — Help › API Reference — leaves the
+    /// page it shows alone and only selects it.
+    @discardableResult
+    func openReference(page: String?, anchor: String? = nil, sidebarRoot: URL? = nil) -> UUID {
+        if let existing = sessions.first(where: { $0.referenceTab != nil }),
+           let tab = existing.referenceTab {
+            if page != nil || anchor != nil {
+                tab.retarget(page: page, anchor: anchor)
+            }
+            select(existing.id)
+            return existing.id
+        }
+        let referenceTab = ReferenceTabState(
+            page: page,
+            anchor: anchor,
+            sidebarRoot: sidebarRoot
+                ?? activeSession?.sidebarRoot
+                ?? FileManager.default.homeDirectoryForCurrentUser
+        )
+        let session = Session(
+            id: referenceTab.id,
+            descriptor: referenceTab.descriptor(),
+            payload: .reference(referenceTab)
+        )
+        insert(session, at: nil)
+        select(referenceTab.id)
+        return referenceTab.id
     }
 
     func syncPageTab(id: UUID, place: Place, machineName: String?) {
@@ -1152,7 +1273,7 @@ final class WorkspaceTabController {
             } else {
                 tab.document.syncWindow()
             }
-        case .terminal, nil:
+        case .terminal, .reference, nil:
             if window.isDocumentEdited { window.isDocumentEdited = false }
             if window.representedURL != nil { window.representedURL = nil }
         }
@@ -1246,7 +1367,7 @@ final class WorkspaceTabController {
             if tab.document.window !== window {
                 tab.document.attach(to: window, installCloseGuard: false)
             }
-        case .terminal:
+        case .terminal, .reference:
             break
         }
     }
@@ -1257,7 +1378,7 @@ final class WorkspaceTabController {
             tab.document.detach(from: window)
         case .editor(let tab):
             tab.document.detach(from: window)
-        case .terminal:
+        case .terminal, .reference:
             break
         }
     }

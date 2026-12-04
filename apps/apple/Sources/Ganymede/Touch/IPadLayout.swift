@@ -437,7 +437,7 @@ struct IPadTabItem: Identifiable, Equatable {
 
     var group: WorkspaceTabGroup {
         switch kind {
-        case .notebook, .editor: .document
+        case .notebook, .editor, .reference: .document
         case .machine, .terminal: .environment
         }
     }
@@ -446,7 +446,7 @@ struct IPadTabItem: Identifiable, Equatable {
         switch kind {
         case .notebook, .editor: .orange
         case .machine: .blue
-        case .terminal: .neutral
+        case .terminal, .reference: .neutral
         }
     }
 
@@ -456,6 +456,7 @@ struct IPadTabItem: Identifiable, Equatable {
         case .machine: "Machine \(title)"
         case .terminal: "Terminal \(title)"
         case .editor: "File \(title)"
+        case .reference: title
         }
     }
 

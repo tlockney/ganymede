@@ -554,6 +554,11 @@ struct IPadSidebar: View {
             if (page.state.recents ?? []).isEmpty {
                 Text("Notebooks you open show here").foregroundStyle(SidebarCaption())
             }
+        case .reference:
+            // The iPad's sidebar doesn't list the reference yet (#1160):
+            // shown here only so the switch is exhaustive. `NavigatorTab.shown`
+            // maps a stored reference to Files, so this never appears.
+            EmptyView()
         }
     }
 

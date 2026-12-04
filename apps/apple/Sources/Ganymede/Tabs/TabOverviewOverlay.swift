@@ -361,6 +361,7 @@ private struct TabOverviewCard: View {
         case .editor: "Text file"
         case .machine: "Connected machine"
         case .terminal: "Terminal"
+        case .reference: "API reference"
         }
     }
 
@@ -382,6 +383,10 @@ private struct TabOverviewCard: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
             }
+        case .reference:
+            Image(systemName: "books.vertical")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
         case .machine:
             Image(systemName: descriptor.machineSymbol)
                 .font(.system(size: 13.5, weight: .medium))

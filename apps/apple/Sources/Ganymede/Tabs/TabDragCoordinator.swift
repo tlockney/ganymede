@@ -304,6 +304,10 @@ private struct TabDragPreviewCard: View {
                             .fill(palette.badgeColor(badge, selected: true))
                     )
             }
+        case .reference:
+            Image(systemName: "books.vertical")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(palette.activeText(for: .reference))
         case .machine:
             Image(systemName: descriptor.machineSymbol)
                 .font(.system(size: 13, weight: .medium))

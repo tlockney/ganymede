@@ -310,7 +310,7 @@ private struct IPadTabChip: View {
     @ViewBuilder
     private var leadingMark: some View {
         switch item.kind {
-        case .notebook, .editor:
+        case .notebook, .editor, .reference:
             if let badge = item.badge {
                 let side: CGFloat = item.isSelected ? 18 : 15
                 Text(badge.code)
@@ -373,7 +373,7 @@ private struct IPadTabChip: View {
             .clipShape(activeShape)
         } else {
             switch item.kind {
-            case .notebook, .editor:
+            case .notebook, .editor, .reference:
                 RoundedRectangle(cornerRadius: TabStripLayout.inactiveNotebookCornerRadius, style: .continuous)
                     .fill(isDark ? Color.white.opacity(hovering ? 0.08 : 0.04) : Color.black.opacity(hovering ? 0.08 : 0.04))
             case .machine:
@@ -394,7 +394,7 @@ private struct IPadTabChip: View {
 
     private var activeSurface: Color {
         switch item.kind {
-        case .notebook, .editor:
+        case .notebook, .editor, .reference:
             return variant.color(.windowBackground)
         case .machine:
             return variant.color(.tabMachineSurface)
@@ -417,7 +417,7 @@ private struct IPadTabChip: View {
     private var titleColor: Color {
         if item.isSelected {
             switch item.kind {
-            case .notebook, .editor:
+            case .notebook, .editor, .reference:
                 return variant.color(.titleText)
             case .machine:
                 return variant.color(.tabMachineText)
@@ -426,7 +426,7 @@ private struct IPadTabChip: View {
             }
         }
         switch item.kind {
-        case .notebook, .editor:
+        case .notebook, .editor, .reference:
             return variant.color(.tabInactiveText)
         case .machine:
             return variant.color(.tabMachineInactiveText)

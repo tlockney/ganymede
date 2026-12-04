@@ -711,6 +711,274 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertEqual(controller.selectedID, idA, "closing last tab in strip falls back to left neighbor")
     }
 
+    /// The API reference is one tab per window: Help and the sidebar's
+    /// Reference tab both open it, and picking another entry retargets the
+    /// same tab rather than stacking a second one (#1160).
+    func testReferenceTabReusesOneTabAndKeepsItsLastEntry() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+
+        let id = controller.openReference(page: "api/threads", anchor: "running", sidebarRoot: root)
+        XCTAssertEqual(controller.selectedID, id)
+        XCTAssertEqual(controller.activeSession?.descriptor.kind, .reference)
+        XCTAssertEqual(controller.activeReference?.page, "api/threads")
+        XCTAssertEqual(controller.activeReference?.anchor, "running")
+        XCTAssertEqual(controller.activeReference?.sidebarRoot, root)
+
+        let again = controller.openReference(page: "api/agents", anchor: nil, sidebarRoot: root)
+        XCTAssertEqual(again, id)
+        XCTAssertEqual(controller.sessions.filter { $0.descriptor.kind == .reference }.count, 1)
+        XCTAssertEqual(controller.activeReference?.page, "api/agents")
+        XCTAssertNil(controller.activeReference?.anchor, "a page without an anchor clears the old one")
+
+        // Opening with no page keeps the tab's page, which is what the Help
+        // menu does: it returns to wherever the reference last was.
+        _ = controller.openReference(page: nil, anchor: nil, sidebarRoot: root)
+        XCTAssertEqual(controller.activeReference?.page, "api/agents")
+    }
+
+    /// A pick names a page and anchor the tab may already show, and the page
+    /// navigates itself with `pushState` and scrolling — so every pick bumps
+    /// the tab's request token and the web view acts on it (#1160).
+    func testPickingTheEntryTheTabAlreadyShowsBumpsItsRequestToken() throws {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        _ = controller.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
+        let first = try XCTUnwrap(controller.activeReference?.requestToken)
+
+        _ = controller.openReference(page: "api/tabs", anchor: "openReference")
+        XCTAssertEqual(controller.activeReference?.requestToken, first + 1, "the same page and anchor still asks to navigate")
+        _ = controller.openReference(page: "api/tabs", anchor: "openReference")
+        XCTAssertEqual(controller.activeReference?.requestToken, first + 2)
+    }
+
+    /// A reference tab keeps the sidebar root it was opened with, and restore
+    /// derives its place from that saved key: a machine's root restores as
+    /// that machine's, not this device's (#1160).
+    func testRestoringAReferenceTabKeepsAMachineRootAndItsPlace() throws {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let machineID = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let machineRoot = try XCTUnwrap(FolderEntry.machineURL(machineID, path: "Notebooks"))
+        let resolve: (WindowTarget) -> Place = { target in
+            if target.place.machineID == machineID { return .machine(machineID) }
+            return target.place
+        }
+
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        controller.restore(
+            from: RestorableTabSet(
+                tabs: [.reference(
+                    page: "api/tabs",
+                    anchor: "openReference",
+                    sidebarRoot: FolderEntry.storageKey(machineRoot)
+                )],
+                selectedIndex: 0
+            ),
+            placeResolver: resolve,
+            machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil },
+            fallbackRoot: root
+        )
+
+        XCTAssertEqual(controller.activeReference?.sidebarRoot, machineRoot)
+        XCTAssertEqual(controller.activePlace(using: resolve), .machine(machineID))
+    }
+
+    /// A whole save round trip through a controller (#1160): what a controller
+    /// opened, encoded for `@SceneStorage` and decoded again, restores into a
+    /// new controller with the same page, anchor and selection.
+    func testReferenceTabSurvivesASaveAndRestoreThroughAController() throws {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        _ = controller.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
+        let saved = controller.restorableTabSet.encoded()
+        XCTAssertFalse(saved.isEmpty)
+
+        let decoded = try XCTUnwrap(RestorableTabSet(saved: saved))
+        XCTAssertEqual(decoded.tabs.count, 2)
+        XCTAssertEqual(decoded.selectedIndex, 1)
+
+        let restored = WorkspaceTabController(target: .folder(root), root: root)
+        restored.restore(
+            from: decoded,
+            placeResolver: { $0.place },
+            machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil },
+            fallbackRoot: root
+        )
+        XCTAssertEqual(restored.sessions.count, 2)
+        XCTAssertEqual(restored.activeSession?.descriptor.kind, .reference)
+        XCTAssertEqual(restored.activeReference?.page, "api/tabs")
+        XCTAssertEqual(restored.activeReference?.anchor, "openReference")
+        XCTAssertEqual(restored.activeReference?.sidebarRoot, root)
+    }
+
+    func testReferenceTabRoundTripsThroughTheRestorableTabSet() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let reference = RestorableTabSet.SavedTab.reference(
+            page: "api/tabs", anchor: "openReference", sidebarRoot: root.path)
+
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        controller.restore(
+            from: RestorableTabSet(tabs: [reference], selectedIndex: 0),
+            placeResolver: { $0.place },
+            machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil },
+            fallbackRoot: root
+        )
+
+        XCTAssertEqual(controller.sessions.count, 1)
+        XCTAssertEqual(controller.activeSession?.descriptor.kind, .reference)
+        XCTAssertEqual(controller.activeReference?.page, "api/tabs")
+        XCTAssertEqual(controller.activeReference?.anchor, "openReference")
+        // `sidebarRoot` is a URL; restore rebuilds it from the saved key.
+        XCTAssertEqual(controller.activeReference?.sidebarRoot, root)
+    }
+
+    // `openReference`'s case table (#1160), row by row: with no reference tab
+    // yet, the sidebar's Reference tab and Help both append one.
+
+    func testOpenReferenceAppendsASelectedTabWhenThereIsNone() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let pageID = controller.sessions[0].id
+
+        let id = controller.openReference(page: "api/threads", anchor: nil, sidebarRoot: root)
+        XCTAssertEqual(controller.sessions.map(\.id).last, id, "appended after the notebook tab")
+        XCTAssertNotEqual(id, pageID)
+        XCTAssertEqual(controller.selectedID, id)
+        XCTAssertEqual(controller.activeReference?.page, "api/threads")
+        XCTAssertNil(controller.activeReference?.anchor)
+        XCTAssertEqual(controller.activeReference?.sidebarRoot, root)
+    }
+
+    /// Help with no reference tab opens the reference's own start, in the
+    /// folder the window is showing.
+    func testHelpWithoutAReferenceTabAppendsItAtTheWindowsFolder() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+
+        let id = controller.openReference(page: nil, anchor: nil)
+        XCTAssertEqual(controller.sessions.map(\.id).last, id)
+        XCTAssertEqual(controller.selectedID, id)
+        XCTAssertNil(controller.activeReference?.page)
+        XCTAssertNil(controller.activeReference?.anchor)
+        XCTAssertEqual(controller.activeReference?.sidebarRoot, root)
+    }
+
+    /// A reference tab left in the background is retargeted, not duplicated:
+    /// picking an entry selects it and changes what it shows.
+    func testPickingInAReferenceTabInTheBackgroundRetargetsAndSelectsIt() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let pageID = controller.sessions[0].id
+        let refID = controller.openReference(page: "api/threads", anchor: "running", sidebarRoot: root)
+        controller.select(pageID)
+
+        let again = controller.openReference(page: "api/agents", anchor: nil)
+        XCTAssertEqual(again, refID)
+        XCTAssertEqual(controller.selectedID, refID)
+        XCTAssertEqual(controller.activeReference?.page, "api/agents")
+        XCTAssertNil(controller.activeReference?.anchor, "a page without an anchor clears the old one")
+        XCTAssertEqual(controller.sessions.filter { $0.referenceTab != nil }.count, 1)
+
+        // An entry, with the tab in the background again.
+        controller.select(pageID)
+        _ = controller.openReference(page: "api/tabs", anchor: "openReference")
+        XCTAssertEqual(controller.selectedID, refID)
+        XCTAssertEqual(controller.activeReference?.page, "api/tabs")
+        XCTAssertEqual(controller.activeReference?.anchor, "openReference")
+        XCTAssertEqual(controller.sessions.filter { $0.referenceTab != nil }.count, 1)
+    }
+
+    /// Help with the reference tab in the background selects it and returns
+    /// to wherever it last was.
+    func testHelpFromABackgroundReferenceTabSelectsItAndKeepsItsEntry() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let pageID = controller.sessions[0].id
+        let refID = controller.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
+        controller.select(pageID)
+
+        _ = controller.openReference(page: nil, anchor: nil)
+        XCTAssertEqual(controller.selectedID, refID)
+        XCTAssertEqual(controller.activeReference?.page, "api/tabs")
+        XCTAssertEqual(controller.activeReference?.anchor, "openReference")
+    }
+
+    /// Help with the reference tab already selected changes nothing.
+    func testHelpWithTheReferenceTabSelectedChangesNothing() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let refID = controller.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
+        let order = controller.sessions.map(\.id)
+
+        let again = controller.openReference(page: nil, anchor: nil)
+        XCTAssertEqual(again, refID)
+        XCTAssertEqual(controller.selectedID, refID)
+        XCTAssertEqual(controller.sessions.map(\.id), order)
+        XCTAssertEqual(controller.activeReference?.page, "api/tabs")
+        XCTAssertEqual(controller.activeReference?.anchor, "openReference")
+    }
+
+    /// Closing a reference tab in the background removes it without asking
+    /// anything, and leaves the selection where it was.
+    func testClosingABackgroundReferenceTabAsksNothingAndKeepsTheSelection() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let pageID = controller.sessions[0].id
+        let refID = controller.openReference(page: "api/threads", anchor: nil, sidebarRoot: root)
+        controller.select(pageID)
+
+        var prompts = 0
+        controller.onTabClosePrompt = { _, _, _ in prompts += 1 }
+        controller.closeTab(refID)
+
+        XCTAssertEqual(prompts, 0, "a reference tab holds no document: nothing to save")
+        XCTAssertFalse(controller.sessions.contains { $0.id == refID })
+        XCTAssertEqual(controller.selectedID, pageID)
+    }
+
+    /// Closing the selected reference tab returns to its neighbour, as any
+    /// other tab does.
+    func testClosingTheSelectedReferenceTabSelectsItsNeighbour() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let pageID = controller.sessions[0].id
+        let refID = controller.openReference(page: "api/threads", anchor: "running", sidebarRoot: root)
+        XCTAssertEqual(controller.selectedID, refID)
+
+        controller.closeTab(refID)
+        XCTAssertFalse(controller.sessions.contains { $0.id == refID })
+        XCTAssertEqual(controller.selectedID, pageID)
+    }
+
+    /// A restored tab set keeps a reference tab's entry even when another tab
+    /// is selected; the existing selected case is covered above.
+    func testRestoringATabSetKeepsABackgroundReferenceTabsEntry() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        controller.restore(
+            from: RestorableTabSet(
+                tabs: [
+                    .page(target: .folder(root), sidebarRoot: root.path),
+                    .reference(page: "api/tabs", anchor: "openReference", sidebarRoot: root.path),
+                ],
+                selectedIndex: 0
+            ),
+            placeResolver: { $0.place },
+            machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil },
+            fallbackRoot: root
+        )
+
+        XCTAssertEqual(controller.sessions.count, 2)
+        XCTAssertEqual(controller.selectedID, controller.sessions[0].id)
+        XCTAssertEqual(controller.sessions[1].referenceTab?.page, "api/tabs")
+        XCTAssertEqual(controller.sessions[1].referenceTab?.anchor, "openReference")
+        XCTAssertEqual(controller.sessions[1].referenceTab?.sidebarRoot, root)
+    }
+
     func testActivePlaceResolvesPageEditorTerminalAndBackgroundServerSidebar() throws {
         let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
         let machineID = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
@@ -776,6 +1044,27 @@ final class WorkspaceTabStoreTests: XCTestCase {
 
         _ = controller.addTerminalTab(target: .local(folder: root), sidebarRoot: bgSidebar)
         XCTAssertEqual(controller.activePlace(using: resolve), .thisMac(bgID))
+
+        // The reference tab (#1160): its sidebar root is the window's, so a
+        // machine's root makes the reference tab's window that machine's —
+        // and a new tab opens on that machine's root, not this device.
+        let referenceSidebar = try XCTUnwrap(FolderEntry.machineURL(machineID, path: "Notebooks"))
+        _ = controller.openReference(page: "api/tabs", anchor: nil, sidebarRoot: referenceSidebar)
+        XCTAssertEqual(
+            controller.activePlace(using: resolve),
+            .machine(machineID),
+            "reference tab with a machine sidebarRoot resolves that machine"
+        )
+        XCTAssertEqual(controller.activeReference?.sidebarRoot, referenceSidebar)
+        XCTAssertEqual(
+            WindowTarget.newTab(
+                place: controller.activePlace(using: resolve),
+                folder: controller.activeReference?.sidebarRoot,
+                root: root
+            ),
+            WindowTarget.machine(machineID, path: "/", isFolder: true),
+            "New Tab with the reference tab selected opens at its machine's root"
+        )
     }
 
     /// The sidebar's New Notebook / New Notebook Here from a local editor or

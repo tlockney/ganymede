@@ -137,10 +137,29 @@ private struct GeneralSettings: View {
             MCPSettings()
             TailnetSettings()
             SpotlightSettingsSection()
+            HelpSettings()
             ShowDeveloperSettingsSection()
         }
         .formStyle(.grouped)
         .padding()
+    }
+}
+
+/// Help: the bundled offline API reference (#1160). It opens as a tab of the
+/// notebook window in front, not a window of its own; with none open the
+/// dedicated reference window opens as before.
+private struct HelpSettings: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Section("Help") {
+            Button {
+                APIReferenceOpener.open(openWindow: openWindow)
+            } label: {
+                Label(APIReferenceResources.title, systemImage: "books.vertical")
+            }
+            .accessibilityIdentifier("settings-api-reference")
+        }
     }
 }
 

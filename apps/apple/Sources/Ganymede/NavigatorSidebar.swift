@@ -29,6 +29,10 @@ struct NavigatorSidebar: View {
     /// (for example on a `.terminal` or `.editor` tab) (#904).
     var onOpenNotebook: (String) -> Void = { _ in }
     var onNewNotebook: (String) -> Void = { _ in }
+    /// Opens a reference page, or one entry of it, in the window's reference
+    /// tab: the page's id, and the heading's anchor when one is picked
+    /// (#1160).
+    var onOpenReference: (String?, String?) -> Void = { _, _ in }
     let openFile: (String) -> Void
     /// The selected tab, kept per window.
     @SceneStorage("navigator.tab") private var tab: NavigatorTab = .files
@@ -109,6 +113,10 @@ struct NavigatorSidebar: View {
                 RecentsNavigator(
                     page: page, place: place, root: model.thisMacRoot(for: place),
                     onOpenNotebook: onOpenNotebook)
+            case .reference:
+                // The index alone (#1160): a page or entry picked here opens
+                // in the main view's reference tab, never beside this list.
+                ReferenceNavigator(onOpen: onOpenReference)
             }
             Divider()
             ProjectLine(
@@ -205,7 +213,7 @@ struct NavigatorSidebar: View {
     private func segment(_ item: NavigatorTab) -> some View {
         if shownTab == item {
             // The name gives way to the symbol alone when the capsule is too
-            // narrow for both: at the sidebar's 180pt the other four tabs
+            // narrow for both: at the sidebar's 180pt the other five tabs
             // leave it about 28pt, and a truncated word reads worse than the
             // symbol on its own. The tooltip keeps the name to hand.
             ViewThatFits(in: .horizontal) {

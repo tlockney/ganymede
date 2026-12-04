@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import WebKit
 
 /// Renders all window tab sessions inside a single `ZStack` (preserving
 /// per-tab `WKWebView`, editor, and terminal lifetimes across tab switches,
@@ -84,6 +85,15 @@ struct WorkspaceTabHost: View {
                 onSyncDescriptor: { machineName in
                     controller.syncEditorTab(id: session.id, machineName: machineName)
                 }
+            )
+        case .reference(let tab):
+            // The bundled offline reference (#1160). `page` and `anchor` come
+            // from the sidebar's pick; Help's opens (and keeps) the page.
+            // `requestToken` changes on every pick, so picking the page and
+            // anchor already shown still navigates.
+            APIReferenceView(
+                url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor),
+                token: tab.requestToken
             )
         }
     }
@@ -204,6 +214,12 @@ struct WorkspaceTabHost: View {
                 window.makeFirstResponder(tab.page.webView)
             case .editor(let tab):
                 window.makeFirstResponder(tab.document.textView)
+            case .reference:
+                if let web = window.contentView.map({
+                    Self.referenceWebView(in: $0)
+                }) {
+                    window.makeFirstResponder(web)
+                }
             case .terminal:
                 break
             }
@@ -219,9 +235,38 @@ struct WorkspaceTabHost: View {
         case .editor(let tab):
             guard let textView = tab.document.textView else { return false }
             return view === textView || view.isDescendant(of: textView)
+        case .reference:
+            return Self.enclosingReferenceWebView(of: view) != nil
         case .terminal:
             return String(describing: type(of: view)).contains("TerminalView")
         }
+    }
+
+    /// The first reference `WKWebView` under `view`: the tab host hides
+    /// unselected tabs rather than removing them, so this is the only one
+    /// (#1160).
+    private static func referenceWebView(in view: NSView) -> WKWebView? {
+        if let web = view as? WKWebView, web.url?.scheme == APIReferenceResources.scheme {
+            return web
+        }
+        for subview in view.subviews {
+            if let found = referenceWebView(in: subview) { return found }
+        }
+        return nil
+    }
+
+    /// Whether `view` is the reference's web view or inside it, walking up
+    /// from the responder (a link's menu, say, lives in a subview).
+    private static func enclosingReferenceWebView(of view: NSView) -> WKWebView? {
+        var current: NSView? = view
+        while let candidate = current {
+            if let web = candidate as? WKWebView,
+               web.url?.scheme == APIReferenceResources.scheme {
+                return web
+            }
+            current = candidate.superview
+        }
+        return nil
     }
 }
 

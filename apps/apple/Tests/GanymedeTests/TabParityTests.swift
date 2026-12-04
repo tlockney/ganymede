@@ -356,6 +356,85 @@ final class TabParityTests: XCTestCase {
         XCTAssertNil(RestorableTabSet.resolve(savedTabs: "", legacyTarget: "", legacySidebar: ""))
     }
 
+    /// Downgrade skew (#1160): a snapshot holding a tab kind this build doesn't
+    /// know still restores the tabs it does, and keeps the selection on the
+    /// tab that was selected.
+    @MainActor
+    func testAnUnknownTabKindIsSkippedAndTheOtherTabsRestore() throws {
+        let dir = URL(fileURLWithPath: "/Users/me", isDirectory: true)
+        let set = RestorableTabSet(
+            tabs: [
+                .page(target: .file(dir.appendingPathComponent("a.ipynb")), sidebarRoot: dir.path),
+                .editor(request: EditorRequest(path: "/Users/me/script.py", machine: nil), sidebarRoot: dir.path),
+            ],
+            selectedIndex: 1
+        )
+        let encoded = set.encoded()
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any]
+        )
+        var tabs = try XCTUnwrap(object["tabs"] as? [Any])
+        tabs.append(["futureTab": ["kind": "spaceship"]])
+        object["tabs"] = tabs
+        let downgraded = String(
+            decoding: try JSONSerialization.data(withJSONObject: object),
+            as: UTF8.self
+        )
+
+        let decoded = try XCTUnwrap(RestorableTabSet(saved: downgraded))
+        XCTAssertEqual(decoded.tabs, set.tabs, "the unknown tab is dropped, the others kept")
+        XCTAssertEqual(decoded.selectedIndex, 1, "the editor keeps the selection")
+
+        // A snapshot with nothing decodable still returns nil.
+        let onlyUnknown = #"{"tabs":[{"futureTab":{"kind":"spaceship"}}],"selectedIndex":0}"#
+        XCTAssertNil(RestorableTabSet(saved: onlyUnknown))
+    }
+
+    /// Where the selection lands when an unreadable tab is not last (#1160).
+    func testAnUnknownTabKindKeepsTheSelectionOnTheSameKeptTab() throws {
+        let dir = URL(fileURLWithPath: "/Users/me", isDirectory: true)
+        let page = RestorableTabSet.SavedTab.page(target: .file(dir.appendingPathComponent("a.ipynb")), sidebarRoot: dir.path)
+        let editor = RestorableTabSet.SavedTab.editor(
+            request: EditorRequest(path: "/Users/me/script.py", machine: nil),
+            sidebarRoot: dir.path
+        )
+        let known = RestorableTabSet(tabs: [page, editor], selectedIndex: 0).encoded()
+
+        /// `known`'s tabs with an unreadable tab inserted at `position`.
+        func saved(unknownAt position: Int, selectedIndex: Int) throws -> String {
+            var object = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(known.utf8)) as? [String: Any]
+            )
+            var tabs = try XCTUnwrap(object["tabs"] as? [Any])
+            tabs.insert(["futureTab": ["kind": "spaceship"]], at: position)
+            object["tabs"] = tabs
+            object["selectedIndex"] = selectedIndex
+            return String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        }
+
+        // [unknown, page, editor], editor selected: the editor stays selected.
+        let first = try XCTUnwrap(RestorableTabSet(saved: saved(unknownAt: 0, selectedIndex: 2)))
+        XCTAssertEqual(first.tabs, [page, editor])
+        XCTAssertEqual(first.selectedIndex, 1)
+
+        // [page, unknown, editor], editor selected: the editor stays selected.
+        let middle = try XCTUnwrap(RestorableTabSet(saved: saved(unknownAt: 1, selectedIndex: 2)))
+        XCTAssertEqual(middle.tabs, [page, editor])
+        XCTAssertEqual(middle.selectedIndex, 1)
+
+        // [page, unknown, editor], the unknown tab selected: the next kept tab.
+        let selectedUnknown = try XCTUnwrap(RestorableTabSet(saved: saved(unknownAt: 1, selectedIndex: 1)))
+        XCTAssertEqual(selectedUnknown.selectedIndex, 1)
+
+        // [page, editor, unknown], the unknown tab selected: the last kept tab.
+        let lastUnknown = try XCTUnwrap(RestorableTabSet(saved: saved(unknownAt: 2, selectedIndex: 2)))
+        XCTAssertEqual(lastUnknown.selectedIndex, 1)
+
+        // [unknown, page, editor], page selected: the page stays selected.
+        let pageSelected = try XCTUnwrap(RestorableTabSet(saved: saved(unknownAt: 0, selectedIndex: 1)))
+        XCTAssertEqual(pageSelected.selectedIndex, 0)
+    }
+
     // MARK: - macOS Live Handoff, Restoration & Window Merging
 
     #if os(macOS)
@@ -573,6 +652,140 @@ final class TabParityTests: XCTestCase {
             revAfterUnregister,
             "redundant unregisterController must not trigger @Observable updates"
         )
+    }
+    /// Moving a reference tab into a window that already has one retargets
+    /// that tab to the incoming page and anchor, selects it and drops the
+    /// incoming session — one reference tab per window (#1160).
+    @MainActor
+    func testTransferringAReferenceTabIntoAWindowThatHasOneRetargetsIt() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let win1 = makeWindow()
+        let win2 = makeWindow()
+        let c1 = WorkspaceTabController(target: .folder(root), root: root)
+        let c2 = WorkspaceTabController(target: .folder(root), root: root)
+        let ref1 = c1.openReference(page: "api/threads", anchor: "running", sidebarRoot: root)
+        let ref2 = c2.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
+
+        c1.attach(to: win1)
+        c2.attach(to: win2)
+        WorkspaceTabs.join(win1)
+        WorkspaceTabs.join(win2)
+        WorkspaceTabs.registerController(c1, for: win1)
+        WorkspaceTabs.registerController(c2, for: win2)
+        defer {
+            WorkspaceTabs.unregisterController(c1, for: win1)
+            WorkspaceTabs.unregisterController(c2, for: win2)
+            _ = WorkspaceTabs.windows.closing(win1)
+            _ = WorkspaceTabs.windows.closing(win2)
+        }
+
+        let handoff = WorkspaceTabHandoff()
+        win2.orderFront(nil)
+        XCTAssertTrue(handoff.transferSession(
+            sessionID: ref2,
+            from: c2,
+            sourceWindow: win2,
+            to: c1,
+            targetWindow: win1,
+            at: nil
+        ))
+
+        XCTAssertEqual(c1.sessions.filter { $0.referenceTab != nil }.count, 1)
+        XCTAssertEqual(c1.activeReference?.id, ref1, "the receiving window's tab is retargeted")
+        XCTAssertEqual(c1.activeReference?.page, "api/tabs")
+        XCTAssertEqual(c1.activeReference?.anchor, "openReference")
+        XCTAssertEqual(c1.selectedID, ref1)
+        XCTAssertFalse(c2.sessions.contains { $0.id == ref2 }, "the incoming session is dropped")
+        XCTAssertTrue(win2.isVisible, "the source window keeps the tab it still has")
+    }
+
+    /// Moving a tab Help opened (no page or anchor) out of a window where it
+    /// is the last tab keeps the receiving tab's page, drops the incoming tab
+    /// and closes the emptied window (#1160).
+    @MainActor
+    func testTransferringAHelpOpenedReferenceTabKeepsThePageAndClosesTheEmptiedWindow() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let win1 = makeWindow()
+        let win2 = makeWindow()
+        let c1 = WorkspaceTabController(target: .folder(root), root: root)
+        let c2 = WorkspaceTabController(target: .folder(root), root: root)
+        let ref1 = c1.openReference(page: "api/threads", anchor: "running", sidebarRoot: root)
+        let ref2 = c2.openReference(page: nil, anchor: nil, sidebarRoot: root)
+        XCTAssertTrue(c2.removeSession(c2.sessions[0].id))
+        XCTAssertEqual(c2.sessions.map(\.id), [ref2])
+
+        c1.attach(to: win1)
+        c2.attach(to: win2)
+        WorkspaceTabs.join(win1)
+        WorkspaceTabs.join(win2)
+        WorkspaceTabs.registerController(c1, for: win1)
+        WorkspaceTabs.registerController(c2, for: win2)
+        defer {
+            WorkspaceTabs.unregisterController(c1, for: win1)
+            WorkspaceTabs.unregisterController(c2, for: win2)
+            _ = WorkspaceTabs.windows.closing(win1)
+            _ = WorkspaceTabs.windows.closing(win2)
+        }
+
+        let handoff = WorkspaceTabHandoff()
+        win2.orderFront(nil)
+        XCTAssertTrue(handoff.transferSession(
+            sessionID: ref2,
+            from: c2,
+            sourceWindow: win2,
+            to: c1,
+            targetWindow: win1,
+            at: nil
+        ))
+
+        XCTAssertEqual(c1.sessions.filter { $0.referenceTab != nil }.count, 1)
+        XCTAssertEqual(c1.activeReference?.id, ref1)
+        XCTAssertEqual(c1.activeReference?.page, "api/threads", "a Help-opened tab keeps the page")
+        XCTAssertEqual(c1.activeReference?.anchor, "running")
+        XCTAssertEqual(c1.selectedID, ref1)
+        XCTAssertFalse(win2.isVisible, "the emptied source window closes")
+        XCTAssertNil(WorkspaceTabs.controller(for: win2))
+    }
+
+    /// Merging a window with a reference tab into one that has its own
+    /// retargets the destination's tab instead of stacking a second (#1160).
+    @MainActor
+    func testMergingRetargetsTheDestinationsReferenceTabInsteadOfAddingOne() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let win1 = makeWindow()
+        let win2 = makeWindow()
+        let c1 = WorkspaceTabController(target: .folder(root), root: root)
+        let c2 = WorkspaceTabController(target: .folder(root), root: root)
+        let ref1 = c1.openReference(page: "api/threads", anchor: nil, sidebarRoot: root)
+        let page1 = c1.sessions[0].id
+        _ = c2.openReference(page: "api/editor", anchor: "saving", sidebarRoot: root)
+
+        c1.attach(to: win1)
+        c2.attach(to: win2)
+        WorkspaceTabs.join(win1)
+        WorkspaceTabs.join(win2)
+        WorkspaceTabs.registerController(c1, for: win1)
+        WorkspaceTabs.registerController(c2, for: win2)
+        defer {
+            WorkspaceTabs.unregisterController(c1, for: win1)
+            WorkspaceTabs.unregisterController(c2, for: win2)
+            _ = WorkspaceTabs.windows.closing(win1)
+            _ = WorkspaceTabs.windows.closing(win2)
+        }
+        c1.select(page1)
+
+        let handoff = WorkspaceTabHandoff()
+        win2.orderFront(nil)
+        XCTAssertTrue(handoff.mergeAllWindows(into: win1))
+
+        XCTAssertEqual(c1.sessions.filter { $0.referenceTab != nil }.count, 1)
+        let reference = try? XCTUnwrap(c1.sessions.compactMap { $0.referenceTab }.first)
+        XCTAssertEqual(reference?.id, ref1, "the destination's tab is retargeted")
+        XCTAssertEqual(reference?.page, "api/editor")
+        XCTAssertEqual(reference?.anchor, "saving")
+        XCTAssertEqual(c1.selectedID, page1, "the merge keeps the destination's selection")
+        XCTAssertFalse(win2.isVisible)
+        XCTAssertNil(WorkspaceTabs.controller(for: win2))
     }
     #endif
 }

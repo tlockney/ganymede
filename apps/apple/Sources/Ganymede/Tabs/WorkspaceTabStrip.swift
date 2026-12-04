@@ -29,7 +29,7 @@ struct TabStripPalette {
 
     func activeSurface(for kind: WorkspaceTabKind) -> Color {
         switch kind {
-        case .notebook, .editor:
+        case .notebook, .editor, .reference:
             return variant.color(.windowBackground)
         case .machine:
             return variant.color(.tabMachineSurface)
@@ -51,7 +51,7 @@ struct TabStripPalette {
 
     func activeText(for kind: WorkspaceTabKind) -> Color {
         switch kind {
-        case .notebook, .editor:
+        case .notebook, .editor, .reference:
             return variant.color(.titleText)
         case .machine:
             return variant.color(.tabMachineText)
@@ -472,7 +472,7 @@ private struct TabChipView: View {
     private var chipHeight: CGFloat {
         if isSelected { return TabStripLayout.activeTabHeight }
         switch tab.kind {
-        case .notebook, .editor: return TabStripLayout.inactiveNotebookHeight
+        case .notebook, .editor, .reference: return TabStripLayout.inactiveNotebookHeight
         case .machine, .terminal: return TabStripLayout.inactiveCapsuleHeight
         }
     }
@@ -480,7 +480,7 @@ private struct TabChipView: View {
     private var bottomInset: CGFloat {
         if isSelected { return 0 }
         switch tab.kind {
-        case .notebook, .editor: return 4
+        case .notebook, .editor, .reference: return 4
         case .machine, .terminal: return 5
         }
     }
@@ -559,7 +559,7 @@ private struct TabChipView: View {
     private var titleColor: Color {
         if isSelected { return palette.activeText(for: tab.kind) }
         switch tab.kind {
-        case .notebook, .editor: return palette.inactiveNotebookText
+        case .notebook, .editor, .reference: return palette.inactiveNotebookText
         case .machine: return palette.inactiveMachineText
         case .terminal: return palette.terminalChipText
         }
@@ -581,6 +581,13 @@ private struct TabChipView: View {
                     )
                     .accessibilityHidden(true)
             }
+        case .reference:
+            Image(systemName: "books.vertical")
+                .font(.system(size: isSelected ? 12.5 : 11.5, weight: .medium))
+                .foregroundStyle(
+                    isSelected ? palette.activeText(for: .reference) : palette.inactiveNotebookText
+                )
+                .accessibilityHidden(true)
         case .machine:
             Image(systemName: tab.machineSymbol)
                 .font(.system(size: 12.5, weight: .medium))
@@ -634,7 +641,7 @@ private struct TabChipView: View {
             .clipShape(activeShape)
         } else {
             switch tab.kind {
-            case .notebook, .editor:
+            case .notebook, .editor, .reference:
                 RoundedRectangle(cornerRadius: TabStripLayout.inactiveNotebookCornerRadius, style: .continuous)
                     .fill(hovering ? Color.primary.opacity(0.06) : Color.clear)
             case .machine:

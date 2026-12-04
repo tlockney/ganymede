@@ -203,7 +203,7 @@ enum TabStripLayout {
             return (minW, activeMaxWidth)
         }
         switch tab.kind {
-        case .notebook, .editor:
+        case .notebook, .editor, .reference:
             return (inactiveNotebookMinWidth, inactiveNotebookMaxWidth)
         case .machine:
             return (inactiveMachineMinWidth, inactiveMachineMaxWidth)
@@ -221,6 +221,9 @@ enum TabStripLayout {
             switch tab.kind {
             case .notebook, .editor:
                 guard tab.badge != nil else { return 0 }
+                return isSelected ? (18 + 9) : (15 + 8)
+            case .reference:
+                // The books mark shows even without a language badge.
                 return isSelected ? (18 + 9) : (15 + 8)
             case .machine:
                 return isSelected ? (16 + 8) : (16 + 7)

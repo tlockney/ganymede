@@ -510,6 +510,23 @@ final class APIReferenceTests: XCTestCase {
     }
     #endif
 
+    /// A new pick of the page the tab already shows loads it again (#1160):
+    /// the page moves itself with `pushState`, so an unchanged URL does not
+    /// mean the pick is on screen. The same token with the same URL does not.
+    @MainActor
+    func testCoordinatorReloadsTheSameURLOnlyForANewToken() {
+        let url = APIReferenceResources.pageURL(page: "jupyter", anchor: "jupyter-table")
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        let webView = SpyWebView(frame: .zero, configuration: WKWebViewConfiguration())
+
+        coordinator.load(url, token: 0, in: webView)
+        coordinator.load(url, token: 0, in: webView)
+        XCTAssertEqual(webView.loadedRequests.map(\.url), [url], "same URL and token: one load")
+
+        coordinator.load(url, token: 1, in: webView)
+        XCTAssertEqual(webView.loadedRequests.map(\.url), [url, url], "a new token loads the same URL again")
+    }
+
     @MainActor
     func testCoordinatorRecoveryURLAndTerminationHandling() {
         let deviceURL = APIReferenceResources.pageURL(page: "device")

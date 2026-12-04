@@ -11,6 +11,9 @@ extension FocusedValues {
     @Entry var pageDocument: PageDocument?
     @Entry var windowScope: WindowScope?
     @Entry var workspaceTabController: WorkspaceTabController?
+    /// Opens the focused window's API reference tab, for Help › API
+    /// Reference when a notebook window is frontmost (#1160).
+    @Entry var openReferenceTab: ReferenceTabAction?
     #endif
     #if os(iOS)
     /// The iPad's scene's place, for the commands of this device's own (#758).
@@ -72,6 +75,19 @@ private struct APIReferenceActionKey: FocusedValueKey {
 struct WindowScope: Equatable {
     var place: Place
     var serverFolder: String
+}
+
+/// Focused scene action for Help › API Reference on the Mac (#1160): the
+/// main window that publishes it opens the reference in its own tab, and the
+/// dedicated window is kept for when no notebook window is open. `id` names
+/// the window, so a new body pass does not look like a new action.
+struct ReferenceTabAction {
+    var id: UUID
+    var open: () -> Void
+}
+
+extension ReferenceTabAction: Equatable {
+    static func == (lhs: ReferenceTabAction, rhs: ReferenceTabAction) -> Bool { lhs.id == rhs.id }
 }
 
 extension WindowScope {
