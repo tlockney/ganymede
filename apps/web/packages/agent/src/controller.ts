@@ -56,6 +56,7 @@ import type {
   EditDecision,
   PendingApproval,
   PendingEdit,
+  ReferencePage,
   SafetyValveNotice,
 } from './types';
 
@@ -79,6 +80,8 @@ export interface AgentSessionControllerOptions {
   proposeEdits?: boolean;
   /** Optional shell command timeout override (ms). */
   shellTimeoutMs?: number;
+  /** The bundled API reference pages (#1158); the app passes `virtual:reference-docs`. */
+  reference?: readonly ReferencePage[];
 }
 
 /** Deterministic, short IndexedDB database name for one notebook's agent session. */
@@ -569,6 +572,7 @@ export class AgentSessionController {
             if (!this.disposed) this.emit();
           },
           shellTimeoutMs: this.options.shellTimeoutMs,
+          reference: this.options.reference,
         });
 
         if (this.disposed || !this.settings.enabled) {

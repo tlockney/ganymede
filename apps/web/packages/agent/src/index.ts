@@ -63,6 +63,7 @@ export type {
   KernelDiagnostic,
   PendingApproval,
   PendingEdit,
+  ReferencePage,
   SafetyValveNotice,
   SafetyValveReason,
 } from './types';
@@ -83,6 +84,7 @@ export async function openAgent(options: AgentOptions) {
       approvalPolicy: options.approvalPolicy,
       onPolicyChange: options.onPolicyChange,
       shellTimeoutMs: options.shellTimeoutMs,
+      reference: options.reference,
     }),
   );
   const harness = await Harness.open(

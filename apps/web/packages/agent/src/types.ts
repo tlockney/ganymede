@@ -181,6 +181,15 @@ export interface AgentLanguageService {
   ): Promise<DefinitionSpot[] | null | 'unavailable'>;
 }
 
+/** One bundled API reference page (#1158), as `virtual:reference-docs` gives it. */
+export interface ReferencePage {
+  id: string; // 'jupyter' | 'widgets' | 'device' today
+  title: string;
+  packageName: string;
+  packageVersion: string;
+  markdown: string;
+}
+
 /**
  * One read-only SQL statement's result, as the app's in-app DuckDB answers
  * it for `data_query` (#1157).

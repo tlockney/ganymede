@@ -222,6 +222,41 @@ describe('AgentSessionController', () => {
     await controller.dispose();
   });
 
+  it('gives the session reference_read over the pages it is passed (#1158)', async () => {
+    const notebook = YNotebook.create();
+    const { faux, createModels: buildModels, modelRef } = fauxEnv();
+    const settings = settingsHarness({ enabled: true });
+    faux.setResponses([
+      call('reference_read', { page: 'jupyter', entry: 'table' }),
+      fauxAssistantMessage(fauxText('Read it.')),
+    ]);
+
+    const controller = new AgentSessionController({
+      storageKey: 'test:reference',
+      target: { notebook: () => notebook, kernel: () => null },
+      openStorage: async () => new MemoryStorage(),
+      createModels: buildModels,
+      modelRef,
+      settingsSource: settings.source,
+      reference: [
+        {
+          id: 'jupyter',
+          title: 'jupyter reference',
+          packageName: '@tlockney/cdp-kernel',
+          packageVersion: '0.18.0',
+          markdown: '# jupyter\n\n## `jupyter.table(value)`\n\nShow rows and columns.\n',
+        },
+      ],
+    });
+
+    await controller.send('How do tables work?');
+    await expect.poll(() => controller.snapshot.status === 'idle').toBe(true);
+    const calls = controller.snapshot.messages.flatMap(message => message.toolCalls ?? []);
+    const read = calls.find(tc => tc.name === 'reference_read');
+    expect(read?.output).toContain('Show rows and columns.');
+    await controller.dispose();
+  });
+
   it('aborts an active run and clears pending approval on stop()', async () => {
     const notebook = YNotebook.create();
     const { kernel, ran } = fakeKernel();

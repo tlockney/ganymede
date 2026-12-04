@@ -25,6 +25,7 @@ describe('scope and mode helpers', () => {
     expect(scopeForTool('code_inspect')).toBeUndefined();
     expect(scopeForTool('code_complete')).toBeUndefined();
     expect(scopeForTool('code_definition')).toBeUndefined();
+    expect(scopeForTool('reference_read')).toBeUndefined();
   });
 
   it('matches each ApprovalMode to allowed scopes and auto-edit behavior', () => {

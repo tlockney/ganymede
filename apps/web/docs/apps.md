@@ -418,7 +418,9 @@ panel.
 > runs. It can query a data file in the workspace with read-only SQL on
 > the in-app DuckDB, also with no approval: the query reads only the
 > files it names, and DuckDB fetches nothing but its own engine and its
-> Parquet or JSON reader before the query runs. The code lookups are side-effect free on
+> Parquet or JSON reader before the query runs. It can read the bundled
+> `jupyter`, widgets and `device` API reference, the same pages as
+> Help > API Reference, with no approval. The code lookups are side-effect free on
 > cdp-kernel; on other kernels, describing or completing a name can
 > evaluate attribute lookups, as the editor's tooltip and completer
 > already do.

@@ -27,6 +27,7 @@ import {
 import { ApprovalPolicy } from './policy';
 import { createCodeTools } from './code-tools';
 import { createDataTool } from './data-tool';
+import { createReferenceTool, referencePreamble } from './reference-tool';
 import { createSkillTool, skillIndex } from './skills';
 import { AGENT_CELL_METADATA_KEY } from './settings';
 import { clip, fail, text } from './output';
@@ -39,6 +40,7 @@ import type {
   CellRunResult,
   DataQueryResult,
   EditDecision,
+  ReferencePage,
   RunCellsResult,
   SafetyValveNotice,
 } from './types';
@@ -172,6 +174,8 @@ export interface NotebookExtensionOptions {
   onPolicyChange?(): void;
   /** Default shell timeout in ms (override in tests). */
   shellTimeoutMs?: number;
+  /** The bundled API reference pages (#1158); the app passes `virtual:reference-docs`. */
+  reference?: readonly ReferencePage[];
 }
 
 /** Tools that execute code, run cells, run shell commands, or write workspace files and so need approval. */
@@ -1687,6 +1691,7 @@ export function createNotebookExtension(
   });
 
   const skillRead = createSkillTool();
+  const referenceRead = createReferenceTool(options.reference);
   const [codeCheck, codeInspect, codeComplete, codeDefinition] = createCodeTools(target);
   const dataQuery = createDataTool(target);
 
@@ -1709,6 +1714,7 @@ export function createNotebookExtension(
       fileWrite,
       shellRun,
       skillRead,
+      referenceRead,
     ],
     sections: [
       section(
@@ -1736,6 +1742,7 @@ export function createNotebookExtension(
                 ? 'Workspace file access is not available. You can run POSIX shell commands (subject to user approval).'
                 : 'Workspace file access and server shell terminals are not available on this backend.',
             skillIndex(),
+            referencePreamble(options.reference ?? []),
           ];
           return parts.filter(Boolean).join(' ');
         },

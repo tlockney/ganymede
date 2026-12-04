@@ -14,6 +14,7 @@
     "build:runner": "vite build --mode runner",
     "preview": "vite preview",
     "check": "tsc -p . && tsc -p e2e && tsc -p packages/agent && node scripts/check-notes.mjs && node scripts/check-unreleased.mjs && node scripts/device-table.mjs && npm run lint && npm run format:check",
+    "check:agent-reference": "node scripts/check-agent-reference.mjs",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

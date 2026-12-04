@@ -64,6 +64,12 @@ copy maps them onto this agent's tools: `notebook_edit`,
 `data_query`. Keep its method, order and wording where they still fit;
 change only what the built-in agent can't do.
 
+The built-in agent's own tools are `notebook_read`, `notebook_edit`,
+`notebook_run_cells`, `notebook_run_all`, `notebook_publish`,
+`kernel_execute`, `file_list`, `file_read`, `file_write`, `shell_run`,
+`code_check`, `code_inspect`, `code_complete`, `code_definition`,
+`data_query`, `skill_read` and `reference_read`.
+
 `UPSTREAM.json` records the Ganymede ref (`GANYMEDE_REF`: a commit, or a release tag after a release moves the pin) the copy follows and the
 sha256 of each upstream file at that commit. CI runs:
 

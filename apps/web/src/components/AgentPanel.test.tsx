@@ -128,6 +128,7 @@ describe('AgentPanel', () => {
               status: 'done',
             },
             { id: 'e', name: 'data_query', arguments: { sql: 'select 1' }, status: 'done' },
+            { id: 'f', name: 'reference_read', arguments: { page: 'jupyter' }, status: 'done' },
           ],
         },
       ],
@@ -139,6 +140,7 @@ describe('AgentPanel', () => {
       'Complete code',
       'Find definition',
       'Query data',
+      'Read reference',
     ]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }

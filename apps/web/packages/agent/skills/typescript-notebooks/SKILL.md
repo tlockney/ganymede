@@ -100,7 +100,10 @@ jupyter.image('chart.png'); // PNG or JPEG from a file or bytes
 ```
 
 Each value can be the cell's last expression or passed to
-`jupyter.display`. cdp-kernel's
+`jupyter.display`. This guide covers the common helpers; for any other
+helper or option, read its entry with `reference_read` (for example
+`reference_read('jupyter', 'jupyter.table')`) before using it.
+cdp-kernel's
 [jupyter module reference](https://ganymede-server.com/docs/cell-api/jupyter)
 has every option. Check what the kernel has: `typeof jupyter.chart` is
 `"undefined"` when it is missing.

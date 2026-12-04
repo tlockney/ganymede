@@ -167,6 +167,7 @@ describe('skill tool names', () => {
       'kernelspecs_',
       'code_',
       'data_',
+      'reference_',
     ];
     // The journal copy and the TypeScript skill both name agent tools.
     for (const name of ['journal', 'typescript-notebooks']) {

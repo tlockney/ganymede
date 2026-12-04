@@ -88,6 +88,8 @@ function toolLabel(name: string): string {
       return 'Find definition';
     case 'data_query':
       return 'Query data';
+    case 'reference_read':
+      return 'Read reference';
     case 'notebook_edit':
       return 'Edit notebook';
     case 'notebook_run_cells':

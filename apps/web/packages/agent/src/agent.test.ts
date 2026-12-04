@@ -109,6 +109,37 @@ describe('notebook agent', () => {
     await harness.close(context);
   });
 
+  it('passes its reference pages to reference_read (#1158)', async () => {
+    const { notebook, faux, models, model } = setup();
+    faux.setResponses([
+      call('reference_read', { page: 'device', entry: 'share' }),
+      fauxAssistantMessage(fauxText('Found it.')),
+    ]);
+    const { harness, root, context } = await openAgent({
+      storage: new MemoryStorage(),
+      models,
+      model,
+      target: { notebook: () => notebook, kernel: () => null },
+      approve: async () => true,
+      reference: [
+        {
+          id: 'device',
+          title: 'device reference',
+          packageName: '@tlockney/ganymede-device',
+          packageVersion: '1.0.0',
+          markdown: '# device\n\n## `device.share(item)`\n\nOpen the share sheet.\n',
+        },
+      ],
+    });
+
+    await (await root.submit({ type: 'input', content: 'share?' }, context)).wait(context);
+
+    const results = await toolResults(root, context as never);
+    expect(results[0]).toMatchObject({ tool: 'reference_read', error: false });
+    expect(results[0].text).toContain('Open the share sheet.');
+    await harness.close(context);
+  });
+
   it('does not run code the person declines', async () => {
     const { notebook, faux, models, model } = setup();
     const { kernel, ran } = fakeKernel();

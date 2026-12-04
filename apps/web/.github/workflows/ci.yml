@@ -76,6 +76,8 @@ jobs:
       - run: node scripts/check-agent-skills.mjs
       - run: npm test
       - run: npm run build
+      # The bundled API reference stays out of the page's start-up chunks (#1158).
+      - run: npm run check:agent-reference
 
   # The `device` package in packages/device (#560): its type check, unit
   # tests and build, then its preload in a real Worker under cdp-kernel's
