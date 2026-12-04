@@ -5,7 +5,7 @@ import AppKit
 #endif
 
 /// An area of a notebook window or iPad workspace that can fill it (#250, #276).
-enum WindowArea: String, CaseIterable {
+enum WindowArea: String, CaseIterable, Codable {
     case notebook, panel, inspector
 }
 

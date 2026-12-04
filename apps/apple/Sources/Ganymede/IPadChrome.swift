@@ -1956,6 +1956,8 @@ struct IPadCommands: Commands {
             IPadPanelButton()
             IPadInspectorButton()
             IPadFillButton()
+            ZenModeCommand()
+            ToolbarToggleCommand()
             IPadJournalButton()
             Divider()
             IPadTabNavigationButtons()

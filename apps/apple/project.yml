@@ -751,6 +751,8 @@ targets:
       - path: Sources/Ganymede/PageModel.swift
       # The app's own commands in the page's palette (#1166).
       - path: Sources/Ganymede/AppCommands.swift
+      # Zen mode's layout save and restore, and its menu titles (#1173).
+      - path: Sources/Ganymede/ZenMode.swift
       # The Mac's menu commands in the palette (#1167).
       - path: Sources/Ganymede/MenuCommands.swift
       - path: Sources/Ganymede/SwitchSaveGuard.swift
@@ -920,6 +922,8 @@ targets:
       - path: Sources/Ganymede/PageModel.swift
       # The app's own commands in the page's palette (#1166).
       - path: Sources/Ganymede/AppCommands.swift
+      # Zen mode's layout save and restore, and its menu titles (#1173).
+      - path: Sources/Ganymede/ZenMode.swift
       - path: Sources/Ganymede/SwitchSaveGuard.swift
       - path: Sources/Ganymede/RecentHosts.swift
       - path: Sources/Ganymede/KernelSpecs.swift

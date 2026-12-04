@@ -128,6 +128,7 @@ private struct GeneralSettings: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            ZenSettings()
             UpdateSettings()
             CrashReportsSettings()
             CommandLineToolSettings()
@@ -142,6 +143,21 @@ private struct GeneralSettings: View {
         }
         .formStyle(.grouped)
         .padding()
+    }
+}
+
+/// Zen mode (#1173): whether it hides the status bar too. The windows read
+/// the same key, so a change shows at once.
+private struct ZenSettings: View {
+    @AppStorage(ZenMode.hidesStatusBarKey, store: UITestHarness.defaults) private var hidesStatusBar = true
+
+    var body: some View {
+        Section {
+            Toggle("Hide status bar in Zen mode", isOn: $hidesStatusBar)
+                .accessibilityIdentifier("settings-zen-hides-status-bar")
+        } footer: {
+            Text("View › \(ZenMenu.enterTitle) (\(ZenMenu.zenKeys)) hides the sidebar, inspector, terminal panel and toolbar.")
+        }
     }
 }
 

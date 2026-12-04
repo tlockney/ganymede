@@ -9,9 +9,13 @@ final class AppCommandsTests: XCTestCase {
             sidebarShown: true,
             sidebarAvailable: true,
             inspectorShown: true,
-            inspectorAvailable: true
+            inspectorAvailable: true,
+            zen: false,
+            toolbarShown: true
         )
-        XCTAssertEqual(items.map(\.id), ["toggle-sidebar", "toggle-inspector"])
+        XCTAssertEqual(
+            items.map(\.id),
+            ["toggle-sidebar", "toggle-inspector", "toggle-zen", "toggle-toolbar"])
         XCTAssertEqual(items[0].label, "Hide Sidebar")
         XCTAssertEqual(items[0].group, "View")
         XCTAssertEqual(items[0].keys, "⌃⌘S")
@@ -27,7 +31,9 @@ final class AppCommandsTests: XCTestCase {
             sidebarShown: false,
             sidebarAvailable: true,
             inspectorShown: false,
-            inspectorAvailable: true
+            inspectorAvailable: true,
+            zen: false,
+            toolbarShown: true
         )
         XCTAssertEqual(items[0].label, "Show Sidebar")
         XCTAssertEqual(items[1].label, "Show Inspector")
@@ -38,7 +44,9 @@ final class AppCommandsTests: XCTestCase {
             sidebarShown: true,
             sidebarAvailable: true,
             inspectorShown: false,
-            inspectorAvailable: false
+            inspectorAvailable: false,
+            zen: false,
+            toolbarShown: true
         )
         XCTAssertTrue(noNotebook[0].enabled, "the sidebar is always there")
         XCTAssertFalse(noNotebook[1].enabled, "a console or data file has no inspector")
@@ -51,9 +59,50 @@ final class AppCommandsTests: XCTestCase {
             sidebarShown: false,
             sidebarAvailable: false,
             inspectorShown: false,
-            inspectorAvailable: true
+            inspectorAvailable: true,
+            zen: false,
+            toolbarShown: true
         )
-        XCTAssertEqual(items.map(\.id), ["toggle-inspector"])
+        XCTAssertEqual(items.map(\.id), ["toggle-inspector", "toggle-zen", "toggle-toolbar"])
+    }
+
+    func testZenAndToolbarItemsFollowTheirState() throws {
+        let off = AppCommandList.items(
+            sidebarShown: true, sidebarAvailable: true,
+            inspectorShown: false, inspectorAvailable: true,
+            zen: false, toolbarShown: true
+        )
+        let zenOff = try XCTUnwrap(off.first { $0.id == "toggle-zen" })
+        let toolbarOff = try XCTUnwrap(off.first { $0.id == "toggle-toolbar" })
+        XCTAssertEqual(zenOff.label, "Enter Zen Mode")
+        XCTAssertEqual(toolbarOff.label, "Hide Toolbar")
+
+        let on = AppCommandList.items(
+            sidebarShown: false, sidebarAvailable: true,
+            inspectorShown: false, inspectorAvailable: true,
+            zen: true, toolbarShown: false
+        )
+        let zenOn = try XCTUnwrap(on.first { $0.id == "toggle-zen" })
+        let toolbarOn = try XCTUnwrap(on.first { $0.id == "toggle-toolbar" })
+        XCTAssertEqual(zenOn.label, "Exit Zen Mode")
+        XCTAssertEqual(toolbarOn.label, "Show Toolbar")
+        for item in [zenOff, zenOn, toolbarOff, toolbarOn] {
+            XCTAssertEqual(item.group, "View")
+            XCTAssertTrue(item.enabled)
+        }
+        XCTAssertEqual(zenOn.keys, "⌃⌘Z")
+        XCTAssertEqual(toolbarOn.keys, "⌥⌘T")
+    }
+
+    func testZenAndToolbarItemsAreThereWithoutANotebookOrASidebar() {
+        // The window owns both, whatever its tab shows (#1173).
+        let items = AppCommandList.items(
+            sidebarShown: false, sidebarAvailable: false,
+            inspectorShown: false, inspectorAvailable: false,
+            zen: false, toolbarShown: true
+        )
+        XCTAssertTrue(items.contains { $0.id == "toggle-zen" && $0.enabled })
+        XCTAssertTrue(items.contains { $0.id == "toggle-toolbar" && $0.enabled })
     }
 
     func testSidebarToggleAction() {
@@ -73,7 +122,9 @@ final class AppCommandsTests: XCTestCase {
             sidebarShown: false,
             sidebarAvailable: true,
             inspectorShown: true,
-            inspectorAvailable: false
+            inspectorAvailable: false,
+            zen: false,
+            toolbarShown: true
         )
         let json = AppCommandList.json(items)
         let data = try XCTUnwrap(json.data(using: .utf8))

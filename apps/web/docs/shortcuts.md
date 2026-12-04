@@ -42,6 +42,15 @@ inspector, so its palette keeps Show Inspector and Hide Inspector.
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. The latest release's palette lists neither.
 
+The Mac and iPad apps' View menus also have Enter Zen Mode and Exit Zen Mode
+(`⌃⌘Z`), which hide the sidebar, inspector, panel and toolbar and bring them
+back, and Show Toolbar and Hide Toolbar (`⌥⌘T`). The palette lists them
+with those keys. See [Zen mode](apps.md#zen-mode).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 In the Mac app the palette also lists the app's menu commands (New Tab,
 Open Folder…, Show Status Bar, Bigger Code Font and others) with their menu
 keys, dimmed when the menu item is, and runs the menu item.

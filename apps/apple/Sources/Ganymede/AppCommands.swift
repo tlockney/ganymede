@@ -16,14 +16,16 @@ struct AppCommandItem: Encodable, Equatable {
     let enabled: Bool
 }
 
-/// The View commands the app hands its page's palette (#1166), each doing
+/// The View commands the app hands its page's palette (#1166, #1173), each doing
 /// what the window's own View item does.
 enum AppCommandList {
     static func items(
         sidebarShown: Bool,
         sidebarAvailable: Bool,
         inspectorShown: Bool,
-        inspectorAvailable: Bool
+        inspectorAvailable: Bool,
+        zen: Bool,
+        toolbarShown: Bool
     ) -> [AppCommandItem] {
         var items: [AppCommandItem] = []
         // A compact iPad collapses the split view to one stack that shows
@@ -48,6 +50,25 @@ enum AppCommandList {
                 // Only a tab with a notebook has one, as `InspectorCommands`
                 // disables its item (#729).
                 enabled: inspectorAvailable
+            )
+        )
+        // Zen mode and the toolbar are the window's, on every tab (#1173).
+        items.append(
+            AppCommandItem(
+                id: ZenMenu.zenID,
+                label: ZenMenu.zenTitle(inZen: zen),
+                group: "View",
+                keys: ZenMenu.zenKeys,
+                enabled: true
+            )
+        )
+        items.append(
+            AppCommandItem(
+                id: ZenMenu.toolbarID,
+                label: ZenMenu.toolbarTitle(shown: toolbarShown),
+                group: "View",
+                keys: ZenMenu.toolbarKeys,
+                enabled: true
             )
         )
         return items
@@ -100,4 +121,7 @@ struct AppCommandState: Equatable {
     /// Whether the inspector shows, and whether this tab has one.
     var inspectorShown: Bool
     var inspectorAvailable: Bool
+    /// Whether the window is in Zen mode, and whether its toolbar shows (#1173).
+    var zen: Bool
+    var toolbarShown: Bool
 }

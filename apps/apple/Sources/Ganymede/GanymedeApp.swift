@@ -34,11 +34,16 @@ struct GanymedeApp: App {
         .commands {
             // The window's sidebar, toolbar and notebook menus (#206, #207).
             SidebarCommands()
+            // Show/Hide Toolbar (⌥⌘T) is ours, not the system's (#1173).
+            CommandGroup(replacing: .toolbar) {
+                ToolbarToggleCommand()
+            }
             CommandGroup(after: .sidebar) {
                 PanelCommands(model: model)
                 InspectorCommands()
                 StatusBarCommands()
                 FillCommands()
+                ZenModeCommand()
                 CommandPaletteCommand()
                 JournalCommand()
                 LiveMarkdownCommand()
@@ -62,21 +67,25 @@ struct GanymedeApp: App {
             CommandGroup(after: .windowArrangement) {
                 WindowTabCommands()
             }
-            // Release builds only (#411).
-            CommandGroup(after: .appInfo) {
-                CheckForUpdatesCommand()
-            }
-            CommandGroup(after: .appSettings) {
-                // Tabs of the one Settings window (#206, #332).
-                Button("Agent Settings…") {
-                    SettingsOpener.show(.agent)
+            // A commands builder takes at most ten items, so the app menu's
+            // groups share one `Group` (#1173).
+            Group {
+                // Release builds only (#411).
+                CommandGroup(after: .appInfo) {
+                    CheckForUpdatesCommand()
                 }
-                .keyboardShortcut(",", modifiers: [.command, .option])
-                DefaultAppCommand()
-                // Only when this build bundles the tool (#686).
-                if CommandLineTool.bundledTool() != nil {
-                    Button("Install Command Line Tool…") {
-                        SettingsOpener.show(.general)
+                CommandGroup(after: .appSettings) {
+                    // Tabs of the one Settings window (#206, #332).
+                    Button("Agent Settings…") {
+                        SettingsOpener.show(.agent)
+                    }
+                    .keyboardShortcut(",", modifiers: [.command, .option])
+                    DefaultAppCommand()
+                    // Only when this build bundles the tool (#686).
+                    if CommandLineTool.bundledTool() != nil {
+                        Button("Install Command Line Tool…") {
+                            SettingsOpener.show(.general)
+                        }
                     }
                 }
             }

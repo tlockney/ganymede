@@ -72,12 +72,17 @@ struct StatusBar: View {
 /// View › Show/Hide Status Bar (⌘/), remembered across launches (#882).
 struct StatusBarCommands: View {
     @AppStorage(StatusBarContent.shownKey, store: UITestHarness.defaults) private var shown = true
+    @AppStorage(ZenMode.hidesStatusBarKey, store: UITestHarness.defaults) private var zenHidesStatusBar = true
+    @FocusedValue(\.zenToggles) private var zenToggles
 
     var body: some View {
         Button(StatusBarContent.menuTitle(shown: shown)) {
             shown.toggle()
         }
         .keyboardShortcut("/", modifiers: .command)
+        // Zen mode with the setting on hides the bar whatever this says, so
+        // the item would change nothing visible (#1173).
+        .disabled(zenToggles?.zen == true && zenHidesStatusBar)
     }
 }
 #endif

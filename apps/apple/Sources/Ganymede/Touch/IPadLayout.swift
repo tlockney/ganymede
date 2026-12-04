@@ -324,6 +324,12 @@ struct IPadWorkspaceLayout: Equatable {
         filled = nil
     }
 
+    /// Fills the screen with `area` as it was before Zen mode took the
+    /// layout away (#1173).
+    mutating func setFilled(_ area: WindowArea?) {
+        filled = area
+    }
+
     /// Switching from `.column` to `.sheet` clears `.inspector` fill cleanly.
     mutating func noteInspectorModeChange(to mode: IPadInspectorMode) {
         if mode == .sheet, filled == .inspector {

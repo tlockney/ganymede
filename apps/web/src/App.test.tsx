@@ -1116,6 +1116,72 @@ describe('App', () => {
     expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
   });
 
+  it('lists the app’s Zen mode and toolbar commands by state, and runs them (#1173)', async () => {
+    const postAppCommand = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: vi.fn() },
+        appCommand: { postMessage: postAppCommand },
+      },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?chrome=native&kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    const list = (zen: boolean, toolbar: boolean) =>
+      JSON.stringify([
+        {
+          id: 'toggle-zen',
+          label: zen ? 'Exit Zen Mode' : 'Enter Zen Mode',
+          group: 'View',
+          keys: '⌃⌘Z',
+          enabled: true,
+        },
+        {
+          id: 'toggle-toolbar',
+          label: toolbar ? 'Hide Toolbar' : 'Show Toolbar',
+          group: 'View',
+          keys: '⌥⌘T',
+          enabled: true,
+        },
+      ]);
+    const find = async (query: string, name: RegExp) => {
+      expect(await window.ganymede!.command('command-palette')).toBe(true);
+      await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), query);
+      return screen.findByRole('option', { name });
+    };
+
+    // Out of Zen mode, the toolbar showing.
+    expect(await window.ganymede!.command('app-commands', list(false, true))).toBe(true);
+    const enter = await find('Zen', /Enter Zen Mode/);
+    expect(enter).toHaveTextContent('⌃⌘Z');
+    expect(screen.queryByRole('option', { name: /Exit Zen Mode/ })).not.toBeInTheDocument();
+    await userEvent.click(enter);
+    expect(postAppCommand).toHaveBeenCalledWith({ id: 'toggle-zen' });
+    const hide = await find('Toolbar', /Hide Toolbar/);
+    expect(hide).toHaveTextContent('⌥⌘T');
+    expect(screen.queryByRole('option', { name: /Show Toolbar/ })).not.toBeInTheDocument();
+    await userEvent.click(hide);
+    expect(postAppCommand).toHaveBeenCalledWith({ id: 'toggle-toolbar' });
+
+    // In Zen mode, the toolbar hidden: the labels follow.
+    postAppCommand.mockClear();
+    expect(await window.ganymede!.command('app-commands', list(true, false))).toBe(true);
+    const exit = await find('Zen', /Exit Zen Mode/);
+    expect(exit).toHaveTextContent('⌃⌘Z');
+    expect(screen.queryByRole('option', { name: /Enter Zen Mode/ })).not.toBeInTheDocument();
+    await userEvent.click(exit);
+    expect(postAppCommand).toHaveBeenCalledWith({ id: 'toggle-zen' });
+    const show = await find('Toolbar', /Show Toolbar/);
+    expect(show).toHaveTextContent('⌥⌘T');
+    expect(screen.queryByRole('option', { name: /Hide Toolbar/ })).not.toBeInTheDocument();
+    await userEvent.click(show);
+    expect(postAppCommand).toHaveBeenCalledWith({ id: 'toggle-toolbar' });
+  });
+
   it('asks the app for a fresh command list when the palette opens, and runs a menu command (#1167)', async () => {
     const postAppCommand = vi.fn();
     vi.stubGlobal('webkit', {
