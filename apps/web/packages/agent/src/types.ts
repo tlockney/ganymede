@@ -180,3 +180,18 @@ export interface AgentLanguageService {
     signal?: AbortSignal,
   ): Promise<DefinitionSpot[] | null | 'unavailable'>;
 }
+
+/**
+ * One read-only SQL statement's result, as the app's in-app DuckDB answers
+ * it for `data_query` (#1157).
+ */
+export interface DataQueryResult {
+  /** DuckDB's type names, as DESCRIBE gives them. */
+  columns: { name: string; type: string }[];
+  /** The first `maxRows` rows, each value as text (`'NULL'` for null). */
+  rows: string[][];
+  /** Rows in the whole result. */
+  total: number;
+  /** Workspace paths it read. */
+  files: string[];
+}

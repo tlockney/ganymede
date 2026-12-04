@@ -221,6 +221,7 @@ final class AgentInspectorTests: XCTestCase {
             ("code_inspect", "Inspect name"),
             ("code_complete", "Complete code"),
             ("code_definition", "Find definition"),
+            ("data_query", "Query data"),
         ] {
             let call = AgentToolCall(
                 id: name,

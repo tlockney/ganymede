@@ -196,6 +196,7 @@ struct AgentToolCall: Codable, Equatable, Identifiable, Sendable {
         case "code_inspect": return "Inspect name"
         case "code_complete": return "Complete code"
         case "code_definition": return "Find definition"
+        case "data_query": return "Query data"
         case "notebook_edit": return "Edit notebook"
         case "notebook_run_cells": return "Run notebook cells"
         case "notebook_run_all": return "Run all cells"

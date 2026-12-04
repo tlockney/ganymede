@@ -48,6 +48,13 @@ None of them runs the code or needs approval. A type error doesn't stop
 a cell, since types are stripped, but it is usually a mistake worth
 fixing before the cell runs.
 
+To look at a data file before writing cells that read it, `data_query`
+runs one read-only SQL statement on the app's in-app DuckDB: its columns
+and types (`DESCRIBE 'file.csv'`) and a sample (`SELECT * FROM 'file.csv'
+LIMIT 5`). Each call starts a fresh session and needs no approval. Still
+put the query you keep in a notebook cell with `jupyter.sql`, so the
+notebook shows the work.
+
 ## Imports
 
 Import specifiers can be `./local.ts`, bare packages from the notebook's

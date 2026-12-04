@@ -36,6 +36,8 @@ import { resetAgentStorageKeysForTests, resolveAgentStorageKey } from './lib/age
 // The shell's wiring: which backend it connects to, the sheet, and new
 // notebooks. The backends and the notebook pane are tested on their own.
 const mocks = vi.hoisted(() => ({
+  /** Stands in for DuckDB's `openEngine` when a test sets it (#1157). */
+  openEngine: undefined as undefined | (() => Promise<unknown>),
   connect: vi.fn<(c: BackendConfig) => Promise<Backend>>(),
   signedInHere: vi.fn<() => Promise<boolean>>(),
   /** What the pane hands the toolbar, when a test sets it. */
@@ -86,6 +88,16 @@ vi.mock('./lib/agent-runtime', () => ({
   createAgentSession: (options: unknown) => mocks.createAgentSession(options),
 }));
 
+vi.mock('./lib/parquet', async importOriginal => {
+  const actual = await importOriginal<typeof import('./lib/parquet')>();
+  return {
+    ...actual,
+    openEngine: ((...args: Parameters<typeof actual.openEngine>) =>
+      mocks.openEngine
+        ? mocks.openEngine()
+        : actual.openEngine(...args)) as typeof actual.openEngine,
+  };
+});
 vi.mock('./lib/examples', async importOriginal => {
   const real = await importOriginal<typeof import('./lib/examples')>();
   return {
@@ -1813,6 +1825,7 @@ describe('App', () => {
         restartAndRunAll: (signal?: AbortSignal) => Promise<unknown>;
         publishPage?: (opts: Record<string, unknown>) => Promise<string>;
         languageService: () => unknown;
+        dataQuery?: (sql: string, options: { maxRows: number }) => Promise<unknown>;
       };
     };
     expect(createdOptions.target.notebook()).toBe(sharedModel);
@@ -1840,6 +1853,8 @@ describe('App', () => {
     expect(publishedPage).toHaveBeenCalledWith(publishOptions);
     // The code tools reach the pane's language service (#1151).
     expect(createdOptions.target.languageService()).toBe(agentLanguage);
+    // And `data_query` is wired to the console's DuckDB reading (#1157).
+    expect(typeof createdOptions.target.dataQuery).toBe('function');
 
     await waitFor(() =>
       expect(postedAgent.at(-1)).toMatchObject({
@@ -1953,6 +1968,93 @@ describe('App', () => {
       results: [],
       error: 'No notebook is open.',
     });
+  });
+
+  it("wires the agent's data_query to the notebook's folder, inside the workspace (#1157)", async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+    const fakeSession = {
+      snapshot: {
+        enabled: true,
+        status: 'idle' as const,
+        messages: [],
+        pendingApproval: null,
+        pendingEdits: [],
+        sessionAllowed: false,
+        approvalMode: 'ask' as const,
+        sessionScopes: [],
+        autoRunCount: 0,
+        maxAutoRuns: 8,
+        modelLabel: 'Anthropic · claude-sonnet-5-5',
+      },
+      subscribe: vi.fn(() => () => {}),
+      ready: vi.fn(async () => {}),
+      send: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+      resolveApproval: vi.fn(() => true),
+      resolveEdit: vi.fn(() => true),
+      setApprovalMode: vi.fn(),
+      refreshTargetState: vi.fn(),
+      reset: vi.fn(async () => {}),
+      dispose: vi.fn(async () => {}),
+    } as unknown as AgentSessionHandle;
+    mocks.createAgentSession.mockReturnValue(fakeSession);
+
+    mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+    const fake = fakeServices({
+      'Users/me/project': [{ name: 'Io.ipynb', type: 'notebook' }],
+    });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services, { kind: 'browser' }));
+    history.replaceState(
+      null,
+      '',
+      '/?kernels=server&dir=/Users/me/project&open=/Users/me/project/Io.ipynb',
+    );
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    expect(await window.ganymede!.command('agent-open', 'on')).toBe(true);
+    await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledTimes(1));
+    const createdOptions = mocks.createAgentSession.mock.calls[0]![0] as {
+      target: { dataQuery?: (sql: string, options: { maxRows: number }) => Promise<unknown> };
+    };
+    expect(createdOptions.target.dataQuery).toBeTypeOf('function');
+    // Refused before any DuckDB work, so this needs no engine in the page.
+    await expect(
+      createdOptions.target.dataQuery!('drop table moons', { maxRows: 20 }),
+    ).rejects.toThrow('data_query only reads: DROP is not allowed.');
+    // Paths are read from the notebook's folder, and none may leave the workspace.
+    await expect(
+      createdOptions.target.dataQuery!(`select * from '../outside.csv'`, { maxRows: 20 }),
+    ).rejects.toThrow('../outside.csv is outside the workspace.');
+
+    // A file beside the notebook is read from the notebook's folder.
+    const getFile = fake.contents.get.getMockImplementation()!;
+    fake.contents.get.mockImplementation(((path: string, opts?: { content?: boolean }) =>
+      path === 'Users/me/project/moons.csv'
+        ? Promise.resolve(
+            opts?.content === false
+              ? { path, name: 'moons.csv', type: 'file', size: 8 }
+              : { path, name: 'moons.csv', type: 'file', format: 'text', content: 'name\nIo\n' },
+          )
+        : (getFile as (...args: unknown[]) => unknown)(path, opts)) as never);
+    const register = vi.fn();
+    mocks.openEngine = async () => ({
+      register,
+      query: async (sql: string) => ({
+        schema: { fields: [] },
+        toArray: () => (sql.startsWith('select count(*)') ? [{ toJSON: () => ({ n: 1 }) }] : []),
+      }),
+      stream: async () => ({ schema: { fields: [] }, batches: [], more: false }),
+      close: async () => {},
+    });
+    try {
+      await expect(
+        createdOptions.target.dataQuery!(`select * from 'moons.csv'`, { maxRows: 20 }),
+      ).resolves.toMatchObject({ files: ['Users/me/project/moons.csv'] });
+      expect(register.mock.calls.map(call => call[0])).toEqual(['moons.csv']);
+    } finally {
+      mocks.openEngine = undefined;
+    }
   });
 
   it('preserves the durable agent storageKey when an enclosing folder is renamed via file-moved (#123, #249)', async () => {

@@ -127,12 +127,19 @@ describe('AgentPanel', () => {
               arguments: { cell: 2, line: 1, column: 7 },
               status: 'done',
             },
+            { id: 'e', name: 'data_query', arguments: { sql: 'select 1' }, status: 'done' },
           ],
         },
       ],
     });
 
-    for (const label of ['Check code', 'Inspect name', 'Complete code', 'Find definition']) {
+    for (const label of [
+      'Check code',
+      'Inspect name',
+      'Complete code',
+      'Find definition',
+      'Query data',
+    ]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
   });

@@ -455,6 +455,39 @@ export function limitFor(kind: DataKind): number {
   }
 }
 
+/**
+ * Reads the workspace file at `path` and registers it with `engine` under
+ * the name `written` SQL used, so a statement finds it as written. False
+ * when the file isn't there, which DuckDB is left to say. Throws with what
+ * to show when it can't be read, or is over what the console holds.
+ */
+export async function registerWorkspaceFile(
+  engine: Engine,
+  backend: Backend,
+  written: string,
+  path: string,
+): Promise<boolean> {
+  // `written` came from `filePaths`, so it names a CSV, TSV, JSON or Parquet file.
+  const limit = limitFor(dataKind(path)!);
+  let bytes: Uint8Array;
+  try {
+    // Whole: a query over half a file would answer wrongly.
+    ({ bytes } = await readBytes(backend, path, limit, true));
+  } catch (e) {
+    if (notFound(e)) return false;
+    if (e instanceof TooLarge) {
+      throw new Error(
+        `${written} is ${megabytes(e.size)}, over the ${megabytes(limit)} the console reads. ` +
+          'A notebook on a kernel can query it: Export to Notebook, or New Notebook from File.',
+        { cause: e },
+      );
+    }
+    throw new Error(`Couldn’t read ${written}: ${messageOf(e)}`, { cause: e });
+  }
+  await engine.register(written, bytes);
+  return true;
+}
+
 // ---------- Results ----------
 
 /** What the console reads of a result: DuckDB's Arrow table, or the start of one. */
@@ -686,7 +719,7 @@ function summary(sql: string, result: ResultRows): { shown?: Shown; message?: st
 const SELECT_LIKE = /^\s*(select|with|from|values|table|show|summarize|describe|\()/i;
 
 /** The SQL without its comments, for reading how it starts. */
-const withoutComments = (sql: string) =>
+export const withoutComments = (sql: string) =>
   pieces(sql)
     .filter(p => p.kind !== 'comment')
     .map(p => p.text)
@@ -826,23 +859,8 @@ export class ConsoleSession {
     if ('outside' in at) {
       throw new Error(`${written} is outside this window’s folder, so the console won’t read it.`);
     }
-    const limit = limitFor(dataKind(at.local)!);
-    let bytes: Uint8Array;
-    try {
-      // Whole: a query over half a file would answer wrongly.
-      ({ bytes } = await readBytes(this.backend, at.local, limit, true));
-    } catch (e) {
-      if (notFound(e)) return undefined;
-      if (e instanceof TooLarge) {
-        throw new Error(
-          `${written} is ${megabytes(e.size)}, over the ${megabytes(limit)} the console reads. ` +
-            'A notebook on a kernel can query it: Export to Notebook, or New Notebook from File.',
-          { cause: e },
-        );
-      }
-      throw new Error(`Couldn’t read ${written}: ${messageOf(e)}`, { cause: e });
-    }
-    await this.engine.register(written, bytes);
+    if (!(await registerWorkspaceFile(this.engine, this.backend, written, at.local)))
+      return undefined;
     this.registered.add(written);
     this.files.push(at.local);
     return at.local;

@@ -1504,6 +1504,24 @@ export function App() {
     let cancelled = false;
     let session: AgentSessionHandle | undefined;
     let unsubscribe: (() => void) | undefined;
+    /** The open notebook's folder: what `cwd` and `data_query` read from. */
+    const agentFolder = () => {
+      const currentPath = shownRef.current?.path;
+      if (currentPath && currentPath.includes('/')) {
+        return currentPath.slice(0, currentPath.lastIndexOf('/'));
+      }
+      return sidebarRootRef.current ?? '';
+    };
+    /** The files the agent may read: the sidebar's folder, or the notebook's folder. */
+    const agentWorkspaceRoot = () => {
+      const b = backendRef.current;
+      const macRootServer = !!b && canOpenTabs() && isAppServer(b.config);
+      return resolveAgentWorkspaceRoot({
+        sidebarRoot: sidebarRootRef.current,
+        notebookPath: shownRef.current?.path,
+        macRootServer,
+      });
+    };
     const initialPath = shownRef.current?.path ?? openPathRef.current;
     if (initialPath) {
       rememberAgentStorageKey(recentsKey(backend.config), initialPath, loadedAgentKey);
@@ -1518,26 +1536,24 @@ export function App() {
             kernel: () => shownRef.current?.kernel,
             contents: () => backendRef.current?.services.contents,
             serverSettings: () => mountsSettings(backendRef.current),
-            workspaceRoot: () => {
-              const b = backendRef.current;
-              const macRootServer = !!b && canOpenTabs() && isAppServer(b.config);
-              return resolveAgentWorkspaceRoot({
-                sidebarRoot: sidebarRootRef.current,
-                notebookPath: shownRef.current?.path,
-                macRootServer,
-              });
-            },
+            workspaceRoot: agentWorkspaceRoot,
             notebookPath: () => shownRef.current?.path,
-            cwd: () => {
-              const currentPath = shownRef.current?.path;
-              if (currentPath && currentPath.includes('/')) {
-                return currentPath.slice(0, currentPath.lastIndexOf('/'));
-              }
-              return sidebarRootRef.current;
-            },
+            cwd: agentFolder,
             readOnly: () => !!shownRef.current?.readOnly,
             trusted: () => shownRef.current?.trusted ?? true,
             languageService: () => shownRef.current?.languageService?.(),
+            // `data_query` (#1157): read-only SQL over the workspace's data
+            // files, run on the console's DuckDB reading. The module, and
+            // DuckDB with it, load on the first query; it reads the backend
+            // and the notebook now, as the other hooks do.
+            dataQuery: async (sql, options) => {
+              const { createAgentDataQuery } = await import('./lib/agent-data');
+              return createAgentDataQuery({
+                backend: () => backendRef.current ?? null,
+                notebookFolder: agentFolder,
+                workspaceRoot: agentWorkspaceRoot,
+              })(sql, options);
+            },
             runCells: (indices, signal) => {
               const current = shownRef.current;
               if (!current?.runCells) {

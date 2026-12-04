@@ -155,6 +155,7 @@ describe('skill tool names', () => {
     const agentTools = new Set(extension().tools!.map(tool => tool.name));
     expect(agentTools.has('notebook_edit')).toBe(true);
     expect(agentTools.has('code_check')).toBe(true);
+    expect(agentTools.has('data_query')).toBe(true);
     const prefixes = [
       'notebook_',
       'cell_',
@@ -165,6 +166,7 @@ describe('skill tool names', () => {
       'notebooks_',
       'kernelspecs_',
       'code_',
+      'data_',
     ];
     // The journal copy and the TypeScript skill both name agent tools.
     for (const name of ['journal', 'typescript-notebooks']) {

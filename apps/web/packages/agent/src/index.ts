@@ -57,6 +57,7 @@ export type {
   ApprovalMode,
   ApprovalScope,
   CellEditOp,
+  DataQueryResult,
   DefinitionSpot,
   EditDecision,
   KernelDiagnostic,

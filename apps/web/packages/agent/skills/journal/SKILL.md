@@ -56,7 +56,13 @@ every result in the notebook came from the code above it. Never write
    TypeScript, wrap a probe in a block, `{ const pl = await
 import("npm:nodejs-polars@0.18.0"); pl.readCSV("data/trips.csv")
 .head(); }`, so its names stay out of the kernel's scope and can't
-   clash with a later cell's. To change a helper, replace its cell with
+   clash with a later cell's. To check a data file's columns, types and a
+   sample before writing cells, `data_query` runs one read-only SQL
+   statement on the in-app DuckDB: `DESCRIBE 'data/trips.csv'` for its
+   columns and types, `SELECT * FROM 'data/trips.csv' LIMIT 5` for a
+   sample. It needs no approval, and each call starts a fresh session.
+   Put the query you keep in a cell with `jupyter.sql`, so the notebook
+   shows the work. To change a helper, replace its cell with
    `notebook_edit` (`op: "replace"`), then run it and the cells that use
    it with `notebook_run_cells`, and check that the findings below still
    hold.

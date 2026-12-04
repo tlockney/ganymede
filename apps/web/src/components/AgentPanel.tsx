@@ -86,6 +86,8 @@ function toolLabel(name: string): string {
       return 'Complete code';
     case 'code_definition':
       return 'Find definition';
+    case 'data_query':
+      return 'Query data';
     case 'notebook_edit':
       return 'Edit notebook';
     case 'notebook_run_cells':

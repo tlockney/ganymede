@@ -26,6 +26,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { ApprovalPolicy } from './policy';
 import { createCodeTools } from './code-tools';
+import { createDataTool } from './data-tool';
 import { createSkillTool, skillIndex } from './skills';
 import { AGENT_CELL_METADATA_KEY } from './settings';
 import { clip, fail, text } from './output';
@@ -36,6 +37,7 @@ import type {
   ApprovalScope,
   CellEditOp,
   CellRunResult,
+  DataQueryResult,
   EditDecision,
   RunCellsResult,
   SafetyValveNotice,
@@ -130,6 +132,18 @@ export interface NotebookTarget {
    * the kernel needs rather than guess.
    */
   languageService?(): AgentLanguageService | undefined;
+  /**
+   * Runs one read-only SQL statement on a fresh in-app DuckDB session, with
+   * the files it names read from the workspace relative to the open
+   * notebook's folder (#1157). `'unavailable'` when DuckDB can't run here
+   * (offline before its files were cached, or no workspace file access).
+   * Rejects with what to tell the agent when the statement is refused, a
+   * file can't be read, or DuckDB reports an error.
+   */
+  dataQuery?(
+    sql: string,
+    options: { maxRows: number; signal?: AbortSignal },
+  ): Promise<DataQueryResult | 'unavailable'>;
 }
 
 /** Return value accepted from an `Approve` callback (boolean kept for compatibility). */
@@ -1674,6 +1688,7 @@ export function createNotebookExtension(
 
   const skillRead = createSkillTool();
   const [codeCheck, codeInspect, codeComplete, codeDefinition] = createCodeTools(target);
+  const dataQuery = createDataTool(target);
 
   return defineExtension({
     name: 'ganymede-notebook',
@@ -1683,6 +1698,7 @@ export function createNotebookExtension(
       codeInspect,
       codeComplete,
       codeDefinition,
+      dataQuery,
       edit,
       runCells,
       runAll,
