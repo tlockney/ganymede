@@ -149,7 +149,7 @@ struct FillCommands: View {
     @FocusedValue(\.windowFill) private var fill
 
     var body: some View {
-        Button(fill?.filled == nil ? "Fill Window" : "Restore Layout") { fill?.toggle() }
+        Button(fill?.filled == nil ? FillWindowTitle.fill : FillWindowTitle.restore) { fill?.toggle() }
             .keyboardShortcut(MacCommandShortcuts.fillWindow)
             .disabled(fill == nil)
     }

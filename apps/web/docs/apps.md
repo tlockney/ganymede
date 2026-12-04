@@ -227,6 +227,17 @@ Settings > Remotes.
 - View > Command Palette… (⇧⌘P) finds and runs the notebook, cell and
   kernel commands by name. [Keyboard shortcuts](shortcuts.md) lists the
   rest.
+
+  The palette also lists the app's menu commands, such as New Tab, Open
+  Folder…, Show Status Bar, Bigger Code Font and API Reference, each
+  with its menu key. It reads them from the menus when it opens, so a
+  row says what its menu item says now, is dimmed when the item is, and
+  runs the item.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in
   a tab beside your notebooks, completely offline and synced with your chosen

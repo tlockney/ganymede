@@ -1305,18 +1305,41 @@ struct ContentView: View {
     /// filled area folds the sidebar away, so it counts as hidden.
     private func sendAppCommands() {
         guard let page = activePage?.page else { return }
-        page.run("app-commands", arg: AppCommandList.json(AppCommandList.items(
+        var items = AppCommandList.items(
             sidebarShown: appCommandState.sidebarShown,
             sidebarAvailable: appCommandState.sidebarAvailable,
             inspectorShown: appCommandState.inspectorShown,
             inspectorAvailable: appCommandState.inspectorAvailable
-        )))
+        )
+        // The menu bar's own items, with their current titles and state (#1167).
+        if let menu = NSApp.mainMenu { items += MenuCommands.items(in: menu) }
+        page.run("app-commands", arg: AppCommandList.json(items))
     }
 
     /// Runs one of the app's commands from the page's palette (#1166), as the
     /// View menu item it stands for does.
     private func runAppCommand(_ id: String) {
-        switch id {
+        let view: String
+        switch AppCommandRoute.route(id) {
+        case .menu(let id):
+            // A menu item runs as the menu runs it (#1167), after this
+            // WebKit callback returns: Close or Open… would otherwise run
+            // inside it.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let menu = NSApp.mainMenu { _ = MenuCommands.run(id: id, in: menu) }
+                }
+            }
+            return
+        case .resend:
+            // The page asks for a fresh list when its palette opens, as the
+            // menus' state may have changed without the window's (#1167).
+            sendAppCommands()
+            return
+        case .view(let id):
+            view = id
+        }
+        switch view {
         case "toggle-sidebar": toggleSidebarFromCommand()
         case "toggle-inspector":
             // As `InspectorCommands` disables View › Show/Hide Inspector for

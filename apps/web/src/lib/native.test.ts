@@ -17,6 +17,7 @@ import {
   fileMove,
   pageSearch,
   pageVariables,
+  requestAppCommands,
   PAGE_COMMANDS,
   postState,
   runningSessions,
@@ -206,6 +207,14 @@ describe('native', () => {
     vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage } } });
     expect(runAppCommand('toggle-inspector')).toBe(true);
     expect(postMessage).toHaveBeenCalledWith({ id: 'toggle-inspector' });
+  });
+
+  it('asks the app for a fresh command list through the appCommand handler (#1167)', () => {
+    expect(requestAppCommands()).toBe(false);
+    const postMessage = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage } } });
+    expect(requestAppCommands()).toBe(true);
+    expect(postMessage).toHaveBeenCalledWith({ id: 'app-commands' });
   });
 
   it('lists running sessions by display name, with the kernel’s state', () => {

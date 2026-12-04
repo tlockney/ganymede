@@ -958,6 +958,16 @@ export function canRunAppCommands(): boolean {
 }
 
 /**
+ * Asks the app for a fresh `app-commands` list (#1167): its menus' state can
+ * change without the window's, so the palette asks when it opens. It posts
+ * the id `app-commands` to the `appCommand` handler; false when there is
+ * none, as in a browser.
+ */
+export function requestAppCommands(): boolean {
+  return runAppCommand('app-commands');
+}
+
+/**
  * Posts the built-in agent's state snapshot to the app's dedicated `agent`
  * handler so large transcripts stay out of `PageState` (#123, #249).
  */

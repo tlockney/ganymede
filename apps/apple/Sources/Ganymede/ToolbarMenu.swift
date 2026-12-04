@@ -6,6 +6,9 @@ enum ToolbarMenu {
     /// The Terminal Panel item's title. Like View › Terminal Panel, the item
     /// names what pressing it does, so it reads "Hide" while the panel shows.
     static func terminalPanelTitle(shown: Bool) -> String {
-        shown ? "Hide Terminal Panel" : "Show Terminal Panel"
+        shown ? hideTerminalPanel : showTerminalPanel
     }
+
+    static let showTerminalPanel = "Show Terminal Panel"
+    static let hideTerminalPanel = "Hide Terminal Panel"
 }

@@ -49,6 +49,13 @@ struct WindowLayout: Equatable {
     }
 }
 
+/// View › Fill Window and Restore Layout's titles (#250), which the Mac's
+/// palette finds the item by (#1167).
+enum FillWindowTitle {
+    static let fill = "Fill Window"
+    static let restore = "Restore Layout"
+}
+
 /// Keyboard shortcuts for Mac main-menu commands whose ownership must not
 /// collide (#885).
 enum MacCommandShortcuts {

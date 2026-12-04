@@ -108,6 +108,7 @@ import {
   variablePath,
   variableQueryUpdate,
   runningSessions,
+  requestAppCommands,
   runAppCommand,
   searchRequest,
   showAppSettings,
@@ -508,6 +509,11 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** The app's own commands for the palette, from its `app-commands` message (#1166). */
   const [appCommands, setAppCommands] = useState<AppCommand[]>([]);
+  // The app's menus can change without the window's state: when the palette
+  // opens, ask for a fresh list (#1167). It shows the one it has meanwhile.
+  useEffect(() => {
+    if (paletteOpen && appCommandsAvailable) requestAppCommands();
+  }, [paletteOpen, appCommandsAvailable]);
   /** The right-hand inspector beside the notebook: Variables (#242) or built-in Agent (#123). */
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('variables');

@@ -127,6 +127,33 @@ describe('paletteEntries', () => {
     expect(entries.find(e => e.id === 'app:toggle-inspector')!.disabled).toBe(true);
   });
 
+  it('replaces the page’s Settings… with the Mac app’s own, and keeps it elsewhere (#1167)', () => {
+    const settings = {
+      id: 'menu:settings',
+      label: 'Settings…',
+      group: 'App',
+      keys: '⌘,',
+      enabled: true,
+    };
+    const mac = paletteEntries({
+      ...CONTEXT,
+      native: true,
+      appCommandsAvailable: true,
+      appCommands: [settings],
+    });
+    expect(mac.map(e => e.id)).toContain('app:menu:settings');
+    expect(mac.map(e => e.id)).not.toContain('show-settings');
+    // A browser, and an app that sends no Settings… (the iPad and iPhone).
+    expect(paletteEntries(CONTEXT).map(e => e.id)).toContain('show-settings');
+    const ipad = paletteEntries({
+      ...CONTEXT,
+      native: true,
+      appCommandsAvailable: true,
+      appCommands: [],
+    });
+    expect(ipad.map(e => e.id)).toContain('show-settings');
+  });
+
   it('offers go to definition and rename symbol as page commands, the second asking for the name (#676)', () => {
     expect(find('Go to Definition')).toMatchObject({
       id: 'go-to-definition',

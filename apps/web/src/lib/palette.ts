@@ -254,7 +254,11 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
       disabled: !c.enabled,
     })),
     app('show-shortcuts', 'Keyboard Shortcuts', 'Help'),
-    app('show-settings', 'Settings…', 'App'),
+    // The Mac lists its own Settings… among `appCommands` (#1167), in its
+    // place; the iPad and iPhone, which send none, keep the page's.
+    ...((context.appCommands ?? []).some(c => c.id === 'menu:settings')
+      ? []
+      : [app('show-settings', 'Settings…', 'App')]),
     app('connect', 'Connect to a Server…', 'App'),
   ];
   return entries;

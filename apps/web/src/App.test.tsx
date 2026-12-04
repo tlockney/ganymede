@@ -1116,6 +1116,40 @@ describe('App', () => {
     expect(screen.queryByRole('complementary', { name: 'Variables' })).not.toBeInTheDocument();
   });
 
+  it('asks the app for a fresh command list when the palette opens, and runs a menu command (#1167)', async () => {
+    const postAppCommand = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: vi.fn() },
+        appCommand: { postMessage: postAppCommand },
+      },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?chrome=native&kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+    expect(postAppCommand).not.toHaveBeenCalledWith({ id: 'app-commands' });
+
+    expect(
+      await window.ganymede!.command(
+        'app-commands',
+        JSON.stringify([
+          { id: 'menu:new-tab', label: 'New Tab', group: 'Window', keys: '⌘T', enabled: true },
+        ]),
+      ),
+    ).toBe(true);
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    await waitFor(() => expect(postAppCommand).toHaveBeenCalledWith({ id: 'app-commands' }));
+    expect(postAppCommand).toHaveBeenCalledTimes(1);
+
+    // The list it has shows, and a menu command runs by its whole id.
+    await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), 'New Tab');
+    await userEvent.click(await screen.findByRole('option', { name: /New Tab/ }));
+    expect(postAppCommand).toHaveBeenCalledWith({ id: 'menu:new-tab' });
+  });
+
   it('leaves AltGr’s } and ś to the cell, not the page’s toggles (#1166)', async () => {
     mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
     const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });

@@ -499,7 +499,7 @@ struct PanelCommands: View {
     var body: some View {
         // What an empty panel starts, as File > New Terminal would (#858).
         let target = scope?.terminalTarget(notebook: page?.state.path, remotes: model.remotes)
-        Button(panel?.isShown == true ? "Hide Terminal Panel" : "Show Terminal Panel") {
+        Button(ToolbarMenu.terminalPanelTitle(shown: panel?.isShown == true)) {
             panel?.toggle(startingOn: target)
         }
         .keyboardShortcut("`", modifiers: [.control])

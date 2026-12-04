@@ -448,15 +448,22 @@ struct CodeFontSettings: View {
     }
 }
 
+/// The code font items' titles, which the Mac's palette finds them by (#1167).
+enum CodeFontMenuTitle {
+    static let bigger = "Bigger Code Font"
+    static let smaller = "Smaller Code Font"
+    static let actualSize = "Actual Code Font Size"
+}
+
 /// View › Bigger, Smaller and Actual Size for the code font (⌘+, ⌘−, ⌘0):
 /// the Mac's View menu and the iPad's.
 struct CodeFontSizeCommands: View {
     var body: some View {
-        Button("Bigger Code Font") { CodeFont.adjustSize(by: 1) }
+        Button(CodeFontMenuTitle.bigger) { CodeFont.adjustSize(by: 1) }
             .keyboardShortcut("+")
-        Button("Smaller Code Font") { CodeFont.adjustSize(by: -1) }
+        Button(CodeFontMenuTitle.smaller) { CodeFont.adjustSize(by: -1) }
             .keyboardShortcut("-")
-        Button("Actual Code Font Size") { CodeFont.resetSize() }
+        Button(CodeFontMenuTitle.actualSize) { CodeFont.resetSize() }
             .keyboardShortcut("0")
     }
 }
