@@ -82,9 +82,13 @@ final class IOSNavigationUITests: GanymedeUITestCase {
 
         try writeNotebook(
             relativePath: "alpha.ipynb",
+            // The code cell comes first: Run runs the active cell, which is
+            // the first one when the notebook opens. With the heading first,
+            // Run rendered the Markdown cell and moved on, and no kernel
+            // started (#1190).
             cells: [
-                markdownCell("# Alpha Notebook"),
                 codeCell("console.log('ALPHA_LIVE_' + (40 + 2));"),
+                markdownCell("# Alpha Notebook"),
             ]
         )
         try writeNotebook(

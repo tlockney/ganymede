@@ -10,7 +10,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         try XCTSkipUnless(isPad, "iPad-only file stack & bottom panel test")
 
         try writeNotebook(relativePath: "work.ipynb", cells: [codeCell("console.log('ipad-work');")])
-        try writeTextFile(relativePath: "draft.txt", contents: "line 1\nline 2\nline 3")
+        let draftURL = try writeTextFile(relativePath: "draft.txt", contents: "line 1\nline 2\nline 3")
 
         XCUIDevice.shared.orientation = .landscapeLeft
         launchApp(openPath: "work.ipynb")
@@ -25,15 +25,30 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         editor.tap()
         editor.typeText("\nEDITED_IN_STACK")
 
-        // Navigate back to the notebook via the sidebar (saves dirty files on the way),
-        // then reopen draft.txt and confirm the edit survived (#251, #357).
+        // Save the edit before leaving the editor: since #1072 an iPad editor
+        // is a tab that stays open with its edits, so the toolbar's Save is
+        // what puts the edit on disk.
+        let save = element("editor-save-button")
+        waitFor(save, timeout: 5)
+        save.tap()
+        // Check the file on disk rather than the Save button's enabled state,
+        // which didn't turn off in time on the CI simulator.
+        XCTAssertTrue(
+            waitUntil(timeout: 15) {
+                ((try? String(contentsOf: draftURL, encoding: .utf8)) ?? "").contains("EDITED_IN_STACK")
+            },
+            "draft.txt on disk never got the edit after Save"
+        )
+
+        // Navigate back to the notebook via the sidebar, then reopen
+        // draft.txt and confirm the edit survived (#251, #357).
         openSidebarItem("work.ipynb")
         waitForNotebookOpen(timeout: 15)
 
         openSidebarItem("draft.txt")
         waitFor(editor, timeout: 15)
         XCTAssertTrue((editor.value as? String ?? "").contains("EDITED_IN_STACK"))
-        element("editor-close-button").tap()
+        closeEditor()
         waitForNotebookOpen(timeout: 15)
 
         // Open bottom panel via More menu, fill/restore, hide panel (#251, #914).
@@ -251,7 +266,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
             waitFor(editor, timeout: 15)
             editor.tap()
             editor.typeText("x")
-            element("editor-close-button").tap()
+            closeEditor()
             let dontSave = app.buttons["Don’t Save"].firstMatch
             if dontSave.waitForExistence(timeout: 3) {
                 dontSave.tap()
@@ -259,7 +274,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
 
             openSidebarItem("gutter2.txt")
             waitFor(editor, timeout: 15)
-            element("editor-close-button").tap()
+            closeEditor()
 
             openSidebarItem("nb1.ipynb")
             waitForNotebookOpen(timeout: 25)

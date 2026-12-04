@@ -218,6 +218,16 @@ class GanymedeUITestCase: XCTestCase {
     var isPad: Bool {
         UIDevice.current.userInterfaceIdiom == .pad
     }
+
+    /// Closes the text editor that is open. iPhone keeps its own Close
+    /// button (`editor-close-button`); since #1072 an iPad editor opens as a
+    /// tab, closed with the selected tab's `×` (`ipad-tab-close`). A dirty
+    /// editor asks Save / Don’t Save on both.
+    func closeEditor() {
+        let close = element(isPad ? "ipad-tab-close" : "editor-close-button")
+        waitFor(close, timeout: 15)
+        close.tap()
+    }
     #endif
 
     // MARK: - Fixtures

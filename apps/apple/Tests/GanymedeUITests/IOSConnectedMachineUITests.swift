@@ -79,7 +79,7 @@ final class IOSConnectedMachineUITests: GanymedeUITestCase {
         noteRow.tap()
         let noteEditor = app.textViews["editor-text-view"].firstMatch
         waitFor(noteEditor, timeout: 15)
-        element("editor-close-button").tap()
+        closeEditor()
 
         // Verify #858 machine terminal menu (no Kernel Log tab on iPad panel).
         if isPad {
