@@ -1155,12 +1155,22 @@ keys are kept in the keychain too.
   a keyboard, hold ⌘ to see the commands: New Notebook ⌘N, New Tab ⌘T,
   Close Tab ⌘W, Select Next/Previous Tab ⌃Tab / ⌃⇧Tab, Save ⌘S, Run
   All ⇧⌘↩, Interrupt ⌘., Find ⌘F, Show/Hide Inspector ⌥⌘0, Settings ⌘,.
+  ⌘W closes the active tab and never the window: on the last tab it
+  leaves the blank start tab, and on the blank start tab alone it does
+  nothing. This holds while ⌘W is Close Tab's key; give Close Tab another
+  key in Settings › Shortcuts and ⌘W is the system's Close Window again.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where ⌘W on the blank start tab, or from it and
+  > one other tab, closed the app.
 
 - On the iPad, the Command Palette also lists the iPad menu's commands that
   it doesn't list itself, such as New Tab, Close Tab, Select Next Tab,
   Show or Hide Terminal Panel, Fill Screen, Bigger Code Font and API
   Reference, each with its menu key, if it has one. A row says what its menu item says
-  now, is dimmed when the item is, and does what the item does.
+  now, is dimmed when the item is (and Close Tab's row on the blank start
+  tab, where it does nothing), and does what the item does.
 
 - Text files open as sibling tabs alongside notebooks (showing **Save** in
   the toolbar and prompting to save if closed with unsaved edits).

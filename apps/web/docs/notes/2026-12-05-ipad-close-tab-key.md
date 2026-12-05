@@ -1,0 +1,9 @@
+## 2026-12-05, ⌘W on the iPad closes tabs, never the app (#1241)
+
+On the iPad, ⌘W could close the app: from the blank start tab, ⌘T then ⌘W closed the window, and with it the app. Closes #1241.
+
+- **Cause.** File › Close Tab (⌘W) was disabled while `canClose` was false, which it is on the lone blank start tab. SwiftUI didn't rebuild the iPad menu when ⌘T opened a second tab (a logged run showed the menu last built with `canClose` false), so Close Tab stayed disabled, and a disabled item lets ⌘W through to the system's Close Window. That closes the scene; with no scene left, iPadOS ends the app (`didEnterBackground`, scene `didDisconnect`, `willTerminate` in the run's log, no crash report).
+- **Fix.** Close Tab is never disabled while the scene has tabs. On the blank start tab alone it does nothing: `requestCloseIPadTab` already returns when `IPadTabStore.canClose` is false. The palette's Close Tab row still dims there, from `IPadMenuState.canClose`.
+- **Tests.** `IOSCloseTabKeyUITests`: from the blank start tab, ⌘T, ⌘W closes the new tab and ⌘W again keeps the app; with a notebook, ⌘W closes the new tab, then the notebook's tab (its cell goes), then nothing, and the app stays. On `main`'s code a probe of the first test (same steps, logging instead of asserting) ended the app at the first ⌘W in 4 of 4 runs on CI's iPad simulator. Both skip when the simulator never takes ⌘T as a key command (#1218).
+- **Custom keys.** If a person gives Close Tab another key in Settings › Shortcuts (#1169), ⌘W is bound to nothing in the app and is the system's Close Window again; the docs say so, and a follow-up issue tracks keeping ⌘W from closing the window then.
+- **Not changed.** Terminal and Editor windows have no tabs, so ⌘W there is still the system's Close Window and closes that window, as before.

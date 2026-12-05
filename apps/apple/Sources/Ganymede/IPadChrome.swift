@@ -2193,9 +2193,14 @@ private struct IPadNewNotebook: View {
 
         if let tabs {
             Divider()
+            // Never disabled (#1241): a disabled Close Tab lets ⌘W through
+            // to the system's Close Window, which closes the scene and so the
+            // app. On the lone blank start tab `closeTab()` does nothing
+            // (`requestCloseIPadTab` checks `canClose`). The menu also isn't
+            // rebuilt each time `canClose` changes, so a disabled item could
+            // stay disabled after a second tab opens.
             Button(IPadMenuTitle.closeTab) { tabs.closeTab() }
                 .userMenuKey("menu:close-tab", fixed: IPadMenuShortcut.closeTab)
-                .disabled(!tabs.canClose)
         }
     }
 }
