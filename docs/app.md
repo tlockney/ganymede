@@ -16,7 +16,7 @@ and where kernels run:
 | --- | --- | --- |
 | [`ganymede ui`](#in-a-browser-from-ganymede) | The folder you serve | Your installed kernelspecs |
 | [Mac app](#the-mac-ipad-and-iphone-app) | A folder you pick | The Mac's kernelspecs, and cdp-kernel (TypeScript) and Pyodide (Python) in the app, or a kernel server |
-| [iPad and iPhone app](#the-mac-ipad-and-iphone-app) | The app's Documents, or a folder you pick | cdp-kernel (TypeScript) and Pyodide (Python) in the app, or a kernel server |
+| [iPad and iPhone app](#the-mac-ipad-and-iphone-app) | The app's Documents folder and any folders you add | cdp-kernel (TypeScript) and Pyodide (Python) in the app, or a kernel server |
 | [This browser](#with-no-server) | The browser's storage | cdp-kernel, JavaScript or Pyodide (Python), in the page |
 
 ## In a browser, from Ganymede
@@ -81,10 +81,10 @@ native chrome:
 - **Glass sidebar with unified Find.** A collapsible floating sidebar
   (warm cream in light mode, navy in dark mode) carries the Ganymede mark,
   one capsule tab bar (**Files**, **Find**, **Running**, **Recents**,
-  **Journals** and **Reference**), and a project folder footer. **Find** (`⌥⌘2` / `⌥⌘4` /
-  `⇧⌘F`) shows the open notebook's outline when its field is empty and
-  searches open notebook cells plus folder files and notebook contents
-  when you type.
+  **Journals** and **Reference**), and a project folder footer. **Find**
+  (`⌥⌘2` / `⌥⌘4` / `⇧⌘F`) shows the open notebook's outline when its
+  field is empty and searches open notebook cells plus folder files and
+  notebook contents when you type.
 - **Toolbar and status bar.** The toolbar pairs the notebook's display
   title (`metadata.title`, first level-1 heading, or file name without a
   leading date) with one kernel status button (`Language · Place · State`),
@@ -119,7 +119,8 @@ finds under **Other Servers**, including **Ganymede App (Embedded)** on
 signed builds when the app's embedded server hosts OS kernels (reached over
 a Unix socket bridge in the App Group, checked for the same team's code
 signature). It leaves out in-app web view kernels, and **Quit Menu Bar**
-closes it.
+turns the helper off: it unregisters its LaunchAgent, so it doesn't return
+at login.
 
 Settings the Mac app shares with `ganymede serve` — MCP (`mcp_*`),
 Tailnet (`[tailscale] allow`), and host read defaults (`[host] read`,
@@ -130,8 +131,8 @@ under Settings › General › Spotlight) — are kept directly in
 ### iPad and iPhone
 
 On the iPad and iPhone, notebooks live in the app's Documents folder (On
-My iPad / On My iPhone in the Files app) or a folder you pick, such as one
-in iCloud Drive or SMB. iOS doesn't let an app start kernel processes, so
+My iPad / On My iPhone in the Files app) and any folders you add with **Add
+Folder…**, such as one in iCloud Drive or SMB, all in one sidebar. iOS doesn't let an app start kernel processes, so
 the app runs its kernels itself: cdp-kernel's TypeScript kernel and a
 Pyodide Python kernel (`python`). All three Apple apps run them in a hidden
 web view as kernels of the app's server ([In-app kernel](in-app-kernel.md)):

@@ -222,10 +222,10 @@ The same crates, in four setups:
   server instead.
 - **Mac app.** The server runs inside the app through `ganymede-ffi` and
   serves ganymede-ui to a `WKWebView` on loopback; when the background
-  server LaunchAgent is enabled (ganymede-ui 0.19.0), local notebooks
-  route through the bundled `ganymede serve` instead, with the in-app
-  TypeScript and Python kernels registered over the kernel provider Unix
-  socket. Kernels are the Mac's kernelspecs, cdp-kernel (TypeScript) and
+  server LaunchAgent is enabled (ganymede-ui 0.19.0; Python from
+  0.20.0), local notebooks route through the bundled `ganymede serve`
+  instead, with the in-app TypeScript and Python kernels registered over
+  the kernel provider Unix socket. Kernels are the Mac's kernelspecs, cdp-kernel (TypeScript) and
   Pyodide (Python) in a hidden web view registered with the server, or a
   kernel server set in the app.
 - **iPad app.** The same app built for iOS, which doesn't let an app
