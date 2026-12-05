@@ -86,7 +86,7 @@ native chrome:
 - **Glass sidebar with unified Find.** A collapsible floating sidebar
   (warm cream in light mode, navy in dark mode) carries the Ganymede mark,
   one capsule tab bar (**Files**, **Find**, **Running**, **Recents**, and
-  **Journals**), and a project folder footer. <!-- **Unreleased in ganymede-ui.** ganymede-ui#1160 adds a **Reference** tab after Journals (`⌥⌘7`) to this list, the screenshot alt text above, and site/index.html's sidebar descriptions. --> **Find** (`⌥⌘2` / `⌥⌘4` /
+  **Journals**), and a project folder footer. **Find** (`⌥⌘2` / `⌥⌘4` /
   `⇧⌘F`) shows the open notebook's outline when its field is empty and
   searches open notebook cells plus folder files and notebook contents
   when you type.
@@ -170,9 +170,11 @@ outlives a window's reload.
 > sidebar's Search and Outline tabs into one Find tab (Files, Find,
 > Running, Recents, Journals) without the pinned outline card
 > (ganymede-ui#1073). It also adds a Reference tab after Journals to
-> the iPad and Mac sidebars, an index of the bundled cell API reference
-> whose pages open in a main-view tab, and a Help › API Reference row on
-> the iPhone's first screen that opens the same pages (ganymede-ui#1160).
+> the iPad and Mac sidebars (the Mac sidebar list above and its
+> screenshot's alt text still name five tabs), an index of the bundled
+> cell API reference whose pages open in a main-view tab, and a Help ›
+> API Reference row on the iPhone's first screen that opens the same
+> pages (ganymede-ui#1160).
 > None of these is in the apps' latest release.
 
 CSV, TSV, JSON and Parquet files open read-only in a data view across Mac,
