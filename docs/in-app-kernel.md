@@ -276,18 +276,11 @@ today's relay already pays.
   view in no window. With kernels owned by the app, the kernel web view
   needs a home that outlives any one window.
 - **Synchronous requests from page kernels.** The TypeScript kernel
-  doesn't use the service-worker relay, but JupyterLite's kernels, the
-  planned Pyodide one among them, read files and ask for input through it,
-  answered by the notebook page's kernel service. Once that service is
-  gone, Pyodide would read files through the server's contents API and
-  ask for input over the stdin channel. This matters when Pyodide
-  registers, not for the first step.
-
-  > [!NOTE]
-  > **Unreleased in ganymede-ui.** A build of ganymede-ui's `main`
-  > registers Pyodide as the apps' `python` kernel (ganymede-ui#292): it
-  > reads files through the server's contents API and interrupts over
-  > `SharedArrayBuffer`, not in the apps' latest release.
+  doesn't use the service-worker relay, but JupyterLite's kernels read
+  files and ask for input through it, answered by the notebook page's
+  kernel service. The apps' Pyodide kernel (`python`) doesn't depend on
+  that service: it reads files through the server's contents API and
+  interrupts over `SharedArrayBuffer`.
 
 ## What this leaves out
 

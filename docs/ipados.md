@@ -19,14 +19,10 @@ the [Roadmap](roadmap.md).
   loopback inside the app was simpler and needed no second API.
 - **Kernels on the iPad.** iOS doesn't let an app launch processes, so
   the app runs cdp-kernel's TypeScript kernel in a Worker in a hidden
-  second web view. That kernel is registered with the app's server
-  ([In-app kernel](in-app-kernel.md), #266), which messages it like any
+  second web view, and a Pyodide Python kernel (`python`) in the same web
+  view. Both are registered with the app's server
+  ([In-app kernel](in-app-kernel.md), #266), which messages them like any
   kernel.
-
-  > [!NOTE]
-  > **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` runs a
-  > Pyodide Python kernel (`python`) in the same web view
-  > (ganymede-ui#292), not in the apps' latest release.
 
 - **Remote kernels.** With a kernel server set, Ganymede in the app sends
   kernels to it through the gateway, as `jupyter_server --gateway-url`
