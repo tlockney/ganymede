@@ -13,9 +13,10 @@ ganymede-ui 0.19.0
 
 ## The problem
 
-The Mac app runs a TypeScript kernel in a web view. Since ganymede-ui
-0.7.0 it registers that kernel with the server it embeds, through the C
-ABI in [In-app kernels as server kernels](in-app-kernel.md): the server
+The Mac app runs a TypeScript kernel in a web view (and, from
+ganymede-ui 0.20.0, a Pyodide Python kernel). Since ganymede-ui
+0.7.0 it registers the TypeScript kernel with the server it embeds,
+through the C ABI in [In-app kernels as server kernels](in-app-kernel.md): the server
 lists it as a kernelspec, starts and stops it through the app's
 callbacks, and exchanges Jupyter messages with it, so rooms, the execute
 endpoint, agents and the kernel list all treat it as one more kernel.
@@ -224,7 +225,8 @@ environment it likes, so no `cwd` or other `env` crosses the socket.
     `argv` dropped, a reserved name), a full queue and a slow provider.
 - **ganymede-ui**: when the app's notebooks go through the background
   server (#965 section 4), `AppKernels` and `ServerHost` register the
-  TypeScript kernel there over the socket instead of through the C ABI.
+  TypeScript kernel there over the socket instead of through the C ABI
+  (from 0.20.0, `python` too, on a second connection).
   The kernel page and cdp-kernel don't change.
 
 ## Alternatives considered

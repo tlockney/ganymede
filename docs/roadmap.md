@@ -142,7 +142,7 @@ pull request with a GitHub issue, and records what it learned in the
   (`/api/executions`, `/api/kernels/{id}/executions`), the kernel provider
   Unix socket (`[kernel_providers]`, with macOS code-signature
   reservations and the Mac app registering its in-app TypeScript kernel
-  over it), write events on `/api/events/subscribe` and pending write
+  (and from 0.20.0 Python) over it), write events on `/api/events/subscribe` and pending write
   callbacks, and `ganymede serve`/`ui`/`mcp` attaching to a running
   server covering the target folder
   ([Kernel providers](kernel-provider.md),
@@ -167,6 +167,10 @@ pull request with a GitHub issue, and records what it learned in the
 - **Updates.** Opt-in server update check (`GET /api/update`, ganymede
   0.19.0), and hourly Sparkle checks with a Bleeding edge channel in the
   Mac app (ganymede-ui 0.19.0).
+- **Multi-folder sidebar on the iPad and iPhone.** The sidebar shows the
+  app's Documents folder with any folders you add, built on Ganymede
+  0.19.0's multi-root named mounts (ganymede-ui 0.20.0)
+  ([ganymede-ui#465](https://github.com/tlockney/ganymede-ui/issues/465)).
 
 ## Next
 
@@ -185,9 +189,6 @@ In order of priority.
    Worker: jitless V8 was measured in `spikes/v8-engine/` and not adopted
    ([ganymede-ui#765](https://github.com/tlockney/ganymede-ui/issues/765)).
    Next:
-   - iPad and iPhone multi-folder sidebar UI built on Ganymede 0.19.0's
-     multi-root named mounts
-     ([ganymede-ui#465](https://github.com/tlockney/ganymede-ui/issues/465));
    - device APIs (ganymede-ui's [`packages/device`](https://github.com/tlockney/ganymede-ui/tree/main/packages/device));
    - automation: Shortcuts, links, MCP from the Mac app, Spotlight
      ([ganymede-ui#301](https://github.com/tlockney/ganymede-ui/issues/301));

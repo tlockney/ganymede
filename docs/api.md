@@ -30,7 +30,7 @@ or `"full"`), and `tailscale`
 `token`, `mcp_token`, nor individual `[tailscale] allow` entries are
 included.
 
-Without it the API answers `403`. A browser opening a page with
+Without the token, the API answers `403`. A browser opening a page with
 `?token=` is logged in with a cookie and redirected without the token:
 
 ```http
