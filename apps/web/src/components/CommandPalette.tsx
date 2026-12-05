@@ -6,6 +6,11 @@ type Props = {
   /** Runs an entry: its own argument, or the text typed for its prompt. */
   onRun(entry: PaletteEntry, arg: string | undefined): void;
   onClose(): void;
+  /**
+   * Opens already asking for this entry's text (a key bound to Rename…,
+   * #1169), as if it had been picked from the list.
+   */
+  startWith?: PaletteEntry;
 };
 
 /**
@@ -14,12 +19,12 @@ type Props = {
  * needs text (Rename…) turns the field into a prompt for it, and ↩ runs
  * it with what was typed; Esc goes back to the list.
  */
-export function CommandPalette({ entries, onRun, onClose }: Props) {
+export function CommandPalette({ entries, onRun, onClose, startWith }: Props) {
   const [query, setQuery] = useState('');
   /** The selected entry, by `keyOf`; none picks the first that can run. */
   const [selected, setSelected] = useState<string>();
-  const [asking, setAsking] = useState<PaletteEntry>();
-  const [text, setText] = useState('');
+  const [asking, setAsking] = useState<PaletteEntry | undefined>(startWith);
+  const [text, setText] = useState(startWith?.initial ?? '');
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const id = useId();

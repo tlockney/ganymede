@@ -2,8 +2,11 @@ import { CommandRegistry } from '@lumino/commands';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GROUPS,
+  PALETTE_SHORTCUTS,
   SHORTCUTS,
   bindShortcuts,
+  customizations,
+  firesInTextField,
   formatKeys,
   isAltGrText,
   isCustomized,
@@ -256,5 +259,144 @@ describe('Mac keybinding precedence (#885)', () => {
       vi.restoreAllMocks();
       vi.resetModules();
     }
+  });
+});
+
+describe('keys for the palette’s commands (#1169)', () => {
+  afterEach(() => {
+    resetKeys();
+    localStorage.clear();
+  });
+
+  it('has a row per fixed command, none in SHORTCUTS, with no key by default', () => {
+    const ids = PALETTE_SHORTCUTS.map(s => s.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(expect.arrayContaining(['palette:run-all', 'palette:export:script']));
+    const shortcutIds = new Set(SHORTCUTS.map(s => s.id));
+    for (const s of PALETTE_SHORTCUTS) {
+      expect(shortcutIds.has(s.command), s.id).toBe(false);
+      expect(keysFor(s.id)).toEqual([]);
+    }
+  });
+
+  it('keeps a key set for one, and resets it alone or with the rest', () => {
+    setKeys('palette:run-all', [['Accel Shift R']]);
+    setKeys('palette:export:script', [['Alt F5']]);
+    expect(keysFor('palette:run-all')).toEqual([['Accel Shift R']]);
+    expect(isCustomized('palette:run-all')).toBe(true);
+    expect(JSON.parse(localStorage.getItem('ganymede-ui:shortcuts')!)).toEqual({
+      'palette:run-all': [['Accel Shift R']],
+      'palette:export:script': [['Alt F5']],
+    });
+
+    resetKeys('palette:run-all');
+    expect(keysFor('palette:run-all')).toEqual([]);
+    expect(keysFor('palette:export:script')).toEqual([['Alt F5']]);
+
+    // No keys is the default, so it is no override.
+    setKeys('palette:export:script', []);
+    expect(isCustomized('palette:export:script')).toBe(false);
+    setKeys('palette:restart', [['Alt F6']]);
+    resetKeys();
+    expect(keysFor('palette:restart')).toEqual([]);
+    expect(localStorage.getItem('ganymede-ui:shortcuts')).toBeNull();
+  });
+
+  it('drops palette ids it doesn’t know when loading, and keeps the others', () => {
+    localStorage.setItem(
+      'ganymede-ui:shortcuts',
+      JSON.stringify({
+        'palette:no-such': [['Alt F5']],
+        'palette:export:pdf': [['Alt F6']],
+        'palette:restart': [['Alt F7']],
+        delete: [['X']],
+      }),
+    );
+    window.dispatchEvent(new StorageEvent('storage', { key: 'ganymede-ui:shortcuts' }));
+    expect(keysFor('palette:restart')).toEqual([['Alt F7']]);
+    expect(keysFor('delete')).toEqual([['X']]);
+    expect(Object.keys(customizations()).sort()).toEqual(['delete', 'palette:restart']);
+  });
+
+  it('refuses a bare letter, as for any shortcut that fires while typing', () => {
+    expect(problemWith('palette:run-all', ['Q'])).toMatch(/types a character/);
+    expect(problemWith('palette:run-all', ['Shift Q'])).toMatch(/types a character/);
+    expect(problemWith('palette:run-all', ['Accel Shift R'])).toBeUndefined();
+    expect(problemWith('palette:run-all', ['F5'])).toBeUndefined();
+  });
+
+  it('refuses bare editing and navigation keys, with or without Shift, but not F-keys', () => {
+    for (const name of [
+      'Enter',
+      'Escape',
+      'Tab',
+      'Backspace',
+      'Delete',
+      'Space',
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'Home',
+      'End',
+      'PageUp',
+      'PageDown',
+    ]) {
+      expect(problemWith('palette:run-all', [name]), name).toMatch(/edits or moves/);
+      expect(problemWith('palette:run-all', [`Shift ${name}`]), `Shift ${name}`).toMatch(
+        /edits or moves/,
+      );
+      expect(problemWith('palette:run-all', [`Alt ${name}`]) ?? '', `Alt ${name}`).not.toMatch(
+        /edits or moves/,
+      );
+    }
+    expect(problemWith('palette:run-all', ['Shift F5'])).toBeUndefined();
+    // Other shortcuts keep their own defaults, such as Enter.
+    expect(problemWith('run-cell', ['Enter'])).toMatch(/already Edit cell/);
+  });
+
+  it('finds a clash with an existing shortcut, in any group', () => {
+    // A default of Command mode and one of Edit mode, and the app's.
+    expect(problemWith('palette:run-all', ['Accel A'])).toBe('Ctrl+A is already Select all cells.');
+    expect(problemWith('palette:run-all', ['F12'])).toBe('F12 is already Go to Definition.');
+    expect(problemWith('palette:run-all', ['Accel S'])).toBe('Ctrl+S is already Save.');
+  });
+
+  it('finds a clash with another palette command, and lets a command keep its own key', () => {
+    setKeys('palette:run-all', [['Accel Shift R']]);
+    expect(problemWith('palette:restart', ['Accel Shift R'])).toBe(
+      'Ctrl+Shift+R is already Run All Cells.',
+    );
+    expect(problemWith('palette:run-all', ['Accel Shift R'])).toBeUndefined();
+  });
+
+  it('finds a clash when an existing shortcut is bound to a palette command’s key', () => {
+    setKeys('palette:run-all', [['Accel Shift R']]);
+    // Command mode's shortcuts see it too.
+    expect(problemWith('delete', ['Accel Shift R'])).toBe('Ctrl+Shift+R is already Run All Cells.');
+    expect(problemWith('find', ['Accel Shift R'])).toBe('Ctrl+Shift+R is already Run All Cells.');
+    expect(problemWith('delete', ['Accel Shift T'])).toBeUndefined();
+  });
+
+  it('matches a keydown against the key set', () => {
+    setKeys('palette:run-all', [['Accel Shift R']]);
+    expect(
+      matches(
+        key({ key: 'R', code: 'KeyR', keyCode: 82, ctrlKey: true, shiftKey: true }),
+        'palette:run-all',
+      ),
+    ).toBe(true);
+  });
+
+  it('wants ⌘ or ⌃ in a text field on a Mac, where ⌥ types, and Ctrl, Alt or ⌘ elsewhere', () => {
+    const none = { ctrlKey: false, altKey: false, metaKey: false };
+    expect(firesInTextField(none, true)).toBe(false);
+    expect(firesInTextField({ ...none, altKey: true }, true)).toBe(false);
+    expect(firesInTextField({ ...none, metaKey: true }, true)).toBe(true);
+    expect(firesInTextField({ ...none, ctrlKey: true }, true)).toBe(true);
+    expect(firesInTextField(none, false)).toBe(false);
+    expect(firesInTextField({ ...none, altKey: true }, false)).toBe(true);
+    expect(firesInTextField({ ...none, ctrlKey: true }, false)).toBe(true);
+    expect(firesInTextField({ ...none, metaKey: true }, false)).toBe(true);
   });
 });

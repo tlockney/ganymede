@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CommandRegistry } from '@lumino/commands';
 import { nativeChrome } from '../lib/native';
+import { PALETTE_GROUPS } from '../lib/palette-commands';
 import {
   GROUPS,
   GROUP_NOTES,
+  IS_MAC,
+  PALETTE_SHORTCUTS,
   SHORTCUTS,
-  type Shortcut,
   customizations,
   formatKeys,
   isCustomized,
@@ -83,7 +85,7 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
     setRecording(id);
   };
 
-  const row = (s: Shortcut) => {
+  const row = (s: { id: string; label: string }) => {
     const keys = keysFor(s.id);
     return (
       <div className="shortcut-row" key={s.id}>
@@ -147,6 +149,24 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
           <h3>{group}</h3>
           {GROUP_NOTES[group] && <p className="shortcut-group-note">{GROUP_NOTES[group]}</p>}
           <dl>{SHORTCUTS.filter(s => s.group === group && !(s.browserOnly && native)).map(row)}</dl>
+        </section>
+      ))}
+      {/* Every other command in the palette (#1169), with no key until one is added. */}
+      {PALETTE_GROUPS.map(group => (
+        <section key={`palette:${group}`}>
+          <h3>{`${group} commands`}</h3>
+          {group === PALETTE_GROUPS[0] && (
+            <p className="shortcut-group-note">
+              Any command in the command palette can take a key. It runs wherever the key is
+              pressed, so it needs {IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'} (or a key like F5).
+            </p>
+          )}
+          <dl>
+            {PALETTE_SHORTCUTS.filter(
+              // The apps list their own Settings… and Find tab (#1169).
+              s => s.group === group && !(s.browserOnly && native),
+            ).map(row)}
+          </dl>
         </section>
       ))}
     </div>

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { type PaletteContext, filterEntries, paletteEntries } from './palette';
-import { formatKeys, keysFor, resetKeys, setKeys } from './shortcuts';
+import { PALETTE_COMMANDS, paletteRowId } from './palette-commands';
+import { SHORTCUTS, formatKeys, keysFor, resetKeys, setKeys } from './shortcuts';
 
 const CONTEXT: PaletteContext = {
   path: 'moons/Io.ipynb',
@@ -443,5 +444,62 @@ describe('filterEntries', () => {
   it('offers Run with Parameters only on a server that runs notebooks', () => {
     expect(find('Run with Parameters…')?.disabled).toBe(true);
     expect(find('Run with Parameters…', { ...CONTEXT, runParams: true })?.disabled).toBe(false);
+  });
+});
+
+describe('keys for the palette’s commands (#1169)', () => {
+  // Rows that name an item (a recent notebook or console, a kernel), not a command.
+  const PER_ITEM = new Set(['open', 'open-console', 'change-kernel']);
+
+  it('has a Settings row for every fixed command, or says why not', () => {
+    const full: PaletteContext = {
+      ...CONTEXT,
+      consoles: [{ id: 'c1', name: 'Scratch', folder: '' }],
+      appCommands: [
+        { id: 'menu:settings', label: 'Settings…', group: 'App', keys: '', enabled: true },
+      ],
+      publish: true,
+      runParams: true,
+      hostGrants: true,
+    };
+    const inTable = new Set(PALETTE_COMMANDS.map(c => c.id));
+    const inShortcuts = new Set(SHORTCUTS.map(s => s.id));
+    const missing = paletteEntries(full)
+      .filter(e => !e.id.startsWith('app:'))
+      .filter(e => !inTable.has(e.id) && !inShortcuts.has(e.id) && !PER_ITEM.has(e.id))
+      .map(e => e.id);
+    expect(missing).toEqual([]);
+    // The Mac lists its own Settings…; without it the page's row is there.
+    const noApp = paletteEntries({ ...full, appCommands: [] }).map(e => e.id);
+    expect(noApp).toContain('show-settings');
+  });
+
+  it('takes the label and group of a fixed row from the table', () => {
+    const entries = paletteEntries({
+      ...CONTEXT,
+      publish: true,
+      consoles: [{ id: 'c1', name: 'Scratch', folder: '' }],
+    });
+    for (const c of PALETTE_COMMANDS) {
+      const entry = entries.find(e => e.id === c.id && (c.arg === undefined || e.arg === c.arg));
+      expect(entry, paletteRowId(c)).toBeDefined();
+      expect(entry!.group, paletteRowId(c)).toBe(c.group);
+      // The journal's label follows its state; the table's is the neutral one.
+      if (c.id !== 'toggle-journal') expect(entry!.label, paletteRowId(c)).toBe(c.label);
+    }
+    expect(find('View as Journal')).toMatchObject({ id: 'toggle-journal', group: 'View' });
+    expect(find('Open as Notebook', { ...CONTEXT, journal: true })).toMatchObject({
+      id: 'toggle-journal',
+    });
+  });
+
+  it('shows the key the person gave a row', () => {
+    expect(find('Run All Cells')!.keys).toBe('');
+    setKeys('palette:run-all', [['Accel Shift R']]);
+    setKeys('palette:export:script', [['Alt F5']]);
+    expect(find('Run All Cells')!.keys).toBe(formatKeys(['Accel Shift R']));
+    // One export row's key isn't the other's.
+    expect(find('Export as Script')!.keys).toBe(formatKeys(['Alt F5']));
+    expect(find('Export as Markdown')!.keys).toBe('');
   });
 });

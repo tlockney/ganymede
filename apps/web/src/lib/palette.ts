@@ -1,7 +1,8 @@
 import { SHORTCUTS, formatKeys, keysFor } from './shortcuts';
-import { EXPORT_FORMATS, EXPORT_LABELS } from './export';
+import { EXPORT_FORMATS } from './export';
 import { DEVICE_LABEL, DEVICE_MARK } from './kernel-device';
 import { type AppCommand } from './native';
+import { PALETTE_COMMANDS, paletteRowId } from './palette-commands';
 
 /**
  * The command palette's entries (#211): every command in the shortcuts
@@ -113,6 +114,13 @@ const keysOf = (id: string) => {
   return first ? formatKeys(first) : '';
 };
 
+/** The table's row for a fixed command (#1169): its label and group. */
+const tableRow = (id: string, arg?: string) => {
+  const row = PALETTE_COMMANDS.find(c => c.id === id && c.arg === arg);
+  if (!row) throw new Error(`Not in PALETTE_COMMANDS: ${id}`);
+  return row;
+};
+
 const nameOf = (path: string) =>
   path
     .split('/')
@@ -145,19 +153,34 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     more: Partial<PaletteEntry> = {},
   ): PaletteEntry => ({ id, label, group, keys: keysOf(id), ...more });
 
+  // A command of `PALETTE_COMMANDS`: its label and group come from there,
+  // its key from the person's own `palette:` row. `arg` picks an export
+  // format's row; a context-dependent argument goes in `more`.
+  const fixed = (id: string, more: Partial<PaletteEntry> = {}, arg?: string): PaletteEntry => {
+    const row = tableRow(id, arg);
+    return {
+      id,
+      ...(arg === undefined ? {} : { arg }),
+      label: row.label,
+      group: row.group,
+      keys: keysOf(paletteRowId(row)),
+      ...more,
+    };
+  };
+
   const entries: PaletteEntry[] = [
-    app('new-notebook', 'New Notebook', 'File', {
+    fixed('new-notebook', {
       arg: context.folder,
       disabled: !context.connected || context.canCreate === false,
       ...(context.connected && context.canCreate === false
         ? { title: 'Open a writable folder to create a notebook' }
         : {}),
     }),
-    app('open-examples', 'Open Example Notebooks', 'File', {
+    fixed('open-examples', {
       arg: context.folder,
       disabled: !context.connected,
     }),
-    app('new-duckdb-console', 'New DuckDB Console', 'File', {
+    fixed('new-duckdb-console', {
       arg: context.folder,
       disabled: !context.connected,
     }),
@@ -168,55 +191,49 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
         disabled: !context.connected,
       }),
     ),
-    ...(context.consoles?.length
-      ? [app('clear-recent-consoles', 'Clear Recent Consoles', 'File')]
-      : []),
-    ...(context.recents.length ? [app('clear-recents', 'Clear Recent Notebooks', 'File')] : []),
-    app('close-notebook', 'Close Notebook', 'File', { disabled: !open }),
+    ...(context.consoles?.length ? [fixed('clear-recent-consoles')] : []),
+    ...(context.recents.length ? [fixed('clear-recents')] : []),
+    fixed('close-notebook', { disabled: !open }),
     // The page's own sidebar; the apps' Find tab is ui#1193 (#1168).
-    ...(context.native
-      ? []
-      : [app('search-files', 'Search Files…', 'File', { disabled: !context.connected })]),
+    ...(context.native ? [] : [fixed('search-files', { disabled: !context.connected })]),
     app('save', 'Save', 'File', { disabled: !open || readOnly }),
-    app('rename', 'Rename Notebook…', 'File', {
+    fixed('rename', {
       prompt: 'New name',
       initial: context.path ? nameOf(context.path) : undefined,
       disabled: !open || readOnly,
     }),
-    app('download', 'Download Notebook', 'File', { disabled: !open }),
-    app('publish', 'Publish as Web Page…', 'File', { disabled: !open || !context.publish }),
-    ...EXPORT_FORMATS.map(f =>
-      app('export', EXPORT_LABELS[f], 'File', { arg: f, disabled: !open || !context.publish }),
-    ),
-    app('trust', 'Trust Notebook', 'File', { disabled: !open || context.trusted }),
-    app('notebook-access', 'Notebook Access…', 'File', {
+    fixed('download', { disabled: !open }),
+    fixed('publish', { disabled: !open || !context.publish }),
+    ...EXPORT_FORMATS.map(f => fixed('export', { disabled: !open || !context.publish }, f)),
+    fixed('trust', { disabled: !open || context.trusted }),
+    fixed('notebook-access', {
       disabled: !open || !context.hostGrants,
     }),
-    app('run-all', 'Run All Cells', 'Cell', { disabled: !editCells }),
-    app('run-with-params', 'Run with Parameters…', 'Cell', {
+    fixed('run-all', { disabled: !editCells }),
+    fixed('run-with-params', {
       disabled: !open || readOnly || !context.runParams,
     }),
-    app('clear-outputs', 'Clear All Outputs', 'Cell', { disabled: !editCells }),
-    app('insert-code', 'Insert Code Cell', 'Cell', { disabled: !editCells }),
-    app('insert-markdown', 'Insert Markdown Cell', 'Cell', { disabled: !editCells }),
-    app('expand-source', 'Expand Source', 'Cell', { disabled: !cells }),
+    fixed('clear-outputs', { disabled: !editCells }),
+    fixed('insert-code', { disabled: !editCells }),
+    fixed('insert-markdown', { disabled: !editCells }),
+    fixed('expand-source', { disabled: !cells }),
     // Counted from 1, as people count; `go-to-cell` itself takes an index (#1168).
-    app('go-to-cell-number', 'Go to Cell…', 'Cell', {
+    fixed('go-to-cell-number', {
       prompt: 'Cell number',
       disabled: !cells,
     }),
-    app('interrupt', 'Interrupt Kernel', 'Kernel', { disabled: !open }),
-    app('restart', 'Restart Kernel', 'Kernel', { disabled: !open }),
-    app('restart-run-all', 'Restart Kernel and Run All Cells', 'Kernel', { disabled: !editCells }),
+    fixed('interrupt', { disabled: !open }),
+    fixed('restart', { disabled: !open }),
+    fixed('restart-run-all', { disabled: !editCells }),
     // By the open notebook's path, as `shutdown-kernel` takes it (#1168).
-    app('shutdown-kernel', 'Shut Down Kernel', 'Kernel', {
+    fixed('shutdown-kernel', {
       arg: context.path,
       disabled: !open || !context.hasSession,
     }),
-    app('shutdown-others', 'Shut Down Other Kernels', 'Kernel', {
+    fixed('shutdown-others', {
       disabled: !context.otherSessions,
     }),
-    app('refresh-kernels', 'Refresh Kernel List', 'Kernel', { disabled: !context.connected }),
+    fixed('refresh-kernels', { disabled: !context.connected }),
     ...context.kernels.map(k =>
       app(
         'change-kernel',
@@ -246,21 +263,22 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     // Through the kernel's language service (#676); F12 and F2 in a cell by default.
     app('go-to-definition', 'Go to Definition', 'Cell', { disabled: !cells }),
     app('rename-symbol', 'Rename Symbol…', 'Cell', { disabled: !editCells, prompt: 'New name' }),
-    app('toggle-journal', context.journal ? 'Open as Notebook' : 'View as Journal', 'View', {
+    fixed('toggle-journal', {
+      label: context.journal ? 'Open as Notebook' : 'View as Journal',
       disabled: !open,
     }),
-    app('toggle-variables', 'Show or Hide Variables', 'View', { disabled: !open }),
-    app('toggle-agent', 'Show or Hide Agent', 'View', { disabled: !open }),
-    app('agent-stop', 'Stop Agent', 'Agent', {
+    fixed('toggle-variables', { disabled: !open }),
+    fixed('toggle-agent', { disabled: !open }),
+    fixed('agent-stop', {
       disabled: !context.agentAvailable || !context.agentRunning,
     }),
-    app('agent-reset', 'New Agent Conversation', 'Agent', { disabled: !context.agentAvailable }),
+    fixed('agent-reset', { disabled: !context.agentAvailable }),
     // Switches type errors on or off (#669); the page remembers which.
-    app('toggle-type-errors', 'Show or Hide Type Errors', 'View'),
+    fixed('toggle-type-errors'),
     // Switches the live Markdown preview on or off (#672); the page remembers which.
-    app('toggle-live-markdown', 'Show or Hide Live Markdown Preview', 'View'),
+    fixed('toggle-live-markdown'),
     // Wraps long lines in cells instead of scrolling them sideways (#813); the page remembers which.
-    app('toggle-wrap-code', 'Wrap Code', 'View'),
+    fixed('toggle-wrap-code'),
     // The page's own sidebar and inspector (#1166). The apps draw their
     // sidebar, on the app's keys, and send their View commands as `app:`
     // below; the iPhone keeps the page's inspector, since it has no app
@@ -291,8 +309,8 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     // place; the iPad and iPhone, which send none, keep the page's.
     ...((context.appCommands ?? []).some(c => c.id === 'menu:settings')
       ? []
-      : [app('show-settings', 'Settings…', 'App')]),
-    app('connect', 'Connect to a Server…', 'App'),
+      : [fixed('show-settings')]),
+    fixed('connect'),
   ];
   return entries;
 }

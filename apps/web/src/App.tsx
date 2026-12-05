@@ -74,7 +74,14 @@ import {
   resolveAgentStorageKey,
   resolveAgentWorkspaceRoot,
 } from './lib/agent-workspace';
-import { SHOW_SHORTCUTS_EVENT, isAltGrText, matches } from './lib/shortcuts';
+import {
+  PALETTE_SHORTCUTS,
+  SHOW_SHORTCUTS_EVENT,
+  customizations,
+  firesInTextField,
+  isAltGrText,
+  matches,
+} from './lib/shortcuts';
 import {
   LAUNCH_PARAMS,
   clean,
@@ -133,7 +140,7 @@ import {
   recentsKey,
   useRecents,
 } from './lib/recents';
-import { paletteEntries } from './lib/palette';
+import { type PaletteContext, type PaletteEntry, paletteEntries } from './lib/palette';
 import {
   liveMarkdownEnabled,
   onLiveMarkdownChange,
@@ -509,6 +516,11 @@ export function App() {
   );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /** Whether the palette shows, for the key handler (#1169). */
+  const paletteOpenRef = useRef(false);
+  paletteOpenRef.current = paletteOpen;
+  /** A command a key opened the palette on, to ask for its text (#1169). */
+  const [paletteStart, setPaletteStart] = useState<PaletteEntry>();
   /** The app's own commands for the palette, from its `app-commands` message (#1166). */
   const [appCommands, setAppCommands] = useState<AppCommand[]>([]);
   // The app's menus can change without the window's state: when the palette
@@ -1853,6 +1865,81 @@ export function App() {
     liveMarkdown,
   ]);
 
+  // What the command palette lists, now: for its rows, and to find the
+  // row a key assigned to one of its commands runs (#1169). A ref, so the
+  // key handler below needs no more dependencies.
+  const paletteContext = (): PaletteContext => ({
+    path: shown?.path,
+    folder: effectiveFolder,
+    kernels: Object.values(specs?.kernelspecs ?? {}).flatMap(k =>
+      k ? [{ name: k.name, displayName: k.display_name, device: offersDevice(k) }] : [],
+    ),
+    kernel: shown?.kernelName,
+    recents: backend ? loadRecents(recentsKey(backend.config)) : [],
+    consoles: consoles.filter(c => !(consoleShown && c.id === duck?.id)),
+    journal: shown?.journal ?? false,
+    readOnly: shown?.readOnly ?? false,
+    trusted: shown?.trusted ?? true,
+    hostGrants,
+    publish: publishAvailable(backend),
+    runParams: runAvailable(backend),
+    canCreate: folderWritable,
+    connected: !!backend,
+    hasSession: running.some(r => r.path === openPath),
+    otherSessions: running.filter(r => r.path !== openPath).length,
+    // As the panel's New button: once the session has loaded.
+    agentAvailable: agentSettings.enabled && !!loadedAgentKey,
+    agentRunning: agentSnapshot.status === 'running',
+    sidebarOpen,
+    inspectorOpen,
+    appCommands,
+    native,
+    appCommandsAvailable,
+  });
+  const paletteContextRef = useRef(paletteContext);
+  paletteContextRef.current = paletteContext;
+  /** Runs a palette entry as picking it does: the app's own in the app, else the page's. */
+  const runEntry = useRef<(entry: PaletteEntry, arg: string | undefined) => void>(() => {});
+  runEntry.current = (entry, arg) => {
+    // The app's own commands (#1166) run in the app, not the page.
+    if (entry.id.startsWith('app:')) {
+      runAppCommand(entry.id.slice('app:'.length));
+      return;
+    }
+    void runCommand.current(entry.id, arg);
+  };
+
+  // A key the person assigned to a command of the palette's (#1169): runs
+  // that command as picking it does. A disabled command does nothing, but
+  // the key is still taken, so it doesn't type.
+  const runKeyedPaletteCommand = (e: KeyboardEvent) => {
+    const assigned = customizations();
+    const row = PALETTE_SHORTCUTS.find(r => r.id in assigned && matches(e, r.id));
+    if (!row || isAltGrText(e, row.id)) return;
+    // A text field outside the notebook (the sidebar's search, a sheet's
+    // field) keeps the keys that type: only a modifier's key is the
+    // command's there.
+    const target = e.target;
+    const typing =
+      target instanceof HTMLElement &&
+      (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) &&
+      !target.closest('.cm-editor');
+    if (typing && !firesInTextField(e)) return;
+    // Not over a sheet or the palette: its own keys come first, as for ⇧⌘P.
+    if (otherSheetShown.current || paletteOpenRef.current) return;
+    e.preventDefault();
+    const entry = paletteEntries(paletteContextRef.current()).find(
+      p => p.id === row.command && (row.arg === undefined || p.arg === row.arg),
+    );
+    if (!entry || entry.disabled) return;
+    if (entry.prompt) {
+      setPaletteStart(entry);
+      setPaletteOpen(true);
+      return;
+    }
+    runEntry.current(entry, entry.arg);
+  };
+
   // ⌘S / Ctrl+S saves, as in any document app; ⇧⌘P opens the command
   // palette (#211); ⌃⌥S and ⌃⌥0 show and hide the page's sidebar and
   // inspector (#1166), where they are the page's: the sidebar in a browser,
@@ -1880,6 +1967,8 @@ export function App() {
         if (!shown) return;
         e.preventDefault();
         setInspectorOpen(open => !open);
+      } else if (!e.defaultPrevented) {
+        runKeyedPaletteCommand(e);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -2296,44 +2385,17 @@ export function App() {
       )}
       {paletteOpen && (
         <CommandPalette
-          entries={paletteEntries({
-            path: shown?.path,
-            folder: effectiveFolder,
-            kernels: Object.values(specs?.kernelspecs ?? {}).flatMap(k =>
-              k ? [{ name: k.name, displayName: k.display_name, device: offersDevice(k) }] : [],
-            ),
-            kernel: shown?.kernelName,
-            recents: backend ? loadRecents(recentsKey(backend.config)) : [],
-            consoles: consoles.filter(c => !(consoleShown && c.id === duck?.id)),
-            journal: shown?.journal ?? false,
-            readOnly: shown?.readOnly ?? false,
-            trusted: shown?.trusted ?? true,
-            hostGrants,
-            publish: publishAvailable(backend),
-            runParams: runAvailable(backend),
-            canCreate: folderWritable,
-            connected: !!backend,
-            hasSession: running.some(r => r.path === openPath),
-            otherSessions: running.filter(r => r.path !== openPath).length,
-            // As the panel's New button: once the session has loaded.
-            agentAvailable: agentSettings.enabled && !!loadedAgentKey,
-            agentRunning: agentSnapshot.status === 'running',
-            sidebarOpen,
-            inspectorOpen,
-            appCommands,
-            native,
-            appCommandsAvailable,
-          })}
+          entries={paletteEntries(paletteContext())}
+          startWith={paletteStart}
           onRun={(entry, arg) => {
             setPaletteOpen(false);
-            // The app's own commands (#1166) run in the app, not the page.
-            if (entry.id.startsWith('app:')) {
-              runAppCommand(entry.id.slice('app:'.length));
-              return;
-            }
-            void runCommand.current(entry.id, arg);
+            setPaletteStart(undefined);
+            runEntry.current(entry, arg);
           }}
-          onClose={() => setPaletteOpen(false)}
+          onClose={() => {
+            setPaletteOpen(false);
+            setPaletteStart(undefined);
+          }}
         />
       )}
       {shortcutsOpen && <ShortcutsSheet onClose={closeShortcuts} />}

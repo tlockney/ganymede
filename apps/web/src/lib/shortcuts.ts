@@ -1,5 +1,6 @@
 import { CommandRegistry } from '@lumino/commands';
 import { DisposableDelegate, DisposableSet, type IDisposable } from '@lumino/disposable';
+import { PALETTE_COMMANDS, paletteRowId } from './palette-commands';
 
 /**
  * Every keyboard shortcut the app binds, in one table: the notebook's
@@ -159,7 +160,40 @@ export const GROUP_NOTES: Readonly<Partial<Record<ShortcutGroup, string>>> = {
  */
 export const SHOW_SHORTCUTS_EVENT = 'ganymede:show-shortcuts';
 
-const byId = new Map(SHORTCUTS.map(s => [s.id, s]));
+/**
+ * The palette's other commands (#1169), as rows with no key by default:
+ * the id is `palette:<command>` (and `:<arg>` for an export format). They
+ * fire while typing, so they count as `typed` in `problemWith`, and they
+ * overlap every group.
+ */
+export type PaletteShortcut = {
+  id: string;
+  label: string;
+  /** The palette's group: File, Cell, Kernel, View, Agent or App. */
+  group: string;
+  /** The page command it runs, and its fixed argument. */
+  command: string;
+  arg?: string;
+  keys: Keys;
+  /** Listed only in a browser, as `Shortcut.browserOnly`. */
+  browserOnly?: true;
+};
+
+export const PALETTE_SHORTCUTS: readonly PaletteShortcut[] = PALETTE_COMMANDS.map(c => ({
+  id: paletteRowId(c),
+  label: c.label,
+  group: c.group,
+  command: c.id,
+  ...(c.arg === undefined ? {} : { arg: c.arg }),
+  ...(c.browserOnly ? { browserOnly: true as const } : {}),
+  keys: [],
+}));
+
+type Row = { id: string; label: string; group: ShortcutGroup | 'Palette'; keys: Keys };
+const byId = new Map<string, Row>([
+  ...SHORTCUTS.map((s): [string, Row] => [s.id, s]),
+  ...PALETTE_SHORTCUTS.map((s): [string, Row] => [s.id, { ...s, group: 'Palette' }]),
+]);
 
 export type Keys = readonly (readonly string[])[];
 
@@ -263,8 +297,26 @@ export function subscribe(listener: () => void): () => void {
 export const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 
 /** Groups whose shortcuts can fire on the same keydown. */
-const overlap = (a: ShortcutGroup, b: ShortcutGroup) =>
+const overlap = (a: Row['group'], b: Row['group']) =>
   !((a === 'Command mode' && b === 'Edit mode') || (a === 'Edit mode' && b === 'Command mode'));
+
+/** Keys that edit text or move the cursor, as Lumino names them. */
+const EDITING_KEYS = new Set([
+  'Enter',
+  'Escape',
+  'Tab',
+  'Backspace',
+  'Delete',
+  'Space',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+]);
 
 /**
  * Why `keys` can't be added to the shortcut `id`, or undefined if it can:
@@ -278,6 +330,18 @@ export function problemWith(id: string, keys: readonly string[]): string | undef
   if (typed) {
     for (const k of keys) {
       const parts = CommandRegistry.parseKeystroke(k);
+      // A palette command fires in a cell too, so the keys that edit or
+      // move the cursor are as taken as a letter, with or without Shift
+      // (#1169). Function keys stay free.
+      if (
+        shortcut.group === 'Palette' &&
+        !parts.ctrl &&
+        !parts.alt &&
+        !parts.cmd &&
+        EDITING_KEYS.has(parts.key)
+      ) {
+        return `${formatKeys([k])} edits or moves in a cell; add ${IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'}.`;
+      }
       // Shift alone still types: ⇧A is "A".
       if (!parts.ctrl && !parts.alt && !parts.cmd && parts.key.length === 1) {
         return `${formatKeys([k])} types a character in a cell; add ${IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'}.`;
@@ -285,7 +349,7 @@ export function problemWith(id: string, keys: readonly string[]): string | undef
     }
   }
   if (keysFor(id).some(k => sameKeys([k], [keys]))) return undefined;
-  const taken = SHORTCUTS.find(
+  const taken = [...byId.values()].find(
     other =>
       overlap(shortcut.group, other.group) && keysFor(other.id).some(k => sameKeys([k], [keys])),
   );
@@ -333,6 +397,18 @@ export function matches(event: KeyboardEvent, id: string): boolean {
   return keysFor(id).some(
     keys => keys.length === 1 && CommandRegistry.normalizeKeystroke(keys[0]!) === pressed,
   );
+}
+
+/**
+ * Whether a keydown with a modifier can be a command's, not typing, in a
+ * text field that isn't a cell editor (#1169): ⌘ or ⌃ on a Mac, where ⌥
+ * types characters (⌥E, ⌥2); Ctrl, Alt or ⌘ elsewhere.
+ */
+export function firesInTextField(
+  event: Pick<KeyboardEvent, 'ctrlKey' | 'altKey' | 'metaKey'>,
+  mac = IS_MAC,
+): boolean {
+  return mac ? event.metaKey || event.ctrlKey : event.ctrlKey || event.altKey || event.metaKey;
 }
 
 /**

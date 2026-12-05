@@ -38,6 +38,11 @@ describe('ShortcutsSheet', () => {
       render(<ShortcutsSheet embedded onClose={vi.fn()} />);
       expect(screen.queryByText('Toggle Sidebar')).not.toBeInTheDocument();
       expect(screen.queryByText('Toggle Inspector')).not.toBeInTheDocument();
+      // The Mac lists its own Settings…, and the other apps' palettes keep the page's (#1169).
+      expect(screen.queryByText('Settings…')).not.toBeInTheDocument();
+      expect(screen.queryByText('Search Files…')).not.toBeInTheDocument();
+      expect(screen.getByText('Close Notebook')).toBeInTheDocument();
+      expect(screen.getByText('Connect to a Server…')).toBeInTheDocument();
       // The rest of the App group stays.
       expect(screen.getByText('Command palette')).toBeInTheDocument();
     } finally {
@@ -101,5 +106,42 @@ describe('ShortcutsSheet', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByText('Type a shortcut…')).not.toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('lists the palette’s other commands by group, with no key (#1169)', () => {
+    render(<ShortcutsSheet onClose={vi.fn()} />);
+    const dialog = screen.getByRole('dialog', { name: 'Keyboard Shortcuts' });
+    for (const group of ['File', 'Cell', 'Kernel', 'View', 'Agent', 'App']) {
+      expect(
+        within(dialog).getByRole('heading', { name: `${group} commands` }),
+      ).toBeInTheDocument();
+    }
+    // In a browser, Settings… is the page's own.
+    expect(screen.getByText('Settings…')).toBeInTheDocument();
+    expect(screen.getByText('Search Files…')).toBeInTheDocument();
+    const row = screen.getByText('Run All Cells').closest('.shortcut-row') as HTMLElement;
+    expect(row).toHaveTextContent('None');
+    expect(
+      within(screen.getByRole('heading', { name: 'File commands' }).parentElement!).getByText(
+        'Export as Script',
+      ),
+    ).toBeInTheDocument();
+    expect(keysFor('palette:run-all')).toEqual([]);
+  });
+
+  it('records a key on a palette row, refuses a bare letter, and Reset All clears it (#1169)', async () => {
+    render(<ShortcutsSheet onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Add a shortcut to Run All Cells' }));
+    press('Q');
+    expect(screen.getByRole('alert')).toHaveTextContent(/Q types a character/);
+    expect(keysFor('palette:run-all')).toEqual([]);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Add a shortcut to Run All Cells' }));
+    fireEvent.keyDown(window, { key: 'q', code: 'KeyQ', keyCode: 81, altKey: true });
+    expect(keysFor('palette:run-all')).toEqual([['Alt Q']]);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reset All' }));
+    expect(keysFor('palette:run-all')).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Reset All' })).not.toBeInTheDocument();
   });
 });
