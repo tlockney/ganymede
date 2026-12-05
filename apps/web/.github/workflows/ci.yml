@@ -23,8 +23,7 @@ permissions:
 # read it from this file.
 env:
   # A tag downloads the release's XCFramework; a commit builds it.
-  # ganymede#1059 (/api/status mcp_mode + tailscale summary, kernel provider flag, serve --role).
-  GANYMEDE_REF: c876760b0661f402d2f61583304666d14e46997f
+  GANYMEDE_REF: v0.20.0
 
 # A new push to a pull request cancels its older run; runs on main finish.
 concurrency:
@@ -162,8 +161,8 @@ jobs:
     timeout-minutes: 30
     env:
       # What this job installs, in one place.
-      GANYMEDE_VERSION: 0.19.1
-      CDP_KERNEL_VERSION: 0.18.0
+      GANYMEDE_VERSION: 0.20.0
+      CDP_KERNEL_VERSION: 0.19.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

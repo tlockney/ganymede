@@ -128,11 +128,6 @@ device, and a machine's paths aren't this device's.
 
 ### In a browser
 
-> [!NOTE]
-> **Unreleased.** Browser `device.ui.*` dialogs (`alert`, `confirm`,
-> `prompt`, `actionSheet`, `pickDate`) are available only from a build of
-> `main` (HEAD), not in the latest release.
-
 In a browser, the notebook page answers `connectDevice` itself, with web
 APIs, and only for the methods marked "yes" or "after a click" under
 "Browser" below. A browser lets a page use the clipboard, open a tab,
@@ -287,11 +282,6 @@ and interrupting the cell closes it with `cancelled`.
 
 <!-- device-table:end -->
 
-> [!NOTE]
-> **Unreleased.** Opt-in background widget refresh is available only from a
-> build of `main` (HEAD), not in the latest release (where a widget shows
-> only what a run last published and cannot run a script itself).
-
 `writeImage` takes PNG, JPEG, GIF, HEIC or TIFF bytes (a `Uint8Array`,
 `ArrayBuffer` or `Blob`). Haptics are there only on an iPhone: iPads and
 Macs have no Taptic Engine, so `device.has('haptics.impact')` is false
@@ -361,10 +351,6 @@ list what comes next.
 
 ### Methods behind a permission
 
-> [!NOTE]
-> **Unreleased.** `device.calendar` is available only from a build of
-> `main` (HEAD), not in the latest release.
-
 These need your permission ("Permissions and the ledger" below), and
 work only in kernels in the app:
 
@@ -387,10 +373,6 @@ work only in kernels in the app:
   one, and read, write and subscribe to its characteristics.
 
 ### Maps
-
-> [!NOTE]
-> **Unreleased.** `device.maps` is available only from a build of `main`
-> (HEAD), not in the latest release.
 
 `device.maps` runs local place search (`search`), route calculation
 (`directions`), and travel-time estimates (`travelTime`) over Apple
@@ -472,10 +454,6 @@ const summary = await device.shortcuts.run('Summarize Text', { input: 'Notes fro
 
 ### Vision (OCR and barcodes)
 
-> [!NOTE]
-> **Unreleased.** `device.vision` is available only from a build of `main`
-> (HEAD), not in the latest release.
-
 `device.vision.recognizeText(image, options?)` and
 `device.vision.barcodes(image, options?)` run Apple's Vision framework on
 image bytes you already hold (such as bytes from `device.camera.capture()`,
@@ -496,10 +474,6 @@ if (photo) {
 ```
 
 ### Secrets
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 `device.secrets` keeps named credentials (such as API tokens) in this
 device's keychain, never synced to iCloud. Secrets are shared by name

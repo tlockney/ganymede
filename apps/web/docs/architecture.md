@@ -146,11 +146,6 @@ surface `Saving`, `Offline edits`, and `Save unconfirmed` in
 `PageState.swift`, `HeaderStatus.swift`, and `StatusBarState.swift` across
 the Mac, iPad, and iPhone chrome.
 
-> [!NOTE]
-> **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
-> document states are available only from a build of `main` (HEAD), not in
-> the latest release.
-
 Switching backends disposes the old `ServiceManager`, once the last
 saves of the panes that closed on it (`pendingHandoffs` in
 `src/lib/rename.ts`) are done, or after `SERVER_TIMEOUT_MS`: they save
@@ -226,10 +221,6 @@ Three kernels are registered:
 
 - **Python (Pyodide)**, `python`, from `@jupyterlite/pyodide-kernel`
   ([`src/lib/pyodide-kernel.ts`](../src/lib/pyodide-kernel.ts)).
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release.
 
   [`scripts/pyodide-assets.ts`](../scripts/pyodide-assets.ts) copies the
   Pyodide core runtime (`pyodide.mjs`, `pyodide.asm.mjs`, `pyodide.asm.wasm`,
@@ -528,11 +519,6 @@ settings button, or a `ganymede:show-settings` window event).
   and the PWA caches them on first use instead of precaching them for
   everyone.
 
-  > [!NOTE]
-  > **Unreleased.** The `OpenAI-compatible server` provider and the single
-  > `Model` picker with `Custom…` in the Apple apps' Agent settings are
-  > available only from a build of `main` (HEAD), not in the latest release.
-
 - `index.ts` and `tools.ts` are the spike's harness and notebook tools
   (ganymede-ui#124); the agent panel that uses them comes next.
 
@@ -559,11 +545,6 @@ own process and shows this web app in a `WKWebView`:
   with `ganymede_server_add_mount` and `ganymede_server_remove_mount`), always
   mounting the app's own `Ganymede` folder beside each user-picked folder. The
   server trades the token in the URL for a login cookie.
-
-  > [!NOTE]
-  > **Unreleased.** Multi-root named mounts on iPad and iPhone are available
-  > only from a build of `main` (HEAD), not in the latest release; the release
-  > serves one chosen notebook folder at a time.
 
 - The Mac app imports the `org.jupyter.ipynb` type (`.ipynb`, conforming
   to `public.json`) and declares it as a document type it edits, so the
@@ -647,14 +628,6 @@ own process and shows this web app in a `WKWebView`:
   without exposing the embedded session token), and Settings › General sync
   (#933, #955, #1091, #1092, #1093).
 
-  > [!NOTE]
-  > **Unreleased.** Registering `python` (Pyodide) alongside `cdp-browser`
-  > over per-spec provider sockets, running the standalone persistent
-  > `GanymedeMenuBar.app` helper, and monitoring embedded-server OS kernels
-  > over the authenticated App Group bridge are available only from a build of
-  > `main` (HEAD); the latest release registers `cdp-browser` alone and renders
-  > an in-app SwiftUI `MenuBarExtra`.
-
 - `WebView.swift` handles what a browser would: links to other hosts open
   in the default browser, downloads ask where to save (the share sheet on
   iOS). The page's Settings, Keyboard Shortcuts and Connect post a
@@ -710,12 +683,6 @@ kernel like any other, through callbacks on its own threads; Swift takes
 each to the main thread and on to one hidden web view for the whole app,
 on `kernel.html` (`src/kernel-host.ts`), loaded from the server when the
 first kernel starts.
-
-> [!NOTE]
-> **Unreleased.** Running Pyodide (`python`) inside `kernel.html`,
-> cross-origin isolation headers for `/kernel.html` and `/assets/*`, and the
-> native Pyodide package-install setting are available only from a build of
-> `main` (HEAD), not in the latest release.
 
 `src/kernel-host.ts` serves both kernel kinds through one `HostKernel`
 wrapper keyed by the `start` message's `name` (`cdp-browser` or `python`):

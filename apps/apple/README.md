@@ -21,11 +21,6 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
   restarting the server). The web view loads the URL; the token becomes a
   login cookie.
 
-  > [!NOTE]
-  > **Unreleased.** Multi-folder named mounts on iPad and iPhone are available
-  > only from a build of `main` (HEAD), not in the latest release; the release
-  > serves one notebook folder at a time.
-
 - It reuses the last port, so the page keeps its origin and ganymede-ui
   its saved state.
 - Opened from the Finder, the app takes `PATH` from your login shell, so
@@ -58,11 +53,6 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
   access (`credentials: 'omit'`, keeping `kernel.html` free of login
   cookies).
 
-  > [!NOTE]
-  > **Unreleased.** The in-app Python (`python`, Pyodide) kernel and its
-  > cross-origin isolation headers are available only from a build of
-  > `main` (HEAD); the latest release runs the TypeScript kernel alone.
-
 - Not sandboxed on the Mac: the App Sandbox does not allow launching
   kernels. Releases are signed with a Developer ID and notarized instead
   (see [Download](#download)).
@@ -91,11 +81,6 @@ benchmark that used it from Settings > Developer, with the extended
 virtual addressing entitlement it needed on iOS.
 
 ## Pyodide package installs and App Review 2.5.2
-
-> [!NOTE]
-> **Unreleased.** The in-app Python (Pyodide) kernel and its package-install
-> setting are available only from a build of `main` (HEAD), not in the latest
-> release.
 
 App Store Review Guideline 2.5.2 restricts apps from downloading executable
 code that changes the app's features or functionality. Ganymede's Pyodide

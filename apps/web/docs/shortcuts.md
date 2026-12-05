@@ -39,10 +39,6 @@ Each is dimmed when it can't run: Close Notebook without a notebook, Shut Down
 Other Kernels without other kernels running, and so on, as the menus do where
 they have the item. Close Notebook saves first, and asks when it can't.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector, open
 and close the sidebar and the inspector, labelled by whatever they would do
 next. In a browser they are the page's own panels, on `Ctrl+Alt+S` and
@@ -52,18 +48,10 @@ apps' own, so the palette lists the app's View commands in their place:
 `⌃⌘S` and `⌥⌘0`, as the app's menus write them. The iPhone keeps the page's
 inspector, so its palette keeps Show Inspector and Hide Inspector.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release's palette lists neither.
-
 The Mac and iPad apps' View menus also have Enter Zen Mode and Exit Zen Mode
 (`⌃⌘Z`), which hide the sidebar, inspector, panel and toolbar and bring them
 back, and Show Toolbar and Hide Toolbar (`⌥⌘T`). The palette lists them
 with those keys. See [Zen mode](apps.md#zen-mode).
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 In the Mac and iPad apps the palette also lists the app's menu commands
 (New Tab, Bigger Code Font and others) with their menu keys, dimmed when the
@@ -71,10 +59,6 @@ menu item is, and runs the menu item. The Mac lists most of its menus; the
 iPad lists a subset (the tab, terminal panel, fill, code font and API
 Reference commands), as the [iPad
 chapter](apps.md#ipad-and-iphone) describes.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 ## On a touch screen
 
@@ -114,10 +98,6 @@ Outside the notebook's cells, in a text field such as the sidebar's search,
 a palette key needs ⌘ or ⌃ on a Mac (`Ctrl`, `Alt` or ⌘ elsewhere), since
 ⌥ types characters there.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, whose sheet lists only the shortcuts above.
-
 In the Mac and iPad apps, Settings › Shortcuts also lists the app's own
 menu commands, after the palette's, in a section for each of the palette's
 groups with "(app)" after its name ("View commands (app)", "Window commands
@@ -139,10 +119,6 @@ the Edit menu's ⌘C, ⌘V, ⌘X, ⌘Z, ⇧⌘Z and ⌘A, and, on the Mac, the s
 and ⇧⌘P Command Palette…), but their keys count as taken.
 A key you give a notebook command, such as Run All Cells, runs it but does
 not yet show in the Cell menu.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, whose menu keys are fixed.
 
 Changes are kept in the browser's local storage (`ganymede-ui:shortcuts`),
 so they belong to one browser and one origin: the same app served from
@@ -216,8 +192,3 @@ origin across launches, so changes there last.
 
 The two Toggle rows are a browser's: the Mac and iPad apps draw their own
 sidebar and inspector, and the palette lists the apps' commands instead.
-
-> [!NOTE]
-> **Unreleased.** The two Toggle rows are available only from a build of
-> `main` (HEAD), not in the latest release. In the apps the sheets leave
-> them out.
