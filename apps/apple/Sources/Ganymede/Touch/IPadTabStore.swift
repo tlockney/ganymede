@@ -584,6 +584,41 @@ final class IPadTabStore {
         sessions.compactMap(\.editorTab)
     }
 
+    /// The tab Insert into notebook goes to (#1186): the scene's most recently
+    /// focused page tab whose notebook edits cells in TypeScript, the
+    /// language the reference's examples are written in. The
+    /// reference and editor tabs take no insert, and with no such notebook
+    /// there is none — Insert stays disabled.
+    func referenceInsertTarget() -> UUID? {
+        allPageTabs
+            .filter { $0.page.state.takesReferenceExample }
+            .max(by: { $0.lastFocusedAt < $1.lastFocusedAt })?
+            .id
+    }
+
+    /// The notebook the reference tab's Insert goes to (#1186), resolved when
+    /// it runs so it follows tabs opening, closing and focusing.
+    func referenceInsertPage() -> PageModel? {
+        guard let id = referenceInsertTarget() else { return nil }
+        return allPageTabs.first { $0.id == id }?.page
+    }
+
+    /// Shows the notebook that took the reference's Insert (#1186).
+    func showReferenceInsertedPage() {
+        guard let id = referenceInsertTarget() else { return }
+        select(id)
+    }
+
+    /// The reference tab's example wiring (#1186), which `IPadTabHost` hands
+    /// to `APIReferenceView`: Insert goes to the scene's most recently focused
+    /// TypeScript notebook tab, and the view then shows that notebook.
+    var referenceExampleInsertion: (insertTarget: () -> PageModel?, onInserted: () -> Void) {
+        (
+            insertTarget: { [weak self] in self?.referenceInsertPage() },
+            onInserted: { [weak self] in self?.showReferenceInsertedPage() }
+        )
+    }
+
     var livePageTabs: [IPadPageTabState] {
         allPageTabs.filter(\.isHydrated)
     }

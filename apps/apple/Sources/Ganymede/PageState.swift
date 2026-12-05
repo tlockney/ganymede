@@ -542,6 +542,20 @@ struct PageState: Decodable, Equatable {
     /// journal shows (#184, #724) or another server owns the notebook (#839).
     var editsCells: Bool { hasNotebook && journal != true && readOnly != true }
 
+    /// Whether the API reference's Insert can add a cell here (#1186): the
+    /// notebook edits cells, and its kernel runs TypeScript, the language
+    /// every bundled example is written in (JavaScript kernels can't parse
+    /// their type annotations). A page that hasn't said its language yet
+    /// takes none.
+    var takesReferenceExample: Bool {
+        guard editsCells else { return false }
+        guard let language = kernelLanguage?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        else { return false }
+        return ["typescript", "ts"].contains(language)
+    }
+
     /// Whether the toolbar or header shows the `Notebook | Journal` switch:
     /// shown for journals (`metadata.ganymede.journal` or agent cells), or
     /// while Journal view is active (for instance after View › View as Journal

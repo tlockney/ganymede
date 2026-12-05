@@ -467,6 +467,69 @@ body.reference-body {
   font-size: inherit;
 }
 
+/* Example actions: Copy and Insert into notebook, in a right-aligned row
+ * above each code block (#1186). The row always takes its space, so showing
+ * it moves nothing and covers no line of code. */
+
+.ref-example {
+  display: flex;
+  flex-direction: column;
+  margin: 1em 0;
+}
+
+.ref-example > pre {
+  margin: 0;
+}
+
+.ref-example-actions {
+  order: -1;
+  align-self: flex-end;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  padding-bottom: 6px;
+}
+
+/* Pointer devices show the row while the pointer or focus is on the
+ * example; touch has no hover, so it always shows there. */
+@media (hover: hover) {
+  .ref-example-actions {
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .ref-example:hover .ref-example-actions,
+  .ref-example:focus-within .ref-example-actions {
+    opacity: 1;
+  }
+}
+
+.ref-example-button {
+  font: 500 11px/1 var(--font-ui);
+  color: var(--text-2);
+  background: var(--control-bg);
+  border: 1px solid var(--cell-border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+
+.ref-example-button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--control-bg-hover);
+}
+
+.ref-example-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ref-example-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 /* Tables */
 
 .ref-table-wrap {

@@ -1727,6 +1727,39 @@ describe('App', () => {
     expect(await window.ganymede!.command('rename-symbol', 'x')).toBe(false);
   });
 
+  it('inserts an example the app posts with insert-snippet (#1186)', async () => {
+    const insert = vi.fn(() => true);
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), insert };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+    await waitFor(() => expect(window.ganymede).toBeDefined());
+
+    expect(
+      await window.ganymede!.command(
+        'insert-snippet',
+        JSON.stringify({ code: 'jupyter.display(1)', language: 'typescript' }),
+      ),
+    ).toBe(true);
+    expect(insert).toHaveBeenCalledWith('code', 'jupyter.display(1)');
+
+    // Not the command's argument: the app gets false, and nothing is inserted.
+    expect(await window.ganymede!.command('insert-snippet', '{not json')).toBe(false);
+    expect(insert).toHaveBeenCalledTimes(1);
+
+    // A notebook that refuses the cell (journal or read-only) is false too.
+    insert.mockReturnValueOnce(false);
+    expect(
+      await window.ganymede!.command(
+        'insert-snippet',
+        JSON.stringify({ code: 'jupyter.display(2)', language: 'typescript' }),
+      ),
+    ).toBe(false);
+    expect(insert).toHaveBeenCalledTimes(2);
+  });
+
   it('switches the notebook to its journal view from the toolbar and the app (#184, #1083)', async () => {
     const states: Record<string, unknown>[] = [];
     vi.stubGlobal('webkit', {

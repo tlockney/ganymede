@@ -20,6 +20,7 @@ import {
   requestAppCommands,
   PAGE_COMMANDS,
   postState,
+  referenceSnippet,
   runningSessions,
   postAppCommandKeys,
   runAppCommand,
@@ -805,5 +806,34 @@ describe('native', () => {
 
   it('registers expand-variable as a single-arg page command (#1105)', () => {
     expect(PAGE_COMMANDS['expand-variable']).toBe('arg');
+  });
+});
+
+describe('referenceSnippet (#1186)', () => {
+  it('takes the reference example the app posts, in TypeScript by default', () => {
+    expect(referenceSnippet(undefined)).toBeNull();
+    expect(referenceSnippet('')).toBeNull();
+    expect(referenceSnippet('{not json')).toBeNull();
+
+    // Only an object carrying a string `code` is an example.
+    expect(referenceSnippet('null')).toBeNull();
+    expect(referenceSnippet('[]')).toBeNull();
+    expect(referenceSnippet('"code"')).toBeNull();
+    expect(referenceSnippet('{"language":"typescript"}')).toBeNull();
+    expect(referenceSnippet('{"code":1}')).toBeNull();
+
+    expect(referenceSnippet('{"code":"x()","language":"python"}')).toEqual({
+      code: 'x()',
+      language: 'python',
+    });
+    expect(referenceSnippet('{"code":"x()"}')).toEqual({ code: 'x()', language: 'typescript' });
+    expect(referenceSnippet('{"code":"x()","language":null}')).toEqual({
+      code: 'x()',
+      language: 'typescript',
+    });
+  });
+
+  it('is a single-argument page command', () => {
+    expect(PAGE_COMMANDS['insert-snippet']).toBe('arg');
   });
 });

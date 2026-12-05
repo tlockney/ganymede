@@ -538,6 +538,46 @@ final class WorkspaceTabController {
         activePage?.page.webView
     }
 
+    /// Where Insert into notebook goes (#1186): the most recently focused page
+    /// tab whose notebook edits cells in TypeScript, the
+    /// language the reference's examples are written in — the selected tab
+    /// first, then the visit history newest first, then any such tab (which is
+    /// what a restore leaves, with its selection history already cleared). The
+    /// reference and editor tabs take no insert, and with no such notebook
+    /// there is none — Insert stays disabled.
+    func referenceInsertTarget() -> UUID? {
+        for id in [selectedID] + Array(selectionHistory.reversed()) {
+            if let tab = sessions.first(where: { $0.id == id })?.pageTab,
+               tab.page.state.takesReferenceExample {
+                return id
+            }
+        }
+        return sessions.first { $0.pageTab?.page.state.takesReferenceExample == true }?.id
+    }
+
+    /// The notebook the reference tab's Insert goes to (#1186), resolved when
+    /// it runs so it follows tabs opening, closing and focusing.
+    func referenceInsertPage() -> PageModel? {
+        guard let id = referenceInsertTarget() else { return nil }
+        return sessions.first { $0.id == id }?.pageTab?.page
+    }
+
+    /// Shows the notebook that took the reference's Insert (#1186).
+    func showReferenceInsertedPage() {
+        guard let id = referenceInsertTarget() else { return }
+        select(id)
+    }
+
+    /// The reference tab's example wiring (#1186), which `WorkspaceTabHost`
+    /// hands to `APIReferenceView`: Insert goes to the window's most recently
+    /// focused TypeScript notebook tab, and the view then shows that notebook.
+    var referenceExampleInsertion: (insertTarget: () -> PageModel?, onInserted: () -> Void) {
+        (
+            insertTarget: { [weak self] in self?.referenceInsertPage() },
+            onInserted: { [weak self] in self?.showReferenceInsertedPage() }
+        )
+    }
+
     /// Resolves the active tab's `Place` across page, editor, and terminal tabs,
     /// including machine-scoped sidebars for local background-server tabs (#954).
     func activePlace(using placeResolver: (WindowTarget) -> Place) -> Place {

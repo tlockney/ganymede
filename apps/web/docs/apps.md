@@ -256,12 +256,22 @@ Settings > Remotes.
   notebook window open, it falls back to the reference's own window. Help >
   Ganymede Website, Ganymede Documentation
   and Apps Guide open ganymede-server.com, its docs and this page in the
-  browser.
+  browser. Every example in the reference has a Copy button, which puts its
+  code on the clipboard, and an Insert into notebook button, which adds a code
+  cell below the active cell of the most recently used TypeScript notebook tab
+  in that window and switches to it. Insert is disabled while no TypeScript
+  notebook is open, in the reference's own window, and on the iPhone for now
+  (#1211).
 
   > [!NOTE]
   > **Unreleased.** Help > API Reference, Settings > Help > API Reference and
   > the reference tab are available only from a build of `main` (HEAD), not in
   > the latest release.
+
+  > [!NOTE]
+  > **Unreleased.** The Copy and Insert buttons on the reference's examples
+  > are available only from a build of `main` (HEAD), not in the latest
+  > release.
 
 ### Kernels
 
@@ -1503,7 +1513,12 @@ Terminals and text files cover the screen.
   Reference in the menu bar open the bundled cell API reference in a tab
   beside your notebooks, offline and synced with your chosen theme and
   appearance, as on the Mac: they select the scene's reference tab, or open
-  one at the reference's first page. On the iPhone, the first screen's
+  one at the reference's first page. Every example in the reference has a Copy
+  button, which puts its code on the clipboard, and an Insert into notebook
+  button, which adds a code cell below the active cell of the most recently
+  used awake TypeScript notebook tab in that scene and switches to it. Insert
+  is disabled when there is no such tab, in a second iPad window's reference
+  sheet, and on the iPhone for now (#1211). On the iPhone, the first screen's
   Help section and Settings > Help > API Reference open the reference as a
   screen from the main list: Settings closes first, the list's row pushes
   the index and Settings pushes the reference's first page, with the system
@@ -1516,6 +1531,11 @@ Terminals and text files cover the screen.
   > screens, the iPad menu bar's
   > Help > API Reference and the reference tab are available only from a
   > build of `main` (HEAD), not in the latest release.
+
+  > [!NOTE]
+  > **Unreleased.** The Copy and Insert buttons on the reference's examples
+  > are available only from a build of `main` (HEAD), not in the latest
+  > release.
 
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app

@@ -8,6 +8,8 @@ import { buildReferenceIndex } from '../../scripts/reference-docs';
 import { catalogTheme, THEME_STORAGE_KEY as APP_THEME_STORAGE_KEY } from './app-theme';
 import {
   classifyReferenceHref,
+  COPY_RESET_MS,
+  exampleActions,
   extractMarkdownHeadings,
   installReferenceTheme,
   isSafeReferenceImageSrc,
@@ -29,6 +31,9 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()!();
+  window.__ganymedeReference?.setInsertEnabled(false);
+  delete window.__ganymedeReference;
+  delete (navigator as unknown as { clipboard?: Clipboard }).clipboard;
   document.body.innerHTML = '';
   delete document.documentElement.dataset.theme;
   document.documentElement.style.colorScheme = '';
@@ -733,5 +738,230 @@ describe('mountReferenceApp navigation and filtering', () => {
     expect(root.querySelector('a.ref-toc-link.active')?.getAttribute('data-toc-hash')).toBe(
       'widget-model',
     );
+  });
+});
+
+describe('exampleActions (#1186)', () => {
+  const example = (html: string): HTMLElement => {
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    document.body.append(host);
+    return host;
+  };
+
+  const groups = (host: HTMLElement): Element[] =>
+    Array.from(host.querySelectorAll('.ref-example-actions'));
+
+  const button = (group: Element, text: string): HTMLButtonElement => {
+    const found = Array.from(group.querySelectorAll('button')).find(b => b.textContent === text);
+    if (!found) throw new Error(`no ${JSON.stringify(text)} button`);
+    return found;
+  };
+
+  it('adds Copy and Insert buttons to every code block, with its code and language', () => {
+    const host = example(
+      [
+        '<pre><code class="language-python">jupyter.display(1)',
+        '</code></pre>',
+        '<pre><code>plain()',
+        '</code></pre>',
+        '<pre><code class="language-js">log()',
+        '</code></pre>',
+      ].join('\n'),
+    );
+    const post = vi.fn();
+    exampleActions(host, post);
+
+    const actionGroups = groups(host);
+    expect(actionGroups).toHaveLength(3);
+    for (const group of actionGroups) {
+      expect(group.querySelectorAll('button')).toHaveLength(2);
+    }
+
+    button(actionGroups[0]!, 'Copy').click();
+    expect(post).toHaveBeenCalledWith({
+      action: 'copy',
+      code: 'jupyter.display(1)',
+      language: 'python',
+    });
+
+    // A fence with no language is TypeScript, the reference's own examples.
+    button(actionGroups[1]!, 'Copy').click();
+    expect(post).toHaveBeenLastCalledWith({
+      action: 'copy',
+      code: 'plain()',
+      language: 'typescript',
+    });
+
+    // The examples' short fence names travel as the names kernels report.
+    button(actionGroups[2]!, 'Copy').click();
+    expect(post).toHaveBeenLastCalledWith({
+      action: 'copy',
+      code: 'log()',
+      language: 'javascript',
+    });
+  });
+
+  it('shows Copied for a moment after an app-handled copy', () => {
+    vi.useFakeTimers();
+    try {
+      const host = example('<pre><code class="language-ts">x()\n</code></pre>');
+      exampleActions(host, vi.fn());
+      const copy = button(groups(host)[0]!, 'Copy');
+
+      copy.click();
+      expect(copy.textContent).toBe('Copied');
+      expect(copy.getAttribute('aria-label')).toBeNull();
+
+      vi.advanceTimersByTime(COPY_RESET_MS - 1);
+      expect(copy.textContent).toBe('Copied');
+      vi.advanceTimersByTime(1);
+      expect(copy.textContent).toBe('Copy');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('posts insert and stays disabled until the app enables inserting', () => {
+    const host = example('<pre><code class="language-ts">go()\n</code></pre>');
+    const post = vi.fn();
+    exampleActions(host, post);
+
+    const insert = button(groups(host)[0]!, 'Insert into notebook');
+    expect(insert.disabled).toBe(true);
+    expect(insert.title).toBe('Open a TypeScript notebook to insert');
+    insert.click();
+    expect(post).not.toHaveBeenCalled();
+
+    window.__ganymedeReference!.setInsertEnabled(true);
+    expect(insert.disabled).toBe(false);
+    expect(insert.title).toBe('');
+    insert.click();
+    expect(post).toHaveBeenCalledWith({ action: 'insert', code: 'go()', language: 'typescript' });
+  });
+
+  it('without an app offers Copy alone, writing the code to the clipboard', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+    const host = example('<pre><code class="language-ts">x()\n</code></pre>');
+    exampleActions(host);
+
+    const group = groups(host)[0]!;
+    expect(Array.from(group.querySelectorAll('button'))).toHaveLength(1);
+    const copy = button(group, 'Copy');
+    copy.click();
+    expect(writeText).toHaveBeenCalledWith('x()');
+    await expect.poll(() => copy.textContent).toBe('Copied');
+  });
+
+  it('says Copy failed when the clipboard refuses or is missing', async () => {
+    const host = example('<pre><code>x()\n</code></pre>');
+    exampleActions(host);
+    const group = groups(host)[0]!;
+    const copy = button(group, 'Copy');
+
+    // No clipboard at all, as in an insecure context.
+    copy.click();
+    expect(copy.textContent).toBe('Copy failed');
+
+    const writeText = vi.fn(async () => {
+      throw new Error('denied');
+    });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    copy.click();
+    await expect.poll(() => copy.textContent).toBe('Copy failed');
+  });
+
+  it('rendered pages get the buttons and post to the app handler', async () => {
+    const postMessage = vi.fn();
+    const g = globalThis as { webkit?: unknown };
+    g.webkit = { messageHandlers: { referenceExample: { postMessage } } };
+    try {
+      const rendered = await renderReferenceFragment(
+        document,
+        '# Page\n\n```ts\nconst x: number = 1;\n```\n',
+      );
+      const host = document.createElement('div');
+      host.append(rendered.fragment);
+      document.body.append(host);
+
+      const group = groups(host)[0]!;
+      button(group, 'Copy').click();
+      expect(postMessage).toHaveBeenCalledWith({
+        action: 'copy',
+        code: 'const x: number = 1;',
+        language: 'typescript',
+      });
+
+      window.__ganymedeReference!.setInsertEnabled(true);
+      button(group, 'Insert into notebook').click();
+      expect(postMessage).toHaveBeenLastCalledWith({
+        action: 'insert',
+        code: 'const x: number = 1;',
+        language: 'typescript',
+      });
+    } finally {
+      delete g.webkit;
+    }
+  });
+
+  it('skips an empty block, which has nothing to copy', () => {
+    const host = example('<pre><code class="language-ts">  \n</code></pre>');
+    exampleActions(host, vi.fn());
+    expect(groups(host)).toHaveLength(0);
+  });
+
+  it('a second Copy restarts the Copied wait', () => {
+    vi.useFakeTimers();
+    try {
+      const host = example('<pre><code class="language-ts">x()\n</code></pre>');
+      exampleActions(host, vi.fn());
+      const copy = button(groups(host)[0]!, 'Copy');
+
+      copy.click();
+      vi.advanceTimersByTime(COPY_RESET_MS - 100);
+      copy.click();
+      vi.advanceTimersByTime(100);
+      expect(copy.textContent).toBe('Copied');
+      vi.advanceTimersByTime(COPY_RESET_MS - 100);
+      expect(copy.textContent).toBe('Copy');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('upper-case fence names normalise too', () => {
+    const host = example('<pre><code class="language-TS">x()\n</code></pre>');
+    const post = vi.fn();
+    exampleActions(host, post);
+    button(groups(host)[0]!, 'Copy').click();
+    expect(post).toHaveBeenCalledWith({ action: 'copy', code: 'x()', language: 'typescript' });
+  });
+
+  it('forgets the Insert buttons of a page that was replaced', () => {
+    const first = example('<pre><code class="language-ts">a()\n</code></pre>');
+    exampleActions(first, vi.fn());
+    const stale = button(groups(first)[0]!, 'Insert into notebook');
+    first.remove();
+
+    const second = example('<pre><code class="language-ts">b()\n</code></pre>');
+    exampleActions(second, vi.fn());
+    window.__ganymedeReference!.setInsertEnabled(true);
+
+    // The detached button is pruned, not updated.
+    expect(stale.disabled).toBe(true);
+    expect(button(groups(second)[0]!, 'Insert into notebook').disabled).toBe(false);
+  });
+
+  it('adds nothing more on a second call', () => {
+    const host = example('<pre><code class="language-ts">x()\n</code></pre>');
+    exampleActions(host, vi.fn());
+    exampleActions(host, vi.fn());
+
+    expect(groups(host)).toHaveLength(1);
+    expect(host.querySelectorAll('.ref-example')).toHaveLength(1);
+    expect(groups(host)[0]!.querySelectorAll('button')).toHaveLength(2);
+    expect(host.querySelector('pre')?.textContent).toBe('x()\n');
   });
 });

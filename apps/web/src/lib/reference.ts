@@ -189,6 +189,158 @@ function getSanitizer(): Sanitizer {
   return cachedSanitizer;
 }
 
+/** A message the API reference's examples post to the app (#1186). */
+export interface ReferenceExampleMessage {
+  readonly action: 'copy' | 'insert';
+  readonly code: string;
+  readonly language: string;
+}
+
+export type ReferenceExamplePost = (message: ReferenceExampleMessage) => void;
+
+type MessageHandler = { postMessage(message: unknown): void };
+
+/**
+ * The app's `referenceExample` handler, which copies an example or inserts it
+ * into the app's notebook (#1186). Undefined in a plain browser.
+ */
+export function referenceExampleHandler(): ReferenceExamplePost | undefined {
+  const webkit = (globalThis as { webkit?: { messageHandlers?: Record<string, MessageHandler> } })
+    .webkit;
+  const handler = webkit?.messageHandlers?.referenceExample;
+  return handler ? message => handler.postMessage(message) : undefined;
+}
+
+interface ReferenceExampleBridge {
+  /** Whether the app has a notebook that can take an Insert (#1186). */
+  setInsertEnabled(enabled: boolean): void;
+}
+
+declare global {
+  interface Window {
+    __ganymedeReference?: ReferenceExampleBridge;
+  }
+}
+
+const INSERT_DISABLED_TITLE = 'Open a TypeScript notebook to insert';
+/** How long a Copy button reads "Copied" or "Copy failed" before "Copy". */
+export const COPY_RESET_MS = 1500;
+
+/** The `language-…` class of a rendered code block, if it has one. */
+function codeBlockLanguage(codeEl: HTMLElement): string | null {
+  return /\blanguage-([^\s]+)/.exec(codeEl.className)?.[1] ?? null;
+}
+
+/**
+ * The one language name an example posts to the app (#1186): some fences use
+ * `ts` and `js` for the TypeScript and JavaScript their code is written in.
+ */
+export function normalizeExampleLanguage(language: string): string {
+  const lower = language.toLowerCase();
+  if (lower === 'ts') return 'typescript';
+  if (lower === 'js') return 'javascript';
+  return language;
+}
+
+/** Whether the app's notebook can take an Insert; false until it says so. */
+let insertEnabled = false;
+const insertButtons = new Set<HTMLButtonElement>();
+
+function setInsertEnabled(enabled: boolean): void {
+  insertEnabled = enabled;
+  for (const button of insertButtons) {
+    // Buttons of a page that has since been replaced are gone with it.
+    if (!button.isConnected) {
+      insertButtons.delete(button);
+      continue;
+    }
+    button.disabled = !enabled;
+    if (enabled) button.removeAttribute('title');
+    else button.title = INSERT_DISABLED_TITLE;
+  }
+}
+
+/**
+ * Adds Copy and Insert into notebook buttons to every `pre > code` example
+ * (#1186). Copy posts to `post`, or the app's `referenceExample` handler; in
+ * a plain browser it writes to the clipboard and there is no Insert, which
+ * stays disabled until the app calls `window.__ganymedeReference`'s
+ * `setInsertEnabled(true)`.
+ */
+export function exampleActions(container: ParentNode & Node, post?: ReferenceExamplePost): void {
+  const doc = container.ownerDocument ?? document;
+  const win = doc.defaultView ?? window;
+  const appPost = post ?? referenceExampleHandler();
+  win.__ganymedeReference = { setInsertEnabled };
+
+  for (const codeEl of Array.from(container.querySelectorAll<HTMLElement>('pre > code'))) {
+    const pre = codeEl.parentElement;
+    if (!pre || pre.parentElement?.classList.contains('ref-example')) continue;
+
+    const code = (codeEl.textContent ?? '').replace(/\n$/, '');
+    // An empty block has nothing to copy or insert (the app refuses it).
+    if (!code.trim()) continue;
+    const language = normalizeExampleLanguage(codeBlockLanguage(codeEl) ?? 'typescript');
+
+    const wrap = doc.createElement('div');
+    wrap.className = 'ref-example';
+    pre.replaceWith(wrap);
+    wrap.append(pre);
+
+    const actions = doc.createElement('div');
+    actions.className = 'ref-example-actions';
+    actions.setAttribute('role', 'group');
+    actions.setAttribute('aria-label', 'Example actions');
+
+    const copy = doc.createElement('button');
+    copy.type = 'button';
+    copy.className = 'ref-example-button';
+    copy.textContent = 'Copy';
+    let resetTimer: number | undefined;
+    copy.addEventListener('click', () => {
+      const show = (text: string) => {
+        copy.textContent = text;
+        // A second click restarts the wait, so an earlier one can't cut it short.
+        win.clearTimeout(resetTimer);
+        resetTimer = win.setTimeout(() => {
+          copy.textContent = 'Copy';
+        }, COPY_RESET_MS);
+      };
+      if (appPost) {
+        appPost({ action: 'copy', code, language });
+        show('Copied');
+        return;
+      }
+      const clipboard: Clipboard | undefined = win.navigator?.clipboard;
+      if (typeof clipboard?.writeText !== 'function') {
+        show('Copy failed');
+        return;
+      }
+      clipboard.writeText(code).then(
+        () => show('Copied'),
+        () => show('Copy failed'),
+      );
+    });
+    actions.append(copy);
+
+    if (appPost) {
+      const insert = doc.createElement('button');
+      insert.type = 'button';
+      insert.className = 'ref-example-button';
+      insert.textContent = 'Insert into notebook';
+      insert.disabled = !insertEnabled;
+      if (!insertEnabled) insert.title = INSERT_DISABLED_TITLE;
+      insertButtons.add(insert);
+      insert.addEventListener('click', () => {
+        appPost({ action: 'insert', code, language });
+      });
+      actions.append(insert);
+    }
+
+    wrap.append(actions);
+  }
+}
+
 async function highlightCodeBlocks(container: ParentNode, doc: Document): Promise<void> {
   const languages = notebookLanguageRegistry();
   const blocks = Array.from(container.querySelectorAll<HTMLElement>('pre > code'));
@@ -197,7 +349,7 @@ async function highlightCodeBlocks(container: ParentNode, doc: Document): Promis
   const uniqueSpecs = new Set<IEditorLanguage>();
 
   for (const codeEl of blocks) {
-    const lang = /\blanguage-([^\s]+)/.exec(codeEl.className)?.[1];
+    const lang = codeBlockLanguage(codeEl);
     if (!lang) continue;
     let spec = specsByName.get(lang);
     if (spec === undefined) {
@@ -384,6 +536,7 @@ export async function renderReferenceFragment(
   const fragDoc = tpl.content.ownerDocument;
   const headings = hardenRenderedDom(tpl.content, fragDoc);
   await highlightCodeBlocks(tpl.content, fragDoc);
+  exampleActions(tpl.content);
 
   return { fragment: tpl.content, headings };
 }

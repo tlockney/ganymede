@@ -185,6 +185,72 @@ enum APIReferenceResources {
     }
 }
 
+/// What an example's Copy or Insert button posts to the app's
+/// `referenceExample` handler (#1186): `{ action, code, language }`, as
+/// `src/lib/reference.ts` sends it.
+struct APIReferenceExampleMessage: Equatable, Sendable {
+    enum Action: String, Sendable {
+        case copy
+        case insert
+    }
+
+    let action: Action
+    let code: String
+    let language: String
+
+    /// The most example code the app takes. The page posts what it shows,
+    /// and nothing on it is near this large.
+    static let maximumCodeBytes = 100 * 1024
+
+    /// The message in `body` as WebKit hands it over (dictionaries, arrays,
+    /// strings, numbers, `NSNull`); nil for anything else — a member that
+    /// isn't a string, an action the app doesn't know, empty or oversize code.
+    init?(body: Any) {
+        guard let body = body as? [String: Any],
+              let rawAction = body["action"] as? String,
+              let action = Action(rawValue: rawAction),
+              let code = body["code"] as? String,
+              let language = body["language"] as? String,
+              !code.isEmpty,
+              code.utf8.count <= Self.maximumCodeBytes
+        else { return nil }
+        self.action = action
+        self.code = code
+        self.language = language
+    }
+
+    /// The `insert-snippet` command's `arg`: `{ code, language }` as JSON, with
+    /// the code's own quotes, newlines and backslashes escaped.
+    var insertArgument: String {
+        Self.insertArgument(code: code, language: language)
+    }
+
+    static func insertArgument(code: String, language: String) -> String {
+        let object: [String: String] = ["code": code, "language": language]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8)
+        else { return "" }
+        return json
+    }
+}
+
+/// Copy for every presentation of the API reference (#1186): the example's
+/// code as plain text on the pasteboard, the same on Mac, iPad and iPhone.
+/// Its own rather than `copyToPasteboard`, because the test targets compile
+/// this file without `KernelSpecsList.swift`.
+@MainActor
+enum APIReferencePasteboard {
+    static func write(_ code: String) {
+        #if os(macOS)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(code, forType: .string)
+        #else
+        UIPasteboard.general.string = code
+        #endif
+    }
+}
+
 /// Serves bundled `web/` assets synchronously to the offline API reference
 /// `WKWebView` (#423).
 final class APIReferenceSchemeHandler: NSObject, WKURLSchemeHandler {
@@ -256,6 +322,22 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     private var terminatedURL: URL?
     var openExternally: (URL) -> Void
     var isBackgrounded: () -> Bool
+    /// The script message the page's example buttons post to (#1186).
+    static let exampleHandlerName = "referenceExample"
+    /// Whether the reference's Insert buttons work: a notebook can take a
+    /// cell. Pushed to the page after every load and on every change.
+    var insertEnabled = false {
+        didSet {
+            guard insertEnabled != oldValue else { return }
+            pushInsertEnabled()
+        }
+    }
+    /// Copy: the code goes to the pasteboard as plain text, for every
+    /// presentation of the reference (#1186). Tests replace it.
+    var onCopy: (String) -> Void = { APIReferencePasteboard.write($0) }
+    /// Insert into the notebook `configure(insertEnabled:insertTarget:onInserted:)`
+    /// names; nothing when the view has no notebook to insert into.
+    var onInsert: (String, String) -> Void = { _, _ in }
 
     init(
         root: URL,
@@ -314,11 +396,53 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         let controller = view.configuration.userContentController
         controller.removeAllUserScripts()
         controller.addUserScript(themeStore.pageScript)
+        controller.addUserScript(Self.insertEnabledScript)
     }
+
+    /// Holds the Insert-enabled value for the page (#1186). The reference
+    /// renders its examples after `didFinish` and only then assigns
+    /// `window.__ganymedeReference`, so a push at load time would otherwise be
+    /// lost and Insert would stay disabled. The getter always returns this
+    /// stub: its setter records every value and forwards it to the page's own
+    /// bridge when there is one, and the page's assignment hands each new
+    /// bridge the last value — so navigating to another page, which reassigns
+    /// the bridge, keeps the state instead of applying a stale one.
+    private static let insertEnabledScript = WKUserScript(
+        source: """
+        (() => {
+          const key = '__ganymedeReference';
+          const pending = { value: null };
+          let bridge = null;
+          const stub = {
+            setInsertEnabled(enabled) {
+              pending.value = !!enabled;
+              if (bridge && typeof bridge.setInsertEnabled === 'function') {
+                bridge.setInsertEnabled(pending.value);
+              }
+            },
+          };
+          Object.defineProperty(window, key, {
+            configurable: true,
+            get() { return stub; },
+            set(value) {
+              bridge = value;
+              if (pending.value !== null && typeof value?.setInsertEnabled === 'function') {
+                value.setInsertEnabled(pending.value);
+              }
+            },
+          });
+        })();
+        """,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+    )
 
     func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(APIReferenceSchemeHandler(root: root), forURLScheme: APIReferenceResources.scheme)
+        let controller = config.userContentController
+        controller.removeScriptMessageHandler(forName: Self.exampleHandlerName)
+        controller.add(ReferenceExampleHandler(self), name: Self.exampleHandlerName)
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -361,6 +485,67 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         terminatedURL = nil
         installPageScripts(on: view)
         view.load(URLRequest(url: url))
+    }
+
+    /// Wires the view's notebook into the page (#1186): whether Insert works,
+    /// and where an insert goes. The notebook's page gets `insert-snippet`
+    /// with the example's JSON, and the view then shows that notebook's tab.
+    func configure(
+        insertEnabled: Bool,
+        insertTarget: (() -> PageModel?)?,
+        onInserted: (() -> Void)?
+    ) {
+        self.insertEnabled = insertEnabled
+        guard let insertTarget else {
+            onInsert = { _, _ in }
+            return
+        }
+        onInsert = { code, language in
+            guard let page = insertTarget() else { return }
+            page.run("insert-snippet", arg: APIReferenceExampleMessage.insertArgument(
+                code: code,
+                language: language
+            ))
+            onInserted?()
+        }
+    }
+
+    /// The web view is going away: the configuration's content controller
+    /// keeps its handlers, so the page's must let the coordinator go.
+    func teardown() {
+        webView?.configuration.userContentController
+            .removeScriptMessageHandler(forName: Self.exampleHandlerName)
+        webView = nil
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        pushInsertEnabled()
+    }
+
+    /// Tells the page whether its examples can insert (#1186).
+    private func pushInsertEnabled() {
+        webView?.evaluateJavaScript(
+            "window.__ganymedeReference?.setInsertEnabled(\(insertEnabled ? "true" : "false"))",
+            completionHandler: nil
+        )
+    }
+
+    /// The page's example buttons (#1186). Only the page itself may send it,
+    /// and only a message `APIReferenceExampleMessage` accepts.
+    func received(referenceExample message: WKScriptMessage) {
+        handle(referenceExample: message.body, isMainFrame: message.frameInfo.isMainFrame)
+    }
+
+    /// Acts on a reference example's Copy or Insert message (#1186).
+    func handle(referenceExample body: Any, isMainFrame: Bool) {
+        guard isMainFrame, let example = APIReferenceExampleMessage(body: body) else { return }
+        switch example.action {
+        case .copy:
+            onCopy(example.code)
+        case .insert:
+            guard insertEnabled else { return }
+            onInsert(example.code, example.language)
+        }
     }
 
     func webView(
@@ -428,6 +613,21 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         terminatedURL = nil
         installPageScripts(on: targetView)
         targetView.load(URLRequest(url: target))
+    }
+}
+
+/// The page's `referenceExample` handler (#1186); weak, since the content
+/// controller keeps its handlers.
+@MainActor
+private final class ReferenceExampleHandler: NSObject, WKScriptMessageHandler {
+    weak var coordinator: APIReferenceWebCoordinator?
+
+    init(_ coordinator: APIReferenceWebCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        coordinator?.received(referenceExample: message)
     }
 }
 
@@ -511,6 +711,9 @@ private struct APIReferenceWebView: NSViewRepresentable {
     let root: URL
     let url: URL
     let token: Int
+    let insertEnabled: Bool
+    let insertTarget: (() -> PageModel?)?
+    let onInserted: (() -> Void)?
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -518,12 +721,26 @@ private struct APIReferenceWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let view = context.coordinator.makeWebView()
+        context.coordinator.configure(
+            insertEnabled: insertEnabled,
+            insertTarget: insertTarget,
+            onInserted: onInserted
+        )
         context.coordinator.load(url, token: token, in: view)
         return view
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
+        context.coordinator.configure(
+            insertEnabled: insertEnabled,
+            insertTarget: insertTarget,
+            onInserted: onInserted
+        )
         context.coordinator.load(url, token: token, in: view)
+    }
+
+    static func dismantleNSView(_ view: WKWebView, coordinator: APIReferenceWebCoordinator) {
+        coordinator.teardown()
     }
 }
 #else
@@ -531,6 +748,9 @@ private struct APIReferenceWebView: UIViewRepresentable {
     let root: URL
     let url: URL
     let token: Int
+    let insertEnabled: Bool
+    let insertTarget: (() -> PageModel?)?
+    let onInserted: (() -> Void)?
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -538,12 +758,26 @@ private struct APIReferenceWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let view = context.coordinator.makeWebView()
+        context.coordinator.configure(
+            insertEnabled: insertEnabled,
+            insertTarget: insertTarget,
+            onInserted: onInserted
+        )
         context.coordinator.load(url, token: token, in: view)
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.configure(
+            insertEnabled: insertEnabled,
+            insertTarget: insertTarget,
+            onInserted: onInserted
+        )
         context.coordinator.load(url, token: token, in: view)
+    }
+
+    static func dismantleUIView(_ view: WKWebView, coordinator: APIReferenceWebCoordinator) {
+        coordinator.teardown()
     }
 }
 #endif
@@ -555,11 +789,28 @@ struct APIReferenceView: View {
     /// A pick's request token (#1160): a new value navigates even to the page
     /// the view already shows.
     var token: Int = 0
+    /// Where Insert into notebook goes (#1186): the page that takes the
+    /// example's cell, or nil when no open notebook can. The Mac's reference
+    /// window, the iPhone's reference screens and a secondary iOS scene's
+    /// sheet have none, and Insert stays disabled there (#1211).
+    var insertTarget: (() -> PageModel?)? = nil
+    /// Shows the notebook that took the insert, once the command is queued.
+    var onInserted: (() -> Void)? = nil
 
     var body: some View {
+        // Resolving the target here is what makes Insert follow the window's
+        // tabs: opening, closing and focusing one re-evaluates this view.
+        let insertEnabled = insertTarget.map { $0() != nil } ?? false
         Group {
             if let root, APIReferenceResources.isAvailable(in: root) {
-                APIReferenceWebView(root: root, url: url, token: token)
+                APIReferenceWebView(
+                    root: root,
+                    url: url,
+                    token: token,
+                    insertEnabled: insertEnabled,
+                    insertTarget: insertTarget,
+                    onInserted: onInserted
+                )
             } else {
                 ContentUnavailableView(
                     "API Reference Unavailable",

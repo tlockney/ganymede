@@ -1271,5 +1271,215 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertEqual(editorRerouted.target, .machineFolder(machine: bgID, path: "/proj"))
         XCTAssertEqual(editorRerouted.serverFolder, "proj")
     }
+
+    // MARK: - Insert into notebook (#1186)
+
+    /// Insert goes to the window's most recently focused notebook tab — the
+    /// reference and editor tabs take none — and only a notebook that edits
+    /// cells; with none open there is no target.
+    func testReferenceInsertTargetPicksTheMostRecentlyFocusedNotebookTab() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let alphaTarget = WindowTarget.file(root.appendingPathComponent("Alpha.ipynb"))
+        let controller = WorkspaceTabController(target: alphaTarget, root: root)
+        let alpha = controller.sessions[0].id
+        var alphaState = readyPageState
+        alphaState.path = "Users/tester/Notebooks/Alpha.ipynb"
+        alphaState.kernelLanguage = "typescript"
+        controller.sessions[0].pageTab?.page.update(alphaState)
+
+        let beta = controller.addPageTab(
+            target: .file(root.appendingPathComponent("Beta.ipynb")),
+            place: .thisDevice,
+            machineName: nil
+        )
+        var betaState = readyPageState
+        betaState.path = "Users/tester/Notebooks/Beta.ipynb"
+        betaState.kernelLanguage = "typescript"
+        controller.sessions.first { $0.id == beta }?.pageTab?.page.update(betaState)
+
+        // The reference tab is not a target: the notebook it was opened from is.
+        let reference = controller.openReference(page: "api/tabs", sidebarRoot: root)
+        XCTAssertEqual(controller.selectedID, reference)
+        XCTAssertEqual(controller.referenceInsertTarget(), beta)
+
+        // Focus moves back to alpha, so alpha takes the insert; visiting the
+        // reference again leaves alpha the most recent notebook.
+        controller.select(alpha)
+        XCTAssertEqual(controller.referenceInsertTarget(), alpha)
+        controller.select(reference)
+        XCTAssertEqual(controller.referenceInsertTarget(), alpha)
+        controller.select(beta)
+        XCTAssertEqual(controller.referenceInsertTarget(), beta)
+
+        // An editor tab takes none either.
+        _ = controller.addEditorTab(
+            request: EditorRequest(path: root.appendingPathComponent("notes.md").path, machine: nil),
+            machineName: nil,
+            sidebarRoot: root
+        )
+        XCTAssertEqual(controller.referenceInsertTarget(), beta)
+    }
+
+    func testReferenceInsertTargetIsNilWithoutANotebookThatEditsCells() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        // A folder tab has no notebook.
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        XCTAssertNil(controller.referenceInsertTarget())
+
+        _ = controller.openReference(page: "api/tabs", sidebarRoot: root)
+        XCTAssertNil(controller.referenceInsertTarget(), "the reference tab takes no insert")
+
+        // A notebook whose page can't edit cells takes no insert: read-only,
+        // and the journal view.
+        let notebook = controller.addPageTab(
+            target: .file(root.appendingPathComponent("Alpha.ipynb")),
+            place: .thisDevice,
+            machineName: nil
+        )
+        var readOnly = readyPageState
+        readOnly.path = "Users/tester/Notebooks/Alpha.ipynb"
+        readOnly.kernelLanguage = "typescript"
+        readOnly.readOnly = true
+        controller.sessions.first { $0.id == notebook }?.pageTab?.page.update(readOnly)
+        XCTAssertNil(controller.referenceInsertTarget())
+
+        var journal = readyPageState
+        journal.path = "Users/tester/Notebooks/Alpha.ipynb"
+        journal.kernelLanguage = "typescript"
+        journal.journal = true
+        controller.sessions.first { $0.id == notebook }?.pageTab?.page.update(journal)
+        XCTAssertNil(controller.referenceInsertTarget())
+
+        // An editor tab takes none.
+        _ = controller.addEditorTab(
+            request: EditorRequest(path: root.appendingPathComponent("notes.md").path, machine: nil),
+            machineName: nil,
+            sidebarRoot: root
+        )
+        XCTAssertNil(controller.referenceInsertTarget())
+    }
+
+    /// The language rule ignores case and surrounding whitespace, and accepts
+    /// the `ts` alias, but not JavaScript or an empty language (#1186).
+    func testTakesReferenceExampleNormalizesTheKernelLanguage() {
+        var state = readyPageState
+        state.path = "Users/tester/Notebooks/Typed.ipynb"
+        for language in ["typescript", "TypeScript", " ts ", "TS"] {
+            state.kernelLanguage = language
+            XCTAssertTrue(state.takesReferenceExample, "\(language) should take an example")
+        }
+        for language in ["javascript", "python", "", "  "] {
+            state.kernelLanguage = language
+            XCTAssertFalse(state.takesReferenceExample, "\(language) should not take an example")
+        }
+    }
+
+    /// Only a notebook whose kernel runs the language the examples are written
+    /// in takes the insert, whatever tab focus did (#1186).
+    func testReferenceInsertTargetSkipsANotebookInAnotherLanguage() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+
+        let typed = controller.addPageTab(
+            target: .file(root.appendingPathComponent("Typed.ipynb")),
+            place: .thisDevice,
+            machineName: nil
+        )
+        var typedState = readyPageState
+        typedState.path = "Users/tester/Notebooks/Typed.ipynb"
+        typedState.kernelLanguage = "typescript"
+        controller.sessions.first { $0.id == typed }?.pageTab?.page.update(typedState)
+
+        // Most recently focused, but Python: it takes no TypeScript example.
+        let python = controller.addPageTab(
+            target: .file(root.appendingPathComponent("Python.ipynb")),
+            place: .thisDevice,
+            machineName: nil
+        )
+        var pythonState = readyPageState
+        pythonState.path = "Users/tester/Notebooks/Python.ipynb"
+        pythonState.kernelLanguage = "python"
+        controller.sessions.first { $0.id == python }?.pageTab?.page.update(pythonState)
+
+        let reference = controller.openReference(page: "api/tabs", sidebarRoot: root)
+        XCTAssertEqual(controller.referenceInsertTarget(), typed)
+
+        // A page that hasn't said its language yet is skipped too.
+        pythonState.kernelLanguage = nil
+        controller.sessions.first { $0.id == python }?.pageTab?.page.update(pythonState)
+        XCTAssertEqual(controller.referenceInsertTarget(), typed)
+
+        // JavaScript notebooks are skipped too: the examples are TypeScript.
+        controller.select(python)
+        pythonState.kernelLanguage = "javascript"
+        controller.sessions.first { $0.id == python }?.pageTab?.page.update(pythonState)
+        XCTAssertEqual(controller.referenceInsertTarget(), typed)
+
+        // With no such notebook the reference has no target.
+        pythonState.kernelLanguage = "python"
+        controller.sessions.first { $0.id == python }?.pageTab?.page.update(pythonState)
+        controller.closeTab(typed)
+        XCTAssertNil(controller.referenceInsertTarget(), "only Python is open")
+        controller.closeTab(python)
+        XCTAssertNil(controller.referenceInsertTarget())
+        XCTAssertNotNil(controller.sessions.first { $0.id == reference })
+    }
+
+    /// A restored window clears its visit history, so the selected reference
+    /// tab still finds the notebook beside it (#1186).
+    func testReferenceInsertTargetFindsANotebookAfterRestore() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let alpha = root.appendingPathComponent("Alpha.ipynb")
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        controller.restore(
+            from: RestorableTabSet(tabs: [
+                .page(target: .file(alpha), sidebarRoot: root.path),
+                .reference(page: "api/tabs", anchor: nil, sidebarRoot: root.path),
+            ], selectedIndex: 1),
+            placeResolver: { $0.place },
+            machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil },
+            fallbackRoot: root
+        )
+        let notebook = controller.sessions[0].id
+        XCTAssertNotEqual(controller.selectedID, notebook)
+        XCTAssertNil(controller.referenceInsertTarget(), "the page hasn't said its language yet")
+
+        var state = readyPageState
+        state.path = "Users/tester/Notebooks/Alpha.ipynb"
+        state.kernelLanguage = "typescript"
+        controller.sessions[0].pageTab?.page.update(state)
+        XCTAssertEqual(controller.referenceInsertTarget(), notebook)
+    }
+
+    /// The handlers resolve the notebook's page when they run, so they follow
+    /// tabs closing, and showing it selects that notebook (#1186).
+    func testReferenceInsertHandlersResolveAndShowTheTargetNotebook() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let notebook = controller.addPageTab(
+            target: .file(root.appendingPathComponent("Alpha.ipynb")),
+            place: .thisDevice,
+            machineName: nil
+        )
+        var state = readyPageState
+        state.path = "Users/tester/Notebooks/Alpha.ipynb"
+        state.kernelLanguage = "typescript"
+        let page = controller.sessions.first { $0.id == notebook }?.pageTab?.page
+        page?.update(state)
+
+        let reference = controller.openReference(page: "api/tabs", sidebarRoot: root)
+        let insertion = controller.referenceExampleInsertion
+        XCTAssertTrue(insertion.insertTarget() === page)
+
+        insertion.onInserted()
+        XCTAssertEqual(controller.selectedID, notebook)
+
+        controller.select(reference)
+        controller.closeTab(notebook)
+        XCTAssertNil(insertion.insertTarget())
+        insertion.onInserted()
+        XCTAssertEqual(controller.selectedID, reference, "nothing to show leaves the reference selected")
+    }
 }
 #endif

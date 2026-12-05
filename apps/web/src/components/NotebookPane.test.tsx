@@ -5729,3 +5729,45 @@ describe('standard Jupyter server without jupyter-collaboration (#706)', () => {
     }
   });
 });
+
+describe('NotebookPane insert-snippet (#1186)', () => {
+  it('adds a code cell below the active one with the snippet, in command mode', async () => {
+    const view = setup();
+    await waitFor(() => expect(view.latest()?.path).toBe('moons/Io.ipynb'));
+    const notebook = fakes.notebooks[0] as unknown as {
+      activeCellIndex: number;
+      activeCell?: unknown;
+      mode?: string;
+      notebookConfig?: { defaultCell: string };
+    };
+    notebook.activeCellIndex = 0;
+    notebook.notebookConfig = { defaultCell: 'code' };
+    Object.defineProperty(notebook, 'activeCell', {
+      configurable: true,
+      get: () => (notebook as unknown as { widgets: unknown[] }).widgets[notebook.activeCellIndex],
+    });
+
+    expect(view.latest()!.insert('code', 'jupyter.display(1)')).toBe(true);
+
+    const model = modelOf();
+    expect(model.cells.length).toBe(2);
+    expect(model.cells.get(1)!.type).toBe('code');
+    expect(model.cells.get(1)!.sharedModel.getSource()).toBe('jupyter.display(1)');
+    expect(notebook.activeCellIndex).toBe(1);
+    expect(notebook.mode).toBe('command');
+    // Inserting an example never runs it.
+    expect(fakes.execute).not.toHaveBeenCalled();
+  });
+
+  it('refuses a snippet while the journal shows', async () => {
+    const content = structuredClone(NOTEBOOK);
+    content.cells[0]!.metadata = {
+      ganymede: { agent: { by: 'claude-code', mode: 'executed', at: '2026-11-20T10:00:00Z' } },
+    };
+    const view = setup(vi.fn(async () => ({ path: 'moons/Io.ipynb', content })));
+    await waitFor(() => expect(view.latest()?.journal).toBe(true));
+    const before = modelOf().cells.length;
+    expect(view.latest()!.insert('code', 'x()')).toBe(false);
+    expect(modelOf().cells.length).toBe(before);
+  });
+});

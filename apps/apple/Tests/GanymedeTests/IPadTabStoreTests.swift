@@ -907,4 +907,119 @@ final class IPadTabStoreTests: XCTestCase {
         )
         XCTAssertTrue(timedOut.message.contains("didn’t answer in time"))
     }
+
+    // MARK: - Insert into notebook (#1186)
+
+    /// Insert goes to the most recently focused notebook tab; the reference
+    /// and editor tabs take none, and with no notebook there is no target.
+    func testReferenceInsertTargetPicksTheMostRecentlyFocusedNotebookTab() {
+        let store = makeStore()
+        let alpha = store.openNotebook(path: "Ganymede/alpha.ipynb", place: .thisDevice)
+        store.session(id: alpha)?.pageTab?.page.update(makeState(path: "Ganymede/alpha.ipynb"))
+        let beta = store.openNotebook(path: "Ganymede/beta.ipynb", place: .thisDevice)
+        store.session(id: beta)?.pageTab?.page.update(makeState(path: "Ganymede/beta.ipynb"))
+
+        // The scene's reference tab is not a target: the notebook it was
+        // opened from is.
+        let reference = store.openReference(page: "api/cells")
+        XCTAssertEqual(store.selectedID, reference)
+        XCTAssertEqual(store.referenceInsertTarget(), beta)
+
+        // Focus moves back to alpha, so alpha takes the insert.
+        store.select(alpha)
+        XCTAssertEqual(store.referenceInsertTarget(), alpha)
+        store.select(beta)
+        XCTAssertEqual(store.referenceInsertTarget(), beta)
+
+        // An editor tab takes none either, and a page tab without a notebook
+        // (a folder or console) is skipped.
+        _ = store.openEditor(request: EditorRequest(path: "notes.md", machine: nil))
+        XCTAssertNil(store.activePageTab)
+        XCTAssertEqual(store.referenceInsertTarget(), beta)
+
+        let console = store.openConsole(folder: "Ganymede", place: .thisDevice)
+        store.session(id: console)?.pageTab?.page.update(makeState(path: nil))
+        XCTAssertEqual(store.referenceInsertTarget(), beta)
+    }
+
+    func testReferenceInsertTargetIsNilWithNoNotebook() {
+        let store = makeStore()
+        // The initial blank start tab has no notebook.
+        XCTAssertNil(store.referenceInsertTarget())
+
+        _ = store.openReference(page: "api/cells")
+        XCTAssertNil(store.referenceInsertTarget(), "the reference tab takes no insert")
+
+        _ = store.openEditor(request: EditorRequest(path: "notes.md", machine: nil))
+        XCTAssertNil(store.referenceInsertTarget(), "no notebook is open")
+
+        // A notebook whose page says it can't edit cells takes no insert.
+        let notebook = store.openNotebook(path: "Ganymede/alpha.ipynb", place: .thisDevice)
+        var readOnly = makeState(path: "Ganymede/alpha.ipynb")
+        readOnly.readOnly = true
+        store.session(id: notebook)?.pageTab?.page.update(readOnly)
+        XCTAssertNil(store.referenceInsertTarget())
+
+        // Nor one in the journal view.
+        var journal = makeState(path: "Ganymede/alpha.ipynb")
+        journal.journal = true
+        store.session(id: notebook)?.pageTab?.page.update(journal)
+        XCTAssertNil(store.referenceInsertTarget())
+    }
+
+    /// Only a notebook whose kernel runs the language the examples are written
+    /// in takes the insert (#1186).
+    func testReferenceInsertTargetSkipsANotebookInAnotherLanguage() {
+        let store = makeStore()
+        let typed = store.openNotebook(path: "Ganymede/typed.ipynb", place: .thisDevice)
+        store.session(id: typed)?.pageTab?.page.update(makeState(path: "Ganymede/typed.ipynb"))
+        let python = store.openNotebook(path: "Ganymede/python.ipynb", place: .thisDevice)
+        store.session(id: python)?.pageTab?.page.update(
+            makeState(path: "Ganymede/python.ipynb", language: "python")
+        )
+
+        let reference = store.openReference(page: "api/cells")
+        XCTAssertEqual(store.selectedID, reference)
+        XCTAssertEqual(store.referenceInsertTarget(), typed)
+
+        store.session(id: python)?.pageTab?.page.update(
+            makeState(path: "Ganymede/python.ipynb", language: nil)
+        )
+        XCTAssertEqual(store.referenceInsertTarget(), typed, "a page without a language is skipped")
+
+        store.session(id: python)?.pageTab?.page.update(
+            makeState(path: "Ganymede/python.ipynb", language: "JavaScript")
+        )
+        XCTAssertEqual(
+            store.referenceInsertTarget(), typed,
+            "JavaScript is skipped: the examples are TypeScript"
+        )
+
+        store.closeTab(typed)
+        XCTAssertNil(store.referenceInsertTarget(), "only Python is open")
+        store.closeTab(python)
+        XCTAssertNil(store.referenceInsertTarget())
+    }
+
+    /// The handlers resolve the notebook's page when they run, and showing it
+    /// selects that notebook (#1186).
+    func testReferenceInsertHandlersResolveAndShowTheTargetNotebook() {
+        let store = makeStore()
+        let notebook = store.openNotebook(path: "Ganymede/alpha.ipynb", place: .thisDevice)
+        store.session(id: notebook)?.pageTab?.page.update(makeState(path: "Ganymede/alpha.ipynb"))
+        let page = store.session(id: notebook)?.pageTab?.page
+
+        let reference = store.openReference(page: "api/cells")
+        let insertion = store.referenceExampleInsertion
+        XCTAssertTrue(insertion.insertTarget() === page)
+
+        insertion.onInserted()
+        XCTAssertEqual(store.selectedID, notebook)
+
+        store.select(reference)
+        store.closeTab(notebook)
+        XCTAssertNil(insertion.insertTarget())
+        insertion.onInserted()
+        XCTAssertEqual(store.selectedID, reference)
+    }
 }

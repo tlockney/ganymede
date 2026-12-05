@@ -270,7 +270,12 @@ export type NotebookController = {
   restartAndRunCells?(signal?: AbortSignal): Promise<RunCellsResult>;
   /** Clear every cell's outputs and execution counts: an edit, saved as one. */
   clearOutputs(): void;
-  insert(type: 'code' | 'markdown'): void;
+  /**
+   * Insert a cell below the active one. With `source`, the new cell is a code
+   * cell holding it, the notebook is in command mode on it, and it isn't run;
+   * false in a journal, while away, or when the notebook can't take it (#1186).
+   */
+  insert(type: 'code' | 'markdown', source?: string): boolean;
   /** The active cell's type. */
   cellType: CellType;
   /**
@@ -2710,11 +2715,14 @@ export function NotebookPane({
           code.sharedModel.transact(() => code.clearExecution(), false);
         }
       },
-      insert: type => {
-        if (journal || away()) return;
+      insert: (type, source) => {
+        if (journal || away()) return false;
         NotebookActions.insertBelow(notebook);
+        const cell = notebook.widgets[notebook.activeCellIndex ?? -1];
+        if (source !== undefined && cell) cell.model.sharedModel.setSource(source);
         if (type !== 'code') NotebookActions.changeCellType(notebook, type);
-        notebook.mode = 'edit';
+        notebook.mode = source === undefined ? 'edit' : 'command';
+        return true;
       },
       interrupt: report('interrupt the kernel', async () => {
         await session.session?.kernel?.interrupt();

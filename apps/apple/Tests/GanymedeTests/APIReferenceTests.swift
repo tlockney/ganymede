@@ -9,6 +9,51 @@ import XCTest
 final class APIReferenceTests: XCTestCase {
     private var root: URL!
 
+    /// The hops between the tab hosts, the reference view and its web view's
+    /// coordinator (#1186). Each is one line that could go without any
+    /// behaviour test failing, and Insert would silently stay disabled, so
+    /// the sources are checked for them.
+    func testReferenceExampleWiringReachesTheCoordinator() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+        func source(_ path: String) throws -> String {
+            try String(contentsOf: sourcesDir.appendingPathComponent(path), encoding: .utf8)
+        }
+
+        let macHost = try source("Tabs/WorkspaceTabHost.swift")
+        XCTAssertTrue(macHost.contains("let insertion = controller.referenceExampleInsertion"))
+        XCTAssertTrue(macHost.contains("insertTarget: insertion.insertTarget"))
+        XCTAssertTrue(macHost.contains("onInserted: insertion.onInserted"))
+
+        let iPadHost = try source("Touch/IPadTabHost.swift")
+        XCTAssertTrue(iPadHost.contains("insertTarget: tabStore.referenceExampleInsertion.insertTarget"))
+        XCTAssertTrue(iPadHost.contains("onInserted: tabStore.referenceExampleInsertion.onInserted"))
+
+        let reference = try source("APIReference.swift")
+        XCTAssertTrue(
+            reference.contains("let insertEnabled = insertTarget.map { $0() != nil } ?? false"),
+            "APIReferenceView must enable Insert from its target"
+        )
+        let configure = """
+        context.coordinator.configure(
+                    insertEnabled: insertEnabled,
+                    insertTarget: insertTarget,
+                    onInserted: onInserted
+                )
+        """
+        // make and update, on each of macOS and iOS.
+        XCTAssertEqual(reference.components(separatedBy: configure).count - 1, 4)
+        XCTAssertTrue(reference.contains(
+            "static func dismantleNSView(_ view: WKWebView, coordinator: APIReferenceWebCoordinator) {\n        coordinator.teardown()"
+        ))
+        XCTAssertTrue(reference.contains(
+            "static func dismantleUIView(_ view: WKWebView, coordinator: APIReferenceWebCoordinator) {\n        coordinator.teardown()"
+        ))
+    }
+
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ganymede-api-ref-\(UUID().uuidString)", isDirectory: true)
@@ -825,6 +870,330 @@ final class APIReferenceTests: XCTestCase {
             "a notebook screen alone is hosting the page"
         )
     }
+
+    // MARK: - Example Copy and Insert messages (#1186)
+
+    func testExampleMessagesParseCopyAndInsert() throws {
+        let copy = try XCTUnwrap(APIReferenceExampleMessage(body: [
+            "action": "copy", "code": "1 + 1", "language": "typescript",
+        ]))
+        XCTAssertEqual(copy.action, .copy)
+        XCTAssertEqual(copy.code, "1 + 1")
+        XCTAssertEqual(copy.language, "typescript")
+
+        let insert = try XCTUnwrap(APIReferenceExampleMessage(body: [
+            "action": "insert",
+            "code": "const view = new CellView()\nview.render()",
+            "language": "typescript",
+        ]))
+        XCTAssertEqual(insert.action, .insert)
+        XCTAssertEqual(insert.code, "const view = new CellView()\nview.render()")
+        XCTAssertEqual(insert.language, "typescript")
+
+        // The argument is the JSON the page's `insert-snippet` parses, with the
+        // code's own quotes, newlines and backslashes escaped.
+        let tricky = try XCTUnwrap(APIReferenceExampleMessage(body: [
+            "action": "insert", "code": "print(\"a\\b\")\n", "language": "python",
+        ]))
+        let data = try XCTUnwrap(tricky.insertArgument.data(using: .utf8))
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
+        XCTAssertEqual(parsed["code"], "print(\"a\\b\")\n")
+        XCTAssertEqual(parsed["language"], "python")
+    }
+
+    func testExampleMessagesRejectWrongTypesUnknownActionsAndOversizeCode() {
+        let rejected: [Any] = [
+            // An action the app doesn't know, and one that isn't a string.
+            ["action": "delete", "code": "x", "language": "typescript"],
+            ["action": 1, "code": "x", "language": "typescript"],
+            // Anything that isn't a string, or is missing.
+            ["action": "copy", "code": 42, "language": "typescript"],
+            ["action": "insert", "code": ["x"], "language": "typescript"],
+            ["action": "copy", "code": "x", "language": true],
+            ["action": "copy", "code": "x"],
+            ["action": "copy", "language": "typescript"],
+            ["code": "x", "language": "typescript"],
+            // Nothing to copy or insert.
+            ["action": "copy", "code": "", "language": "typescript"],
+            // Not a message at all.
+            "copy",
+            [["action": "copy"]],
+            NSNull(),
+        ]
+        for body in rejected {
+            XCTAssertNil(APIReferenceExampleMessage(body: body), "\(body)")
+        }
+
+        // The limit is bytes of code: exactly 100 KB passes, one more doesn't,
+        // and four-byte characters count four.
+        let limit = APIReferenceExampleMessage.maximumCodeBytes
+        XCTAssertNotNil(APIReferenceExampleMessage(body: [
+            "action": "copy",
+            "code": String(repeating: "a", count: limit),
+            "language": "typescript",
+        ]))
+        XCTAssertNil(APIReferenceExampleMessage(body: [
+            "action": "copy",
+            "code": String(repeating: "a", count: limit + 1),
+            "language": "typescript",
+        ]))
+        XCTAssertNil(APIReferenceExampleMessage(body: [
+            "action": "copy",
+            "code": String(repeating: "🙂", count: limit / 4 + 1),
+            "language": "typescript",
+        ]))
+    }
+
+    /// Insert runs `insert-snippet` with the example's JSON on the page the
+    /// view names, then tells the view to show that notebook (#1186).
+    @MainActor
+    func testConfiguredInsertRunsInsertSnippetOnTheTargetsPage() throws {
+        let page = PageModel()
+        var inserted = 0
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        coordinator.configure(
+            insertEnabled: true,
+            insertTarget: { page },
+            onInserted: { inserted += 1 }
+        )
+
+        coordinator.onInsert("x = 1", "python")
+
+        XCTAssertEqual(inserted, 1)
+        XCTAssertEqual(
+            page.pendingCommands.last,
+            PageCommand.script(
+                "insert-snippet",
+                arg: APIReferenceExampleMessage.insertArgument(code: "x = 1", language: "python")
+            )
+        )
+
+        // With no notebook to insert into there is no command, whatever the
+        // page posts.
+        let lonely = APIReferenceWebCoordinator(root: root)
+        var lonelyInserts = 0
+        lonely.configure(
+            insertEnabled: false,
+            insertTarget: nil,
+            onInserted: { lonelyInserts += 1 }
+        )
+        lonely.onInsert("x = 1", "python")
+        XCTAssertFalse(lonely.insertEnabled)
+        XCTAssertEqual(lonelyInserts, 0)
+    }
+
+    // MARK: - Reference example wiring (#1186)
+
+    /// A copy message puts the example's code on the pasteboard, as every
+    /// presentation of the reference does (#1186).
+    #if os(macOS)
+    @MainActor
+    func testReceivedCopyWritesThePasteboard() {
+        let pasteboard = NSPasteboard.general
+        let saved = pasteboard.string(forType: .string)
+        defer {
+            pasteboard.clearContents()
+            if let saved { pasteboard.setString(saved, forType: .string) }
+        }
+        pasteboard.clearContents()
+
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        coordinator.handle(
+            referenceExample: ["action": "copy", "code": "const view = new CellView()", "language": "typescript"],
+            isMainFrame: true
+        )
+
+        XCTAssertEqual(pasteboard.string(forType: .string), "const view = new CellView()")
+    }
+    #endif
+
+    /// Insert runs only when the app says a notebook can take it, and only
+    /// for the reference page itself — a message from a subframe is ignored.
+    @MainActor
+    func testReceivedInsertRequiresAnEnabledInsertAndAMainFrame() {
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        var inserted: [(String, String)] = []
+        coordinator.onInsert = { inserted.append(($0, $1)) }
+        let body: [String: Any] = ["action": "insert", "code": "inserted()", "language": "typescript"]
+
+        coordinator.handle(referenceExample: body, isMainFrame: true)
+        XCTAssertTrue(inserted.isEmpty, "Insert must do nothing while it is disabled")
+
+        coordinator.insertEnabled = true
+        coordinator.handle(referenceExample: body, isMainFrame: false)
+        XCTAssertTrue(inserted.isEmpty, "a message from a subframe must be ignored")
+
+        coordinator.handle(referenceExample: body, isMainFrame: true)
+        XCTAssertEqual(inserted.count, 1)
+        XCTAssertEqual(inserted.first?.0, "inserted()")
+        XCTAssertEqual(inserted.first?.1, "typescript")
+    }
+
+    #if os(macOS)
+    /// The page reassigns `window.__ganymedeReference` on every render and
+    /// in-page navigation. A later value must reach the new bridge rather than
+    /// the stale one the app recorded before a bridge existed (#1186).
+    @MainActor
+    func testInsertEnabledStateSurvivesThePagesBridgeBeingReplaced() async throws {
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        let webView = try await loadStubPage(coordinator)
+
+        // False while no bridge exists: the stub records it.
+        _ = try await webView.evaluateJavaScript("window.__ganymedeReference.setInsertEnabled(false)")
+        _ = try await webView.evaluateJavaScript(
+            "window.__testBridge = { calls: [], setInsertEnabled(v) { this.calls.push(v) } };"
+                + "window.__ganymedeReference = window.__testBridge"
+        )
+        // True reaches the page's bridge directly and is recorded too.
+        _ = try await webView.evaluateJavaScript("window.__ganymedeReference.setInsertEnabled(true)")
+        let firstBridge = try await webView.evaluateJavaScript(
+            "JSON.stringify(window.__testBridge.calls)"
+        ) as? String
+        XCTAssertEqual(firstBridge, "[false,true]")
+
+        // Clicking to another reference page reassigns the bridge; it gets the
+        // current state, not the false from before the first bridge existed.
+        _ = try await webView.evaluateJavaScript(
+            "window.__testBridge = { calls: [], setInsertEnabled(v) { this.calls.push(v) } };"
+                + "window.__ganymedeReference = window.__testBridge"
+        )
+        let secondBridge = try await webView.evaluateJavaScript(
+            "JSON.stringify(window.__testBridge.calls)"
+        ) as? String
+        XCTAssertEqual(secondBridge, "[true]", "a new bridge must receive the current Insert state")
+    }
+
+    /// `insertEnabled` changes push to the page, `didFinish` pushes again, and
+    /// `teardown()` removes the page's message handler (#1186).
+    @MainActor
+    func testInsertEnabledPushesAndTeardownRemovesTheHandler() async throws {
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        let webView = try await loadStubPage(coordinator)
+        let attached = try await handlerType(in: webView)
+        XCTAssertEqual(attached, "object")
+
+        _ = try await webView.evaluateJavaScript(
+            "window.__testBridge = { pushes: [], setInsertEnabled(v) { this.pushes.push(v) } };"
+                + "window.__ganymedeReference = window.__testBridge"
+        )
+        // The bridge took the value the page's `didFinish` pushed.
+        let initial = try await pushes(in: webView)
+        XCTAssertEqual(initial, "[false]")
+
+        coordinator.insertEnabled = true
+        try await waitForPushes("[false,true]", in: webView)
+
+        coordinator.insertEnabled = false
+        try await waitForPushes("[false,true,false]", in: webView)
+
+        // A page load's `didFinish` pushes the state again.
+        coordinator.webView(webView, didFinish: nil)
+        try await waitForPushes("[false,true,false,false]", in: webView)
+
+        coordinator.teardown()
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if try await handlerType(in: webView) == "undefined" { break }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        let removed = try await handlerType(in: webView)
+        XCTAssertEqual(removed, "undefined")
+    }
+
+    /// The whole native hop: the page's `postMessage` reaches the registered
+    /// script handler, then the coordinator's Copy and Insert paths (#1186).
+    @MainActor
+    func testPageMessagesReachCopyAndInsertThroughTheWebView() async throws {
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        var copied: [String] = []
+        var inserted: [(String, String)] = []
+        coordinator.onCopy = { copied.append($0) }
+        coordinator.onInsert = { inserted.append(($0, $1)) }
+        let webView = try await loadStubPage(coordinator)
+
+        // The script ends in a value: WebKit's async `evaluateJavaScript`
+        // fails (InvalidTransition) on a script whose result is undefined.
+        func post(_ action: String) async throws {
+            let result = try await webView.evaluateJavaScript(
+                "window.webkit.messageHandlers.referenceExample.postMessage("
+                    + "{action:'\(action)',code:'x()',language:'typescript'}); 'posted'"
+            )
+            XCTAssertEqual(result as? String, "posted")
+        }
+        func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline, !condition() {
+                try await Task.sleep(nanoseconds: 30_000_000)
+            }
+        }
+
+        try await post("copy")
+        try await waitUntil { !copied.isEmpty }
+        XCTAssertEqual(copied, ["x()"])
+
+        // Insert is ignored while disabled; the Copy after it proves the
+        // earlier message was already delivered.
+        coordinator.insertEnabled = false
+        try await post("insert")
+        try await post("copy")
+        try await waitUntil { copied.count == 2 }
+        XCTAssertEqual(copied.count, 2)
+        XCTAssertTrue(inserted.isEmpty, "Insert must not run while disabled")
+
+        coordinator.insertEnabled = true
+        try await post("insert")
+        try await waitUntil { !inserted.isEmpty }
+        XCTAssertEqual(inserted.count, 1)
+        XCTAssertEqual(inserted.first?.0, "x()")
+        XCTAssertEqual(inserted.first?.1, "typescript")
+    }
+
+    private enum StubPageError: Error {
+        case didNotLoad
+    }
+
+    @MainActor
+    private func loadStubPage(_ coordinator: APIReferenceWebCoordinator) async throws -> WKWebView {
+        let webView = coordinator.makeWebView()
+        webView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        coordinator.load(APIReferenceResources.pageURL, in: webView)
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if let title = try? await webView.evaluateJavaScript("document.title") as? String,
+               title == "Ref" {
+                // Let `didFinish` push its state before a test assigns a bridge.
+                try await Task.sleep(nanoseconds: 250_000_000)
+                return webView
+            }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        XCTFail("the stub reference page did not load")
+        throw StubPageError.didNotLoad
+    }
+
+    @MainActor
+    private func handlerType(in webView: WKWebView) async throws -> String {
+        let script = "typeof (window.webkit && window.webkit.messageHandlers"
+            + " && window.webkit.messageHandlers.referenceExample)"
+        return try await webView.evaluateJavaScript(script) as? String ?? "missing"
+    }
+
+    @MainActor
+    private func pushes(in webView: WKWebView) async throws -> String {
+        try await webView.evaluateJavaScript("JSON.stringify(window.__testBridge.pushes)") as? String ?? "missing"
+    }
+
+    @MainActor
+    private func waitForPushes(_ expected: String, in webView: WKWebView) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if try await pushes(in: webView) == expected { break }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        let actual = try await pushes(in: webView)
+        XCTAssertEqual(actual, expected)
+    }
+    #endif
 
     // MARK: - Theme sync bridge
 
