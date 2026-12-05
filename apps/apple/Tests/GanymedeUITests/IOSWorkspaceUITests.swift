@@ -179,7 +179,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
     func testKernelBusyInterruptAndSettingsRemotesCRUD() throws {
         try writeNotebook(
             relativePath: "busy.ipynb",
-            cells: [codeCell("await new Promise(r => setTimeout(r, 60000));\nconsole.log('ios-done');")]
+            cells: [codeCell("await new Promise(r => setTimeout(r, 300000));\nconsole.log('ios-done');")]
         )
 
         XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
@@ -190,7 +190,11 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         let run = element("run-button")
         let interrupt = element("interrupt-button")
         run.tap()
-        waitForEnabled(interrupt, timeout: 20)
+        // While the in-app kernel runs the cell, one accessibility lookup on
+        // the CI simulators can take over 10 s, so 20 s left room for only
+        // two checks (#1190, #1230). The cell runs 300 s, longer than both
+        // waits, so only Interrupt can stop it in time.
+        waitForEnabled(interrupt, timeout: 45)
         interrupt.tap()
         waitForDisappearOrDisabledInterrupt(interrupt)
 
@@ -338,10 +342,13 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         }
     }
 
-    private func waitForDisappearOrDisabledInterrupt(_ interrupt: XCUIElement) {
-        waitUntil(timeout: 15) {
-            !interrupt.exists || !interrupt.isEnabled || !interrupt.isHittable
+    private func waitForDisappearOrDisabledInterrupt(
+        _ interrupt: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let stopped = waitUntil(timeout: 30) {
+            !interrupt.exists || !interrupt.isEnabled
         }
+        XCTAssertTrue(stopped, "Interrupt didn't stop the cell", file: file, line: line)
     }
 }
 
