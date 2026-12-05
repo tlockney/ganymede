@@ -2169,3 +2169,288 @@ describe('useVariables', () => {
     });
   });
 });
+
+// A refresh that lands while a page step loads must not lose the step (#1233).
+describe('useVariables page step during a refresh', () => {
+  type Held = { start: number; release: () => void };
+
+  // `plan` says, per `variables` request in order, whether to hold it until released.
+  // Requests past the end of the plan answer at once.
+  // `nested` puts `big` under an expanded `parent`; its fetch is not part of `plan`/`starts`.
+  const setup = (nested = false) => {
+    const plan: Array<'hold' | 'pass'> = [];
+    const starts: number[] = [];
+    const held: Held[] = [];
+    const body = (start: number) => ({
+      content: {
+        success: true,
+        body: {
+          variables: [
+            { name: String(start), value: `"p${start}"`, type: 'string', variablesReference: 0 },
+          ],
+          total: 200,
+        },
+      },
+    });
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        const ok = (b: unknown) => ({
+          done: Promise.resolve({ content: { success: true, body: b } }),
+        });
+        const bigVar = {
+          name: 'big',
+          value: 'Array(200)',
+          type: 'Array',
+          variablesReference: 9,
+          indexedVariables: 200,
+        };
+        if (content.command === 'debugInfo') {
+          return ok({ supportsVariablePaging: true, supportsPureEvaluate: true });
+        }
+        if (content.command === 'evaluate') return ok({ ...bigVar, result: bigVar.value });
+        if (content.command === 'inspectVariables') {
+          return ok({
+            variables: nested
+              ? [{ name: 'parent', value: 'Object', type: 'Object', variablesReference: 7 }]
+              : [bigVar],
+          });
+        }
+        if (content.arguments?.variablesReference === 7) return ok({ variables: [bigVar] });
+        const start = Number(content.arguments?.start ?? 0);
+        starts.push(start);
+        if (plan.shift() !== 'hold') return { done: Promise.resolve(body(start)) };
+        return {
+          done: new Promise(resolve => held.push({ start, release: () => resolve(body(start)) })),
+        };
+      },
+    );
+    const kernel = {
+      requestDebug,
+      info: Promise.resolve({ debugger: true }),
+    } as unknown as DebugKernel;
+    return { plan, starts, held, kernel };
+  };
+
+  const open = async (kernel: DebugKernel, nested = false) => {
+    const hook = renderHook(({ status }) => useVariables(kernel, status, true), {
+      initialProps: { status: 'idle' },
+    });
+    await waitFor(() => expect(hook.result.current.state.kind).toBe('ready'));
+    const ready = () => {
+      if (hook.result.current.state.kind !== 'ready') throw new Error('expected ready');
+      return hook.result.current.state;
+    };
+    const big = () => (nested ? ready().variables[0]!.children![0]! : ready().variables[0]!);
+    if (nested) {
+      await act(async () => {
+        await hook.result.current.toggle(ready().variables[0]!);
+      });
+    }
+    await act(async () => {
+      await hook.result.current.toggle(big());
+    });
+    const refresh = () => {
+      hook.rerender({ status: 'busy' });
+      hook.rerender({ status: 'idle' });
+    };
+    return { ...hook, big, ready, refresh };
+  };
+
+  it('fetches the requested page when a refresh starts while the page loads', async () => {
+    const { plan, starts, held, kernel } = setup();
+    const { result, big, refresh } = await open(kernel);
+    starts.length = 0;
+
+    plan.push('hold');
+    let step!: Promise<void>;
+    act(() => {
+      step = result.current.setPage(big(), 50);
+    });
+    expect(held).toHaveLength(1);
+    refresh();
+    await waitFor(() => expect(big().page?.start).toBe(50));
+    // The refresh asked for start 50, not the old start 0.
+    expect(starts).toEqual([50, 50]);
+
+    held[0]!.release();
+    await act(async () => {
+      await step;
+    });
+    expect(big().children?.[0]?.name).toBe('50');
+    expect(big().page?.start).toBe(50);
+  });
+
+  it('keeps a page step that commits before a refresh fetch of the old page', async () => {
+    const { plan, starts, held, kernel } = setup();
+    const { result, big, refresh } = await open(kernel);
+    starts.length = 0;
+
+    plan.push('hold');
+    refresh();
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(held[0]!.start).toBe(0);
+
+    await act(async () => {
+      await result.current.setPage(big(), 50);
+    });
+    expect(big().page?.start).toBe(50);
+
+    held[0]!.release();
+    await waitFor(() => expect(starts).toEqual([0, 50, 50]));
+    await waitFor(() => expect(big().page?.start).toBe(50));
+    expect(big().children?.[0]?.name).toBe('50');
+  });
+
+  it('keeps a page step whose reply arrives after the refresh committed', async () => {
+    const { plan, starts, held, kernel } = setup();
+    const { result, big, refresh } = await open(kernel);
+    starts.length = 0;
+
+    plan.push('hold', 'hold');
+    refresh();
+    await waitFor(() => expect(held).toHaveLength(1));
+    let step!: Promise<void>;
+    act(() => {
+      step = result.current.setPage(big(), 50);
+    });
+    expect(held).toHaveLength(2);
+
+    // The refresh commits page 0, then asks for page 50 again.
+    held[0]!.release();
+    await waitFor(() => expect(big().page?.start).toBe(50));
+    expect(starts).toEqual([0, 50, 50]);
+
+    // The first page reply is stale and changes nothing.
+    held[1]!.release();
+    await act(async () => {
+      await step;
+    });
+    expect(big().children?.[0]?.name).toBe('50');
+    expect(big().page?.start).toBe(50);
+    expect(starts).toEqual([0, 50, 50]);
+  });
+
+  it('issues no extra page fetch for a refresh with no page request in flight', async () => {
+    const { starts, kernel, ...rest } = setup();
+    const { result, big, refresh } = await open(kernel);
+    await act(async () => {
+      await result.current.setPage(big(), 50);
+    });
+    starts.length = 0;
+
+    refresh();
+    await waitFor(() => expect(starts).toEqual([50]));
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 300));
+    });
+    expect(starts).toEqual([50]);
+    expect(big().page?.start).toBe(50);
+    expect(rest.held).toHaveLength(0);
+  });
+
+  const settle = () =>
+    act(async () => {
+      await new Promise(r => setTimeout(r, 50));
+    });
+
+  it('keeps a page step on the eval result tree when a refresh commits first', async () => {
+    const { plan, starts, held, kernel } = setup();
+    const { result, ready, refresh } = await open(kernel);
+    await act(async () => {
+      await result.current.evaluate('arr');
+    });
+    const evalNode = () => {
+      const e = ready().evalState;
+      if (e?.kind !== 'result') throw new Error('expected eval result');
+      return e.node;
+    };
+    await act(async () => {
+      await result.current.toggle(evalNode());
+    });
+    expect(evalNode().page?.start).toBe(0);
+    starts.length = 0;
+
+    plan.push('hold');
+    let step!: Promise<void>;
+    act(() => {
+      step = result.current.setPage(evalNode(), 50);
+    });
+    expect(held).toHaveLength(1);
+    refresh();
+    await waitFor(() => expect(starts.length).toBeGreaterThanOrEqual(2));
+    await settle();
+
+    held[0]!.release();
+    await act(async () => {
+      await step;
+    });
+    await waitFor(() => expect(evalNode().page?.start).toBe(50));
+    expect(evalNode().children?.[0]?.name).toBe('50');
+  });
+
+  it('keeps a page step on a pinned tree whose refresh fetched the old page', async () => {
+    const { plan, held, kernel } = setup();
+    const { result, ready, refresh } = await open(kernel);
+    await act(async () => {
+      await result.current.pinExpression('arr');
+    });
+    const pinNode = () => ready().pinned![0]!.node!;
+    await act(async () => {
+      await result.current.toggle(pinNode());
+    });
+    expect(pinNode().page?.start).toBe(0);
+
+    // The refresh re-fetches `big` (passes), then the pinned tree (held).
+    plan.push('pass', 'hold');
+    refresh();
+    await waitFor(() => expect(held).toHaveLength(1));
+    await act(async () => {
+      await result.current.setPage(pinNode(), 50);
+    });
+    expect(pinNode().page?.start).toBe(50);
+
+    held[0]!.release();
+    await waitFor(() => expect(pinNode().page?.start).toBe(50));
+    await settle();
+    expect(pinNode().page?.start).toBe(50);
+    expect(pinNode().children?.[0]?.name).toBe('50');
+  });
+
+  it('keeps a page size change that lands during the refresh fetch', async () => {
+    const { plan, held, kernel } = setup();
+    const { result, big, refresh } = await open(kernel);
+
+    plan.push('hold');
+    refresh();
+    await waitFor(() => expect(held).toHaveLength(1));
+    await act(async () => {
+      await result.current.setPage(big(), 0, 25);
+    });
+    expect(big().page?.pageSize).toBe(25);
+
+    held[0]!.release();
+    await waitFor(() => expect(big().page?.pageSize).toBe(25));
+    await settle();
+    expect(big().page?.pageSize).toBe(25);
+    expect(big().page?.start).toBe(0);
+  });
+
+  it('re-requests the page of a paged child under an expanded parent', async () => {
+    const { plan, held, kernel } = setup(true);
+    const { result, big, refresh } = await open(kernel, true);
+
+    plan.push('hold');
+    refresh();
+    await waitFor(() => expect(held).toHaveLength(1));
+    await act(async () => {
+      await result.current.setPage(big(), 50);
+    });
+    expect(big().page?.start).toBe(50);
+
+    held[0]!.release();
+    await waitFor(() => expect(big().page?.start).toBe(50));
+    await settle();
+    expect(big().page?.start).toBe(50);
+    expect(big().children?.[0]?.name).toBe('50');
+  });
+});

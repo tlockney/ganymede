@@ -456,6 +456,9 @@ export function useVariables(
       setState(s =>
         s.kind === 'ready' ? updateVariableTree(s, node.path, n => ({ ...n, loading: true })) : s,
       );
+      // Record the page asked for now, so a refresh that lands while it loads
+      // fetches this page, not the old one (#1233).
+      pagesRef.current.set(pk, { start, pageSize });
       try {
         const { children, page } = await fetchNodePage(kernel, node, start, pageSize, queryOpts);
         if (isStale()) return;
@@ -548,7 +551,10 @@ export function useVariables(
               queryOpts,
             );
             if (mine !== generation.current) return;
-            pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
+            // A page request made during the fetch keeps its entry.
+            if (pagesRef.current.get(pk) === stored) {
+              pagesRef.current.set(pk, { start: page.start, pageSize: page.pageSize });
+            }
             if (queryOpts) nextFilteredPaths.set(pk, node.path);
             else nextFilteredPaths.delete(pk);
             node.children = children;
@@ -700,13 +706,33 @@ export function useVariables(
         evalState: evalStateRef.current,
         pinned: mergedPinned,
       });
+
+      // A page the user asked for during this refresh may differ from the page
+      // just committed (#1233). Ask for it again, once per refresh.
+      const rerequestPages = (list: VariableNode[]) => {
+        for (const node of list) {
+          const wanted = pagesRef.current.get(key(node.path));
+          if (
+            wanted &&
+            node.page &&
+            (wanted.start !== node.page.start || wanted.pageSize !== node.page.pageSize)
+          ) {
+            void loadNodePage(node, wanted.start, wanted.pageSize);
+          }
+          if (node.children) rerequestPages(node.children);
+        }
+      };
+      rerequestPages(nodes);
+      for (const pin of mergedPinned) if (pin.node) rerequestPages([pin.node]);
+      // load() doesn't re-fetch the eval result, but the commit drops its pending page load.
+      if (evalStateRef.current?.kind === 'result') rerequestPages([evalStateRef.current.node]);
     } catch (e) {
       if (mine === generation.current) {
         committedSnapRef.current++;
         setState({ kind: 'error', message: messageOf(e) });
       }
     }
-  }, [kernel, cancelCollectionFilterTimer]);
+  }, [kernel, cancelCollectionFilterTimer, loadNodePage]);
 
   // On showing, on a new kernel, and when a run ends (the kernel goes idle).
   useEffect(() => {

@@ -68,66 +68,28 @@ async function runInLastCell(page: Page, code: string) {
   await waitForIdle(page);
 }
 
-/**
- * Does `act` until `done` holds. A variables refresh that lands while a page
- * loads drops that page (#1233), so a pager click or page-size change can be
- * lost. Each retry waits for the pager to settle first, so a slow page isn't
- * stepped twice, and a retry is recorded on the test so #1233 stays visible.
- */
-async function retryLostPage(
-  pager: Locator,
-  label: string,
-  act: () => Promise<void>,
-  done: () => Promise<boolean>,
-  check: () => Promise<void>,
-) {
-  let tries = 0;
-  await expect(async () => {
-    // The pager's controls are disabled while a page loads; one is enabled after.
-    await expect(pager.locator('select:enabled, button:enabled').first()).toBeVisible();
-    if (!(await done())) {
-      tries++;
-      await act();
-    }
-    await check();
-  }).toPass({ timeout: 30_000 });
-  if (tries > 1) {
-    test.info().annotations.push({
-      type: 'lost-page-step',
-      description: `${label} took ${tries} tries (#1233)`,
-    });
-  }
+/** The pager's controls are disabled while a page loads; one is enabled after. */
+async function pagerSettled(pager: Locator) {
+  await expect(pager.locator('select:enabled, button:enabled').first()).toBeVisible();
 }
 
-/** Clicks a pager button until the index reads `index` (see retryLostPage). */
+/** Clicks a pager button once and waits for the index to read `index`. */
 async function step(pager: Locator, button: string, index: string) {
   const current = pager.locator('.variable-pager-index');
   const target = pager.getByRole('button', { name: button });
-  await retryLostPage(
-    pager,
-    button,
-    async () => {
-      await expect(target).toBeEnabled();
-      await target.click();
-    },
-    async () => (await current.textContent()) === index,
-    () => expect(current).toHaveText(index, { timeout: 5_000 }),
-  );
+  await pagerSettled(pager);
+  await expect(target).toBeEnabled();
+  await target.click();
+  await expect(current).toHaveText(index);
 }
 
-/** Picks a page size until the range shows it (see retryLostPage). */
+/** Picks a page size once and waits for the range to show it. */
 async function pageSize(pager: Locator, select: Locator, size: string, range: string) {
   const label = pager.locator('.variable-pager-range');
-  await retryLostPage(
-    pager,
-    `${size} per page`,
-    async () => {
-      await expect(select).toBeEnabled();
-      await select.selectOption(size);
-    },
-    async () => ((await label.textContent()) ?? '').includes(range),
-    () => expect(label).toContainText(range, { timeout: 5_000 }),
-  );
+  await pagerSettled(pager);
+  await expect(select).toBeEnabled();
+  await select.selectOption(size);
+  await expect(label).toContainText(range);
 }
 
 test('hides top-level functions until ƒ is on, in every tab', async ({ page }) => {
