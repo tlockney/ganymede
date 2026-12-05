@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import SwiftUI
+import WebKit
 #if canImport(AppKit)
 import AppKit
 #elseif canImport(UIKit)
@@ -37,6 +38,9 @@ enum UITestHarness {
         let windowSize: CGSize?
         let keepState: Bool
         let includeExamples: Bool
+        /// Keys for the app's commands, as the page's `app-command-keys`
+        /// message would have set them (#1169): command id to Lumino keystroke.
+        let userMenuKeys: [String: String]
         let suiteName: String
 
         var configDirectory: URL {
@@ -97,6 +101,9 @@ enum UITestHarness {
             windowSize: value(after: "--uitest-window-size").flatMap(parseSize),
             keepState: arguments.contains("--uitest-keep-state"),
             includeExamples: arguments.contains("--uitest-examples"),
+            // `--uitest-menu-keys '{"toggle-zen":"Accel Alt Y"}'`: the keys the
+            // person would have set in Settings › Shortcuts.
+            userMenuKeys: UserMenuKeys.decode(value(after: "--uitest-menu-keys").map { Data($0.utf8) }),
             suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"
         )
     }
@@ -338,6 +345,11 @@ enum UITestHarness {
             defaults.set(true, forKey: "examplesAdded")
         }
         defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        // Keys for the app's commands (#1169), in the isolated defaults the
+        // `UserMenuKeyStore` reads under `-UITesting`, never the real ones.
+        if !config.userMenuKeys.isEmpty {
+            defaults.set(UserMenuKeys.encode(config.userMenuKeys), forKey: UserMenuKeyStore.defaultsKey)
+        }
         // Do not write ApplePersistenceIgnoreState or NSQuitAlwaysKeepsWindows to
         // the persistent app domain: UI tests share the app bundle ID on developer
         // Macs, so persisting them would alter window restoration for normal
@@ -429,6 +441,56 @@ final class FileSecretStore: SecretStore, @unchecked Sendable {
         let data = try JSONEncoder().encode(map)
         try data.write(to: fileURL, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    }
+}
+#endif
+
+#if DEBUG
+extension UITestHarness {
+    /// The page's own storage key for its shortcut overrides
+    /// (`KEY` in `src/lib/shortcuts.ts`).
+    static let pageShortcutsStorageKey = "ganymede-ui:shortcuts"
+
+    /// A document-start script that writes the seeded menu keys (command id
+    /// to Lumino keystroke) into the page's shortcut overrides, as
+    /// `app:<id>` rows holding one single-keystroke binding (`[["Accel Alt Y"]]`,
+    /// the shape `load()` reads), merged over what is there. The page's
+    /// first sync tells the app its overrides and resets the keys it has
+    /// none for, so the seed must live in the page's storage (#1169). `nil`
+    /// for no keys.
+    static func menuKeysScriptSource(_ keys: [String: String]) -> String? {
+        guard !keys.isEmpty else { return nil }
+        var seeded: [String: [[String]]] = [:]
+        for (id, keystroke) in keys {
+            seeded["app:" + id] = [[keystroke]]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(seeded), let literal = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let storageKey = pageShortcutsStorageKey
+        return """
+        (function () {
+          try {
+            var seeded = \(literal);
+            var current = {};
+            try {
+              var raw = JSON.parse(localStorage.getItem("\(storageKey)") || "{}");
+              if (raw && typeof raw === "object" && !Array.isArray(raw)) { current = raw; }
+            } catch (e) {}
+            Object.keys(seeded).forEach(function (id) { current[id] = seeded[id]; });
+            localStorage.setItem("\(storageKey)", JSON.stringify(current));
+          } catch (e) {}
+        })();
+        """
+    }
+
+    /// The seed as a user script, under `-UITesting` with `--uitest-menu-keys`.
+    @MainActor
+    static func menuKeysPageScript() -> WKUserScript? {
+        guard let keys = active?.userMenuKeys, let source = menuKeysScriptSource(keys) else { return nil }
+        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 }
 #endif

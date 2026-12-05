@@ -21,6 +21,11 @@ export default defineConfig({
   // One React, as in vite.config.ts.
   resolve: {
     dedupe: ['react', 'react-dom'],
+    // The PWA plugin's virtual module isn't in this run; main.test.tsx boots
+    // main.tsx, which imports it, and gets this stub (#1169).
+    alias: {
+      'virtual:pwa-register': new URL('./src/test/pwa-register.ts', import.meta.url).pathname,
+    },
   },
   test: {
     environment: 'jsdom',

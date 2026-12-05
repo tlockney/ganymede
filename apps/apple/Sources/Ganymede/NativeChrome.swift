@@ -1336,7 +1336,7 @@ struct NewCommands: View {
                 }
             }
         }
-        .keyboardShortcut("n")
+        .keyboardShortcut(AppMenuShortcut.newNotebook)
         // A DuckDB prompt for this folder (#679), as a tab of its own with
         // a new engine (#729): the notebook in the front tab stays open.
         Button("New DuckDB Console") {
@@ -1356,12 +1356,12 @@ struct NewCommands: View {
         Button("New Tab") {
             WorkspaceTabs.open(target: newTarget, alone: false) { openWindow(id: $0) }
         }
-        .keyboardShortcut("t")
+        .userMenuKey("menu:new-tab", fixed: IPadMenuShortcut.newTab)
         Button("New Window") {
             // A window of its own, not a tab of the front one (#247).
             WorkspaceTabs.open(target: newTarget, alone: true) { openWindow(id: $0) }
         }
-        .keyboardShortcut("n", modifiers: [.command, .option])
+        .userMenuKey("menu:new-window", fixed: AppMenuShortcut.newWindow)
     }
 }
 
@@ -1389,7 +1389,7 @@ struct CloseCommand: View {
         Button("Close") {
             WorkspaceTabs.close(NSApp.keyWindow)
         }
-        .keyboardShortcut("w")
+        .userMenuKey("menu:close-tab", fixed: IPadMenuShortcut.closeTab)
     }
 }
 
@@ -1407,7 +1407,7 @@ struct SaveCommand: View {
                 Task { await document?.save() }
             }
         }
-        .keyboardShortcut("s")
+        .keyboardShortcut(AppMenuShortcut.save)
         .disabled(editor == nil && (document?.file == nil || page?.state.readOnly == true))
     }
 }
@@ -1500,7 +1500,7 @@ struct CommandPaletteCommand: View {
 
     var body: some View {
         Button("Command Palette…") { page?.run("command-palette") }
-            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .keyboardShortcut(AppMenuShortcut.commandPalette)
             .disabled(page == nil)
     }
 }
@@ -1594,7 +1594,7 @@ struct KernelMenu: View {
             Divider()
         }
         Button("Interrupt") { page?.run("interrupt") }
-            .keyboardShortcut(".")
+            .keyboardShortcut(AppMenuShortcut.interrupt)
             .disabled(page?.state.isBusy != true)
         Button("Restart") { page?.run("restart") }
             .disabled(page?.state.hasKernel != true)

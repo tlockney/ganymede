@@ -180,6 +180,9 @@ final class IPadMenuCommandsTests: XCTestCase {
             inspectorShown: false, inspectorAvailable: true, zen: false, toolbarShown: true)
         let ids = IPadMenuCommands.sentItems(app: app, menu: state()).map(\.id)
         XCTAssertEqual(Array(ids.prefix(4)), ["toggle-sidebar", "toggle-inspector", "toggle-zen", "toggle-toolbar"])
-        XCTAssertEqual(Array(ids.dropFirst(4)), IPadMenuCommands.items(state()).map(\.id))
+        let menu = IPadMenuCommands.items(state()).map(\.id)
+        XCTAssertEqual(Array(ids.dropFirst(4).prefix(menu.count)), menu)
+        // Then the fixed keys that only the conflict check reads (#1169).
+        XCTAssertEqual(Array(ids.dropFirst(4 + menu.count)), FixedMenuKeys.iPad.map(\.id))
     }
 }

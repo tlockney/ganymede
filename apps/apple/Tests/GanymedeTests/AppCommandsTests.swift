@@ -138,7 +138,36 @@ final class AppCommandsTests: XCTestCase {
             XCTAssertEqual(row["group"] as? String, item.group)
             XCTAssertEqual(row["keys"] as? String, item.keys)
             XCTAssertEqual(row["enabled"] as? Bool, item.enabled)
+            XCTAssertEqual(row["keystroke"] as? String, item.keystroke)
+            XCTAssertEqual(row["rebindable"] as? Bool, item.rebindable)
         }
+    }
+
+    func testKeysNameTheFixedKeyAndWhetherSettingsCanChangeIt() {
+        let items = AppCommandList.items(
+            sidebarShown: true, sidebarAvailable: true, inspectorShown: true,
+            inspectorAvailable: true, zen: false, toolbarShown: true)
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        // The system's sidebar item owns its key.
+        XCTAssertEqual(byID["toggle-sidebar"]?.keystroke, "Accel Ctrl S")
+        XCTAssertEqual(byID["toggle-sidebar"]?.rebindable, false)
+        XCTAssertEqual(byID["toggle-inspector"]?.keystroke, "Accel Alt 0")
+        XCTAssertEqual(byID["toggle-inspector"]?.rebindable, true)
+        XCTAssertEqual(byID["toggle-zen"]?.keystroke, "Accel Ctrl Z")
+        XCTAssertEqual(byID["toggle-toolbar"]?.keystroke, "Accel Alt T")
+    }
+
+    func testTheEffectiveKeyIsTheUsersElseTheFixedOne() {
+        let user = ["toggle-zen": "Accel Shift K", "toggle-toolbar": ""]
+        let items = AppCommandList.items(
+            sidebarShown: true, sidebarAvailable: true, inspectorShown: true,
+            inspectorAvailable: true, zen: false, toolbarShown: true, userKeys: user)
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        XCTAssertEqual(byID["toggle-zen"]?.keys, "⇧⌘K")
+        // Reset's key stays the fixed one.
+        XCTAssertEqual(byID["toggle-zen"]?.keystroke, "Accel Ctrl Z")
+        XCTAssertEqual(byID["toggle-toolbar"]?.keys, "")
+        XCTAssertEqual(byID["toggle-inspector"]?.keys, "⌥⌘0")
     }
 
     func testEmptyJSONIsAnEmptyArgument() {

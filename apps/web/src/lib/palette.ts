@@ -297,13 +297,16 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
           ),
         ]),
     // The app's menus' own commands (#1166), which replace those above.
-    ...(context.appCommands ?? []).map(c => ({
-      id: `app:${c.id}`,
-      label: c.label,
-      group: c.group,
-      keys: c.keys,
-      disabled: !c.enabled,
-    })),
+    ...(context.appCommands ?? [])
+      // `key:` rows only name a fixed menu key for the conflict check (#1169).
+      .filter(c => !c.id.startsWith('key:'))
+      .map(c => ({
+        id: `app:${c.id}`,
+        label: c.label,
+        group: c.group,
+        keys: c.keys,
+        disabled: !c.enabled,
+      })),
     app('show-shortcuts', 'Keyboard Shortcuts', 'Help'),
     // The Mac lists its own Settings… among `appCommands` (#1167), in its
     // place; the iPad and iPhone, which send none, keep the page's.

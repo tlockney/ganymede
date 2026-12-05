@@ -13,6 +13,7 @@ import {
   keysFor,
   matches,
   problemWith,
+  registerAppCommands,
   resetKeys,
   setKeys,
   subscribe,
@@ -43,6 +44,20 @@ describe('shortcuts', () => {
     } finally {
       stop();
       resetKeys();
+    }
+  });
+
+  it('reads an app command key from page storage in the shape the Apple harness seeds (#1169)', async () => {
+    // The same literal as `UITestHarnessTests.testMenuKeysScriptSource`: the
+    // app's UI-test seed writes this into storage before the page loads.
+    localStorage.setItem('ganymede-ui:shortcuts', '{"app:toggle-zen":[["Accel Alt Y"]]}');
+    try {
+      vi.resetModules();
+      const fresh = await import('./shortcuts');
+      expect(fresh.customizations()).toEqual({ 'app:toggle-zen': [['Accel Alt Y']] });
+    } finally {
+      localStorage.removeItem('ganymede-ui:shortcuts');
+      vi.resetModules();
     }
   });
 
@@ -398,5 +413,163 @@ describe('keys for the palette’s commands (#1169)', () => {
     expect(firesInTextField({ ...none, altKey: true }, false)).toBe(true);
     expect(firesInTextField({ ...none, ctrlKey: true }, false)).toBe(true);
     expect(firesInTextField({ ...none, metaKey: true }, false)).toBe(true);
+  });
+});
+
+describe('the app’s own commands (#1169)', () => {
+  const app = (id: string, label: string, keystroke: string, rebindable = true) => ({
+    id,
+    label,
+    group: 'View',
+    keys: '',
+    enabled: true,
+    keystroke,
+    rebindable,
+  });
+  let post: ReturnType<typeof vi.fn>;
+  const inApp = () => {
+    post = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage: post } } });
+  };
+
+  afterEach(() => {
+    registerAppCommands([]);
+    resetKeys();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it('refuses a key the app’s fixed menu keys have, rebindable or not', () => {
+    registerAppCommands([
+      app('menu:open', 'Open…', 'Accel O'),
+      app('key:new-notebook', 'New Notebook', 'Accel N', false),
+      app('key:copy', 'Copy', 'Accel C', false),
+    ]);
+    // A fixed key the app lists only for this check.
+    expect(problemWith('app:menu:open', ['Accel N'])).toMatch(/is already New Notebook\.$/);
+    expect(problemWith('palette:run-all', ['Accel C'])).toMatch(/is already Copy\.$/);
+    expect(problemWith('palette:run-all', ['Accel N'])).toMatch(/is already New Notebook\.$/);
+    // Its own key is no clash with itself.
+    expect(problemWith('app:menu:open', ['Accel O'])).toBeUndefined();
+  });
+
+  it('refuses the Mac system’s menu keys the app lists for the check (⌘Q, ⌘M, …)', async () => {
+    // On a Mac, where ⌘ is Accel: elsewhere Ctrl+M is the notebook's own key.
+    const { Platform } = await import('@lumino/domutils');
+    const wasMac = Platform.IS_MAC;
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    Reflect.set(Platform, 'IS_MAC', true);
+    vi.resetModules();
+    const fresh = await import('./shortcuts');
+    const { problemWith, registerAppCommands } = fresh;
+    try {
+      registerAppCommands([
+        app('toggle-zen', 'Enter or Exit Zen Mode', 'Accel Ctrl Z'),
+        app('toggle-toolbar', 'Show or Hide Toolbar', 'Accel Alt T'),
+        app('key:quit', 'Quit', 'Accel Q', false),
+        app('key:minimize', 'Minimize', 'Accel M', false),
+        app('key:enter-full-screen', 'Enter Full Screen', 'Accel Ctrl F', false),
+        app('key:command-palette', 'Command Palette…', 'Accel Shift P', false),
+      ]);
+      expect(problemWith('app:toggle-zen', ['Accel M'])).toMatch(/is already Minimize\.$/);
+      expect(problemWith('app:toggle-toolbar', ['Accel Q'])).toMatch(/is already Quit\.$/);
+      expect(problemWith('app:toggle-zen', ['Accel Ctrl F'])).toMatch(
+        /is already Enter Full Screen\.$/,
+      );
+      // The page's palette rebound, the menu's fixed ⇧⌘P is still taken.
+      fresh.setKeys('command-palette', [['Accel Alt P']]);
+      expect(problemWith('app:toggle-zen', ['Accel Shift P'])).toMatch(
+        /is already Command Palette…\.$/,
+      );
+      // Without the rows the keys are free, which is what the app's list fixes.
+      registerAppCommands([app('toggle-zen', 'Enter or Exit Zen Mode', 'Accel Ctrl Z')]);
+      expect(problemWith('app:toggle-zen', ['Accel M'])).toBeUndefined();
+      expect(problemWith('app:toggle-zen', ['Accel Q'])).toBeUndefined();
+    } finally {
+      // This module's own listeners must not outlive the test.
+      registerAppCommands([]);
+      fresh.resetKeys();
+      Reflect.set(Platform, 'IS_MAC', wasMac);
+    }
+  });
+
+  it('refuses a second keystroke, a function key, and Shift with a symbol or digit', () => {
+    registerAppCommands([app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z')]);
+    expect(problemWith('app:toggle-zen', ['Ctrl K', 'Ctrl L'])).toBe(
+      'A menu key is a single keystroke.',
+    );
+    expect(problemWith('app:toggle-zen', ['Ctrl F5'])).toMatch(/can't be a menu key/);
+    // AppKit matches the character, so ⇧= would be "+": not what was recorded.
+    expect(problemWith('app:toggle-zen', ['Accel Shift ='])).toMatch(
+      /the menu matches the character Shift types/,
+    );
+    expect(problemWith('app:toggle-zen', ['Accel Shift 9'])).toMatch(/Shift types/);
+    // A letter and a named key keep Shift.
+    expect(problemWith('app:toggle-zen', ['Accel Shift K'])).toBeUndefined();
+    expect(problemWith('app:toggle-zen', ['Accel Shift Tab'])).toBeUndefined();
+    // The page's own rows keep theirs.
+    expect(problemWith('palette:run-all', ['Accel Shift ='])).toBeUndefined();
+  });
+
+  it('takes the code font’s ⌘+ as ⌘=, which AppKit fires it for', () => {
+    registerAppCommands([app('menu:code-font-bigger', 'Bigger Code Font', 'Accel =')]);
+    expect(problemWith('palette:run-all', ['Accel ='])).toMatch(/is already Bigger Code Font\./);
+  });
+
+  it('sends the keys another page of the origin changed (a storage event)', () => {
+    inApp();
+    registerAppCommands([app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z')]);
+    expect(post).toHaveBeenLastCalledWith({ id: 'app-command-keys', keys: { 'toggle-zen': null } });
+    localStorage.setItem(
+      'ganymede-ui:shortcuts',
+      JSON.stringify({ 'app:toggle-zen': [['Ctrl K']] }),
+    );
+    window.dispatchEvent(new StorageEvent('storage', { key: 'ganymede-ui:shortcuts' }));
+    expect(post).toHaveBeenLastCalledWith({
+      id: 'app-command-keys',
+      keys: { 'toggle-zen': 'Ctrl K' },
+    });
+  });
+
+  // Last: a re-imported module keeps its `storage` listener on the window.
+  it('keeps an app row’s override across a reload, and sends it once the app lists it', async () => {
+    inApp();
+    localStorage.setItem(
+      'ganymede-ui:shortcuts',
+      JSON.stringify({
+        'app:toggle-zen': [['Ctrl K']],
+        'app:toggle-toolbar': [],
+        'app:gone:no-longer': [['Ctrl J']],
+      }),
+    );
+    vi.resetModules();
+    const fresh = await import('./shortcuts');
+    // Before the app has listed anything, the page has its keys.
+    expect(fresh.keysFor('app:toggle-zen')).toEqual([['Ctrl K']]);
+    expect(fresh.customizations()).toHaveProperty('app:toggle-toolbar');
+    expect(post).not.toHaveBeenCalled();
+
+    fresh.registerAppCommands([
+      app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z'),
+      app('toggle-toolbar', 'Hide Toolbar', 'Accel Alt T'),
+      app('toggle-inspector', 'Show Inspector', 'Accel Alt 0'),
+      app('toggle-sidebar', 'Hide Sidebar', 'Accel Ctrl S', false),
+    ]);
+    // A keystroke, '' for a key taken away, null for the app's own; the
+    // system's item is not sent.
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith({
+      id: 'app-command-keys',
+      keys: { 'toggle-zen': 'Ctrl K', 'toggle-toolbar': '', 'toggle-inspector': null },
+    });
+    // The same list again sends nothing more.
+    fresh.registerAppCommands([
+      app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z'),
+      app('toggle-toolbar', 'Hide Toolbar', 'Accel Alt T'),
+      app('toggle-inspector', 'Show Inspector', 'Accel Alt 0'),
+      app('toggle-sidebar', 'Hide Sidebar', 'Accel Ctrl S', false),
+    ]);
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });

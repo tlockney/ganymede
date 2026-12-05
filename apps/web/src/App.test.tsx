@@ -26,7 +26,7 @@ import {
 } from './lib/journal';
 import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
 import { loadRecents, recentsKey } from './lib/recents';
-import { resetKeys, setKeys } from './lib/shortcuts';
+import { problemWith, registerAppCommands, resetKeys, setKeys } from './lib/shortcuts';
 import {
   createMemoryLocalRecoveryStore,
   getLocalRecoveryStore,
@@ -1050,6 +1050,59 @@ describe('App', () => {
     const input = await screen.findByRole('combobox', { name: 'Command' });
     await userEvent.type(input, 'Sidebar');
     expect(await screen.findByRole('option', { name: /Show Sidebar/ })).toBeInTheDocument();
+  });
+
+  it('registers the app’s commands as shortcut rows, and keeps its key-only rows out of the palette (#1169)', async () => {
+    const postAppCommand = vi.fn();
+    vi.stubGlobal('webkit', {
+      messageHandlers: {
+        state: { postMessage: vi.fn() },
+        appCommand: { postMessage: postAppCommand },
+      },
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?chrome=native&kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+
+    const command = (id: string, label: string, keystroke: string, rebindable: boolean) => ({
+      id,
+      label,
+      group: 'File',
+      keys: '',
+      enabled: true,
+      keystroke,
+      rebindable,
+    });
+    expect(problemWith('app:menu:open', ['Accel N'])).toBe('Not a shortcut.');
+    expect(
+      await window.ganymede!.command(
+        'app-commands',
+        JSON.stringify([
+          command('menu:open', 'Open…', 'Accel O', true),
+          command('key:fixed', 'Fixed Menu Key', 'Accel N', false),
+        ]),
+      ),
+    ).toBe(true);
+    // The rows are known now: a clash with the app's fixed key is refused.
+    expect(problemWith('app:menu:open', ['Accel N'])).toMatch(/is already Fixed Menu Key\.$/);
+    // The page tells the app the keys it has.
+    expect(postAppCommand).toHaveBeenCalledWith({
+      id: 'app-command-keys',
+      keys: { 'menu:open': null },
+    });
+
+    // The palette lists the command, and not the key-only row.
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    const input = await screen.findByRole('combobox', { name: 'Command' });
+    await userEvent.type(input, 'Open…');
+    expect(await screen.findByRole('option', { name: /Open…/ })).toBeInTheDocument();
+    await userEvent.clear(input);
+    await userEvent.type(input, 'Fixed Menu');
+    expect(screen.queryByRole('option', { name: /Fixed Menu Key/ })).not.toBeInTheDocument();
+    registerAppCommands([]);
   });
 
   it('runs the app’s own View commands from the palette, and binds no page toggles, in the Apple apps (#1166)', async () => {

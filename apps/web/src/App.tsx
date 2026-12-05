@@ -76,6 +76,7 @@ import {
 } from './lib/agent-workspace';
 import {
   PALETTE_SHORTCUTS,
+  registerAppCommands,
   SHOW_SHORTCUTS_EVENT,
   customizations,
   firesInTextField,
@@ -1159,6 +1160,7 @@ export function App() {
         const list = parseAppCommands(arg);
         if (list === null) return false;
         setAppCommands(list);
+        registerAppCommands(list);
         return true;
       }
       case 'toggle-sidebar':

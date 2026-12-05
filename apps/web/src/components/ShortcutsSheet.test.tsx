@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { keysFor, resetKeys } from '../lib/shortcuts';
+import type { AppCommand } from '../lib/native';
+import { keysFor, registerAppCommands, resetKeys } from '../lib/shortcuts';
 import { ShortcutsSheet } from './ShortcutsSheet';
 
 // Lumino reads the key from keyCode, which user-event leaves out.
@@ -13,7 +14,11 @@ const press = (key: string) =>
   });
 
 describe('ShortcutsSheet', () => {
-  afterEach(() => resetKeys());
+  afterEach(() => {
+    resetKeys();
+    registerAppCommands([]);
+    vi.unstubAllGlobals();
+  });
 
   it('lists the shortcuts by group', () => {
     render(<ShortcutsSheet onClose={vi.fn()} />);
@@ -143,5 +148,143 @@ describe('ShortcutsSheet', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Reset All' }));
     expect(keysFor('palette:run-all')).toEqual([]);
     expect(screen.queryByRole('button', { name: 'Reset All' })).not.toBeInTheDocument();
+  });
+
+  describe('the app’s own commands (#1169)', () => {
+    const app = (id: string, label: string, keystroke = '', extra: Partial<AppCommand> = {}) =>
+      ({
+        id,
+        label,
+        group: 'View',
+        keys: '',
+        enabled: true,
+        keystroke,
+        rebindable: true,
+        ...extra,
+      }) satisfies AppCommand;
+    const ctrl = (key: string, extra: KeyboardEventInit = {}) =>
+      fireEvent.keyDown(window, {
+        key: key.toLowerCase(),
+        code: `Key${key}`,
+        keyCode: key.charCodeAt(0),
+        ctrlKey: true,
+        ...extra,
+      });
+    let post: ReturnType<typeof vi.fn>;
+    const inApp = () => {
+      post = vi.fn();
+      vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage: post } } });
+    };
+
+    it('lists them only when the app sent some, and not the system’s items', () => {
+      render(<ShortcutsSheet embedded onClose={vi.fn()} />);
+      expect(screen.queryByText('View commands (app)')).not.toBeInTheDocument();
+      expect(screen.queryByText('Enter Zen Mode')).not.toBeInTheDocument();
+      act(() =>
+        registerAppCommands([
+          app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z'),
+          app('toggle-sidebar', 'Show Sidebar', 'Accel Ctrl S', { rebindable: false }),
+          app('menu:merge-all-windows', 'Merge All Windows', '', { group: 'Window' }),
+        ]),
+      );
+      expect(screen.getByRole('heading', { name: 'View commands (app)' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Window commands (app)' })).toBeInTheDocument();
+      const row = screen.getByText('Enter Zen Mode').closest('.shortcut-row') as HTMLElement;
+      expect(row.querySelectorAll('kbd')).toHaveLength(1);
+      expect(screen.queryByText('Show Sidebar')).not.toBeInTheDocument();
+      expect(keysFor('app:toggle-zen')).toEqual([['Accel Ctrl Z']]);
+    });
+
+    it('sends a recorded key, one key per command, and Reset sends null', async () => {
+      inApp();
+      render(<ShortcutsSheet embedded onClose={vi.fn()} />);
+      act(() => registerAppCommands([app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z')]));
+      // Once after the list arrives, with the app's own key.
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'toggle-zen': null },
+      });
+      // It has a key: remove it to choose another.
+      expect(
+        screen.queryByRole('button', { name: 'Add a shortcut to Enter Zen Mode' }),
+      ).not.toBeInTheDocument();
+      await userEvent.click(
+        screen.getByRole('button', { name: /^Remove .* from Enter Zen Mode$/ }),
+      );
+      expect(post).toHaveBeenLastCalledWith({ id: 'app-command-keys', keys: { 'toggle-zen': '' } });
+
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Add a shortcut to Enter Zen Mode' }),
+      );
+      ctrl('K', { shiftKey: true });
+      expect(keysFor('app:toggle-zen')).toEqual([['Ctrl Shift K']]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'toggle-zen': 'Ctrl Shift K' },
+      });
+
+      await userEvent.click(screen.getByRole('button', { name: 'Reset' }));
+      expect(keysFor('app:toggle-zen')).toEqual([['Accel Ctrl Z']]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'toggle-zen': null },
+      });
+    });
+
+    it('refuses a key the app’s fixed menu key has, and the other way round', async () => {
+      inApp();
+      render(<ShortcutsSheet embedded onClose={vi.fn()} />);
+      act(() =>
+        registerAppCommands([
+          app('toggle-zen', 'Enter Zen Mode', 'Ctrl Alt Z'),
+          app('toggle-sidebar', 'Show Sidebar', 'Ctrl Alt X', { rebindable: false }),
+        ]),
+      );
+      // A page row onto the app's fixed key (the system's item is taken too).
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Add a shortcut to Run All Cells' }),
+      );
+      ctrl('Z', { altKey: true });
+      expect(screen.getByRole('alert')).toHaveTextContent('is already Enter Zen Mode.');
+      expect(keysFor('palette:run-all')).toEqual([]);
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Add a shortcut to Run All Cells' }),
+      );
+      ctrl('X', { altKey: true });
+      expect(screen.getByRole('alert')).toHaveTextContent('is already Show Sidebar.');
+
+      // An app row onto a page row's key.
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Add a shortcut to Run All Cells' }),
+      );
+      ctrl('J', { altKey: true });
+      expect(keysFor('palette:run-all')).toEqual([['Ctrl Alt J']]);
+      await userEvent.click(
+        screen.getByRole('button', { name: /^Remove .* from Enter Zen Mode$/ }),
+      );
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Add a shortcut to Enter Zen Mode' }),
+      );
+      ctrl('J', { altKey: true });
+      expect(screen.getByRole('alert')).toHaveTextContent('is already Run All Cells.');
+      expect(keysFor('app:toggle-zen')).toEqual([]);
+    });
+
+    it('refuses a bare letter and a function key', async () => {
+      inApp();
+      render(<ShortcutsSheet embedded onClose={vi.fn()} />);
+      act(() => registerAppCommands([app('toggle-zen', 'Enter Zen Mode')]));
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Add a shortcut to Enter Zen Mode' }),
+      );
+      press('Q');
+      expect(screen.getByRole('alert')).toHaveTextContent(/Q types a character/);
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Add a shortcut to Enter Zen Mode' }),
+      );
+      fireEvent.keyDown(window, { key: 'F5', code: 'F5', keyCode: 116, ctrlKey: true });
+      expect(screen.getByRole('alert')).toHaveTextContent(/can't be a menu key/);
+      expect(keysFor('app:toggle-zen')).toEqual([]);
+    });
   });
 });

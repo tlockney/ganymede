@@ -79,7 +79,7 @@ struct StatusBarCommands: View {
         Button(StatusBarContent.menuTitle(shown: shown)) {
             shown.toggle()
         }
-        .keyboardShortcut("/", modifiers: .command)
+        .userMenuKey("menu:status-bar", fixed: AppMenuShortcut.statusBar)
         // Zen mode with the setting on hides the bar whatever this says, so
         // the item would change nothing visible (#1173).
         .disabled(zenToggles?.zen == true && zenHidesStatusBar)

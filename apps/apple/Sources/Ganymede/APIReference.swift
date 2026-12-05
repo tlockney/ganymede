@@ -593,6 +593,8 @@ struct APIReferenceCommand: View {
                 APIReferenceOpener.open(openWindow: openWindow)
             }
         }
+        // No key until the person gives one (#1169).
+        .userMenuKey("menu:api-reference", fixed: nil)
     }
 }
 

@@ -62,9 +62,29 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertNil(config?.windowSize)
         XCTAssertEqual(config?.keepState, false)
         XCTAssertEqual(config?.includeExamples, false)
+        XCTAssertEqual(config?.userMenuKeys, [:])
+    }
+
+    /// `--uitest-menu-keys` seeds the keys of the app's commands (#1169).
+    func testParseMenuKeys() {
+        let config = UITestHarness.parse(
+            arguments: ["-UITesting", "--uitest-menu-keys", #"{"toggle-zen":"Accel Alt Y"}"#])
+        XCTAssertEqual(config?.userMenuKeys, ["toggle-zen": "Accel Alt Y"])
+        // Unreadable is no keys.
+        XCTAssertEqual(
+            UITestHarness.parse(arguments: ["-UITesting", "--uitest-menu-keys", "nope"])?.userMenuKeys, [:])
     }
 
     #if DEBUG
+    /// The seed lands in the page's storage in the shape `load()` reads in
+    /// `src/lib/shortcuts.ts`; `shortcuts.test.ts` reads the same literal.
+    func testMenuKeysScriptSource() throws {
+        let source = try XCTUnwrap(UITestHarness.menuKeysScriptSource(["toggle-zen": "Accel Alt Y"]))
+        XCTAssertTrue(source.contains(#""ganymede-ui:shortcuts""#))
+        XCTAssertTrue(source.contains(#"{"app:toggle-zen":[["Accel Alt Y"]]}"#))
+        XCTAssertNil(UITestHarness.menuKeysScriptSource([:]))
+    }
+
     func testFileSecretStoreRoundTripAndDelete() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("uitest-secrets-\(UUID().uuidString)", isDirectory: true)

@@ -1366,10 +1366,15 @@ extension WebViewCoordinator {
     /// by id, from the page's palette. Only the page itself may send it, not
     /// an output frame.
     func received(appCommand message: WKScriptMessage) {
+        // The keys the person gave the app's commands (#1169): the app's
+        // own, whichever tab's page sends them, so no tab check.
+        if UserMenuKeys.receive(message.body, isMainFrame: message.frameInfo.isMainFrame) { return }
         guard message.frameInfo.isMainFrame,
               let body = message.body as? [String: Any],
               let id = body["id"] as? String, !id.isEmpty
         else { return }
+        // A keys message that wasn't one (keys that aren't a map) is no command.
+        if id == UserMenuKeys.messageID { return }
         onAppCommand?(id)
     }
 }

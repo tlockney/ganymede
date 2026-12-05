@@ -89,23 +89,61 @@ final class MenuCommandsTests: XCTestCase {
 
         XCTAssertEqual(
             byID["menu:new-tab"],
-            AppCommandItem(id: "menu:new-tab", label: "New Tab", group: "Window", keys: "⌘T", enabled: true))
+            AppCommandItem(id: "menu:new-tab", label: "New Tab", group: "Window", keys: "⌘T", enabled: true,
+                keystroke: "Accel T", rebindable: true))
         // A disabled item is listed, disabled.
         XCTAssertEqual(
             byID["menu:close-tab"],
-            AppCommandItem(id: "menu:close-tab", label: "Close", group: "Window", keys: "⌘W", enabled: false))
+            AppCommandItem(id: "menu:close-tab", label: "Close", group: "Window", keys: "⌘W", enabled: false,
+                keystroke: "Accel W", rebindable: true))
         // In a submenu.
         XCTAssertEqual(
             byID["menu:open-folder"],
-            AppCommandItem(id: "menu:open-folder", label: "Open Folder…", group: "File", keys: "⇧⌘O", enabled: true))
+            AppCommandItem(id: "menu:open-folder", label: "Open Folder…", group: "File", keys: "⇧⌘O", enabled: true,
+                keystroke: "Accel Shift O", rebindable: true))
         XCTAssertEqual(byID["menu:show-all-tabs"]?.keys, "⇧⌘\\")
         // No key.
         XCTAssertEqual(byID["menu:merge-all-windows"]?.keys, "")
         // The app menu is the first, whatever its title.
         XCTAssertEqual(
             byID["menu:agent-settings"],
-            AppCommandItem(id: "menu:agent-settings", label: "Agent Settings…", group: "App", keys: "⌥⌘,", enabled: true))
+            AppCommandItem(id: "menu:agent-settings", label: "Agent Settings…", group: "App", keys: "⌥⌘,", enabled: true,
+                keystroke: "Accel Alt ,", rebindable: true))
         XCTAssertEqual(byID["menu:settings"]?.keys, "⌘,")
+        // The system's Settings… has a key Settings can't change (#1169).
+        XCTAssertEqual(byID["menu:settings"]?.keystroke, "Accel ,")
+        XCTAssertEqual(byID["menu:settings"]?.rebindable, false)
+        // The key shown is the menu's own, so it follows a user key; Reset's is the fixed one.
+        XCTAssertEqual(byID["menu:merge-all-windows"]?.keystroke, "")
+        XCTAssertEqual(byID["menu:merge-all-windows"]?.rebindable, true)
+    }
+
+    func testSettingsListsEveryEntryWithItsFixedKey() {
+        let items = MenuCommands.settingsItems(userKeys: [:])
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        // The menu's entries and the four View rows, then the fixed keys only
+        // the conflict check reads: each counted apart, so a new fixed key
+        // changes neither.
+        let fixed = items.filter { $0.id.hasPrefix(FixedMenuKeys.idPrefix) }
+        let listed = items.filter { !$0.id.hasPrefix(FixedMenuKeys.idPrefix) }
+        XCTAssertEqual(listed.count, MenuCommandTable.entries.count + 4)
+        XCTAssertEqual(fixed.map(\.id), FixedMenuKeys.mac.map(\.id))
+        for entry in MenuCommandTable.entries {
+            XCTAssertNotNil(byID[entry.id], entry.id)
+        }
+        XCTAssertEqual(byID["menu:close-tab"]?.keystroke, "Accel W")
+        XCTAssertEqual(byID["menu:fill-window"]?.keystroke, "Accel Shift Enter")
+        XCTAssertEqual(byID["menu:fill-window"]?.keys, "⇧⌘↩")
+        XCTAssertEqual(byID["menu:terminal-panel"]?.label, "Show or Hide Terminal Panel")
+        XCTAssertEqual(byID["menu:settings"]?.rebindable, false)
+        XCTAssertEqual(byID["toggle-sidebar"]?.rebindable, false)
+        XCTAssertEqual(byID["toggle-zen"]?.rebindable, true)
+        // The person's key shows, and Reset's is still the fixed one.
+        let user = MenuCommands.settingsItems(userKeys: ["menu:close-tab": "Accel Shift K", "toggle-zen": ""])
+        let changed = Dictionary(uniqueKeysWithValues: user.map { ($0.id, $0) })
+        XCTAssertEqual(changed["menu:close-tab"]?.keys, "⇧⌘K")
+        XCTAssertEqual(changed["menu:close-tab"]?.keystroke, "Accel W")
+        XCTAssertEqual(changed["toggle-zen"]?.keys, "")
     }
 
     func testAToggleSaysWhatItSaysNow() {
@@ -149,6 +187,30 @@ final class MenuCommandsTests: XCTestCase {
         bar.addItem(fileItem)
         XCTAssertEqual(MenuCommands.items(in: bar).map(\.keys), ["⌘T"])
     }
+
+    #if DEBUG
+    /// The DEBUG readout the Mac UI test reads (#1169): each rebindable entry's
+    /// key as the menu writes it, and `absent`, `hidden` or `none` apart from a
+    /// key, so a missing item doesn't look like a wrong key.
+    func testTheMenuKeysReadoutSaysWhatEachItemShows() {
+        XCTAssertEqual(
+            MenuKeysReadout.text(menu: menuBar()),
+            "menu:new-tab=⌘T;menu:new-window=absent;menu:close-tab=⌘W;"
+                + "menu:next-tab=absent;menu:previous-tab=absent;menu:show-all-tabs=⇧⌘\\;"
+                + "menu:move-tab-to-new-window=absent;menu:merge-all-windows=none;"
+                + "menu:open=hidden;menu:open-folder=⇧⌘O;menu:new-terminal=absent;"
+                + "menu:terminal-panel=absent;menu:status-bar=absent;menu:fill-window=absent;"
+                + "menu:code-font-bigger=absent;menu:code-font-smaller=absent;"
+                + "menu:code-font-actual-size=absent;menu:api-reference=absent;"
+                + "menu:agent-settings=⌥⌘,;")
+        // Settings… isn't rebindable, so it isn't listed.
+        XCTAssertFalse(MenuKeysReadout.text(menu: menuBar()).contains("menu:settings"))
+        // No menu bar: every entry is absent.
+        let none = MenuKeysReadout.text(menu: nil)
+        XCTAssertEqual(none.split(separator: ";").count, MenuCommandTable.entries.filter(\.rebindable).count)
+        XCTAssertTrue(none.split(separator: ";").allSatisfy { $0.hasSuffix("=absent") })
+    }
+    #endif
 
     func testAnEmptyMenuBarHasNoItems() {
         XCTAssertEqual(MenuCommands.items(in: NSMenu(title: "")), [])
@@ -235,6 +297,36 @@ final class MenuCommandsTests: XCTestCase {
         XCTAssertEqual(Set(ids).count, ids.count)
         XCTAssertTrue(ids.allSatisfy { $0.hasPrefix("menu:") })
         XCTAssertTrue(MenuCommandTable.entries.allSatisfy { !$0.titles.isEmpty })
+    }
+
+    /// The Mac UI test `testEveryMenuCommandShowsItsKeyFromSettings` seeds a
+    /// key for each of these ids (`MacPanelAndInspectorUITests.seededMenuKeys`;
+    /// it can't see the table). A command added or made fixed fails here until
+    /// that list follows.
+    func testTheMacUITestSeedsEveryRebindableMenuCommand() {
+        let seeded = [
+            "menu:new-tab",
+            "menu:new-window",
+            "menu:close-tab",
+            "menu:next-tab",
+            "menu:previous-tab",
+            "menu:show-all-tabs",
+            "menu:move-tab-to-new-window",
+            "menu:merge-all-windows",
+            "menu:open",
+            "menu:open-folder",
+            "menu:new-terminal",
+            "menu:terminal-panel",
+            "menu:status-bar",
+            "menu:fill-window",
+            "menu:code-font-bigger",
+            "menu:code-font-smaller",
+            "menu:code-font-actual-size",
+            "menu:api-reference",
+            "menu:agent-settings",
+        ]
+        let rebindable = MenuCommandTable.entries.filter(\.rebindable).map(\.id)
+        XCTAssertEqual(seeded, rebindable)
     }
 }
 #endif

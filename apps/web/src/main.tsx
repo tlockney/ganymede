@@ -7,6 +7,7 @@ import { startTheme } from './lib/app-theme';
 import { startCodeFont } from './lib/code-font';
 import { startCrashReports } from './lib/crash-reports';
 import { untrackRequestStatuses } from './lib/kernel-status';
+import { startShortcutsPage } from './lib/shortcuts-page';
 
 import './styles/app.css';
 import './styles/jupyter.css';
@@ -24,7 +25,11 @@ void startCrashReports();
 
 // The Apple apps' Settings › Shortcuts (#332) shows only the shortcuts.
 const shortcutsOnly = new URLSearchParams(window.location.search).get('view') === 'shortcuts';
-if (shortcutsOnly) document.documentElement.classList.add('shortcuts-only');
+if (shortcutsOnly) {
+  document.documentElement.classList.add('shortcuts-only');
+  // The app lists its own commands here too, so their keys can be set (#1169).
+  startShortcutsPage();
+}
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>

@@ -254,9 +254,19 @@ export type AppCommand = {
   label: string;
   /** The palette group: 'View'. */
   group: string;
-  /** The menu's key as the app writes it: '⌃⌘S'; '' for none. */
+  /** The menu's key as the app writes it now (the person's, if set): '⌃⌘S'; '' for none. */
   keys: string;
   enabled: boolean;
+  /**
+   * The menu's own key as a Lumino keystroke ('Accel Ctrl S'), what Reset
+   * restores (#1169); '' for none. An app that sends none can't take keys.
+   */
+  keystroke?: string;
+  /**
+   * Whether the person can give it a key in Settings (#1169): false for the
+   * system's own menu items, which the app doesn't draw.
+   */
+  rebindable?: boolean;
 };
 
 /**
@@ -278,7 +288,17 @@ export function appCommands(arg: string | undefined): AppCommand[] | null {
       if (typeof group !== 'string') continue;
       if (typeof keys !== 'string') continue;
       if (typeof enabled !== 'boolean') continue;
-      commands.push({ id, label, group, keys, enabled });
+      const { keystroke, rebindable } = item as Record<string, unknown>;
+      commands.push({
+        id,
+        label,
+        group,
+        keys,
+        enabled,
+        keystroke: typeof keystroke === 'string' ? keystroke : '',
+        // An app that doesn't say can't apply a key.
+        rebindable: rebindable === true,
+      });
     }
     return commands;
   } catch {
@@ -952,6 +972,19 @@ export function runAppCommand(id: string): boolean {
   const h = handler('appCommand');
   if (!h) return false;
   h.postMessage({ id });
+  return true;
+}
+
+/**
+ * Tells the app the keys the person gave its own commands (#1169): by
+ * command id, a Lumino keystroke for a key, `''` for none, and `null` for
+ * the app's own key. Only the ids it names change. False when there is no
+ * `appCommand` handler, as in a browser.
+ */
+export function postAppCommandKeys(keys: Record<string, string | null>): boolean {
+  const h = handler('appCommand');
+  if (!h) return false;
+  h.postMessage({ id: 'app-command-keys', keys });
   return true;
 }
 

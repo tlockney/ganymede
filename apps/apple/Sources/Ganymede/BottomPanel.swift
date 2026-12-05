@@ -502,7 +502,7 @@ struct PanelCommands: View {
         Button(ToolbarMenu.terminalPanelTitle(shown: panel?.isShown == true)) {
             panel?.toggle(startingOn: target)
         }
-        .keyboardShortcut("`", modifiers: [.control])
+        .userMenuKey("menu:terminal-panel", fixed: IPadMenuShortcut.terminalPanel)
         .disabled(panel == nil)
     }
 }

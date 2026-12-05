@@ -680,6 +680,7 @@ struct ContentView: View {
         // In three parts: as one expression the type checker gave up
         // (#356).
         macZenSync
+        .menuKeysReadout()
         .focusedSceneValue(\.inspectorController, activePage != nil ? inspector : nil)
         .modifier(InspectorAvailability(
             inspector: inspector, shows: showsNotebook, fillsWindow: layout.filled == .inspector
@@ -920,17 +921,17 @@ struct ContentView: View {
         .background {
             Group {
                 Button("Settings") { openSettingsSheet(tab: nil) }
-                    .keyboardShortcut(",")
+                    .keyboardShortcut(AppMenuShortcut.settings)
                 Button("Find") { triggerIPadSidebar(.find, focusFind: false) }
-                    .keyboardShortcut("4", modifiers: .command)
+                    .keyboardShortcut(AppMenuShortcut.findTabIPad)
                 Button("Find in Notebook") { triggerIPadSidebar(.find, focusFind: true) }
-                    .keyboardShortcut("f", modifiers: [.command, .shift])
+                    .keyboardShortcut(AppMenuShortcut.findInNotebook)
                 // ⌃⌘Z and ⌥⌘T here too, so they reach the scene whatever has
                 // focus, as ⌘4 does (#1073, #1173).
                 Button(ZenMenu.zenTitle(inZen: inZen)) { toggleZen() }
-                    .keyboardShortcut("z", modifiers: [.control, .command])
+                    .userMenuKey(ZenMenu.zenID, fixed: AppMenuShortcut.zen)
                 Button(ZenMenu.toolbarTitle(shown: toolbarShown)) { toolbarShown.toggle() }
-                    .keyboardShortcut("t", modifiers: [.command, .option])
+                    .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
             }
             .buttonStyle(.plain)
             .opacity(0)
@@ -1422,10 +1423,13 @@ struct ContentView: View {
             inspectorShown: appCommandState.inspectorShown,
             inspectorAvailable: appCommandState.inspectorAvailable,
             zen: appCommandState.zen,
-            toolbarShown: appCommandState.toolbarShown
+            toolbarShown: appCommandState.toolbarShown,
+            userKeys: UserMenuKeyStore.shared.keys
         )
         // The menu bar's own items, with their current titles and state (#1167).
         if let menu = NSApp.mainMenu { items += MenuCommands.items(in: menu) }
+        // Their other fixed keys, for the conflict check (#1169).
+        items += FixedMenuKeys.items(FixedMenuKeys.mac)
         page.run("app-commands", arg: AppCommandList.json(items))
     }
 
@@ -2942,7 +2946,8 @@ struct ContentView: View {
     /// Sends the active page the app's commands (#1166), for its palette.
     private func sendAppCommands() {
         currentPageModel.run("app-commands", arg: AppCommandList.json(
-            IPadMenuCommands.sentItems(app: iPadAppCommandState, menu: iPadMenuState)))
+            IPadMenuCommands.sentItems(
+                app: iPadAppCommandState, menu: iPadMenuState, userKeys: UserMenuKeyStore.shared.keys)))
     }
 
     /// What the iPad menu's commands in the page's palette depend on (#1167).

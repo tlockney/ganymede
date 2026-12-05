@@ -40,6 +40,34 @@ final class IOSZenUITests: GanymedeUITestCase {
         XCTAssertTrue(waitUntil(timeout: 10) { toolbarItem.isHittable })
     }
 
+    /// A key given to Enter or Exit Zen Mode in Settings › Shortcuts runs it
+    /// in place of ⌃⌘Z (#1169). The launch argument seeds the store as the
+    /// page's `app-command-keys` message would (`UserMenuKeys.receive`, covered
+    /// by `UserMenuKeysTests`).
+    func testIPadZenModeTakesTheKeyFromSettings() throws {
+        try XCTSkipUnless(isPad, "iPad-only Zen mode test")
+
+        try writeNotebook(relativePath: "zen-key.ipynb", cells: [codeCell("console.log('ipad-zen-key');")])
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(
+            openPath: "zen-key.ipynb",
+            extraArguments: ["--uitest-menu-keys", #"{"toggle-zen":"Accel Alt Y"}"#])
+        waitForNotebookOpen(timeout: 35)
+        let sidebar = element("sidebar-tab-files")
+        waitFor(sidebar, timeout: 10)
+
+        XCTAssertTrue(typeShortcut("y", modifierFlags: [.command, .option]) {
+            !sidebar.exists || !sidebar.isHittable
+        })
+        app.typeKey("y", modifierFlags: [.command, .option])
+        XCTAssertTrue(waitUntil(timeout: 10) { sidebar.isHittable })
+
+        // ⌃⌘Z was the item's own key, which the user's replaced.
+        app.typeKey("z", modifierFlags: [.control, .command])
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertTrue(sidebar.isHittable, "⌃⌘Z is no longer Zen mode's key")
+    }
+
     /// ⌥⌘T hides and shows the toolbar alone: the sidebar stays (#1173).
     /// The palette path (⇧⌘P, "Enter Zen Mode") isn't covered here: no iOS UI
     /// test drives the page's palette, and the page's own test covers its rows.

@@ -21,6 +21,7 @@ import {
   PAGE_COMMANDS,
   postState,
   runningSessions,
+  postAppCommandKeys,
   runAppCommand,
   searchRequest,
   showAppSettings,
@@ -183,7 +184,9 @@ describe('native', () => {
       keys: '⌃⌘S',
       enabled: true,
     };
-    expect(appCommands(JSON.stringify([command]))).toEqual([command]);
+    // An app that sends no key fields can't take keys (#1169).
+    const plain = { ...command, keystroke: '', rebindable: false };
+    expect(appCommands(JSON.stringify([command]))).toEqual([plain]);
     expect(
       appCommands(
         JSON.stringify([
@@ -198,7 +201,18 @@ describe('native', () => {
           'toggle-inspector',
         ]),
       ),
-    ).toEqual([command]);
+    ).toEqual([plain]);
+    const keyed = { ...command, keystroke: 'Accel Ctrl S', rebindable: true };
+    expect(appCommands(JSON.stringify([keyed]))).toEqual([keyed]);
+  });
+
+  it('tells the app the keys of its commands (#1169)', () => {
+    const keys = { 'toggle-zen': 'Accel Shift K', 'toggle-toolbar': null, 'menu:close-tab': '' };
+    expect(postAppCommandKeys(keys)).toBe(false);
+    const postMessage = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage } } });
+    expect(postAppCommandKeys(keys)).toBe(true);
+    expect(postMessage).toHaveBeenCalledWith({ id: 'app-command-keys', keys });
   });
 
   it('runs an app command through the appCommand handler, and says when there is none (#1166)', () => {

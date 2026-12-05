@@ -460,10 +460,10 @@ enum CodeFontMenuTitle {
 struct CodeFontSizeCommands: View {
     var body: some View {
         Button(CodeFontMenuTitle.bigger) { CodeFont.adjustSize(by: 1) }
-            .keyboardShortcut(IPadMenuShortcut.codeFontBigger)
+            .userMenuKey("menu:code-font-bigger", fixed: IPadMenuShortcut.codeFontBigger)
         Button(CodeFontMenuTitle.smaller) { CodeFont.adjustSize(by: -1) }
-            .keyboardShortcut(IPadMenuShortcut.codeFontSmaller)
+            .userMenuKey("menu:code-font-smaller", fixed: IPadMenuShortcut.codeFontSmaller)
         Button(CodeFontMenuTitle.actualSize) { CodeFont.resetSize() }
-            .keyboardShortcut(IPadMenuShortcut.codeFontActualSize)
+            .userMenuKey("menu:code-font-actual-size", fixed: IPadMenuShortcut.codeFontActualSize)
     }
 }

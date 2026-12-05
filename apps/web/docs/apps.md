@@ -238,6 +238,15 @@ Settings > Remotes.
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
   > the latest release.
 
+  These menu commands can take keys of your own: Settings › Shortcuts
+  lists them in sections such as "View commands (app)", and the key you
+  add becomes the menu item's key. The system's own items (Show/Hide Sidebar,
+  Settings…) keep theirs. See [Keyboard shortcuts](shortcuts.md).
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, whose menu keys are fixed.
+
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in
   a tab beside your notebooks, completely offline and synced with your chosen

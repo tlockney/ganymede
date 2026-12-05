@@ -13,6 +13,15 @@ struct MenuCommandEntry: Equatable {
     let titles: [String]
     /// The palette group.
     let group: String
+    /// The menu item's own key (#1169): what Reset restores, which the item
+    /// has until the person gives it another. Nil for none.
+    var shortcut: MenuShortcut? = nil
+    /// Whether the item is one of ours, drawn with a key the person can
+    /// change; false for the system's (Settings…), which the app doesn't draw.
+    var rebindable: Bool = true
+    /// What Settings › Shortcuts calls it, where its menu title changes with
+    /// its state; its first title otherwise.
+    var settingsLabel: String? = nil
 }
 
 /// The menu items the palette lists besides the page's own commands and the
@@ -25,19 +34,28 @@ enum MenuCommandTable {
 
     static let entries: [MenuCommandEntry] = [
         // Window
-        MenuCommandEntry(id: "menu:new-tab", menu: "File", titles: ["New Tab"], group: "Window"),
-        MenuCommandEntry(id: "menu:new-window", menu: "File", titles: ["New Window"], group: "Window"),
-        MenuCommandEntry(id: "menu:close-tab", menu: "File", titles: ["Close"], group: "Window"),
+        MenuCommandEntry(
+            id: "menu:new-tab", menu: "File", titles: ["New Tab"], group: "Window",
+            shortcut: IPadMenuShortcut.newTab),
+        MenuCommandEntry(
+            id: "menu:new-window", menu: "File", titles: ["New Window"], group: "Window",
+            shortcut: AppMenuShortcut.newWindow),
+        MenuCommandEntry(
+            id: "menu:close-tab", menu: "File", titles: ["Close"], group: "Window",
+            shortcut: IPadMenuShortcut.closeTab),
         // The app's own titles first, then the system's.
         MenuCommandEntry(
             id: "menu:next-tab", menu: "Window",
-            titles: ["Select Next Tab", "Show Next Tab"], group: "Window"),
+            titles: ["Select Next Tab", "Show Next Tab"], group: "Window",
+            shortcut: IPadMenuShortcut.nextTab),
         MenuCommandEntry(
             id: "menu:previous-tab", menu: "Window",
-            titles: ["Select Previous Tab", "Show Previous Tab"], group: "Window"),
+            titles: ["Select Previous Tab", "Show Previous Tab"], group: "Window",
+            shortcut: IPadMenuShortcut.previousTab),
         MenuCommandEntry(
             id: "menu:show-all-tabs", menu: "Window",
-            titles: ["Show All Tabs", "Hide All Tabs"], group: "Window"),
+            titles: ["Show All Tabs", "Hide All Tabs"], group: "Window",
+            shortcut: AppMenuShortcut.showAllTabs, settingsLabel: "Show or Hide All Tabs"),
         MenuCommandEntry(
             id: "menu:move-tab-to-new-window", menu: "Window",
             titles: ["Move Tab to New Window"], group: "Window"),
@@ -45,34 +63,48 @@ enum MenuCommandTable {
             id: "menu:merge-all-windows", menu: "Window",
             titles: ["Merge All Windows"], group: "Window"),
         // File
-        MenuCommandEntry(id: "menu:open", menu: "File", titles: ["Open…"], group: "File"),
-        MenuCommandEntry(id: "menu:open-folder", menu: "File", titles: ["Open Folder…"], group: "File"),
-        MenuCommandEntry(id: "menu:new-terminal", menu: "File", titles: ["New Terminal"], group: "File"),
+        MenuCommandEntry(
+            id: "menu:open", menu: "File", titles: ["Open…"], group: "File",
+            shortcut: AppMenuShortcut.open),
+        MenuCommandEntry(
+            id: "menu:open-folder", menu: "File", titles: ["Open Folder…"], group: "File",
+            shortcut: AppMenuShortcut.openFolder),
+        MenuCommandEntry(
+            id: "menu:new-terminal", menu: "File", titles: ["New Terminal"], group: "File",
+            shortcut: AppMenuShortcut.newTerminal),
         // View
         MenuCommandEntry(
             id: "menu:terminal-panel", menu: "View",
-            titles: [ToolbarMenu.showTerminalPanel, ToolbarMenu.hideTerminalPanel], group: "View"),
+            titles: [ToolbarMenu.showTerminalPanel, ToolbarMenu.hideTerminalPanel], group: "View",
+            shortcut: IPadMenuShortcut.terminalPanel, settingsLabel: "Show or Hide Terminal Panel"),
         MenuCommandEntry(
             id: "menu:status-bar", menu: "View",
-            titles: [StatusBarContent.menuTitle(shown: false), StatusBarContent.menuTitle(shown: true)], group: "View"),
+            titles: [StatusBarContent.menuTitle(shown: false), StatusBarContent.menuTitle(shown: true)], group: "View",
+            shortcut: AppMenuShortcut.statusBar, settingsLabel: "Show or Hide Status Bar"),
         MenuCommandEntry(
             id: "menu:fill-window", menu: "View",
-            titles: [FillWindowTitle.fill, FillWindowTitle.restore], group: "View"),
+            titles: [FillWindowTitle.fill, FillWindowTitle.restore], group: "View",
+            shortcut: AppMenuShortcut.fillWindow, settingsLabel: "Fill Window or Restore Layout"),
         MenuCommandEntry(
-            id: "menu:code-font-bigger", menu: "View", titles: [CodeFontMenuTitle.bigger], group: "View"),
+            id: "menu:code-font-bigger", menu: "View", titles: [CodeFontMenuTitle.bigger], group: "View",
+            shortcut: IPadMenuShortcut.codeFontBigger),
         MenuCommandEntry(
-            id: "menu:code-font-smaller", menu: "View", titles: [CodeFontMenuTitle.smaller], group: "View"),
+            id: "menu:code-font-smaller", menu: "View", titles: [CodeFontMenuTitle.smaller], group: "View",
+            shortcut: IPadMenuShortcut.codeFontSmaller),
         MenuCommandEntry(
             id: "menu:code-font-actual-size", menu: "View",
-            titles: [CodeFontMenuTitle.actualSize], group: "View"),
+            titles: [CodeFontMenuTitle.actualSize], group: "View",
+            shortcut: IPadMenuShortcut.codeFontActualSize),
         // Help and App. The app's Settings… replaces the page's own row.
         MenuCommandEntry(id: "menu:api-reference", menu: "Help", titles: ["API Reference"], group: "Help"),
         MenuCommandEntry(
             id: "menu:settings", menu: MenuCommandTable.appMenu,
-            titles: ["Settings…"], group: "App"),
+            titles: ["Settings…"], group: "App",
+            shortcut: AppMenuShortcut.settings, rebindable: false),
         MenuCommandEntry(
             id: "menu:agent-settings", menu: MenuCommandTable.appMenu,
-            titles: ["Agent Settings…"], group: "App"),
+            titles: ["Agent Settings…"], group: "App",
+            shortcut: AppMenuShortcut.agentSettings),
     ]
 }
 
@@ -114,9 +146,37 @@ enum MenuCommands {
                 label: found.item.title,
                 group: entry.group,
                 keys: keys(for: found.item),
-                enabled: found.item.isEnabled
+                enabled: found.item.isEnabled,
+                keystroke: entry.shortcut.flatMap(UserMenuKeys.keystroke(for:)) ?? "",
+                rebindable: entry.rebindable
             )
         }
+    }
+
+    /// What Settings › Shortcuts lists (#1169), with no menu to read: every
+    /// entry with its fixed key and a title that doesn't change with state,
+    /// the sidebar, inspector, Zen and toolbar rows beside them, and the
+    /// person's key where one is set.
+    static func settingsItems(userKeys: [String: String]) -> [AppCommandItem] {
+        func row(_ id: String, _ label: String, _ fixed: MenuShortcut?, rebindable: Bool = true)
+            -> AppCommandItem
+        {
+            AppCommandItem(
+                id: id, label: label, group: "View", fixed: fixed, rebindable: rebindable,
+                enabled: true, user: userKeys)
+        }
+        let view = [
+            row("toggle-sidebar", "Show or Hide Sidebar", AppMenuShortcut.sidebar, rebindable: false),
+            row("toggle-inspector", "Show or Hide Inspector", AppMenuShortcut.inspector),
+            row(ZenMenu.zenID, "Enter or Exit Zen Mode", AppMenuShortcut.zen),
+            row(ZenMenu.toolbarID, "Show or Hide Toolbar", AppMenuShortcut.toolbar),
+        ]
+        let menu = MenuCommandTable.entries.map { entry in
+            AppCommandItem(
+                id: entry.id, label: entry.settingsLabel ?? entry.titles[0], group: entry.group,
+                fixed: entry.shortcut, rebindable: entry.rebindable, enabled: true, user: userKeys)
+        }
+        return view + menu + FixedMenuKeys.items(FixedMenuKeys.mac)
     }
 
     /// Runs the menu item for `id`, as picking it in the menu would: false

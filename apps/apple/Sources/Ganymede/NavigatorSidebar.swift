@@ -142,13 +142,13 @@ struct NavigatorSidebar: View {
                     findFocus.clear()
                     tab = .find
                 }
-                .keyboardShortcut("4", modifiers: [.command, .option])
+                .keyboardShortcut(AppMenuShortcut.findTabMac)
                 Button("Find in Notebook") {
                     showSidebar()
                     tab = .find
                     findFocus.trigger()
                 }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .keyboardShortcut(AppMenuShortcut.findInNotebook)
             }
             .buttonStyle(.plain)
             .opacity(0)

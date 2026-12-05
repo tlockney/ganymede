@@ -241,6 +241,109 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         waitFor(inspector, timeout: 10)
     }
 
+    /// A key given to Enter or Exit Zen Mode in Settings › Shortcuts is the
+    /// menu item's key (#1169). The launch argument seeds the store as the
+    /// page's `app-command-keys` message would (`UserMenuKeys.receive`,
+    /// covered by `UserMenuKeysTests`), then the menu is the one that runs
+    /// the key. XCUITest can't read a menu item's key, so this checks what
+    /// the key does: ⌥⌘Y runs Zen mode and ⌃⌘Z, the item's own key, no longer
+    /// does. The glyph in the menu is for a person to look at.
+    func testAKeyFromSettingsIsTheZenMenuItemsKey() throws {
+        // A code cell only: the first press may reach the page as a bare Y.
+        try writeNotebook(relativePath: "zen-key.ipynb", cells: [codeCell("console.log(1);")])
+        launchApp(
+            openPath: "zen-key.ipynb", windowSize: "1000x700",
+            extraArguments: ["--uitest-menu-keys", #"{"toggle-zen":"Accel Alt Y"}"#])
+        waitForNotebookOpen(timeout: 30)
+        setSidebarVisible(true)
+        let sidebar = element("navigator-sidebar")
+        waitFor(sidebar, timeout: 10)
+
+        // In and out with the user's key.
+        XCTAssertTrue(typeShortcut("y", modifierFlags: [.command, .option]) { !sidebar.exists })
+        app.typeKey("y", modifierFlags: [.command, .option])
+        waitFor(sidebar, timeout: 10)
+
+        // The menu item has the user's key in place of its own.
+        app.typeKey("z", modifierFlags: [.control, .command])
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertTrue(sidebar.exists, "⌃⌘Z is no longer Zen mode's key")
+        app.menuBars.menuBarItems["View"].click()
+        XCTAssertTrue(
+            app.menuBars.menuBarItems["View"].menuItems["Enter Zen Mode"].waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
+    /// Every menu item of ours that takes a key from Settings › Shortcuts has
+    /// the person's key, not only Zen's (#1169). Seeds a distinct key (⌃⌥⌘ and
+    /// a letter, which nothing else on the Mac uses) for each rebindable
+    /// `menu:` command and reads each menu item's key from the app's DEBUG
+    /// readout of the real menu bar (`MenuKeysReadout`). The page's palette
+    /// can't show it: its storage is seeded with the same keys. A
+    /// `.userMenuKey` call site that went back to a fixed key shows that key
+    /// instead. The ids are the rebindable ones of `MenuCommandTable`; the
+    /// unit test `testTheMacUITestSeedsEveryRebindableMenuCommand` keeps this
+    /// list in step with it.
+    private static let seededMenuKeys: [(id: String, letter: String)] = [
+        ("menu:new-tab", "A"),
+        ("menu:new-window", "B"),
+        ("menu:close-tab", "C"),
+        ("menu:next-tab", "E"),
+        ("menu:previous-tab", "G"),
+        ("menu:show-all-tabs", "J"),
+        ("menu:move-tab-to-new-window", "K"),
+        ("menu:merge-all-windows", "L"),
+        ("menu:open", "M"),
+        ("menu:open-folder", "N"),
+        ("menu:new-terminal", "O"),
+        ("menu:terminal-panel", "P"),
+        ("menu:status-bar", "Q"),
+        ("menu:fill-window", "R"),
+        ("menu:code-font-bigger", "S"),
+        ("menu:code-font-smaller", "U"),
+        ("menu:code-font-actual-size", "V"),
+        ("menu:api-reference", "W"),
+        ("menu:agent-settings", "X"),
+    ]
+
+    func testEveryMenuCommandShowsItsKeyFromSettings() throws {
+        try writeNotebook(relativePath: "menu-keys.ipynb", cells: [codeCell("console.log(1);")])
+        let seeded = Self.seededMenuKeys
+        let json = seeded.map { "\"\($0.id)\":\"Accel Ctrl Alt \($0.letter)\"" }.joined(separator: ",")
+        launchApp(
+            openPath: "menu-keys.ipynb", windowSize: "1000x700",
+            extraArguments: ["--uitest-menu-keys", "{\(json)}"])
+        waitForNotebookOpen(timeout: 30)
+
+        // What the menu writes for ⌃⌥⌘ and the letter.
+        let expected = seeded.map { (id: $0.id, glyphs: "⌃⌥⌘\($0.letter)") }
+        // The debug readout lists each menu item's key as read from the real
+        // menu bar (`MenuKeysReadout`, `id=glyphs;`; `absent` for an item the
+        // menu doesn't have), which the app refreshes twice a second.
+        let readout = element("uitest-menu-keys")
+        waitFor(readout, timeout: 10)
+        func shownKeys() -> [String: String] {
+            let value = (readout.value as? String) ?? ""
+            let text = value.contains("=") ? value : readout.label
+            var keys: [String: String] = [:]
+            for part in text.split(separator: ";") {
+                let pair = part.split(separator: "=", maxSplits: 1).map(String.init)
+                if pair.count == 2 { keys[pair[0]] = pair[1] }
+            }
+            return keys
+        }
+        func wrong() -> [String] {
+            let keys = shownKeys()
+            return expected.filter { keys[$0.id] != $0.glyphs }.map {
+                "\($0.id): wanted \($0.glyphs), the menu shows \(keys[$0.id] ?? "nothing (not in the readout)")"
+            }
+        }
+        _ = waitUntil(timeout: 15) { wrong().isEmpty }
+        XCTAssertEqual(
+            wrong(), [],
+            "these menu items don't have the user's key; readout label '\(readout.label)', value '\(String(describing: readout.value))'")
+    }
+
     /// ⌥⌘T and View › Hide/Show Toolbar hide and show the window's toolbar (#1173).
     func testToolbarToggleHidesAndShowsTheWindowToolbar() throws {
         try writeNotebook(relativePath: "bar.ipynb", cells: [codeCell("console.log(1);")])

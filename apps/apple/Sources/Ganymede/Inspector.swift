@@ -150,7 +150,7 @@ struct FillCommands: View {
 
     var body: some View {
         Button(fill?.filled == nil ? FillWindowTitle.fill : FillWindowTitle.restore) { fill?.toggle() }
-            .keyboardShortcut(MacCommandShortcuts.fillWindow)
+            .userMenuKey("menu:fill-window", fixed: AppMenuShortcut.fillWindow)
             .disabled(fill == nil)
     }
 }
@@ -163,7 +163,7 @@ struct InspectorCommands: View {
         Button(inspector?.isVisible == true ? "Hide Inspector" : "Show Inspector") {
             inspector?.toggle()
         }
-        .keyboardShortcut("0", modifiers: [.command, .option])
+        .userMenuKey("toggle-inspector", fixed: AppMenuShortcut.inspector)
         // Only a tab with a notebook has one (#729).
         .disabled(inspector?.available != true)
     }

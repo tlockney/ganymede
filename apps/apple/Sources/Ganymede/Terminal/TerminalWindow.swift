@@ -426,7 +426,7 @@ struct TerminalCommands: View {
         Button("New Terminal") {
             if let target { open(target) }
         }
-        .keyboardShortcut("`", modifiers: [.control, .shift])
+        .userMenuKey("menu:new-terminal", fixed: AppMenuShortcut.newTerminal)
         .disabled(target == nil)
         Button("New Terminal Tab") {
             if let target {

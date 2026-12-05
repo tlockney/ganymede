@@ -27,13 +27,13 @@ struct WindowTabCommands: View {
         Button("Select Previous Tab") {
             activeController?.selectPrevious()
         }
-        .keyboardShortcut(.tab, modifiers: [.control, .shift])
+        .userMenuKey("menu:previous-tab", fixed: IPadMenuShortcut.previousTab)
         .disabled(tabCount <= 1)
 
         Button("Select Next Tab") {
             activeController?.selectNext()
         }
-        .keyboardShortcut(.tab, modifiers: [.control])
+        .userMenuKey("menu:next-tab", fixed: IPadMenuShortcut.nextTab)
         .disabled(tabCount <= 1)
 
         Button("Move Tab to New Window") {
@@ -43,18 +43,20 @@ struct WindowTabCommands: View {
                 from: controller
             )
         }
+        .userMenuKey("menu:move-tab-to-new-window", fixed: nil)
         .disabled(tabCount <= 1)
 
         Button("Merge All Windows") {
             let preferred = activeController?.hostWindow ?? NSApp.keyWindow ?? NSApp.mainWindow
             WorkspaceTabHandoff.shared.mergeAllWindows(into: preferred)
         }
+        .userMenuKey("menu:merge-all-windows", fixed: nil)
         .disabled(registry.windowCount < 2)
 
         Button(activeController?.isShowingOverview == true ? "Hide All Tabs" : "Show All Tabs") {
             activeController?.toggleOverview()
         }
-        .keyboardShortcut("\\", modifiers: [.command, .shift])
+        .userMenuKey("menu:show-all-tabs", fixed: AppMenuShortcut.showAllTabs)
         .disabled(activeController == nil)
 
         Menu("Select Tab") {

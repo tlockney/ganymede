@@ -30,7 +30,7 @@ struct ZenModeCommand: View {
 
     var body: some View {
         Button(ZenMenu.zenTitle(inZen: toggles?.zen == true)) { toggles?.toggleZen() }
-            .keyboardShortcut("z", modifiers: [.control, .command])
+            .userMenuKey(ZenMenu.zenID, fixed: AppMenuShortcut.zen)
             .disabled(toggles == nil)
     }
 }
@@ -95,11 +95,11 @@ struct ToolbarToggleCommand: View {
                 keyWindow.toggle()
             }
         }
-        .keyboardShortcut("t", modifiers: [.command, .option])
+        .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
         .disabled(toggles == nil && !keyWindow.hasToolbar)
         #else
         Button(ZenMenu.toolbarTitle(shown: toggles?.toolbarShown ?? true)) { toggles?.toggleToolbar() }
-            .keyboardShortcut("t", modifiers: [.command, .option])
+            .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
             .disabled(toggles == nil)
         #endif
     }

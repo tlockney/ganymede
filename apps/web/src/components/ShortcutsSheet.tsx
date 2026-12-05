@@ -5,6 +5,7 @@ import { PALETTE_GROUPS } from '../lib/palette-commands';
 import {
   GROUPS,
   GROUP_NOTES,
+  appShortcuts,
   IS_MAC,
   PALETTE_SHORTCUTS,
   SHORTCUTS,
@@ -35,6 +36,7 @@ type Props = {
 export function ShortcutsSheet({ onClose, embedded = false }: Props) {
   const done = useRef<HTMLButtonElement>(null);
   const overrides = useSyncExternalStore(subscribe, customizations);
+  const appRows = useSyncExternalStore(subscribe, appShortcuts);
   const [recording, setRecording] = useState<string>();
   const [problem, setProblem] = useState<{ id: string; text: string }>();
 
@@ -74,6 +76,7 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
       const known = current.some(
         k => k.length === 1 && CommandRegistry.normalizeKeystroke(k[0]!) === keystroke,
       );
+      // The app's menu takes one key: its row has none when it records (#1169).
       if (!known) setKeys(recording, [...current, [keystroke]]);
     };
     window.addEventListener('keydown', onKey, true);
@@ -87,6 +90,8 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
 
   const row = (s: { id: string; label: string }) => {
     const keys = keysFor(s.id);
+    // A menu item has one key (#1169): remove it to choose another.
+    const full = s.id.startsWith('app:') && keys.length > 0;
     return (
       <div className="shortcut-row" key={s.id}>
         <div className="shortcut-main">
@@ -114,14 +119,16 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
             {recording === s.id ? (
               <kbd className="key-recording">Type a shortcut…</kbd>
             ) : (
-              <button
-                type="button"
-                className="key-add"
-                aria-label={`Add a shortcut to ${s.label}`}
-                onClick={() => record(s.id)}
-              >
-                +
-              </button>
+              !full && (
+                <button
+                  type="button"
+                  className="key-add"
+                  aria-label={`Add a shortcut to ${s.label}`}
+                  onClick={() => record(s.id)}
+                >
+                  +
+                </button>
+              )
             )}
             {isCustomized(s.id) && (
               <button type="button" className="link-button" onClick={() => resetKeys(s.id)}>
@@ -167,6 +174,13 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
               s => s.group === group && !(s.browserOnly && native),
             ).map(row)}
           </dl>
+        </section>
+      ))}
+      {/* The app's own commands (#1169): its menus take the key. */}
+      {[...new Set(appRows.filter(a => a.rebindable).map(a => a.group))].map(group => (
+        <section key={`app:${group}`}>
+          <h3>{`${group} commands (app)`}</h3>
+          <dl>{appRows.filter(a => a.rebindable && a.group === group).map(row)}</dl>
         </section>
       ))}
     </div>

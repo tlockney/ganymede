@@ -1,5 +1,8 @@
 import SwiftUI
 import WebKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// The keyboard shortcuts, listed and rebound in Settings (#332). The
 /// page keeps them (`shortcuts.ts`, in its local storage), so this is the
@@ -33,6 +36,20 @@ struct ShortcutsPane: View {
 @MainActor
 final class ShortcutsWebCoordinator: NSObject, WKNavigationDelegate {
     var url: URL?
+    private weak var view: WKWebView?
+
+    /// Answers the page's request for the app's commands (#1169): the ones
+    /// whose keys Settings can change, with their keys now. They don't depend
+    /// on a window's state, so the list is the same wherever Settings opens.
+    func sendAppCommands() {
+        #if os(macOS)
+        let items = MenuCommands.settingsItems(userKeys: UserMenuKeyStore.shared.keys)
+        #else
+        let items = IPadMenuCommands.settingsItems(userKeys: UserMenuKeyStore.shared.keys)
+        #endif
+        view?.evaluateJavaScript(
+            PageCommand.script("app-commands", arg: AppCommandList.json(items)), completionHandler: nil)
+    }
 
     func webView(
         _ webView: WKWebView,
@@ -51,7 +68,18 @@ final class ShortcutsWebCoordinator: NSObject, WKNavigationDelegate {
     }
 
     func makeView() -> WKWebView {
-        let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        // The page lists the app's own commands here too, and sends the keys
+        // the person gives them (#1169). The iPhone has no menu of its own.
+        let configuration = WKWebViewConfiguration()
+        #if os(macOS)
+        configuration.userContentController.add(ShortcutsAppCommandHandler(self), name: "appCommand")
+        #else
+        if UIDevice.current.userInterfaceIdiom != .phone {
+            configuration.userContentController.add(ShortcutsAppCommandHandler(self), name: "appCommand")
+        }
+        #endif
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        self.view = view
         view.navigationDelegate = self
         #if os(macOS)
         // The Settings window's own background shows through the page's.
@@ -61,6 +89,25 @@ final class ShortcutsWebCoordinator: NSObject, WKNavigationDelegate {
         view.backgroundColor = .clear
         #endif
         return view
+    }
+}
+
+/// The list page's `appCommand` messages (#1169): a request for the app's
+/// commands, and the keys the person gave them. Weak, since the content
+/// controller keeps its handlers.
+private final class ShortcutsAppCommandHandler: NSObject, WKScriptMessageHandler {
+    weak var coordinator: ShortcutsWebCoordinator?
+
+    init(_ coordinator: ShortcutsWebCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if UserMenuKeys.receive(message.body, isMainFrame: message.frameInfo.isMainFrame) { return }
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any],
+            body["id"] as? String == "app-commands"
+        else { return }
+        coordinator?.sendAppCommands()
     }
 }
 

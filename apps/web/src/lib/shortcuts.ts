@@ -1,6 +1,7 @@
 import { CommandRegistry } from '@lumino/commands';
 import { DisposableDelegate, DisposableSet, type IDisposable } from '@lumino/disposable';
 import { PALETTE_COMMANDS, paletteRowId } from './palette-commands';
+import { postAppCommandKeys, type AppCommand } from './native';
 
 /**
  * Every keyboard shortcut the app binds, in one table: the notebook's
@@ -198,6 +199,95 @@ const byId = new Map<string, Row>([
 export type Keys = readonly (readonly string[])[];
 
 /**
+ * One of the app's own commands (#1169), a row `app:<id>` in Settings ›
+ * Shortcuts. The app draws its menus, so the menu takes the key as its key
+ * equivalent and the page doesn't bind it; the page keeps the key with the
+ * others and tells the app (`syncAppKeys`). `keys` is the app's own key,
+ * what Reset restores.
+ */
+export type AppShortcut = {
+  id: string;
+  label: string;
+  group: string;
+  keys: Keys;
+  /** False for the system's own menu items: listed in no row, but their key is taken. */
+  rebindable: boolean;
+};
+
+const APP_PREFIX = 'app:';
+
+let appShortcutList: readonly AppShortcut[] = [];
+const appById = new Map<string, Row>();
+
+/** The rows the app's commands give Settings: those that can take a key. */
+export function appShortcuts(): readonly AppShortcut[] {
+  return appShortcutList;
+}
+
+/** The app's menu keys are one keystroke, and SwiftUI has no function keys. */
+const FUNCTION_KEY = /^F\d{1,2}$/;
+
+/**
+ * The app's commands, from its `app-commands` message (#1169), known for the
+ * conflict check and listed in Settings. Does nothing when they are as
+ * before, since the app resends them whenever its menus change.
+ */
+export function registerAppCommands(commands: readonly AppCommand[]): void {
+  const next = commands
+    // An app that sends no `keystroke` field has no key to restore.
+    .filter(c => c.rebindable || c.keystroke)
+    .map((c): AppShortcut => ({
+      id: `${APP_PREFIX}${c.id}`,
+      label: c.label,
+      group: c.group,
+      keys: c.keystroke ? [[c.keystroke]] : [],
+      rebindable: c.rebindable === true,
+    }));
+  const same =
+    next.length === appShortcutList.length &&
+    next.every((a, i) => {
+      const b = appShortcutList[i]!;
+      return (
+        a.id === b.id &&
+        a.label === b.label &&
+        a.group === b.group &&
+        a.rebindable === b.rebindable &&
+        sameKeys(a.keys, b.keys)
+      );
+    });
+  if (!same) {
+    appShortcutList = next;
+    appById.clear();
+    for (const a of next) appById.set(a.id, { ...a, group: 'Palette' });
+    listeners.forEach(l => l());
+  }
+  if (!next.length) lastSentKeys = '';
+  syncAppKeys();
+}
+
+let lastSentKeys = '';
+
+/**
+ * Tells the app the keys the person gave its commands: a keystroke, `''`
+ * for none, `null` for the app's own. Once after the app's list arrives
+ * and again whenever they change.
+ */
+function syncAppKeys(): void {
+  const keys: Record<string, string | null> = {};
+  for (const a of appShortcutList) {
+    if (!a.rebindable) continue;
+    const own = overrides[a.id];
+    keys[a.id.slice(APP_PREFIX.length)] = own === undefined ? null : (own[0]?.[0] ?? '');
+  }
+  const text = JSON.stringify(keys);
+  if (!appShortcutList.length || text === lastSentKeys) return;
+  if (postAppCommandKeys(keys)) lastSentKeys = text;
+}
+
+/** A row of the table, the palette's or the app's. */
+const lookup = (id: string): Row | undefined => byId.get(id) ?? appById.get(id);
+
+/**
  * The user's own bindings, by command id, replacing that command's
  * defaults. Kept in local storage, so per origin; the Apple apps keep
  * their origin across launches.
@@ -212,7 +302,8 @@ function load(): Overrides {
     if (!raw || typeof raw !== 'object') return {};
     const valid = Object.entries(raw as Record<string, unknown>).filter(
       ([id, keys]) =>
-        byId.has(id) &&
+        // An app command's row is known once the app has listed it.
+        (byId.has(id) || id.startsWith(APP_PREFIX)) &&
         Array.isArray(keys) &&
         keys.every(k => Array.isArray(k) && k.length > 0 && k.every(s => typeof s === 'string')),
     );
@@ -232,6 +323,7 @@ if (typeof window !== 'undefined') {
     if (e.key !== KEY && e.key !== null) return;
     overrides = load();
     listeners.forEach(l => l());
+    syncAppKeys();
   });
 }
 
@@ -244,11 +336,12 @@ function update(next: Overrides) {
     // Private mode: the change lasts for this page only.
   }
   listeners.forEach(l => l());
+  syncAppKeys();
 }
 
 /** The key bindings of the shortcut `id`, the user's if set; none for an unknown id. */
 export function keysFor(id: string): Keys {
-  return overrides[id] ?? byId.get(id)?.keys ?? [];
+  return overrides[id] ?? lookup(id)?.keys ?? [];
 }
 
 export function isCustomized(id: string): boolean {
@@ -268,7 +361,7 @@ const same = (a: string, b: string) =>
 
 /** Bind `id` to `keys`; back to the defaults when they are the defaults. */
 export function setKeys(id: string, keys: Keys): void {
-  const shortcut = byId.get(id);
+  const shortcut = lookup(id);
   if (!shortcut) return;
   const { [id]: _, ...rest } = overrides;
   update(sameKeys(keys, shortcut.keys) ? rest : { ...rest, [id]: keys });
@@ -324,8 +417,21 @@ const EDITING_KEYS = new Set([
  * that can fire at the same time already has.
  */
 export function problemWith(id: string, keys: readonly string[]): string | undefined {
-  const shortcut = byId.get(id);
+  const shortcut = lookup(id);
   if (!shortcut || !keys.length) return 'Not a shortcut.';
+  if (id.startsWith(APP_PREFIX)) {
+    // The menu takes one keystroke, and SwiftUI has no function keys (#1169).
+    if (keys.length > 1) return 'A menu key is a single keystroke.';
+    const parts = CommandRegistry.parseKeystroke(keys[0]!);
+    if (FUNCTION_KEY.test(parts.key)) {
+      return `${formatKeys(keys)} can't be a menu key in the app.`;
+    }
+    // AppKit matches a menu key by the character it types, so ⇧ with a
+    // symbol or digit (⇧= is +, ⇧9 is "(") would never fire as written.
+    if (parts.shift && parts.key.length === 1 && !/^[A-Za-z]$/.test(parts.key)) {
+      return `${formatKeys(keys)} can't be a menu key: the menu matches the character Shift types. Use the key without ${IS_MAC ? '⇧' : 'Shift'}.`;
+    }
+  }
   const typed = shortcut.group !== 'Command mode';
   if (typed) {
     for (const k of keys) {
@@ -349,7 +455,7 @@ export function problemWith(id: string, keys: readonly string[]): string | undef
     }
   }
   if (keysFor(id).some(k => sameKeys([k], [keys]))) return undefined;
-  const taken = [...byId.values()].find(
+  const taken = [...byId.values(), ...appById.values()].find(
     other =>
       overlap(shortcut.group, other.group) && keysFor(other.id).some(k => sameKeys([k], [keys])),
   );

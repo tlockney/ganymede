@@ -76,10 +76,7 @@ struct GanymedeApp: App {
                 }
                 CommandGroup(after: .appSettings) {
                     // Tabs of the one Settings window (#206, #332).
-                    Button("Agent Settings…") {
-                        SettingsOpener.show(.agent)
-                    }
-                    .keyboardShortcut(",", modifiers: [.command, .option])
+                    AgentSettingsCommand()
                     DefaultAppCommand()
                     // Only when this build bundles the tool (#686).
                     if CommandLineTool.bundledTool() != nil {
@@ -206,7 +203,7 @@ struct OpenCommands: View {
                 }
             }
         }
-        .keyboardShortcut("o")
+        .userMenuKey("menu:open", fixed: AppMenuShortcut.open)
         Menu("Open Recent") {
             ForEach(recents.urls, id: \.self) { url in
                 Button(url.lastPathComponent) {
@@ -253,7 +250,18 @@ struct OpenCommands: View {
                 }
             }
         }
-        .keyboardShortcut("o", modifiers: [.command, .shift])
+        .userMenuKey("menu:open-folder", fixed: AppMenuShortcut.openFolder)
+    }
+}
+
+/// Ganymede > Agent Settings… (⌥⌘,): its own view, so the menu follows the
+/// key the person gives it (#1169).
+struct AgentSettingsCommand: View {
+    var body: some View {
+        Button("Agent Settings…") {
+            SettingsOpener.show(.agent)
+        }
+        .userMenuKey("menu:agent-settings", fixed: AppMenuShortcut.agentSettings)
     }
 }
 
