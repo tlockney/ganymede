@@ -36,11 +36,6 @@ _No server required: notebooks in the browser's storage, and the TypeScript kern
 | Ganymede, kernels in page | Files in the folder it serves     | The three in-browser kernels below                                                                    |
 | This browser (no server)  | The browser's storage (IndexedDB) | cdp-kernel's TypeScript (the default), JupyterLite's JavaScript, and Python (Pyodide), in Web Workers |
 
-> [!NOTE]
-> **Unreleased.** The in-browser Python (Pyodide) kernel is available only from
-> a build of `main` (HEAD), not in the latest release (which runs Python only
-> on a server through an installed ipykernel).
-
 Python in the browser runs on Pyodide (`@jupyterlite/pyodide-kernel`), served
 from the app's own build with `numpy`, `pandas`, `matplotlib`, and `ipywidgets`
 bundled and cached on first use, so starting a Python notebook or importing
@@ -90,11 +85,6 @@ unconfirmed" when a save timed out or dropped before confirmation, "Save
 needs attention" when a room save failed or has a recovery copy,
 "Read-only" when another server owns the notebook, or "Locked: changed on
 disk" while the file changed under you; a saved file adds nothing there.
-
-> [!NOTE]
-> **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
-> states under the Mac app's title are available only from a build of
-> `main` (HEAD), not in the latest release.
 
 ## Run
 
@@ -210,11 +200,6 @@ when it isn't idle. A kernel the file names that isn't installed reads
 "_name_ (not installed) · Choose kernel". The line is a button: it opens
 the file's path, the kernel's version and the kernel picker.
 
-> [!NOTE]
-> **Unreleased.** The `Saving`, `Offline edits`, and `Save unconfirmed`
-> document states in the browser status line are available only from a
-> build of `main` (HEAD), not in the latest release.
-
 Run Cell (⇧↩) and Interrupt are always in view, whatever the width: Run
 Cell has a ▾ button for Run All, Run with Parameters…, Clear All Outputs,
 Restart Kernel and Restart & Run All, and Interrupt is lit only while the
@@ -253,14 +238,6 @@ targets, ipykernel, and in-app Python via Pyodide); others say they can't list
 variables.
 
 > [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. Compact single-line rows, inline paging, Focus drill-in
-> breadcrumbs, filter/sort controls, sticky function hiding, the read-only
-> expression bar with pinned watches, the expanded variable modal
-> viewer, and in-app Python (Pyodide) / `variable_inspector` kernel support in
-> the Variables inspector are not in the latest release.
-
-> [!NOTE]
 > Memory needs a Ganymede with the metrics endpoint
 > (tlockney/ganymede#361), which is 0.6.0 or later.
 
@@ -283,11 +260,6 @@ indented by level; click one to select its cell and scroll to it. It
 updates as you edit. The Mac and iPad apps show the same list in their
 sidebar's Find tab, whose field shows the outline while it is empty and
 otherwise searches the open notebook and the folder.
-
-> [!NOTE]
-> **Unreleased.** The iPad app's combined Find tab (replacing its separate
-> Search and Outline tabs and bottom outline card) is available only from a
-> build of `main` (HEAD), not in the latest release.
 
 A notebook with unsaved edits saves itself every two minutes, when the
 page is hidden, and when you open another file, and the browser asks before a tab with unsaved edits
@@ -345,10 +317,6 @@ lost, so the notebook takes the new version in place instead of locking:
 the kernel keeps running and the scroll position stays.
 
 ### Themes and appearance
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 Settings > Theme chooses between four curated themes — **Ganymede** (the
 default), **Tahoe**, **Solarized**, and **Nord** — each with verified Light
@@ -537,30 +505,28 @@ covers tokens, cookies and cross-origin access on the server side.
   sandboxes `/files`. The key is sent only to the provider you picked,
   straight from the page.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not the
-> latest release. **Built-in Agent panel:** open **Show Agent** from the
-> toolbar's `⋯` menu or the command palette (`Show or Hide Agent`), or
-> switch to the **Agent** tab in the right inspector (browser, Mac and
-> iPad apps). The Pi Durable runtime and panel load strictly as lazy chunks only
-> after you turn the agent on in Settings and open it (excluded from the
-> main bundle and PWA precache while off). Tools include notebook reading
-> and proposed cell editing (inline **Accept / Reject** diff banners on
-> cells plus a subtle gutter mark on agent-edited cells), workspace file
-> listing/reading/writing (confined to the active workspace folder),
-> kernel code execution, batched existing-cell execution (updating cell
-> outputs and execution counts in place), and POSIX server shell
-> execution over `/api/terminals` (when connected to a server with
-> terminals). Approval defaults are configurable in Settings > Agent
-> (**Ask every time**, **Auto-run notebook**, or **Full auto (guarded)**)
-> and overridable per session from the Agent panel header; per-session
-> grants are scoped by tool class (`kernel`, `file_write`, `shell`), and
-> safety valves pause on untrusted notebooks, 3 consecutive failures, the
-> per-request auto-run limit (default 8), and a best-effort
-> destructive-command pattern check on `shell_run` (auto-run kernel code
-> and notebook cells are not parsed and can still modify or delete files
-> through kernel APIs). Read-only notebooks refuse mutations and
-> execution, and conversations persist per notebook in IndexedDB.
+**Built-in Agent panel:** open **Show Agent** from the
+toolbar's `⋯` menu or the command palette (`Show or Hide Agent`), or
+switch to the **Agent** tab in the right inspector (browser, Mac and
+iPad apps). The Pi Durable runtime and panel load strictly as lazy chunks only
+after you turn the agent on in Settings and open it (excluded from the
+main bundle and PWA precache while off). Tools include notebook reading
+and proposed cell editing (inline **Accept / Reject** diff banners on
+cells plus a subtle gutter mark on agent-edited cells), workspace file
+listing/reading/writing (confined to the active workspace folder),
+kernel code execution, batched existing-cell execution (updating cell
+outputs and execution counts in place), and POSIX server shell
+execution over `/api/terminals` (when connected to a server with
+terminals). Approval defaults are configurable in Settings > Agent
+(**Ask every time**, **Auto-run notebook**, or **Full auto (guarded)**)
+and overridable per session from the Agent panel header; per-session
+grants are scoped by tool class (`kernel`, `file_write`, `shell`), and
+safety valves pause on untrusted notebooks, 3 consecutive failures, the
+per-request auto-run limit (default 8), and a best-effort
+destructive-command pattern check on `shell_run` (auto-run kernel code
+and notebook cells are not parsed and can still modify or delete files
+through kernel APIs). Read-only notebooks refuse mutations and
+execution, and conversations persist per notebook in IndexedDB.
 
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
   Offline SQL has fetched it, DuckDB's wasm and worker stay in the
