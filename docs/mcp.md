@@ -550,10 +550,6 @@ opens a focused image too. A click anywhere or Escape closes it. Images inside a
 link follow the link instead, and images inside an HTML output's frame
 don't zoom. Printing leaves the overlay out.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 ### The page's style
 
 The page's stylesheet is one file,
@@ -580,11 +576,6 @@ copy keeps to the page's rules, so it is not the file on disk:
 - outputs with every entry of their bundles, also ones the page shows
   another entry for (such as widgets), but of their metadata only
   display hints such as an image's width and height
-
-> [!NOTE]
-> **Unreleased.** Preserving `metadata.ganymede.journal = true` in the
-> downloaded notebook copy is available only from a build of `main`
-> (HEAD), not in the latest release.
 
 A path the root replaced reads `./data/x.csv`, which works when the
 notebook sits where the root was; one under the home directory reads
@@ -743,12 +734,6 @@ on the server's machine. Images inside the SVG are drawn only from
 or one that can't be drawn, is left out, as before.
 
 ## Provenance
-
-> [!NOTE]
-> **Unreleased.** Writing `metadata.ganymede.journal = true` when
-> `notebook_open` creates a new notebook (and keeping it in downloaded
-> published notebooks) is available only from a build of `main` (HEAD), not
-> in the latest release.
 
 Notebooks `notebook_open` creates carry `metadata.ganymede.journal = true`
 so frontends recognize them as journals even before the first agent cell

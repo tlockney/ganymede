@@ -88,10 +88,6 @@ same name in snake case, except where the last column says otherwise.
 [Security](security.md) covers what `--ip 0.0.0.0` and `--token ""`
 expose.
 
-> [!NOTE]
-> **Unreleased.** `--role <role>` (and `"role"` in `jpserver-<pid>.json`) is
-> available only from a build of `main` (HEAD), not in the latest release.
-
 ## Command flags
 
 Each command's own flags, as its `--help` lists them. `serve` takes only
@@ -707,7 +703,7 @@ given them.
 ```json
 {
   "base_url": "/",
-  "ganymede_version": "0.19.1",
+  "ganymede_version": "0.20.0",
   "hostname": "127.0.0.1",
   "password": false,
   "pid": 41237,
@@ -735,11 +731,6 @@ the server with the token. Both are readable only by you, since they hold
 the token, and are removed when the server stops; a file left by a server
 that was killed names a process that is gone, which `jupyter server list`
 checks and cleans up. A server embedded in an app writes neither.
-
-> [!NOTE]
-> **Unreleased.** The optional `role` key in `jpserver-<pid>.json` (set via
-> `--role <role>`) is available only from a build of `main` (HEAD), not in
-> the latest release.
 
 From ganymede-ui 0.11.0 on, the Mac app writes `jpserver-<pid>.json`
 (no open page), and from 0.19.0 on it writes the file whenever its
