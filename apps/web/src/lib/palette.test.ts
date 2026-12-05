@@ -52,6 +52,92 @@ describe('paletteEntries', () => {
     expect(labels).not.toContain('Open Io');
   });
 
+  it('lists the page commands menus and buttons already run (#1168)', () => {
+    const firstKeys = (id: string) => (keysFor(id)[0] ? formatKeys(keysFor(id)[0]!) : '');
+    const ctx: PaletteContext = {
+      ...CONTEXT,
+      hasSession: true,
+      otherSessions: 2,
+      agentAvailable: true,
+      agentRunning: true,
+    };
+    const expected: [string, string, string, string?][] = [
+      ['Restart Kernel and Run All Cells', 'restart-run-all', 'Kernel'],
+      ['Shut Down Kernel', 'shutdown-kernel', 'Kernel'],
+      ['Shut Down Other Kernels', 'shutdown-others', 'Kernel'],
+      ['Close Notebook', 'close-notebook', 'File'],
+      ['Refresh Kernel List', 'refresh-kernels', 'Kernel'],
+      ['Clear Recent Notebooks', 'clear-recents', 'File'],
+      ['Stop Agent', 'agent-stop', 'Agent'],
+      ['New Agent Conversation', 'agent-reset', 'Agent'],
+      ['Go to Cell…', 'go-to-cell-number', 'Cell'],
+      ['Search Files…', 'search-files', 'File'],
+    ];
+    for (const [label, id, group] of expected) {
+      const entry = find(label, ctx);
+      expect(entry, label).toMatchObject({ id, group, keys: firstKeys(id) });
+      expect(entry!.disabled, label).toBeFalsy();
+      // Listed once, whatever the shortcuts table holds.
+      expect(paletteEntries(ctx).filter(e => e.id === id && e.arg === entry!.arg)).toHaveLength(1);
+    }
+    expect(find('Shut Down Kernel', ctx)!.arg).toBe('moons/Io.ipynb');
+    expect(find('Go to Cell…', ctx)!.prompt).toBe('Cell number');
+  });
+
+  it('disables the new page commands where their menu items are (#1168)', () => {
+    const ctx: PaletteContext = {
+      ...CONTEXT,
+      hasSession: true,
+      otherSessions: 1,
+      agentAvailable: true,
+      agentRunning: true,
+    };
+    const off = (label: string, c: PaletteContext) => find(label, c)?.disabled === true;
+    // No notebook.
+    const none = { ...ctx, path: undefined };
+    for (const l of [
+      'Restart Kernel and Run All Cells',
+      'Shut Down Kernel',
+      'Close Notebook',
+      'Go to Cell…',
+    ])
+      expect(off(l, none), l).toBe(true);
+    expect(off('Shut Down Other Kernels', none)).toBe(false);
+    expect(off('Refresh Kernel List', none)).toBe(false);
+    // Read-only: only what edits is off.
+    const ro = { ...ctx, readOnly: true };
+    expect(off('Restart Kernel and Run All Cells', ro)).toBe(true);
+    expect(off('Go to Cell…', ro)).toBe(false);
+    expect(off('Shut Down Kernel', ro)).toBe(false);
+    // The journal hides the cells.
+    const journal = { ...ctx, journal: true };
+    expect(off('Restart Kernel and Run All Cells', journal)).toBe(true);
+    expect(off('Go to Cell…', journal)).toBe(true);
+    expect(off('Close Notebook', journal)).toBe(false);
+    // No connection.
+    expect(off('Refresh Kernel List', { ...ctx, connected: false })).toBe(true);
+    expect(off('Search Files…', { ...ctx, connected: false })).toBe(true);
+    expect(off('Search Files…', none)).toBe(false);
+    // No session, no other sessions.
+    expect(off('Shut Down Kernel', { ...ctx, hasSession: false })).toBe(true);
+    expect(off('Shut Down Other Kernels', { ...ctx, otherSessions: 0 })).toBe(true);
+    expect(off('Shut Down Other Kernels', { ...ctx, otherSessions: undefined })).toBe(true);
+    // The agent: off in Settings, or idle.
+    expect(off('Stop Agent', { ...ctx, agentRunning: false })).toBe(true);
+    expect(off('Stop Agent', { ...ctx, agentAvailable: false })).toBe(true);
+    expect(off('New Agent Conversation', { ...ctx, agentAvailable: false })).toBe(true);
+    expect(off('New Agent Conversation', { ...ctx, agentRunning: false })).toBe(false);
+  });
+
+  it('leaves Search Files… to the apps, which draw their own sidebar (#1168)', () => {
+    expect(find('Search Files…', { ...CONTEXT, native: true })).toBeUndefined();
+  });
+
+  it('lists Clear Recent Notebooks only with recents (#1168)', () => {
+    expect(find('Clear Recent Notebooks')).toMatchObject({ id: 'clear-recents', group: 'File' });
+    expect(find('Clear Recent Notebooks', { ...CONTEXT, recents: [] })).toBeUndefined();
+  });
+
   it('offers Wrap Code as the page command that runs it (#813)', () => {
     expect(find('Wrap Code')).toMatchObject({ id: 'toggle-wrap-code', group: 'View' });
     expect(find('Wrap Code')!.disabled).toBeFalsy();
@@ -342,7 +428,7 @@ describe('filterEntries', () => {
     expect(labels('ker type')).toEqual(['Change Kernel to TypeScript']);
     expect(labels('kernel')).toContain('Interrupt Kernel');
     // "recent" is a group.
-    expect(labels('recent')).toEqual(['Open Europa']);
+    expect(labels('recent')).toEqual(['Clear Recent Notebooks', 'Open Europa']);
     expect(labels('arkdow')).toEqual(expect.arrayContaining(['Change to Markdown']));
     expect(labels('zzz')).toEqual([]);
   });

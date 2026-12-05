@@ -29,6 +29,20 @@ for a private window, so there use the menu item or rebind the
 palette in the Shortcuts sheet. In the Mac app the menu's `⇧⌘P` stays as
 it is when you rebind it.
 
+The palette also lists commands the menus and buttons already run: Close
+Notebook and Clear Recent Notebooks (when you have recents), Restart Kernel
+and Run All Cells, Shut Down Kernel, Shut Down Other Kernels, Refresh Kernel
+List, Go to Cell… (it asks for the cell's number, counting from 1), Search Files… (in a browser, where it opens the sidebar on its file search; the apps' sidebars
+have their own), and, with
+the built-in agent on, Stop Agent (while it runs) and New Agent Conversation.
+Each is dimmed when it can't run: Close Notebook without a notebook, Shut Down
+Other Kernels without other kernels running, and so on, as the menus do where
+they have the item. Close Notebook saves first, and asks when it can't.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector, open
 and close the sidebar and the inspector, labelled by whatever they would do
 next. In a browser they are the page's own panels, on `Ctrl+Alt+S` and

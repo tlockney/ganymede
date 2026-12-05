@@ -65,6 +65,8 @@ type Props = {
   onOutline?(item: OutlineItem): void;
   /** Whether the sidebar shows; kernel memory is asked for only then. */
   visible?: boolean;
+  /** Bumped to show the file search and focus its field (`search-files`, #1168). */
+  searchFocus?: number;
 };
 
 type PlaceTab = 'files' | 'journals' | 'running' | 'search';
@@ -153,6 +155,7 @@ export function Sidebar({
   outline = [],
   onOutline,
   visible = true,
+  searchFocus = 0,
 }: Props) {
   const services = backend?.services;
   // A connected machine (#701): a place label with the machine's name
@@ -460,6 +463,14 @@ export function Sidebar({
   const [withContents, setWithContents] = useState(false);
   const search = useFileSearch(services?.contents, dir, query, withContents, mountRev);
   const searching = !!query.trim() && inTab('search');
+  const searchInput = useRef<HTMLInputElement>(null);
+  // A machine's sidebar keeps Search on its own tab; the others show it always.
+  useEffect(() => {
+    if (searchFocus && machine) setTab('search');
+  }, [searchFocus, machine]);
+  useEffect(() => {
+    if (searchFocus) searchInput.current?.focus();
+  }, [searchFocus, tab]);
   const recents = useRecents(backend, openPath);
   // Notebooks dropped from Finder or Files are copied into this folder (#216).
   const drop = useFileDrop({
@@ -529,6 +540,7 @@ export function Sidebar({
             withContents={withContents}
             onWithContents={setWithContents}
             disabled={!services}
+            inputRef={searchInput}
           />
         )}
         {searching ? (

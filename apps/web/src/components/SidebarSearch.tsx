@@ -2,6 +2,7 @@
  * The sidebar's search field, its results, and the Recents list (#215).
  * The logic is in `lib/search.ts` and `lib/recents.ts`.
  */
+import type { Ref } from 'react';
 import { dataKind } from '../lib/data-files';
 import { parentOf } from '../lib/launch';
 import type { Found, SearchState } from '../lib/search';
@@ -15,16 +16,20 @@ export function SearchField({
   withContents,
   onWithContents,
   disabled,
+  inputRef,
 }: {
   query: string;
   onQuery(query: string): void;
   withContents: boolean;
   onWithContents(on: boolean): void;
   disabled?: boolean;
+  /** For the page to focus the field (`search-files`, #1168). */
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   return (
     <div className="sidebar-search">
       <input
+        ref={inputRef}
         type="search"
         className="sidebar-search-field"
         placeholder="Search"

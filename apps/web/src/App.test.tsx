@@ -411,6 +411,8 @@ describe('App', () => {
     expect(container.querySelector('.window')).toHaveClass('chrome-native');
     expect(container.querySelector('aside.sidebar')).toBeNull();
     expect(container.querySelector('header.toolbar')).toBeNull();
+    // `search-files` is the page's own sidebar's; the app draws its own (#1168).
+    expect(await window.ganymede!.command('search-files')).toBe(false);
     // Kept for a reload.
     expect(new URLSearchParams(window.location.search).get('chrome')).toBe('native');
   });
@@ -869,6 +871,16 @@ describe('App', () => {
     expect(await run('go-to-cell', 'one')).toBe(false);
     expect(await run('go-to-cell')).toBe(false);
     expect(goToCell).toHaveBeenCalledTimes(2);
+    // The palette's Go to Cell… counts from 1 (#1168).
+    expect(await run('go-to-cell-number', '3')).toBe(true);
+    expect(goToCell).toHaveBeenLastCalledWith(2);
+    expect(await run('go-to-cell-number', ' 1 ')).toBe(true);
+    expect(goToCell).toHaveBeenLastCalledWith(0);
+    for (const bad of ['0', '15', '-1', '1.5', '1e1', '+2', 'one', '']) {
+      expect(await run('go-to-cell-number', bad), bad).toBe(false);
+    }
+    expect(await run('go-to-cell-number')).toBe(false);
+    expect(goToCell).toHaveBeenCalledTimes(4);
     // The Mac app's Find tab asks the page's cells (#879).
     expect(await run('find-in-notebook', '  volcano  ')).toBe(true);
     await waitFor(() => expect(mocks.findQuery).toBe('volcano'));
@@ -1289,6 +1301,160 @@ describe('App', () => {
     await userEvent.type(input, 'Inspector');
     await userEvent.click(await screen.findByRole('option', { name: /Show Inspector/ }));
     expect(await screen.findByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
+  });
+
+  it('opens the sidebar on its file search and focuses the field with search-files (#1168)', async () => {
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+    const win = document.querySelector('.window')!;
+    expect(win.classList.contains('sidebar-collapsed')).toBe(true);
+
+    expect(await window.ganymede!.command('search-files')).toBe(true);
+    await waitFor(() => expect(win.classList.contains('sidebar-collapsed')).toBe(false));
+    const field = await screen.findByRole('searchbox', { name: 'Search files' });
+    await waitFor(() => expect(field).toHaveFocus());
+
+    // The palette lists it on the page's own sidebar.
+    expect(await window.ganymede!.command('command-palette')).toBe(true);
+    await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), 'Search Files');
+    expect(await screen.findByRole('option', { name: /Search Files/ })).toBeInTheDocument();
+  });
+
+  it('refuses search-files before a backend connects (#1168)', async () => {
+    mocks.connect.mockReturnValue(new Promise(() => {}));
+    history.replaceState(null, '', '/?kernels=server');
+    render(<App />);
+    await waitFor(() => expect(window.ganymede).toBeDefined());
+    expect(await window.ganymede!.command('search-files')).toBe(false);
+  });
+
+  it('selects a machine sidebar’s Search tab and focuses its field with search-files (#1168)', async () => {
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockImplementation(async c => fakeBackend(fake.services, c));
+    history.replaceState(null, '', '/?machine=mini-1&machine_name=m4mini&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+    const files = await screen.findByRole('tab', { name: 'Files' });
+    expect(files).toHaveAttribute('aria-selected', 'true');
+
+    expect(await window.ganymede!.command('search-files')).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: 'Search' })).toHaveAttribute('aria-selected', 'true'),
+    );
+    const field = await screen.findByRole('searchbox', { name: 'Search files' });
+    await waitFor(() => expect(field).toHaveFocus());
+  });
+
+  describe('palette entries that follow the page’s state (#1168)', () => {
+    const openPalette = async (query: string) => {
+      expect(await window.ganymede!.command('command-palette')).toBe(true);
+      await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), query);
+    };
+    const option = (name: string | RegExp) => screen.findByRole('option', { name });
+    const closePalette = () => userEvent.keyboard('{Escape}');
+    const session = (id: string, path: string) =>
+      ({
+        id,
+        path,
+        name: '',
+        type: 'notebook',
+        kernel: { id: `k-${id}`, name: 'python3' },
+      }) as never;
+    const start = async () => {
+      mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+      const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+      mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+      history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+      render(<App />);
+      await screen.findByTestId('pane');
+      return fake;
+    };
+
+    it('dims Shut Down Kernel without a session for the open notebook, and Shut Down Other Kernels without other sessions', async () => {
+      const fake = await start();
+      await openPalette('Shut Down');
+      expect(await option(/Shut Down Kernel/)).toHaveAttribute('aria-disabled', 'true');
+      expect(await option(/Shut Down Other Kernels/)).toHaveAttribute('aria-disabled', 'true');
+      await closePalette();
+
+      // Only the open notebook's own kernel runs.
+      act(() => fake.setRunning([session('s1', 'Io.ipynb')]));
+      await openPalette('Shut Down');
+      await waitFor(async () =>
+        expect(await option(/Shut Down Kernel/)).not.toHaveAttribute('aria-disabled'),
+      );
+      expect(await option(/Shut Down Other Kernels/)).toHaveAttribute('aria-disabled', 'true');
+      await closePalette();
+
+      // Another notebook's kernel runs too.
+      act(() => fake.setRunning([session('s1', 'Io.ipynb'), session('s2', 'Europa.ipynb')]));
+      await openPalette('Shut Down');
+      await waitFor(async () =>
+        expect(await option(/Shut Down Other Kernels/)).not.toHaveAttribute('aria-disabled'),
+      );
+      await userEvent.click(await option(/Shut Down Other Kernels/));
+      await waitFor(() => expect(fake.sessions.shutdown).toHaveBeenCalledWith('s2'));
+      expect(fake.sessions.shutdown).not.toHaveBeenCalledWith('s1');
+      await closePalette();
+
+      // Only another notebook's kernel: the open one has none to shut down.
+      act(() => fake.setRunning([session('s2', 'Europa.ipynb')]));
+      await openPalette('Shut Down Kernel');
+      await waitFor(async () =>
+        expect(await option(/Shut Down Kernel/)).toHaveAttribute('aria-disabled', 'true'),
+      );
+    });
+
+    it('dims Stop Agent while the agent is idle, and New Agent Conversation until it has loaded', async () => {
+      saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+      const fakeSession = {
+        snapshot: {
+          enabled: true,
+          status: 'idle' as const,
+          messages: [],
+          pendingApproval: null,
+          pendingEdits: [],
+          sessionAllowed: false,
+          approvalMode: 'ask' as const,
+          sessionScopes: [],
+          autoRunCount: 0,
+          maxAutoRuns: 8,
+          modelLabel: 'Anthropic · claude-sonnet-5-5',
+        },
+        subscribe: vi.fn(() => () => {}),
+        ready: vi.fn(async () => {}),
+        send: vi.fn(async () => {}),
+        stop: vi.fn(async () => {}),
+        resolveApproval: vi.fn(() => true),
+        resolveEdit: vi.fn(() => true),
+        setApprovalMode: vi.fn(),
+        refreshTargetState: vi.fn(),
+        reset: vi.fn(async () => {}),
+        dispose: vi.fn(async () => {}),
+      } as unknown as AgentSessionHandle;
+      mocks.createAgentSession.mockReturnValue(fakeSession);
+      await start();
+
+      // The session loads when the Agent is opened.
+      await openPalette('Agent');
+      expect(await option(/Stop Agent/)).toHaveAttribute('aria-disabled', 'true');
+      expect(await option(/New Agent Conversation/)).toHaveAttribute('aria-disabled', 'true');
+      await closePalette();
+
+      expect(await window.ganymede!.command('agent-open', 'on')).toBe(true);
+      await waitFor(() => expect(mocks.createAgentSession).toHaveBeenCalledTimes(1));
+      await openPalette('Agent');
+      await waitFor(async () =>
+        expect(await option(/New Agent Conversation/)).not.toHaveAttribute('aria-disabled'),
+      );
+      // Still idle: nothing to stop.
+      expect(await option(/Stop Agent/)).toHaveAttribute('aria-disabled', 'true');
+    });
   });
 
   it('labels the palette’s sidebar and inspector rows by what they would do next (#1166)', async () => {
@@ -4812,6 +4978,25 @@ describe('closing a notebook with unsaved edits (#808)', () => {
     await act(async () => saved(true));
     expect(await screen.findByTestId('pane')).toHaveTextContent('work/Moons.ipynb');
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('closes with close-notebook once the notebook is saved (#1168)', async () => {
+    const save = vi.fn(async () => true);
+    await openOnServer({ dirty: true, save, download: vi.fn(), discard: vi.fn() });
+    expect(await window.ganymede!.command('close-notebook')).toBe(true);
+    expect(save).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+  });
+
+  it('keeps the notebook and asks about its edits when close-notebook can’t save (#1168)', async () => {
+    const save = vi.fn(async () => false);
+    const discard = vi.fn(() => vi.fn());
+    await openOnServer({ dirty: true, save, download: vi.fn(), discard });
+    expect(await window.ganymede!.command('close-notebook')).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('dialog', { name: 'Unsaved edits' })).toBeInTheDocument();
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Orbits.ipynb');
+    expect(discard).not.toHaveBeenCalled();
   });
 
   it('treats clicking the already open dirty notebook as a no-op', async () => {
