@@ -15,14 +15,9 @@ and where kernels run:
 | | Notebooks | Kernels |
 | --- | --- | --- |
 | [`ganymede ui`](#in-a-browser-from-ganymede) | The folder you serve | Your installed kernelspecs |
-| [Mac app](#the-mac-ipad-and-iphone-app) | A folder you pick | The Mac's kernelspecs and cdp-kernel in the app, or a kernel server |
-| [iPad and iPhone app](#the-mac-ipad-and-iphone-app) | The app's Documents, or a folder you pick | cdp-kernel in the app, or a kernel server |
-| [This browser](#with-no-server) | The browser's storage | cdp-kernel or JavaScript, in the page |
-
-> [!NOTE]
-> **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds a
-> Pyodide Python kernel to the Mac, iPad and iPhone, and This browser
-> rows (ganymede-ui#292), not in its latest release.
+| [Mac app](#the-mac-ipad-and-iphone-app) | A folder you pick | The Mac's kernelspecs, and cdp-kernel (TypeScript) and Pyodide (Python) in the app, or a kernel server |
+| [iPad and iPhone app](#the-mac-ipad-and-iphone-app) | The app's Documents, or a folder you pick | cdp-kernel (TypeScript) and Pyodide (Python) in the app, or a kernel server |
+| [This browser](#with-no-server) | The browser's storage | cdp-kernel, JavaScript or Pyodide (Python), in the page |
 
 ## In a browser, from Ganymede
 
@@ -85,8 +80,8 @@ native chrome:
   `⌃⇧Tab`, and `⇧⌘\` (**Show All Tabs**).
 - **Glass sidebar with unified Find.** A collapsible floating sidebar
   (warm cream in light mode, navy in dark mode) carries the Ganymede mark,
-  one capsule tab bar (**Files**, **Find**, **Running**, **Recents**, and
-  **Journals**), and a project folder footer. **Find** (`⌥⌘2` / `⌥⌘4` /
+  one capsule tab bar (**Files**, **Find**, **Running**, **Recents**,
+  **Journals** and **Reference**), and a project folder footer. **Find** (`⌥⌘2` / `⌥⌘4` /
   `⇧⌘F`) shows the open notebook's outline when its field is empty and
   searches open notebook cells plus folder files and notebook contents
   when you type.
@@ -108,29 +103,23 @@ background** registers a macOS LaunchAgent
 --log-file ~/Library/Logs/Ganymede/server.log`) in the background. When
 enabled and verified, local notebooks, rooms, kernels and Tailnet sharing
 run through the background server and keep running across app quits, while
-the app registers its in-app TypeScript kernel over the server's Unix
-provider socket (`[kernel_providers]`). A menu bar item reports
-embedded/background server status, MCP and Tailnet status, active kernels
-(with Interrupt, Restart and Shut Down), and recent executions.
+the app registers its in-app kernels, TypeScript and Python (Pyodide,
+`python`), over the server's Unix provider socket (`[kernel_providers]`),
+one connection each. The LaunchAgent also passes `--role background`.
 
-> [!NOTE]
-> **Unreleased in ganymede-ui.** In a build of ganymede-ui's `main`, the
-> background server LaunchAgent passes `--role background`, and the menu
-> bar item is a persistent standalone helper (`GanymedeMenuBar.app`,
-> `com.ganymede-server.Ganymede.menubar` LaunchAgent, enabled by default
-> and toggled in Settings › General › **Show Ganymede in the menu bar**)
-> that stays running after you quit Ganymede. It focuses on the background
-> server (with Start, Restart and Stop Server controls, confirmation before
-> stopping or restarting with running kernels, and live MCP/Tailnet status
-> from `GET /api/status`), lists other discovered local Ganymede servers
-> under **Other Servers** (including **Ganymede App (Embedded)** over a
-> same-team code-signature-verified App Group Unix socket bridge on signed
-> builds when the app's embedded server hosts OS kernels), excludes in-app
-> WebView kernels, and offers **Quit Menu Bar**. Not in its latest release.
->
-> A build of ganymede-ui's `main` also registers its in-app Python kernel
-> (Pyodide, `python`) over its own provider socket (ganymede-ui#292), not
-> in the apps' latest release.
+The menu bar item is a persistent standalone helper (`GanymedeMenuBar.app`,
+`com.ganymede-server.Ganymede.menubar` LaunchAgent), on by default and
+toggled in Settings › General › **Show Ganymede in the menu bar**. It stays
+running after you quit Ganymede. It reports the background server's status
+(with Start, Restart and Stop Server controls, and a confirmation before
+stopping or restarting with running kernels), live MCP and Tailnet status
+from `GET /api/status`, active kernels (with Interrupt, Restart and Shut
+Down), and recent executions. It lists other local Ganymede servers it
+finds under **Other Servers**, including **Ganymede App (Embedded)** on
+signed builds when the app's embedded server hosts OS kernels (reached over
+a Unix socket bridge in the App Group, checked for the same team's code
+signature). It leaves out in-app web view kernels, and **Quit Menu Bar**
+closes it.
 
 Settings the Mac app shares with `ganymede serve` — MCP (`mcp_*`),
 Tailnet (`[tailscale] allow`), and host read defaults (`[host] read`,
@@ -143,15 +132,15 @@ under Settings › General › Spotlight) — are kept directly in
 On the iPad and iPhone, notebooks live in the app's Documents folder (On
 My iPad / On My iPhone in the Files app) or a folder you pick, such as one
 in iCloud Drive or SMB. iOS doesn't let an app start kernel processes, so
-the app runs cdp-kernel's TypeScript kernel itself. All three Apple apps
-run it in a hidden web view as a kernel of the app's server
-([In-app kernel](in-app-kernel.md)): it is in the server's kernel list and
-outlives a window's reload.
+the app runs its kernels itself: cdp-kernel's TypeScript kernel and a
+Pyodide Python kernel (`python`). All three Apple apps run them in a hidden
+web view as kernels of the app's server ([In-app kernel](in-app-kernel.md)):
+they are in the server's kernel list and outlive a window's reload.
 
 - **iPad:** a collapsible cream/navy glass sidebar with the Ganymede mark,
-  six navigator tabs (Files, Search, Running, Outline, Recents and
-  Journals), and a pinned **In This Journal** / **In This Notebook**
-  outline card at the bottom; a compact touch tab strip above the page
+  six navigator tabs (Files, Find, Running, Recents, Journals and
+  Reference), where Find shows the open notebook's outline when its field
+  is empty; a compact touch tab strip above the page
   (folding overflow tabs into `+N tabs ⌄` in narrow Split View); and a
   toolbar with the display title, kernel chip, **Notebook | Journal**
   switch, and orange **Run** capsule.
@@ -161,21 +150,11 @@ outlives a window's reload.
   Outline button, `< n / N >` cell stepper, inline Interrupt and orange
   **Run** pill (switching to a compact section bar in Journal mode); and
   an Outline sheet with **Run all ▾**, progress summary, section status
-  dots and `+ Code` / `+ Text` buttons.
+  dots and `+ Code` / `+ Text` buttons. A Help › API Reference row on its
+  first screen opens the bundled cell API reference.
 
-> [!NOTE]
-> **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds an
-> in-app Python kernel (Pyodide, `python`) beside the TypeScript one on
-> the Mac, iPad and iPhone (ganymede-ui#292), and on the iPad merges the
-> sidebar's Search and Outline tabs into one Find tab (Files, Find,
-> Running, Recents, Journals) without the pinned outline card
-> (ganymede-ui#1073). It also adds a Reference tab after Journals to
-> the iPad and Mac sidebars (the Mac sidebar list above and its
-> screenshot's alt text still name five tabs), an index of the bundled
-> cell API reference whose pages open in a main-view tab, and a Help ›
-> API Reference row on the iPhone's first screen that opens the same
-> pages (ganymede-ui#1160).
-> None of these is in the apps' latest release.
+The Reference tab on the Mac and iPad is an index of that bundled API
+reference. Its pages open in a main-view tab.
 
 CSV, TSV, JSON and Parquet files open read-only in a data view across Mac,
 iPad, iPhone and the browser, and **New Notebook from File** plus
@@ -219,19 +198,15 @@ computer's Ganymede 0.14.0 or later for its journals.
 
 In the connect sheet, **This browser** keeps notebooks in the browser's
 storage (IndexedDB) and runs kernels in Workers in the page: cdp-kernel's
-TypeScript kernel, or JupyterLite's JavaScript kernel. Nothing is sent
+TypeScript kernel, JupyterLite's JavaScript kernel, or JupyterLite's
+Pyodide Python kernel. Nothing is sent
 anywhere. **Ganymede server** with **Run kernels in this page** keeps
 notebooks on the server and still runs kernels in the page (including
 local data-file loading in `jupyter.sql` up to the data view's memory
-caps). The apps don't use it: they run their kernel as a kernel of their
-server. Unsaved edits are also snapshotted locally in IndexedDB so a tab
-or web-view reload can offer recovery if a save failed.
-
-> [!NOTE]
-> **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds
-> JupyterLite's Pyodide Python kernel to the kernels that run in the
-> page, and the apps run two kernels of their own, TypeScript and Python
-> (ganymede-ui#292), not in ganymede-ui's latest release.
+caps). The apps don't use it: they run their kernels, TypeScript and
+Python, as kernels of their server. Unsaved edits are also snapshotted
+locally in IndexedDB so a tab or web-view reload can offer recovery if a
+save failed.
 
 A first open in the browser starts on **Try a Notebook** (a sample in this
 browser), **Open a Notebook…** and **Connect to a Server…**, which opens

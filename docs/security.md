@@ -389,12 +389,9 @@ a loopback check doesn't exclude a proxy:
   started by hand has no provider. From ganymede-ui 0.19.0 on, the Mac
   app's optional background server turns it on (with a macOS
   code-signature reservation in signed builds) so the app can register
-  its in-app TypeScript kernel over the socket.
-
-  > [!NOTE]
-  > **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` also
-  > registers its in-app Python kernel (`python`, Pyodide) over a second
-  > provider connection (ganymede-ui#292), not in its latest release.
+  its in-app TypeScript kernel over the socket. From 0.20.0 on it also
+  registers its in-app Python kernel (`python`, Pyodide) over a second
+  provider connection.
 
 - Unix only. On Windows the server doesn't open the socket; with
   `enabled` set it warns and serves as usual.

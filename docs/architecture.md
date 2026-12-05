@@ -224,25 +224,21 @@ The same crates, in four setups:
   serves ganymede-ui to a `WKWebView` on loopback; when the background
   server LaunchAgent is enabled (ganymede-ui 0.19.0), local notebooks
   route through the bundled `ganymede serve` instead, with the in-app
-  TypeScript kernel registered over the kernel provider Unix socket.
-  Kernels are the Mac's kernelspecs, cdp-kernel in a hidden web view
-  registered with the server, or a kernel server set in the app.
+  TypeScript and Python kernels registered over the kernel provider Unix
+  socket. Kernels are the Mac's kernelspecs, cdp-kernel (TypeScript) and
+  Pyodide (Python) in a hidden web view registered with the server, or a
+  kernel server set in the app.
 - **iPad app.** The same app built for iOS, which doesn't let an app
   launch processes. Ganymede serves notebooks from a folder the app can
-  open; cdp-kernel runs in a Worker in a hidden web view, registered with
-  the server as one of its kernels, or kernels come from a kernel server
-  through the gateway.
+  open; cdp-kernel and Pyodide run in Workers in a hidden web view,
+  registered with the server as two of its kernels, or kernels come from a
+  kernel server through the gateway.
 - **Any browser, no server.** ganymede-ui alone, with notebooks in
-  IndexedDB and kernels in Workers. Ganymede isn't involved.
+  IndexedDB and kernels in Workers (cdp-kernel, JupyterLite's JavaScript
+  kernel, or Pyodide). Ganymede isn't involved.
 
-Python appears in none of them except as a kernelspec someone installed.
-
-> [!NOTE]
-> **Unreleased in ganymede-ui.** A build of ganymede-ui's `main` adds a
-> Pyodide Python kernel (`python`) to the apps' in-app kernels, registered
-> beside cdp-kernel in-process and over its own kernel provider
-> connection, and to the in-page kernels of "Any browser, no server"
-> (ganymede-ui#292). Not in its latest release.
+Python runs in the apps and in the browser through Pyodide; on a
+workstation or server it is a kernelspec someone installed.
 
 [Ganymede's app](app.md) covers the last three from a user's side. The
 in-app TypeScript kernel stays on the web view's Worker (jitless V8 was
