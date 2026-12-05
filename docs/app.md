@@ -254,6 +254,14 @@ the connect sheet.
 - **Shortcuts.** JupyterLab's defaults. Press H in command mode, or Help ›
   Keyboard Shortcuts on the Mac, for the list; bindings can be changed
   there and are kept in the browser.
+
+  > [!NOTE]
+  > **Unreleased in ganymede-ui.** Available only from a build of
+  > ganymede-ui's `main`, not in its latest release: ⌥⌘/ anywhere
+  > (Ctrl+Alt+/ off a Mac), ? or H in command mode, or Help › Keyboard
+  > Shortcuts opens a read-only list; its Customize… button opens
+  > Settings › Shortcuts, where bindings change.
+
 - **Trust.** Outputs of a notebook you didn't run are sanitized until you
   trust it, as in JupyterLab; on Ganymede, trusting signs the file. The
   browser-only mode keeps no signatures.
