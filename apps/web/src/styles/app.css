@@ -5821,3 +5821,29 @@ button {
     justify-content: flex-end;
   }
 }
+
+/* ---------- Shortcuts overlay (#1170) ---------- */
+
+.shortcuts-overlay {
+  width: min(640px, calc(100vw - 32px));
+  /* The window below the toolbar, less the backdrop's top gap and a margin:
+     the list takes what the title, filter and buttons leave, however they
+     wrap on a narrow window. */
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--toolbar-h) - 24px);
+  max-height: calc(100dvh - var(--toolbar-h) - 24px);
+}
+
+.shortcuts-overlay .shortcuts-list {
+  margin-top: 10px;
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.shortcuts-overlay .shortcuts-list:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}

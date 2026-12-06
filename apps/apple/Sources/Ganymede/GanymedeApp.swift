@@ -88,9 +88,7 @@ struct GanymedeApp: App {
             }
             CommandGroup(replacing: .help) {
                 APIReferenceCommand()
-                Button("Keyboard Shortcuts") {
-                    SettingsOpener.show(.shortcuts)
-                }
+                KeyboardShortcutsCommand()
                 Divider()
                 HelpLinkCommands()
             }

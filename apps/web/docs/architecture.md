@@ -630,7 +630,8 @@ own process and shows this web app in a `WKWebView`:
 
 - `WebView.swift` handles what a browser would: links to other hosts open
   in the default browser, downloads ask where to save (the share sheet on
-  iOS). The page's Settings, Keyboard Shortcuts and Connect post a
+  iOS). The page's Settings and Connect, and Customize… in its read-only
+  Keyboard Shortcuts overlay, post a
   `settings` message naming a tab (`showAppSettings` in `native.ts`),
   and the app shows its own Settings there. The Shortcuts tab loads the
   page alone with `view=shortcuts` from the app's server, the notebook

@@ -454,5 +454,183 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         _ = toolbarItem("Hide Toolbar")
         app.typeKey(.escape, modifierFlags: [])
     }
+
+    /// The Keyboard Shortcuts overlay (#1170): ⌥⌘/ opens and closes it from
+    /// command mode and from inside a cell editor, Esc closes it, and Help ›
+    /// Keyboard Shortcuts opens it. The page owns the key (the Help item has
+    /// none), so each press needs the web view to have the keyboard focus:
+    /// the cells are clicked first.
+    func testKeyboardShortcutsOverlayOpensFromTheKeyAndTheHelpMenu() throws {
+        try writeNotebook(
+            relativePath: "overlay.ipynb",
+            cells: [markdownCell("Overlay prose"), codeCell("const kilroy = 1;")]
+        )
+        launchApp(openPath: "overlay.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        waitForTextInWebView("Overlay prose", timeout: 25)
+        let overlay = shortcutsOverlay
+        XCTAssertFalse(overlay.exists)
+
+        // Command mode: a rendered Markdown cell is selected, not edited.
+        waitFor(webText("Overlay prose"), timeout: 10).click()
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitFor(overlay, timeout: 10)
+        // The same key closes it.
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitForDisappear(overlay, timeout: 10)
+
+        // Inside a cell editor, where a bare key would type.
+        waitFor(webText("kilroy"), timeout: 10).click()
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitFor(overlay, timeout: 10)
+        // Esc closes it, and the key was not typed into the cell.
+        app.typeKey(.escape, modifierFlags: [])
+        waitForDisappear(overlay, timeout: 10)
+        XCTAssertFalse(webText("kilroy/").exists, "⌥⌘/ didn't type into the cell")
+
+        // Help › Keyboard Shortcuts.
+        app.menuBars.menuBarItems["Help"].click()
+        app.menuBars.menuBarItems["Help"].menuItems["Keyboard Shortcuts"].click()
+        waitFor(overlay, timeout: 10)
+        app.typeKey(.escape, modifierFlags: [])
+        waitForDisappear(overlay, timeout: 10)
+    }
+
+    /// The Settings window's Shortcuts tab (#1170): its editing view has the
+    /// "Add a shortcut to …" buttons, which the overlay doesn't.
+    private var settingsShortcuts: XCUIElement {
+        app.windows.matching(
+            NSPredicate(
+                format:
+                    "identifier == 'com_apple_SwiftUI_Settings_window' OR title IN {'Settings', 'General', 'Shortcuts'}")
+        ).firstMatch.webViews.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Add a shortcut to'")
+        ).firstMatch
+    }
+
+    /// A text of the page that is exactly `text`: "Copy" is a system key's
+    /// row, and "Copy cells" is the notebook's.
+    private func webTextExactly(_ text: String) -> XCUIElement {
+        app.webViews.firstMatch.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@ OR value == %@", text, text))
+            .firstMatch
+    }
+
+    /// Help › Keyboard Shortcuts with no notebook window in front (#1170): there
+    /// is no page to ask, so it opens Settings › Shortcuts, as before the
+    /// overlay. Guards the `else` branch of `KeyboardShortcutsCommand`.
+    func testHelpKeyboardShortcutsWithOnlyTheAPIReferenceWindowOpensSettings() throws {
+        try writeNotebook(relativePath: "help-only.ipynb", cells: [markdownCell("Help only prose")])
+        launchApp(openPath: "help-only.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        // Close the notebook window (the app stays running), so Help ›
+        // API Reference opens its own window and no notebook is in front.
+        app.windows.firstMatch.buttons[XCUIIdentifierCloseWindow].firstMatch.click()
+        app.menuBars.menuBarItems["Help"].click()
+        app.menuBars.menuBarItems["Help"].menuItems["API Reference"].click()
+        waitFor(app.windows["API Reference"], timeout: 20)
+
+        app.menuBars.menuBarItems["Help"].click()
+        app.menuBars.menuBarItems["Help"].menuItems["Keyboard Shortcuts"].click()
+        waitFor(settingsShortcuts, timeout: 20)
+        XCTAssertFalse(shortcutsOverlay.exists, "no page, so no overlay")
+    }
+
+    /// Customize… closes the overlay and opens Settings › Shortcuts (#1170), and
+    /// the list has the app's menu keys and none of the system's. Guards
+    /// `onCustomize` and the `SYSTEM_KEYS` filter.
+    func testOverlayListsMenuKeysAndCustomizeOpensSettingsShortcuts() throws {
+        try writeNotebook(relativePath: "custom.ipynb", cells: [markdownCell("Custom prose")])
+        launchApp(openPath: "custom.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        waitForTextInWebView("Custom prose", timeout: 25)
+        let overlay = shortcutsOverlay
+
+        waitFor(webText("Custom prose"), timeout: 10).click()
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitFor(overlay, timeout: 10)
+
+        // A menu key row (View › Show or Hide Inspector, which takes a user
+        // key, so it is always listed; the notebook window sends its current
+        // title), and none of the system's.
+        waitFor(
+            app.webViews.firstMatch.descendants(matching: .any).matching(
+                NSPredicate(
+                    format: "label IN %@ OR value IN %@",
+                    ["Show Inspector", "Hide Inspector"], ["Show Inspector", "Hide Inspector"])
+            ).firstMatch, timeout: 10)
+        for system in ["Quit", "Hide", "Hide Others", "Copy", "Paste", "Cut", "Select All"] {
+            XCTAssertFalse(webTextExactly(system).exists, "\(system) is the system's, not listed")
+        }
+
+        overlay.click()
+        waitFor(settingsShortcuts, timeout: 20)
+        XCTAssertFalse(overlay.exists, "Customize… closed the overlay")
+    }
+
+    /// Help › Keyboard Shortcuts with the keyboard focus in the native sidebar
+    /// (#1170): the page is given the keyboard first, so Esc reaches it and
+    /// closes the overlay. Guards `makeFirstResponder(web)` in
+    /// `KeyboardShortcutsCommand`: without it Esc goes to the sidebar's outline.
+    func testHelpKeyboardShortcutsWithFocusInTheSidebarOpensAndEscCloses() throws {
+        try writeNotebook(relativePath: "sidebar-focus.ipynb", cells: [markdownCell("Sidebar focus prose")])
+        launchApp(openPath: "sidebar-focus.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        waitForTextInWebView("Sidebar focus prose", timeout: 25)
+        setSidebarVisible(true)
+        let sidebar = element("navigator-sidebar")
+        waitFor(sidebar, timeout: 10)
+        let overlay = shortcutsOverlay
+
+        // A click on a row of the native sidebar takes the first responder.
+        let row = sidebarRow("sidebar-focus.ipynb", in: sidebar)
+        waitFor(row, timeout: 10).click()
+
+        app.menuBars.menuBarItems["Help"].click()
+        app.menuBars.menuBarItems["Help"].menuItems["Keyboard Shortcuts"].click()
+        waitFor(overlay, timeout: 10)
+        app.typeKey(.escape, modifierFlags: [])
+        waitForDisappear(overlay, timeout: 10)
+    }
+
+    /// A key a person gave in Settings › Shortcuts shows in the overlay's list
+    /// (#1170). The launch argument seeds the app's store and the page's own
+    /// storage with ⌥⌘Y for Zen mode, as testAKeyFromSettingsIsTheZenMenuItemsKey
+    /// does, so the row of that menu item shows it instead of its default.
+    func testAKeyFromSettingsShowsInTheOverlay() throws {
+        try writeNotebook(relativePath: "overlay-key.ipynb", cells: [markdownCell("Overlay key prose")])
+        launchApp(
+            openPath: "overlay-key.ipynb", windowSize: "1000x700",
+            extraArguments: ["--uitest-menu-keys", #"{"toggle-zen":"Accel Alt Y"}"#])
+        waitForNotebookOpen(timeout: 30)
+        waitForTextInWebView("Overlay key prose", timeout: 25)
+        let overlay = shortcutsOverlay
+
+        waitFor(webText("Overlay key prose"), timeout: 10).click()
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitFor(overlay, timeout: 10)
+        // The key is a <kbd> of the row, in the Mac's glyphs.
+        // The <kbd> is exactly the key. An equality match: some element in
+        // the overlay has a numeric value, which `CONTAINS` throws on.
+        waitFor(webTextExactly("⌥ ⌘ Y"), timeout: 10)
+    }
+
+    /// Esc closes the overlay and the cell has the keyboard back (#1170): a
+    /// capital Q types into the cell, which command mode would ignore.
+    func testEscapeFromTheOverlayReturnsFocusToTheCell() throws {
+        try writeNotebook(relativePath: "focus.ipynb", cells: [codeCell("const kilroy = 1;")])
+        launchApp(openPath: "focus.ipynb", windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        waitForTextInWebView("kilroy", timeout: 25)
+        let overlay = shortcutsOverlay
+
+        waitFor(webText("kilroy"), timeout: 10).click()
+        app.typeKey("/", modifierFlags: [.command, .option])
+        waitFor(overlay, timeout: 10)
+        app.typeKey(.escape, modifierFlags: [])
+        waitForDisappear(overlay, timeout: 10)
+        app.typeText("Q")
+        waitFor(webText("Q"), timeout: 5)
+    }
 }
 #endif

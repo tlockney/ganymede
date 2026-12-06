@@ -104,7 +104,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     group: 'Command mode',
     keys: [['Accel Alt Shift ]']],
   },
-  { id: 'show-shortcuts', label: 'Show keyboard shortcuts', group: 'Command mode', keys: [['H']] },
+  // `?` is Shift and the / key, as Lumino's keyboard layout names it (#1170).
+  {
+    id: 'show-shortcuts',
+    label: 'Show keyboard shortcuts',
+    group: 'Command mode',
+    keys: [['H'], ['Shift /']],
+  },
 
   {
     id: 'command-mode',
@@ -156,13 +162,13 @@ export const GROUP_NOTES: Readonly<Partial<Record<ShortcutGroup, string>>> = {
 };
 
 /**
- * Dispatched on `window` to open the shortcuts dialog: by the notebook's
- * command, and by the Apple apps' Help menu.
+ * Dispatched on `window` to open the read-only shortcuts overlay (#1170):
+ * by the notebook's H and ? commands.
  */
 export const SHOW_SHORTCUTS_EVENT = 'ganymede:show-shortcuts';
 
 /**
- * The palette's other commands (#1169), as rows with no key by default:
+ * The palette's other commands (#1169), as rows with no key by default (one has a default, #1170):
  * the id is `palette:<command>` (and `:<arg>` for an export format). They
  * fire while typing, so they count as `typed` in `problemWith`, and they
  * overlap every group.
@@ -187,7 +193,7 @@ export const PALETTE_SHORTCUTS: readonly PaletteShortcut[] = PALETTE_COMMANDS.ma
   command: c.id,
   ...(c.arg === undefined ? {} : { arg: c.arg }),
   ...(c.browserOnly ? { browserOnly: true as const } : {}),
-  keys: [],
+  keys: c.keys ?? [],
 }));
 
 type Row = { id: string; label: string; group: ShortcutGroup | 'Palette'; keys: Keys };
@@ -341,7 +347,18 @@ function update(next: Overrides) {
 
 /** The key bindings of the shortcut `id`, the user's if set; none for an unknown id. */
 export function keysFor(id: string): Keys {
-  return overrides[id] ?? lookup(id)?.keys ?? [];
+  const own = overrides[id];
+  if (own) return own;
+  const keys = lookup(id)?.keys ?? [];
+  if (!keys.length) return keys;
+  // A default key that came after the person's own bindings (#1170): a
+  // palette command's, and the notebook's `?`. One they gave another command
+  // keeps it, and this one goes without.
+  const late = (k: Keys[number]) =>
+    id.startsWith('palette:') || (id === 'show-shortcuts' && sameKeys([k], [['Shift /']]));
+  if (!keys.some(late)) return keys;
+  const taken = Object.entries(overrides).flatMap(([other, ks]) => (other === id ? [] : ks));
+  return keys.filter(k => !late(k) || !taken.some(t => sameKeys([t], [k])));
 }
 
 export function isCustomized(id: string): boolean {
@@ -526,7 +543,8 @@ export function firesInTextField(
  * current bindings, so a rebound key still works.
  */
 export function isAltGrText(event: KeyboardEvent, id: string): boolean {
-  if (event.getModifierState?.('AltGraph')) return true;
+  // A Mac browser may report AltGraph for Option; with ⌘ down nothing types.
+  if (event.getModifierState?.('AltGraph')) return !(IS_MAC && event.metaKey);
   // Off a Mac, a Ctrl+Alt keydown whose character isn't the binding's own
   // is the layout's AltGr; a Mac's ⌃⌥ types nothing, so it never is.
   if (IS_MAC || !event.ctrlKey || !event.altKey || event.key.length !== 1) return false;

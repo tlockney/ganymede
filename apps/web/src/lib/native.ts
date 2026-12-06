@@ -1023,6 +1023,18 @@ export function canRunAppCommands(): boolean {
 }
 
 /**
+ * Asks the app to give the keyboard back to the page's web view (#1170): on
+ * the iPad, WebKit resigns the web view as first responder when the field
+ * that had focus goes away, and focusing a non-editable element does not
+ * bring it back, so no key reaches the page until a tap. The app does it on
+ * the next turn of its run loop. False when there is no `appCommand`
+ * handler, as in a browser.
+ */
+export function returnKeyboardToPage(): boolean {
+  return runAppCommand('focus-page');
+}
+
+/**
  * Asks the app for a fresh `app-commands` list (#1167): its menus' state can
  * change without the window's, so the palette asks when it opens. It posts
  * the id `app-commands` to the `appCommand` handler; false when there is

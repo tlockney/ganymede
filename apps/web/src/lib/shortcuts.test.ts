@@ -182,6 +182,23 @@ describe('AltGr (#1166)', () => {
     expect(isAltGrText(acute, 'toggle-sidebar')).toBe(true);
   });
 
+  it('on a Mac, ⌘ with a reported AltGraph is not text (#1170)', async () => {
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    try {
+      vi.resetModules();
+      const fresh = await import('./shortcuts');
+      const init = { key: '/', code: 'Slash', metaKey: true, altKey: true, modifierAltGraph: true };
+      expect(fresh.isAltGrText(key(init), 'palette:show-shortcuts')).toBe(false);
+      // Without ⌘ the report stands.
+      expect(fresh.isAltGrText(key({ ...init, metaKey: false }), 'palette:show-shortcuts')).toBe(
+        true,
+      );
+    } finally {
+      platform.mockRestore();
+      vi.resetModules();
+    }
+  });
+
   it('takes the bound key’s own character, in either case', () => {
     const ctrlAlt = { ctrlKey: true, altKey: true };
     expect(
@@ -283,14 +300,56 @@ describe('keys for the palette’s commands (#1169)', () => {
     localStorage.clear();
   });
 
-  it('has a row per fixed command, none in SHORTCUTS, with no key by default', () => {
+  it('has a row per fixed command, none in SHORTCUTS, with no key by default but Keyboard Shortcuts', () => {
     const ids = PALETTE_SHORTCUTS.map(s => s.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(expect.arrayContaining(['palette:run-all', 'palette:export:script']));
     const shortcutIds = new Set(SHORTCUTS.map(s => s.id));
     for (const s of PALETTE_SHORTCUTS) {
-      expect(shortcutIds.has(s.command), s.id).toBe(false);
-      expect(keysFor(s.id)).toEqual([]);
+      // Keyboard Shortcuts (#1170) has the notebook's H and ? beside its own key.
+      if (s.command !== 'show-shortcuts') {
+        expect(shortcutIds.has(s.command), s.id).toBe(false);
+        expect(keysFor(s.id)).toEqual([]);
+      }
+    }
+    expect(keysFor('palette:show-shortcuts')).toEqual([['Accel Alt /']]);
+  });
+
+  it('drops Keyboard Shortcuts’ default key when the person gave it to another command (#1170)', () => {
+    // A key from before the default existed: the person's own binding wins.
+    setKeys('palette:run-all', [['Accel Alt /']]);
+    expect(keysFor('palette:run-all')).toEqual([['Accel Alt /']]);
+    expect(keysFor('palette:show-shortcuts')).toEqual([]);
+    expect(isCustomized('palette:show-shortcuts')).toBe(false);
+    // Another key leaves the default alone, and giving the key back returns it.
+    setKeys('palette:run-all', [['Accel Shift R']]);
+    expect(keysFor('palette:show-shortcuts')).toEqual([['Accel Alt /']]);
+    setKeys('palette:run-all', [['Accel Alt /']]);
+    resetKeys('palette:run-all');
+    expect(keysFor('palette:show-shortcuts')).toEqual([['Accel Alt /']]);
+    // Its own override is the person's, whatever the others hold.
+    setKeys('palette:show-shortcuts', [['Alt F6']]);
+    expect(keysFor('palette:show-shortcuts')).toEqual([['Alt F6']]);
+  });
+
+  it('drops the notebook’s `?` default when the person gave it to another command row (#1170)', () => {
+    expect(keysFor('show-shortcuts')).toEqual([['H'], ['Shift /']]);
+    setKeys('edit-mode', [['Enter'], ['Shift /']]);
+    try {
+      expect(keysFor('edit-mode')).toEqual([['Enter'], ['Shift /']]);
+      expect(keysFor('show-shortcuts')).toEqual([['H']]);
+      expect(isCustomized('show-shortcuts')).toBe(false);
+    } finally {
+      resetKeys();
+    }
+    expect(keysFor('show-shortcuts')).toEqual([['H'], ['Shift /']]);
+    // Its own override is the person's, whatever the others hold.
+    setKeys('edit-mode', [['Shift /']]);
+    setKeys('show-shortcuts', [['G'], ['Shift /']]);
+    try {
+      expect(keysFor('show-shortcuts')).toEqual([['G'], ['Shift /']]);
+    } finally {
+      resetKeys();
     }
   });
 

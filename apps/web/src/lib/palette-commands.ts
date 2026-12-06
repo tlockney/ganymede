@@ -26,6 +26,11 @@ export type PaletteCommand = {
    * would name a key that does something else there.
    */
   browserOnly?: true;
+  /**
+   * Its key before the person changes it, as Lumino keystrokes (`Accel` is
+   * ⌘ on a Mac, Ctrl elsewhere). Most have none (#1170).
+   */
+  keys?: readonly (readonly string[])[];
 };
 
 export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
@@ -77,6 +82,11 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
 
   { id: 'show-settings', label: 'Settings…', group: 'App', browserOnly: true },
   { id: 'connect', label: 'Connect to a Server…', group: 'App' },
+
+  // The read-only list of every key (#1170). It works everywhere, in a cell
+  // too; the notebook's H and ? open it in command mode, and Help ›
+  // Keyboard Shortcuts in the apps.
+  { id: 'show-shortcuts', label: 'Keyboard Shortcuts', group: 'Help', keys: [['Accel Alt /']] },
 ];
 
 /** The id of a palette command's row in the shortcuts overrides: `palette:<id>[:<arg>]`. */

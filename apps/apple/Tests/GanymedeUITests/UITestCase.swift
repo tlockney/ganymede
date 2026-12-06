@@ -98,6 +98,21 @@ class GanymedeUITestCase: XCTestCase {
         app.descendants(matching: .any).matching(identifier: identifier)
     }
 
+    /// The page's Keyboard Shortcuts overlay (#1170), found by its Customize…
+    /// button: a dialog's role and label don't reach the accessibility tree
+    /// reliably, and only the overlay has that button (the editing view in
+    /// Settings has Reset and + buttons instead).
+    var shortcutsOverlay: XCUIElement {
+        app.webViews.buttons["Customize…"].firstMatch
+    }
+
+    /// A text of the page (a cell's text, say), by part of its label or value.
+    func webText(_ text: String) -> XCUIElement {
+        app.webViews.firstMatch.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text))
+            .firstMatch
+    }
+
     nonisolated static func builtAppURL() -> URL? {
         var dir = Bundle(for: GanymedeUITestCase.self).bundleURL
         while dir.path != "/" {

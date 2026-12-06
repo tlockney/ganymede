@@ -1,10 +1,25 @@
 # Keyboard shortcuts
 
 The app binds JupyterLab's notebook shortcuts plus a few of its own. To
-see them in the app, press `H` in command mode, choose Keyboard Shortcuts
-in the toolbar's ⋯ menu, or choose Help › Keyboard Shortcuts in the Mac app.
-In the Mac, iPad and iPhone apps they are in Settings › Shortcuts, where
-`H` and Help › Keyboard Shortcuts take you.
+see them in the app, press `⌥⌘/` (`Ctrl+Alt+/` on Windows and Linux),
+press `H` or `?` in command mode, choose Keyboard Shortcuts in the
+toolbar's ⋯ menu, or choose Help › Keyboard Shortcuts in the Mac app.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The latest release has no `⌥⌘/` or `?`, and its `H`
+> and Help › Keyboard Shortcuts open the editing sheet (in the Mac, iPad
+> and iPhone apps, Settings › Shortcuts).
+
+That opens a read-only list of every shortcut with the keys you have now,
+grouped as the sheet is (Notebook, Command mode, Edit mode, App, and the
+palette's File, Cell, Kernel, View, Agent and Help commands that have a
+key). In the Mac and iPad apps it includes the app's menu keys too (Window
+and tabs, View and the others), with the system's own (Quit, Hide, Copy
+and the like) left out. Type to filter by command name or key, press `Esc`
+or `⌥⌘/` again to close it, and focus goes back where it was. `⌥⌘/` works
+while you edit a cell too. Customize… opens the editing view: Settings ›
+Shortcuts in the Mac, iPad and iPhone apps, and the sheet in a browser.
 
 Command mode is when a cell is selected but not being edited (press `Esc`
 to get there); edit mode is when the cursor is in a cell (press `Enter`).
@@ -81,10 +96,21 @@ character (with or without Shift) types into the cell, so the sheet asks
 for ⌘, ⌃ or ⌥ (Ctrl or Alt elsewhere) with it, and it refuses a binding
 another shortcut already has where both could fire.
 
+Keyboard Shortcuts is a palette command too, so its key (`⌥⌘/` to start
+with) can be rebound like the others; the same key closes the list. In the
+Mac app the Help menu item has no key of its own, so the page's is the only
+one. A command you already gave that key keeps it, and Keyboard Shortcuts has
+none until you give it one.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, where Keyboard Shortcuts has no palette command or
+> key (`H` and the menus open the editing sheet).
+
 Any command in the [command palette](#command-palette) can take a key too.
 The sheet lists them after the shortcuts above, in a section for each of the
-palette's groups (File, Cell, Kernel, View, Agent and App), with no key until you
-add one: New Notebook, Rename Notebook…, Run All Cells, Restart Kernel,
+palette's groups (File, Cell, Kernel, View, Agent, Help and App), with no
+key until you add one (Keyboard Shortcuts, in Help, comes with `⌥⌘/`): New Notebook, Rename Notebook…, Run All Cells, Restart Kernel,
 Export as Markdown and Export as Script (one row each), Connect to a
 Server… and the rest (Settings… too, in a browser). The key runs the command, in command mode and in a cell, and shows
 beside the command in the palette. It does what picking the command does:
@@ -167,7 +193,7 @@ origin across launches, so changes there last.
 | Expand code             | `⌘⌥]`      | `Ctrl+Alt+]`            |
 | Collapse all code       | `⌘⌥⇧[`     | `Ctrl+Alt+Shift+[`      |
 | Expand all code         | `⌘⌥⇧]`     | `Ctrl+Alt+Shift+]`      |
-| Show keyboard shortcuts | `H`        | `H`                     |
+| Show keyboard shortcuts | `H`, `⇧/`  | `H`, `Shift+/`          |
 
 ### Edit mode
 
@@ -189,6 +215,14 @@ origin across launches, so changes there last.
 | Toggle Inspector | `⌃⌥0` | `Ctrl+Alt+0`   |
 
 <!-- shortcuts:end -->
+
+Show keyboard shortcuts in command mode is `H` or `⇧/` (`?`); `⇧/` steps
+aside when you already gave it to another command.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, where `⇧/` does nothing and Show keyboard shortcuts
+> is `H` alone.
 
 The two Toggle rows are a browser's: the Mac and iPad apps draw their own
 sidebar and inspector, and the palette lists the apps' commands instead.

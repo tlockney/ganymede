@@ -1042,10 +1042,18 @@ The Markdown Font beside it sets the font of text cells: System, Serif
 (the font of pages from `ganymede nb publish`), or Monospace (the code
 font).
 
-Ganymede > Agent Settings… (⌥⌘,), Help > Keyboard Shortcuts and Kernel >
-Manage Remotes… open those Settings tabs, as do the command palette's
-Settings…, Keyboard Shortcuts and Connect to a Server…. The agent's API
-keys are kept in the keychain too.
+Ganymede > Agent Settings… (⌥⌘,) and Kernel > Manage Remotes… open those
+Settings tabs, as do the command palette's Settings… and Connect to a
+Server…. Help > Keyboard Shortcuts and the palette's Keyboard Shortcuts (⌥⌘/)
+show a read-only list of every key, whose Customize… opens Settings >
+Shortcuts (Help > Keyboard Shortcuts opens Settings > Shortcuts instead
+while the palette or another sheet is up, and closes the list when it is
+the one showing). The agent's API keys are kept in the keychain too.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, where Help > Keyboard Shortcuts opens Settings >
+> Shortcuts.
 
 ## iPad and iPhone
 
@@ -1289,8 +1297,15 @@ Terminals and text files cover the screen.
   provider, model, API key and a test), Device permissions and switches,
   Spotlight indexing, Link Folders, crash reports, Help, and, with a
   keyboard attached, the notebook's keyboard shortcuts, listed and rebound
-  in place. The API key goes to the Keychain. The page's own Settings,
-  Keyboard Shortcuts and Connect open this screen.
+  in place. The API key goes to the Keychain. The page's own Settings and
+  Connect open this screen, and so does Customize… in the Keyboard
+  Shortcuts list (see [Keyboard shortcuts](shortcuts.md)).
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the page's Keyboard Shortcuts opens the
+  > Shortcuts tab of this screen directly.
+
 - **Shortcuts**:
 
   The Shortcuts app, Spotlight and Siri expose Ganymede's full set of

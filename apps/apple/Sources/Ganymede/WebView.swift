@@ -1375,6 +1375,18 @@ extension WebViewCoordinator {
         else { return }
         // A keys message that wasn't one (keys that aren't a map) is no command.
         if id == UserMenuKeys.messageID { return }
+        // The page lost the hardware keyboard with a focused field it removed
+        // (#1170): WebKit resigns the web view then, and focusing a div in
+        // the page doesn't bring it back. Not a command for the app's chrome.
+        if id == "focus-page" {
+            #if os(iOS)
+            DispatchQueue.main.async { [weak self] in
+                guard let webView = self?.webView, webView.window != nil, !webView.isHidden else { return }
+                _ = webView.becomeFirstResponder()
+            }
+            #endif
+            return
+        }
         onAppCommand?(id)
     }
 }

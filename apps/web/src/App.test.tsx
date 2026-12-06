@@ -962,7 +962,8 @@ describe('App', () => {
     );
     expect(await run('close')).toBe(false);
     expect(await run('show-shortcuts')).toBe(true);
-    expect(await screen.findByText('Keyboard Shortcuts')).toBeInTheDocument();
+    // The read-only overlay (#1170).
+    expect(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument();
     vi.unstubAllGlobals();
   });
 
@@ -977,11 +978,29 @@ describe('App', () => {
     render(<App />);
     await waitFor(() => expect(window.ganymede).toBeDefined());
     const run = window.ganymede!.command;
-    expect(await run('show-shortcuts')).toBe(true);
     expect(await run('show-settings')).toBe(true);
     expect(await run('connect')).toBe(true);
+    expect(asked).toEqual(['agent', 'kernels']);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // Help › Keyboard Shortcuts and H show the read-only overlay (#1170); its
+    // Customize… is what opens Settings › Shortcuts.
+    expect(await run('show-shortcuts')).toBe(true);
+    await userEvent.click(
+      within(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).getByRole(
+        'button',
+        { name: 'Customize…' },
+      ),
+    );
+    expect(asked).toEqual(['agent', 'kernels', 'shortcuts']);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     act(() => void window.dispatchEvent(new Event('ganymede:show-shortcuts')));
-    expect(asked).toEqual(['shortcuts', 'agent', 'kernels', 'shortcuts']);
+    await userEvent.click(
+      within(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).getByRole(
+        'button',
+        { name: 'Customize…' },
+      ),
+    );
+    expect(asked).toEqual(['agent', 'kernels', 'shortcuts', 'shortcuts']);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     vi.unstubAllGlobals();
   });
@@ -6392,6 +6411,250 @@ describe('keys for the palette’s commands (#1169)', () => {
         expect(runAll).toHaveBeenCalledOnce();
       } finally {
         editor.remove();
+      }
+    });
+  });
+
+  describe('Keyboard Shortcuts (#1170)', () => {
+    const slash = (mods: Mods = { ctrlKey: true, altKey: true }, target?: EventTarget, key = '/') =>
+      press(key, 191, mods, target ?? document.body);
+    const overlay = () => screen.queryByRole('dialog', { name: 'Keyboard Shortcuts' });
+    /** Presses the key until the overlay is up: the notebook has loaded. */
+    const opens = async (target?: EventTarget) => {
+      await waitFor(() => {
+        slash(undefined, target);
+        expect(overlay()).toBeInTheDocument();
+      });
+    };
+    const loaded = async () => {
+      await open({ ...base() }, NOTEBOOK);
+      await screen.findByTestId('pane');
+    };
+
+    it('opens on Ctrl+Alt+/ and the same key closes it, taking the key', async () => {
+      await loaded();
+      await opens();
+      // Focus is in the overlay's filter, which a field outside the notebook counts as.
+      expect(screen.getByRole('searchbox', { name: 'Filter shortcuts' })).toHaveFocus();
+      const event = slash(undefined, screen.getByRole('searchbox', { name: 'Filter shortcuts' }));
+      expect(event.defaultPrevented).toBe(true);
+      expect(overlay()).not.toBeInTheDocument();
+    });
+
+    it('opens again on the key after the key closed it', async () => {
+      await loaded();
+      await opens();
+      slash(undefined, screen.getByRole('searchbox', { name: 'Filter shortcuts' }));
+      expect(overlay()).not.toBeInTheDocument();
+      // The page's guards are clear again: the same key opens it a second time.
+      slash();
+      expect(overlay()).toBeInTheDocument();
+      slash(undefined, screen.getByRole('searchbox', { name: 'Filter shortcuts' }));
+      expect(overlay()).not.toBeInTheDocument();
+    });
+
+    it('opens from inside a cell editor, which a bare key would type in', async () => {
+      await loaded();
+      const editor = document.createElement('div');
+      editor.className = 'cm-editor';
+      const content = document.createElement('div');
+      content.contentEditable = 'true';
+      editor.append(content);
+      document.body.append(editor);
+      try {
+        await opens(content);
+      } finally {
+        editor.remove();
+      }
+    });
+
+    it('opens on a bare key inside a cell editor, but not in another text field', async () => {
+      await loaded();
+      setKeys('palette:show-shortcuts', [['F6']]);
+      const input = document.createElement('input');
+      const editor = document.createElement('div');
+      editor.className = 'cm-editor';
+      const content = document.createElement('input');
+      editor.append(content);
+      document.body.append(input, editor);
+      try {
+        await waitFor(() => {
+          F6({}, content);
+          expect(overlay()).toBeInTheDocument();
+        });
+        fireEvent.keyDown(document.body, { key: 'Escape' });
+        const event = F6({}, input);
+        expect(event.defaultPrevented).toBe(false);
+        expect(overlay()).not.toBeInTheDocument();
+      } finally {
+        input.remove();
+        editor.remove();
+      }
+    });
+
+    it('opens from a text field outside the notebook, as it has a modifier', async () => {
+      await loaded();
+      const input = document.createElement('input');
+      document.body.append(input);
+      try {
+        await opens(input);
+      } finally {
+        input.remove();
+      }
+    });
+
+    it('leaves AltGr’s character to the cell', async () => {
+      await loaded();
+      await opens();
+      slash();
+      // Some layouts type "\" on AltGr+/, which Windows reports as Ctrl+Alt.
+      const event = slash(undefined, document.body, '\\');
+      expect(event.defaultPrevented).toBe(false);
+      expect(overlay()).not.toBeInTheDocument();
+    });
+
+    it('is a palette command with a row, a key that can change, and a Reset', async () => {
+      await loaded();
+      setKeys('palette:show-shortcuts', [['Alt F6']]);
+      await waitFor(() => {
+        F6(alt, document.body);
+        expect(overlay()).toBeInTheDocument();
+      });
+      // The default no longer opens it, and the same new key closes it.
+      F6(alt, document.body);
+      expect(overlay()).not.toBeInTheDocument();
+      slash();
+      expect(overlay()).not.toBeInTheDocument();
+      resetKeys('palette:show-shortcuts');
+      await opens();
+    });
+
+    it('is in the command palette with its key, and picking it opens the overlay', async () => {
+      await loaded();
+      paletteKey();
+      const palette = await screen.findByRole('dialog', { name: 'Command palette' });
+      const field = within(palette).getByRole('combobox');
+      await userEvent.type(field, 'Keyboard Shortcuts');
+      expect(within(palette).getByText('Keyboard Shortcuts')).toBeInTheDocument();
+      expect(palette.querySelector('.palette-keys')).toHaveTextContent(/^(⌘⌥\/|Ctrl\+Alt\+\/)$/);
+      await userEvent.keyboard('{Enter}');
+      expect(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+    });
+
+    it('the toolbar’s ⋯ › Keyboard Shortcuts opens the overlay, not the editing sheet', async () => {
+      await loaded();
+      await userEvent.click(screen.getByRole('button', { name: 'More' }));
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Keyboard Shortcuts' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' });
+      expect(within(dialog).getByRole('button', { name: 'Customize…' })).toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: /^Add a shortcut to/ })).toBeNull();
+    });
+
+    it('the app’s show-shortcuts opens nothing over the palette or the editing sheet', async () => {
+      await loaded();
+      await waitFor(() => expect(window.ganymede).toBeDefined());
+      // The page's state settles after the command: a closed overlay is not just a late one.
+      const run = async (command: string) => {
+        const done = await window.ganymede!.command(command);
+        await act(async () => {});
+        return done;
+      };
+      paletteKey();
+      await screen.findByRole('dialog', { name: 'Command palette' });
+      expect(await run('show-shortcuts')).toBe(true);
+      expect(overlay()).not.toBeInTheDocument();
+      await userEvent.keyboard('{Escape}');
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument(),
+      );
+      // The editing sheet is up: the overlay doesn't stack on it.
+      expect(await run('show-shortcuts')).toBe(true);
+      await userEvent.click(await screen.findByRole('button', { name: 'Customize…' }));
+      await screen.findAllByRole('button', { name: /^Add a shortcut to/ });
+      expect(await run('show-shortcuts')).toBe(true);
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
+      expect(screen.queryByRole('button', { name: 'Customize…' })).not.toBeInTheDocument();
+    });
+
+    it('in the apps, the Help item opens Settings › Shortcuts when the palette is up (#1170)', async () => {
+      const asked: unknown[] = [];
+      vi.stubGlobal('webkit', {
+        messageHandlers: { settings: { postMessage: (m: unknown) => asked.push(m) } },
+      });
+      try {
+        await loaded();
+        await waitFor(() => expect(window.ganymede).toBeDefined());
+        paletteKey();
+        await screen.findByRole('dialog', { name: 'Command palette' });
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        await act(async () => {});
+        expect(overlay()).not.toBeInTheDocument();
+        expect(asked).toEqual(['shortcuts']);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('in the apps, the Help item closes the overlay when it is the sheet up, not Settings (#1170)', async () => {
+      const asked: unknown[] = [];
+      vi.stubGlobal('webkit', {
+        messageHandlers: { settings: { postMessage: (m: unknown) => asked.push(m) } },
+      });
+      try {
+        await loaded();
+        await waitFor(() => expect(window.ganymede).toBeDefined());
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        expect(
+          await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' }),
+        ).toBeInTheDocument();
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        await act(async () => {});
+        expect(overlay()).not.toBeInTheDocument();
+        expect(asked).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('Esc closes the overlay and leaves a floating sidebar open', async () => {
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn((q: string) => ({
+          matches: q === '(max-width: 719.98px)',
+          addEventListener() {},
+          removeEventListener() {},
+        })),
+      );
+      await loaded();
+      await userEvent.click(screen.getByRole('button', { name: 'Show Sidebar' }));
+      expect(screen.getByTestId('sidebar-scrim')).toBeInTheDocument();
+      await opens();
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(overlay()).not.toBeInTheDocument();
+      expect(screen.getByTestId('sidebar-scrim')).toBeInTheDocument();
+    });
+
+    it('Customize… opens the editing sheet in a browser, and Esc returns focus', async () => {
+      await loaded();
+      const before = document.createElement('button');
+      document.body.append(before);
+      before.focus();
+      try {
+        await opens(before);
+        // Esc closes it and focus goes back to the button.
+        fireEvent.keyDown(document.body, { key: 'Escape' });
+        expect(overlay()).not.toBeInTheDocument();
+        expect(before).toHaveFocus();
+        await opens(before);
+        await userEvent.click(screen.getByRole('button', { name: 'Customize…' }));
+        // The editing sheet: its Done button, and a + to add a key.
+        const sheet = await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' });
+        expect(
+          within(sheet).getAllByRole('button', { name: /^Add a shortcut to/ }).length,
+        ).toBeGreaterThan(0);
+      } finally {
+        before.remove();
       }
     });
   });

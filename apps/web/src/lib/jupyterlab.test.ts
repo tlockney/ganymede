@@ -363,6 +363,56 @@ describe('createCommands', () => {
     expect(notebook.activeCellIndex).toBe(1);
   });
 
+  it('opens the shortcuts overlay on H and ? in command mode, and types them in a cell (#1170)', async () => {
+    const session = { session: { kernel } } as unknown as ISessionContext;
+    const run = createCommands(notebook, session);
+    const onKey = (e: KeyboardEvent) => run.processKeydownEvent(e);
+    document.addEventListener('keydown', onKey, true);
+    const shown = vi.fn();
+    window.addEventListener('ganymede:show-shortcuts', shown);
+    // Lumino names "?" as Shift and the / key, and H by its key code.
+    const keys = {
+      '?': { key: '?', code: 'Slash', keyCode: 191, shiftKey: true },
+      H: { key: 'h', code: 'KeyH', keyCode: 72 },
+    };
+    const send = (target: Element, which: keyof typeof keys) => {
+      const event = new KeyboardEvent('keydown', {
+        ...keys[which],
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return event;
+    };
+    try {
+      notebook.mode = 'command';
+      notebook.activeCellIndex = 0;
+      // The binding applies to the focused element of a notebook in command mode.
+      const focused = document.createElement('div');
+      focused.tabIndex = 0;
+      notebook.node.append(focused);
+      focused.focus();
+      expect(document.activeElement).toBe(focused);
+      for (const which of ['H', '?'] as const) {
+        shown.mockClear();
+        expect(send(focused, which).defaultPrevented, which).toBe(true);
+        expect(shown, which).toHaveBeenCalledOnce();
+      }
+
+      // In edit mode the key belongs to the cell.
+      // jsdom has no focus change to flip the notebook's classes, so do it as it does.
+      notebook.node.classList.replace('jp-mod-commandMode', 'jp-mod-editMode');
+      const content = notebook.activeCell!.editor!.host.querySelector('.cm-content') as HTMLElement;
+      content.focus();
+      shown.mockClear();
+      expect(send(content, '?').defaultPrevented).toBe(false);
+      expect(shown).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('ganymede:show-shortcuts', shown);
+      document.removeEventListener('keydown', onKey, true);
+    }
+  });
+
   it('leaves Shift+Cmd+Enter unhandled so the Mac menu bar handles Fill Window (#885)', async () => {
     const { CommandRegistry } = await import('@lumino/commands');
     const { Platform } = await import('@lumino/domutils');

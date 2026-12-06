@@ -182,8 +182,14 @@ interrupts the kernel, shares (download, export, publish) and holds the
 rest in its ⋯ menu; the status line under the title switches kernels.
 Save with ⌘S. Keyboard shortcuts follow
 JupyterLab's; press `H` in command mode for the
-full list. Every shortcut can be rebound there, and changes stay in this
-browser. [docs/shortcuts.md](docs/shortcuts.md) lists the defaults.
+full list. Every shortcut can be rebound from its Customize… button, and
+changes stay in this browser. [docs/shortcuts.md](docs/shortcuts.md) lists the defaults.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. `H` (and `?`, and `⌥⌘/` anywhere) opens a read-only
+> list of every shortcut. The latest release's `H` opens the editing view
+> directly.
 
 The title has a status line under it: where the notebook is saved, where
 it runs, and the kernel, as in "Saved in this browser · Runs here ·
