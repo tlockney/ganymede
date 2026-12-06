@@ -257,10 +257,11 @@ the connect sheet.
 
   > [!NOTE]
   > **Unreleased in ganymede-ui.** Available only from a build of
-  > ganymede-ui's `main`, not in its latest release: ⌥⌘/ anywhere
-  > (Ctrl+Alt+/ off a Mac), ? or H in command mode, or Help › Keyboard
-  > Shortcuts opens a read-only list; its Customize… button opens
-  > Settings › Shortcuts, where bindings change.
+  > ganymede-ui's `main`, not in its latest release: ⌥⌘/ (Ctrl+Alt+/ on
+  > Windows and Linux), ? or H in command mode, Help › Keyboard Shortcuts,
+  > the toolbar's ⋯ menu or the command palette opens a read-only list;
+  > its Customize… button opens Settings › Shortcuts in the Mac, iPad and
+  > iPhone apps, or the shortcuts sheet in a browser, where bindings change.
 
 - **Trust.** Outputs of a notebook you didn't run are sanitized until you
   trust it, as in JupyterLab; on Ganymede, trusting signs the file. The
