@@ -36,7 +36,7 @@ tracing-subscriber.workspace = true
 
 # Job objects, so a kernel's process tree dies on kill and with the host.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = [
+windows-sys = { version = "0.101", optional = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
