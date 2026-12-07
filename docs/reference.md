@@ -217,7 +217,7 @@ And the [server flags](#server-flags).
 
 | Flag | Effect |
 | --- | --- |
-| `--version <VERSION>` | JupyterLab version, exactly. A yanked release is refused. Default `4.6.6`. |
+| `--version <VERSION>` | JupyterLab version, exactly. A yanked release is refused. Default `4.6.7`. |
 | `--force` | Reinstall if this version is already installed. |
 | `--no-default-extensions` | Skip the extensions installed with JupyterLab by default: `jupyterlab_widgets` and `anywidget`, for widgets. |
 | `--latest-extensions` | Install the newest releases of the default extensions instead of the versions this release of Ganymede pins and checks. |
@@ -369,7 +369,7 @@ port = 8888
 # cookie_secret_file = "/path"   # unset: jupyter_cookie_secret in the runtime dir
 # log_file = "~/Library/Logs/Ganymede/server.log"  # unset: log to stderr
 # static_dir = "/path"           # unset: the newest JupyterLab from `ganymede lab install`
-# lab_version = "4.6.6"
+# lab_version = "4.6.7"
 labextensions_paths = []
 # config_dir = "/path"           # unset: the Jupyter config dir
 base_url = "/"
