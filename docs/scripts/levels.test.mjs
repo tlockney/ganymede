@@ -7,12 +7,17 @@ import { groups, levelOf, uiUnplaced } from "../.vitepress/levels.ts";
 const links = (has) => groups(has).flatMap((g) => g.items.map((p) => p.link));
 
 test("each copied ganymede-ui page shows once", () => {
-  const pages = ["apps", "architecture", "deploying", "device", "releasing", "shortcuts", "new-page"];
+  const pages = ["apps", "architecture", "deploying", "device", "python", "releasing", "shortcuts", "new-page"];
   const placed = links((name) => pages.includes(name)).filter((l) => l.startsWith("/ganymede-ui/"));
   const extra = uiUnplaced(pages).map((name) => `/ganymede-ui/${name}`);
   const all = [...placed, ...extra].sort();
   assert.deepEqual(all, pages.map((name) => `/ganymede-ui/${name}`).sort());
   assert.deepEqual(uiUnplaced(pages), ["new-page"]);
+});
+
+test("the Python page follows the apps page in Use the apps", () => {
+  const items = groups().find((g) => g.text === "Use the apps").items.map((p) => p.link);
+  assert.equal(items[items.indexOf("/ganymede-ui/apps") + 1], "/ganymede-ui/python");
 });
 
 test("pages the copy lacks are left out", () => {
