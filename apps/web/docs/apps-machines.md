@@ -1,0 +1,240 @@
+# Connected machines
+
+A connected machine is another computer running `ganymede serve`: a Mac
+mini, a laptop, a cloud box where an agent keeps a journal. Its files, its
+live notebooks and its kernels open in the app next to this device's. Each
+remote in Settings > Remotes that has a server URL or an SSH tunnel is a
+machine; a remote with only SSH (and the tunnel off) stays in Settings for
+shells.
+
+## Connecting over an SSH tunnel
+
+In Settings > Remotes, any remote with **Connect with SSH** on can turn on
+**Connect machine over SSH tunnel** to reach a machine's loopback
+`ganymede serve` without exposing it on the network or typing a URL or
+token:
+
+- **Automatic port and token discovery.** Over the same SSH session,
+  Ganymede runs `ganymede info --json` and inspects live `jpserver-*.json`
+  entries in the remote's Jupyter runtime directory, verifies that the
+  discovered server listens on loopback (`127.0.0.1`, `localhost`, or
+  `::1`), opens a local port forward bound strictly to `127.0.0.1` on an
+  ephemeral port, and mounts `http://127.0.0.1:<port>` under
+  `/machines/{id}/` with the discovered token kept in memory only (never
+  written to defaults, the keychain, logs, or the web page).
+- **Optional auto-start.** Turn on **Start ganymede serve if not running**
+  to launch `ganymede serve --ip 127.0.0.1 --port 0` detached over SSH
+  (scoping `--root-dir` to the remote's configured Start folder when that
+  directory exists) and poll until the server is ready.
+- **Reconnect with backoff.** When the SSH connection drops (or the remote
+  `ganymede serve` restarts on a new port), Ganymede unmounts the machine
+  before closing the local listener so open notebooks go read-only with the
+  `Reconnecting…` banner, then reconnects with capped exponential backoff
+  (1s up to 30s), re-reading the remote port and token on each reconnect.
+- **Mac, iPad and iPhone.** The Mac app uses `/usr/bin/ssh` in ControlMaster
+  mode (so `~/.ssh/config`, the SSH agent, `ProxyJump`, and `known_hosts`
+  apply). The iPad and iPhone app reuses its in-process `swift-nio-ssh`
+  client with the app's keychain ed25519 key (or Tailscale SSH) and TOFU
+  host-key store, tearing down active forwards when the app goes to the
+  background (after saving open notebook edits) and reconnecting when it
+  returns to the foreground.
+
+## Standard Jupyter servers
+
+A connected machine can also run a standard `jupyter_server` instead of
+`ganymede serve`, authenticated with a token (`Authorization: token`):
+
+- **Capability detection in Settings › Remotes.** On Mac, iPad and iPhone,
+  Settings › Remotes probes each machine with lightweight, read-only GET
+  requests (honoring custom base paths, tokens, and connected SSH tunnels,
+  never following HTTP redirects) and labels it **Ganymede** or **Jupyter
+  Server**. Opening **Edit** shows the detected server kind and whether
+  live editing, journals, and kernel memory usage are available, with a
+  **Check Server** / **Check Again** button.
+- **Graceful degradation.** Without `jupyter-collaboration`, notebooks
+  open and save directly through the contents API with a quiet notice in
+  the notebook pane and a note in Settings › Remotes. Without Ganymede's
+  rooms list (`/api/collaboration/rooms`), the native **Journals** tab
+  says journals aren't available on that server and stops polling. Without
+  `jupyter-resource-usage`, kernel memory is omitted quietly in the
+  Running list, kernel popover, and status bar.
+
+## Places and windows
+
+- **Places.** On the Mac and iPad the top of the sidebar names the place
+  you are in, with a dot for reachable or offline, and lists the others.
+  On the iPhone the folder list starts with a Places section. Picking a
+  machine opens it in its own window (a new tab on the Mac); windows are
+  independent, so one can show the Mac mini while another shows this Mac.
+  On the iPad and iPhone the scene shows one place at a time: the
+  machine's sidebar has the switcher back to this device.
+- **Start folder.** A remote with a server URL has an optional **Start
+  folder** in Settings > Remotes (Edit), naming a folder relative to the
+  server's root; leave it empty for the server root. Opening that
+  machine starts its Files tab at that folder on Mac, iPad and iPhone,
+  and you can still step up to parent folders and back to `/` from the
+  back button next to the section title. If the folder is missing or not
+  a directory on the server, the app falls back to `/` and shows a
+  notice saying the start folder wasn't found.
+
+- **This Mac's own server.** A remote whose server is this Mac's own
+  Ganymede — the app's bundled `ganymede serve`, started by hand or in the
+  background — is listed with the machines and wears a "This Mac" badge,
+  and its windows are this Mac's: the permission ledger, the device API,
+  your name, app links and Shortcuts all work as in a local window, and
+  its notebooks are the ones Open Recent and Spotlight keep. The app
+  decides this from the server's process and signature, not its address
+  alone: it must be the app's own bundled helper, of the app's own
+  version, listening on `127.0.0.1` or `::1` — the literal, not a name,
+  and not a bind to every interface — and the remote must use that same
+  address. A `cargo install` or Homebrew `ganymede`, any other program
+  listening on a loopback port, and a server started with `--ip 0.0.0.0`
+  stay ordinary machines. A copy of the app that isn't signed with its team
+  (a debug build) never counts a server as its own. The check is made
+  before the window's page loads, and a window that becomes a This Mac
+  window takes it on its next load. When the server goes away the window
+  stops being one at once, without reloading the page, so unsaved edits
+  stay: the ledger and the kernel relay are taken away, the device API is
+  kept only if the remote's "Let this machine's notebooks use this device"
+  is on, and its notebook is then read through the mount like any
+  machine's.
+
+  When a machine window's server is on a loopback address (`127.0.0.1`,
+  `::1`, or `localhost`) and fails one of these checks, the window shows a
+  one-line notice at the top naming the failed check and what to do — for
+  example, a version mismatch, a server listening on every interface
+  (`--ip 0.0.0.0`), a remote URL using `localhost` instead of the literal
+  address, or an unsigned build. A server on another computer shows no
+  notice, and the notice goes away once the server passes and the window
+  is upgraded to This Mac.
+
+- **A machine's window** (the app's native sidebar and toolbar on the
+  Mac, iPad and iPhone alike) has Files, Find, Running and Journals on
+  both Mac and iPad. Its tab
+  and title carry the machine's name ("Orbits · m4mini"). A notebook
+  opens live in the machine's room, on the machine's kernels, and saves
+  there; Running lists the machine's kernels. Recents are the machine's
+  own: the same path on this device and on a machine stay apart.
+
+- **Journals** lists the notebooks an agent is in on that machine now, or
+  last changed: the agent's name, "running" while it is there, otherwise
+  when it last wrote. Picking one opens the notebook. It needs a Ganymede
+  server that lists open rooms (ganymede#893); a standard Jupyter server
+  or older Ganymede says journals aren't available on that server.
+  On the Mac this is the native sidebar's Journals tab.
+- **Your name.** With each edit you make in a machine's notebook, your
+  Mac account's name goes to that machine's rooms, so the agents and
+  other people there see who edited: `changed by "Thomas"` rather than
+  `by "a person"`. It is on for each machine by default, since these
+  are machines you linked yourself. "Show my name in this machine's
+  notebooks", in the machine's editor (Settings > Remotes, Edit),
+  turns it off; an open notebook of that machine reloads in place, and
+  your edits there show as "a person". A machine that lets you in by
+  your tailnet login credits your edits to that login whatever this
+  setting says.
+  iPad and iPhone send no name either way.
+- **The device API.** A machine's notebooks get no `device` of this one
+  by default. "Let this machine's notebooks use this device", in the
+  machine's editor (Settings > Remotes, Edit), turns it on for that
+  machine, and it applies to that machine's windows opened after the
+  change. With it on, a cell on the machine's kernels may call the
+  remote methods ([Device API](device.md#from-a-connected-machine)),
+  answered by this device: every dialog it raises says where the cell
+  runs ("A cell on m4mini asks to use this device."), a picker, share,
+  save or preview asks first with Continue and Cancel ("A cell on
+  m4mini asks to use this device. It wants to pick files."), and a
+  clipboard read always asks first ("m4mini asks to read your
+  clipboard."). This device's permission ledger and Shortcuts stay its
+  own windows': the ledger keeps notebooks by their path on this device.
+
+- **When a machine stops answering,** its open notebooks turn read-only
+  and a banner reads "_machine_ went offline · Reconnecting…". They are
+  editable again when it is back. There is no offline editing.
+- **Kernels a machine runs elsewhere.** A machine's server can itself run
+  kernels on a remote. Those kernels carry that remote's name ("Python 3 ·
+  workmbp"), and while it isn't answering the line names the machine whose
+  kernels they are too: "m4mini runs kernels on workmbp, which isn't
+  answering". Needs Ganymede v0.18.0 or later on the machine.
+
+- **Notebook Access** works in a machine's window and edits that machine's
+  settings: the grant's paths and defaults are the machine's API paths and
+  its `[host]` defaults, and nothing on this Mac changes. Any machine
+  running Ganymede v0.15.0 or later serves a notebook's grants already,
+  and this app's server forwards `api/host/grants` to it from Ganymede
+  v0.18.0 on (`ganymede#973`). A machine's window
+  dims Notebook Access while the app checks the open notebook's grant, and
+  keeps it dimmed if the check fails. The exception is an app whose server
+  has no such route: it answers 404, Notebook Access stays available, and
+  the sheet says the app needs a newer version. The padlock stays quiet
+  either way.
+
+- **App links** in a machine's notebook name that machine's files.
+  `ganymede://open?path=a/b.ipynb` opens `a/b.ipynb` on the machine, in
+  the same window. Other app links there are refused with "This link
+  names a file on another computer." and nothing happens on this Mac:
+  `run`, `new`, `open` with a granted `folder=`, x-callback links, and a
+  path that is absolute, `~` or climbs with `..`. Only a click follows
+  one: a script's navigation to `ganymede://` is dropped without a word,
+  so an output can't make the notice appear. Web links open in the
+  browser, as they always did.
+
+- **What a machine's window doesn't get.** The Shortcuts bridge and this
+  device's permission ledger are for this device's windows only, and the
+  device API is off until the machine's setting says otherwise (above).
+  The Kernel Log tab is in this device's window only: a machine's kernel
+  runs on the machine, and this Mac's server keeps no log of it. Neither
+  Spotlight, File > Open Recent nor the Recents list in the app's sidebar
+  include a machine's notebooks.
+
+On the Mac a machine's window is the app's native window: the same
+sidebar as this Mac's (Files, Find, Running and Journals), toolbar,
+inspector, menus and tabs as for this Mac, listing the machine's files.
+Open, New Notebook, New Folder and Rename work on the machine's files.
+When the machine stops answering, the Files tab shows "_machine_ is
+offline. Reconnecting…" instead of an error per folder, the sidebar's New
+Notebook, New Folder, Rename, Duplicate and Delete are dimmed, and the
+folders list again once it answers. When it doesn't answer, a failed file
+operation says "_machine_ didn't answer" (or "_machine_ isn't connected to
+this Mac" when it isn't connected).
+Delete removes a machine's file for good (its server keeps no Trash), so
+it always asks first. The title is the notebook or folder, with the kernel's
+button beside it and the save part under the title for a notebook, and with
+no notebook open the subtitle reads "on _machine_". A machine's text file
+opens in the app's editor as this Mac's do, read and saved through the
+machine's mount: its window's title is the file and the machine
+("notes.md · m4mini"), and the same path on this Mac and on the machine are
+two editors. These work
+on this Mac's disk, so a machine's window doesn't have them: Show in
+Finder, Duplicate on a folder (a machine copies files only), the Recents
+tab, File > Open Recent. File > New Tab and New Window
+open on the same machine, not on this Mac. Kernel > Advanced
+and Runs On in the kernel popover set where this Mac's kernels run, so a
+machine's window hides them; File > New Terminal, New Terminal Tab and
+the panel's New Terminal start a shell on the machine, each in the folder
+of the notebook the window shows, else the folder the window shows, both
+paths on the machine, so it works on the files the window lists: New
+Terminal Tab in a tab of its own, the others in the panel (New Terminal On
+still works). The
+sidebar's place menu shows the machine as the current place, and picking
+another opens its window. Its Journals tab lists that machine's journals.
+
+The iPad and iPhone show a machine the same way: the app's own sidebar,
+toolbar and notebook screen in place of the machine page's, listing the
+machine's files, with the same offline line, dimmed file operations,
+error words and Delete that always asks. The iPad's sidebar has the
+same tabs as this device's, all but Recents, with Journals for the
+machine too, and the iPhone's list a Journals section when there are
+journals. The scene shows one place at a time: the place menu (the iPad) or
+the Places section (the iPhone) switches to this device or another
+machine, and loads that place's page. A machine's scene has terminals, in
+its panel, on the machine: the terminal button adds one there and the
+Running tab lists the panel's, as on this device. It has no Recents, Open
+Example Notebooks, New DuckDB Console, Add Folder…
+or kernel location choice. A machine's text file opens in the editor over
+the notebook, as this device's do, read and saved through the machine's
+mount; switching place closes it, saving on the way, so it is never left
+open over another place's notebook.
+
+The app reaches a machine through its own server, which forwards a fixed
+list of routes to the machine with the machine's token, so no token is
+handed to a page.

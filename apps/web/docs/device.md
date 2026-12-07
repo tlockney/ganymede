@@ -103,7 +103,7 @@ package, which isn't out yet
 
 ### From a connected machine
 
-A notebook open in a connected machine's window ([the apps](apps.md#connected-machines))
+A notebook open in a connected machine's window ([the apps](apps-machines.md))
 runs its kernels on that machine, and the window is still this app's, so
 a cell there can ask for `device` as above. It is off by default: "Let
 this machine's notebooks use this device", in that machine's editor

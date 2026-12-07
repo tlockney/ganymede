@@ -60,7 +60,7 @@ against a real server.
 Both are signed and notarized apps that run the Ganymede server in their
 own process and can be the default app for `.ipynb` files. The app
 checks for new releases and installs them over itself, asking first
-([Updates](docs/apps.md#updates)); a main build has the same bundle ID,
+([Updates](docs/apps-mac.md#updates)); a main build has the same bundle ID,
 so it replaces an installed release ([apple/README.md](apple/README.md#download)).
 The iPad and iPhone app is on TestFlight for internal testers.
 [docs/apps.md](docs/apps.md) is the apps' user guide;

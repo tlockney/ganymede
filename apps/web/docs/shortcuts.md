@@ -32,7 +32,7 @@ and the ⋯ menu's Cell Type changes a cell's type with the mouse.
 `⇧⌘P` (`Ctrl+Shift+P` on Windows and Linux) opens the command palette:
 every command in the tables below that works outside a cell editor, plus
 Go to Definition and Rename Symbol… (the `F12` and `F2` of a code cell,
-[described here](apps.md#signatures-definitions-and-renames)), New
+[described here](apps-code.md#signatures-definitions-and-renames)), New
 Notebook, Save, Rename…, Download, Publish as Web Page…, Export as
 Markdown, Export as Script, Trust, Run All, Run with Parameters…, Clear
 All Outputs, Interrupt, Restart, a Change Kernel entry for each kernel,
@@ -74,14 +74,14 @@ inspector, so its palette keeps Show Inspector and Hide Inspector.
 The Mac and iPad apps' View menus also have Enter Zen Mode and Exit Zen Mode
 (`⌃⌘Z`), which hide the sidebar, inspector, panel and toolbar and bring them
 back, and Show Toolbar and Hide Toolbar (`⌥⌘T`). The palette lists them
-with those keys. See [Zen mode](apps.md#zen-mode).
+with those keys. See [Zen mode](apps-mac.md#zen-mode).
 
 In the Mac and iPad apps the palette also lists the app's menu commands
 (New Tab, Bigger Code Font and others) with their menu keys, dimmed when the
 menu item is, and runs the menu item. The Mac lists most of its menus; the
 iPad lists a subset (the tab, terminal panel, fill, code font and API
 Reference commands), as the [iPad
-chapter](apps.md#ipad-and-iphone) describes.
+chapter](apps-ipad-iphone.md) describes.
 
 ## On a touch screen
 

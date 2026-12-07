@@ -1,9 +1,9 @@
 # Ganymede for macOS and iPadOS
 
 A SwiftUI app that runs the Ganymede server in its own process and shows
-ganymede-ui in a web view. [docs/apps.md](../docs/apps.md) is the user
-guide: install, windows, sidebar, kernels, terminals and settings on the
-Mac, iPad and iPhone. This page covers how the app works and how to build
+ganymede-ui in a web view. [docs/apps.md](../docs/apps.md) starts the
+user guide: install, then a page each on the Mac app, the iPad and iPhone
+apps, connected machines and more. This page covers how the app works and how to build
 it. The iPad and iPhone app is built from the same sources as the Mac's
 (see [tlockney/ganymede#59](https://github.com/tlockney/ganymede/issues/59)).
 

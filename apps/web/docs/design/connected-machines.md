@@ -9,7 +9,7 @@
 > `device` bridge, per-remote start folder, and This Mac verification)
 > have shipped through `v0.19.0`; step 6 (pairing, synced list, Bonjour,
 > relay) remains open. For current user documentation, see
-> [docs/apps.md](../apps.md#connected-machines).
+> [docs/apps-machines.md](../apps-machines.md).
 
 The apps should be one app that works on this device's notebooks and on
 another machine's, side by side, as Juno and Juno Connect would be if they

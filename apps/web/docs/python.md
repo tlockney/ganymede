@@ -246,4 +246,4 @@ For anything these rule out, use a Python kernel on a server: on a Mac,
 install ipykernel
 ([Other kernels](https://ganymede-server.com/docs/kernels)); on an iPad
 or iPhone, connect to a Mac or another server as a remote
-([The Mac, iPad and iPhone apps](apps.md)).
+([Connected machines](apps-machines.md)).
