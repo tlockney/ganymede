@@ -15,9 +15,9 @@ and where kernels run:
 | | Notebooks | Kernels |
 | --- | --- | --- |
 | [`ganymede ui`](#in-a-browser-from-ganymede) | The folder you serve | Your installed kernelspecs |
-| [Mac app](#the-mac-ipad-and-iphone-app) | A folder you pick | The Mac's kernelspecs, and cdp-kernel (TypeScript) and Pyodide (Python) in the app, or a kernel server |
-| [iPad and iPhone app](#the-mac-ipad-and-iphone-app) | The app's Documents folder and any folders you add | cdp-kernel (TypeScript) and Pyodide (Python) in the app, or a kernel server |
-| [This browser](#with-no-server) | The browser's storage | cdp-kernel, JavaScript or Pyodide (Python), in the page |
+| [Mac app](#the-mac-ipad-and-iphone-app) | A folder you pick | The Mac's kernelspecs, and cdp-kernel (TypeScript) and [Pyodide (Python)](ganymede-ui/python.md) in the app, or a kernel server |
+| [iPad and iPhone app](#the-mac-ipad-and-iphone-app) | The app's Documents folder and any folders you add | cdp-kernel (TypeScript) and [Pyodide (Python)](ganymede-ui/python.md) in the app, or a kernel server |
+| [This browser](#with-no-server) | The browser's storage | cdp-kernel, JavaScript or [Pyodide (Python)](ganymede-ui/python.md), in the page |
 
 ## In a browser, from Ganymede
 
@@ -137,6 +137,8 @@ the app runs its kernels itself: cdp-kernel's TypeScript kernel and a
 Pyodide Python kernel (`python`). All three Apple apps run them in a hidden
 web view as kernels of the app's server ([In-app kernel](in-app-kernel.md)):
 they are in the server's kernel list and outlive a window's reload.
+[Python in the apps (Pyodide)](ganymede-ui/python.md) covers using the
+Python one.
 
 - **iPad:** a collapsible cream/navy glass sidebar with the Ganymede mark,
   six navigator tabs (Files, Find, Running, Recents, Journals and
@@ -200,7 +202,7 @@ computer's Ganymede 0.14.0 or later for its journals.
 In the connect sheet, **This browser** keeps notebooks in the browser's
 storage (IndexedDB) and runs kernels in Workers in the page: cdp-kernel's
 TypeScript kernel, JupyterLite's JavaScript kernel, or JupyterLite's
-Pyodide Python kernel. Nothing is sent
+[Pyodide Python kernel](ganymede-ui/python.md). Nothing is sent
 anywhere. **Ganymede server** with **Run kernels in this page** keeps
 notebooks on the server and still runs kernels in the page (including
 local data-file loading in `jupyter.sql` up to the data view's memory

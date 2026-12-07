@@ -10,6 +10,13 @@ Ganymede itself stays Python-free. Python is a kernel you choose to
 install, in an environment you manage, and nothing else on this page
 needs it.
 
+For Python with nothing to install, the Mac, iPad and iPhone apps and
+the browser web app (ganymede-ui, not Ganymede) run a Pyodide kernel in
+the app or page:
+[Python in the apps (Pyodide)](ganymede-ui/python.md) covers its
+packages, magic commands and limits. Use ipykernel, below, when you need
+your own environment, native packages, threads or subprocesses.
+
 ## Python (ipykernel)
 
 ipykernel is the Python kernel JupyterLab and VS Code use. CI runs

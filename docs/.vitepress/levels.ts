@@ -32,6 +32,7 @@ export interface Group {
 // and groups() doesn't place, so a new page in ganymede-ui still shows.
 const uiPlaced: Record<string, string> = {
   apps: "The Mac, iPad and iPhone apps",
+  python: "Python in the apps (Pyodide)",
   shortcuts: "Keyboard shortcuts",
   device: "Device API",
   architecture: "ganymede-ui architecture",
@@ -75,6 +76,7 @@ export function groups(has: (name: string) => boolean = () => true, examples: Pa
       items: [
         { text: "Ganymede's app", link: "/app" },
         ...ui("apps", has),
+        ...ui("python", has),
         ...ui("shortcuts", has),
         ...ui("device", has),
       ],
