@@ -263,21 +263,11 @@ Settings > Remotes.
   app.
 
   On Mac, iPad, and iPhone, the kernel menu also lists **"Python (Pyodide,
-  in app)"** (`python`), running Pyodide inside the app's hidden kernel web
-  view with `numpy`, `pandas`, `matplotlib`, and `ipywidgets` bundled
-  offline. On a Mac with a real Python kernel (`python3`) installed, the
-  installed `python3` stays the default; a notebook naming `python3` on a
-  device with no server Python opens the missing-kernelspec picker offering
-  "Python (Pyodide, in app)" rather than switching silently. Python's
-  `open()` reads and writes files in the notebook's folder (including
-  mounted folders on iPad and iPhone), and Interrupt stops running Python in
-  place via `SharedArrayBuffer` while preserving variables. The Variables
-  inspector works with in-app Python out of the box (including paged
-  collections, server-side filter/sort, and rich DataFrame/HTML/image previews
-  in the expanded modal). The toolbar shows **Starting** while Pyodide loads.
-  Control whether `%pip` and `micropip` may install unbundled packages from the
-  internet in **Settings › Kernels › Python (Pyodide)** on Mac or **Settings ›
-  Python (Pyodide)** on iPad and iPhone.
+  in app)"** (`python`): Python running inside the app, with `numpy`,
+  `pandas`, `matplotlib`, and `ipywidgets` bundled offline.
+  [Python (Pyodide)](python.md) covers choosing it, packages and the
+  **Install Python packages from the internet** setting, magic commands,
+  files, interrupt and limits.
 
   The Mac's kernel popover and Kernel > Change Kernel, Settings > Kernels,
   the iPad's kernel menu, and the browser's kernel pickers and Command
