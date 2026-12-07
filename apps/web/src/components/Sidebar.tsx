@@ -480,12 +480,22 @@ export function Sidebar({
   const search = useFileSearch(services?.contents, dir, query, withContents, mountRev);
   const searching = !!query.trim() && inTab('search');
   const searchInput = useRef<HTMLInputElement>(null);
+  // Each bump of `searchFocus` is acted on once (#1226): a later change of
+  // machine or tab must not select Search or take focus for an old bump.
+  const tabShownFor = useRef(0);
+  const focusedFor = useRef(0);
   // A machine's sidebar keeps Search on its own tab; the others show it always.
   useEffect(() => {
-    if (searchFocus && machine) setTab('search');
+    if (!searchFocus || searchFocus === tabShownFor.current) return;
+    tabShownFor.current = searchFocus;
+    if (machine) setTab('search');
   }, [searchFocus, machine]);
+  // After the tab renders: the field isn't there until then, so a bump that
+  // finds no field waits for the tab change its other effect asked for.
   useEffect(() => {
-    if (searchFocus) searchInput.current?.focus();
+    if (!searchFocus || searchFocus === focusedFor.current || !searchInput.current) return;
+    focusedFor.current = searchFocus;
+    searchInput.current.focus();
   }, [searchFocus, tab]);
   const recents = useRecents(backend, openPath);
   // Notebooks dropped from Finder or Files are copied into this folder (#216).

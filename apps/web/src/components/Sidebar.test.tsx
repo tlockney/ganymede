@@ -1459,3 +1459,56 @@ describe('Sidebar API Reference (#1178)', () => {
     container.ownerDocument.removeEventListener('keydown', outer);
   });
 });
+
+describe('Sidebar searchFocus on a machine (#1226)', () => {
+  const machineConfig = (machine: string) =>
+    ({ kind: 'ganymede', url: '', token: '', machine, machineName: machine }) as const;
+
+  function renderMachine(searchFocus: number) {
+    const fake = fakeServices(structuredClone(TREE));
+    const props = { connecting: false, onOpen: vi.fn(), onNew: vi.fn(), onConnect: vi.fn() };
+    const view = (machine: string, focus: number) => (
+      <Sidebar
+        backend={fakeBackend(fake.services, machineConfig(machine))}
+        searchFocus={focus}
+        {...props}
+      />
+    );
+    const utils = render(view('mini-1', searchFocus));
+    return { ...utils, view };
+  }
+
+  const selected = (name: string) =>
+    expect(screen.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true');
+
+  it('selects Search and focuses its field for a new bump, then again for the next', async () => {
+    const { rerender, view } = renderMachine(1);
+    await waitFor(() => expect(screen.getByRole('searchbox')).toHaveFocus());
+    selected('Search');
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Files' }));
+    selected('Files');
+    rerender(view('mini-1', 2));
+    await waitFor(() => expect(screen.getByRole('searchbox')).toHaveFocus());
+    selected('Search');
+  });
+
+  it('keeps the tab the person chose when the machine changes after a bump', async () => {
+    const { rerender, view } = renderMachine(1);
+    await waitFor(() => expect(screen.getByRole('searchbox')).toHaveFocus());
+    await userEvent.click(screen.getByRole('tab', { name: 'Files' }));
+    selected('Files');
+
+    rerender(view('mini-2', 1));
+    selected('Files');
+    expect(screen.queryByRole('searchbox')).toBeNull();
+  });
+
+  it('does not refocus the field from an old bump when the Search tab is chosen again', async () => {
+    renderMachine(1);
+    await waitFor(() => expect(screen.getByRole('searchbox')).toHaveFocus());
+    await userEvent.click(screen.getByRole('tab', { name: 'Files' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Search' }));
+    expect(screen.getByRole('searchbox')).not.toHaveFocus();
+  });
+});

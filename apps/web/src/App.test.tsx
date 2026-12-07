@@ -7149,3 +7149,86 @@ describe('API Reference in the browser (#1178)', () => {
     );
   });
 });
+
+describe('a backend that arrives while the Unsaved edits dialog is up (#1226)', () => {
+  /**
+   * Orbits is open and dirty on the first server. Connect (its save works,
+   * the next ones fail) switches to a second one that is slow to answer;
+   * meanwhile Moons opens on the page, and `ask` runs a command that saves
+   * first and so meets the dialog. The second server then arrives, and
+   * Switch Without Saving runs the command it was asked for, which must
+   * do nothing on a server it wasn't asked on.
+   */
+  const askThenSwitch = async (ask: () => Promise<boolean>) => {
+    const undo = vi.fn();
+    const discard = vi.fn(() => undo);
+    mocks.controller = {
+      dirty: true,
+      save: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+      download: vi.fn(),
+      discard,
+    };
+    const first = fakeServices({
+      '': [],
+      work: [
+        { name: 'Orbits.ipynb', type: 'notebook' },
+        { name: 'Moons.ipynb', type: 'notebook' },
+        { name: 'Rings.ipynb', type: 'notebook' },
+      ],
+    });
+    Object.assign(first.services, { dispose: vi.fn() });
+    saveConsole(recentsKey(fakeBackend(first.services).config), {
+      id: 'past',
+      name: 'Past',
+      folder: 'work',
+      statements: ['select 1'],
+      used: 1,
+    });
+    const second = fakeServices({ '': [] });
+    let arrive!: (b: Backend) => void;
+    mocks.connect
+      .mockResolvedValueOnce(fakeBackend(first.services))
+      .mockImplementation(() => new Promise<Backend>(r => (arrive = r)));
+    history.replaceState(null, '', '/?kernels=server&open=work/Orbits.ipynb');
+    render(<App />);
+    expect(await screen.findByTestId('pane')).toHaveTextContent('work/Orbits.ipynb');
+    await screen.findByRole('button', { name: /^Edited/ });
+
+    expect(await window.ganymede!.command('connect')).toBe(true);
+    await userEvent.click(await screen.findByRole('radio', { name: /This browser/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+    expect(await window.ganymede!.command('open', 'work/Moons.ipynb')).toBe(true);
+    expect(await screen.findByTestId('pane')).toHaveTextContent('work/Moons.ipynb');
+    await screen.findByRole('button', { name: /^Edited/ });
+
+    expect(await ask()).toBe(false);
+    await screen.findByRole('dialog', { name: 'Unsaved edits' });
+    await act(async () => arrive(fakeBackend(second.services, { kind: 'browser' })));
+    await waitFor(() => expect(screen.queryByText('Where should kernels run?')).toBeNull());
+
+    await userEvent.click(screen.getByRole('button', { name: 'Switch Without Saving' }));
+    // Refused: the edits come back, and nothing on the new server closed or opened.
+    await waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Moons.ipynb');
+    expect(screen.queryByTestId('duck-console')).toBeNull();
+  };
+
+  it('does not close the notebook for close-notebook', async () => {
+    await askThenSwitch(() => window.ganymede!.command('close-notebook'));
+  });
+
+  it('does not open another notebook for open', async () => {
+    await askThenSwitch(() => window.ganymede!.command('open', 'work/Rings.ipynb'));
+  });
+
+  it('does not start a console for new-duckdb-console', async () => {
+    await askThenSwitch(() => window.ganymede!.command('new-duckdb-console', 'work'));
+  });
+
+  it('does not show a recent console for open-console', async () => {
+    await askThenSwitch(() => window.ganymede!.command('open-console', 'past'));
+  });
+});
