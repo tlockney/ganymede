@@ -388,8 +388,9 @@ the machine, and a session the machine turns down is replaced at most once
 per 10 seconds.
 
 > [!NOTE]
-> **Unreleased in ganymede-ui.** Available only from a build of
-> ganymede-ui's `main`, not in its latest release.
+> **Unreleased in ganymede-ui.** The app keeping the password in its
+> Keychain is available only from a build of ganymede-ui's `main`, not in
+> its latest release.
 
 The machine's token is held by the server and is never given to the page.
 A page the machine serves can run only in the sandbox; it can't act as the

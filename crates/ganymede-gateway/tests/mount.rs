@@ -2307,6 +2307,30 @@ async fn a_refused_second_login_gives_the_page_the_machines_own_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_refused_second_login_gives_a_websocket_the_502_that_says_so() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    assert_eq!(
+        get(&local, "/machines/m/api/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    // The session ends and the password changes.
+    jl_expire(&jl);
+    jl.lock().unwrap().password = "changed".into();
+    // The handshake is turned down (403), the login again is refused, and
+    // the page is told that, not the 403 of the handshake.
+    let (status, err) = ws_refused(&local, "/machines/m/api/kernels/k/channels").await;
+    assert_eq!(status, 502);
+    assert!(err.contains("refused the password"), "{err}");
+    assert!(!err.contains("changed"), "{err}");
+    assert_eq!(jl_counts(&jl), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn requests_that_arrive_together_share_one_login() {
     let (addr, jl) = jupyterlike("pw").await;
     jl.lock().unwrap().login_delay = Duration::from_millis(300);
