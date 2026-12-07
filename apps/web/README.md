@@ -267,6 +267,26 @@ updates as you edit. The Mac and iPad apps show the same list in their
 sidebar's Find tab, whose field shows the outline while it is empty and
 otherwise searches the open notebook and the folder.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+In a browser, the sidebar also has the offline API reference's contents:
+an **API Reference** section under the file list (collapsed until you open
+it; on a connected machine's sidebar it sits under the Files tab). It lists each
+page with its headings and a filter that ignores case, accents, spaces and
+dots, so `host notebooks` finds `host.notebooks.run`. Picking a page or a
+heading shows the reference over the notebook, in one frame that the next
+pick reuses; the notebook, its scroll and its kernel stay as they were,
+and Close, Escape, a notebook button or command, or opening a file (even the
+open one) goes back. Keys pressed in the frame, such as `⌘S`, reach the
+page. Show API Reference in the
+command palette opens it at the first page. Each example's Copy button
+writes to the clipboard, and Insert into notebook adds the example as a
+code cell below the active cell of the open TypeScript notebook, then shows
+that notebook; it is dimmed with no such notebook open. The Mac and iPad
+apps open the reference in a tab instead.
+
 A notebook with unsaved edits saves itself every two minutes, when the
 page is hidden, and when you open another file, and the browser asks before a tab with unsaved edits
 closes. A failed save or kernel action shows its error above the notebook.

@@ -42,6 +42,8 @@ import { dataKind } from './lib/data-files';
 import { ConnectSheet } from './components/ConnectSheet';
 import { UnsavedSheet } from './components/UnsavedSheet';
 import { EmptyState } from './components/EmptyState';
+import { ReferencePane } from './components/ReferencePane';
+import { isTypeScriptLanguage, type ReferenceTarget } from './lib/reference-frame';
 import { ShortcutsOverlay } from './components/ShortcutsOverlay';
 import { ShortcutsSheet } from './components/ShortcutsSheet';
 import { HostAccessSheet } from './components/HostAccessSheet';
@@ -232,6 +234,38 @@ async function saveWithTimeout(open: NotebookController): Promise<boolean | 'lat
   return Promise.race([open.save().catch(() => false), late]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * With the API Reference over the notebook (#1178), a command shows the
+ * notebook first, whatever it does to it or its panels. These alone leave the
+ * reference up: ones for the page's own chrome, the palette and sheets, and
+ * what saves or lists without showing anything.
+ */
+const KEEPS_REFERENCE = new Set([
+  'show-reference',
+  'command-palette',
+  'app-commands',
+  'show-shortcuts',
+  'show-settings',
+  'toggle-sidebar',
+  'search-files',
+  'search',
+  'save',
+  'download',
+  'refresh-kernels',
+  'clear-recents',
+  'clear-recent-consoles',
+  'file-moved',
+  'toggle-type-errors',
+  'toggle-live-markdown',
+  'toggle-wrap-code',
+  'watch-memory',
+  'inspect-variables',
+  'shutdown-kernel',
+  'shutdown-others',
+  'connect',
+  'set-dir',
+]);
+
 export function App() {
   const scheme = useColorScheme();
   useJupyterLabTheme(scheme);
@@ -403,6 +437,12 @@ export function App() {
     if (narrow) setSidebarOpen(false);
   }, [narrow]);
   /**
+   * The API Reference shown over the main view (#1178), or undefined. Each
+   * pick is a new object, so the one frame goes there again.
+   */
+  const [reference, setReference] = useState<ReferenceTarget>();
+  const showReference = useCallback((target: ReferenceTarget) => setReference({ ...target }), []);
+  /**
    * Bumped by each New DuckDB Console: a new console is a new engine with
    * nothing read, even on the same folder. A move of the folder keeps it.
    */
@@ -546,6 +586,11 @@ export function App() {
       setInspectorTab(tab);
       return true;
     });
+  }, []);
+  /** The inspector shows or hides on the tab it last had; it sits beside the notebook, which shows first (#1178). */
+  const toggleInspector = useCallback(() => {
+    setReference(undefined);
+    setInspectorOpen(open => !open);
   }, []);
   /** The app's Running list shows (#241): the page asks for each kernel's memory for it. */
   const [watchMemory, setWatchMemory] = useState(false);
@@ -968,6 +1013,8 @@ export function App() {
   const runCommand = useRef<(id: string, arg?: string) => Promise<boolean>>(async () => false);
   runCommand.current = async (id, arg) => {
     const c = controller;
+    // A command shows the notebook first, unless it is one of the few that don't (#1178).
+    if (!KEEPS_REFERENCE.has(id)) setReference(undefined);
     switch (id) {
       case 'open': {
         // As `?open=`: the app may pass an absolute path.
@@ -1102,6 +1149,11 @@ export function App() {
         if (!c || !Number.isSafeInteger(n) || n < 1 || n > c.cellCount) return false;
         return c.goToCell(n - 1);
       }
+      case 'show-reference':
+        // The page's own view only; the apps open the reference in a tab (#1178).
+        if (native) return false;
+        showReference({});
+        return true;
       case 'search-files':
         // The page's own sidebar only; the apps draw theirs (#1168).
         if (native || !backend) return false;
@@ -1186,7 +1238,7 @@ export function App() {
       case 'toggle-inspector':
         // The page's inspector reopens on the tab it last showed, as its
         // key does.
-        setInspectorOpen(open => !open);
+        toggleInspector();
         return true;
       case 'toggle-journal':
         if (!c) return false;
@@ -1502,6 +1554,20 @@ export function App() {
   const runningKey = JSON.stringify(running);
   const shown = !!openPath && controller?.path === openPath ? controller : undefined;
   const shownPath = shown?.path;
+  // The API Reference's Insert takes a TypeScript notebook that can be edited (#1178).
+  const insertKernelLanguage =
+    (shown?.kernelName ? specs?.kernelspecs[shown.kernelName]?.language : undefined) ??
+    shown?.language;
+  const canInsertExample =
+    !!shown && !shown.readOnly && !shown.journal && isTypeScriptLanguage(insertKernelLanguage);
+  const canInsertRef = useRef(false);
+  canInsertRef.current = canInsertExample;
+  const insertExample = useCallback((code: string): boolean => {
+    const c = shownRef.current;
+    return !!c && canInsertRef.current && c.insert('code', code);
+  }, []);
+  // A notebook or console opened from elsewhere replaces the reference (#1178).
+  useEffect(() => setReference(undefined), [openPath, duckId]);
   const wantsKey = JSON.stringify(shown?.hostWants() ?? []);
   const accessPath = useRef<string | undefined>(undefined);
   // A connected machine's grants come through the app's mount, which
@@ -1988,14 +2054,14 @@ export function App() {
         // The inspector is for a notebook, as its palette row is.
         if (!shown) return;
         e.preventDefault();
-        setInspectorOpen(open => !open);
+        toggleInspector();
       } else if (!e.defaultPrevented) {
         runKeyedPaletteCommand(e);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, native, appCommandsAvailable, shown]);
+  }, [controller, native, appCommandsAvailable, shown, toggleInspector]);
 
   // Esc on a sheet opened from the sidebar closes the sheet, not the sidebar.
   // Notebook Access or Publish.
@@ -2063,12 +2129,15 @@ export function App() {
             openPath={openPath}
             root={sidebarRoot}
             onOpen={path => {
+              // Even the notebook already open: it shows over the reference (#1178).
+              setReference(undefined);
               void openNotebook(path);
               afterPick();
             }}
             onOpenFile={
               editsFiles
                 ? path => {
+                    setReference(undefined);
                     openFile(path);
                     afterPick();
                   }
@@ -2081,10 +2150,15 @@ export function App() {
             mounts={mounts}
             outline={shown?.outline}
             onOutline={item => {
+              setReference(undefined);
               shown?.goToCell(item.cell);
               if (sidebarFloats) setSidebarOpen(false);
             }}
             onClose={sidebarFloats ? () => setSidebarOpen(false) : undefined}
+            onOpenReference={target => {
+              showReference(target);
+              afterPick();
+            }}
             onConnect={openConnect}
             onSettings={openSettings}
             mountEvents={mountEvents}
@@ -2112,6 +2186,7 @@ export function App() {
         <main className="main">
           {!native && (
             <Toolbar
+              onAct={() => setReference(undefined)}
               controller={controller}
               sidebarOpen={sidebarOpen}
               onToggleSidebar={() => setSidebarOpen(o => !o)}
@@ -2142,7 +2217,7 @@ export function App() {
             />
           )}
           <div
-            className={`content${drop.active ? ' drop-active' : ''}${showInspector ? ' with-inspector' : ''}`}
+            className={`content${drop.active ? ' drop-active' : ''}${showInspector ? ' with-inspector' : ''}${reference && !native ? ' reference-open' : ''}`}
             {...drop.handlers}
           >
             {backend && openPath && dataKind(openPath) ? (
@@ -2310,6 +2385,16 @@ export function App() {
                   </Suspense>
                 )}
               </aside>
+            )}
+            {reference && !native && (
+              // The API Reference (#1178): one frame, over the notebook, which stays mounted.
+              <ReferencePane
+                target={reference}
+                scheme={scheme}
+                insertEnabled={canInsertExample}
+                onInsert={insertExample}
+                onClose={() => setReference(undefined)}
+              />
             )}
             {
               // Where browser work is kept, before the first edit (#815): for

@@ -25,6 +25,8 @@ type Props = {
   controller?: NotebookController;
   sidebarOpen: boolean;
   onToggleSidebar(): void;
+  /** A button or menu item was used: what it does is to the notebook shown (#1178). */
+  onAct?(): void;
   onShowShortcuts?(): void;
   /** Opens the command palette (#211); no button without it. */
   onShowPalette?(): void;
@@ -81,6 +83,7 @@ export function Toolbar({
   controller: c,
   sidebarOpen,
   onToggleSidebar,
+  onAct,
   onShowShortcuts,
   onShowPalette,
   onToggleJournal,
@@ -128,6 +131,8 @@ export function Toolbar({
     ref: anchors[name],
     'aria-haspopup': 'menu' as const,
     'aria-expanded': open === name,
+    // Opening a menu acts on nothing: its picks close the reference (#1178).
+    'data-keeps-reference': '',
     onClick: () => toggle(name),
   });
 
@@ -315,7 +320,9 @@ export function Toolbar({
           disabled: disabled || readOnly || (!c?.dirty && !c?.saveUnconfirmed),
           onSelect: () => void c?.save(),
         },
-        ...(onShowPalette ? [{ label: 'Command Palette…', onSelect: onShowPalette }] : []),
+        ...(onShowPalette
+          ? [{ label: 'Command Palette…', keepsReference: true, onSelect: onShowPalette }]
+          : []),
         ...(onShowShortcuts ? [{ label: 'Keyboard Shortcuts', onSelect: onShowShortcuts }] : []),
       ],
     },
@@ -330,12 +337,22 @@ export function Toolbar({
   }, [open, c]);
 
   return (
-    <header className="toolbar">
+    <header
+      className="toolbar"
+      onClickCapture={e => {
+        // Any button or menu item, but the sidebar's (`data-keeps-reference`).
+        const el = e.target instanceof Element ? e.target : null;
+        if (el?.closest('button, [role^="menuitem"]') && !el.closest('[data-keeps-reference]')) {
+          onAct?.();
+        }
+      }}
+    >
       <div className="toolbar-leading">
         <button
           className="tb-button"
           title={sidebarOpen ? 'Hide Sidebar' : 'Show Sidebar'}
           aria-pressed={sidebarOpen}
+          data-keeps-reference=""
           onClick={onToggleSidebar}
         >
           <SidebarIcon />

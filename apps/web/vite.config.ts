@@ -175,6 +175,8 @@ const config: UserConfig = {
         globPatterns: [
           '**/*.{js,css,html,png,jpg,jpeg,gif,webp,woff2,wasm}',
           '{icons/*.svg,reference-images/**/*.svg}',
+          // The API Reference's contents for the sidebar (#1178), offline too.
+          'reference-index.json',
         ],
         // Font Awesome (ipywidgets' icons, src/styles/fontawesome.css): only
         // notebooks with icon widgets need it, so cache each font on first

@@ -15,6 +15,8 @@ export type MenuItem =
       ariaLabel?: string;
       /** A tooltip (what a mark in the label means). */
       title?: string;
+      /** Picking it leaves the API Reference up (a sheet, not an act on the notebook; #1178). */
+      keepsReference?: boolean;
     }
   | 'separator'
   /** A label over the items after it. */
@@ -155,6 +157,7 @@ export function ContextMenu({ at, label, items, onClose }: Props) {
               aria-checked={item.checked}
               aria-label={item.ariaLabel}
               title={item.title}
+              data-keeps-reference={item.keepsReference ? '' : undefined}
               className={`popup-menu-item ${item.destructive ? 'destructive' : ''}`}
               disabled={item.disabled}
               onClick={() => {

@@ -54,6 +54,14 @@ Each is dimmed when it can't run: Close Notebook without a notebook, Shut Down
 Other Kernels without other kernels running, and so on, as the menus do where
 they have the item. Close Notebook saves first, and asks when it can't.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+In a browser the palette also has Show API Reference, which opens the
+offline API reference over the notebook (see the README's sidebar notes);
+the apps open it from their Reference tab and Help menu.
+
 Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector, open
 and close the sidebar and the inspector, labelled by whatever they would do
 next. In a browser they are the page's own panels, on `Ctrl+Alt+S` and

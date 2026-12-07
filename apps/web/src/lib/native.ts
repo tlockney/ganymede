@@ -79,6 +79,8 @@ export type NativeHooks = {
  * cell) and goes to that cell, quietly doing nothing for text that isn't one in
  * range (#1168); `search-files` opens the page's own sidebar on its file search
  * and focuses the field, which the apps' sidebars don't have (#1168).
+ * `show-reference` shows the API Reference over the page's main view in a
+ * browser, which the apps open in a tab of their own (#1178).
  * `watch-memory` takes `on` or `off`: whether the app's Running list shows,
  * so the page asks the server for each kernel's memory and posts it in
  * `RunningSession.memory` (#241).
@@ -174,6 +176,7 @@ export const PAGE_COMMANDS = {
   'go-to-cell': 'arg',
   'go-to-cell-number': 'arg',
   'search-files': '',
+  'show-reference': '',
   'find-in-notebook': 'arg',
   'watch-memory': 'arg',
   'inspect-variables': 'arg',

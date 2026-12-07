@@ -94,6 +94,11 @@ export const ChevronLeftIcon = (p: P) => (
     <path d="M12 4.5 6.5 10l5.5 5.5" />
   </svg>
 );
+export const ChevronRightIcon = (p: P) => (
+  <svg {...base(p)}>
+    <path d="m8 4.5 5.5 5.5L8 15.5" />
+  </svg>
+);
 export const ComposeIcon = (p: P) => (
   <svg {...base(p)}>
     <path d="M9 3.5H5.5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V11" />

@@ -32,6 +32,8 @@ import {
   type ThemeSetting,
 } from './app-theme';
 
+import { REFERENCE_EXAMPLE_MESSAGE, REFERENCE_PAGE_MESSAGE } from './reference-frame';
+
 export {
   extractMarkdownHeadings,
   preprocessReferenceMarkdown,
@@ -211,6 +213,51 @@ export function referenceExampleHandler(): ReferenceExamplePost | undefined {
   return handler ? message => handler.postMessage(message) : undefined;
 }
 
+/**
+ * The page that frames this one, when it is same-origin: the browser web
+ * app's API Reference view (#1178). Undefined for a top-level page, and for
+ * a parent on another origin, which the page never posts to.
+ */
+function sameOriginParent(win: Window): Window | undefined {
+  try {
+    const parent = win.parent;
+    if (!parent || parent === win) return undefined;
+    // Reading a cross-origin parent's location throws.
+    return parent.location.origin === win.location.origin ? parent : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Posts to the browser web app that frames this page (#1178), or nothing
+ * when there is none. Only to this page's own origin.
+ */
+export function postToFrameParent(message: Record<string, unknown>, win: Window = window): void {
+  const parent = sameOriginParent(win);
+  if (!parent) return;
+  try {
+    parent.postMessage(message, win.location.origin);
+  } catch {
+    // A parent that has gone away has nobody to tell.
+  }
+}
+
+/**
+ * Where a framed page's Insert goes: its same-origin parent, which inserts
+ * into its open TypeScript notebook (#1178). Undefined when the page isn't
+ * framed (or the app's own `referenceExample` handler takes its place).
+ * Copy doesn't use it: a framed page copies to the clipboard itself.
+ */
+export function frameExamplePost(win: Window = window): ReferenceExamplePost | undefined {
+  if (!sameOriginParent(win)) return undefined;
+  return message =>
+    postToFrameParent(
+      { type: REFERENCE_EXAMPLE_MESSAGE, ...message } as Record<string, unknown>,
+      win,
+    );
+}
+
 interface ReferenceExampleBridge {
   /** Whether the app has a notebook that can take an Insert (#1186). */
   setInsertEnabled(enabled: boolean): void;
@@ -263,14 +310,19 @@ function setInsertEnabled(enabled: boolean): void {
 /**
  * Adds Copy and Insert into notebook buttons to every `pre > code` example
  * (#1186). Copy posts to `post`, or the app's `referenceExample` handler; in
- * a plain browser it writes to the clipboard and there is no Insert, which
- * stays disabled until the app calls `window.__ganymedeReference`'s
- * `setInsertEnabled(true)`.
+ * a plain browser it writes to the clipboard. Insert exists with the app's
+ * handler, or in the browser web app's frame, where it posts to the page
+ * around it (#1178); it stays disabled until that page calls
+ * `window.__ganymedeReference`'s `setInsertEnabled(true)`. A top-level page
+ * in a browser has no Insert.
  */
 export function exampleActions(container: ParentNode & Node, post?: ReferenceExamplePost): void {
   const doc = container.ownerDocument ?? document;
   const win = doc.defaultView ?? window;
   const appPost = post ?? referenceExampleHandler();
+  // In the browser web app's frame, Insert goes to the page around it and
+  // Copy stays on the clipboard (#1178).
+  const insertPost = appPost ?? frameExamplePost(win);
   win.__ganymedeReference = { setInsertEnabled };
 
   for (const codeEl of Array.from(container.querySelectorAll<HTMLElement>('pre > code'))) {
@@ -323,7 +375,7 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
     });
     actions.append(copy);
 
-    if (appPost) {
+    if (insertPost) {
       const insert = doc.createElement('button');
       insert.type = 'button';
       insert.className = 'ref-example-button';
@@ -332,7 +384,7 @@ export function exampleActions(container: ParentNode & Node, post?: ReferenceExa
       if (!insertEnabled) insert.title = INSERT_DISABLED_TITLE;
       insertButtons.add(insert);
       insert.addEventListener('click', () => {
-        appPost({ action: 'insert', code, language });
+        insertPost({ action: 'insert', code, language });
       });
       actions.append(insert);
     }
@@ -614,6 +666,7 @@ export function installReferenceTheme(
   doc.head.prepend(style);
 
   let eventOverride: ThemeChoice | null = null;
+  let eventThemeId: string | null = null;
   const previousSetTheme = win.ganymedeSetTheme;
 
   const apply = () => {
@@ -652,7 +705,7 @@ export function installReferenceTheme(
       }
     }
 
-    const themeId = appTheme?.theme ?? storedAppTheme?.theme ?? DEFAULT_THEME_ID;
+    const themeId = eventThemeId ?? appTheme?.theme ?? storedAppTheme?.theme ?? DEFAULT_THEME_ID;
     const root = doc.documentElement;
     style.textContent = resolved === 'dark' ? stylesheets.dark : stylesheets.light;
     root.dataset.theme = resolved;
@@ -691,14 +744,27 @@ export function installReferenceTheme(
 
   const onSchemeChange = () => apply();
   const onThemeEvent = (event: Event) => {
+    // A scheme, or, from the browser web app's pane (#1178), the scheme and
+    // the theme id of the app around the frame.
     const detail = (event as CustomEvent<unknown>).detail;
-    const parsed = typeof detail === 'string' ? parseThemeValue(detail) : null;
-    if (parsed) {
-      eventOverride = parsed;
-      apply();
-    }
+    const scheme =
+      typeof detail === 'string'
+        ? detail
+        : detail && typeof detail === 'object'
+          ? (detail as { scheme?: unknown }).scheme
+          : undefined;
+    const parsed = typeof scheme === 'string' ? parseThemeValue(scheme) : null;
+    if (!parsed) return;
+    eventOverride = parsed;
+    const id = detail && typeof detail === 'object' ? (detail as { theme?: unknown }).theme : null;
+    if (typeof id === 'string' && catalogTheme(id)) eventThemeId = id;
+    apply();
   };
   const onStorage = (event: StorageEvent) => {
+    // Framed by the browser web app (#1178), the app is the source of truth:
+    // it sends the scheme and the theme id, and another tab's change to the
+    // stored theme is not the app's (the app does not follow it either).
+    if (win.parent !== win) return;
     if (
       event.key === null ||
       event.key === THEME_STORAGE_KEY ||
@@ -712,6 +778,7 @@ export function installReferenceTheme(
   win.ganymedeSetTheme = value => {
     win.ganymedeTheme = value;
     eventOverride = null;
+    eventThemeId = null;
     apply();
   };
 
@@ -950,8 +1017,11 @@ export function mountReferenceApp(
 
   const updateUrl = (pageId: string, hash: string, push: boolean) => {
     const url = buildLocationUrl(win, pages, pageId, hash);
+    // Framed by the browser web app (#1178): a page switch inside the frame
+    // replaces its entry, so Back after Close leaves no hidden entries behind.
+    const framed = win.parent !== win;
     try {
-      if (push) win.history.pushState({ pageId, hash }, '', url);
+      if (push && !framed) win.history.pushState({ pageId, hash }, '', url);
       else win.history.replaceState({ pageId, hash }, '', url);
     } catch {
       // Restricted origins may disallow history updates.
@@ -1109,6 +1179,7 @@ export function mountReferenceApp(
       doc.title = `${page.title} — Ganymede`;
       renderToc();
       scrollToAnchor(hash);
+      postToFrameParent({ type: REFERENCE_PAGE_MESSAGE, page: page.id }, win);
       return;
     }
 
@@ -1127,6 +1198,7 @@ export function mountReferenceApp(
         headingsByPage.set(page.id, headings);
         renderToc();
         scrollToAnchor(pendingHash);
+        postToFrameParent({ type: REFERENCE_PAGE_MESSAGE, page: page.id }, win);
       } finally {
         if (inFlight?.seq === seq) inFlight = null;
       }

@@ -197,6 +197,8 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     // The page's own sidebar; the apps' Find tab is ui#1193 (#1168).
     ...(context.native ? [] : [fixed('search-files', { disabled: !context.connected })]),
     app('save', 'Save', 'File', { disabled: !open || readOnly }),
+    // The page's own view; the apps open the reference in a tab (#1178).
+    ...(context.native ? [] : [fixed('show-reference')]),
     fixed('rename', {
       prompt: 'New name',
       initial: context.path ? nameOf(context.path) : undefined,

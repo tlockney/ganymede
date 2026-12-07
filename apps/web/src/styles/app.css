@@ -5847,3 +5847,103 @@ button {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
+
+/* ---------- API Reference in the browser web app (#1178) ---------- */
+
+.reference-toggle {
+  gap: 4px;
+  cursor: pointer;
+}
+
+.reference-toggle svg {
+  transition: transform 0.12s ease;
+}
+
+.reference-toggle svg.open {
+  transform: rotate(90deg);
+}
+
+.reference-index .sidebar-search {
+  padding-top: 4px;
+}
+
+.reference-page {
+  margin-top: 4px;
+  font-weight: 600;
+}
+
+.reference-entries {
+  margin-left: 6px;
+}
+
+.reference-entry {
+  min-height: 24px;
+  font-size: 12px;
+}
+
+.reference-entry.sub {
+  padding-left: 22px;
+}
+
+/* The reference covers the notebook, which stays mounted under it with its
+ * layout and scroll: hidden from sight, focus and the accessibility tree.
+ * Notices stay: an error or a storage warning is not about the notebook alone. */
+.content.reference-open > :not(.reference-pane, .pane-notice, .storage-notice, .update-notice) {
+  visibility: hidden;
+}
+
+.reference-pane {
+  position: absolute;
+  inset: var(--toolbar-h) 0 0 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  background: var(--window-bg);
+}
+
+.reference-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 0.5px solid var(--separator);
+}
+
+.reference-header h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.reference-page-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.reference-close {
+  padding: 3px 10px;
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.reference-close:hover {
+  background: var(--control-bg-hover);
+}
+
+.reference-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--window-bg);
+}

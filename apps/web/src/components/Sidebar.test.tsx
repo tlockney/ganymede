@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServerConnection, type Session } from '@jupyterlab/services';
 import { Stream } from '@lumino/signaling';
 import { MOUNTS_EVENT_SCHEMA, type Mount } from '../lib/mounts';
 import { entry, fakeBackend, fakeServices } from '../test/fakes';
 import { Sidebar } from './Sidebar';
+import { resetReferenceIndexForTests } from '../lib/reference-index';
 
 const TREE = {
   '': [
@@ -1233,5 +1234,228 @@ describe('Sidebar multi-root mounts (#465)', () => {
       />,
     );
     expect(await within(results).findByText('Io2')).toBeInTheDocument();
+  });
+});
+
+describe('Sidebar API Reference (#1178)', () => {
+  const INDEX = {
+    pages: [
+      {
+        id: 'jupyter',
+        label: 'jupyter',
+        title: 'jupyter reference',
+        packageName: '@tlockney/cdp-kernel',
+        packageVersion: '0.18.0',
+        entries: [
+          { title: 'jupyter', anchor: 'jupyter', level: 2 },
+          { title: 'jupyter.display(obj)', anchor: 'jupyter-display-obj', level: 3 },
+        ],
+      },
+      {
+        id: 'host',
+        label: 'Host API',
+        title: 'Host API reference',
+        packageName: '@tlockney/host',
+        packageVersion: '1.0.0',
+        entries: [
+          { title: 'host.notebooks.run(path)', anchor: 'host-notebooks-run', level: 2 },
+          { title: 'host.files.read(path)', anchor: 'host-files-read', level: 2 },
+        ],
+      },
+    ],
+  };
+
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    resetReferenceIndexForTests();
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(INDEX)));
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const indexFetches = () =>
+    fetchMock.mock.calls.filter(([url]) => String(url).endsWith('reference-index.json'));
+
+  it('is a section that starts collapsed, and fetches the index only when first opened', async () => {
+    const onOpenReference = vi.fn();
+    renderSidebar({ onOpenReference });
+    await screen.findByText('Saturn');
+    const toggle = screen.getByRole('button', { name: 'API Reference' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('searchbox', { name: 'Filter API reference index' })).toBeNull();
+    expect(indexFetches()).toHaveLength(0);
+
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).toHaveAttribute('aria-controls', 'sidebar-reference-body');
+    expect(await screen.findByRole('list', { name: 'API reference pages' })).toBeInTheDocument();
+    expect(indexFetches()).toHaveLength(1);
+    expect(screen.getByText('@tlockney/cdp-kernel@0.18.0')).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'jupyter sections' })).toBeInTheDocument();
+
+    // Collapsing and opening again doesn't ask again, and keeps the filter.
+    await userEvent.type(
+      screen.getByRole('searchbox', { name: 'Filter API reference index' }),
+      'host',
+    );
+    await userEvent.click(toggle);
+    expect(
+      screen.getByRole('searchbox', { name: 'Filter API reference index', hidden: true }),
+    ).not.toBeVisible();
+    await userEvent.click(toggle);
+    expect(screen.getByRole('searchbox', { name: 'Filter API reference index' })).toHaveValue(
+      'host',
+    );
+    expect(indexFetches()).toHaveLength(1);
+  });
+
+  it('has no Reference without a way to open it (the apps draw their own)', async () => {
+    renderSidebar();
+    await screen.findByText('Saturn');
+    expect(screen.queryByRole('button', { name: 'API Reference' })).toBeNull();
+    expect(indexFetches()).toHaveLength(0);
+  });
+
+  it('opens a page, or a heading on it, through onOpenReference', async () => {
+    const onOpenReference = vi.fn();
+    renderSidebar({ onOpenReference });
+    await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^Host API/ }));
+    expect(onOpenReference).toHaveBeenLastCalledWith({ page: 'host' });
+
+    await userEvent.click(screen.getByRole('button', { name: 'jupyter.display(obj)' }));
+    expect(onOpenReference).toHaveBeenLastCalledWith({
+      page: 'jupyter',
+      anchor: 'jupyter-display-obj',
+    });
+  });
+
+  it('filters as the apps do: ignoring case, accents, spaces and dots; a page match keeps its headings', async () => {
+    renderSidebar({ onOpenReference: vi.fn() });
+    await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
+    const filter = await screen.findByRole('searchbox', { name: 'Filter API reference index' });
+
+    await userEvent.type(filter, 'Host Notebooks');
+    expect(screen.getByRole('button', { name: 'host.notebooks.run(path)' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'host.files.read(path)' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'jupyter.display(obj)' })).toBeNull();
+
+    await userEvent.clear(filter);
+    await userEvent.type(filter, 'host api');
+    expect(screen.getByRole('button', { name: 'host.files.read(path)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'host.notebooks.run(path)' })).toBeInTheDocument();
+
+    await userEvent.clear(filter);
+    await userEvent.type(filter, 'nothing like it');
+    expect(screen.getByRole('status')).toHaveTextContent('No matches');
+
+    // Escape clears the field.
+    await userEvent.type(filter, '{Escape}');
+    expect(filter).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'jupyter.display(obj)' })).toBeInTheDocument();
+  });
+
+  it('says the reference is not bundled when the index is missing', async () => {
+    fetchMock.mockImplementation(async () => new Response('missing', { status: 404 }));
+    renderSidebar({ onOpenReference: vi.fn() });
+    await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
+    expect(
+      await screen.findByText('API reference isn’t bundled in this build.'),
+    ).toBeInTheDocument();
+  });
+
+  it('says to check the connection when the index can’t be fetched, and retries on the next expand', async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError('offline');
+    });
+    renderSidebar({ onOpenReference: vi.fn() });
+    const toggle = await screen.findByRole('button', { name: 'API Reference' });
+    await userEvent.click(toggle);
+    expect(
+      await screen.findByText('Couldn’t load the API reference index. Check your connection.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('API reference isn’t bundled in this build.')).toBeNull();
+
+    // Collapse and expand again: it asks again, and the failure wasn't kept.
+    await userEvent.click(toggle);
+    await userEvent.click(toggle);
+    expect(
+      await screen.findByRole('searchbox', { name: 'Filter API reference index' }),
+    ).toBeInTheDocument();
+  });
+
+  it('tries again when the browser comes back online', async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError('offline');
+    });
+    renderSidebar({ onOpenReference: vi.fn() });
+    await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
+    await screen.findByText('Couldn’t load the API reference index. Check your connection.');
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(
+      await screen.findByRole('searchbox', { name: 'Filter API reference index' }),
+    ).toBeInTheDocument();
+  });
+
+  it('is the same collapsed section under a machine’s Files tab, with no fifth place tab', async () => {
+    const onOpenReference = vi.fn();
+    const fake = fakeServices(structuredClone(TREE));
+    render(
+      <Sidebar
+        backend={fakeBackend(fake.services, {
+          kind: 'ganymede',
+          url: '',
+          token: '',
+          machine: 'mini-1',
+          machineName: 'm4mini',
+        })}
+        connecting={false}
+        onOpen={vi.fn()}
+        onNew={vi.fn()}
+        onConnect={vi.fn()}
+        onOpenReference={onOpenReference}
+      />,
+    );
+    const tabs = within(screen.getByRole('tablist', { name: 'Place' })).getAllByRole('tab');
+    expect(tabs.map(t => t.textContent)).toEqual(['Files', 'Journals', 'Running', 'Search']);
+    const toggle = screen.getByRole('button', { name: 'API Reference' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(indexFetches()).toHaveLength(0);
+
+    await userEvent.click(toggle);
+    await userEvent.click(await screen.findByRole('button', { name: 'host.files.read(path)' }));
+    expect(onOpenReference).toHaveBeenCalledWith({ page: 'host', anchor: 'host-files-read' });
+
+    // Only under Files: another tab hides it, with its filter kept.
+    await userEvent.click(screen.getByRole('tab', { name: 'Running' }));
+    expect(screen.queryByRole('button', { name: 'API Reference' })).toBeNull();
+    expect(screen.queryByRole('searchbox', { name: 'Filter API reference index' })).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Files' }));
+    expect(screen.getByRole('button', { name: 'API Reference' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.getByRole('searchbox', { name: 'Filter API reference index' })).toBeVisible();
+    expect(indexFetches()).toHaveLength(1);
+  });
+
+  it('Escape in the filter clears it without reaching the sidebar’s own Escape', async () => {
+    const outer = vi.fn();
+    const { container } = renderSidebar({ onOpenReference: vi.fn() });
+    container.ownerDocument.addEventListener('keydown', outer);
+    await userEvent.click(await screen.findByRole('button', { name: 'API Reference' }));
+    const filter = await screen.findByRole('searchbox', { name: 'Filter API reference index' });
+    await userEvent.type(filter, 'host');
+    outer.mockClear();
+    await userEvent.type(filter, '{Escape}');
+    expect(filter).toHaveValue('');
+    expect(outer).not.toHaveBeenCalled();
+    // With nothing to clear, it goes on to whoever closes the sidebar.
+    await userEvent.type(filter, '{Escape}');
+    expect(outer).toHaveBeenCalledTimes(1);
+    container.ownerDocument.removeEventListener('keydown', outer);
   });
 });

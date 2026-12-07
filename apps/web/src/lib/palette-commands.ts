@@ -81,6 +81,8 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
   { id: 'agent-reset', label: 'New Agent Conversation', group: 'Agent' },
 
   { id: 'show-settings', label: 'Settings…', group: 'App', browserOnly: true },
+  // The page's own view; the apps open the reference in a tab (#1178).
+  { id: 'show-reference', label: 'Show API Reference', group: 'Help', browserOnly: true },
   { id: 'connect', label: 'Connect to a Server…', group: 'App' },
 
   // The read-only list of every key (#1170). It works everywhere, in a cell
