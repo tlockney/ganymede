@@ -448,6 +448,12 @@ export function attachOutputLabels(
         }
         out.prepend(bar);
       }
+      // The full log forgets where the tail was, so going back to the tail
+      // (Show last lines) scrolls to its end again (#1268).
+      if (long && open) {
+        const pre = out.querySelector<HTMLElement>('pre');
+        if (pre) delete pre.dataset.gnTail;
+      }
       // The tail: a long log opens at its end, and follows it as it grows.
       if (long && !open) {
         const pre = out.querySelector<HTMLElement>('pre');

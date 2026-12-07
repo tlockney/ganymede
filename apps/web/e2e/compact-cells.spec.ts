@@ -252,6 +252,14 @@ test('a long log shows its tail, and View full log opens it', async ({ page }) =
   await expect(page.getByRole('button', { name: 'Show last lines' })).toBeVisible();
   const { scroll, client } = await pageOverflow(page);
   expect(scroll).toBeLessThanOrEqual(client);
+
+  // Show last lines goes back to the tail, at its end again (#1268).
+  await page.getByRole('button', { name: 'Show last lines' }).tap();
+  await expect(out).toBeVisible();
+  await expect
+    .poll(() => pre.evaluate(p => Math.abs(p.scrollTop + p.clientHeight - p.scrollHeight)))
+    .toBeLessThanOrEqual(1);
+  await expect(page.getByRole('button', { name: 'View full log' })).toBeVisible();
 });
 
 test('tapping View full log leaves the active cell and the editor alone', async ({ page }) => {
@@ -280,4 +288,69 @@ test('tapping View full log leaves the active cell and the editor alone', async 
       document.activeElement.closest('.cm-editor') !== null,
   );
   expect(editorFocused).toBe(false);
+});
+
+test('the cell menu collapses and expands code by touch', async ({ page }) => {
+  await newBrowserNotebook(page);
+  const cell = page.locator('.jp-Cell').first();
+  await cell.locator('.cm-content').tap();
+  await page.keyboard.insertText('const io = 1;\nio + 1');
+
+  await cell.getByRole('button', { name: 'Cell Actions' }).tap();
+  await page.getByRole('menuitem', { name: 'Collapse Code' }).tap();
+  await expect(cell.locator('.jp-InputPlaceholder')).toContainText('const io = 1;');
+  await expect(cell.locator('.cm-editor')).toHaveCount(0);
+
+  await cell.getByRole('button', { name: 'Cell Actions' }).tap();
+  await page.getByRole('menuitem', { name: 'Expand Code' }).tap();
+  await expect(cell.locator('.cm-editor')).toBeVisible();
+  await expect(cell.locator('.cm-content')).toContainText('io + 1');
+  await expect(cell.locator('.jp-InputPlaceholder')).toHaveCount(0);
+});
+
+test('running a cell from its menu leaves it the active cell', async ({ page }) => {
+  await newBrowserNotebook(page);
+  const cells = page.locator('.jp-Cell');
+  // A second cell under the first, then back to the first.
+  await page.getByRole('button', { name: 'Add Cell Below', exact: true }).tap();
+  await expect(cells).toHaveCount(2);
+  await cells.first().locator('.cm-content').tap();
+  await expect(cells.first()).toHaveClass(/jp-mod-active/);
+  const y = (await cells.first().boundingBox())!.y;
+
+  await runCell(page, '6 * 7');
+  await expect(outputs(page).filter({ hasText: '42' })).toBeVisible({ timeout: 60_000 });
+  // It stays the active cell, with no cell added and none scrolled to.
+  await expect(cells.first()).toHaveClass(/jp-mod-active/);
+  await expect(cells.nth(1)).not.toHaveClass(/jp-mod-active/);
+  await expect(cells).toHaveCount(2);
+  expect(Math.abs((await cells.first().boundingBox())!.y - y)).toBeLessThanOrEqual(1);
+  // The meta line is the active cell's only.
+  await expect(cells.first().locator('.gn-cell-meta')).toBeVisible();
+  await expect(cells.nth(1).locator('.gn-cell-meta')).toBeHidden();
+
+  // Move Down from the same menu: the cell goes under the other one.
+  await cells.first().getByRole('button', { name: 'Cell Actions' }).tap();
+  await page.getByRole('menuitem', { name: 'Move Down' }).tap();
+  await expect(cells.nth(1).locator('.cm-content')).toHaveText('6 * 7');
+  await expect(cells.first().locator('.cm-content')).not.toContainText('6 * 7');
+});
+
+test.describe('at iPad width', () => {
+  test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true });
+
+  test('the cell menu collapses and expands code by touch', async ({ page }) => {
+    await newBrowserNotebook(page);
+    const cell = page.locator('.jp-Cell').first();
+    await cell.locator('.cm-content').tap();
+    await page.keyboard.insertText('const io = 1;\nio + 1');
+    await cell.getByRole('button', { name: 'Cell Actions' }).tap();
+    await page.getByRole('menuitem', { name: 'Collapse Code' }).tap();
+    await expect(cell.locator('.jp-InputPlaceholder')).toContainText('const io = 1;');
+    await expect(cell.locator('.cm-editor')).toHaveCount(0);
+    await cell.getByRole('button', { name: 'Cell Actions' }).tap();
+    await page.getByRole('menuitem', { name: 'Expand Code' }).tap();
+    await expect(cell.locator('.cm-content')).toContainText('io + 1');
+    await expect(cell.locator('.jp-InputPlaceholder')).toHaveCount(0);
+  });
 });
