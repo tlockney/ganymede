@@ -4,7 +4,9 @@
 // drilling in past the first page and coming back by the breadcrumb; and
 // opening it from Focus breadcrumbs, a pinned row and the expression drawer;
 // and cdp-kernel's rich values (a jupyter.table, HTML, a PNG) in Table and Raw.
-// The dialog's layout over the notebook is in variable-modal.spec.ts.
+// The dialog over a dimmed notebook in Light and Dark, closed by a click on
+// the dimmed area but not by a selection dragged onto it, is here too; its
+// size and phone layout are in variable-modal.spec.ts.
 import { expect, type Locator, type Page, test } from '@playwright/test';
 import { APP_URL } from './env';
 import {
@@ -267,4 +269,68 @@ test('opens from Focus breadcrumbs, a pinned row and the expression drawer', asy
   const fromPin = page.getByRole('dialog', { name: expr });
   await expect(fromPin).toBeVisible();
   await expect(tableRows(fromPin)).toHaveCount(3, { timeout: 30_000 });
+});
+
+test('opens a large array as a dialog over a dimmed notebook, in Light and Dark', async ({
+  page,
+}) => {
+  const { view, tree } = await openInspector(page, NOTEBOOK, 'ships');
+  const backgrounds: string[] = [];
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    // The ⤢ button; the Mac's right-click › Open in Modal is an XCUITest line.
+    const dialog = await openViewer(page, view, tree, 'ships');
+    await expect(range(dialog)).toContainText('of 2,000');
+
+    // Inset from the 1280×800 window by at least 24px on every side, centered.
+    const box = (await dialog.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(24);
+    expect(box.y).toBeGreaterThanOrEqual(24);
+    expect(1280 - box.x - box.width).toBeGreaterThanOrEqual(24);
+    expect(800 - box.y - box.height).toBeGreaterThanOrEqual(24);
+    expect(Math.abs(box.x - (1280 - box.x - box.width))).toBeLessThanOrEqual(1);
+
+    // Around the dialog, the notebook is dimmed by the backdrop; the dialog
+    // itself is opaque, in the theme's own colors.
+    const look = await page.evaluate(() => {
+      const alpha = (color: string) => {
+        const parts = color.match(/[\d.]+/g)!.map(Number);
+        return parts.length === 4 ? parts[3] : 1;
+      };
+      const corner = document.elementFromPoint(5, 5)!;
+      const dialog = document.querySelector('.variable-modal')!;
+      const dialogBg = getComputedStyle(dialog).backgroundColor;
+      return {
+        backdrop: corner.classList.contains('variable-modal-backdrop'),
+        dim: alpha(getComputedStyle(corner).backgroundColor),
+        dialogBg,
+        opaque: alpha(dialogBg),
+      };
+    });
+    expect(look.backdrop).toBe(true);
+    expect(look.dim).toBeGreaterThan(0);
+    expect(look.dim).toBeLessThan(1);
+    expect(look.opaque).toBe(1);
+    backgrounds.push(look.dialogBg);
+
+    // A text selection started in Raw's text and dragged out onto the backdrop
+    // leaves the dialog open: the mouseup there is no click on the backdrop.
+    await dialog.getByRole('button', { name: 'Raw' }).click();
+    const text = dialog.locator('.variable-modal-raw-pre');
+    await expect(text).toContainText('s0000');
+    const from = (await text.boundingBox())!;
+    await page.mouse.move(from.x + 4, from.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 120, from.y + 40, { steps: 4 });
+    expect(await page.evaluate(() => String(window.getSelection()))).toContain('id');
+    await page.mouse.move(5, 5, { steps: 8 });
+    await page.mouse.up();
+    await expect(dialog).toBeVisible();
+
+    // A click on the dimmed area closes it.
+    await page.mouse.click(5, 5);
+    await expect(dialog).toHaveCount(0);
+  }
+  // Dark mode draws the dialog in other colors than Light.
+  expect(backgrounds[1]).not.toBe(backgrounds[0]);
 });
