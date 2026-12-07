@@ -149,6 +149,17 @@ insertion closures the hosts pass.
   `teardown` in dismantle), which no behaviour test can reach.
 - Merged main (the iPhone reference screens, #1208) and kept its iPhone text
   in `docs/apps.md`.
+- Results at the end of this round (55f07c0), before the third fix round:
+  the web build (`npm run build`) succeeded first. On the iPad Pro 11-inch
+  (M5) simulator, `xcodebuild test -scheme Ganymede-iOS` with
+  `GanymedeTests-iOS` ran `APIReferenceTests` (27 tests) and
+  `IPadTabStoreTests` (39): 66 tests, 0 failures. On the Mac,
+  `xcodebuild test -scheme Ganymede` ran `APIReferenceTests` (30),
+  `WorkspaceTabStoreTests` (35) and `TabParityTests` (15): 80 tests, 0
+  failures. The checked-out project was stale (it did not include
+  `MenuCommands.swift`), so `xcodegen generate` regenerated it, as the repo
+  expects (`Ganymede.xcodeproj` is not tracked), and both runs passed
+  `-skipPackagePluginValidation` for SwiftTerm's build plugin.
 
 ### Third fix round
 
