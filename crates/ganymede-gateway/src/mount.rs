@@ -355,7 +355,9 @@ pub struct Machines {
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long after a login the machine refused (or did not offer) the
-/// mount does not try again, so a wrong password is not sent over and over.
+/// mount does not try again, so a wrong password is not sent over and over,
+/// and the least time between two logins made because the machine turned a
+/// session down.
 pub const LOGIN_RETRY_DELAY: Duration = Duration::from_secs(10);
 
 impl Machines {
@@ -374,7 +376,9 @@ impl Machines {
 
     /// [`Machines::with_response_timeout`] and the rest of a builder:
     /// machines given a password are not tried again for `delay` after
-    /// the machine refused it, instead of [`LOGIN_RETRY_DELAY`].
+    /// the machine refused it, and log in again because it turned a
+    /// session down at most once per `delay`, instead of
+    /// [`LOGIN_RETRY_DELAY`].
     pub fn with_login_retry_delay(mut self, delay: Duration) -> Machines {
         self.login_retry_delay = Some(delay);
         self
@@ -504,16 +508,25 @@ struct LoginState {
     generation: u64,
     /// When, and why, the last login was refused.
     refused: Option<(Instant, String)>,
+    /// When the last login made because the machine turned a session down
+    /// (not the first one): the next is not made before `login_retry_delay`
+    /// has passed, whatever turns it down, so a path that answers 403 to
+    /// any session costs one login in that time and not one per request.
+    last_relogin: Option<Instant>,
 }
 
 /// What a login gave: the cookies and the XSRF token to send. Not `Debug`.
 struct Session {
     generation: u64,
+    /// When the login that made it finished.
+    created: Instant,
     /// `name=value; ...` of every cookie the machine set.
     cookie: HeaderValue,
     xsrf: HeaderValue,
     /// Whether the machine has accepted it once, so an `401` or `403` is
-    /// an ended session and not a login that never worked.
+    /// an ended session and not a login that never worked. One that was
+    /// never accepted and is older than `login_retry_delay` counts as ended
+    /// too ([`Machine::may_relogin`]).
     accepted: AtomicBool,
 }
 
@@ -524,6 +537,10 @@ enum LoginError {
     /// The machine refused, or has no password login: not tried again for
     /// [`LOGIN_RETRY_DELAY`].
     Refused(String),
+    /// A session was turned down, but a login was made for that less than
+    /// `login_retry_delay` ago: none is made, and the page gets the
+    /// machine's own answer.
+    TooSoon,
     Unreachable(String),
     TimedOut(String),
 }
@@ -646,7 +663,15 @@ impl Machine {
         };
         if let Some(g) = expired {
             if st.session.as_ref().is_some_and(|s| s.generation == g) {
+                // At most one such login per `login_retry_delay`.
+                if st
+                    .last_relogin
+                    .is_some_and(|at| at.elapsed() < self.login_retry_delay)
+                {
+                    return Err(LoginError::TooSoon);
+                }
                 st.session = None;
+                st.last_relogin = Some(Instant::now());
             }
         }
         if let Some(s) = &st.session {
@@ -665,9 +690,9 @@ impl Machine {
         match logged_in {
             Ok((cookie, xsrf)) => {
                 st.generation += 1;
-                st.refused = None;
                 let session = Arc::new(Session {
                     generation: st.generation,
+                    created: Instant::now(),
                     cookie,
                     xsrf,
                     accepted: AtomicBool::new(false),
@@ -773,6 +798,10 @@ impl Machine {
         match e {
             LoginError::Removed => self.removed(),
             LoginError::Refused(m) | LoginError::Unreachable(m) => ForwardError::Unreachable(m),
+            LoginError::TooSoon => ForwardError::Unreachable(format!(
+                "machine {} turned the session down again",
+                self.id
+            )),
             LoginError::TimedOut(m) => ForwardError::TimedOut(m),
         }
     }
@@ -795,15 +824,26 @@ impl Machine {
                 })
     }
 
+    /// Whether a session the machine turned down is over, so that another
+    /// login may help: one it accepted before, or one that never worked but
+    /// is older than the login retry delay. A fresh one that never worked is
+    /// not helped by another login (and a machine that denies every session
+    /// would be logged in to for every request).
+    fn may_relogin(&self, s: &Session) -> bool {
+        s.accepted.load(Ordering::Relaxed) || s.created.elapsed() >= self.login_retry_delay
+    }
+
     /// Sends the page's request to the machine: `rest` is a path that
     /// [`route`] allowed. The page's credentials are not sent
     /// ([`sanitize_request`], [`sanitize_query`]); this machine's are.
     /// `mount_prefix` is where the machine is mounted, for a redirect.
     /// A machine with a password is logged in to first; when it then turns
-    /// a session it had accepted down, with a 401 or 403 or a redirect to
-    /// its `login`, the mount logs in again and sends the request once
-    /// more, and if that login is refused the page gets the machine's
-    /// first answer. Fails, with a message for the page, when the machine
+    /// a session down, with a 401 or 403 or a redirect to its `login`, and
+    /// the session had been accepted before (or never was and is older than
+    /// the login retry delay), the mount logs in again and sends the request
+    /// once more. That happens at most once per login retry delay for the
+    /// machine, whatever path turns the session down; inside it, and if the
+    /// login is refused, the page gets the machine's first answer. Fails, with a message for the page, when the machine
     /// can't be reached, refuses the password, or is removed or replaced
     /// before it answers ([`ForwardError::Unreachable`]). The body of the
     /// [`Forwarded`] ends with an error when the machine is removed or
@@ -858,9 +898,10 @@ impl Machine {
             if let Some(s) = &session {
                 if !self.turned_down(resp.status(), resp.headers()) {
                     s.accepted.store(true, Ordering::Relaxed);
-                // Only a session the machine accepted before is over: one
-                // that never worked is not helped by another login.
-                } else if !again && s.accepted.load(Ordering::Relaxed) {
+                // Only a session that has worked, or has had its time to, is
+                // over: a fresh one that never worked is not helped by
+                // another login.
+                } else if !again && self.may_relogin(s) {
                     again = true;
                     expired = Some(s.generation);
                     match self.session(&mut closed, expired).await {
@@ -884,8 +925,9 @@ impl Machine {
 
     /// Opens the machine's websocket at `rest`, offering the page's
     /// `protocols`, with this machine's credentials and no `Origin`. A
-    /// handshake a session it had accepted is turned down with (401 or
-    /// 403) logs in again once, as [`Machine::forward`] does.
+    /// handshake a session is turned down with (401 or 403) logs in again
+    /// once, under the same rules as [`Machine::forward`] (a session it had
+    /// accepted, or an old one; at most one login per retry delay).
     pub async fn connect(
         &self,
         rest: &str,
@@ -927,26 +969,30 @@ impl Machine {
             let (ws, resp) = match opened {
                 Ok(ok) => ok,
                 Err(tokio_tungstenite::tungstenite::Error::Http(resp)) if !again => {
+                    let handshake = format!(
+                        "machine {} is unreachable: HTTP error: {}",
+                        self.id,
+                        resp.status()
+                    );
                     let Some(s) = session.as_ref().filter(|s| {
-                        s.accepted.load(Ordering::Relaxed)
-                            && matches!(resp.status().as_u16(), 401 | 403)
+                        matches!(resp.status().as_u16(), 401 | 403) && self.may_relogin(s)
                     }) else {
-                        return Err(format!(
-                            "machine {} is unreachable: HTTP error: {}",
-                            self.id,
-                            resp.status()
-                        ));
+                        return Err(handshake);
                     };
                     again = true;
                     expired = Some(s.generation);
                     // A refused login ends it: the machine's answer is
-                    // that and not the stale session's.
-                    self.session(&mut closed, expired).await.map_err(|e| {
-                        match self.login_failed(e) {
-                            ForwardError::Unreachable(m) | ForwardError::TimedOut(m) => m,
+                    // that and not the stale session's. Too soon after
+                    // the last one: the handshake error.
+                    match self.session(&mut closed, expired).await {
+                        Ok(_) => continue,
+                        Err(LoginError::TooSoon) => return Err(handshake),
+                        Err(e) => {
+                            return Err(match self.login_failed(e) {
+                                ForwardError::Unreachable(m) | ForwardError::TimedOut(m) => m,
+                            })
                         }
-                    })?;
-                    continue;
+                    }
                 }
                 Err(e) => return Err(format!("machine {} is unreachable: {e}", self.id)),
             };

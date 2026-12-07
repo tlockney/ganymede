@@ -472,19 +472,22 @@ async fn scenario(jupyter_bin: &Path, auth: Auth, base_url: &str) {
         );
     }
 
-    // Routes the machine does not have are its own 404s.
-    let (status, _) = local
-        .json(Method::GET, "api/collaboration/rooms", None)
-        .await;
-    assert_eq!(status, 404);
-    let (status, _) = local
-        .json(
-            Method::GET,
-            "api/metrics/v1/kernel_usage/get_kernel_usage/none",
-            None,
-        )
-        .await;
-    assert_eq!(status, 404);
+    // Routes the machine does not have are its own 404s (and the mount
+    // would have answered with JSON).
+    for path in [
+        "api/collaboration/rooms",
+        "api/metrics/v1/kernel_usage/get_kernel_usage/none",
+    ] {
+        let (status, body) = local.json(Method::GET, path, None).await;
+        assert_eq!(status, 404, "{path}: {body}");
+        // jupyter_server's own 404 page, not the mount's (its JSON
+        // `{"message": "Not Found", "reason": null}`).
+        let page = body.as_str().unwrap_or_default();
+        assert!(
+            page.contains("<title>Jupyter Server</title>") && page.contains("404 : Not Found"),
+            "{path}: {body}"
+        );
+    }
 
     // A kernel, run over its websocket.
     let (status, specs) = local.json(Method::GET, "api/kernelspecs", None).await;
@@ -497,10 +500,27 @@ async fn scenario(jupyter_bin: &Path, auth: Auth, base_url: &str) {
                 .any(|k| k.trim() == "python3"),
             "GANYMEDE_E2E_KERNELS wants python3 but the server has no such kernelspec: {specs}"
         );
-        eprintln!("skipping the kernel part: the server has no python3 kernelspec");
+        eprintln!("skipping: the kernel part, the server has no python3 kernelspec");
     } else {
         run_a_kernel(&local).await;
     }
+
+    // A terminal, opened and closed through the mount (its websocket is
+    // `terminals/websocket/{name}`, which the mount's tests cover).
+    let (status, term) = local.json(Method::POST, "api/terminals", None).await;
+    assert_eq!(status, 200, "{term}");
+    let name = term["name"].as_str().expect("a terminal name").to_string();
+    let (status, list) = local.json(Method::GET, "api/terminals", None).await;
+    assert_eq!(status, 200, "{list}");
+    assert!(
+        list.as_array()
+            .is_some_and(|l| l.iter().any(|t| t["name"] == name.as_str())),
+        "{list}"
+    );
+    let (status, body) = local
+        .json(Method::DELETE, &format!("api/terminals/{name}"), None)
+        .await;
+    assert_eq!(status, 204, "{body}");
 
     // The notebook is deleted through the mount as well.
     let (status, body) = local
@@ -575,6 +595,12 @@ async fn a_stock_server_mounted_by_password() {
 async fn a_stock_server_under_a_base_url_mounted_by_token() {
     let Some(j) = jupyter() else { return };
     scenario(&j, Auth::Token, "/user/alice/").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stock_server_under_a_base_url_mounted_by_password() {
+    let Some(j) = jupyter() else { return };
+    scenario(&j, Auth::Password, "/user/alice/").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

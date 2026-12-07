@@ -1880,6 +1880,15 @@ struct Jl {
     login_delay: Duration,
     /// The API answers as if no session were valid.
     deny: bool,
+    /// `GET login` answers this instead of 200 (with its `_xsrf` cookie).
+    login_status: Option<u16>,
+    /// `POST login` with the right password answers 302 without a session
+    /// cookie.
+    login_sets_no_session: bool,
+    /// Where `api/sessions` redirects a request with no valid session.
+    sessions_redirect: Option<String>,
+    /// The channels route answers this to a request that is let in.
+    channels_status: Option<u16>,
 }
 
 type JlState = Arc<Mutex<Jl>>;
@@ -1911,7 +1920,9 @@ async fn jl_login_page(State(jl): State<JlState>) -> Response {
         s.xsrfs.insert(x.clone());
         x
     };
+    let status = jl.lock().unwrap().login_status.unwrap_or(200);
     (
+        axum::http::StatusCode::from_u16(status).unwrap(),
         [("set-cookie", format!("_xsrf={xsrf}; Path=/; HttpOnly"))],
         axum::response::Html("<form>login</form>"),
     )
@@ -1945,6 +1956,13 @@ async fn jl_login(State(jl): State<JlState>, req: Request) -> Response {
     s.issued += 1;
     let id = format!("session-{}", s.issued);
     s.sessions.insert(id.clone());
+    if s.login_sets_no_session {
+        return (
+            axum::http::StatusCode::FOUND,
+            [("location", "/".to_string())],
+        )
+            .into_response();
+    }
     (
         axum::http::StatusCode::FOUND,
         [
@@ -1981,6 +1999,10 @@ async fn jl_api(State(jl): State<JlState>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     jl_record(&jl, parts.method.as_str(), &parts.uri, &parts.headers);
     let path = parts.uri.path();
+    // A path that says 403 to every session, a good one too.
+    if path == "/api/contents/forbidden" {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
     if path == "/api/contents/moved" {
         return (
             axum::http::StatusCode::FOUND,
@@ -1992,7 +2014,14 @@ async fn jl_api(State(jl): State<JlState>, req: Request) -> Response {
         return match path {
             "/api/sessions" => (
                 axum::http::StatusCode::FOUND,
-                [("location", "/login?next=%2Fapi%2Fsessions")],
+                [(
+                    "location",
+                    jl.lock()
+                        .unwrap()
+                        .sessions_redirect
+                        .clone()
+                        .unwrap_or_else(|| "/login?next=%2Fapi%2Fsessions".into()),
+                )],
             )
                 .into_response(),
             "/api/kernelspecs" => axum::http::StatusCode::UNAUTHORIZED.into_response(),
@@ -2014,6 +2043,12 @@ async fn jl_channels(
     jl_record(&jl, "GET", &parts.uri, &parts.headers);
     if !jl_authed(&jl, &parts.headers) {
         return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let status = jl.lock().unwrap().channels_status;
+    if let Some(status) = status {
+        return axum::http::StatusCode::from_u16(status)
+            .unwrap()
+            .into_response();
     }
     ws.on_upgrade(|mut socket| async move {
         while let Some(Ok(msg)) = socket.recv().await {
@@ -2355,5 +2390,257 @@ async fn a_websocket_logs_in_and_again_when_its_session_ended() {
         panic!("no echo")
     };
     assert_eq!(t.as_str(), "again");
+    assert_eq!(jl_counts(&jl), (2, 2));
+}
+
+/// What the page gets when the mount could not open the machine's
+/// websocket: the status and the message.
+async fn ws_refused(local: &Server, path: &str) -> (u16, String) {
+    let mut req = format!("ws://{}{path}", local.addr)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "Authorization",
+        format!("token {LOCAL_TOKEN}").parse().unwrap(),
+    );
+    match tokio_tungstenite::connect_async(req).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => (
+            resp.status().as_u16(),
+            String::from_utf8_lossy(resp.body().as_deref().unwrap_or_default()).into_owned(),
+        ),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("the websocket opened"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_with_a_session_never_accepted_logs_in_once() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    jl.lock().unwrap().deny = true;
+    let path = "/machines/m/api/kernels/k/channels";
+    for _ in 0..3 {
+        let (status, err) = ws_refused(&local, path).await;
+        assert_eq!(status, 502);
+        assert!(err.contains("403"), "{err}");
+    }
+    // One login, one handshake each time (the session is fresh and has
+    // never worked: another login would not help), the error is the
+    // machine's.
+    assert_eq!(jl_counts(&jl), (1, 1));
+    assert_eq!(jl.lock().unwrap().api.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_route_that_answers_404_to_a_good_session_does_not_log_in_again() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    // The session works (the machine accepts it)...
+    assert_eq!(
+        get(&local, "/machines/m/api/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    // ...and the channels of a kernel that does not exist are a 404, not
+    // an ended session.
+    jl.lock().unwrap().channels_status = Some(404);
+    let (status, err) = ws_refused(&local, "/machines/m/api/kernels/k/channels").await;
+    assert_eq!(status, 502);
+    assert!(err.contains("404"), "{err}");
+    assert_eq!(jl_counts(&jl), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_that_says_403_to_good_sessions_costs_one_login_per_delay() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| {
+        m.with_login_retry_delay(Duration::from_secs(30))
+    })
+    .await;
+    let status = |path: &'static str| {
+        let req = get(&local, &format!("/machines/m{path}"));
+        async move { req.send().await.unwrap().status() }
+    };
+    // The session is accepted by other traffic.
+    assert_eq!(status("/api/status").await, 200);
+    assert_eq!(jl_counts(&jl), (1, 1));
+    // A path that is 403 whatever the session, with good traffic between:
+    // the first is a re-login and a second request, the rest get the
+    // machine's 403 with no login.
+    for _ in 0..6 {
+        assert_eq!(status("/api/contents/forbidden").await, 403);
+        assert_eq!(status("/api/status").await, 200);
+    }
+    // The initial login and one more, not one for each request.
+    assert_eq!(jl_counts(&jl), (2, 2));
+    // Every one of the 403s was sent, the first twice (before and after
+    // the re-login).
+    let api = jl.lock().unwrap().api.clone();
+    let forbidden = api
+        .iter()
+        .filter(|s| s.uri == "/api/contents/forbidden")
+        .count();
+    assert_eq!(forbidden, 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_turned_down_at_once_after_a_relogin_is_not_replaced_again() {
+    // Whatever turns it down: the limit is the machine's, not the path's.
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| {
+        m.with_login_retry_delay(Duration::from_secs(30))
+    })
+    .await;
+    let url = "/machines/m/api/status";
+    assert_eq!(get(&local, url).send().await.unwrap().status(), 200);
+    jl_expire(&jl);
+    assert_eq!(get(&local, url).send().await.unwrap().status(), 200);
+    assert_eq!(jl_counts(&jl), (2, 2));
+    // The session ends again within the delay: the machine's 403, no login.
+    jl_expire(&jl);
+    assert_eq!(get(&local, url).send().await.unwrap().status(), 403);
+    assert_eq!(jl_counts(&jl), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_replaced_while_the_retrys_login_hangs_is_removed_for_the_request() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |_| {
+        Machines::with_response_timeout(Duration::from_secs(3600))
+    })
+    .await;
+    assert_eq!(
+        get(&local, "/machines/m/api/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    // The session ends, and the login that would mend it never answers.
+    jl_expire(&jl);
+    jl.lock().unwrap().hang_login = true;
+    let request = tokio::spawn(get(&local, "/machines/m/api/status").send());
+    for _ in 0..500 {
+        if jl_counts(&jl).0 == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(jl_counts(&jl).0, 2, "the second login never started");
+    assert!(!request.is_finished());
+    local
+        .machines
+        .add("m", &format!("http://{addr}/"), None)
+        .unwrap();
+    let resp = tokio::time::timeout(Duration::from_secs(10), request)
+        .await
+        .expect("the request outlived the machine's replacement")
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.status(), 502);
+    let body: Value = resp.json().await.unwrap();
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("machine m was removed"),
+        "{body}"
+    );
+}
+
+/// What a machine that is not a password login does at `login`.
+async fn refused_login(setup: impl FnOnce(&mut Jl)) -> (String, JlState) {
+    let (addr, jl) = jupyterlike("pw").await;
+    setup(&mut jl.lock().unwrap());
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    let resp = get(&local, "/machines/m/api/status").send().await.unwrap();
+    assert_eq!(resp.status(), 502);
+    let body: Value = resp.json().await.unwrap();
+    // Nothing reached the API, and nothing more is sent within the delay.
+    assert!(jl.lock().unwrap().api.is_empty());
+    let again = get(&local, "/machines/m/api/status").send().await.unwrap();
+    assert_eq!(again.status(), 502);
+    (body["message"].as_str().unwrap().to_string(), jl)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_page_that_is_an_error_is_not_a_login() {
+    // Even with the `_xsrf` cookie a login page sets.
+    for status in [404, 500] {
+        let (message, jl) = refused_login(|s| s.login_status = Some(status)).await;
+        assert!(
+            message.contains("machine m does not offer a password login"),
+            "{status}: {message}"
+        );
+        // The password was never posted.
+        assert_eq!(jl_counts(&jl), (1, 0), "{status}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_302_that_sets_no_session_is_not_a_login() {
+    let (message, jl) = refused_login(|s| s.login_sets_no_session = true).await;
+    assert_eq!(message, "machine m refused the password");
+    assert_eq!(jl_counts(&jl), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_to_login_on_another_host_or_port_is_not_an_ended_session() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    assert_eq!(
+        get(&local, "/machines/m/api/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    jl_expire(&jl);
+    let port: u16 = addr.rsplit(':').next().unwrap().parse().unwrap();
+    for other in [
+        format!("http://127.0.0.1:{}/login", port + 1),
+        format!("http://localhost:{port}/login"),
+        "http://elsewhere.invalid/login".to_string(),
+    ] {
+        jl.lock().unwrap().sessions_redirect = Some(other.clone());
+        let resp = get(&local, "/machines/m/api/sessions")
+            .send()
+            .await
+            .unwrap();
+        // The redirect is the machine's, not an ended session (and its
+        // `Location` is not passed to the page).
+        assert_eq!(resp.status(), 302, "{other}");
+        assert!(resp.headers().get("location").is_none(), "{other}");
+        assert_eq!(jl_counts(&jl), (1, 1), "{other}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_never_accepted_and_older_than_the_delay_is_replaced_once() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| {
+        m.with_login_retry_delay(Duration::from_millis(300))
+    })
+    .await;
+    // The machine says 403 to every session.
+    jl.lock().unwrap().deny = true;
+    let url = "/machines/m/api/status";
+    assert_eq!(get(&local, url).send().await.unwrap().status(), 403);
+    // Fresh and never accepted: not replaced.
+    assert_eq!(get(&local, url).send().await.unwrap().status(), 403);
+    assert_eq!(jl_counts(&jl), (1, 1));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Old enough that the machine may have changed its mind: one new
+    // login, the request sent again, and (still denied) the 403.
+    assert_eq!(get(&local, url).send().await.unwrap().status(), 403);
+    assert_eq!(jl_counts(&jl), (2, 2));
+    assert_eq!(jl.lock().unwrap().api.len(), 4);
+    // The new one is fresh again: no further login.
+    assert_eq!(get(&local, url).send().await.unwrap().status(), 403);
     assert_eq!(jl_counts(&jl), (2, 2));
 }

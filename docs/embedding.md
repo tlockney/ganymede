@@ -608,8 +608,14 @@ When the machine ends the session (a restart, an expiry), a forwarded
 request that gets 401 or 403, or a redirect to the machine's `login`, makes
 the server log in again once and send that request once more; a websocket
 that is refused with 401 or 403 does the same. This only happens to a
-session the machine has accepted before, so a login that never worked is
-not repeated on every 403. If the machine refuses the password, the page
+session the machine has accepted before, or one that never worked and is
+older than 10 seconds, so a fresh login that never worked is not repeated
+on every 403. It also happens at most once per 10 seconds for a machine:
+inside that time a request that is turned down gets the machine's own
+answer (a websocket, the handshake error) and no login is made. A path
+that answers 403 to every session, such as one the machine does not let
+you read, therefore costs at most one login per 10 seconds, however many
+requests go to it. If the machine refuses the password, the page
 gets a 502 saying `machine {id} refused the password` (and a machine with no
 password login at its `login` page says so), and the server does not try
 again for 10 seconds, so a wrong password is not sent over and over; the

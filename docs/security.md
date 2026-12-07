@@ -384,7 +384,8 @@ removed before forwarding. The app keeps the password, in its Keychain,
 and passes it each time it adds the machine; the server forgets both when
 the machine is removed or replaced, or the process ends. A refused
 password is not tried again for 10 seconds, so a wrong one does not hammer
-the machine.
+the machine, and a session the machine turns down is replaced at most once
+per 10 seconds.
 
 The machine's token is held by the server and is never given to the page.
 A page the machine serves can run only in the sandbox; it can't act as the
