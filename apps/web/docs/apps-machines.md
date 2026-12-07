@@ -65,9 +65,31 @@ password:
   connection, so save the remote first.
   Changing only **Sign in with** reconnects the machine.
 - **JupyterHub.** A JupyterHub server works as a token remote: use the
-  single-user server's URL, `https://hub.example/user/<name>/`, and an API
-  token from the Hub's **Token** page. Signing in through the Hub's own
-  OAuth page isn't supported.
+  single-user server's URL, `https://hub.example/user/<name>/` (a Hub under a
+  prefix, or a named server, works too). In **Add Remote** or **Edit Remote**,
+  **Sign in with JupyterHub…** opens the Hub's own sign-in in the app. Once
+  you are signed in, the app asks the Hub for a new API token for that one
+  server (`access:servers!server=<name>/<server>`), noted `Ganymede on <device>`
+  (the Mac's computer name, or just "iPad" or "iPhone"), and fills in the
+  token field; **Save** keeps it in the keychain. The Hub's token age limit,
+  if it has one, applies. Any token Ganymede made but you didn't save
+  (**Cancel** in Add or Edit Remote, a second sign-in, replacing a saved
+  token, or cancelling while one is being made) stays on the Hub's **Token**
+  page as `Ganymede on …`: revoke it there. A Hub too old to limit a token to
+  one server (before JupyterHub 3.0) is refused: the app deletes the token it
+  made, or, if the Hub won't delete it, tells you which one to revoke. If the
+  Hub answers its token page with an error (a wrong URL, usually), the sheet says what
+  it answered and for which path. A Hub that signs in through Google may
+  refuse the in-app page (#1283): paste an API token from the Hub's **Token**
+  page instead. The app opens only https Hubs, or local addresses, to sign
+  in: for a plain http Hub elsewhere, such as `http://name.ts.net:8000/`,
+  paste the token too. If
+  getting the token takes more than 30 seconds, **Try Again** or paste a
+  token.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release. The latest release takes a pasted API token only.
 
 - **Capability detection in Settings › Remotes.** On Mac, iPad and iPhone,
   Settings › Remotes probes each machine with lightweight, read-only GET

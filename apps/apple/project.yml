@@ -764,6 +764,7 @@ targets:
       - path: Sources/Ganymede/MenuKeysReadout.swift
       - path: Sources/Ganymede/SwitchSaveGuard.swift
       - path: Sources/Ganymede/RecentHosts.swift
+      - path: Sources/Ganymede/HubSignIn.swift
       - path: Sources/Ganymede/KernelSpecs.swift
       - path: Sources/Ganymede/SettingsTab.swift
       - path: Sources/Ganymede/CodeFont.swift
@@ -935,6 +936,7 @@ targets:
       - path: Sources/Ganymede/ZenMode.swift
       - path: Sources/Ganymede/SwitchSaveGuard.swift
       - path: Sources/Ganymede/RecentHosts.swift
+      - path: Sources/Ganymede/HubSignIn.swift
       - path: Sources/Ganymede/KernelSpecs.swift
       - path: Sources/Ganymede/SettingsTab.swift
       - path: Sources/Ganymede/CodeFont.swift
