@@ -1,7 +1,10 @@
 // llms.txt and the pages' Markdown copies (docs/.vitepress/llms.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { llmsTxt, markdownPath, rewriteLinks, sourceOf, summaryOf } from "../.vitepress/llms.ts";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { llmsTxt, markdownPath, rewriteLinks, sourceOf, summaryOf, writeLlms } from "../.vitepress/llms.ts";
 
 test("a summary is the first sentence of the first paragraph of prose", () => {
   const md = [
@@ -62,6 +65,29 @@ test("llms.txt lists the built pages by group, background and contributors as op
       "",
     ].join("\n"),
   );
+});
+
+test("llms.txt lists nested pages after the page they sit under", () => {
+  const groups = [
+    { text: "Use the apps", level: "guide", items: [{ text: "Apps", link: "/apps", items: [{ text: "Mac", link: "/apps-mac" }] }, { text: "Python", link: "/python" }] },
+  ];
+  const pages = { "apps.md": "# A\n\nApps.", "apps-mac.md": "# M\n\nMac.", "python.md": "# P\n\nPython." };
+  const txt = llmsTxt(groups, (s) => pages[s], "https://example.com/docs/", "D.");
+  assert.match(txt, /- \[Apps\]\(https:\/\/example.com\/docs\/apps.md\): Apps.\n- \[Mac\]\(https:\/\/example.com\/docs\/apps-mac.md\): Mac.\n- \[Python\]/);
+});
+
+test("writeLlms writes the Markdown copy of a nested page", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "llms-"));
+  const docs = path.join(tmp, "docs");
+  const out = path.join(tmp, "out");
+  fs.mkdirSync(path.join(docs, "ui"), { recursive: true });
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(docs, "ui", "apps.md"), "# A\n\nApps.");
+  fs.writeFileSync(path.join(docs, "ui", "apps-mac.md"), "# M\n\nMac.");
+  const groups = [{ text: "Apps", level: "guide", items: [{ text: "Apps", link: "/ui/apps", items: [{ text: "Mac", link: "/ui/apps-mac" }] }] }];
+  writeLlms(out, docs, groups, "https://example.com/docs/", "D.");
+  assert.equal(fs.readFileSync(path.join(out, "ui", "apps-mac.md"), "utf8"), "# M\n\nMac.");
+  fs.rmSync(tmp, { recursive: true });
 });
 
 test("the copies' links and images are rewritten as the HTML's are", () => {

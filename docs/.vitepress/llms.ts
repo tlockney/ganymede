@@ -4,7 +4,7 @@
 // the sidebar (levels.ts) and links the Markdown copies.
 import fs from "node:fs";
 import path from "node:path";
-import type { Group } from "./levels.ts";
+import { flatten, type Group } from "./levels.ts";
 
 /** The source file under docs/ for a sidebar link: "/" is README.md. */
 export function sourceOf(link: string): string {
@@ -55,7 +55,7 @@ export function llmsTxt(groups: Group[], read: (source: string) => string | unde
     "Each link is a page's Markdown source. The HTML page is the same URL without `.md`.",
   ];
   for (const group of groups) {
-    const items = group.items.flatMap((page) => {
+    const items = flatten(group.items).flatMap((page) => {
       const md = read(sourceOf(page.link));
       if (md === undefined) return [];
       const summary = summaryOf(md);
@@ -102,7 +102,7 @@ export function writeLlms(
     const file = path.join(docsDir, source);
     return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
   };
-  for (const page of groups.flatMap((g) => g.items)) {
+  for (const page of groups.flatMap((g) => flatten(g.items))) {
     const md = read(sourceOf(page.link));
     if (md === undefined) continue;
     const out = path.join(outDir, markdownPath(page.link));
