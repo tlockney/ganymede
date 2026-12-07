@@ -69,6 +69,14 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   retargets that same tab rather than opening a second, and the index
   stays in the sidebar. The reference is read in the tab, never in the
   sidebar, and works offline.
+  The tab remembers the page and heading you browsed to inside the
+  reference, so reopening the app brings it back there rather than at the
+  last page you picked in the sidebar.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the tab comes back at the last page picked
+  > in the sidebar.
 
 - Above the workspace sits a touch tab strip for open notebooks, DuckDB
   consoles, text files, the API reference and connected machines: tapping

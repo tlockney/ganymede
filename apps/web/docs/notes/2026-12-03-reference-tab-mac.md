@@ -2,9 +2,11 @@
 
 Step 2 of #1160: the reference read in a tab of the notebook window, with the
 sidebar showing only its index. Help › API Reference and Settings › Help › API
-Reference open that same tab; the dedicated reference window stays only as
-Help's fallback when no notebook window is open at all. With Settings in front
-of a notebook window, both help entries route to that window's tab.
+Reference select that same tab, or open it at the reference's first page when
+the window has none; neither retargets a tab that already shows a page. The
+dedicated reference window stays only as Help's fallback when no notebook
+window is open at all. With Settings in front of a notebook window, both help
+entries route to that window's tab.
 
 ### Sidebar and tab
 
@@ -13,8 +15,10 @@ of a notebook window, both help entries route to that window's tab.
 out of both iPad lists, which stay the exhaustive five and four. The tab's
 panel is `ReferenceNavigator`: the bundled `reference-index.json` (`ReferenceIndex`,
 step 1) as page rows with their entries under them, and a filter field at the
-top. Rows are keyed on `"\(page.id)#\(entry.anchor)"`, never an entry's anchor
-alone, because anchors are unique only within a page. Clicking a page or an
+top. Page rows are keyed on `page.id`. Within each page the entries are keyed
+on `entry.id`, and each entry row gets the explicit identity
+`"\(page.id)#\(entry.anchor)"`, never an anchor alone, because anchors are
+unique only within a page. Clicking a page or an
 entry calls `WorkspaceTabController.openReference(page:anchor:)`, which appends
 a `WorkspaceTabKind.reference` tab and selects it, or retargets the window's
 existing reference tab instead of opening a second. The reference tab is opened
@@ -55,9 +59,10 @@ like Find's, so it survives switching sidebar tabs.
 Help › API Reference resolves `@FocusedValue(\.openReferenceTab)` and asks the
 notebook window in front for its reference tab: it selects the tab, or opens it
 at the reference's first page when the window has none; it never retargets a tab
-that already shows a page. `APIReferenceOpener` — Settings › Help's route, and
-Help's when no notebook window is focused — sends the request to the front
-notebook window and opens the dedicated window only when none is open. Settings ›
+that already shows a page. `APIReferenceOpener` runs whenever that focused value is nil (Settings in
+front of a notebook window, or no notebook window focused): it sends the request
+to the front notebook window first (`WorkspaceTabs.frontController()`) and opens
+the dedicated window only when none is open. Settings ›
 Help › API Reference goes through the new Help section in Settings
 (`SettingsWindow.swift`), which Mac Settings did not have before.
 

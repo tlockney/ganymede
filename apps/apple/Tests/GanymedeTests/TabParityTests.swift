@@ -699,6 +699,50 @@ final class TabParityTests: XCTestCase {
         XCTAssertTrue(win2.isVisible, "the source window keeps the tab it still has")
     }
 
+    /// A reference tab moves with the page it was browsed to, not the last
+    /// sidebar pick (#1180).
+    @MainActor
+    func testTransferringABrowsedReferenceTabCarriesItsCurrentLocation() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let win1 = makeWindow()
+        let win2 = makeWindow()
+        let c1 = WorkspaceTabController(target: .folder(root), root: root)
+        let c2 = WorkspaceTabController(target: .folder(root), root: root)
+        let ref1 = c1.openReference(page: "api/threads", anchor: "running", sidebarRoot: root)
+        let ref2 = c2.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
+        c2.activeReference?.recordLocation(page: "api/editor", anchor: "saving")
+
+        c1.attach(to: win1)
+        c2.attach(to: win2)
+        WorkspaceTabs.join(win1)
+        WorkspaceTabs.join(win2)
+        WorkspaceTabs.registerController(c1, for: win1)
+        WorkspaceTabs.registerController(c2, for: win2)
+        defer {
+            WorkspaceTabs.unregisterController(c1, for: win1)
+            WorkspaceTabs.unregisterController(c2, for: win2)
+            _ = WorkspaceTabs.windows.closing(win1)
+            _ = WorkspaceTabs.windows.closing(win2)
+        }
+        let token = c1.activeReference?.requestToken
+
+        let handoff = WorkspaceTabHandoff()
+        win2.orderFront(nil)
+        XCTAssertTrue(handoff.transferSession(
+            sessionID: ref2,
+            from: c2,
+            sourceWindow: win2,
+            to: c1,
+            targetWindow: win1,
+            at: nil
+        ))
+
+        XCTAssertEqual(c1.activeReference?.id, ref1)
+        XCTAssertEqual(c1.activeReference?.page, "api/editor", "the browsed page, not the last pick")
+        XCTAssertEqual(c1.activeReference?.anchor, "saving")
+        XCTAssertNotEqual(c1.activeReference?.requestToken, token, "the receiving tab navigates there")
+    }
+
     /// Moving a tab Help opened (no page or anchor) out of a window where it
     /// is the last tab keeps the receiving tab's page, drops the incoming tab
     /// and closes the emptied window (#1160).

@@ -16,8 +16,10 @@ struct ReferenceNavigator: View {
     /// The filter survives switching sidebar tabs, like the other
     /// navigators' queries (`@SceneStorage`, as Find's is).
     @SceneStorage("navigator.referenceQuery") private var query = ""
-    /// The bundled index, read once (#1160): nil until the tab first shows,
-    /// and then nil still when this build carries none.
+    /// The bundled index (#1160): nil until the tab first shows, and then
+    /// nil still when this build carries none. It is `@State` in a view the
+    /// sidebar switch rebuilds, so `reference-index.json` is read again each
+    /// time the tab shows.
     @State private var index: ReferenceIndex?
     @State private var loaded = false
 

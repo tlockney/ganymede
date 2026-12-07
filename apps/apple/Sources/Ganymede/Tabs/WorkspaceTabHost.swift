@@ -93,7 +93,9 @@ struct WorkspaceTabHost: View {
             )
         case .reference(let tab):
             // The bundled offline reference (#1160). `page` and `anchor` come
-            // from the sidebar's pick; Help's opens (and keeps) the page.
+            // from the sidebar's pick, then follow what the page shows
+            // (`onLocationChange`, without a new token); Help's opens (and
+            // keeps) the page.
             // `requestToken` changes on every pick, so picking the page and
             // anchor already shown still navigates. Its examples insert into
             // the window's most recently focused notebook tab (#1186).
@@ -102,7 +104,8 @@ struct WorkspaceTabHost: View {
                 url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor),
                 token: tab.requestToken,
                 insertTarget: insertion.insertTarget,
-                onInserted: insertion.onInserted
+                onInserted: insertion.onInserted,
+                onLocationChange: { tab.recordLocation(page: $0, anchor: $1) }
             )
         }
     }

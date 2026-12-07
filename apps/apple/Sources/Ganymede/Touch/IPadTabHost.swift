@@ -74,7 +74,9 @@ struct IPadTabHost: View {
             EditorWindow(document: tab.document, embeddedInTab: true)
         case .reference(let tab):
             // The bundled offline reference (#1160), the same viewer the Mac's
-            // reference tab shows; `token` reloads it on every pick. Its web
+            // reference tab shows; `token` reloads it on every pick, and
+            // `onLocationChange` keeps `page` and `anchor` on what it shows
+            // as the user browses, without a new token. Its web
             // view is the tab's own, so it needs no hibernation: closing the
             // tab drops the view with it. Its examples insert into the scene's
             // most recently focused notebook tab (#1186).
@@ -82,7 +84,8 @@ struct IPadTabHost: View {
                 url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor),
                 token: tab.requestToken,
                 insertTarget: tabStore.referenceExampleInsertion.insertTarget,
-                onInserted: tabStore.referenceExampleInsertion.onInserted
+                onInserted: tabStore.referenceExampleInsertion.onInserted,
+                onLocationChange: { tab.recordLocation(page: $0, anchor: $1) }
             )
         }
     }

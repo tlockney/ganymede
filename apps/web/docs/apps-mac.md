@@ -125,6 +125,15 @@ hidden, its tab and its expanded folders across launches.
   picking another retargets that same tab rather than opening a second.
   The sidebar tab only lists; the reference itself is read in the main
   view.
+  The tab remembers the page and heading you browsed to inside the
+  reference, so moving it to another window, merging windows, and quitting
+  and reopening the app bring it back there rather than at the last page
+  you picked in the sidebar.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the tab comes back at the last page picked
+  > in the sidebar.
 
 The foot of the sidebar names the window's folder: its name, over the
 folder it is in and the place, as "moons" over "~/notes · This Mac" (the

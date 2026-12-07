@@ -732,7 +732,7 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertNil(controller.activeReference?.anchor, "a page without an anchor clears the old one")
 
         // Opening with no page keeps the tab's page, which is what the Help
-        // menu does: it returns to wherever the reference last was.
+        // menu does: the tab goes on showing the page it has.
         _ = controller.openReference(page: nil, anchor: nil, sidebarRoot: root)
         XCTAssertEqual(controller.activeReference?.page, "api/agents")
     }
@@ -813,6 +813,52 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertEqual(restored.activeReference?.sidebarRoot, root)
     }
 
+    /// Browsing inside the reference records where the tab is without a new
+    /// request (#1180): the token stays, so the view doesn't navigate, and a
+    /// later pick of the page it now shows still does.
+    func testRecordingTheReferenceLocationKeepsTheRequestToken() {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        _ = controller.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
+        let tab = try? XCTUnwrap(controller.activeReference)
+        let token = tab?.requestToken
+
+        tab?.recordLocation(page: "api/threads", anchor: "running")
+        XCTAssertEqual(tab?.page, "api/threads")
+        XCTAssertEqual(tab?.anchor, "running")
+        XCTAssertEqual(tab?.requestToken, token, "browsing is not a request to navigate")
+
+        tab?.recordLocation(page: nil, anchor: nil)
+        XCTAssertNil(tab?.page)
+        XCTAssertNil(tab?.anchor)
+        XCTAssertEqual(tab?.requestToken, token)
+
+        tab?.recordLocation(page: "api/threads", anchor: "running")
+        _ = controller.openReference(page: "api/threads", anchor: "running", sidebarRoot: root)
+        XCTAssertNotEqual(tab?.requestToken, token, "picking the page it shows still navigates")
+    }
+
+    /// Quit and relaunch restore where the tab was browsed to, not the last
+    /// sidebar pick (#1180).
+    func testReferenceTabSavesTheBrowsedLocationNotTheLastPick() throws {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        _ = controller.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
+        controller.activeReference?.recordLocation(page: "api/threads", anchor: "running")
+
+        let decoded = try XCTUnwrap(RestorableTabSet(saved: controller.restorableTabSet.encoded()))
+        let restored = WorkspaceTabController(target: .folder(root), root: root)
+        restored.restore(
+            from: decoded,
+            placeResolver: { $0.place },
+            machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil },
+            fallbackRoot: root
+        )
+        XCTAssertEqual(restored.activeReference?.page, "api/threads")
+        XCTAssertEqual(restored.activeReference?.anchor, "running")
+    }
+
     func testReferenceTabRoundTripsThroughTheRestorableTabSet() {
         let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
         let reference = RestorableTabSet.SavedTab.reference(
@@ -891,8 +937,8 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertEqual(controller.sessions.filter { $0.referenceTab != nil }.count, 1)
     }
 
-    /// Help with the reference tab in the background selects it and returns
-    /// to wherever it last was.
+    /// Help with the reference tab in the background selects it and keeps
+    /// the page and entry the tab holds.
     func testHelpFromABackgroundReferenceTabSelectsItAndKeepsItsEntry() {
         let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
         let controller = WorkspaceTabController(target: .folder(root), root: root)
@@ -1056,15 +1102,42 @@ final class WorkspaceTabStoreTests: XCTestCase {
             "reference tab with a machine sidebarRoot resolves that machine"
         )
         XCTAssertEqual(controller.activeReference?.sidebarRoot, referenceSidebar)
+        // Through `resolveNewNotebookDestination`. The target is the machine's
+        // root with or without the reference tab's `sidebarRoot`, but the
+        // folder is not: without the `activeReference?.sidebarRoot` fallback
+        // the base folder is the local default root, which is no location on
+        // the machine, and the folder is not "Notebooks" (#1180).
+        let newTab = controller.resolveNewNotebookDestination(
+            requestedFolder: nil,
+            defaultRoot: root,
+            placeResolver: resolve,
+            startFolder: { _ in nil },
+            routeLocal: { $0 }
+        )
         XCTAssertEqual(
-            WindowTarget.newTab(
-                place: controller.activePlace(using: resolve),
-                folder: controller.activeReference?.sidebarRoot,
-                root: root
-            ),
+            newTab.target,
             WindowTarget.machine(machineID, path: "/", isFolder: true),
             "New Tab with the reference tab selected opens at its machine's root"
         )
+        XCTAssertEqual(
+            newTab.serverFolder,
+            "Notebooks",
+            "and in the folder the reference tab's sidebar shows"
+        )
+
+        // A local sidebar folder: here the fallback decides the target too.
+        let subfolder = root.appendingPathComponent("sub", isDirectory: true)
+        let local = WorkspaceTabController(target: .folder(root), root: root)
+        _ = local.openReference(page: nil, anchor: nil, sidebarRoot: subfolder)
+        let localTab = local.resolveNewNotebookDestination(
+            requestedFolder: nil,
+            defaultRoot: root,
+            placeResolver: resolve,
+            startFolder: { _ in nil },
+            routeLocal: { $0 }
+        )
+        XCTAssertEqual(localTab.target, WindowTarget.folder(subfolder))
+        XCTAssertEqual(localTab.serverFolder, FolderEntry.serverPath(subfolder))
     }
 
     /// The sidebar's New Notebook / New Notebook Here from a local editor or

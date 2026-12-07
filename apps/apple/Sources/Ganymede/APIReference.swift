@@ -51,6 +51,31 @@ enum APIReferenceResources {
         return components.url ?? pageURL
     }
 
+    /// Where a reference page is: the `?page=` and `#anchor` of a URL on the
+    /// bundled `reference.html`. Nil for either means the reference's own
+    /// start or no heading, as in `pageURL(page:anchor:)`.
+    struct Location: Equatable, Sendable {
+        var page: String?
+        var anchor: String?
+    }
+
+    /// The inverse of `pageURL(page:anchor:)` (#1180): the page and heading
+    /// `url` shows, or nil when it isn't the bundled reference page.
+    static func location(of url: URL) -> Location? {
+        guard isBundledReferencePage(url),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        func nonEmpty(_ value: String?) -> String? {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty
+            else { return nil }
+            return trimmed
+        }
+        let page = nonEmpty(components.queryItems?.first { $0.name == "page" }?.value)
+        // `fragment` is percent-decoded, as `pageURL` sets it decoded.
+        return Location(page: page, anchor: nonEmpty(components.fragment))
+    }
+
     /// The bundled `web/` folder inside `bundle`.
     static func bundledRoot(in bundle: Bundle = .main) -> URL? {
         bundle.url(forResource: "web", withExtension: nil)
@@ -317,6 +342,9 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     private var loadedToken: Int?
     private weak var webView: WKWebView?
     private var themeObserver: ThemeObserver?
+    /// Watches the web view's `url` (#1180): it changes for `pushState` and
+    /// hash navigations as well as full loads.
+    private var urlObservation: NSKeyValueObservation?
     private var foregroundObserver: ForegroundObserver?
     private(set) var needsReloadAfterTermination = false
     private var terminatedURL: URL?
@@ -338,6 +366,12 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     /// Insert into the notebook `configure(insertEnabled:insertTarget:onInserted:)`
     /// names; nothing when the view has no notebook to insert into.
     var onInsert: (String, String) -> Void = { _, _ in }
+    /// The page and heading the main frame committed (#1180), whether from a
+    /// load or from the page navigating itself. Not called for a URL that
+    /// isn't the bundled reference page. Nil when the owner doesn't record
+    /// locations: `loadedURL` then stays the requested URL, so a re-render
+    /// does not reload the start page after the user has browsed away.
+    var onLocationChange: ((String?, String?) -> Void)?
 
     init(
         root: URL,
@@ -449,6 +483,9 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         view.isInspectable = true
         webView = view
         installPageScripts(on: view)
+        urlObservation = view.observe(\.url, options: [.new]) { [weak self] view, _ in
+            MainActor.assumeIsolated { self?.reportLocation(of: view.url) }
+        }
         themeObserver = observeAppTheme { [weak self, weak view] in
             guard let self, let view else { return }
             self.installPageScripts(on: view)
@@ -487,6 +524,22 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         view.load(URLRequest(url: url))
     }
 
+    /// Reports the location the main frame committed to `onLocationChange`.
+    /// With no `onLocationChange` nothing is reported and `loadedURL` stays the
+    /// requested URL (a window that doesn't record where the user browsed
+    /// must not reload its start page on a re-render). Otherwise `loadedURL`
+    /// follows first, set to the URL `pageURL` builds for the
+    /// reported page and anchor: the owner re-renders with exactly that URL
+    /// and the same token, and `load(_:token:in:)` must see nothing to do,
+    /// or it would reload the page the user is reading (#1180).
+    func reportLocation(of url: URL?) {
+        guard let onLocationChange, let url,
+              let location = APIReferenceResources.location(of: url)
+        else { return }
+        loadedURL = APIReferenceResources.pageURL(page: location.page, anchor: location.anchor)
+        onLocationChange(location.page, location.anchor)
+    }
+
     /// Wires the view's notebook into the page (#1186): whether Insert works,
     /// and where an insert goes. The notebook's page gets `insert-snippet`
     /// with the example's JSON, and the view then shows that notebook's tab.
@@ -513,6 +566,8 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     /// The web view is going away: the configuration's content controller
     /// keeps its handlers, so the page's must let the coordinator go.
     func teardown() {
+        urlObservation?.invalidate()
+        urlObservation = nil
         webView?.configuration.userContentController
             .removeScriptMessageHandler(forName: Self.exampleHandlerName)
         webView = nil
@@ -714,6 +769,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
     let insertEnabled: Bool
     let insertTarget: (() -> PageModel?)?
     let onInserted: (() -> Void)?
+    let onLocationChange: ((String?, String?) -> Void)?
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -726,6 +782,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
             insertTarget: insertTarget,
             onInserted: onInserted
         )
+        context.coordinator.onLocationChange = onLocationChange
         context.coordinator.load(url, token: token, in: view)
         return view
     }
@@ -736,6 +793,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
             insertTarget: insertTarget,
             onInserted: onInserted
         )
+        context.coordinator.onLocationChange = onLocationChange
         context.coordinator.load(url, token: token, in: view)
     }
 
@@ -751,6 +809,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
     let insertEnabled: Bool
     let insertTarget: (() -> PageModel?)?
     let onInserted: (() -> Void)?
+    let onLocationChange: ((String?, String?) -> Void)?
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -763,6 +822,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
             insertTarget: insertTarget,
             onInserted: onInserted
         )
+        context.coordinator.onLocationChange = onLocationChange
         context.coordinator.load(url, token: token, in: view)
         return view
     }
@@ -773,6 +833,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
             insertTarget: insertTarget,
             onInserted: onInserted
         )
+        context.coordinator.onLocationChange = onLocationChange
         context.coordinator.load(url, token: token, in: view)
     }
 
@@ -796,6 +857,11 @@ struct APIReferenceView: View {
     var insertTarget: (() -> PageModel?)? = nil
     /// Shows the notebook that took the insert, once the command is queued.
     var onInserted: (() -> Void)? = nil
+    /// Called with the page and heading the reference shows after each
+    /// navigation inside it (#1180), so the owner can keep them. The URL it
+    /// would build for them is already the one on screen: re-rendering with
+    /// it does not reload.
+    var onLocationChange: ((String?, String?) -> Void)? = nil
 
     var body: some View {
         // Resolving the target here is what makes Insert follow the window's
@@ -809,7 +875,8 @@ struct APIReferenceView: View {
                     token: token,
                     insertEnabled: insertEnabled,
                     insertTarget: insertTarget,
-                    onInserted: onInserted
+                    onInserted: onInserted,
+                    onLocationChange: onLocationChange
                 )
             } else {
                 ContentUnavailableView(

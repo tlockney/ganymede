@@ -808,6 +808,38 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertEqual(fresh.activeReferenceTab?.anchor, "cells")
     }
 
+    /// Browsing inside the reference records where the tab is without a new
+    /// request (#1180): the token stays, and a later pick still navigates.
+    func testRecordingTheReferenceLocationKeepsTheRequestToken() {
+        let store = makeStore()
+        _ = store.openReference(page: "api/index", anchor: "cells")
+        let tab = store.activeReferenceTab
+        let token = tab?.requestToken
+
+        tab?.recordLocation(page: "notebooks", anchor: "running")
+        XCTAssertEqual(tab?.page, "notebooks")
+        XCTAssertEqual(tab?.anchor, "running")
+        XCTAssertEqual(tab?.requestToken, token, "browsing is not a request to navigate")
+
+        _ = store.openReference(page: "notebooks", anchor: "running")
+        XCTAssertNotEqual(tab?.requestToken, token, "picking the page it shows still navigates")
+    }
+
+    /// Relaunch restores where the tab was browsed to, not the last pick
+    /// (#1180).
+    func testAReferenceTabSavesTheBrowsedLocationNotTheLastPick() {
+        let store = makeStore()
+        _ = store.openNotebook(path: "Ganymede/one.ipynb", place: .thisDevice)
+        _ = store.openReference(page: "api/index", anchor: "cells")
+        store.activeReferenceTab?.recordLocation(page: "notebooks", anchor: "running")
+
+        let decoded = IPadRestorableTabSet(saved: store.restorableTabSet.encoded())!
+        let fresh = makeStore()
+        fresh.restore(from: decoded)
+        XCTAssertEqual(fresh.activeReferenceTab?.page, "notebooks")
+        XCTAssertEqual(fresh.activeReferenceTab?.anchor, "running")
+    }
+
     /// A saved tab of a kind this build doesn't know — the reference in a
     /// build older than #1160, say — is skipped rather than failing the set,
     /// wherever it sits, and the selection stays on the same kept tab.

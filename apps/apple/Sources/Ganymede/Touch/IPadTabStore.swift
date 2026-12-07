@@ -324,6 +324,18 @@ final class IPadReferenceTabState: Identifiable {
         self.anchor = anchor
         requestToken &+= 1
     }
+
+    /// Records where the page the user browsed to is (#1180), so relaunch
+    /// restores it (the iPad has no detach or merge). Unlike `retarget` it leaves
+    /// `requestToken` alone: the web view already shows this location.
+    func recordLocation(page: String?, anchor: String?) {
+        // The guards keep an unchanged value from being written: this can run
+        // synchronously inside `updateNSView`/`updateUIView` (via
+        // `reportLocation`), where an @Observable write is a state change
+        // during the view update.
+        if self.page != page { self.page = page }
+        if self.anchor != anchor { self.anchor = anchor }
+    }
 }
 
 /// Uniform session entry held by `IPadTabStore`.
