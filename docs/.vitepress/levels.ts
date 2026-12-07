@@ -221,5 +221,5 @@ export function levelOf(relativePath: string): Level | undefined {
   // The example pages aren't in groups() here (config.mts adds them).
   if (relativePath.startsWith("examples/")) return "guide";
   const link = "/" + relativePath.replace(/(^|\/)(README|index)\.md$/, "$1").replace(/\.md$/, "");
-  return groups().find((g) => flatten(g.items).some((p) => p.link === link))?.level;
+  return groups().find((g) => g.items.some((p) => p.link === link))?.level;
 }

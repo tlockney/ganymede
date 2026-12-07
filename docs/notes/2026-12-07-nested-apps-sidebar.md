@@ -10,8 +10,8 @@ on the overview's caret or on any of its pages.
 group's pages with the nested ones after their parent. `uiUnplaced`
 and llms.txt use it, so the nested pages count as placed, appear in
 llms.txt under the overview, and get their Markdown copies. `levelOf`
-uses it too, though ganymede-ui's pages get no level by design; that
-only matters for a nested Ganymede page later. Until the split reaches
+doesn't: ganymede-ui's pages get no level by design, and no Ganymede
+page is nested, so it would change nothing and no test could catch it. Until the split reaches
 the fetched copy, the overview has nothing nested and the sidebar looks
 as before; a copy with the split pages but no `apps.md` lists them flat.
 
