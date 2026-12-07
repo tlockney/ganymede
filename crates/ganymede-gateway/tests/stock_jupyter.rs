@@ -194,7 +194,13 @@ fn try_start(jupyter: &Path, auth: Auth, base_url: &str) -> Result<Jupyter, Stri
     ])
     .arg(format!("--IdentityProvider.token={token}"))
     .arg(format!("--ServerApp.base_url={base_url}"))
-    .arg(format!("--ServerApp.root_dir={}", root.path().display()))
+    // Canonical: on macOS the temp dir is under `/var`, a link to
+    // `/private/var`, and jupyter_server's `files/` refuses a path whose
+    // real location is outside the root as it was given.
+    .arg(format!(
+        "--ServerApp.root_dir={}",
+        root.path().canonicalize().unwrap().display()
+    ))
     .arg(format!(
         "--NotebookNotary.data_dir={}",
         state.path().join("notary").display()
