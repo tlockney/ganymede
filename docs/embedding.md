@@ -234,6 +234,7 @@ code.
 | `const char *ganymede_server_url(const GanymedeServer *server)` | The URL with its token. The server owns it: don't free it or use it after stop. |
 | `void ganymede_server_stop(GanymedeServer *server)` | Gives open requests a moment, shuts down every kernel, stops the server and frees it. Blocks until done. NULL is ignored. With registered kernels whose callbacks need the main thread (Swift's hop to the main actor), call it off the main thread, or each such kernel waits out the shutdown grace period. |
 | `int ganymede_server_add_machine(GanymedeServer *server, const char *id, const char *url, const char *token, char **error_out)` | Mounts the Ganymede server at `url` as machine `id` (see [Connected machines](#connected-machines)). `token` may be NULL. Returns 0, or nonzero for a bad `id` or `url`, and then `*error_out` holds a message. Any thread. |
+| `int ganymede_server_add_machine_password(GanymedeServer *server, const char *id, const char *url, const char *password, char **error_out)` | `ganymede_server_add_machine` for a machine that logs in with a password, such as a stock `jupyter_server` (see [Machines with a password](#machines-with-a-password)). `password` must not be NULL or empty. Returns 0, or nonzero for a bad `id`, `url` or `password`, and then `*error_out` holds a message. Any thread. |
 | `int ganymede_server_remove_machine(GanymedeServer *server, const char *id)` | Unmounts machine `id` and closes its open websockets. Its requests still waiting for an answer end with a 502, and its response bodies still streaming end with an error. Returns 1 if it was mounted, 0 if not. Any thread. |
 | `char *ganymede_server_machines(const GanymedeServer *server)` | The ids of the machines mounted now, sorted, as a JSON array of strings (`["laptop","mini"]`, or `[]`). Free it with `ganymede_string_free`. NULL when `server` is NULL. Any thread. |
 | `int ganymede_server_add_mount(GanymedeServer *server, const char *name, const char *path, int read_only, char **error_out)` | Attaches directory `path` under virtual mount `name` on a multi-root server (see [Multi-root mounts](#multi-root-mounts)). Nonzero `read_only` mounts it read-only. Returns 0, or nonzero on failure (including on a single-root server), with `*error_out` holding a message. Any thread. |
@@ -579,6 +580,54 @@ websocket is refused with it at the handshake), and one that accepts the
 request but does not start answering within 30 seconds is a 504, and an `id` that is not
 mounted is a 404. [Security](security.md#connected-machines) says who may
 use the mount.
+
+#### Machines with a password
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+A machine does not have to be a Ganymede server: a stock `jupyter_server`
+2.x can be mounted, and works the same way for the routes above (contents,
+files, kernels and their channels, sessions, terminals), with the routes it
+doesn't have, such as `api/collaboration` and `api/metrics/v1/kernel_usage`
+without their extensions installed, answered by its own 404. One that
+logs in with a password (`PasswordIdentityProvider`) is mounted with
+`ganymede_server_add_machine_password(server, "lab", "http://lab.example:8888/", password, &err)`.
+
+Nothing is sent when the machine is added. On the first request the server
+logs in the way a browser does: `GET login` for the `_xsrf` cookie, then
+`POST login` with the password and that token in the form. A 302 that sets
+the login cookie is success. The server keeps every cookie the machine sets
+in memory, and sends them with `X-XSRFToken` on each forwarded request and
+websocket, in place of an `Authorization` header. The login's own responses
+never reach the page. Requests that arrive during a login wait for it and
+share it.
+
+When the machine ends the session (a restart, an expiry), a forwarded
+request that gets 401 or 403, or a redirect to the machine's `login`, makes
+the server log in again once and send that request once more; a websocket
+that is refused with 401 or 403 does the same. This only happens to a
+session the machine has accepted before, or one that never worked and is
+older than 10 seconds, so a fresh login that never worked is not repeated
+on every 403. It also happens at most once per 10 seconds for a machine:
+inside that time a request that is turned down gets the machine's own
+answer (a websocket, the handshake error) and no login is made. A path
+that answers 403 to every session, such as one the machine does not let
+you read, therefore costs at most one login per 10 seconds, however many
+requests go to it. If the machine refuses the password, the page
+gets a 502 saying `machine {id} refused the password` (and a machine with no
+password login at its `login` page says so), and the server does not try
+again for 10 seconds, so a wrong password is not sent over and over; the
+app replaces the machine (`ganymede_server_add_machine_password` with the
+same `id`) when the person gives a new one. A request that is
+waiting for a login ends with a 502 when its machine is removed or
+replaced, as any other.
+
+A machine under a base URL, such as `http://host:8888/user/alice/`, works
+with the URL given in full. A JupyterHub single-user server is mounted that
+way with a Hub API token (`ganymede_server_add_machine`); logging in
+through the Hub's own OAuth is not supported yet.
 
 ### Seeing the server's own writes
 

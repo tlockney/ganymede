@@ -41,6 +41,21 @@ int ganymede_server_add_machine(GanymedeServer *server, const char *id,
                                 const char *url, const char *token,
                                 char **error_out);
 
+/* ganymede_server_add_machine for a machine that logs in with a password, as
+ * a stock jupyter_server with a password does (#1094). On the first request
+ * the mount logs in at the machine's login page, then sends the session's
+ * cookies and XSRF token instead of a token, and logs in again, once, when
+ * the machine ends the session. A refused password is a 502 from
+ * /machines/{id}/... saying so, and is not tried again for 10 seconds. The
+ * password and the session stay in this process's memory and are never given
+ * to the page. No request is made now. password must not be NULL or empty.
+ * Returns 0, or nonzero on failure: then *error_out (if error_out is not
+ * NULL) is a message to free with ganymede_string_free. Any thread. */
+int ganymede_server_add_machine_password(GanymedeServer *server,
+                                         const char *id, const char *url,
+                                         const char *password,
+                                         char **error_out);
+
 /* Unmounts machine id and closes its open websockets. Its requests still
  * waiting for an answer end with a 502, and its response bodies still
  * streaming end with an error. Returns 1 if it was mounted, 0 if not. Any

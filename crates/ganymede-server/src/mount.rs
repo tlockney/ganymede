@@ -4,7 +4,8 @@
 //! The embedding app adds a machine ([`Machines::add`], or
 //! `ganymede_server_add_machine`), and the server then forwards the routes
 //! on the allowlist ([`ganymede_gateway::mount::route`]) to it, HTTP and
-//! websocket, adding the machine's token and sending `Ganymede-Client`.
+//! websocket, adding the machine's token, or logging in with its password
+//! ([`Machines::add_with_password`], #1094), and sending `Ganymede-Client`.
 //! Nothing is mounted until then.
 //!
 //! Only this server's own page session may use the mount
@@ -35,6 +36,10 @@ impl Machines {
     }
 
     pub fn add(&self, _id: &str, _url: &str, _token: Option<&str>) -> Result<(), String> {
+        Err("this build has no `gateway` feature, so it cannot mount a machine".into())
+    }
+
+    pub fn add_with_password(&self, _id: &str, _url: &str, _password: &str) -> Result<(), String> {
         Err("this build has no `gateway` feature, so it cannot mount a machine".into())
     }
 

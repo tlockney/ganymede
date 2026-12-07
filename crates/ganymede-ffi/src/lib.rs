@@ -15,7 +15,8 @@
 //!
 //! An app can mount other Ganymede servers, its connected machines, under
 //! `/machines/{id}/` ([`ganymede_server_add_machine`],
-//! [`ganymede_server_remove_machine`], [`ganymede_server_machines`]); the
+//! [`ganymede_server_add_machine_password`], [`ganymede_server_remove_machine`],
+//! [`ganymede_server_machines`]); the
 //! server forwards an allowlist of routes to them for the app's own pages
 //! (#894, `docs/embedding.md`).
 //!
@@ -156,6 +157,52 @@ pub unsafe extern "C" fn ganymede_server_add_machine(
     let result = match (id, url) {
         (Some(id), Some(url)) => server.machines.add(&id, &url, token.as_deref()),
         _ => Err("id and url must not be NULL".to_string()),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            if !error_out.is_null() {
+                // SAFETY: the caller passes a pointer valid for a write.
+                unsafe { *error_out = into_c(e) };
+            }
+            1
+        }
+    }
+}
+
+/// [`ganymede_server_add_machine`] for a machine that logs in with a
+/// password, as a stock `jupyter_server` with a password does (#1094).
+/// On the first request the mount logs in at the machine's `login` page
+/// and then sends the session's cookies and XSRF token in place of a
+/// token; it logs in again, once, when the machine ends the session. A
+/// refused password is a 502 from `/machines/{id}/...` saying so, and is
+/// not tried again for 10 seconds. The password and the session stay in
+/// this process's memory and never reach the page. Nothing is sent now.
+///
+/// `password` must not be NULL or empty. Returns 0 on success; otherwise
+/// nonzero and, if `error_out` is not NULL, `*error_out` is a message to
+/// free with [`ganymede_string_free`]. Takes any thread.
+///
+/// # Safety
+///
+/// `server` is live; `id`, `url` and `password` are NUL-terminated
+/// strings; `error_out` is NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ganymede_server_add_machine_password(
+    server: *mut GanymedeServer,
+    id: *const c_char,
+    url: *const c_char,
+    password: *const c_char,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    // SAFETY: the caller passes a live server and strings or NULL.
+    let (server, id, url, password) =
+        unsafe { (&*server, from_c(id), from_c(url), from_c(password)) };
+    let result = match (id, url, password) {
+        (Some(id), Some(url), Some(password)) => {
+            server.machines.add_with_password(&id, &url, &password)
+        }
+        _ => Err("id, url and password must not be NULL".to_string()),
     };
     match result {
         Ok(()) => 0,

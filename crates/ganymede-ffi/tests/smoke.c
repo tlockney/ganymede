@@ -90,6 +90,21 @@ int main(void) {
         return 1;
     }
     ganymede_string_free(err);
+    /* A password machine mounts; an empty password is refused with a message. */
+    if (ganymede_server_add_machine_password(server, "pw", "http://127.0.0.1:1/", "secret", &err) != 0) {
+        fprintf(stderr, "add_machine_password failed: %s\n", err);
+        ganymede_string_free(err);
+        return 1;
+    }
+    if (ganymede_server_add_machine_password(server, "empty", "http://127.0.0.1:1/", "", &err) == 0) {
+        fprintf(stderr, "added a machine with an empty password\n");
+        return 1;
+    }
+    ganymede_string_free(err);
+    if (ganymede_server_remove_machine(server, "pw") != 1) {
+        fprintf(stderr, "remove_machine did not remove the password machine\n");
+        return 1;
+    }
     if (ganymede_server_remove_machine(server, "mini") != 1
         || ganymede_server_remove_machine(server, "mini") != 0) {
         fprintf(stderr, "remove_machine did not say whether it was mounted\n");
