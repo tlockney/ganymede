@@ -315,4 +315,275 @@ final class RemoteStoreTests: XCTestCase {
         let sshOnly = Remote(name: "box", ssh: .init(host: "box"))
         XCTAssertTrue(Remote.gatewayServerConfig(for: sshOnly, token: "secret").isEmpty)
     }
+
+    // MARK: - Sign-in kind (#706)
+
+    func testARemoteSavedByAnOlderBuildSignsInWithAToken() throws {
+        let id = UUID()
+        let json = """
+        [{"id":"\(id.uuidString)","name":"mini","serverURL":"https://mini:8888"}]
+        """
+        defaults.set(Data(json.utf8), forKey: "remotes")
+        let remote = try XCTUnwrap(store.load().remotes.first)
+        XCTAssertNil(remote.signIn)
+        XCTAssertEqual(remote.signInKind, .token)
+        XCTAssertFalse(remote.usesPassword)
+    }
+
+    func testTheSignInKindRoundTripsAndATokenStaysUnsaved() throws {
+        var password = Remote(name: "lab", serverURL: "https://lab:8888")
+        password.signIn = Remote.signInSetting(.password)
+        let token = Remote(name: "mini", serverURL: "https://mini:8888", signIn: Remote.signInSetting(.token))
+        try store.save([password, token], kernels: nil)
+        try store.setToken("hunter2", for: password.id)
+        let loaded = store.load().remotes
+        XCTAssertEqual(loaded, [password, token])
+        XCTAssertEqual(loaded[0].signInKind, .password)
+        XCTAssertTrue(loaded[0].usesPassword)
+        XCTAssertEqual(loaded[1].signInKind, .token)
+        // The secret stays in the remote's own keychain item, not the list.
+        XCTAssertEqual(store.token(for: password.id), "hunter2")
+        let saved = try XCTUnwrap(defaults.data(forKey: "remotes"))
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("hunter2"))
+    }
+
+    func testAPasswordIsForAURLRemoteWithoutATunnelOnly() {
+        var remote = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        XCTAssertTrue(remote.usesPassword)
+        remote.ssh = .init(host: "lab")
+        remote.sshTunnel = Remote.SSHTunnel()
+        XCTAssertFalse(remote.usesPassword)
+        XCTAssertFalse(Remote(name: "ssh", ssh: .init(host: "x"), signIn: .password).usesPassword)
+    }
+
+    // MARK: - Machine mounts and the sign-in kind (#706)
+
+    func testChangingOnlyTheSignInKindRemountsTheMachine() {
+        let remote = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        let id = Place(remote: remote)!.machineID!
+        let wanted: [String: (url: String, token: String)] = [id: ("https://lab:8888", "secret")]
+        let passwords = MachineMounts.passwordMounts(remotes: [remote])
+        XCTAssertEqual(passwords, [id])
+        let asPassword = MachineMounts.key(url: "https://lab:8888", secret: "secret", password: true)
+        let asToken = MachineMounts.key(url: "https://lab:8888", secret: "secret", password: false)
+        XCTAssertNotEqual(asPassword, asToken)
+        // Mounted as a token, now a password with the same text: mounted again.
+        XCTAssertEqual(MachineMounts.changes(mounted: [id: asToken], wanted: wanted, passwords: passwords).remounted, [id])
+        // Mounted as a password and still one: left alone.
+        XCTAssertEqual(MachineMounts.changes(mounted: [id: asPassword], wanted: wanted, passwords: passwords).remounted, [])
+        // And back to a token.
+        XCTAssertEqual(MachineMounts.changes(mounted: [id: asPassword], wanted: wanted).remounted, [id])
+        XCTAssertEqual(MachineMounts.changes(mounted: [id: asToken], wanted: wanted).remounted, [])
+    }
+
+    func testAPasswordRemoteWithoutASecretMountsAsATokenRemoteDoes() {
+        XCTAssertEqual(
+            MachineMounts.key(url: "https://lab:8888", secret: "", password: true),
+            MachineMounts.key(url: "https://lab:8888", secret: "", password: false)
+        )
+    }
+
+    func testAPasswordRemoteIsNotOfferedToRunKernels() {
+        let lab = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        let mini = Remote(name: "mini", serverURL: "http://mini:8888")
+        let locations = KernelLocations(remotes: [lab, mini], selected: lab.id)
+        XCTAssertEqual(locations.choices.map(\.id), [nil, mini.id])
+        XCTAssertNil(locations.selected)
+    }
+
+    func testOnlyARemoteThatSignsInByTokenCanRunKernels() {
+        let token = Remote(name: "mini", serverURL: "http://mini:8888")
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        var tunneled = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        tunneled.ssh = .init(host: "lab")
+        tunneled.sshTunnel = Remote.SSHTunnel()
+        XCTAssertTrue(token.canRunKernels)
+        XCTAssertFalse(password.canRunKernels)
+        // A tunnel's token is read over SSH, so its stale password setting is no password.
+        XCTAssertTrue(tunneled.canRunKernels)
+        XCTAssertFalse(Remote(name: "ssh", ssh: .init(host: "x")).canRunKernels)
+    }
+
+    func testAPasswordRemoteIsNotKeptAsTheKernelRemoteWhenLoaded() throws {
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        try store.save([password], kernels: password.id)
+        XCTAssertNil(store.load().kernels)
+    }
+
+    func testAPasswordIsNeverSentAsATokenAndATokenIs() {
+        let token = Remote(name: "mini", serverURL: "http://mini:8888")
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        XCTAssertEqual(Remote.bearerToken(for: token, secret: "s3cret"), "s3cret")
+        XCTAssertEqual(Remote.bearerToken(for: password, secret: "s3cret"), "")
+        XCTAssertEqual(Remote.bearerToken(for: nil, secret: "s3cret"), "s3cret")
+        // The gateway's config, as the app builds it from the bearer token.
+        let config = Remote.gatewayServerConfig(
+            for: token, token: Remote.bearerToken(for: token, secret: "s3cret"))
+        XCTAssertEqual(config["gateway_token"] as? String, "s3cret")
+    }
+
+    // MARK: - A remote's server for terminals (#706)
+
+    func testARemotesServerForTerminals() throws {
+        let tunnel = ServerEndpoint(base: URL(string: "http://127.0.0.1:5555/")!, token: "tunnel-token")
+        let mount = ServerEndpoint(base: URL(string: "http://127.0.0.1:8123/machines/lab/")!, token: "app")
+        let token = Remote(name: "mini", serverURL: "https://mini:8888")
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        var tunneled = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        tunneled.ssh = .init(host: "lab")
+        tunneled.sshTunnel = Remote.SSHTunnel()
+
+        // A token remote: its URL with its token, whatever the mount is.
+        XCTAssertEqual(
+            Remote.serverEndpoint(for: token, secret: "t", tunnel: nil, mount: mount),
+            ServerEndpoint(string: "https://mini:8888", token: "t"))
+        // A password remote: the app's mount, which signs in; never its URL or password.
+        XCTAssertEqual(Remote.serverEndpoint(for: password, secret: "pw", tunnel: nil, mount: mount), mount)
+        // Not mounted yet: nothing, rather than a server that would refuse.
+        XCTAssertNil(Remote.serverEndpoint(for: password, secret: "pw", tunnel: nil, mount: nil))
+        // An SSH tunnel: the tunnel's endpoint once connected.
+        XCTAssertEqual(Remote.serverEndpoint(for: tunneled, secret: "", tunnel: tunnel, mount: mount), tunnel)
+        XCTAssertNil(Remote.serverEndpoint(for: tunneled, secret: "", tunnel: nil, mount: mount))
+        // No server, no tunnel.
+        XCTAssertNil(Remote.serverEndpoint(for: Remote(name: "ssh", ssh: .init(host: "x")), secret: "", tunnel: tunnel, mount: mount))
+    }
+
+    func testATunnelRemoteIsNeverAPasswordMount() {
+        var remote = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        remote.ssh = .init(host: "lab")
+        remote.sshTunnel = Remote.SSHTunnel()
+        XCTAssertEqual(MachineMounts.passwordMounts(remotes: [remote]), [])
+    }
+
+    // MARK: - Refilling the secret after the kind changes (#706)
+
+    func testASecretIsNotRefilledAcrossServers() {
+        let a = Remote(name: "a", serverURL: "https://a:8888")
+        // A saved as a token. Edit, pick B (the token clears), switch to Password.
+        var typed: [Remote.SignIn: SecretRefill.Typed] = [.token: .init(url: "https://b:8888", secret: "")]
+        XCTAssertEqual(
+            SecretRefill.secret(
+                saved: a, savedSecret: "a-token", currentURL: "https://b:8888", kind: .password, typed: typed),
+            "")
+        // And back to Token: the saved one is A's, not B's.
+        typed[.password] = .init(url: "https://b:8888", secret: "")
+        XCTAssertEqual(
+            SecretRefill.secret(
+                saved: a, savedSecret: "a-token", currentURL: "https://b:8888", kind: .token, typed: typed),
+            "")
+        // A password typed for A isn't shown for B.
+        let typedForA: [Remote.SignIn: SecretRefill.Typed] = [.password: .init(url: "https://a:8888", secret: "pw")]
+        XCTAssertEqual(
+            SecretRefill.secret(
+                saved: nil, savedSecret: "", currentURL: "https://b:8888", kind: .password, typed: typedForA),
+            "")
+    }
+
+    func testASecretIsRefilledForTheSameServer() {
+        let a = Remote(name: "a", serverURL: "https://a:8888")
+        // Token, Password, Token again at the same server: the saved token.
+        XCTAssertEqual(
+            SecretRefill.secret(
+                saved: a, savedSecret: "a-token", currentURL: "https://a:8888", kind: .token, typed: [:]),
+            "a-token")
+        // The address spelled another way is the same server.
+        XCTAssertEqual(
+            SecretRefill.secret(
+                saved: a, savedSecret: "a-token", currentURL: "HTTPS://A:8888/", kind: .token, typed: [:]),
+            "a-token")
+        // What was typed for the kind wins over the saved one.
+        let typed: [Remote.SignIn: SecretRefill.Typed] = [.token: .init(url: "https://a:8888/", secret: "newer")]
+        XCTAssertEqual(
+            SecretRefill.secret(
+                saved: a, savedSecret: "a-token", currentURL: "https://a:8888", kind: .token, typed: typed),
+            "newer")
+        // A token isn't the password: the saved kind's secret only.
+        XCTAssertEqual(
+            SecretRefill.secret(
+                saved: a, savedSecret: "a-token", currentURL: "https://a:8888", kind: .password, typed: [:]),
+            "")
+        // A new remote has nothing saved.
+        XCTAssertEqual(
+            SecretRefill.secret(saved: nil, savedSecret: "", currentURL: "https://a:8888", kind: .token, typed: [:]),
+            "")
+    }
+
+    // MARK: - How a machine is mounted (#706)
+
+    func testHowEachMachineIsMounted() {
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        let empty = Remote(name: "bare", serverURL: "https://bare:8888", signIn: .password)
+        let token = Remote(name: "mini", serverURL: "https://mini:8888")
+        let noToken = Remote(name: "open", serverURL: "https://open:8888")
+        var tunneled = Remote(name: "tun", serverURL: "https://tun:8888", signIn: .password)
+        tunneled.ssh = .init(host: "tun")
+        tunneled.sshTunnel = Remote.SSHTunnel()
+        let remotes = [password, empty, token, noToken, tunneled]
+        let ids = remotes.map { Place(remote: $0)!.machineID! }
+        let wanted: [String: (url: String, token: String)] = [
+            ids[0]: ("https://lab:8888", "pw"), ids[1]: ("https://bare:8888", ""),
+            ids[2]: ("https://mini:8888", "tok"), ids[3]: ("https://open:8888", ""),
+            ids[4]: ("http://127.0.0.1:5555/", "tunnel-token"),
+        ]
+        let modes = MachineMounts.modes(wanted: wanted, passwords: MachineMounts.passwordMounts(remotes: remotes))
+        XCTAssertEqual(modes[ids[0]], .password("pw"))
+        // An empty password mounts as a token remote does: nothing sent.
+        XCTAssertEqual(modes[ids[1]], .token(nil))
+        XCTAssertEqual(modes[ids[2]], .token("tok"))
+        XCTAssertEqual(modes[ids[3]], .token(nil))
+        // A tunnel's token is sent as one, whatever kind is saved on the remote.
+        XCTAssertEqual(modes[ids[4]], .token("tunnel-token"))
+        XCTAssertTrue(modes[ids[0]]?.isPassword == true)
+        XCTAssertFalse(modes[ids[1]]?.isPassword == true)
+        XCTAssertEqual(modes.count, 5)
+    }
+
+    // MARK: - Kernels when a remote is saved (#706)
+
+    func testSavingAPasswordRemoteMovesKernelsToThisDevice() {
+        let token = Remote(name: "mini", serverURL: "https://mini:8888")
+        let password = Remote(name: "mini", serverURL: "https://mini:8888", signIn: .password)
+        // Kernels ran here, the editor's toggle is still on, and it became a password remote.
+        XCTAssertEqual(Remote.kernelMove(saved: password, runsKernels: true, current: true), .toDevice)
+        XCTAssertEqual(Remote.kernelMove(saved: token, runsKernels: true, current: true), .none)
+        XCTAssertEqual(Remote.kernelMove(saved: token, runsKernels: false, current: true), .toDevice)
+        XCTAssertEqual(Remote.kernelMove(saved: token, runsKernels: true, current: false), .toRemote)
+        // A password remote is never moved to, even with the toggle on.
+        XCTAssertEqual(Remote.kernelMove(saved: password, runsKernels: true, current: false), .none)
+        XCTAssertEqual(Remote.kernelMove(saved: token, runsKernels: false, current: false), .none)
+    }
+
+    // MARK: - The sign-in kind in the saved list (#706)
+
+    func testTheSignInKindIsKeptWhileATunnelIsOn() throws {
+        var remote = Remote(name: "lab", serverURL: "https://lab:8888", ssh: .init(host: "lab"), signIn: .password)
+        remote.sshTunnel = Remote.SSHTunnel()
+        try store.save([remote], kernels: nil)
+        var loaded = try XCTUnwrap(store.load().remotes.first)
+        // The kind is saved, and does nothing while the tunnel is on.
+        XCTAssertEqual(loaded.signIn, .password)
+        XCTAssertFalse(loaded.usesPassword)
+        XCTAssertTrue(loaded.canRunKernels)
+        loaded.sshTunnel = nil
+        try store.save([loaded], kernels: nil)
+        let again = try XCTUnwrap(store.load().remotes.first)
+        XCTAssertEqual(again.signIn, .password)
+        XCTAssertTrue(again.usesPassword)
+    }
+
+    func testAnUnknownSignInKindReadsAsATokenAndKeepsTheList() throws {
+        let id = UUID()
+        let json = """
+        [{"id":"\(id.uuidString)","name":"hub","serverURL":"https://hub:8888","signIn":"oauth"},
+         {"id":"\(UUID().uuidString)","name":"lab","serverURL":"https://lab:8888","signIn":"password"}]
+        """
+        defaults.set(Data(json.utf8), forKey: "remotes")
+        let loaded = store.load()
+        XCTAssertNil(loaded.problem)
+        XCTAssertEqual(loaded.remotes.count, 2)
+        XCTAssertEqual(loaded.remotes[0].id, id)
+        XCTAssertEqual(loaded.remotes[0].signInKind, .token)
+        XCTAssertFalse(loaded.remotes[0].usesPassword)
+        XCTAssertEqual(loaded.remotes[1].signInKind, .password)
+    }
 }

@@ -59,6 +59,8 @@ struct RemotesView<Extra: View>: View {
         } message: { remote in
             Text(remote.id == model.kernelRemoteID
                 ? "Kernels run on this remote. They will move to this device, and running kernels are shut down."
+                : remote.usesPassword
+                ? "Its password is removed from the keychain."
                 : "Its token is removed from the keychain.")
         }
         #if os(iOS)
@@ -74,15 +76,14 @@ struct RemotesView<Extra: View>: View {
             } else {
                 tunnelPort = 0
             }
-            return "\(remote.id.uuidString)|\(remote.serverURL)|\(remote.usesSSHTunnel)|\(tunnelPort)"
+            return "\(remote.id.uuidString)|\(remote.serverURL)|\(remote.signInKind.rawValue)|\(remote.usesSSHTunnel)|\(tunnelPort)"
         }
         let localServer = model.serverURL?.absoluteString ?? ""
         return items.joined(separator: "\n") + "|\(localServer)|\(editing == nil)"
     }
 
     private func row(_ remote: Remote) -> some View {
-        let endpoint = model.server(of: remote.id)
-        let capabilities = endpoint.flatMap {
+        let capabilities = model.probeTarget(for: remote.id).flatMap {
             model.remoteCapabilities.capabilities(for: remote.id, matching: $0)
         }
         let tunnelStatus = remote.usesSSHTunnel ? model.sshTunnels.status(for: remote.id) : nil
@@ -213,7 +214,7 @@ struct KernelLocationSection: View {
         Section {
             Picker("Run kernels on", selection: kernels) {
                 Text(Self.thisDevice).tag(UUID?.none)
-                ForEach(model.remotes.filter(\.hasServer)) { remote in
+                ForEach(model.remotes.filter(\.canRunKernels)) { remote in
                     Text(remote.title).tag(UUID?.some(remote.id))
                 }
             }
@@ -296,6 +297,13 @@ struct RemoteEditor: View {
     @State private var forgotHostKey = false
     @State private var remote: Remote
     @State private var token = ""
+    /// What the secret below is: a token, or a standard Jupyter server's
+    /// password (#706).
+    @State private var signIn: Remote.SignIn
+    /// What was typed under each kind in this edit, with the server it was
+    /// typed for, kept while the picker switches kinds. Another server's is
+    /// never shown (`SecretRefill`).
+    @State private var typedSecrets: [Remote.SignIn: SecretRefill.Typed] = [:]
     @State private var useSSH: Bool
     @State private var ssh: Remote.SSH
     @State private var port = ""
@@ -322,12 +330,13 @@ struct RemoteEditor: View {
     @State private var saving = false
     /// On-demand capability probe state for the remote being edited (#706).
     @State private var probeTask: Task<Void, Never>?
-    @State private var probedEndpoint: ServerEndpoint?
+    @State private var probedKey: RemoteProbeTarget.Key?
     @State private var probeState: RemoteCapabilityState?
     let isNew: Bool
 
     init(remote: Remote, isNew: Bool) {
         _remote = State(initialValue: remote)
+        _signIn = State(initialValue: remote.signInKind)
         _useSSH = State(initialValue: remote.ssh != nil)
         _ssh = State(initialValue: remote.ssh ?? Remote.SSH(host: ""))
         _port = State(initialValue: remote.ssh?.port.map(String.init) ?? "")
@@ -383,7 +392,15 @@ struct RemoteEditor: View {
                             }
                         }
                     }
-                    SecureField("Token", text: $token)
+                    if usesDirectServer {
+                        Picker("Sign in with", selection: $signIn) {
+                            Text("Token").tag(Remote.SignIn.token)
+                            Text("Password").tag(Remote.SignIn.password)
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("remote-sign-in-picker")
+                    }
+                    SecureField(secretLabel, text: $token)
                     if hasDirectURL || (useSSH && viaSSHTunnel) {
                         LabeledContent("Start folder") {
                             TextField("Start folder", text: $startFolder, prompt: Text("Server root"))
@@ -399,7 +416,9 @@ struct RemoteEditor: View {
                                 .font(.caption)
                                 .foregroundStyle(.red)
                         }
-                        if hasDirectURL {
+                        // A password isn't a gateway token: kernels run on a
+                        // remote that takes a token (#706).
+                        if hasDirectURL && !passwordSelected {
                             Toggle("Run kernels on this remote", isOn: $runsKernels)
                         }
                         Toggle("Show my name in this machine's notebooks", isOn: $sharesName)
@@ -418,6 +437,9 @@ struct RemoteEditor: View {
                         state: displayedProbeState,
                         canCheck: currentProbeTarget != nil,
                         waitingForTunnel: waitingForTunnel,
+                        passwordUnsaved: passwordUnsaved,
+                        passwordNotConnected: passwordNotConnected,
+                        secretName: secretLabel.lowercased(),
                         onCheck: {
                             if let target = currentProbeTarget {
                                 runProbe(for: target)
@@ -498,10 +520,21 @@ struct RemoteEditor: View {
         #else
         .modifier(SwitchSaveAlert(coordinator: model.kernelSwitchGuard))
         #endif
+        .onChange(of: signIn) { old, kind in
+            // What was typed stays for its kind, so Token, Password and Token
+            // again keeps the first. Otherwise the secret is the saved one's
+            // only while the kind is: a token isn't the password, and the
+            // other way round.
+            typedSecrets[old] = SecretRefill.Typed(url: remote.serverURL, secret: token)
+            let saved = isNew ? nil : model.remote(remote.id)
+            token = SecretRefill.secret(
+                saved: saved, savedSecret: saved.map { model.token(for: $0.id) } ?? "",
+                currentURL: remote.serverURL, kind: kind, typed: typedSecrets)
+        }
         .onAppear {
             token = isNew ? "" : model.token(for: remote.id)
             if !isNew, let target = currentProbeTarget {
-                let existingState = model.remoteCapabilities.state(for: remote.id, matching: target.endpoint)
+                let existingState = model.remoteCapabilities.state(for: remote.id, matching: target)
                 switch existingState {
                 case .probing?:
                     break
@@ -525,6 +558,8 @@ struct RemoteEditor: View {
 
     /// Active endpoint to probe for the current editor state, or nil when
     /// no valid direct URL or connected saved SSH tunnel is available (#706).
+    /// A password remote is probed through the app's own mount, which signs
+    /// in, so only as it is saved.
     private var currentProbeTarget: RemoteProbeTarget? {
         if useSSH && viaSSHTunnel {
             guard !isNew,
@@ -534,15 +569,36 @@ struct RemoteEditor: View {
             else { return nil }
             return model.probeTarget(for: remote.id)
         }
-        guard hasDirectURL,
-              let endpoint = ServerEndpoint(string: remote.serverURL, token: token)
-        else { return nil }
-        let trimmedURL = remote.serverURL.trimmingCharacters(in: .whitespaces)
-        let matchesSaved = !isNew
-            && model.remote(remote.id).map { !$0.usesSSHTunnel && $0.serverURL == trimmedURL } == true
-            && token == model.token(for: remote.id)
+        guard hasDirectURL else { return nil }
+        if signIn == .password {
+            return matchesSaved ? model.probeTarget(for: remote.id) : nil
+        }
+        guard let endpoint = ServerEndpoint(string: remote.serverURL, token: token) else { return nil }
         let fallback = matchesSaved ? model.localServer?.mounted(machine: remote.id.uuidString) : nil
         return RemoteProbeTarget(endpoint: endpoint, fallbackMounted: fallback)
+    }
+
+    /// Whether the form is a direct remote as it is saved: the same URL,
+    /// sign-in kind and secret (#706).
+    private var matchesSaved: Bool {
+        let trimmedURL = remote.serverURL.trimmingCharacters(in: .whitespaces)
+        return !isNew
+            && model.remote(remote.id).map {
+                !$0.usesSSHTunnel && $0.serverURL == trimmedURL && $0.signInKind == signIn
+            } == true
+            && token == model.token(for: remote.id)
+    }
+
+    /// A password remote that differs from the saved one: it can't be
+    /// checked until it is saved (#706).
+    private var passwordUnsaved: Bool {
+        passwordSelected && currentProbeTarget == nil && !matchesSaved
+    }
+
+    /// A password remote as saved, with no connection to check through yet
+    /// (the server is down, or the machine isn't mounted).
+    private var passwordNotConnected: Bool {
+        passwordSelected && currentProbeTarget == nil && matchesSaved
     }
 
     private var waitingForTunnel: Bool {
@@ -551,16 +607,16 @@ struct RemoteEditor: View {
 
     private var displayedProbeState: RemoteCapabilityState? {
         guard let target = currentProbeTarget else { return nil }
-        if probedEndpoint == target.endpoint { return probeState }
+        if probedKey == target.key { return probeState }
         if !isNew {
-            return model.remoteCapabilities.state(for: remote.id, matching: target.endpoint)
+            return model.remoteCapabilities.state(for: remote.id, matching: target)
         }
         return nil
     }
 
     private func runProbe(for target: RemoteProbeTarget) {
         probeTask?.cancel()
-        probedEndpoint = target.endpoint
+        probedKey = target.key
         probeState = .probing
         let remoteID = remote.id
         let isExisting = !isNew
@@ -569,9 +625,9 @@ struct RemoteEditor: View {
                 endpoint: target.endpoint,
                 fallbackMounted: target.fallbackMounted
             )
-            guard !Task.isCancelled, probedEndpoint == target.endpoint else { return }
+            guard !Task.isCancelled, probedKey == target.key else { return }
             probeState = .detected(caps)
-            if isExisting, model.probeTarget(for: remoteID)?.endpoint == target.endpoint {
+            if isExisting, model.probeTarget(for: remoteID)?.key == target.key {
                 model.remoteCapabilities.record(caps, for: remoteID, target: target)
             }
         }
@@ -582,22 +638,21 @@ struct RemoteEditor: View {
     /// saves any open dirty notebooks first if applying requires a restart.
     private func save() async -> Bool {
         let saved = edited
-        let wanted = runsKernels && saved.hasServer
         let current = model.kernelRemoteID == saved.id
+        let move = Remote.kernelMove(saved: saved, runsKernels: runsKernels, current: current)
         let apply: @MainActor () -> Void = {
-            if current && !wanted { model.useForKernels(nil) }
+            if move == .toDevice { model.useForKernels(nil) }
             model.save(saved, token: token)
             if let caps = probeState?.capabilities,
-               let probed = probedEndpoint,
+               let probed = probedKey,
                let savedTarget = model.probeTarget(for: saved.id),
-               savedTarget.endpoint == probed {
+               savedTarget.key == probed {
                 model.remoteCapabilities.record(caps, for: saved.id, target: savedTarget)
             }
             if saved.hasServer { RecentHosts.record(saved.serverURL) }
-            if wanted && !current { model.useForKernels(saved.id) }
+            if move == .toRemote { model.useForKernels(saved.id) }
         }
-        let willRestart = (current && !wanted)
-            || (wanted && !current)
+        let willRestart = move != .none
             || model.wouldRestartSaving(saved, token: token)
         if willRestart {
             return await model.guardServerRestart(commit: apply)
@@ -637,7 +692,8 @@ struct RemoteEditor: View {
             + "Tailnet and your Tailscale login is listed."
         #endif
         guard hasDirectURL || (useSSH && viaSSHTunnel) else { return words }
-        let startNote = " Start folder is a path relative to the server’s root; leave it empty for the root."
+        let startNote = (signInFooter.isEmpty ? "" : " " + signInFooter)
+            + " Start folder is a path relative to the server’s root; leave it empty for the root."
         // The name setting's words, under its toggle (#842).
         #if os(macOS)
         return words + startNote + " "
@@ -648,6 +704,31 @@ struct RemoteEditor: View {
         return words + startNote + " "
             + "An iPad or iPhone sends no name, so Show my name has no effect here."
         #endif
+    }
+
+    /// Whether the secret is for a URL the app signs in to itself: a URL
+    /// remote that isn't connected over an SSH tunnel, whose token is read
+    /// over SSH (#706).
+    private var usesDirectServer: Bool {
+        hasDirectURL && !(useSSH && viaSSHTunnel)
+    }
+
+    /// Whether the form signs in with a password: only a remote the app
+    /// signs in to itself has the choice, so one switched to an SSH tunnel
+    /// takes a token again.
+    private var passwordSelected: Bool { usesDirectServer && signIn == .password }
+
+    private var secretLabel: String { passwordSelected ? "Password" : "Token" }
+
+    /// What the secret is, under it (#706). Compact: iPad and iPhone share it.
+    private var signInFooter: String {
+        guard usesDirectServer else { return "" }
+        if passwordSelected {
+            return "For a standard Jupyter server that uses a password. The password stays in the keychain "
+                + "and the app's own server signs in, so pages never see it."
+        }
+        return "A JupyterHub server works with its https://hub.example/user/<name>/ URL and an API token "
+            + "from the Hub's Token page."
     }
 
     private var hasDirectURL: Bool {
@@ -719,6 +800,10 @@ struct RemoteEditor: View {
             result.ssh = nil
             result.sshTunnel = nil
         }
+        // A token stays nil, as a remote saved by an older build is. The
+        // choice is kept while an SSH tunnel is on, so turning it off again
+        // finds it; `usesPassword` ignores it for a tunnel (#706).
+        result.signIn = Remote.signInSetting(signIn)
         // On stays nil, as a remote saved by an older build is (#842).
         result.sharesName = Remote.sharesNameSetting(sharesName)
         // Off stays nil, as a remote saved by an older build is, which means
@@ -740,6 +825,12 @@ private struct RemoteCapabilitiesSection: View {
     let state: RemoteCapabilityState?
     let canCheck: Bool
     let waitingForTunnel: Bool
+    /// A password remote can only be checked as saved (#706).
+    let passwordUnsaved: Bool
+    /// A saved password remote with nothing to check through yet (#706).
+    let passwordNotConnected: Bool
+    /// What the secret is called in the notes: "token" or "password".
+    let secretName: String
     let onCheck: () -> Void
 
     var body: some View {
@@ -797,8 +888,15 @@ private struct RemoteCapabilitiesSection: View {
         if waitingForTunnel {
             return "Connect the SSH tunnel to detect what this server supports."
         }
+        if passwordUnsaved {
+            return "Save the remote to detect what this server supports: the app's own server signs in "
+                + "with the password, and checks through that."
+        }
+        if passwordNotConnected {
+            return "Not connected to this machine yet."
+        }
         if state?.capabilities?.serverKind == .unknown {
-            return "Couldn’t detect server capabilities. Check the server address, token, and network connection."
+            return "Couldn’t detect server capabilities. Check the server address, \(secretName), and network connection."
         }
         return state?.capabilities?.detailNote
     }

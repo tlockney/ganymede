@@ -42,7 +42,32 @@ token:
 ## Standard Jupyter servers
 
 A connected machine can also run a standard `jupyter_server` instead of
-`ganymede serve`, authenticated with a token (`Authorization: token`):
+`ganymede serve`, authenticated with a token (`Authorization: token`), or a
+password:
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The latest release signs in with a token only.
+
+- **Password sign-in.** In Settings › Remotes, **Edit** has a **Sign in
+  with** choice above the secret, **Token** or **Password**, for a remote
+  with a server URL (not one connected over an SSH tunnel, whose token is
+  read over SSH). Choose **Password** for a standard Jupyter server that
+  asks for one. The password stays in the keychain, in the same item the
+  token uses, and the app's own server signs in at the machine's login
+  page and keeps the session in memory, so the notebook pages never see the
+  password. A refused password shows as a connection error for that
+  machine; change it in **Edit** to try again. A password remote doesn't
+  run kernels (**Run kernels on this remote** is for tokens). Its terminal
+  windows go through the app's own connection to the machine, so they work
+  once it is connected, and end if the app's server restarts. **Check
+  Server** works as saved: the check goes through the app's own
+  connection, so save the remote first.
+  Changing only **Sign in with** reconnects the machine.
+- **JupyterHub.** A JupyterHub server works as a token remote: use the
+  single-user server's URL, `https://hub.example/user/<name>/`, and an API
+  token from the Hub's **Token** page. Signing in through the Hub's own
+  OAuth page isn't supported.
 
 - **Capability detection in Settings › Remotes.** On Mac, iPad and iPhone,
   Settings › Remotes probes each machine with lightweight, read-only GET
@@ -50,7 +75,9 @@ A connected machine can also run a standard `jupyter_server` instead of
   never following HTTP redirects) and labels it **Ganymede** or **Jupyter
   Server**. Opening **Edit** shows the detected server kind and whether
   live editing, journals, and kernel memory usage are available, with a
-  **Check Server** / **Check Again** button.
+  **Check Server** / **Check Again** button. For a password machine the
+  kernel memory usage isn't detected: its check goes through the app's own
+  connection, which doesn't forward metrics.
 - **Graceful degradation.** Without `jupyter-collaboration`, notebooks
   open and save directly through the contents API with a quiet notice in
   the notebook pane and a note in Settings › Remotes. Without Ganymede's

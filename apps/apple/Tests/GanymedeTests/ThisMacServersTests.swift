@@ -29,6 +29,14 @@ final class ThisMacServersTests: XCTestCase {
         // send a server it didn't check its token.
         XCTAssertTrue(ThisMacServers([server()], remotes: [here], token: { _ in "another" }).isEmpty)
         XCTAssertTrue(ThisMacServers([server()], remotes: [here], token: { _ in nil }).isEmpty)
+        // A password is no token: the app never sends it to a server to check.
+        let password = Remote(name: "here", serverURL: "http://127.0.0.1:8888", signIn: .password)
+        XCTAssertTrue(
+            ThisMacServers(
+                [server(token: "pw")], remotes: [password],
+                // The function the app's check reads its tokens with.
+                token: { ThisMacServers.bearerToken(for: $0, in: [password], secret: { _ in "pw" }) }
+            ).isEmpty)
         // Nothing verified: nothing kept.
         XCTAssertTrue(ThisMacServers([], remotes: [here], token: { _ in "a-token" }).isEmpty)
         XCTAssertTrue(ThisMacServers().isEmpty)

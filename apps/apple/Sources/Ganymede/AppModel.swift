@@ -72,6 +72,9 @@ final class AppModel {
     /// The machines mounted on the running server (#701): each id with the
     /// URL and token it was mounted with.
     @ObservationIgnored private var mounted: [String: String] = [:]
+    /// Counts the times a machine's mount was made or taken away, which a
+    /// password machine's terminal waits on (`server(of:)`, #706).
+    private(set) var mountChanges = 0
     /// The remotes whose server the app verified is this Mac's own Ganymede
     /// (#883), by remote id: their windows are this Mac's place. Empty on
     /// iOS, where nothing verifies. The checks that find them, and the
@@ -284,7 +287,10 @@ final class AppModel {
         // are when it applies: a remote added or edited meanwhile is read
         // as it is now (#883).
         thisMacChecks.remotes = { [weak self] in self?.remotes ?? [] }
-        thisMacChecks.token = { [weak self] id in self?.token(for: id) }
+        thisMacChecks.token = { [weak self] id in
+            guard let self else { return nil }
+            return ThisMacServers.bearerToken(for: id, in: self.remotes, secret: { self.token(for: $0) })
+        }
         thisMacChecks.onVerifiedServersChanged = { [weak self] servers in
             self?.kernelProviders.sync(servers: servers)
         }
@@ -350,7 +356,7 @@ final class AppModel {
             rootDir: Self.serverRoot(root),
             staticDir: web.path,
             gatewayURL: kernelRemote?.serverURL,
-            gatewayToken: kernelRemote.map { token(for: $0.id) },
+            gatewayToken: kernelRemote.map { bearerToken(for: $0.id) },
             gatewayName: kernelRemote?.title,
             mcpMode: mcpMode,
             mcpImages: mcpImages,
@@ -370,7 +376,7 @@ final class AppModel {
         ]
         AppKernels.mergeStaticHeaders(into: &config)
         if let remote = kernelRemote {
-            config.merge(Remote.gatewayServerConfig(for: remote, token: token(for: remote.id))) { $1 }
+            config.merge(Remote.gatewayServerConfig(for: remote, token: bearerToken(for: remote.id))) { $1 }
         }
         if let support = try? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
@@ -875,7 +881,10 @@ final class AppModel {
             tunnelEndpoint: { self.sshTunnels.endpoint(for: $0) },
             backgroundServer: backgroundEntry
         )
-        let changes = MachineMounts.changes(mounted: mounted, wanted: wanted)
+        // A password remote's secret is signed in with, not sent as a token (#706).
+        let passwords = MachineMounts.passwordMounts(remotes: remotes)
+        let modes = MachineMounts.modes(wanted: wanted, passwords: passwords)
+        let changes = MachineMounts.changes(mounted: mounted, wanted: wanted, passwords: passwords)
         for id in changes.removed {
             server.removeMachine(id: id)
             mounted[id] = nil
@@ -888,7 +897,7 @@ final class AppModel {
         machineFailures = machineFailures.filter { wanted[$0.key] != nil }
         var fresh: [String] = []
         for id in changes.remounted {
-            guard let entry = wanted[id] else { continue }
+            guard let entry = wanted[id], let mode = modes[id] else { continue }
             // Another address or token is another server, and the app's
             // token would go to it: the trust the old one earned goes now,
             // before the mount is made again, so nothing is answered for a
@@ -897,8 +906,14 @@ final class AppModel {
                 forgetThisMacTrust(id)
             }
             do {
-                try server.addMachine(id: id, url: entry.url, token: entry.token.isEmpty ? nil : entry.token)
-                mounted[id] = "\(entry.url)|\(entry.token)"
+                switch mode {
+                case .password(let secret):
+                    try server.addMachine(id: id, url: entry.url, password: secret)
+                case .token(let token):
+                    try server.addMachine(id: id, url: entry.url, token: token)
+                }
+                mounted[id] = MachineMounts.key(url: entry.url, secret: entry.token, password: mode.isPassword)
+                machineFailures[id] = nil
             } catch {
                 mounted[id] = nil
                 // Said once for each failure, not on every persist.
@@ -913,6 +928,9 @@ final class AppModel {
         if !fresh.isEmpty {
             machineError = ([machineError].compactMap { $0 } + fresh).joined(separator: "\n\n")
         }
+        // A password remote is reached through its mount, which exists now.
+        if !changes.removed.isEmpty || !changes.remounted.isEmpty { mountChanges += 1 }
+        syncRemoteCapabilities(startProbing: false)
         // The mounts (re)connected: check again whether any of their
         // servers is this Mac's own (#883), and whenever one answers again.
         PlaceReachability.shared.onReachable = { [weak self] id in
@@ -970,7 +988,7 @@ final class AppModel {
 
     /// The remote kernels run on, if one is chosen.
     var kernelRemote: Remote? {
-        remotes.first { $0.id == kernelRemoteID && $0.hasServer }
+        remotes.first { $0.id == kernelRemoteID && $0.canRunKernels }
     }
 
     /// Where kernels can run, and where they run now.
@@ -982,24 +1000,43 @@ final class AppModel {
         remotes.first { $0.id == id }
     }
 
-    /// A remote's server, for terminals, if it has one (or an active SSH tunnel).
+    /// A remote's server, for terminals, if it has one (or an active SSH
+    /// tunnel). A password remote's is the app's own mount of it, which
+    /// signs in (#706): nil until the machine is mounted.
     func server(of id: UUID) -> ServerEndpoint? {
         guard let remote = remote(id) else { return nil }
-        if remote.usesSSHTunnel {
-            return sshTunnels.endpoint(for: id).flatMap {
-                ServerEndpoint(string: $0.localURL, token: $0.token)
-            }
+        let tunnel = sshTunnels.endpoint(for: id).flatMap {
+            ServerEndpoint(string: $0.localURL, token: $0.token)
         }
-        guard remote.hasServer else { return nil }
-        return ServerEndpoint(string: remote.serverURL, token: token(for: id))
+        return Remote.serverEndpoint(
+            for: remote, secret: token(for: id), tunnel: tunnel, mount: mountedEndpoint(of: id))
+    }
+
+    /// The app's own server's mount of machine `id`, once it is mounted.
+    private func mountedEndpoint(of id: UUID) -> ServerEndpoint? {
+        guard mounted[id.uuidString] != nil else { return nil }
+        return localServer?.mounted(machine: id.uuidString)
+    }
+
+    /// Why mounting machine `id` failed the last time, as said to the
+    /// person, or nil when it didn't (#706).
+    func machineFailure(for id: UUID) -> String? {
+        machineFailures[id.uuidString]
+    }
+
+    /// What a remote's server takes as its token (`Remote.bearerToken`).
+    func bearerToken(for id: UUID) -> String {
+        ThisMacServers.bearerToken(for: id, in: remotes, secret: { token(for: $0) })
     }
 
     /// Active capability-probe target for `id` (direct URL or connected SSH
     /// tunnel, with optional local mount fallback when ATS blocks plain HTTP).
     func probeTarget(for id: UUID) -> RemoteProbeTarget? {
         guard let endpoint = server(of: id) else { return nil }
-        let fallback = localServer?.mounted(machine: id.uuidString)
-        return RemoteProbeTarget(endpoint: endpoint, fallbackMounted: fallback)
+        // For a password remote `endpoint` is the mount itself.
+        return RemoteProbeTarget.target(
+            for: remote(id), direct: endpoint, mount: localServer?.mounted(machine: id.uuidString),
+            secret: token(for: id))
     }
 
     /// Probe targets for every configured machine remote that currently has a
@@ -1398,9 +1435,10 @@ final class AppModel {
         }
         var restart = false
         if kernelRemoteID == remote.id {
-            // Kernels move to this device when the remote loses its server.
-            if !remote.hasServer { kernelRemoteID = nil }
-            restart = oldURL != remote.serverURL || newToken != oldToken
+            // Kernels move to this device when the remote loses its server,
+            // or signs in by password, which kernels can't (#706).
+            if !remote.canRunKernels { kernelRemoteID = nil }
+            restart = !remote.canRunKernels || oldURL != remote.serverURL || newToken != oldToken
         }
         // A start for the old URL or token may still be queued (#854).
         if restart { servedKernels.edited() }
@@ -1656,7 +1694,7 @@ final class AppModel {
     /// the person what to do if a save fails or times out.
     @discardableResult
     func requestUseForKernels(_ id: UUID?) async -> Bool {
-        let id = id.flatMap { self.remote($0)?.hasServer == true ? $0 : nil }
+        let id = id.flatMap { self.remote($0)?.canRunKernels == true ? $0 : nil }
         guard id != kernelRemoteID else { return true }
         return await guardServerRestart {
             self.useForKernels(id)
@@ -1669,7 +1707,7 @@ final class AppModel {
         guard kernelRemoteID == remote.id, let old = self.remote(remote.id) else { return false }
         let oldToken = self.token(for: remote.id)
         let newToken = remote.hasServer ? (token ?? oldToken) : ""
-        return !remote.hasServer || old.serverURL != remote.serverURL || newToken != oldToken
+        return !remote.canRunKernels || old.serverURL != remote.serverURL || newToken != oldToken
     }
 
     /// Saves open dirty notebooks before running `commit` to apply a kernel or
@@ -1738,7 +1776,7 @@ final class AppModel {
     /// Runs kernels on the remote's server, or on this device when nil.
     /// Restarts the server.
     func useForKernels(_ id: UUID?) {
-        let id = id.flatMap { self.remote($0)?.hasServer == true ? $0 : nil }
+        let id = id.flatMap { self.remote($0)?.canRunKernels == true ? $0 : nil }
         guard id != kernelRemoteID else { return }
         kernelRemoteID = id
         persist()

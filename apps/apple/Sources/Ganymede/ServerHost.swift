@@ -99,6 +99,31 @@ final class ServerHost: @unchecked Sendable {
         #endif
     }
 
+    /// Mounts a machine that signs in with a password, as a standard
+    /// `jupyter_server` with a password does (ganymede#1094, #1099): the
+    /// embedded server logs in at the machine's login page and keeps the
+    /// session in memory, so the page never sees the password. `password`
+    /// must not be empty. Throws when the server refuses the id or URL.
+    func addMachine(id: String, url: String, password: String) throws {
+        #if GANYMEDE_FFI_MACHINES
+        guard Place.isValidMachineID(id) else {
+            throw StartError(message: "“\(id)” is not a valid machine id")
+        }
+        // The closure's answer is the error text, nil on success.
+        let outcome: String?? = kernels.withHandle { handle in
+            var error: UnsafeMutablePointer<CChar>?
+            guard ganymede_server_add_machine_password(handle, id, url, password, &error) != 0 else { return nil }
+            let text = error.map { String(cString: $0) } ?? "the server refused the machine"
+            ganymede_string_free(error)
+            return text
+        }
+        guard let outcome else { throw StartError(message: "the server has stopped") }
+        if let text = outcome { throw StartError(message: text) }
+        #else
+        throw StartError(message: "This build's Ganymede server can't mount machines yet.")
+        #endif
+    }
+
     /// Takes a machine's mount away.
     func removeMachine(id: String) {
         #if GANYMEDE_FFI_MACHINES

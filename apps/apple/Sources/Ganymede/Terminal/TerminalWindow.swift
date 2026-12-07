@@ -102,6 +102,7 @@ struct TerminalWindow: View {
         .onAppear(perform: connect)
         .onChange(of: model.url) { connect() }
         .onChange(of: model.sshTunnels.endpoints) { connect() }
+        .onChange(of: model.mountChanges) { connect() }
         #if os(macOS)
         .background(WindowReader { newWindow in
             if window.window !== newWindow {
@@ -212,8 +213,16 @@ struct TerminalWindow: View {
             guard let remote = model.remote(id), remote.hasMachine else {
                 return "This remote is gone or has no server. \(settings)"
             }
-            if remote.usesSSHTunnel && model.server(of: id) == nil {
-                return "The SSH tunnel for \(remote.title) is connecting…"
+            if model.server(of: id) == nil {
+                if remote.usesSSHTunnel {
+                    return "The SSH tunnel for \(remote.title) is connecting…"
+                }
+                // A password machine is reached through the app's own
+                // connection to it (#706), which isn't made yet, or failed.
+                if let failure = model.machineFailure(for: id) {
+                    return "\(failure) \(settings)"
+                }
+                return "Not connected to \(remote.title) yet."
             }
             return nil
         case .ssh(let id):

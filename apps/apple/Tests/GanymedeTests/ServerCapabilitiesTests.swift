@@ -906,6 +906,89 @@ final class ServerCapabilitiesTests: XCTestCase {
         XCTAssertNil(store.state(for: id))
     }
 
+    // MARK: - Password remotes (#706)
+
+    func testAPasswordRemoteIsProbedThroughTheAppsMountAndATokenRemoteDirectly() throws {
+        let direct = ServerEndpoint(base: URL(string: "https://lab:8888/")!, token: "")
+        let mount = ServerEndpoint(base: URL(string: "http://127.0.0.1:8123/machines/lab/")!, token: "app")
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        let token = Remote(name: "lab", serverURL: "https://lab:8888")
+
+        let viaMount = try XCTUnwrap(RemoteProbeTarget.target(for: password, direct: direct, mount: mount))
+        XCTAssertEqual(viaMount.endpoint, mount)
+        XCTAssertNil(viaMount.fallbackMounted)
+        XCTAssertEqual(viaMount.signIn, .password)
+        XCTAssertTrue(ServerCapabilities.isMountedBaseURL(viaMount.endpoint.base))
+        // No local server, no mount: nothing to probe through, so unknown.
+        XCTAssertNil(RemoteProbeTarget.target(for: password, direct: direct, mount: nil))
+
+        let probed = try XCTUnwrap(RemoteProbeTarget.target(for: token, direct: direct, mount: mount))
+        XCTAssertEqual(probed.endpoint, direct)
+        XCTAssertEqual(probed.fallbackMounted, mount)
+        XCTAssertEqual(probed.signIn, .token)
+        XCTAssertNotNil(RemoteProbeTarget.target(for: token, direct: direct, mount: nil))
+        XCTAssertNotNil(RemoteProbeTarget.target(for: nil, direct: direct, mount: nil))
+    }
+
+    func testThePasswordIsPartOfTheCacheKeyAsADigestOnly() throws {
+        let direct = ServerEndpoint(base: URL(string: "https://lab:8888/")!, token: "")
+        let mount = ServerEndpoint(base: URL(string: "http://127.0.0.1:8123/machines/lab/")!, token: "app")
+        let password = Remote(name: "lab", serverURL: "https://lab:8888", signIn: .password)
+        let old = try XCTUnwrap(RemoteProbeTarget.target(for: password, direct: direct, mount: mount, secret: "hunter2"))
+        let same = try XCTUnwrap(RemoteProbeTarget.target(for: password, direct: direct, mount: mount, secret: "hunter2"))
+        let changed = try XCTUnwrap(RemoteProbeTarget.target(for: password, direct: direct, mount: mount, secret: "hunter3"))
+        XCTAssertEqual(old.key, same.key)
+        XCTAssertNotEqual(old.key, changed.key)
+        XCTAssertEqual(old.secretDigest.count, 16)
+        XCTAssertFalse(old.secretDigest.contains("hunter2"))
+        XCTAssertEqual(RemoteProbeTarget.digest(of: ""), "")
+        // SHA-256("abc") starts ba7816bf8f01cfea.
+        XCTAssertEqual(RemoteProbeTarget.digest(of: "abc"), "ba7816bf8f01cfea")
+    }
+
+    @MainActor
+    func testChangingAPasswordDropsTheCachedCapabilities() {
+        let id = UUID()
+        let mount = ServerEndpoint(base: URL(string: "http://127.0.0.1:8123/machines/lab/")!, token: "app")
+        let jupyter = ServerCapabilities(serverKind: .jupyter, roomsList: false, collaboration: false, resourceUsage: nil)
+        let store = RemoteCapabilitiesStore { _ in jupyter }
+        let old = RemoteProbeTarget(
+            endpoint: mount, fallbackMounted: nil, signIn: .password, serverURL: "https://lab:8888",
+            secretDigest: RemoteProbeTarget.digest(of: "hunter2"))
+        var changed = old
+        changed.secretDigest = RemoteProbeTarget.digest(of: "hunter3")
+        store.record(jupyter, for: id, target: old)
+        XCTAssertNil(store.capabilities(for: id, matching: changed))
+        store.sync(targets: [id: changed], startProbing: false)
+        XCTAssertNil(store.state(for: id))
+    }
+
+    @MainActor
+    func testTheCapabilityCacheKeyIncludesTheSignInKindAndURL() async {
+        let id = UUID()
+        let mount = ServerEndpoint(base: URL(string: "http://127.0.0.1:8123/machines/lab/")!, token: "app")
+        let jupyter = ServerCapabilities(serverKind: .jupyter, roomsList: false, collaboration: false, resourceUsage: nil)
+        let store = RemoteCapabilitiesStore { _ in jupyter }
+        let asPassword = RemoteProbeTarget(
+            endpoint: mount, fallbackMounted: nil, signIn: .password, serverURL: "https://lab:8888")
+        store.record(jupyter, for: id, target: asPassword)
+        XCTAssertEqual(store.capabilities(for: id, matching: asPassword), jupyter)
+
+        // The same mount endpoint with another kind, or another URL behind it,
+        // is another result.
+        var asToken = asPassword
+        asToken.signIn = .token
+        var moved = asPassword
+        moved.serverURL = "https://lab2:8888"
+        XCTAssertNotEqual(asPassword.key, asToken.key)
+        XCTAssertNil(store.capabilities(for: id, matching: asToken))
+        XCTAssertNil(store.capabilities(for: id, matching: moved))
+
+        // Syncing with the other kind drops the cached result.
+        store.sync(targets: [id: asToken], startProbing: false)
+        XCTAssertNil(store.state(for: id))
+    }
+
     @MainActor
     func testRemoteCapabilitiesStoreRetriesUnknownResultWhenSettingsReopens() async {
         let id = UUID()

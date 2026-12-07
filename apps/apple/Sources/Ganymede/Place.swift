@@ -621,6 +621,13 @@ struct ThisMacServers: Equatable {
     /// `Place.isValidMachineID` and never collides with a `Remote`'s UUID.
     static let backgroundMountID = ThisMacServer.backgroundMountID
 
+    /// What the this-Mac check reads as remote `id`'s token: its secret as
+    /// `Remote.bearerToken` takes it, so a password is never sent as one.
+    /// The app's check calls this with its remotes and keychain lookup.
+    static func bearerToken(for id: UUID, in remotes: [Remote], secret: (UUID) -> String) -> String {
+        Remote.bearerToken(for: remotes.first { $0.id == id }, secret: secret(id))
+    }
+
     /// Each verified remote's server, by the remote's id (its UUID string),
     /// plus `backgroundMountID` when local notebooks route through the
     /// verified background server (#954).

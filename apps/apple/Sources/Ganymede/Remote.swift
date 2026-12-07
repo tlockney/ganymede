@@ -28,6 +28,79 @@ struct Remote: Codable, Identifiable, Hashable {
     /// and mounts it under `/machines/{id}/`. Nil when off, so remotes saved
     /// by older builds decode unchanged.
     var sshTunnel: SSHTunnel?
+    /// What the keychain item of a URL remote holds (#706): nil is a token,
+    /// as a remote saved by an older build has no key; `.password` is a
+    /// standard Jupyter server's password, which the app's own server signs
+    /// in with (ganymede#1099).
+    var signIn: SignIn?
+
+    /// What a remote's secret is.
+    enum SignIn: String, Codable, Hashable, CaseIterable, Sendable {
+        case token
+        case password
+
+        /// A kind this build doesn't know (saved by a newer one) reads as a
+        /// token, rather than failing the whole saved list.
+        init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = SignIn(rawValue: raw) ?? .token
+        }
+    }
+
+    /// What the editor does with kernels when a remote is saved: nothing, or
+    /// moves them to this device or to the remote.
+    enum KernelMove: Equatable {
+        case none, toDevice, toRemote
+    }
+
+    /// The kernel move saving `saved` makes. `runsKernels` is the editor's
+    /// toggle and `current` whether kernels run on this remote now. A remote
+    /// that can't run kernels (no server, or a password) is never wanted, so
+    /// saving the one kernels ran on as a password remote moves them to this
+    /// device (#706).
+    static func kernelMove(saved: Remote, runsKernels: Bool, current: Bool) -> KernelMove {
+        let wanted = runsKernels && saved.canRunKernels
+        if current && !wanted { return .toDevice }
+        if wanted && !current { return .toRemote }
+        return .none
+    }
+
+    /// How the secret signs in: a token unless the setting says password.
+    var signInKind: SignIn { signIn ?? .token }
+
+    /// The saved form of the editor's picker: a token stays nil, as a
+    /// remote saved by an older build is.
+    static func signInSetting(_ kind: SignIn) -> SignIn? { kind == .token ? nil : kind }
+
+    /// Whether the secret is a password the app's server signs in with. Only
+    /// a URL remote has one: an SSH tunnel's token is read over SSH.
+    var usesPassword: Bool { signIn == .password && hasServer && !usesSSHTunnel }
+
+    /// Whether kernels can run on this remote: it has a server, and doesn't
+    /// sign in by password, which only the app's own server does while the
+    /// kernel gateway signs in by token (#706).
+    var canRunKernels: Bool { hasServer && !usesPassword }
+
+    /// What a remote's server takes as its token: the keychain's `secret`,
+    /// but not a password, which only the app's own server signs in with.
+    /// Every place that sends a remote's secret as a token reads it here.
+    static func bearerToken(for remote: Remote?, secret: String) -> String {
+        remote?.usesPassword == true ? "" : secret
+    }
+
+    /// The server a terminal or a probe reaches for `remote`: an SSH tunnel's
+    /// `tunnel` endpoint once it is connected, the app's own `mount` of the
+    /// machine for a password remote (the mount signs in, and a password
+    /// isn't a token; nil while the machine isn't mounted), and otherwise
+    /// the remote's URL with its token (#706).
+    static func serverEndpoint(
+        for remote: Remote, secret: String, tunnel: ServerEndpoint?, mount: ServerEndpoint?
+    ) -> ServerEndpoint? {
+        if remote.usesSSHTunnel { return tunnel }
+        guard remote.hasServer else { return nil }
+        if remote.usesPassword { return mount }
+        return ServerEndpoint(string: remote.serverURL, token: bearerToken(for: remote, secret: secret))
+    }
 
     /// Whether the name goes to this machine's rooms: on unless the
     /// setting says off.
@@ -232,6 +305,32 @@ struct Remote: Codable, Identifiable, Hashable {
     }
 }
 
+/// What the editor's secret field shows after the sign-in kind changes (#706).
+enum SecretRefill {
+    /// A secret typed in the editor and the server address it was typed for.
+    struct Typed: Equatable {
+        var url: String
+        var secret: String
+    }
+
+    /// The secret to show for `kind` at `currentURL`: what was typed under
+    /// that kind for the same server, else the saved remote's secret when it
+    /// is for the same server and the same kind, else empty. Another
+    /// server's token or password, typed or saved, is never refilled.
+    static func secret(
+        saved: Remote?, savedSecret: String, currentURL: String,
+        kind: Remote.SignIn, typed: [Remote.SignIn: Typed]
+    ) -> String {
+        if let typed = typed[kind], RecentHosts.sameServer(typed.url, currentURL) {
+            return typed.secret
+        }
+        if let saved, saved.signInKind == kind, RecentHosts.sameServer(saved.serverURL, currentURL) {
+            return savedSecret
+        }
+        return ""
+    }
+}
+
 /// Where kernels can run, for the controls that switch it (#473): this
 /// device, then each remote with a server.
 struct KernelLocations: Equatable {
@@ -254,7 +353,8 @@ struct KernelLocations: Equatable {
 
     init(remotes: [Remote], selected: UUID?) {
         choices = [Choice(id: nil, title: Self.thisDevice)]
-            + remotes.filter(\.hasServer).map { Choice(id: $0.id, title: $0.title) }
+            // A password remote can't run kernels: the gateway signs in by token only.
+            + remotes.filter(\.canRunKernels).map { Choice(id: $0.id, title: $0.title) }
         self.selected = choices.contains { $0.id == selected } ? selected : nil
     }
 
@@ -320,7 +420,7 @@ struct RemoteStore {
                     + "They are kept under \"\(Keys.unreadable)\" in the app's defaults."
             }
             let kernels = defaults.string(forKey: Keys.kernels).flatMap(UUID.init(uuidString:))
-            loaded.kernels = loaded.remotes.contains { $0.id == kernels && $0.hasServer } ? kernels : nil
+            loaded.kernels = loaded.remotes.contains { $0.id == kernels && $0.canRunKernels } ? kernels : nil
             moveLegacyToken()
             return loaded
         }
@@ -453,18 +553,65 @@ enum MachineMounts {
         return result
     }
 
+    /// How a machine is mounted (#706).
+    enum Mount: Equatable {
+        /// Signs in with the password, which the server keeps native.
+        case password(String)
+        /// Sends the token as a bearer token, or nothing.
+        case token(String?)
+
+        var isPassword: Bool {
+            if case .password = self { return true }
+            return false
+        }
+    }
+
+    /// How each wanted mount is made: a password mount with a non-empty
+    /// secret signs in; an empty password mounts as a token remote does
+    /// (nothing sent); everything else, a tunnel's included, sends its token.
+    /// `passwords` is `passwordMounts`.
+    static func modes(
+        wanted: [String: (url: String, token: String)], passwords: Set<String>
+    ) -> [String: Mount] {
+        wanted.reduce(into: [:]) { result, entry in
+            let secret = entry.value.token
+            if passwords.contains(entry.key) && !secret.isEmpty {
+                result[entry.key] = .password(secret)
+            } else {
+                result[entry.key] = .token(secret.isEmpty ? nil : secret)
+            }
+        }
+    }
+
+    /// The ids of the remotes whose secret is a password (#706), which a
+    /// mount signs in with instead of sending it as a token.
+    static func passwordMounts(remotes: [Remote]) -> Set<String> {
+        Set(remotes.filter(\.usesPassword).compactMap { Place(remote: $0)?.machineID })
+    }
+
+    /// The change-detection key of a mount: `url|token`, or for a password
+    /// `password|url|secret`, so a token and a password with the same text
+    /// are not the same mount. A password mount needs a secret: an empty one
+    /// mounts as a token remote does (nothing sent).
+    static func key(url: String, secret: String, password: Bool) -> String {
+        password && !secret.isEmpty ? "password|\(url)|\(secret)" : "\(url)|\(secret)"
+    }
+
     /// The ids whose remote is gone or has no server any more, whose mount
-    /// goes, and the ids that are new or saved with another address or
-    /// token, which are mounted again. `mounted` is each mount's
-    /// `url|token`. Each loses any this-Mac trust it had first (#883):
+    /// goes, and the ids that are new or saved with another address, token
+    /// or sign-in kind, which are mounted again (`passwords` is
+    /// `passwordMounts`). `mounted` is each mount's `key`. Each loses any this-Mac trust it had first (#883):
     /// another address or token is another server, which the trust wasn't
     /// earned by.
     static func changes(
-        mounted: [String: String], wanted: [String: (url: String, token: String)]
+        mounted: [String: String], wanted: [String: (url: String, token: String)],
+        passwords: Set<String> = []
     ) -> (removed: [String], remounted: [String]) {
         let removed = mounted.keys.filter { wanted[$0] == nil }.sorted()
-        let remounted = wanted.filter { mounted[$0.key] != "\($0.value.url)|\($0.value.token)" }
-            .map(\.key).sorted()
+        let remounted = wanted.filter {
+            mounted[$0.key] != key(url: $0.value.url, secret: $0.value.token, password: passwords.contains($0.key))
+        }
+        .map(\.key).sorted()
         return (removed, remounted)
     }
 }
