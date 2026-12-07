@@ -5495,6 +5495,24 @@ button {
   padding: 0 10px;
 }
 
+/* WebKit draws a native select at its own height and ignores min-height, so
+   on Safari the page size stayed 18px. Drawn as a plain control instead, with
+   its own chevron, it takes the 44px. */
+.touch-ui .variable-modal .variable-pager-size {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 44px;
+  padding-right: 24px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    right 13px center,
+    right 9px center;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+}
+
 /* ---------- Room save attention and recovery copies (#831) ---------- */
 
 .pane-top-banners {

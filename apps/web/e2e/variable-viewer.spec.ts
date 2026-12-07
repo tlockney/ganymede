@@ -6,12 +6,14 @@
 // and cdp-kernel's rich values (a jupyter.table, HTML, a PNG) in Table and Raw.
 // The dialog over a dimmed notebook in Light and Dark, closed by a click on
 // the dimmed area but not by a selection dragged onto it, is here too; its
-// size and phone layout are in variable-modal.spec.ts.
+// size and phone layout are in variable-modal.spec.ts. By touch at iPad and
+// iPhone widths, its controls are 44px targets and each works by tap.
 import { expect, type Locator, type Page, test } from '@playwright/test';
 import { APP_URL } from './env';
 import {
   openInspector,
   pageSize,
+  pagerSettled,
   row,
   runInLastCell,
   step,
@@ -334,3 +336,89 @@ test('opens a large array as a dialog over a dimmed notebook, in Light and Dark'
   // Dark mode draws the dialog in other colors than Light.
   expect(backgrounds[1]).not.toBe(backgrounds[0]);
 });
+
+// Touch screens (#1202, from #273): the viewer's view tabs, pager controls and
+// the breadcrumb's ⤢ are 44px targets, and Table, Tree, Raw, paging and Close
+// all work by tap, at iPad and iPhone widths.
+for (const [device, viewport] of [
+  ['iPad', { width: 820, height: 1180 }],
+  ['iPhone', { width: 390, height: 844 }],
+] as const) {
+  test.describe(`by touch on ${device}`, () => {
+    test.use({ hasTouch: true, isMobile: true });
+
+    test('the viewer has 44px targets and works by tap', async ({ page }) => {
+      // The notebook opens from the sidebar at iPad width. A phone then hides
+      // the sidebar (it would float over the notebook) and narrows the window.
+      await page.setViewportSize({ width: 820, height: 1180 });
+      const { view, tree } = await openInspector(page, NOTEBOOK, 'ships');
+      if (viewport.width < 720) {
+        await page.getByRole('button', { name: 'Hide Sidebar' }).tap();
+        await expect(page.getByRole('button', { name: 'Show Sidebar' })).toBeVisible();
+      }
+      await page.setViewportSize(viewport);
+      await expect(row(tree, 'ships')).toBeVisible();
+      // Apple's 44pt touch target, in both directions.
+      const atLeast44 = async (target: Locator) => {
+        const box = (await target.boundingBox())!;
+        const name =
+          (await target.getAttribute('aria-label')) ?? (await target.textContent())?.trim();
+        expect(box.height, `${name} height`).toBeGreaterThanOrEqual(44);
+        expect(box.width, `${name} width`).toBeGreaterThanOrEqual(44);
+      };
+
+      // Focus ships, then open it from the breadcrumb's ⤢.
+      await row(tree, 'ships').first().tap();
+      await view.getByRole('button', { name: 'Focus ships' }).first().tap();
+      const crumbs = view.getByRole('navigation', { name: 'Focused variable path' });
+      const expand = crumbs.getByRole('button', { name: 'Open ships in modal' });
+      await expect(expand).toBeVisible();
+      await atLeast44(expand);
+      await expand.tap();
+      const dialog = page.getByRole('dialog', { name: 'ships' });
+      await expect(dialog).toBeVisible();
+      await expect(tableRows(dialog)).toHaveCount(100, { timeout: 30_000 });
+
+      // View tabs: 44px tall, and each tap switches the view.
+      for (const name of ['Table', 'Tree', 'Raw']) {
+        await atLeast44(dialog.getByRole('button', { name, exact: true }));
+      }
+      await dialog.getByRole('button', { name: 'Tree', exact: true }).tap();
+      await expect(dialog.getByRole('treegrid', { name: 'ships tree' })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Raw', exact: true }).tap();
+      await expect(dialog.locator('.variable-modal-raw-pre')).toContainText('s0000');
+      await dialog.getByRole('button', { name: 'Table', exact: true }).tap();
+      await expect(dialog.getByRole('button', { name: 'Table', exact: true })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      await expect(tableRows(dialog).first()).toContainText('s0000');
+
+      // Pager: 44px buttons and page size, and Next / Last / First by tap.
+      const pager = footer(dialog);
+      await pagerSettled(pager);
+      for (const label of ['First', 'Previous', 'Next', 'Last']) {
+        await atLeast44(pager.getByRole('button', { name: `${label} page of ships` }));
+      }
+      const size = pager.getByRole('combobox', { name: 'Modal page size' });
+      await atLeast44(size);
+      // WebKit sizes a native select itself, so on touch it is drawn plain (#1275):
+      // its own chevron still shows that it opens a menu.
+      expect(await size.evaluate(el => getComputedStyle(el).backgroundImage)).toContain('gradient');
+      await pager.getByRole('button', { name: 'Next page of ships' }).tap();
+      await expect(range(dialog)).toContainText('101–200 of 2,000');
+      await pagerSettled(pager);
+      await pager.getByRole('button', { name: 'Last page of ships' }).tap();
+      await expect(range(dialog)).toContainText('1,901–2,000 of 2,000');
+      await pagerSettled(pager);
+      await pager.getByRole('button', { name: 'First page of ships' }).tap();
+      await expect(range(dialog)).toContainText('1–100 of 2,000');
+
+      // Close dismisses it.
+      const close = dialog.getByRole('button', { name: 'Close' });
+      await atLeast44(close);
+      await close.tap();
+      await expect(dialog).toHaveCount(0);
+    });
+  });
+}
