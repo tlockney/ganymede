@@ -1,0 +1,270 @@
+// The expanded Variables viewer (#1105) driven from the Variables view on
+// cdp-kernel's Node kernel (#1202, checks moved from #399): Table, Tree and Raw
+// views, column sorting, 50/100/250 paging, Copy, Refresh, Esc and Close;
+// drilling in past the first page and coming back by the breadcrumb; and
+// opening it from Focus breadcrumbs, a pinned row and the expression drawer;
+// and cdp-kernel's rich values (a jupyter.table, HTML, a PNG) in Table and Raw.
+// The dialog's layout over the notebook is in variable-modal.spec.ts.
+import { expect, type Locator, type Page, test } from '@playwright/test';
+import { APP_URL } from './env';
+import {
+  openInspector,
+  pageSize,
+  row,
+  runInLastCell,
+  step,
+  useDataNotebook,
+} from './inspector-helpers';
+
+const NOTEBOOK = 'Viewer.ipynb';
+useDataNotebook(NOTEBOOK);
+
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+});
+
+/** Opens the viewer for a top-level variable from its row's ⤢ button. */
+async function openViewer(page: Page, view: Locator, tree: Locator, name: string) {
+  await row(tree, name).first().hover();
+  const button = view.getByRole('button', { name: `Open ${name} in modal` }).first();
+  await expect(button).toBeVisible();
+  await button.click();
+  await expect(page.getByRole('dialog', { name })).toBeVisible();
+  // The dialog takes the name of the level shown, so later steps find it by role.
+  return page.getByRole('dialog');
+}
+
+const tableRows = (dialog: Locator) => dialog.locator('.variable-modal-table tbody tr');
+const footer = (dialog: Locator) => dialog.locator('.variable-modal-footer');
+const range = (dialog: Locator) => footer(dialog).locator('.variable-pager-range');
+
+test('switches views, sorts and pages, copies, refreshes and closes', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  if (browserName === 'chromium') {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_URL });
+  }
+  // A change the kernel makes a few seconds after the viewer opens, for Refresh.
+  const { view, tree } = await openInspector(page, NOTEBOOK, 'ships');
+  await runInLastCell(page, "setTimeout(() => { ships[0].name = 'later'; }, 6000);");
+
+  const dialog = await openViewer(page, view, tree, 'ships');
+  const tableButton = dialog.getByRole('button', { name: 'Table', exact: true });
+  await expect(tableButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(tableRows(dialog)).toHaveCount(100, { timeout: 30_000 });
+  await expect(range(dialog)).toContainText('1–100 of 2,000');
+  await expect(tableRows(dialog).first()).toContainText('s0000');
+
+  // Page sizes 250, 50 and back to the default 100.
+  const size = footer(dialog).getByRole('combobox', { name: 'Modal page size' });
+  for (const n of ['250', '50', '100']) {
+    await pageSize(footer(dialog), size, n, `1–${n} of 2,000`);
+    await expect(tableRows(dialog)).toHaveCount(Number(n));
+  }
+
+  // Refresh reads the kernel again: the change made after opening shows.
+  // Not yet changed here, so a Refresh that does nothing can't pass.
+  await expect(tableRows(dialog).first()).not.toContainText('later');
+  await expect(async () => {
+    await dialog.getByRole('button', { name: 'Refresh' }).click();
+    await expect(tableRows(dialog).first()).toContainText('later', { timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
+
+  // Tree and Raw views; Copy says it copied.
+  await dialog.getByRole('button', { name: 'Tree', exact: true }).click();
+  await expect(dialog.getByRole('treegrid', { name: 'ships tree' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Raw', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  const copyRaw = dialog.getByRole('button', { name: 'Copy raw text' });
+  await copyRaw.click();
+  await expect(copyRaw).toHaveText('Copied');
+  // Playwright's WebKit can't grant clipboard reads; Chromium checks the text.
+  if (browserName === 'chromium') {
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('s0001');
+  }
+
+  // Esc closes it; Close does too.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  const again = await openViewer(page, view, tree, 'flights');
+  await again.getByRole('button', { name: 'Close' }).click();
+  await expect(again).toHaveCount(0);
+});
+
+test('sorts a Map by its columns', async ({ page }) => {
+  const { view, tree } = await openInspector(page, NOTEBOOK, 'flights');
+  const dialog = await openViewer(page, view, tree, 'flights');
+  await expect(tableRows(dialog)).toHaveCount(100, { timeout: 30_000 });
+  const keyHeader = dialog.locator('th.variable-modal-col-key');
+  const valueHeader = dialog.locator('th.variable-modal-col-value');
+  const firstKey = tableRows(dialog).first();
+
+  // flights maps f000…f299 to 299…0, so a value sort is the reverse of a key sort.
+  await keyHeader.getByRole('button').click();
+  await expect(keyHeader).toHaveAttribute('aria-sort', 'ascending');
+  await expect(firstKey).toContainText('f000');
+  await keyHeader.getByRole('button').click();
+  await expect(keyHeader).toHaveAttribute('aria-sort', 'descending');
+  await expect(firstKey).toContainText('f299');
+
+  await valueHeader.getByRole('button').click();
+  await expect(valueHeader).toHaveAttribute('aria-sort', 'ascending');
+  await expect(keyHeader).toHaveAttribute('aria-sort', 'none');
+  await expect(firstKey).toContainText('f299');
+  await valueHeader.getByRole('button').click();
+  await expect(valueHeader).toHaveAttribute('aria-sort', 'descending');
+  await expect(firstKey).toContainText('f000');
+  // A third click goes back to the natural (insertion) order.
+  await valueHeader.getByRole('button').click();
+  await expect(valueHeader).toHaveAttribute('aria-sort', 'none');
+  await expect(firstKey).toContainText('f000');
+});
+
+test('drills in past the first page and comes back to it', async ({ page }) => {
+  const { view, tree } = await openInspector(page, NOTEBOOK, 'ships');
+  const dialog = await openViewer(page, view, tree, 'ships');
+  await expect(tableRows(dialog)).toHaveCount(100, { timeout: 30_000 });
+  await dialog.getByRole('searchbox', { name: 'Filter ships' }).fill('1');
+  await expect(range(dialog)).toContainText('of 1,271');
+  const sort = dialog.getByRole('combobox', { name: 'Sort ships' });
+  await sort.selectOption('key:desc');
+  await expect(tableRows(dialog).first()).toContainText('s1999');
+
+  // To items 1,001–1,100 of the filtered, sorted list, then scroll down.
+  for (let p = 2; p <= 11; p++) {
+    await step(footer(dialog), 'Next page of ships', `${p}/13`);
+  }
+  await expect(range(dialog)).toContainText('1,001–1,100 of 1,271');
+  const firstOnPage = (await tableRows(dialog).first().textContent()) ?? '';
+  const wrap = dialog.locator('.variable-modal-table-wrap');
+  await wrap.evaluate(el => {
+    el.scrollTop = 600;
+  });
+  const scrolled = await wrap.evaluate(el => el.scrollTop);
+  expect(scrolled).toBeGreaterThan(0);
+
+  // Drill in on the row in the middle of the scrolled view (clear of the sticky
+  // header and footer, so the click isn't intercepted and doesn't scroll).
+  const middle = await wrap.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    const tr = hit?.closest('tbody tr');
+    return tr ? [...tr.parentElement!.children].indexOf(tr) : -1;
+  });
+  expect(middle).toBeGreaterThan(0);
+  const target = tableRows(dialog).nth(middle);
+  // Double-clicking a row drills in too. The row's Drill in button can be cut
+  // off by the actions column with some fonts (#1258), so the test uses the row.
+  await target.locator('.variable-modal-cell-key').dblclick();
+  const crumbs = dialog.getByRole('navigation', { name: 'Variable path' });
+  const back = crumbs.getByRole('button').first();
+  await expect(back).toHaveText('ships · 1,001–1,100');
+
+  // Back: same page, view, filter, sort and scroll position.
+  await back.click();
+  await expect(crumbs).toHaveCount(0);
+  await expect(range(dialog)).toContainText('1,001–1,100 of 1,271');
+  await expect(tableRows(dialog).first()).toHaveText(firstOnPage);
+  await expect(dialog.getByRole('button', { name: 'Table', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(dialog.getByRole('searchbox', { name: 'Filter ships' })).toHaveValue('1');
+  await expect(sort).toHaveValue('key:desc');
+  await expect.poll(() => wrap.evaluate(el => el.scrollTop)).toBe(scrolled);
+
+  // From the Tree view, the breadcrumb comes back to Tree, not the default Table.
+  const treeButton = dialog.getByRole('button', { name: 'Tree', exact: true });
+  await treeButton.click();
+  const treeView = dialog.getByRole('treegrid', { name: 'ships tree' });
+  await treeView
+    .getByRole('button', { name: /^Drill into / })
+    .first()
+    .click();
+  await expect(back).toHaveText('ships · 1,001–1,100');
+  await back.click();
+  await expect(crumbs).toHaveCount(0);
+  await expect(treeButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(treeView).toBeVisible();
+});
+
+test("shows cdp-kernel's rich values in Table and Raw", async ({ page }) => {
+  const { view, tree } = await openInspector(page, NOTEBOOK, 'crew');
+  const title = await page.title();
+
+  // A jupyter.table value's data shows in the interactive Table view. It opens
+  // in Raw for now (#1252), so the test picks Table.
+  const crew = await openViewer(page, view, tree, 'crew');
+  const tableButton = crew.getByRole('button', { name: 'Table', exact: true });
+  await expect(tableButton).toBeEnabled();
+  await tableButton.click();
+  await expect(crew.locator('.expanded-table-host')).toContainText('Europa', { timeout: 30_000 });
+  await page.keyboard.press('Escape');
+
+  // HTML shows in Raw inside a sandboxed frame that can't reach the app.
+  const note = await openViewer(page, view, tree, 'note');
+  await expect(note.locator('.variable-modal-raw-kind')).toHaveText('HTML');
+  const frame = note.locator('iframe.gn-OutputFrame');
+  await expect(frame).toHaveAttribute('sandbox', /allow-scripts/);
+  await expect(frame).not.toHaveAttribute('sandbox', /allow-same-origin/);
+  await expect(frame.contentFrame().locator('#bold')).toHaveText('bold');
+  expect(await page.title()).toBe(title);
+  await page.keyboard.press('Escape');
+
+  // A PNG shows in Raw as a base64 image.
+  const dot = await openViewer(page, view, tree, 'dot');
+  await expect(dot.locator('.variable-modal-raw-kind')).toHaveText('Image');
+  const img = dot.getByRole('img', { name: 'dot' });
+  await expect(img).toHaveAttribute('src', /^data:image\/png;base64,iVBOR/);
+  await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+});
+
+test('opens from Focus breadcrumbs, a pinned row and the expression drawer', async ({ page }) => {
+  const { view, tree } = await openInspector(page, NOTEBOOK, 'flights');
+
+  // Focus breadcrumbs.
+  await row(tree, 'flights').first().hover();
+  await view.getByRole('button', { name: 'Focus flights' }).first().click();
+  const crumbs = view.getByRole('navigation', { name: 'Focused variable path' });
+  await crumbs.getByRole('button', { name: 'Open flights in modal' }).click();
+  const flights = page.getByRole('dialog', { name: 'flights' });
+  await expect(flights).toBeVisible();
+  await expect(flights.locator('.variable-badge').first()).toContainText('300');
+  await page.keyboard.press('Escape');
+  await crumbs.getByRole('button', { name: 'Globals' }).click();
+
+  // The expression drawer's header.
+  const expr = 'ships.slice(0, 3)';
+  const input = view.getByRole('textbox', { name: 'Read-only expression' });
+  await input.fill(expr);
+  await input.press('Enter');
+  const evalSection = view.getByRole('region', { name: 'Read-only expression inspector' });
+  await expect(evalSection.getByRole('treegrid', { name: 'Expression result' })).toBeVisible({
+    timeout: 30_000,
+  });
+  await evalSection
+    .getByRole('button', { name: `Open ${expr} in modal` })
+    .first()
+    .click();
+  const fromDrawer = page.getByRole('dialog', { name: expr });
+  await expect(fromDrawer).toBeVisible();
+  await expect(tableRows(fromDrawer)).toHaveCount(3, { timeout: 30_000 });
+  await page.keyboard.press('Escape');
+
+  // A pinned row.
+  await evalSection.getByRole('button', { name: `Pin ${expr}` }).click();
+  const pinned = view.getByRole('region', { name: 'Pinned expressions' });
+  await row(pinned, expr).first().hover();
+  await pinned
+    .getByRole('button', { name: `Open ${expr} in modal` })
+    .first()
+    .click();
+  const fromPin = page.getByRole('dialog', { name: expr });
+  await expect(fromPin).toBeVisible();
+  await expect(tableRows(fromPin)).toHaveCount(3, { timeout: 30_000 });
+});
