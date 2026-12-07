@@ -618,11 +618,14 @@ you read, therefore costs at most one login per 10 seconds, however many
 requests go to it. If the machine refuses the password, the page
 gets a 502 saying `machine {id} refused the password` (and a machine with no
 password login at its `login` page says so), and the server does not try
-again for 10 seconds, so a wrong password is not sent over and over; the
-app replaces the machine (`ganymede_server_add_machine_password` with the
-same `id`) when the person gives a new one. A request that is
-waiting for a login ends with a 502 when its machine is removed or
-replaced, as any other.
+again for 10 seconds, so a wrong password is not sent over and over. That
+502 is for a first login: when the login that would replace a session the
+machine turned down is refused, the request gets the machine's own answer
+(its 403, say) and a websocket gets the 502 at the handshake; later requests
+get the 502 until the 10 seconds pass. The app replaces the machine
+(`ganymede_server_add_machine_password` with the same `id`) when the person
+gives a new one. A request that is waiting for a login ends with a 502 when
+its machine is removed or replaced, as any other.
 
 A machine under a base URL, such as `http://host:8888/user/alice/`, works
 with the URL given in full. A JupyterHub single-user server is mounted that
