@@ -89,8 +89,8 @@ covers that notebook and that caller only. With an
 [x-callback-url](https://x-callback-url.com) reply, the named results go
 back to the caller as JSON, so a Shortcut can run the notebook and use
 `weekday_drop` in its next action. The app guide has the
-[links](ganymede-ui/apps.md#links) and the
-[Shortcuts actions](ganymede-ui/apps.md#shortcuts).
+[links](ganymede-ui/apps-mac-automation.md#links) and the
+[Shortcuts actions](ganymede-ui/apps-mac-automation.md#shortcuts).
 
 ## From another notebook
 

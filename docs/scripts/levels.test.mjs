@@ -2,12 +2,13 @@
 // pages shows once, whether levels.ts places it or not.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groups, levelOf, uiUnplaced } from "../.vitepress/levels.ts";
+import { flatten, groups, levelOf, uiUnplaced } from "../.vitepress/levels.ts";
 
-const links = (has) => groups(has).flatMap((g) => g.items.map((p) => p.link));
+const links = (has) => groups(has).flatMap((g) => flatten(g.items).map((p) => p.link));
+const appsPages = ["apps-mac", "apps-mac-automation", "apps-ipad-iphone", "apps-machines", "apps-code", "apps-journal", "apps-duckdb", "apps-publish"];
 
 test("each copied ganymede-ui page shows once", () => {
-  const pages = ["apps", "architecture", "deploying", "device", "python", "releasing", "shortcuts", "new-page"];
+  const pages = ["apps", ...appsPages, "architecture", "deploying", "device", "python", "releasing", "shortcuts", "new-page"];
   const placed = links((name) => pages.includes(name)).filter((l) => l.startsWith("/ganymede-ui/"));
   const extra = uiUnplaced(pages).map((name) => `/ganymede-ui/${name}`);
   const all = [...placed, ...extra].sort();
@@ -18,6 +19,26 @@ test("each copied ganymede-ui page shows once", () => {
 test("the Python page follows the apps page in Use the apps", () => {
   const items = groups().find((g) => g.text === "Use the apps").items.map((p) => p.link);
   assert.equal(items[items.indexOf("/ganymede-ui/apps") + 1], "/ganymede-ui/python");
+});
+
+test("the apps guide's pages nest under its overview, closed", () => {
+  const apps = groups().find((g) => g.text === "Use the apps").items.find((p) => p.link === "/ganymede-ui/apps");
+  assert.deepEqual(
+    apps.items.map((p) => p.link),
+    appsPages.map((name) => `/ganymede-ui/${name}`),
+  );
+  assert.equal(apps.collapsed, true);
+});
+
+test("before the split, the apps overview has nothing nested", () => {
+  const apps = groups((name) => name === "apps").find((g) => g.text === "Use the apps").items.find((p) => p.link === "/ganymede-ui/apps");
+  assert.equal(apps.items, undefined);
+  assert.deepEqual(uiUnplaced(["apps"]), []);
+});
+
+test("without the apps overview, its pages are listed flat", () => {
+  const items = groups((name) => name !== "apps").find((g) => g.text === "Use the apps").items.map((p) => p.link);
+  for (const name of appsPages) assert.ok(items.includes(`/ganymede-ui/${name}`), name);
 });
 
 test("pages the copy lacks are left out", () => {

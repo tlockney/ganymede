@@ -193,7 +193,7 @@ optional **Start folder** relative to the server's root so its Files tab
 opens straight there on Mac, iPad and iPhone (while still letting you step
 up to `/`). The sidebar's place switcher (Places on the iPhone) opens it.
 The server's side is [`/machines/{id}/`](embedding.md#connected-machines);
-the [apps guide](https://github.com/tlockney/ganymede-ui/blob/main/docs/apps.md#connected-machines)
+the apps guide's [Connected machines](ganymede-ui/apps-machines.md) page
 has the details. It needs the apps 0.14.0 or later, and the other
 computer's Ganymede 0.14.0 or later for its journals.
 
@@ -225,9 +225,9 @@ the connect sheet.
   Restart Kernel, Restart & Run All), Interrupt, Trust Notebook and
   Notebook Access when they apply, Share (download, export, publish) and a
   ⋯ menu. The Mac, iPad and iPhone apps have their own native toolbars and
-  sidebars: ganymede-ui's
-  [apps guide](https://github.com/tlockney/ganymede-ui/blob/main/docs/apps.md)
-  lists them.
+  sidebars: ganymede-ui's apps guide lists them for
+  [the Mac](ganymede-ui/apps-mac.md#toolbar-and-menus) and for
+  [the iPad and iPhone](ganymede-ui/apps-ipad-iphone.md).
 
 - **Shortcuts.** JupyterLab's defaults. Press H in command mode, or Help ›
   Keyboard Shortcuts on the Mac, for the list; bindings can be changed

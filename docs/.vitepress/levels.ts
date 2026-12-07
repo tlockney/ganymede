@@ -16,6 +16,15 @@ export interface Page {
   text: string;
   link: string;
   target?: string;
+  // Pages nested under this one, shown as a list that opens under it
+  // (VitePress nested sidebar items), and whether that list starts closed.
+  items?: Page[];
+  collapsed?: boolean;
+}
+
+// Every page in `items`, each followed by the pages nested under it.
+export function flatten(items: Page[]): Page[] {
+  return items.flatMap((p) => [p, ...flatten(p.items ?? [])]);
 }
 
 export interface Group {
@@ -32,6 +41,14 @@ export interface Group {
 // and groups() doesn't place, so a new page in ganymede-ui still shows.
 const uiPlaced: Record<string, string> = {
   apps: "The Mac, iPad and iPhone apps",
+  "apps-mac": "The Mac app",
+  "apps-mac-automation": "Mac automation and the server",
+  "apps-ipad-iphone": "iPad and iPhone",
+  "apps-machines": "Connected machines",
+  "apps-code": "Writing code",
+  "apps-journal": "Journal view",
+  "apps-duckdb": "DuckDB console",
+  "apps-publish": "Publish, run and export",
   python: "Python in the apps (Pyodide)",
   shortcuts: "Keyboard shortcuts",
   device: "Device API",
@@ -45,10 +62,22 @@ function ui(name: string, has: (name: string) => boolean): Page[] {
   return has(name) ? [{ text: uiPlaced[name], link: `/ganymede-ui/${name}` }] : [];
 }
 
+// The apps guide: its overview page (apps.md), with the pages it was split
+// into (ganymede-ui#1270) nested under it, closed until one is open.
+// Before that split reached the copy, apps.md has no pages under it;
+// without apps.md, the pages are listed flat so none goes missing.
+const appsPages = ["apps-mac", "apps-mac-automation", "apps-ipad-iphone", "apps-machines", "apps-code", "apps-journal", "apps-duckdb", "apps-publish"];
+
+function appsGuide(has: (name: string) => boolean): Page[] {
+  const items = appsPages.flatMap((name) => ui(name, has));
+  if (!has("apps")) return items;
+  return ui("apps", has).map((page) => (items.length ? { ...page, items, collapsed: true } : page));
+}
+
 // The names of ganymede-ui's copied pages (`pages`, such as "apps") that
 // groups() doesn't place, read from what groups() emits.
 export function uiUnplaced(pages: string[]): string[] {
-  const placed = new Set(groups().flatMap((g) => g.items.map((p) => p.link)));
+  const placed = new Set(groups().flatMap((g) => flatten(g.items).map((p) => p.link)));
   return pages.filter((name) => !placed.has(`/ganymede-ui/${name}`));
 }
 
@@ -75,7 +104,7 @@ export function groups(has: (name: string) => boolean = () => true, examples: Pa
       level: "guide",
       items: [
         { text: "Ganymede's app", link: "/app" },
-        ...ui("apps", has),
+        ...appsGuide(has),
         ...ui("python", has),
         ...ui("shortcuts", has),
         ...ui("device", has),
@@ -192,5 +221,5 @@ export function levelOf(relativePath: string): Level | undefined {
   // The example pages aren't in groups() here (config.mts adds them).
   if (relativePath.startsWith("examples/")) return "guide";
   const link = "/" + relativePath.replace(/(^|\/)(README|index)\.md$/, "$1").replace(/\.md$/, "");
-  return groups().find((g) => g.items.some((p) => p.link === link))?.level;
+  return groups().find((g) => flatten(g.items).some((p) => p.link === link))?.level;
 }
