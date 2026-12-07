@@ -1856,3 +1856,504 @@ async fn the_terminals_websocket() {
         .unwrap();
     assert_eq!(list, json!([]));
 }
+
+// ----- a stand-in for jupyter_server's password login (#1094) ------------------------
+
+/// `jupyter_server` 2.x as far as the login goes: `GET login` sets `_xsrf`;
+/// `POST login` takes the password and that token in the form and, if both
+/// are right, answers 302 and sets a session cookie. The API wants that
+/// cookie and an `X-XSRFToken` equal to the `_xsrf` cookie.
+#[derive(Default)]
+struct Jl {
+    password: String,
+    /// `_xsrf` values handed out.
+    xsrfs: std::collections::HashSet<String>,
+    /// Session ids that are valid now.
+    sessions: std::collections::HashSet<String>,
+    issued: u32,
+    gets: u32,
+    posts: u32,
+    /// Requests to the API (not the login), in order.
+    api: Vec<Seen>,
+    /// `GET login` never answers.
+    hang_login: bool,
+    login_delay: Duration,
+    /// The API answers as if no session were valid.
+    deny: bool,
+}
+
+type JlState = Arc<Mutex<Jl>>;
+
+const JL_COOKIE: &str = "jupyterlike-session";
+
+/// The value of cookie `name` in a `Cookie` header.
+fn cookie_value(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+    let line = headers.get("cookie")?.to_str().ok()?;
+    line.split("; ")
+        .find_map(|c| c.strip_prefix(&format!("{name}=")))
+        .map(String::from)
+}
+
+async fn jl_login_page(State(jl): State<JlState>) -> Response {
+    let (hang, delay) = {
+        let mut s = jl.lock().unwrap();
+        s.gets += 1;
+        (s.hang_login, s.login_delay)
+    };
+    if hang {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
+    tokio::time::sleep(delay).await;
+    let xsrf = {
+        let mut s = jl.lock().unwrap();
+        s.issued += 1;
+        let x = format!("xsrf-{}", s.issued);
+        s.xsrfs.insert(x.clone());
+        x
+    };
+    (
+        [("set-cookie", format!("_xsrf={xsrf}; Path=/; HttpOnly"))],
+        axum::response::Html("<form>login</form>"),
+    )
+        .into_response()
+}
+
+async fn jl_login(State(jl): State<JlState>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = axum::body::to_bytes(body, 1 << 16).await.unwrap();
+    let form: std::collections::HashMap<String, String> =
+        reqwest::Url::parse(&format!("http://x/?{}", String::from_utf8_lossy(&body)))
+            .unwrap()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+    let mut s = jl.lock().unwrap();
+    s.posts += 1;
+    let form_ok = parts
+        .headers
+        .get("content-type")
+        .is_some_and(|v| v == "application/x-www-form-urlencoded");
+    let cookie = cookie_value(&parts.headers, "_xsrf");
+    let right = form_ok
+        && cookie.as_ref().is_some_and(|c| s.xsrfs.contains(c))
+        && form.get("_xsrf") == cookie.as_ref()
+        && form.get("password") == Some(&s.password);
+    if !right {
+        // The form again, as jupyter_server answers a wrong password.
+        return axum::response::Html("<form>login: invalid password</form>").into_response();
+    }
+    s.issued += 1;
+    let id = format!("session-{}", s.issued);
+    s.sessions.insert(id.clone());
+    (
+        axum::http::StatusCode::FOUND,
+        [
+            ("location", "/".to_string()),
+            ("set-cookie", format!("{JL_COOKIE}={id}; Path=/; HttpOnly")),
+        ],
+    )
+        .into_response()
+}
+
+/// Whether `headers` carry a valid session and the matching XSRF token.
+fn jl_authed(jl: &JlState, headers: &axum::http::HeaderMap) -> bool {
+    let s = jl.lock().unwrap();
+    if s.deny {
+        return false;
+    }
+    let session = cookie_value(headers, JL_COOKIE).is_some_and(|c| s.sessions.contains(&c));
+    let xsrf = cookie_value(headers, "_xsrf");
+    session
+        && xsrf.is_some()
+        && headers.get("x-xsrftoken").and_then(|v| v.to_str().ok()) == xsrf.as_deref()
+}
+
+fn jl_record(jl: &JlState, method: &str, uri: &axum::http::Uri, headers: &axum::http::HeaderMap) {
+    jl.lock().unwrap().api.push(Seen {
+        method: method.into(),
+        uri: uri.to_string(),
+        headers: headers.clone(),
+        body: Vec::new(),
+    });
+}
+
+async fn jl_api(State(jl): State<JlState>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    jl_record(&jl, parts.method.as_str(), &parts.uri, &parts.headers);
+    let path = parts.uri.path();
+    if path == "/api/contents/moved" {
+        return (
+            axum::http::StatusCode::FOUND,
+            [("location", "/api/contents/elsewhere")],
+        )
+            .into_response();
+    }
+    if !jl_authed(&jl, &parts.headers) {
+        return match path {
+            "/api/sessions" => (
+                axum::http::StatusCode::FOUND,
+                [("location", "/login?next=%2Fapi%2Fsessions")],
+            )
+                .into_response(),
+            "/api/kernelspecs" => axum::http::StatusCode::UNAUTHORIZED.into_response(),
+            _ => axum::http::StatusCode::FORBIDDEN.into_response(),
+        };
+    }
+    (
+        [("set-cookie", "jupyterlike-api=1; Path=/")],
+        axum::Json(json!({"ok": true})),
+    )
+        .into_response()
+}
+
+async fn jl_channels(
+    State(jl): State<JlState>,
+    ws: axum::extract::ws::WebSocketUpgrade,
+    parts: axum::http::request::Parts,
+) -> Response {
+    jl_record(&jl, "GET", &parts.uri, &parts.headers);
+    if !jl_authed(&jl, &parts.headers) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    ws.on_upgrade(|mut socket| async move {
+        while let Some(Ok(msg)) = socket.recv().await {
+            if socket.send(msg).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// Its `host:port` and state.
+async fn jupyterlike(password: &str) -> (String, JlState) {
+    let jl: JlState = Arc::new(Mutex::new(Jl {
+        password: password.into(),
+        ..Default::default()
+    }));
+    let app = axum::Router::new()
+        .route("/login", axum::routing::get(jl_login_page).post(jl_login))
+        .route("/api/kernels/k/channels", axum::routing::get(jl_channels))
+        .fallback(jl_api)
+        .with_state(jl.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (addr, jl)
+}
+
+fn jl_counts(jl: &JlState) -> (u32, u32) {
+    let s = jl.lock().unwrap();
+    (s.gets, s.posts)
+}
+
+/// A local server with `m` mounted from the stand-in by `password`.
+async fn local_with_password(
+    addr: &str,
+    password: &str,
+    adjust: impl FnOnce(Machines) -> Machines,
+) -> Server {
+    let local = start_with(|_| {}, adjust(Machines::new())).await;
+    local
+        .machines
+        .add_with_password("m", &format!("http://{addr}/"), password)
+        .unwrap();
+    local
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_request_logs_in_and_the_session_is_sent_not_the_pages() {
+    let (addr, jl) = jupyterlike("pw s&=3").await;
+    let local = local_with_password(&addr, "pw s&=3", |m| m).await;
+    // Adding made no request.
+    assert_eq!(jl_counts(&jl), (0, 0));
+    let cookie = login_cookie(&local).await;
+    let send = || {
+        client()
+            .get(format!(
+                "http://{}/machines/m/api/contents/a.txt?x=1",
+                local.addr
+            ))
+            .header("Cookie", format!("{cookie}; _xsrf=page-xsrf"))
+            .header("X-XSRFToken", "page-xsrf")
+            .header("Authorization", format!("token {LOCAL_TOKEN}"))
+            .send()
+    };
+    let resp = send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    // Nothing the machine set on the login or the API reaches the page.
+    assert!(
+        resp.headers().get("set-cookie").is_none(),
+        "{:?}",
+        resp.headers()
+    );
+    let text = format!("{:?}", resp.headers());
+    assert!(
+        !text.contains("session-") && !text.contains("xsrf-"),
+        "{text}"
+    );
+    assert_eq!(resp.json::<Value>().await.unwrap(), json!({"ok": true}));
+    assert_eq!(jl_counts(&jl), (1, 1));
+
+    let api = jl.lock().unwrap().api.clone();
+    let [one] = &api[..] else { panic!("{api:?}") };
+    let h = &one.headers;
+    // The machine's session and token, never the page's cookie, token or
+    // Authorization, and no Authorization of the mount's own.
+    assert_eq!(h["cookie"], "_xsrf=xsrf-1; jupyterlike-session=session-2");
+    assert_eq!(h["x-xsrftoken"], "xsrf-1");
+    assert!(h.get("authorization").is_none(), "{h:?}");
+    assert_eq!(h["ganymede-client"], "ganymede-mount");
+    assert_eq!(one.uri, "/api/contents/a.txt?x=1");
+    let seen = format!("{h:?}");
+    assert!(
+        !seen.contains("page-xsrf") && !seen.contains(LOCAL_TOKEN) && !seen.contains("username-"),
+        "{seen}"
+    );
+
+    // A second request reuses the session.
+    assert_eq!(send().await.unwrap().status(), 200);
+    assert_eq!(jl_counts(&jl), (1, 1));
+}
+
+/// The stand-in forgets every session, as a restart or an expiry does.
+fn jl_expire(jl: &JlState) {
+    jl.lock().unwrap().sessions.clear();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_session_logs_in_again_once_and_the_request_is_sent_again() {
+    // 403, 401 and a redirect to `login` all say the session is over.
+    for path in ["/api/status", "/api/kernelspecs", "/api/sessions"] {
+        let (addr, jl) = jupyterlike("pw").await;
+        let local = local_with_password(&addr, "pw", |m| m).await;
+        let url = format!("/machines/m{path}");
+        assert_eq!(get(&local, &url).send().await.unwrap().status(), 200);
+        assert_eq!(jl_counts(&jl), (1, 1));
+        jl_expire(&jl);
+        let resp = get(&local, &url).send().await.unwrap();
+        assert_eq!(resp.status(), 200, "{path}");
+        // One more login, and the request went out three times in all:
+        // with the session, without it, with the new one.
+        assert_eq!(jl_counts(&jl), (2, 2), "{path}");
+        let api = jl.lock().unwrap().api.clone();
+        assert_eq!(api.len(), 3, "{path}");
+        assert_eq!(
+            api[2].headers["cookie"],
+            "_xsrf=xsrf-3; jupyterlike-session=session-4"
+        );
+        assert_ne!(api[0].headers["cookie"], api[2].headers["cookie"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_that_is_not_to_login_does_not_log_in_again() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    assert_eq!(
+        get(&local, "/machines/m/api/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let resp = get(&local, "/machines/m/api/contents/moved")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 302);
+    assert_eq!(
+        resp.headers()["location"],
+        "/machines/m/api/contents/elsewhere"
+    );
+    assert_eq!(jl_counts(&jl), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_never_worked_is_not_repeated_on_a_403() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    // The machine logs in but says 403 to every session: one it has never
+    // accepted, which another login can't mend.
+    jl.lock().unwrap().deny = true;
+    let resp = get(&local, "/machines/m/api/status").send().await.unwrap();
+    assert_eq!(resp.status(), 403);
+    assert_eq!(jl_counts(&jl), (1, 1));
+    assert_eq!(jl.lock().unwrap().api.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_password_is_refused_and_not_tried_again_for_a_while() {
+    let (addr, jl) = jupyterlike("right").await;
+    let local = local_with_password(&addr, "wrong", |m| m).await;
+    let resp = get(&local, "/machines/m/api/status").send().await.unwrap();
+    assert_eq!(resp.status(), 502);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["message"], "machine m refused the password");
+    assert_eq!(jl_counts(&jl), (1, 1));
+    // The machine saw no API request, and the password is not in the answer.
+    assert!(jl.lock().unwrap().api.is_empty());
+    // Again within the delay: the same answer, nothing sent to the machine.
+    for _ in 0..3 {
+        let resp = get(&local, "/machines/m/api/status").send().await.unwrap();
+        assert_eq!(resp.status(), 502);
+        assert!(!resp.text().await.unwrap().contains("wrong"));
+    }
+    assert_eq!(jl_counts(&jl), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_login_is_tried_again_after_the_delay_and_can_succeed() {
+    let (addr, jl) = jupyterlike("right").await;
+    let local = local_with_password(&addr, "wrong", |m| {
+        m.with_login_retry_delay(Duration::from_millis(300))
+    })
+    .await;
+    assert_eq!(
+        get(&local, "/machines/m/api/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        502
+    );
+    assert_eq!(
+        get(&local, "/machines/m/api/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        502
+    );
+    assert_eq!(jl_counts(&jl), (1, 1));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The machine now takes that password; a refusal that has outlived the
+    // delay is tried again.
+    jl.lock().unwrap().password = "wrong".into();
+    assert_eq!(
+        get(&local, "/machines/m/api/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(jl_counts(&jl), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_second_login_gives_the_page_the_machines_own_answer() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    assert_eq!(
+        get(&local, "/machines/m/api/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    // The session ends and the password changes.
+    jl_expire(&jl);
+    jl.lock().unwrap().password = "changed".into();
+    let resp = get(&local, "/machines/m/api/status").send().await.unwrap();
+    assert_eq!(resp.status(), 403);
+    assert_eq!(jl_counts(&jl), (2, 2));
+    // Not again within the delay, and the answer is the machine's still.
+    let resp = get(&local, "/machines/m/api/status").send().await.unwrap();
+    assert_eq!(resp.status(), 502);
+    assert_eq!(jl_counts(&jl), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_that_arrive_together_share_one_login() {
+    let (addr, jl) = jupyterlike("pw").await;
+    jl.lock().unwrap().login_delay = Duration::from_millis(300);
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    let all: Vec<_> = (0..8)
+        .map(|i| tokio::spawn(get(&local, &format!("/machines/m/api/contents/f{i}")).send()))
+        .collect();
+    for r in all {
+        assert_eq!(r.await.unwrap().unwrap().status(), 200);
+    }
+    assert_eq!(jl_counts(&jl), (1, 1));
+    assert_eq!(jl.lock().unwrap().api.len(), 8);
+
+    // An ended session met by several at once is replaced once.
+    jl_expire(&jl);
+    let all: Vec<_> = (0..8)
+        .map(|i| tokio::spawn(get(&local, &format!("/machines/m/api/contents/g{i}")).send()))
+        .collect();
+    for r in all {
+        assert_eq!(r.await.unwrap().unwrap().status(), 200);
+    }
+    assert_eq!(jl_counts(&jl), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacing_a_machine_ends_a_request_that_is_logging_in() {
+    let (addr, jl) = jupyterlike("pw").await;
+    jl.lock().unwrap().hang_login = true;
+    let local = local_with_password(&addr, "pw", |_| {
+        Machines::with_response_timeout(Duration::from_secs(3600))
+    })
+    .await;
+    let request = tokio::spawn(get(&local, "/machines/m/api/status").send());
+    for _ in 0..500 {
+        if jl_counts(&jl).0 == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(jl_counts(&jl).0, 1, "the login never started");
+    assert!(!request.is_finished());
+    local
+        .machines
+        .add("m", &format!("http://{addr}/"), None)
+        .unwrap();
+    let resp = tokio::time::timeout(Duration::from_secs(10), request)
+        .await
+        .expect("the request outlived the machine's replacement")
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.status(), 502);
+    let body: Value = resp.json().await.unwrap();
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("machine m was removed"),
+        "{body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_logs_in_and_again_when_its_session_ended() {
+    let (addr, jl) = jupyterlike("pw").await;
+    let local = local_with_password(&addr, "pw", |m| m).await;
+    let path = "/machines/m/api/kernels/k/channels";
+    let (mut ws, _) = ws_to(&local, path, None).await;
+    ws.send(WsMsg::Text("hello".into())).await.unwrap();
+    let Some(Ok(WsMsg::Text(t))) = ws.next().await else {
+        panic!("no echo")
+    };
+    assert_eq!(t.as_str(), "hello");
+    assert_eq!(jl_counts(&jl), (1, 1));
+    {
+        let api = jl.lock().unwrap().api.clone();
+        let h = &api[0].headers;
+        assert_eq!(h["cookie"], "_xsrf=xsrf-1; jupyterlike-session=session-2");
+        assert_eq!(h["x-xsrftoken"], "xsrf-1");
+        assert!(h.get("authorization").is_none());
+        assert!(h.get("origin").is_none());
+    }
+    drop(ws);
+    jl_expire(&jl);
+    let (mut ws, _) = ws_to(&local, path, None).await;
+    ws.send(WsMsg::Text("again".into())).await.unwrap();
+    let Some(Ok(WsMsg::Text(t))) = ws.next().await else {
+        panic!("no echo")
+    };
+    assert_eq!(t.as_str(), "again");
+    assert_eq!(jl_counts(&jl), (2, 2));
+}

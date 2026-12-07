@@ -370,6 +370,22 @@ app's own pages:
   `nbconvert/html/...` and for `files/...` when the machine's own policy
   was that published-page sandbox — never anything wider).
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+A machine mounted with a password
+([Embedding](embedding.md#machines-with-a-password)) is held the same
+way. The password and the session the machine gave in return (its cookies
+and `_xsrf` token) live in the memory of the server process, nothing more:
+they are not written to disk or logged, and nothing prints them. They are
+never given to the page, whose own cookie, token and `X-XSRFToken` are
+removed before forwarding. The app keeps the password, in its Keychain,
+and passes it each time it adds the machine; the server forgets both when
+the machine is removed or replaced, or the process ends. A refused
+password is not tried again for 10 seconds, so a wrong one does not hammer
+the machine.
+
 The machine's token is held by the server and is never given to the page.
 A page the machine serves can run only in the sandbox; it can't act as the
 app's UI. A machine you mount is trusted with what the mount sends it: the

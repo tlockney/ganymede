@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use ganymede_ffi::{
     ganymede_kernel_deliver, ganymede_kernel_ended, ganymede_kernel_register,
-    ganymede_server_add_machine, ganymede_server_add_mount, ganymede_server_machines,
-    ganymede_server_mounts, ganymede_server_remove_machine, ganymede_server_remove_mount,
-    ganymede_server_set_write_callbacks, ganymede_server_set_write_observer, ganymede_server_start,
-    ganymede_server_stop, ganymede_server_url, ganymede_string_free, GanymedeKernelCallbacks,
-    GanymedeServer, GanymedeWriteCallbacks,
+    ganymede_server_add_machine, ganymede_server_add_machine_password, ganymede_server_add_mount,
+    ganymede_server_machines, ganymede_server_mounts, ganymede_server_remove_machine,
+    ganymede_server_remove_mount, ganymede_server_set_write_callbacks,
+    ganymede_server_set_write_observer, ganymede_server_start, ganymede_server_stop,
+    ganymede_server_url, ganymede_string_free, GanymedeKernelCallbacks, GanymedeServer,
+    GanymedeWriteCallbacks,
 };
 
 /// `GET path` with the token as a header; the status line and body.
@@ -567,6 +568,165 @@ fn mounts_and_unmounts_a_machine() {
 
     unsafe { ganymede_server_stop(local) };
     unsafe { ganymede_server_stop(mini) };
+}
+
+/// A machine that logs in by password like `jupyter_server` (a `_xsrf`
+/// cookie from `GET /login`, a session cookie and a 302 from `POST /login`
+/// with the right form), on a thread of its own. Answers `/api/status`
+/// 200 to the session cookie and a matching `X-XSRFToken`, else 403.
+/// Returns its address and the request lines it saw.
+fn password_machine(password: &'static str) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { return };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let (head, body) = loop {
+                let n = s.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let want = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")
+                                .map(|v| v.parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= want || n == 0 {
+                        break (head.to_string(), body.to_string());
+                    }
+                }
+                if n == 0 {
+                    return;
+                }
+            };
+            let line = head.lines().next().unwrap().to_string();
+            seen.lock().unwrap().push(line.clone());
+            let header = |name: &str| {
+                head.lines().find_map(|l| {
+                    let (k, v) = l.split_once(": ")?;
+                    k.eq_ignore_ascii_case(name).then(|| v.to_string())
+                })
+            };
+            let reply = match line.as_str() {
+                "GET /login HTTP/1.1" => "HTTP/1.1 200 OK\r\nSet-Cookie: _xsrf=x1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                "POST /login HTTP/1.1" => {
+                    let right = body == format!("password={}&_xsrf=x1", password.replace('&', "%26").replace(' ', "+"))
+                        && header("cookie").as_deref() == Some("_xsrf=x1");
+                    if right {
+                        "HTTP/1.1 302 Found\r\nLocation: /\r\nSet-Cookie: sess=s1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                }
+                _ => {
+                    let ok = header("cookie").as_deref() == Some("_xsrf=x1; sess=s1")
+                        && header("x-xsrftoken").as_deref() == Some("x1");
+                    let (status, body) = if ok { ("200 OK", "{}") } else { ("403 Forbidden", "") };
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                }
+            };
+            let _ = s.write_all(reply.as_bytes());
+        }
+    });
+    (addr, log)
+}
+
+#[test]
+fn mounts_a_machine_by_password() {
+    let root = tempfile::tempdir().unwrap();
+    let (local, local_url) = start_server(root.path(), "local");
+    let c = |s: &str| CString::new(s).unwrap();
+    let mut err: *mut c_char = std::ptr::null_mut();
+    let (addr, log) = password_machine("p&w 1");
+    let url = c(&format!("http://{addr}/"));
+
+    // Adding makes no request; an empty password and NULLs are refused with
+    // a message, and nothing is mounted by them.
+    let added = unsafe {
+        ganymede_server_add_machine_password(
+            local,
+            c("pw").as_ptr(),
+            url.as_ptr(),
+            c("p&w 1").as_ptr(),
+            &mut err,
+        )
+    };
+    assert_eq!(added, 0);
+    assert!(log.lock().unwrap().is_empty());
+    let refused = |id: *const c_char, url: *const c_char, password: *const c_char| {
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let added =
+            unsafe { ganymede_server_add_machine_password(local, id, url, password, &mut err) };
+        assert_ne!(added, 0);
+        let msg = unsafe { CStr::from_ptr(err) }.to_str().unwrap().to_string();
+        unsafe { ganymede_string_free(err) };
+        msg
+    };
+    let (empty, other) = (c(""), c("other"));
+    assert!(refused(other.as_ptr(), url.as_ptr(), empty.as_ptr()).contains("password"));
+    assert!(!refused(std::ptr::null(), url.as_ptr(), other.as_ptr()).is_empty());
+    assert!(!refused(other.as_ptr(), std::ptr::null(), other.as_ptr()).is_empty());
+    assert!(!refused(other.as_ptr(), url.as_ptr(), std::ptr::null()).is_empty());
+    assert!(!refused(c("a/b").as_ptr(), url.as_ptr(), other.as_ptr()).is_empty());
+    // A NULL `error_out` is not a crash.
+    let added = unsafe {
+        ganymede_server_add_machine_password(
+            local,
+            other.as_ptr(),
+            url.as_ptr(),
+            empty.as_ptr(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(added, 0);
+    assert_eq!(machines(local), ["pw"]);
+
+    // The first request logs in, and the page gets the machine's answer.
+    let reply = get(&local_url, "/machines/pw/api/status");
+    assert_eq!(code(&reply), "200", "{reply}");
+    // The local server's own login cookie may be there; the machine's are not.
+    assert!(
+        !reply.contains("sess=") && !reply.contains("_xsrf"),
+        "{reply}"
+    );
+    let lines = log.lock().unwrap().clone();
+    assert_eq!(
+        lines,
+        [
+            "GET /login HTTP/1.1",
+            "POST /login HTTP/1.1",
+            "GET /api/status HTTP/1.1"
+        ]
+    );
+
+    // A wrong password is a 502 that says so and does not repeat the
+    // password.
+    let wrong = c("wrong");
+    let added = unsafe {
+        ganymede_server_add_machine_password(
+            local,
+            c("bad").as_ptr(),
+            url.as_ptr(),
+            wrong.as_ptr(),
+            &mut err,
+        )
+    };
+    assert_eq!(added, 0);
+    let reply = get(&local_url, "/machines/bad/api/status");
+    assert_eq!(code(&reply), "502", "{reply}");
+    assert!(
+        reply.contains("machine bad refused the password"),
+        "{reply}"
+    );
+    assert!(!reply.contains("wrong"), "{reply}");
+    unsafe { ganymede_server_stop(local) };
 }
 
 /// What the write callback was given.
