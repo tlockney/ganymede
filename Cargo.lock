@@ -1328,6 +1328,7 @@ dependencies = [
  "libc",
  "mime_guess",
  "notify",
+ "percent-encoding",
  "resvg",
  "rmcp",
  "security-framework",

@@ -44,6 +44,13 @@ Edit.
    `kernelspecs_list` to see what is installed. If the user names a
    kernel for a folder as a standing preference, offer to save it as
    `kernel = "<name>"` in that folder's `.ganymede.toml`.
+   When `notebook_open`'s reply has an `Open in the Ganymede app:`
+   line, give the person that link once, as it is (a bare URL, so the
+   terminal can open it), right after you create or open the journal,
+   so they can watch it fill in as you work. Don't repeat it on later
+   opens unless they ask. The link opens the notebook in the Ganymede
+   app on the Mac where the server runs, so it only helps a person at
+   that Mac. If the reply has no such line, don't make one up.
 3. Under the title, add a Markdown cell: the goal in a sentence or two,
    the date, who is working, and the kernel.
 4. Later tools may leave out `path`: they use the notebook last opened.
@@ -119,9 +126,10 @@ Edit.
 ## Working with a person
 
 12. A person may watch the notebook in ganymede-ui or JupyterLab and
-    add or change cells. Cells without `metadata.ganymede.agent` were
-    written by a person: read them as input, and say in the next note
-    how you used them. A changed cell's `"by"` says who changed it. A
+    add or change cells, perhaps through the link from step 2. Cells
+    without `metadata.ganymede.agent` were written by a person: read
+    them as input, and say in the next note how you used them. A
+    changed cell's `"by"` says who changed it. A
     change marked `"request"` is the person asking you something in
     the notebook (a Markdown cell starting `@agent`): answer it in the
     notebook with `cell_add(answers: <its id>)`, which puts your cell
