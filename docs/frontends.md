@@ -70,7 +70,9 @@ ganymede serve --static-dir <prefix>/share/jupyter/lab/static
 Any other `--static-dir` is served at `/`, behind the API: a built
 [ganymede-ui](app.md) works this way. Its HTML pages get an `_xsrf`
 cookie, as JupyterLab's page does, so an app on the login cookie can send
-it back as `X-XSRFToken` on requests that change state.
+it back as `X-XSRFToken` on requests that change state. Those pages are
+sent with `Cache-Control: no-cache` unless `static_headers` sets one, so a
+browser revalidates them on each load.
 
 ### Extensions
 
