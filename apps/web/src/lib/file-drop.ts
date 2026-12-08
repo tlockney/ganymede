@@ -119,8 +119,8 @@ type Options = {
   dir: string;
   /** Whether the folder accepts dropped files; false disables dropping (e.g. a read-only root). */
   writable?: boolean;
-  /** Told the paths of the notebooks saved, when there are any. */
-  onCopied?(paths: string[]): void;
+  /** Told the paths of the notebooks saved, when there are any, and the manager they went to. */
+  onCopied?(paths: string[], contents: Contents.IManager): void;
   /** Told what went wrong, one line per file. */
   onError(message: string): void;
 };
@@ -162,7 +162,7 @@ export function useFileDrop({
     if (!contents || !writable) return;
     const { paths, errors } = await copyIntoFolder(contents, dir, files);
     if (errors.length) onError(errors.join('\n'));
-    if (paths.length) onCopied?.(paths);
+    if (paths.length) onCopied?.(paths, contents);
   }, []);
 
   const enabled = !!contents && writable;

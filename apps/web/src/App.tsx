@@ -462,9 +462,14 @@ export function App() {
   // Not if another notebook was opened while it renamed.
   // A run going on keeps going through a rename or move (of the notebook
   // or a folder it's in): its sheet and parameters follow the name.
+  // (Despite the name, this moves the Access and Publish sheets too.)
   const followRun = useCallback((from: string, to: string) => {
     const moved = (p: string) => to + p.slice(from.length);
     setRunFor(r => (r && within(r.path, from) ? { ...r, path: moved(r.path) } : r));
+    // The Notebook Access and Publish sheets follow too, so a rename doesn't
+    // close them (even mid-publish).
+    setAccessFor(a => (a && within(a.path, from) ? { ...a, path: moved(a.path) } : a));
+    setPublishFor(p => (p && within(p.path, from) ? { ...p, path: moved(p.path) } : p));
     for (const [p, params] of [...lastParams.current]) {
       if (!within(p, from)) continue;
       lastParams.current.delete(p);
@@ -642,6 +647,10 @@ export function App() {
   // stops a run in progress.
   useEffect(() => {
     if (runFor && runFor.path !== openPath) setRunFor(undefined);
+    // The same for Notebook Access and Publish: their server calls would
+    // otherwise reach whichever backend is current for the old path.
+    setAccessFor(a => (a && a.path !== openPath ? undefined : a));
+    setPublishFor(p => (p && p.path !== openPath ? undefined : p));
   }, [runFor, openPath]);
   /** The parameters each notebook last ran with from the sheet, by path. */
   const lastParams = useRef(new Map<string, string>());
@@ -719,16 +728,30 @@ export function App() {
         if (pendingOpen.current) {
           setOpenPath(pendingOpen.current);
           pendingOpen.current = undefined;
-        } else if (pendingConsole.current !== undefined) {
-          // A tab's own record, if it has one (a restored tab, a reopened
-          // console), else a new console with the tab's id (#735).
-          const c = startConsole(
-            recentsKey(b.config),
-            pendingSession.current,
-            pendingConsole.current,
-          );
-          setDuck({ id: c.id, name: c.name });
-          setDuckFolder(c.folder);
+        } else {
+          // Whatever the page opened on the old backend while this one was
+          // slow closes (#1282): the pane would re-key to the new backend
+          // and load the same path from a server that may not have it. The
+          // pane's last save goes through the old backend's services (#792).
+          setOpenPath(undefined);
+          // And so does a close still waiting on that notebook's save: its
+          // Unsaved edits dialog would be for a notebook already gone.
+          closeTry.current++;
+          // Mirrors `switchBackend` (the openPath effect clears it too).
+          setBlockedClose(undefined);
+          if (pendingConsole.current !== undefined) {
+            // A tab's own record, if it has one (a restored tab, a reopened
+            // console), else a new console with the tab's id (#735).
+            const c = startConsole(
+              recentsKey(b.config),
+              pendingSession.current,
+              pendingConsole.current,
+            );
+            setDuck({ id: c.id, name: c.name });
+            setDuckFolder(c.folder);
+          } else {
+            setDuckFolder(undefined);
+          }
         }
         pendingConsole.current = undefined;
         pendingSession.current = undefined;
@@ -920,7 +943,11 @@ export function App() {
     contents: backend?.services.contents,
     dir: effectiveFolder,
     writable: folderWritable,
-    onCopied: paths => void openNotebook(paths[0]),
+    onCopied: (paths, copiedTo) => {
+      // Not if the backend changed while the copy ran (#1282).
+      if (backendRef.current?.services.contents !== copiedTo) return;
+      void openNotebook(paths[0]);
+    },
     onError: setNewError,
   });
 
@@ -2514,7 +2541,7 @@ export function App() {
       {settingsOpen && <SettingsSheet onClose={closeSettings} />}
       {accessFor && backend && (
         <HostAccessSheet
-          key={`access:${accessFor.path}`}
+          key="access"
           name={accessFor.name}
           wants={accessFor.wants}
           load={() => loadHostGrants(backend, accessFor.path)}
@@ -2524,7 +2551,7 @@ export function App() {
       )}
       {publishFor && (
         <PublishSheet
-          key={`publish:${publishFor.path}`}
+          key="publish"
           name={publishFor.name}
           publish={async opts => {
             // The notebook it was opened for, not one opened since.

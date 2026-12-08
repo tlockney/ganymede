@@ -161,7 +161,7 @@ describe('useFileDrop', () => {
     await act(async () => {
       fireEvent.drop(screen.getByTestId('editor'), files(notebook('Io.ipynb')));
     });
-    expect(onCopied).toHaveBeenCalledWith(['moons/Io.ipynb']);
+    expect(onCopied).toHaveBeenCalledWith(['moons/Io.ipynb'], asManager(fake));
     expect(onError).not.toHaveBeenCalled();
   });
 
