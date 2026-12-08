@@ -24,19 +24,19 @@ struct WindowTabCommands: View {
     var body: some View {
         let _ = registry.revision
         Divider()
-        Button("Select Previous Tab") {
+        Button(MacMenuTitle.previousTab) {
             activeController?.selectPrevious()
         }
         .userMenuKey("menu:previous-tab", fixed: IPadMenuShortcut.previousTab)
         .disabled(tabCount <= 1)
 
-        Button("Select Next Tab") {
+        Button(MacMenuTitle.nextTab) {
             activeController?.selectNext()
         }
         .userMenuKey("menu:next-tab", fixed: IPadMenuShortcut.nextTab)
         .disabled(tabCount <= 1)
 
-        Button("Move Tab to New Window") {
+        Button(MacMenuTitle.moveTabToNewWindow) {
             guard let controller = activeController else { return }
             WorkspaceTabHandoff.shared.detachToNewWindow(
                 sessionID: controller.selectedID,
@@ -46,14 +46,14 @@ struct WindowTabCommands: View {
         .userMenuKey("menu:move-tab-to-new-window", fixed: nil)
         .disabled(tabCount <= 1)
 
-        Button("Merge All Windows") {
+        Button(MacMenuTitle.mergeAllWindows) {
             let preferred = activeController?.hostWindow ?? NSApp.keyWindow ?? NSApp.mainWindow
             WorkspaceTabHandoff.shared.mergeAllWindows(into: preferred)
         }
         .userMenuKey("menu:merge-all-windows", fixed: nil)
         .disabled(registry.windowCount < 2)
 
-        Button(activeController?.isShowingOverview == true ? "Hide All Tabs" : "Show All Tabs") {
+        Button(activeController?.isShowingOverview == true ? MacMenuTitle.hideAllTabs : MacMenuTitle.showAllTabs) {
             activeController?.toggleOverview()
         }
         .userMenuKey("menu:show-all-tabs", fixed: AppMenuShortcut.showAllTabs)

@@ -430,7 +430,7 @@ struct TerminalCommands: View {
 
     var body: some View {
         let target = newTerminal
-        Button("New Terminal") {
+        Button(MacMenuTitle.newTerminal) {
             if let target { open(target) }
         }
         .userMenuKey("menu:new-terminal", fixed: AppMenuShortcut.newTerminal)

@@ -1353,11 +1353,11 @@ struct NewCommands: View {
         }
         .disabled(page == nil)
         // Always a new window, even when one already shows the folder.
-        Button("New Tab") {
+        Button(MacMenuTitle.newTab) {
             WorkspaceTabs.open(target: newTarget, alone: false) { openWindow(id: $0) }
         }
         .userMenuKey("menu:new-tab", fixed: IPadMenuShortcut.newTab)
-        Button("New Window") {
+        Button(MacMenuTitle.newWindow) {
             // A window of its own, not a tab of the front one (#247).
             WorkspaceTabs.open(target: newTarget, alone: true) { openWindow(id: $0) }
         }
@@ -1386,7 +1386,7 @@ func askName(for current: String) -> String? {
 /// `.saveItem` group drops the system's Close, so the app adds its own.
 struct CloseCommand: View {
     var body: some View {
-        Button("Close") {
+        Button(MacMenuTitle.close) {
             WorkspaceTabs.close(NSApp.keyWindow)
         }
         .userMenuKey("menu:close-tab", fixed: IPadMenuShortcut.closeTab)

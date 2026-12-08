@@ -35,42 +35,42 @@ enum MenuCommandTable {
     static let entries: [MenuCommandEntry] = [
         // Window
         MenuCommandEntry(
-            id: "menu:new-tab", menu: "File", titles: ["New Tab"], group: "Window",
+            id: "menu:new-tab", menu: "File", titles: [MacMenuTitle.newTab], group: "Window",
             shortcut: IPadMenuShortcut.newTab),
         MenuCommandEntry(
-            id: "menu:new-window", menu: "File", titles: ["New Window"], group: "Window",
+            id: "menu:new-window", menu: "File", titles: [MacMenuTitle.newWindow], group: "Window",
             shortcut: AppMenuShortcut.newWindow),
         MenuCommandEntry(
-            id: "menu:close-tab", menu: "File", titles: ["Close"], group: "Window",
+            id: "menu:close-tab", menu: "File", titles: [MacMenuTitle.close], group: "Window",
             shortcut: IPadMenuShortcut.closeTab),
         // The app's own titles first, then the system's.
         MenuCommandEntry(
             id: "menu:next-tab", menu: "Window",
-            titles: ["Select Next Tab", "Show Next Tab"], group: "Window",
+            titles: [MacMenuTitle.nextTab, SystemMenuTitle.showNextTab], group: "Window",
             shortcut: IPadMenuShortcut.nextTab),
         MenuCommandEntry(
             id: "menu:previous-tab", menu: "Window",
-            titles: ["Select Previous Tab", "Show Previous Tab"], group: "Window",
+            titles: [MacMenuTitle.previousTab, SystemMenuTitle.showPreviousTab], group: "Window",
             shortcut: IPadMenuShortcut.previousTab),
         MenuCommandEntry(
             id: "menu:show-all-tabs", menu: "Window",
-            titles: ["Show All Tabs", "Hide All Tabs"], group: "Window",
+            titles: [MacMenuTitle.showAllTabs, MacMenuTitle.hideAllTabs], group: "Window",
             shortcut: AppMenuShortcut.showAllTabs, settingsLabel: "Show or Hide All Tabs"),
         MenuCommandEntry(
             id: "menu:move-tab-to-new-window", menu: "Window",
-            titles: ["Move Tab to New Window"], group: "Window"),
+            titles: [MacMenuTitle.moveTabToNewWindow], group: "Window"),
         MenuCommandEntry(
             id: "menu:merge-all-windows", menu: "Window",
-            titles: ["Merge All Windows"], group: "Window"),
+            titles: [MacMenuTitle.mergeAllWindows], group: "Window"),
         // File
         MenuCommandEntry(
-            id: "menu:open", menu: "File", titles: ["Open…"], group: "File",
+            id: "menu:open", menu: "File", titles: [MacMenuTitle.open], group: "File",
             shortcut: AppMenuShortcut.open),
         MenuCommandEntry(
-            id: "menu:open-folder", menu: "File", titles: ["Open Folder…"], group: "File",
+            id: "menu:open-folder", menu: "File", titles: [MacMenuTitle.openFolder], group: "File",
             shortcut: AppMenuShortcut.openFolder),
         MenuCommandEntry(
-            id: "menu:new-terminal", menu: "File", titles: ["New Terminal"], group: "File",
+            id: "menu:new-terminal", menu: "File", titles: [MacMenuTitle.newTerminal], group: "File",
             shortcut: AppMenuShortcut.newTerminal),
         // View
         MenuCommandEntry(
@@ -96,14 +96,14 @@ enum MenuCommandTable {
             titles: [CodeFontMenuTitle.actualSize], group: "View",
             shortcut: IPadMenuShortcut.codeFontActualSize),
         // Help and App. The app's Settings… replaces the page's own row.
-        MenuCommandEntry(id: "menu:api-reference", menu: "Help", titles: ["API Reference"], group: "Help"),
+        MenuCommandEntry(id: "menu:api-reference", menu: "Help", titles: [APIReferenceResources.title], group: "Help"),
         MenuCommandEntry(
             id: "menu:settings", menu: MenuCommandTable.appMenu,
-            titles: ["Settings…"], group: "App",
+            titles: [SystemMenuTitle.settings], group: "App",
             shortcut: AppMenuShortcut.settings, rebindable: false),
         MenuCommandEntry(
             id: "menu:agent-settings", menu: MenuCommandTable.appMenu,
-            titles: ["Agent Settings…"], group: "App",
+            titles: [MacMenuTitle.agentSettings], group: "App",
             shortcut: AppMenuShortcut.agentSettings),
     ]
 }

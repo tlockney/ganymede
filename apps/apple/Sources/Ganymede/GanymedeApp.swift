@@ -194,7 +194,7 @@ struct OpenCommands: View {
     @FocusedValue(\.windowScope) private var scope
 
     var body: some View {
-        Button("Open…") {
+        Button(MacMenuTitle.open) {
             for url in model.chooseNotebooks() {
                 WorkspaceTabs.openOrFocusTab(model.routeLocalTarget(WindowTarget(opening: url))) {
                     openWindow(value: $0)
@@ -239,7 +239,7 @@ struct OpenCommands: View {
                 .disabled(consoles.isEmpty)
         }
         .disabled(page == nil || scope?.place.indexesLocally == false)
-        Button("Open Folder…") {
+        Button(MacMenuTitle.openFolder) {
             if let folder = model.chooseFolder() {
                 WorkspaceTabs.openOrFocusTab(
                     model.routeLocalTarget(WindowTarget.folder(folder.standardizedFileURL))
@@ -256,7 +256,7 @@ struct OpenCommands: View {
 /// key the person gives it (#1169).
 struct AgentSettingsCommand: View {
     var body: some View {
-        Button("Agent Settings…") {
+        Button(MacMenuTitle.agentSettings) {
             SettingsOpener.show(.agent)
         }
         .userMenuKey("menu:agent-settings", fixed: AppMenuShortcut.agentSettings)

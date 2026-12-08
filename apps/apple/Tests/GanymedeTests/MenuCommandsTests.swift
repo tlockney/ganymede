@@ -10,6 +10,7 @@ final class MenuCommandsTests: XCTestCase {
     private final class Target: NSObject {
         var fired: [String] = []
         @objc func newTab(_ sender: Any?) { fired.append("New Tab") }
+        @objc func openFile(_ sender: Any?) { fired.append("Open…") }
         @objc func closeTab(_ sender: Any?) { fired.append("Close") }
         @objc func showAllTabs(_ sender: Any?) { fired.append("Show All Tabs") }
         @objc func mergeAllWindows(_ sender: Any?) { fired.append("Merge All Windows") }
@@ -62,7 +63,7 @@ final class MenuCommandsTests: XCTestCase {
         file.autoenablesItems = false
         file.addItem(item("New Tab", #selector(Target.newTab), key: "t"))
         file.addItem(item("Close", #selector(Target.closeTab), key: "w", enabled: false))
-        file.addItem(item("Open…", nil, key: "o", hidden: true))
+        file.addItem(item("Open…", #selector(Target.openFile), key: "o", hidden: true))
         let recent = NSMenu(title: "Open Recent")
         recent.autoenablesItems = false
         recent.addItem(item("Open Folder…", #selector(Target.openFolder), key: "o", modifiers: [.command, .shift]))
@@ -260,6 +261,21 @@ final class MenuCommandsTests: XCTestCase {
         XCTAssertEqual(target.fired, [])
     }
 
+    /// A hidden item has an action and is enabled, so only the guard keeps
+    /// it from running: the same item runs once it shows.
+    func testRunDoesNotFireAHiddenItem() throws {
+        let bar = menuBar()
+        let file = try XCTUnwrap(bar.items.first { $0.title == "File" }?.submenu)
+        let openItem = try XCTUnwrap(file.item(withTitle: "Open…"))
+        XCTAssertTrue(openItem.isHidden)
+        XCTAssertTrue(openItem.isEnabled)
+        XCTAssertFalse(MenuCommands.run(id: "menu:open", in: bar))
+        XCTAssertEqual(target.fired, [])
+        openItem.isHidden = false
+        XCTAssertTrue(MenuCommands.run(id: "menu:open", in: bar))
+        XCTAssertEqual(target.fired, ["Open…"])
+    }
+
     func testRunFiresTheAppMenusItems() {
         let bar = menuBar()
         XCTAssertTrue(MenuCommands.run(id: "menu:settings", in: bar))
@@ -290,6 +306,26 @@ final class MenuCommandsTests: XCTestCase {
         XCTAssertEqual(titles("menu:code-font-bigger"), [CodeFontMenuTitle.bigger])
         XCTAssertEqual(titles("menu:code-font-smaller"), [CodeFontMenuTitle.smaller])
         XCTAssertEqual(titles("menu:code-font-actual-size"), [CodeFontMenuTitle.actualSize])
+        // The titles the Mac menus write through `MacMenuTitle` (#1197).
+        XCTAssertEqual(titles("menu:new-tab"), [MacMenuTitle.newTab])
+        XCTAssertEqual(titles("menu:new-window"), [MacMenuTitle.newWindow])
+        XCTAssertEqual(titles("menu:close-tab"), [MacMenuTitle.close])
+        XCTAssertEqual(titles("menu:open"), [MacMenuTitle.open])
+        XCTAssertEqual(titles("menu:open-folder"), [MacMenuTitle.openFolder])
+        XCTAssertEqual(titles("menu:new-terminal"), [MacMenuTitle.newTerminal])
+        XCTAssertEqual(titles("menu:agent-settings"), [MacMenuTitle.agentSettings])
+        XCTAssertEqual(titles("menu:api-reference"), [APIReferenceResources.title])
+        XCTAssertEqual(titles("menu:move-tab-to-new-window"), [MacMenuTitle.moveTabToNewWindow])
+        XCTAssertEqual(titles("menu:merge-all-windows"), [MacMenuTitle.mergeAllWindows])
+        // The Window menu's tab items: the app's own title first, then the system's.
+        XCTAssertEqual(titles("menu:next-tab"), [MacMenuTitle.nextTab, SystemMenuTitle.showNextTab])
+        XCTAssertEqual(titles("menu:previous-tab"), [MacMenuTitle.previousTab, SystemMenuTitle.showPreviousTab])
+        XCTAssertEqual(titles("menu:show-all-tabs"), [MacMenuTitle.showAllTabs, MacMenuTitle.hideAllTabs])
+        XCTAssertEqual(titles("menu:settings"), [SystemMenuTitle.settings])
+        // What the iPad menu says too is one string.
+        XCTAssertEqual(MacMenuTitle.newTab, IPadMenuTitle.newTab)
+        XCTAssertEqual(MacMenuTitle.nextTab, IPadMenuTitle.nextTab)
+        XCTAssertEqual(MacMenuTitle.previousTab, IPadMenuTitle.previousTab)
     }
 
     func testTheTableHasUniqueMenuIDs() {

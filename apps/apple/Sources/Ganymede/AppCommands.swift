@@ -354,6 +354,43 @@ enum IPadMenuTitle {
     static let restoreLayout = FillWindowTitle.restore
 }
 
+/// The Mac menu titles that the menus and the palette's `MenuCommandTable`
+/// both say (#1197), so renaming a menu item can't drop its palette row.
+/// Where the iPad's menu says the same item, this reuses `IPadMenuTitle`.
+/// The Mac's Close is not the iPad's Close Tab.
+enum MacMenuTitle {
+    // File
+    static let newTab = IPadMenuTitle.newTab
+    static let newWindow = "New Window"
+    static let close = "Close"
+    static let open = "Open…"
+    static let openFolder = "Open Folder…"
+    static let newTerminal = "New Terminal"
+    // Window (`WindowTabCommands`)
+    static let nextTab = IPadMenuTitle.nextTab
+    static let previousTab = IPadMenuTitle.previousTab
+    static let showAllTabs = "Show All Tabs"
+    static let hideAllTabs = "Hide All Tabs"
+    static let moveTabToNewWindow = "Move Tab to New Window"
+    static let mergeAllWindows = "Merge All Windows"
+    // App
+    static let agentSettings = "Agent Settings…"
+}
+
+/// Menu titles macOS writes, not the app, so no menu code of ours can share
+/// them (#1197). The table finds Settings… by this title alone, and lists
+/// Show Next and Show Previous Tab as fallbacks beside the app's own titles.
+/// `Settings…` is the app menu's item SwiftUI adds for the `Settings` scene
+/// (`rebindable: false`). `Show Next Tab` and `Show Previous Tab` are the
+/// Window menu items AppKit adds for windows that use native tabs; the
+/// app's own `WindowTabCommands` write `MacMenuTitle.nextTab` and
+/// `.previousTab` instead.
+enum SystemMenuTitle {
+    static let settings = "Settings…"
+    static let showNextTab = "Show Next Tab"
+    static let showPreviousTab = "Show Previous Tab"
+}
+
 /// What the iPad menu's commands in the page's palette depend on (#1167); a
 /// change resends the list.
 struct IPadMenuState: Equatable {
