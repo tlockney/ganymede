@@ -2104,6 +2104,7 @@ async fn generic_static_dir_pages_get_xsrf() {
     let (st, h, html) = send(&app, get_req("/", Some(&login))).await;
     assert_eq!(st, StatusCode::OK);
     assert!(html.contains("<title>app</title>"));
+    assert_eq!(h[header::CACHE_CONTROL], "no-cache", "pages revalidate");
     let cookies = set_cookies(&h);
     assert_eq!(cookies.len(), 1);
     assert_eq!(cookies[0].0, "_xsrf");
@@ -2112,6 +2113,7 @@ async fn generic_static_dir_pages_get_xsrf() {
     let (st, h, _) = send(&app, get_req("/app.js", Some(&login))).await;
     assert_eq!(st, StatusCode::OK);
     assert!(set_cookies(&h).is_empty(), "not a page");
+    assert!(!h.contains_key(header::CACHE_CONTROL), "assets untouched");
     let both = format!("{login}; _xsrf={xsrf}");
     let (_, h, _) = send(&app, get_req("/", Some(&both))).await;
     assert!(set_cookies(&h).is_empty(), "already has one");
@@ -2127,7 +2129,9 @@ async fn generic_static_dir_pages_get_xsrf() {
 
 /// A browser revalidating a cached page after its `_xsrf` cookie expired
 /// gets the page in full, with a new cookie, not a 304 without one. With
-/// a usable cookie the 304 stands.
+/// a usable cookie the 304 stands. The page says `no-cache`, so a browser
+/// asks every time instead of reusing it by heuristic freshness, unless
+/// `static_headers` sets a `Cache-Control` for it.
 #[tokio::test]
 async fn static_page_revalidation_without_xsrf_gets_cookie() {
     let dir = tempfile::tempdir().unwrap();
@@ -2175,6 +2179,7 @@ async fn static_page_revalidation_without_xsrf_gets_cookie() {
             .to_str()
             .unwrap()
             .starts_with("text/html"));
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{name}");
         let cookies = set_cookies(&h);
         assert_eq!(cookies.len(), 1, "{name}");
         assert_eq!(cookies[0].0, "_xsrf");
@@ -2188,6 +2193,37 @@ async fn static_page_revalidation_without_xsrf_gets_cookie() {
             .unwrap();
         assert_eq!(send(&app, req).await.0, StatusCode::CREATED, "{name}");
     }
+}
+
+/// A `Cache-Control` from `static_headers` wins over the `no-cache` a
+/// static page gets by default.
+#[tokio::test]
+async fn static_headers_cache_control_beats_page_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "<!doctype html><title>app</title>").unwrap();
+    std::fs::write(site.join("other.html"), "<!doctype html><title>o</title>").unwrap();
+    let config = std::collections::BTreeMap::from([(
+        "/index.html".to_string(),
+        std::collections::BTreeMap::from([("Cache-Control".to_string(), "max-age=60".to_string())]),
+    )]);
+    let mut st = state(dir.path());
+    st.static_dir = Some(site);
+    st.static_headers = ganymede_server::static_headers::StaticHeaders::parse(&config)
+        .unwrap()
+        .into();
+    let app = build_router(st);
+    let (_, h, _) = send(&app, get_req(&format!("/?token={TOKEN}"), None)).await;
+    let (n, v, _) = set_cookies(&h).remove(0);
+    let login = format!("{n}={v}");
+
+    let (status, h, _) = send(&app, get_req("/index.html", Some(&login))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h[header::CACHE_CONTROL], "max-age=60");
+    let (status, h, _) = send(&app, get_req("/other.html", Some(&login))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h[header::CACHE_CONTROL], "no-cache");
 }
 
 /// `static_headers` adds its headers to the static paths it names and to
