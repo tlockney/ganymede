@@ -1,0 +1,3 @@
+## 2026-12-08, Static pages answered 304 get the _xsrf cookie back (#1107)
+
+`auth::static_page` set the `_xsrf` cookie only on a `text/html` response. Once the 30-day cookie expired, the browser revalidated its cached page with `If-None-Match` / `If-Modified-Since`, `ServeDir` answered 304 with no `Content-Type`, and no cookie was set again, so every state-changing request from a page that signs in by the login cookie failed with "'_xsrf' argument missing from POST". Now a GET or HEAD without a usable `_xsrf` cookie has those two headers dropped, so the page is answered in full and gets the cookie; requests that carry the cookie still get 304. Found in the Mac app: a This Mac window (the background server) failed Open Sample Notebook with "Couldn't copy the sample".

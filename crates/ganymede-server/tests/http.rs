@@ -2125,6 +2125,71 @@ async fn generic_static_dir_pages_get_xsrf() {
     assert_eq!(send(&app, req).await.0, StatusCode::CREATED);
 }
 
+/// A browser revalidating a cached page after its `_xsrf` cookie expired
+/// gets the page in full, with a new cookie, not a 304 without one. With
+/// a usable cookie the 304 stands.
+#[tokio::test]
+async fn static_page_revalidation_without_xsrf_gets_cookie() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "<!doctype html><title>app</title>").unwrap();
+    let mut st = state(dir.path());
+    st.static_dir = Some(site);
+    let app = build_router(st);
+
+    let (_, h, _) = send(&app, get_req(&format!("/?token={TOKEN}"), None)).await;
+    let (n, v, _) = set_cookies(&h).remove(0);
+    let login = format!("{n}={v}");
+
+    let (st, h, _) = send(&app, get_req("/", Some(&login))).await;
+    assert_eq!(st, StatusCode::OK);
+    let xsrf_old = set_cookies(&h)[0].1.clone();
+    let last_modified = h[header::LAST_MODIFIED].to_str().unwrap().to_string();
+    let etag = h[header::ETAG].to_str().unwrap().to_string();
+    let with = |cookie: &str, name: header::HeaderName, value: &str| {
+        Request::get("/")
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, cookie)
+            .header(name, value)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    for (name, value) in [
+        (header::IF_MODIFIED_SINCE, last_modified.as_str()),
+        (header::IF_NONE_MATCH, etag.as_str()),
+    ] {
+        // Control: the conditional header does match, and with a usable
+        // cookie it gets a 304 and no new cookie.
+        let both = format!("{login}; _xsrf={xsrf_old}");
+        let (st, h, _) = send(&app, with(&both, name.clone(), value)).await;
+        assert_eq!(st, StatusCode::NOT_MODIFIED, "{name}");
+        assert!(set_cookies(&h).is_empty(), "{name}");
+
+        // Without one, the page comes in full with a cookie that works.
+        let (st, h, html) = send(&app, with(&login, name.clone(), value)).await;
+        assert_eq!(st, StatusCode::OK, "{name}");
+        assert!(html.contains("<title>app</title>"), "{name}");
+        assert!(h[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html"));
+        let cookies = set_cookies(&h);
+        assert_eq!(cookies.len(), 1, "{name}");
+        assert_eq!(cookies[0].0, "_xsrf");
+        let xsrf = cookies[0].1.clone();
+
+        let req = Request::post("/api/contents")
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("{login}; _xsrf={xsrf}"))
+            .header("X-XSRFToken", &xsrf)
+            .body(Body::from(r#"{"type": "file"}"#))
+            .unwrap();
+        assert_eq!(send(&app, req).await.0, StatusCode::CREATED, "{name}");
+    }
+}
+
 /// `static_headers` adds its headers to the static paths it names and to
 /// nothing else: other files, and the API, are as before.
 #[tokio::test]

@@ -673,13 +673,20 @@ fn safe_method(m: &Method) -> bool {
 /// For a generic `--static-dir` app: its HTML pages get an `_xsrf` cookie
 /// when the browser has none, as JupyterLab's page does, so an app signed
 /// in by the login cookie can pass the XSRF check on requests that change
-/// state.
+/// state. A GET or HEAD that carries no usable cookie is answered in full:
+/// its `If-None-Match` and `If-Modified-Since` are dropped, because a 304
+/// has no `Content-Type` and would leave the page without the cookie once
+/// the old one expired.
 pub(crate) async fn static_page(
     State(state): State<AppState>,
-    req: Request<Body>,
+    mut req: Request<Body>,
     next: Next,
 ) -> Response {
     let cookie = xsrf_cookie(&state, req.headers());
+    if cookie.is_some() && matches!(*req.method(), Method::GET | Method::HEAD) {
+        req.headers_mut().remove(header::IF_NONE_MATCH);
+        req.headers_mut().remove(header::IF_MODIFIED_SINCE);
+    }
     let mut resp = next.run(req).await;
     let html = resp
         .headers()
