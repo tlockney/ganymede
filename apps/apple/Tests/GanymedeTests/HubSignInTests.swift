@@ -2,8 +2,9 @@ import JavaScriptCore
 import XCTest
 
 /// The JupyterHub sign-in's pure logic (#1271), and the minting script run in
-/// JavaScriptCore against a stub `fetch`. The web view flow is checked by hand
-/// (ganymede-ui#1205 on a Mac, ganymede-ui#1206 on iPad and iPhone).
+/// JavaScriptCore against a stub `fetch`. The controller's decisions are pure
+/// functions tested here; the web view flow and the real-Hub checks are lines
+/// on ganymede-ui#1199 ("Automate checks: remote machines").
 final class HubSignInTests: XCTestCase {
     private func hub(_ url: String, file: StaticString = #filePath, line: UInt = #line) throws -> HubServer {
         try XCTUnwrap(HubServer.parse(url), url, file: file, line: line)
@@ -158,11 +159,139 @@ final class HubSignInTests: XCTestCase {
     }
 
     func testNote() {
-        XCTAssertEqual(HubServer.note(deviceName: "Ada's iPad"), "Ganymede on Ada's iPad")
+        XCTAssertEqual(
+            HubServer.note(deviceName: "Ada's iPad", tag: "3f2a9c8d41be"), "Ganymede on Ada's iPad (3f2a9c8d41be)")
+        XCTAssertTrue(HubServer.note(deviceName: "Mac", tag: "000000000000").hasPrefix("Ganymede on "))
+    }
+
+    func testMakeTagIsTwelveLowercaseHexCharacters() {
+        var seen = Set<String>()
+        for _ in 0..<20 {
+            let tag = HubSignInController.makeTag()
+            XCTAssertEqual(tag.count, 12, tag)
+            XCTAssertTrue(tag.allSatisfy { "0123456789abcdef".contains($0) }, tag)
+            seen.insert(tag)
+        }
+        XCTAssertEqual(seen.count, 20, "tags don't repeat")
+    }
+
+    /// The controller's wiring of the note: every mint and the Cancel sweep
+    /// of one sheet use `mintNote`, which is the same on every read and
+    /// differs between sheets. (`init` doesn't touch the lazy `webView`, so
+    /// nothing loads here. The decisions that drive a delete or a sweep are
+    /// pure functions, tested below; the real-Hub run of them is a line on
+    /// ganymede-ui#1199.)
+    @MainActor
+    func testMintNoteIsStablePerSheetAndDiffersBetweenSheets() throws {
+        let server = try hub("https://hub.example/user/alice/")
+        let first = HubSignInController(server: server)
+        let second = HubSignInController(server: server)
+        XCTAssertEqual(first.phase, .loading)
+        XCTAssertEqual(first.state.generation, 0)
+        XCTAssertNil(first.currentURL)
+        let note = first.mintNote
+        XCTAssertEqual(first.mintNote, note)
+        XCTAssertNotNil(
+            note.range(of: #"^Ganymede on .+ \([0-9a-f]{12}\)$"#, options: .regularExpression), note)
+        XCTAssertNotEqual(second.mintNote, note)
+        XCTAssertEqual(second.mintNote, second.mintNote)
+    }
+
+    // MARK: What the controller decides (pure, #1290)
+
+    func testScriptsRunOnlyOnAHubPage() throws {
+        let h = try hub("https://hub.example/user/alice/")
+        XCTAssertTrue(h.canRunTokenScript(onPage: URL(string: "https://hub.example/hub/token")))
+        XCTAssertTrue(h.canRunTokenScript(onPage: URL(string: "https://hub.example/hub/login")))
+        XCTAssertFalse(h.canRunTokenScript(onPage: nil), "no page has committed")
+        XCTAssertFalse(h.canRunTokenScript(onPage: URL(string: "https://accounts.example/login")))
+        XCTAssertFalse(h.canRunTokenScript(onPage: URL(string: "http://hub.example/hub/token")))
+        XCTAssertFalse(h.canRunTokenScript(onPage: URL(string: "https://hub.example:8443/hub/token")))
+        XCTAssertFalse(h.canRunTokenScript(onPage: URL(string: "https://hub.example.evil.test/hub/token")))
+    }
+
+    func testCancelSweepsWhenOpenAfterAMintOnTheHub() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.sweepsOnCancel(onHub: true))
+        var timedOut = state
+        XCTAssertTrue(timedOut.timedOut(generation: 1))
+        XCTAssertTrue(timedOut.sweepsOnCancel(onHub: true), "a timed out mint may have made a token")
+    }
+
+    func testCancelDoesNotSweepOffTheHub() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertFalse(state.sweepsOnCancel(onHub: false))
+    }
+
+    func testCancelDoesNotSweepBeforeAnyMint() {
+        var state = HubSignInState()
+        XCTAssertEqual(state.generation, 0)
+        XCTAssertFalse(state.sweepsOnCancel(onHub: true))
+        XCTAssertFalse(state.pageFinished(isTokenPage: false))
+        XCTAssertFalse(state.sweepsOnCancel(onHub: true))
+    }
+
+    func testCancelDoesNotSweepWhenClosed() {
+        var cancelled = HubSignInState()
+        XCTAssertTrue(cancelled.pageFinished(isTokenPage: true))
+        cancelled.cancel()
+        XCTAssertFalse(cancelled.sweepsOnCancel(onHub: true), "a second Cancel starts no second sweep")
+        var done = HubSignInState()
+        XCTAssertTrue(done.pageFinished(isTokenPage: true))
+        XCTAssertEqual(done.mintFinished(lateToken, generation: 1), .use("secret"))
+        XCTAssertFalse(done.sweepsOnCancel(onHub: true), "the mint already swept")
+    }
+
+    func testCancelStopsLoadingUnlessASweepRuns() {
+        XCTAssertTrue(HubSignInState.stopsLoadingOnCancel(sweepRunning: false))
+        XCTAssertFalse(HubSignInState.stopsLoadingOnCancel(sweepRunning: true))
+    }
+
+    func testOnlyADiscardedTokenIsDeleted() {
+        XCTAssertEqual(HubSignInState.MintOutcome.discard(id: "t1", user: "alice").tokenToDelete?.id, "t1")
+        XCTAssertEqual(HubSignInState.MintOutcome.discard(id: "t1", user: "alice").tokenToDelete?.user, "alice")
+        XCTAssertNil(HubSignInState.MintOutcome.none.tokenToDelete)
+        XCTAssertNil(HubSignInState.MintOutcome.use("secret").tokenToDelete)
+    }
+
+    func testDeleteAnswerMapsToDoneOrFailed() {
+        XCTAssertEqual(HubDeleteResult.from(["ok": true] as [String: Any]), .done)
+        XCTAssertEqual(HubDeleteResult.from(["ok": false, "status": 404] as [String: Any]), .done, "already gone")
+        XCTAssertEqual(
+            HubDeleteResult.from(["ok": false, "status": 500] as [String: Any]),
+            .failed("the Hub answered 500"))
+        XCTAssertEqual(
+            HubDeleteResult.from(["ok": false, "status": 403] as [String: Any]),
+            .failed("the Hub answered 403"))
+        XCTAssertEqual(HubDeleteResult.from(["ok": false] as [String: Any]), .failed("the request failed"))
+        XCTAssertEqual(HubDeleteResult.from(nil), .failed("the request failed"))
+        XCTAssertEqual(HubDeleteResult.from("nonsense"), .failed("the request failed"))
+        struct Boom: LocalizedError { var errorDescription: String? { "boom" } }
+        XCTAssertEqual(HubDeleteResult.from(error: Boom()), .failed("boom"))
     }
 
     func testResultToken() {
         XCTAssertEqual(HubTokenResult.from(["token": "abc"] as [String: Any]), .token("abc"))
+    }
+
+    func testResultTokenReadsIdAndUser() {
+        let full: [String: Any] = ["token": "abc", "id": "t1", "user": "alice"]
+        XCTAssertEqual(HubTokenResult.from(full), .token("abc", id: "t1", user: "alice"))
+        // Absent, empty or of another type: nil.
+        XCTAssertEqual(HubTokenResult.from(["token": "abc"] as [String: Any]), .token("abc", id: nil, user: nil))
+        let wrong: [String: Any] = ["token": "abc", "id": 7, "user": ["alice"]]
+        XCTAssertEqual(HubTokenResult.from(wrong), .token("abc", id: nil, user: nil))
+        let empty: [String: Any] = ["token": "abc", "id": "", "user": ""]
+        XCTAssertEqual(HubTokenResult.from(empty), .token("abc", id: nil, user: nil))
+        // Each on its own.
+        XCTAssertEqual(HubTokenResult.from(["token": "abc", "id": "t1"] as [String: Any]), .token("abc", id: "t1", user: nil))
+        XCTAssertEqual(HubTokenResult.from(["token": "abc", "user": "a"] as [String: Any]), .token("abc", id: nil, user: "a"))
+        // An id and user without a token are no token.
+        XCTAssertEqual(
+            HubTokenResult.from(["id": "t1", "user": "alice"] as [String: Any]),
+            .failed(status: nil, message: HubTokenResult.genericMessage))
     }
 
     func testResultFailureWithStatusAndMessage() {
@@ -326,15 +455,45 @@ final class HubSignInTests: XCTestCase {
         routes: [String: Any], cookie: String = "_xsrf=tok", prefix: String = "/",
         file: StaticString = #filePath, line: UInt = #line
     ) -> MintRun {
+        runScript(
+            HubServer.mintScript, variables: ["prefix": prefix, "note": Self.note, "scope": Self.scope],
+            routes: routes, cookie: cookie, file: file, line: line)
+    }
+
+    /// Runs `HubServer.deleteScript` the same way, with `prefix`, `user` and `id`.
+    private func runDelete(
+        routes: [String: Any], cookie: String = "_xsrf=tok", prefix: String = "/", user: String = "alice",
+        id: String = "t1", file: StaticString = #filePath, line: UInt = #line
+    ) -> MintRun {
+        runScript(
+            HubServer.deleteScript, variables: ["prefix": prefix, "user": user, "id": id],
+            routes: routes, cookie: cookie, file: file, line: line)
+    }
+
+    /// Runs `HubServer.sweepScript` the same way, with `prefix` and `note`.
+    private func runSweepScript(
+        routes: [String: Any], cookie: String = "_xsrf=tok", prefix: String = "/",
+        file: StaticString = #filePath, line: UInt = #line
+    ) -> MintRun {
+        runScript(
+            HubServer.sweepScript, variables: ["prefix": prefix, "note": Self.note],
+            routes: routes, cookie: cookie, file: file, line: line)
+    }
+
+    private func runScript(
+        _ script: String, variables: [String: String], routes: [String: Any], cookie: String,
+        file: StaticString, line: UInt
+    ) -> MintRun {
         let context = JSContext()!
         context.exceptionHandler = { _, exception in
             XCTFail("JavaScript exception: \(String(describing: exception))", file: file, line: line)
         }
         context.setObject(["cookie": cookie], forKeyedSubscript: "document" as NSString)
         context.setObject(routes, forKeyedSubscript: "routes" as NSString)
-        context.setObject(prefix, forKeyedSubscript: "prefix" as NSString)
-        context.setObject(Self.note, forKeyedSubscript: "note" as NSString)
-        context.setObject(Self.scope, forKeyedSubscript: "scope" as NSString)
+        let names = variables.keys.sorted()
+        for name in names {
+            context.setObject(variables[name], forKeyedSubscript: name as NSString)
+        }
         context.evaluateScript(#"""
         var calls = [];
         var fetch = function (url, init) {
@@ -353,9 +512,10 @@ final class HubSignInTests: XCTestCase {
         var finished = false;
         var outcome = null;
         """#)
-        context.evaluateScript("var mint = (async function(prefix, note, scope) {\n" + HubServer.mintScript + "\n});")
+        let parameters = names.joined(separator: ", ")
+        context.evaluateScript("var mint = (async function(\(parameters)) {\n" + script + "\n});")
         context.evaluateScript(
-            "mint(prefix, note, scope).then(function (v) { outcome = v; finished = true; },"
+            "mint(\(parameters)).then(function (v) { outcome = v; finished = true; },"
                 + " function (e) { outcome = { rejected: String(e) }; finished = true; });")
         // Microtasks run when evaluateScript returns; one more pass in case not.
         if context.objectForKeyedSubscript("finished").toBool() == false {
@@ -372,8 +532,11 @@ final class HubSignInTests: XCTestCase {
             "GET /hub/api/user": route(200, ["name": "alice"]),
             "POST /hub/api/users/alice/tokens": route(201, ["id": "t1", "token": "secret", "scopes": [Self.scope]]),
         ])
-        XCTAssertEqual(run.result, .token("secret"))
-        XCTAssertEqual(run.calls.count, 2, "a token that honours the scope is not taken back")
+        XCTAssertEqual(run.result, .token("secret", id: "t1", user: "alice"))
+        XCTAssertEqual(run.calls.count, 3, "a token that honours the scope is not taken back; it lists the tokens")
+        XCTAssertEqual(run.method(2), "GET")
+        XCTAssertEqual(run.url(2), "/hub/api/users/alice/tokens")
+        XCTAssertEqual(run.header(2, "X-XSRFToken"), "tok")
         XCTAssertEqual(run.method(0), "GET")
         XCTAssertEqual(run.url(0), "/hub/api/user")
         XCTAssertEqual(run.header(0, "X-XSRFToken"), "tok")
@@ -387,13 +550,33 @@ final class HubSignInTests: XCTestCase {
         XCTAssertNil(body?["expires_in"])
     }
 
+    func testMintScriptReturnsTheIdAndUser() {
+        let run = runMint(routes: [
+            "GET /hub/api/user": route(200, ["name": "alice"]),
+            "POST /hub/api/users/alice/tokens": route(201, ["id": "t1", "token": "secret", "scopes": [Self.scope]]),
+        ])
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual(raw?["id"] as? String, "t1")
+        XCTAssertEqual(raw?["user"] as? String, "alice")
+        // An answer without an id (or with one that isn't a non-empty string) gives none.
+        for id in [nil, "", 7] as [Any?] {
+            var made: [String: Any] = ["token": "secret", "scopes": [Self.scope]]
+            if let id { made["id"] = id }
+            let noID = runMint(routes: [
+                "GET /hub/api/user": route(200, ["name": "alice"]),
+                "POST /hub/api/users/alice/tokens": route(201, made),
+            ])
+            XCTAssertEqual(noID.result, .token("secret", id: nil, user: "alice"), "\(String(describing: id))")
+        }
+    }
+
     func testMintScriptUsesThePrefix() {
         let run = runMint(
             routes: [
                 "GET /jupyter/hub/api/user": route(200, ["name": "alice"]),
                 "POST /jupyter/hub/api/users/alice/tokens": route(201, ["id": "t1", "token": "secret", "scopes": [Self.scope]]),
             ], prefix: "/jupyter/")
-        XCTAssertEqual(run.result, .token("secret"))
+        XCTAssertEqual(run.result, .token("secret", id: "t1", user: "alice"))
         XCTAssertEqual(run.url(1), "/jupyter/hub/api/users/alice/tokens")
     }
 
@@ -403,7 +586,7 @@ final class HubSignInTests: XCTestCase {
             "GET /hub/api/user": route(200, ["name": "bob"]),
             "POST /hub/api/users/bob/tokens": route(201, ["id": "t1", "token": "bobs", "scopes": [Self.scope]]),
         ])
-        XCTAssertEqual(run.result, .token("bobs"))
+        XCTAssertEqual(run.result, .token("bobs", id: "t1", user: "bob"))
         XCTAssertEqual(run.url(1), "/hub/api/users/bob/tokens")
     }
 
@@ -412,7 +595,7 @@ final class HubSignInTests: XCTestCase {
             "GET /hub/api/user": route(200, ["name": "a@b.c/d"]),
             "POST /hub/api/users/a%40b.c%2Fd/tokens": route(201, ["id": "t1", "token": "x", "scopes": [Self.scope]]),
         ])
-        XCTAssertEqual(run.result, .token("x"))
+        XCTAssertEqual(run.result, .token("x", id: "t1", user: "a@b.c/d"))
     }
 
     func testMintScriptSendsNoXSRFHeaderWithoutTheCookie() {
@@ -421,7 +604,7 @@ final class HubSignInTests: XCTestCase {
             "POST /hub/api/users/alice/tokens": route(201, ["id": "t1", "token": "secret", "scopes": [Self.scope]]),
         ]
         let run = runMint(routes: routes, cookie: "session=abc; other=1")
-        XCTAssertEqual(run.result, .token("secret"))
+        XCTAssertEqual(run.result, .token("secret", id: "t1", user: "alice"))
         XCTAssertNil(run.header(0, "X-XSRFToken"))
         XCTAssertNil(run.header(1, "X-XSRFToken"))
         // Only a cookie named exactly `_xsrf` counts.
@@ -468,7 +651,7 @@ final class HubSignInTests: XCTestCase {
                 "DELETE /hub/api/users/alice/tokens/t1": route(204),
             ])
             XCTAssertEqual(run.result, .failed(status: 0, message: Self.generic), "\(String(describing: scopes))")
-            XCTAssertEqual(run.calls.count, 3)
+            XCTAssertEqual(run.calls.count, 3, "the take-back path makes no list request")
             XCTAssertEqual(run.method(2), "DELETE")
             XCTAssertEqual(run.url(2), "/hub/api/users/alice/tokens/t1")
             XCTAssertEqual(run.header(2, "X-XSRFToken"), "tok")
@@ -501,6 +684,8 @@ final class HubSignInTests: XCTestCase {
         ])
         XCTAssertEqual(noID.result, .failed(status: 0, message: Self.revokeByHand))
         XCTAssertEqual(noID.calls.count, 2, "nothing to delete")
+        XCTAssertNil(noID.calls.first { ($0["url"] as? String) == "/hub/api/users/alice/tokens" && ($0["method"] as? String) == "GET" },
+                     "the take-back path makes no list request")
         XCTAssertEqual(
             refused.result.failureText, Self.revokeByHand, "status 0 shows the script's message as it is")
     }
@@ -521,6 +706,277 @@ final class HubSignInTests: XCTestCase {
             "POST /hub/api/users/alice/tokens": throwing("reset"),
         ])
         XCTAssertEqual(second.result, .failed(status: nil, message: "reset"))
+    }
+
+    // MARK: The sweep of the sheet's earlier tokens
+
+    private let listURL = "/hub/api/users/alice/tokens"
+
+    /// A mint that succeeds, with `listRoute` as the answer to the list.
+    private func runSweep(list: Any?, extra: [String: Any] = [:]) -> MintRun {
+        var routes: [String: Any] = [
+            "GET /hub/api/user": route(200, ["name": "alice"]),
+            "POST /hub/api/users/alice/tokens": route(201, ["id": "new", "token": "secret", "scopes": [Self.scope]]),
+        ]
+        if let list { routes["GET " + listURL] = list }
+        for (key, value) in extra { routes[key] = value }
+        return runMint(routes: routes)
+    }
+
+    private func entry(_ id: String, _ note: String) -> [String: Any] { ["id": id, "note": note] }
+
+    func testMintScriptSweepsOnlyTheSameNoteAndAnotherID() {
+        let list: [String: Any] = [
+            "api_tokens": [
+                entry("old1", Self.note), entry("new", Self.note), entry("other", "Ganymede on Test (abc123)"),
+                entry("hand", "my own"), entry("old2", Self.note), ["id": "nonote"],
+                // Same note, but no valid string id, or not an entry: never deleted.
+                ["id": 7, "note": Self.note] as [String: Any], entry("", Self.note),
+                ["id": NSNull(), "note": Self.note] as [String: Any], ["note": Self.note], NSNull(),
+            ],
+            "oauth_tokens": [entry("oauth1", Self.note)],
+        ]
+        let run = runSweep(list: route(200, list), extra: [
+            "DELETE " + listURL + "/old1": route(204), "DELETE " + listURL + "/old2": route(204),
+        ])
+        XCTAssertEqual(run.result, .token("secret", id: "new", user: "alice"))
+        XCTAssertEqual(run.calls.count, 5)
+        XCTAssertEqual(run.method(2), "GET")
+        XCTAssertEqual(run.url(2), listURL)
+        XCTAssertEqual(run.method(3), "DELETE")
+        XCTAssertEqual(run.url(3), listURL + "/old1")
+        XCTAssertEqual(run.header(3, "X-XSRFToken"), "tok")
+        XCTAssertEqual(run.method(4), "DELETE")
+        XCTAssertEqual(run.url(4), listURL + "/old2")
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual((raw?["swept"] as? NSNumber)?.intValue, 2)
+        XCTAssertEqual((raw?["sweepFailed"] as? NSNumber)?.intValue, 0)
+    }
+
+    func testMintScriptSweepsWithThePrefixAndEncodesTheID() {
+        let run = runMint(
+            routes: [
+                "GET /jupyter/hub/api/user": route(200, ["name": "alice"]),
+                "POST /jupyter/hub/api/users/alice/tokens": route(201, ["id": "new", "token": "s", "scopes": [Self.scope]]),
+                "GET /jupyter/hub/api/users/alice/tokens": route(200, ["api_tokens": [entry("a/b", Self.note)]]),
+                "DELETE /jupyter/hub/api/users/alice/tokens/a%2Fb": route(204),
+            ], prefix: "/jupyter/")
+        XCTAssertEqual(run.url(3), "/jupyter/hub/api/users/alice/tokens/a%2Fb")
+        XCTAssertEqual(run.method(3), "DELETE")
+    }
+
+    func testMintScriptSweepWithNothingToDeleteMakesOnlyTheList() {
+        let run = runSweep(list: route(200, ["api_tokens": [entry("new", Self.note), entry("x", "other")]]))
+        XCTAssertEqual(run.result, .token("secret", id: "new", user: "alice"))
+        XCTAssertEqual(run.calls.count, 3)
+    }
+
+    func testMintScriptSweepFailuresStillReturnTheToken() {
+        let token = HubTokenResult.token("secret", id: "new", user: "alice")
+        // The list answers an error status.
+        let refused = runSweep(list: route(500))
+        XCTAssertEqual(refused.result, token)
+        XCTAssertEqual(refused.calls.count, 3)
+        XCTAssertEqual(((refused.raw as? [String: Any])?["sweepFailed"] as? NSNumber)?.intValue, 1)
+        // The list throws.
+        let thrown = runSweep(list: throwing("offline"))
+        XCTAssertEqual(thrown.result, token)
+        XCTAssertEqual(((thrown.raw as? [String: Any])?["sweepFailed"] as? NSNumber)?.intValue, 1)
+        // The list has no route at all (the stub rejects it).
+        XCTAssertEqual(runSweep(list: nil).result, token)
+        // Answers of another shape: no sweep, no delete.
+        let shapes: [Any] = [
+            ["api_tokens": "nope"], ["oauth_tokens": [entry("x", Self.note)]], [Any](), "text",
+            ["api_tokens": [5, "x", [String: Any]()]],
+        ]
+        for shape in shapes {
+            let run = runSweep(list: route(200, shape))
+            XCTAssertEqual(run.result, token, "\(shape)")
+            XCTAssertEqual(run.calls.count, 3, "\(shape)")
+        }
+    }
+
+    func testMintScriptSweepDeleteFailuresStillReturnTheToken() {
+        let list = route(200, ["api_tokens": [entry("a", Self.note), entry("b", Self.note), entry("c", Self.note)]])
+        let run = runSweep(list: list, extra: [
+            "DELETE " + listURL + "/a": route(500), "DELETE " + listURL + "/b": throwing("reset"),
+            "DELETE " + listURL + "/c": route(204),
+        ])
+        XCTAssertEqual(run.result, .token("secret", id: "new", user: "alice"))
+        XCTAssertEqual(run.calls.count, 6, "a failed delete doesn't stop the others")
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual((raw?["swept"] as? NSNumber)?.intValue, 1)
+        XCTAssertEqual((raw?["sweepFailed"] as? NSNumber)?.intValue, 2)
+    }
+
+    func testMintScriptWithoutANewIDDoesNotSweep() {
+        let run = runMint(routes: [
+            "GET /hub/api/user": route(200, ["name": "alice"]),
+            "POST /hub/api/users/alice/tokens": route(201, ["token": "secret", "scopes": [Self.scope]]),
+        ])
+        XCTAssertEqual(run.result, .token("secret", id: nil, user: "alice"))
+        XCTAssertEqual(run.calls.count, 2, "it couldn't tell the new token from the old ones")
+    }
+
+    func testMintScriptSweepCountsA404DeleteAsGone() {
+        let list = route(200, ["api_tokens": [entry("a", Self.note), entry("b", Self.note)]])
+        let run = runSweep(list: list, extra: [
+            "DELETE " + listURL + "/a": route(404), "DELETE " + listURL + "/b": route(500),
+        ])
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual((raw?["swept"] as? NSNumber)?.intValue, 0)
+        XCTAssertEqual((raw?["sweepFailed"] as? NSNumber)?.intValue, 1, "only the 500 failed")
+    }
+
+    // MARK: sweepScript (the Cancel sweep)
+
+    private func sweepRoutes(list: Any?, extra: [String: Any] = [:]) -> [String: Any] {
+        var routes: [String: Any] = ["GET /hub/api/user": route(200, ["name": "alice"])]
+        if let list { routes["GET " + listURL] = list }
+        for (key, value) in extra { routes[key] = value }
+        return routes
+    }
+
+    func testSweepScriptDeletesOnlyTheSheetsTokens() {
+        let list: [String: Any] = [
+            "api_tokens": [
+                entry("a", Self.note), entry("other", "Ganymede on Test (abc123)"), entry("hand", "my own"),
+                entry("b", Self.note), ["id": "nonote"],
+            ],
+            "oauth_tokens": [entry("oauth1", Self.note)],
+        ]
+        let run = runSweepScript(routes: sweepRoutes(list: route(200, list), extra: [
+            "DELETE " + listURL + "/a": route(204), "DELETE " + listURL + "/b": route(204),
+        ]))
+        XCTAssertEqual(run.calls.count, 4)
+        XCTAssertEqual(run.method(0), "GET")
+        XCTAssertEqual(run.url(0), "/hub/api/user")
+        XCTAssertEqual(run.url(1), listURL)
+        XCTAssertEqual(run.method(2), "DELETE")
+        XCTAssertEqual(run.url(2), listURL + "/a")
+        XCTAssertEqual(run.header(2, "X-XSRFToken"), "tok")
+        XCTAssertEqual(run.method(3), "DELETE")
+        XCTAssertEqual(run.url(3), listURL + "/b")
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual(raw?["ok"] as? Bool, true)
+        XCTAssertEqual((raw?["swept"] as? NSNumber)?.intValue, 2)
+        XCTAssertEqual((raw?["sweepFailed"] as? NSNumber)?.intValue, 0)
+    }
+
+    func testSweepScriptDeletesEveryTokenOfTheNoteAndSkipsInvalidIDs() {
+        let list: [String: Any] = [
+            "api_tokens": [
+                entry("new", Self.note),
+                ["id": 7, "note": Self.note] as [String: Any], entry("", Self.note),
+                ["id": NSNull(), "note": Self.note] as [String: Any], ["note": Self.note], NSNull(),
+            ],
+        ]
+        let run = runSweepScript(routes: sweepRoutes(
+            list: route(200, list), extra: ["DELETE " + listURL + "/new": route(204)]))
+        // No id is kept (there is no new token), so "new" goes; the others have no valid id.
+        XCTAssertEqual(run.calls.count, 3)
+        XCTAssertEqual(run.url(2), listURL + "/new")
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual((raw?["swept"] as? NSNumber)?.intValue, 1)
+        XCTAssertEqual((raw?["sweepFailed"] as? NSNumber)?.intValue, 0)
+    }
+
+    func testSweepScriptUsesThePrefixAndEncodesTheNames() {
+        let run = runSweepScript(
+            routes: [
+                "GET /jupyter/hub/api/user": route(200, ["name": "a@b/c"]),
+                "GET /jupyter/hub/api/users/a%40b%2Fc/tokens": route(200, ["api_tokens": [entry("x/y", Self.note)]]),
+                "DELETE /jupyter/hub/api/users/a%40b%2Fc/tokens/x%2Fy": route(204),
+            ], prefix: "/jupyter/")
+        XCTAssertEqual((run.raw as? [String: Any])?["ok"] as? Bool, true)
+        XCTAssertEqual(run.calls.count, 3)
+    }
+
+    func testSweepScriptSendsNoXSRFHeaderWithoutTheCookie() {
+        let run = runSweepScript(routes: sweepRoutes(list: route(200, ["api_tokens": [Any]()])), cookie: "session=abc")
+        XCTAssertEqual((run.raw as? [String: Any])?["ok"] as? Bool, true)
+        XCTAssertNil(run.header(0, "X-XSRFToken"))
+        XCTAssertNil(run.header(1, "X-XSRFToken"))
+    }
+
+    func testSweepScriptReturnsWithoutThrowingWhenTheUserRequestFails() {
+        let refused = runSweepScript(routes: ["GET /hub/api/user": route(403)])
+        let raw = refused.raw as? [String: Any]
+        XCTAssertEqual(raw?["ok"] as? Bool, false)
+        XCTAssertEqual((raw?["status"] as? NSNumber)?.intValue, 403)
+        XCTAssertEqual(refused.calls.count, 1)
+        let thrown = runSweepScript(routes: ["GET /hub/api/user": throwing("offline")])
+        XCTAssertEqual((thrown.raw as? [String: Any])?["ok"] as? Bool, false)
+        XCTAssertNil((thrown.raw as? [String: Any])?["rejected"])
+        for body in [[String: Any](), ["name": ""], ["name": 5]] as [[String: Any]] {
+            let nameless = runSweepScript(routes: ["GET /hub/api/user": route(200, body)])
+            XCTAssertEqual((nameless.raw as? [String: Any])?["ok"] as? Bool, false, "\(body)")
+            XCTAssertEqual(nameless.calls.count, 1, "\(body)")
+        }
+    }
+
+    func testSweepScriptReturnsWithoutThrowingWhenTheListOrADeleteFails() {
+        let refused = runSweepScript(routes: sweepRoutes(list: route(500)))
+        XCTAssertEqual((refused.raw as? [String: Any])?["ok"] as? Bool, true)
+        XCTAssertEqual(((refused.raw as? [String: Any])?["sweepFailed"] as? NSNumber)?.intValue, 1)
+        let thrown = runSweepScript(routes: sweepRoutes(list: throwing("offline")))
+        XCTAssertEqual(((thrown.raw as? [String: Any])?["sweepFailed"] as? NSNumber)?.intValue, 1)
+        XCTAssertNil((thrown.raw as? [String: Any])?["rejected"])
+        let shaped = runSweepScript(routes: sweepRoutes(list: route(200, ["api_tokens": "nope"])))
+        XCTAssertEqual(((shaped.raw as? [String: Any])?["sweepFailed"] as? NSNumber)?.intValue, 0)
+        XCTAssertEqual(shaped.calls.count, 2)
+        // A failed delete doesn't stop the others; a 404 means gone, not failed.
+        let list = route(200, ["api_tokens": [
+            entry("a", Self.note), entry("b", Self.note), entry("c", Self.note), entry("d", Self.note),
+        ]])
+        let run = runSweepScript(routes: sweepRoutes(list: list, extra: [
+            "DELETE " + listURL + "/a": route(500), "DELETE " + listURL + "/b": throwing("reset"),
+            "DELETE " + listURL + "/c": route(204), "DELETE " + listURL + "/d": route(404),
+        ]))
+        XCTAssertEqual(run.calls.count, 6)
+        let raw = run.raw as? [String: Any]
+        XCTAssertEqual((raw?["swept"] as? NSNumber)?.intValue, 1)
+        XCTAssertEqual((raw?["sweepFailed"] as? NSNumber)?.intValue, 2)
+    }
+
+    func testBothScriptsShareTheSweepFunction() {
+        XCTAssertTrue(HubServer.mintScript.hasPrefix(HubServer.sweepFunctionSource))
+        XCTAssertTrue(HubServer.sweepScript.hasPrefix(HubServer.sweepFunctionSource))
+    }
+
+    // MARK: deleteScript
+
+    func testDeleteScriptDeletesTheToken() {
+        let run = runDelete(routes: ["DELETE /hub/api/users/alice/tokens/t1": route(204)])
+        XCTAssertEqual((run.raw as? [String: Any])?["ok"] as? Bool, true)
+        XCTAssertEqual(run.calls.count, 1)
+        XCTAssertEqual(run.method(0), "DELETE")
+        XCTAssertEqual(run.url(0), "/hub/api/users/alice/tokens/t1")
+        XCTAssertEqual(run.header(0, "X-XSRFToken"), "tok")
+    }
+
+    func testDeleteScriptUsesThePrefixAndEncodesTheNames() {
+        let run = runDelete(
+            routes: ["DELETE /jupyter/hub/api/users/a%40b.c%2Fd/tokens/x%2Fy": route(204)],
+            prefix: "/jupyter/", user: "a@b.c/d", id: "x/y")
+        XCTAssertEqual((run.raw as? [String: Any])?["ok"] as? Bool, true)
+    }
+
+    func testDeleteScriptSendsNoXSRFHeaderWithoutTheCookie() {
+        let run = runDelete(routes: ["DELETE /hub/api/users/alice/tokens/t1": route(204)], cookie: "session=abc")
+        XCTAssertEqual((run.raw as? [String: Any])?["ok"] as? Bool, true)
+        XCTAssertNil(run.header(0, "X-XSRFToken"))
+    }
+
+    func testDeleteScriptReportsAnErrorAnswerOrAThrow() {
+        let refused = runDelete(routes: ["DELETE /hub/api/users/alice/tokens/t1": route(403)])
+        let raw = refused.raw as? [String: Any]
+        XCTAssertEqual(raw?["ok"] as? Bool, false)
+        XCTAssertEqual((raw?["status"] as? NSNumber)?.intValue, 403)
+        let thrown = runDelete(routes: ["DELETE /hub/api/users/alice/tokens/t1": throwing("offline")])
+        let thrownRaw = thrown.raw as? [String: Any]
+        XCTAssertEqual(thrownRaw?["ok"] as? Bool, false)
+        XCTAssertNil(thrownRaw?["status"])
     }
 
     // MARK: The editor's button and caption
@@ -577,29 +1033,29 @@ final class HubSignInTests: XCTestCase {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         state.cancel()
-        XCTAssertNil(state.mintFinished(ok, generation: 1))
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .none)
         XCTAssertFalse(state.pageFinished(isTokenPage: true))
     }
 
     func testTokenIsHandedOverOnce() {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertEqual(state.mintFinished(ok, generation: 1), "secret")
-        XCTAssertNil(state.mintFinished(ok, generation: 1))
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .use("secret"))
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .none)
         XCTAssertFalse(state.pageFinished(isTokenPage: true))
     }
 
     func testFailedMintShowsItsTextAndAllowsRetry() {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertNil(state.mintFinished(.failed(status: 403, message: ""), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 403, message: ""), generation: 1), .none)
         XCTAssertEqual(state.phase, .failed(HubTokenResult.failureText(status: 403, message: "")))
         XCTAssertFalse(state.minting)
         XCTAssertTrue(state.retry())
         XCTAssertEqual(state.phase, .loading)
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         XCTAssertEqual(state.generation, 2)
-        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
     }
 
     func testCancelledNavigationIsNotAnError() {
@@ -625,8 +1081,8 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(state.phase, .loading)
         XCTAssertTrue(state.pageFinished(isTokenPage: true), "not stuck loading behind the old mint")
         XCTAssertEqual(state.generation, 2)
-        XCTAssertNil(state.mintFinished(ok, generation: 1), "the old mint's answer is dropped")
-        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .none, "the old mint's answer is dropped")
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
     }
 
     func testAppTransportSecurityFailureSaysWhatToDo() {
@@ -675,34 +1131,151 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(state.timedOut(generation: 1))
         XCTAssertEqual(state.phase, .failed("The Hub didn't answer. Try Again, or paste a token."))
         XCTAssertFalse(state.minting)
-        // The late answer of the timed out mint is dropped.
-        XCTAssertNil(state.mintFinished(ok, generation: 1))
         XCTAssertTrue(state.retry())
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
     }
 
     func testTimeoutAfterTheResultIsIgnored() {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertNil(state.mintFinished(.failed(status: 500, message: "x"), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: "x"), generation: 1), .none)
         XCTAssertFalse(state.timedOut(generation: 1))
         XCTAssertEqual(state.phase, .failed("The Hub answered 500: x"))
         var done = HubSignInState()
         XCTAssertTrue(done.pageFinished(isTokenPage: true))
-        XCTAssertEqual(done.mintFinished(ok, generation: 1), "secret")
+        XCTAssertEqual(done.mintFinished(ok, generation: 1), .use("secret"))
         XCTAssertFalse(done.timedOut(generation: 1))
     }
 
     func testOldTimerDoesNotFailANewerMint() {
         var state = HubSignInState()
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertNil(state.mintFinished(.failed(status: 500, message: ""), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: ""), generation: 1), .none)
         XCTAssertTrue(state.retry())
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         XCTAssertFalse(state.timedOut(generation: 1))
         XCTAssertEqual(state.phase, .minting)
         XCTAssertTrue(state.timedOut(generation: 2))
+    }
+
+    // MARK: A token that arrives late (#1290)
+
+    private let lateToken = HubTokenResult.token("secret", id: "t1", user: "alice")
+
+    func testTokenInFlightIsUsedOnce() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .use("secret"))
+        XCTAssertTrue(state.closed)
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .none)
+    }
+
+    func testFailureInFlightShowsItsText() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: "boom"), generation: 1), .none)
+        XCTAssertEqual(state.phase, .failed("The Hub answered 500: boom"))
+        XCTAssertFalse(state.closed)
+    }
+
+    func testTokenAfterTheTimeoutIsUsedWhileTheSheetIsOpen() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .use("secret"))
+        XCTAssertTrue(state.closed)
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .none, "used once")
+    }
+
+    func testFailureAfterTheTimeoutKeepsTheTimeoutMessage() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: "late"), generation: 1), .none)
+        XCTAssertEqual(state.phase, .failed(HubSignInState.timeoutMessage))
+        XCTAssertFalse(state.closed)
+        // Try Again is still offered.
+        XCTAssertTrue(state.retry())
+    }
+
+    func testTokenOfATimedOutMintAfterTryAgainIsDiscardedAndTheNewMintCarriesOn() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .discard(id: "t1", user: "alice"))
+        XCTAssertTrue(state.minting, "the newer mint is still in flight")
+        XCTAssertEqual(state.phase, .minting)
+        XCTAssertFalse(state.closed)
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+    }
+
+    func testOldTokenWithoutAnIdOrUserCannotBeTakenBack() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(.token("old"), generation: 1), .none)
+        XCTAssertEqual(state.mintFinished(.token("old", id: "t1"), generation: 1), .none)
+        XCTAssertEqual(state.mintFinished(.token("old", user: "alice"), generation: 1), .none)
+        XCTAssertEqual(state.phase, .minting)
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+    }
+
+    func testOldTokenAfterTryAgainBeforeTheNewMintStartsIsDiscarded() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertTrue(state.retry())
+        // The token page has not finished loading again: no newer mint yet.
+        XCTAssertEqual(state.generation, 1)
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .discard(id: "t1", user: "alice"))
+        XCTAssertFalse(state.closed)
+        XCTAssertEqual(state.phase, .loading)
+    }
+
+    func testTokenOfAMintInFlightWhenTryAgainWasPressedIsDiscarded() {
+        // Try Again while minting (the sheet appearing twice) replaces that mint too.
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .discard(id: "t1", user: "alice"))
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+    }
+
+    func testLateTokenAfterCancelIsDropped() {
+        // Not timed out.
+        var inFlight = HubSignInState()
+        XCTAssertTrue(inFlight.pageFinished(isTokenPage: true))
+        inFlight.cancel()
+        XCTAssertEqual(inFlight.mintFinished(lateToken, generation: 1), .none)
+        // Timed out, then cancelled.
+        var timedOut = HubSignInState()
+        XCTAssertTrue(timedOut.pageFinished(isTokenPage: true))
+        XCTAssertTrue(timedOut.timedOut(generation: 1))
+        timedOut.cancel()
+        XCTAssertEqual(timedOut.mintFinished(lateToken, generation: 1), .none)
+        // Timed out, retried, then cancelled: not deleted either.
+        var retried = HubSignInState()
+        XCTAssertTrue(retried.pageFinished(isTokenPage: true))
+        XCTAssertTrue(retried.timedOut(generation: 1))
+        XCTAssertTrue(retried.retry())
+        retried.cancel()
+        XCTAssertEqual(retried.mintFinished(lateToken, generation: 1), .none)
+    }
+
+    func testOldTokenAfterATokenWasHandedOverIsDropped() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertTrue(state.retry())
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .none, "closed: stays on the Hub")
     }
 
     // A late result of an older mint must not finish a newer one.
@@ -713,11 +1286,34 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(state.retry())
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         XCTAssertEqual(state.generation, 2)
-        XCTAssertNil(state.mintFinished(.failed(status: 500, message: "late"), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: "late"), generation: 1), .none)
         XCTAssertEqual(state.phase, .minting)
-        XCTAssertNil(state.mintFinished(ok, generation: 1))
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .none)
         XCTAssertEqual(state.phase, .minting)
-        XCTAssertEqual(state.mintFinished(ok, generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+    }
+
+    func testTokenPageLoadingAgainAfterTheTimeoutSupersedesTheTimedOutMint() {
+        // No Try Again: the token page loads again by itself (a refresh, the
+        // Hub's Token link) and starts mint 2 while mint 1 may still finish.
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertTrue(state.timedOut(generation: 1))
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.generation, 2)
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .discard(id: "t1", user: "alice"))
+        XCTAssertTrue(state.minting, "mint 2 carries on")
+        XCTAssertFalse(state.closed)
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
+    }
+
+    func testTokenPageLoadingAgainAfterAFailedMintSupersedesIt() {
+        var state = HubSignInState()
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(.failed(status: 500, message: "x"), generation: 1), .none)
+        XCTAssertTrue(state.pageFinished(isTokenPage: true))
+        XCTAssertEqual(state.mintFinished(lateToken, generation: 1), .discard(id: "t1", user: "alice"))
+        XCTAssertEqual(state.mintFinished(ok, generation: 2), .use("secret"))
     }
 
     func testPageTimeoutRetryThenOldFailureLeavesTheNewMintRunning() {
@@ -726,9 +1322,9 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(state.timedOut(generation: 1))
         XCTAssertTrue(state.retry())
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
-        XCTAssertNil(state.mintFinished(.failed(status: nil, message: "old"), generation: 1))
+        XCTAssertEqual(state.mintFinished(.failed(status: nil, message: "old"), generation: 1), .none)
         XCTAssertEqual(state.phase, .minting)
-        XCTAssertEqual(state.mintFinished(.token("secret"), generation: 2), "secret")
+        XCTAssertEqual(state.mintFinished(.token("secret"), generation: 2), .use("secret"))
     }
 
     func testLoadFailureAfterCancelOrTokenIsIgnored() {
@@ -739,7 +1335,7 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(cancelled.phase, .signingIn)
         var done = HubSignInState()
         XCTAssertTrue(done.pageFinished(isTokenPage: true))
-        XCTAssertEqual(done.mintFinished(ok, generation: 1), "secret")
+        XCTAssertEqual(done.mintFinished(ok, generation: 1), .use("secret"))
         done.loadFailed(cancelled: false, code: nil, description: "offline")
         XCTAssertEqual(done.phase, .minting)
     }
@@ -783,7 +1379,7 @@ final class HubSignInTests: XCTestCase {
         XCTAssertTrue(state.pageFinished(isTokenPage: true))
         state.responseFailed(status: 500, path: "/hub/x")
         XCTAssertEqual(state.phase, .minting)
-        XCTAssertEqual(state.mintFinished(ok, generation: 1), "secret")
+        XCTAssertEqual(state.mintFinished(ok, generation: 1), .use("secret"))
     }
 
     func testResponseFailedIsIgnoredAfterCloseOrToken() {
@@ -793,7 +1389,7 @@ final class HubSignInTests: XCTestCase {
         XCTAssertEqual(cancelled.phase, .loading)
         var done = HubSignInState()
         XCTAssertTrue(done.pageFinished(isTokenPage: true))
-        XCTAssertEqual(done.mintFinished(ok, generation: 1), "secret")
+        XCTAssertEqual(done.mintFinished(ok, generation: 1), .use("secret"))
         done.responseFailed(status: 500, path: "/")
         XCTAssertEqual(done.phase, .minting)
     }

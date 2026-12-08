@@ -765,6 +765,8 @@ targets:
       - path: Sources/Ganymede/SwitchSaveGuard.swift
       - path: Sources/Ganymede/RecentHosts.swift
       - path: Sources/Ganymede/HubSignIn.swift
+      # The sign-in sheet's controller: its note and tag tests (#1290).
+      - path: Sources/Ganymede/HubSignInView.swift
       - path: Sources/Ganymede/KernelSpecs.swift
       - path: Sources/Ganymede/SettingsTab.swift
       - path: Sources/Ganymede/CodeFont.swift
@@ -937,6 +939,8 @@ targets:
       - path: Sources/Ganymede/SwitchSaveGuard.swift
       - path: Sources/Ganymede/RecentHosts.swift
       - path: Sources/Ganymede/HubSignIn.swift
+      # The sign-in sheet's controller: its note and tag tests (#1290).
+      - path: Sources/Ganymede/HubSignInView.swift
       - path: Sources/Ganymede/KernelSpecs.swift
       - path: Sources/Ganymede/SettingsTab.swift
       - path: Sources/Ganymede/CodeFont.swift

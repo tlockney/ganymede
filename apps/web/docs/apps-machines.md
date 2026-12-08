@@ -69,15 +69,28 @@ password:
   prefix, or a named server, works too). In **Add Remote** or **Edit Remote**,
   **Sign in with JupyterHub…** opens the Hub's own sign-in in the app. Once
   you are signed in, the app asks the Hub for a new API token for that one
-  server (`access:servers!server=<name>/<server>`), noted `Ganymede on <device>`
-  (the Mac's computer name, or just "iPad" or "iPhone"), and fills in the
-  token field; **Save** keeps it in the keychain. The Hub's token age limit,
-  if it has one, applies. Any token Ganymede made but you didn't save
-  (**Cancel** in Add or Edit Remote, a second sign-in, replacing a saved
-  token, cancelling while one is being made, or getting a token that timed
-  out, since the Hub can still make the token after the app stops waiting and
-  **Try Again** asks for another) stays on the Hub's **Token**
-  page as `Ganymede on …`: revoke it there. A Hub too old to limit a token to
+  server (`access:servers!server=<name>/<server>`), noted
+  `Ganymede on <device> (<tag>)` such as `Ganymede on Mac (3f2a9c8d41be)`
+  (the Mac's computer name, or just "iPad" or "iPhone"; the tag is one
+  random 12-character code per sign-in sheet), and fills in the token field;
+  **Save** keeps it in the keychain. The Hub's token age limit, if it has
+  one, applies. A token Ganymede made but you didn't save (**Cancel** in Add
+  or Edit Remote after the sheet gave you the token, a second sign-in, or
+  replacing a saved token) stays on the Hub's **Token** page as
+  `Ganymede on …`: revoke it there. The sheet's own tries are handled like
+  this: a token the Hub makes after the 30 seconds the app waits is used if
+  the sheet is still open and you haven't pressed **Try Again**. When a later
+  try gets a token, the app deletes the earlier tries' tokens of that sheet
+  that it can see on the Hub at that moment (the ones with the sheet's note),
+  and when you press **Cancel** in the sheet it deletes the sheet's tokens it
+  can see. Another sheet's tokens, another device's and ones you made by
+  hand have other notes and are never touched. A token the app can't see or
+  reach stays on the Token page with the sheet's note: one the Hub finishes
+  making after the sheet is closed or cancelled or after the last sweep,
+  one made while the sheet shows a page that isn't the Hub's (no sweep runs
+  there), and the sheet's tokens if it goes away before its sweep finishes.
+  Revoke those by hand; the note's tag tells that sheet's tokens apart. A Hub
+  too old to limit a token to
   one server (before JupyterHub 3.0) is refused: the app deletes the token it
   made, or, if the Hub won't delete it, tells you which one to revoke. If the
   Hub answers its token page with an error (a wrong URL, usually), the sheet says what
@@ -91,7 +104,9 @@ password:
   you can make a token to paste. The app opens only https Hubs, or local
   addresses, to sign in: for a plain http Hub elsewhere, such as `http://name.ts.net:8000/`,
   paste the token too. If
-  getting the token takes more than 30 seconds, **Try Again** or paste a
+  getting the token takes more than 30 seconds, the sheet says so: you can
+  keep waiting (a token that arrives afterwards is still used, while the
+  sheet stays on the Hub's token page), press **Try Again**, or paste a
   token.
 
   > [!NOTE]
