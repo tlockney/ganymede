@@ -27,7 +27,7 @@ import {
 import { recentsKey } from '../lib/recents';
 import { Toolbar } from './Toolbar';
 import { placeOf } from '../lib/header-status';
-import { handedOff } from '../lib/rename';
+import { handOff, handedOff, shownHandoff } from '../lib/rename';
 import { SAVE_TIMEOUT_MS, SaveUnconfirmed } from '../lib/saver';
 
 // No kernel and no real notebook widget: the pane's loading, dirty state and
@@ -2912,6 +2912,62 @@ describe('NotebookPane', () => {
       expect(paths).not.toContain('moons/Io.ipynb');
     });
 
+    it('hands the last save off at the old and the new path when the pane goes mid-rename (#1289)', async () => {
+      const scope = recentsKey({ kind: 'ganymede', url: '', token: 't' });
+      const { fake, latest, unmount } = setup(files());
+      await waitFor(() => expect(latest()).toBeDefined());
+      let finish!: () => void;
+      fake.contents.rename.mockImplementationOnce(async (_from: string, to: string) => {
+        await new Promise<void>(r => (finish = r));
+        return entry({ name: to, path: to, type: 'notebook' });
+      });
+      let renaming!: Promise<boolean>;
+      act(() => void (renaming = latest()!.rename('Europa')));
+      await waitFor(() => expect(fake.contents.rename).toHaveBeenCalled());
+      act(() => modelOf().cells.get(0).sharedModel.setSource('print(6)'));
+      unmount();
+      // If the rename fails the save goes to the old path, so both are left.
+      const atNew = handedOff(scope, 'moons/Europa.ipynb');
+      const atOld = handedOff(scope, 'moons/Io.ipynb');
+      expect(atNew).toBeDefined();
+      expect(atOld).toBe(atNew);
+      // Another server's file at either path has nothing to wait for.
+      const other = recentsKey({ kind: 'ganymede', url: 'http://other.example', token: 't' });
+      expect(handedOff(other, 'moons/Europa.ipynb')).toBeUndefined();
+      expect(handedOff(other, 'moons/Io.ipynb')).toBeUndefined();
+      await act(async () => {
+        finish();
+        await renaming;
+        await atNew;
+      });
+    });
+
+    it('hands off why the edits typed during the rename weren’t saved when the pane goes (#1289)', async () => {
+      const scope = recentsKey({ kind: 'ganymede', url: '', token: 't' });
+      const { fake, latest, unmount } = setup(files());
+      await waitFor(() => expect(latest()).toBeDefined());
+      fake.contents.rename.mockImplementationOnce(async (_from: string, to: string) => {
+        modelOf().cells.get(0).sharedModel.setSource('print(8)');
+        return entry({ name: to, path: to, type: 'notebook' });
+      });
+      fake.contents.save.mockRejectedValueOnce(new Error('Disk full'));
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await act(async () => void (await latest()!.rename('Europa')));
+      expect(screen.getByRole('alert')).toHaveTextContent('Disk full');
+      // Nothing left to save as the pane goes, but the failure stays to be said.
+      act(() => {
+        modelOf().dirty = false;
+      });
+      unmount();
+      const handed = handedOff(scope, 'moons/Europa.ipynb');
+      expect(handed).toBeDefined();
+      expect(await handed).toBe('Couldn’t save the latest edits to Europa.ipynb: Disk full');
+      const other = recentsKey({ kind: 'ganymede', url: 'http://other.example', token: 't' });
+      expect(handedOff(other, 'moons/Europa.ipynb')).toBeUndefined();
+      shownHandoff(handed!);
+      vi.mocked(console.error).mockRestore();
+    });
+
     it('moves the session once it has joined, even if the pane goes meanwhile', async () => {
       let join!: () => void;
       fakes.initialize = () => new Promise(r => (join = () => r(false)));
@@ -3112,6 +3168,49 @@ describe('NotebookPane', () => {
         await act(async () => finish());
         await waitFor(() => expect(loads()).toHaveLength(1));
         await waitFor(() => expect(latest()?.path).toBe('moons/Europa.ipynb'));
+      });
+    });
+
+    describe('a last save left on another server (#1289)', () => {
+      const scopeA = recentsKey({ kind: 'ganymede', url: 'http://a.example', token: 't' });
+      const configB: BackendConfig = { kind: 'ganymede', url: 'http://b.example', token: 't' };
+      const failure = 'Couldn’t save the latest edits to Io.ipynb: Disk full';
+      /** How many times the pane has read the file's content. */
+      const loads = (fake: ReturnType<typeof fakeServices>) =>
+        (fake.contents.get.mock.calls as unknown as [string, { content?: boolean }][]).filter(
+          ([path, options]) => path === 'moons/Io.ipynb' && options?.content,
+        ).length;
+
+      it('does not wait for it, or say it failed, on another server’s file at the same path', async () => {
+        let settle!: (why?: string) => void;
+        handOff(scopeA, 'moons/Io.ipynb', new Promise(r => (settle = r)));
+        const { fake, latest } = setup(files(), 'moons/Io.ipynb', configB);
+        // Loads while A's save is still going.
+        await waitFor(() => expect(loads(fake)).toBe(1));
+        await waitFor(() => expect(latest()).toBeDefined());
+        await act(async () => settle(failure));
+        await new Promise(r => setTimeout(r, 50));
+        expect(screen.queryByText(/Couldn’t save/)).toBeNull();
+        // Still there for a pane on A.
+        const kept = handedOff(scopeA, 'moons/Io.ipynb');
+        expect(kept).toBeDefined();
+        shownHandoff(kept!);
+      });
+
+      it('waits for it, and says it failed, on the same server', async () => {
+        let settle!: (why?: string) => void;
+        handOff(scopeA, 'moons/Io.ipynb', new Promise(r => (settle = r)));
+        const { fake } = setup(files(), 'moons/Io.ipynb', {
+          kind: 'ganymede',
+          url: 'http://a.example',
+          token: 't',
+        });
+        await new Promise(r => setTimeout(r, 50));
+        expect(loads(fake)).toBe(0);
+        await act(async () => settle(failure));
+        await waitFor(() => expect(loads(fake)).toBe(1));
+        expect(await screen.findByRole('alert')).toHaveTextContent(failure);
+        expect(handedOff(scopeA, 'moons/Io.ipynb')).toBeUndefined();
       });
     });
 
@@ -5224,7 +5323,7 @@ describe('document save states (#808)', () => {
         }),
     );
     unmount();
-    const handed = handedOff('moons/Io.ipynb');
+    const handed = handedOff(scope, 'moons/Io.ipynb');
     expect(handed).toBeDefined();
     await waitFor(() => expect(fake.contents.save).toHaveBeenCalledTimes(5));
     finishHandoff();

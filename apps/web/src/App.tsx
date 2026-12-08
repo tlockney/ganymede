@@ -175,7 +175,8 @@ import {
   useMounts,
 } from './lib/mounts';
 import { copySample } from './lib/sample';
-import { pendingHandoffs } from './lib/rename';
+import { hostLabel } from './lib/backend-host';
+import { pendingHandoffs, shownHandoff, wasShown } from './lib/rename';
 import { SERVER_TIMEOUT_MS } from './lib/server-request';
 import { refreshKernelsOnReturn } from './lib/kernel-refresh';
 import { StorageNotice } from './components/StorageNotice';
@@ -266,6 +267,9 @@ const KEEPS_REFERENCE = new Set([
   'set-dir',
 ]);
 
+/** Keys the page notices for failed last saves (#1289), one per save. */
+let nextSwitchSaveError = 0;
+
 export function App() {
   const scheme = useColorScheme();
   useJupyterLabTheme(scheme);
@@ -342,6 +346,12 @@ export function App() {
   const [folderWritable, setFolderWritable] = useState(true);
   /** Why the last New Notebook failed, until dismissed or the next one. */
   const [newError, setNewError] = useState<string>();
+  /**
+   * Last saves that failed for a notebook closed on a server the page has
+   * left (#1289), until dismissed. Apart from `newError`, which goes when
+   * something else opens.
+   */
+  const [switchSaveErrors, setSwitchSaveErrors] = useState<{ id: number; message: string }[]>([]);
   const [backend, setBackend] = useState<Backend>();
   const backendRef = useRef(backend);
   backendRef.current = backend;
@@ -822,7 +832,35 @@ export function App() {
       const late = new Promise<void>(resolve => {
         timer = setTimeout(resolve, SERVER_TIMEOUT_MS);
       });
-      void Promise.race([Promise.allSettled(pendingHandoffs()), late]).then(() => {
+      // A last save that fails is told here, naming the server it was for:
+      // the pane that made it is gone. Not if the person went back to that
+      // server meanwhile: the pane that opens the file there tells them.
+      const scope = recentsKey(b.config);
+      const server = hostLabel(b.config) || 'this browser';
+      const handoffs = pendingHandoffs(scope);
+      // What this disposal has told: a pane closing mid-rename leaves one
+      // save under two paths (two promises, one message), and the person
+      // needs it once. Texts alike from two files read as one here too.
+      const told = new Set<string>();
+      const tell = (h: Promise<string | undefined>, why: string | undefined) => {
+        const now = backendRef.current;
+        // Once per save: this runs again for it when the next switch
+        // finds it pending too, and a reload may have shown it.
+        if (!why || wasShown(h) || (now && recentsKey(now.config) === scope)) return;
+        shownHandoff(h);
+        const said = `On ${server}: ${why}${/[.!?]$/.test(why) ? '' : '.'} Any edits kept on this device come back when you open the notebook on ${server} again.`;
+        if (told.has(said)) return;
+        told.add(said);
+        setSwitchSaveErrors(list => [...list, { id: nextSwitchSaveError++, message: said }]);
+      };
+      for (const h of handoffs) {
+        void h.then(
+          why => tell(h, why),
+          // A save that rejects, as a reload reports one.
+          (e: unknown) => tell(h, e instanceof Error ? e.message : String(e)),
+        );
+      }
+      void Promise.race([Promise.allSettled(handoffs), late]).then(() => {
         clearTimeout(timer);
         b.services.dispose();
       });
@@ -2446,6 +2484,17 @@ export function App() {
                 />
               )
             }
+            {switchSaveErrors.map(({ id, message }) => (
+              <div className="pane-notice" role="alert" key={id}>
+                <span>{message}</span>
+                <button
+                  className="pane-notice-dismiss"
+                  onClick={() => setSwitchSaveErrors(list => list.filter(e => e.id !== id))}
+                >
+                  Dismiss
+                </button>
+              </div>
+            ))}
             {newError && (
               <div className="pane-notice" role="alert">
                 <span>{newError}</span>

@@ -79,52 +79,82 @@ export async function renameFile(
 
 /**
  * What a notebook pane on its way out leaves for the pane that opens its
- * file next, by the file's path (after a rename, the new one): its last
- * save, which the next pane loads after so it neither misses those edits
- * nor saves over them, and why that save failed, which the next pane shows.
+ * file next on the same server, by the server's scope (`recentsKey`) and
+ * the file's path (after a rename, the new one): its last save, which the
+ * next pane loads after so it neither misses those edits nor saves over
+ * them, and why that save failed, which the next pane shows. The same
+ * path on another server is another file, so it has its own entry (#1289).
+ * Keyed by the JSON of `[scope, path]`, which two pairs can't share.
  */
-const handoffs = new Map<string, Promise<string | undefined>>();
+const handoffs = new Map<string, { scope: string; save: Promise<string | undefined> }>();
+
+const keyOf = (scope: string, path: string) => JSON.stringify([scope, path]);
 
 /**
- * Leave `work` for the next pane at `path`: a save, resolving with why it
- * failed (a notice), or undefined when it didn't. A save that went through
- * is dropped once it is done: a pane opening the file later has nothing to
- * wait for. A failure stays until a pane or a reload shows it
+ * Leave `work` for the next pane at `path` on the server `scope`: a save,
+ * resolving with why it failed (a notice), or undefined when it didn't. A
+ * save that went through is dropped once it is done: a pane opening the
+ * file later has nothing to wait for. A failure stays until a pane, the
+ * page (`App` when it lets the server go) or a reload shows it
  * (`shownHandoff`), however long the file stays closed.
  */
-export function handOff(path: string, work: Promise<string | undefined>): void {
-  const before = handoffs.get(path);
+export function handOff(scope: string, path: string, work: Promise<string | undefined>): void {
+  const key = keyOf(scope, path);
+  const before = handoffs.get(key)?.save;
   const all = before ? Promise.all([before, work]).then(([a, b]) => b ?? a) : work;
-  handoffs.set(path, all);
-  void all.then(failed => {
-    if (!failed && handoffs.get(path) === all) handoffs.delete(path);
-  });
+  handoffs.set(key, { scope, save: all });
+  void all.then(
+    failed => {
+      if (!failed && handoffs.get(key)?.save === all) handoffs.delete(key);
+    },
+    // A save that rejects stays, for whoever shows it; this chain is only
+    // the cleanup of one that went through.
+    () => {},
+  );
 }
 
 /**
- * Every last save a pane left, finished or not, that hasn't gone through
- * or been shown, each resolving with why it failed or undefined: a reload
- * the page starts waits for them and says why they failed (#375), since
- * the pane that made them is gone.
+ * The last saves panes left, finished or not, that haven't gone through
+ * or been shown, each resolving with why it failed or undefined. With a
+ * `scope`, only that server's; without, every server's: a reload the page
+ * starts waits for them all and says why they failed (#375), since the
+ * panes that made them are gone.
  */
-export function pendingHandoffs(): Promise<string | undefined>[] {
-  return [...new Set(handoffs.values())];
+export function pendingHandoffs(scope?: string): Promise<string | undefined>[] {
+  const saves = [...handoffs.values()]
+    .filter(h => scope === undefined || h.scope === scope)
+    .map(h => h.save);
+  return [...new Set(saves)];
 }
+
+/** Saves whose failure was shown, so the page and a reload don't both say it. */
+const shown = new WeakSet<Promise<string | undefined>>();
 
 /** Forgets `handed` (from `handedOff` or `pendingHandoffs`) once its failure was shown. */
 export function shownHandoff(handed: Promise<string | undefined>): void {
-  for (const [path, p] of handoffs) if (p === handed) handoffs.delete(path);
+  shown.add(handed);
+  for (const [key, h] of handoffs) if (h.save === handed) handoffs.delete(key);
 }
 
 /**
- * For a pane opening `path`: what the last one there left, to wait for
- * before loading the file, or undefined when nothing is pending. Left in
- * place, not taken: under StrictMode the pane's effect runs twice, and
+ * Whether `handed`'s failure was already shown (`shownHandoff`): for a
+ * caller that got it from `pendingHandoffs` before the failure was shown
+ * by another, such as a reload waiting while the page tells the person.
+ */
+export function wasShown(handed: Promise<string | undefined>): boolean {
+  return shown.has(handed);
+}
+
+/**
+ * For a pane opening `path` on the server `scope`: what the last one there
+ * left, to wait for before loading the file, or undefined when nothing is
+ * pending. Another server's save at the same path isn't waited for. Left
+ * in place, not taken: under StrictMode the pane's effect runs twice, and
  * the second run has to wait too. The pane calls `shownHandoff` once it
  * shows the failure.
  */
-export function handedOff(path: string): Promise<string | undefined> | undefined {
-  return handoffs.get(path);
+export function handedOff(scope: string, path: string): Promise<string | undefined> | undefined {
+  return handoffs.get(keyOf(scope, path))?.save;
 }
 
 /**

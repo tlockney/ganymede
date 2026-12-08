@@ -47,6 +47,9 @@ async function run(reload: () => void, ask: (message: string) => boolean): Promi
       handoffs.map(h => h.catch((e: unknown) => (e instanceof Error ? e.message : String(e)))),
     ),
   ]);
+  // Every failure of a save still pending when the reload began, even one
+  // the page also told the person meanwhile (#1289): the notice goes with
+  // the page, and this is the one they can still answer.
   const why = [...new Set(handed.filter((m): m is string => !!m))];
   if (why.length > 0 || !saved.every(Boolean)) {
     // Asked, so said: a No leaves the page, and the pane that opens one

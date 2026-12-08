@@ -837,7 +837,7 @@ export function NotebookPane({
     (async () => {
       // The last pane here (before a rename, say) may still be saving to
       // the file: load what it saved, and say if it couldn't.
-      const handed = handedOff(path);
+      const handed = handedOff(recoveryScope, path);
       const lastSave = handed && (await handed);
       if (cancelled) return;
       if (lastSave) {
@@ -1325,11 +1325,11 @@ export function NotebookPane({
       // If the pending rename fails, the save goes to the old path instead.
       const now = done.saver.path;
       if (work) {
-        handOff(next, work);
-        if (now !== next) handOff(now, work);
+        handOff(recoveryScope, next, work);
+        if (now !== next) handOff(recoveryScope, now, work);
         void work.finally(teardown);
       } else {
-        if (unsaved.current) handOff(next, Promise.resolve(unsaved.current));
+        if (unsaved.current) handOff(recoveryScope, next, Promise.resolve(unsaved.current));
         teardown();
       }
     };
