@@ -219,10 +219,8 @@ struct TerminalWindow: View {
                 }
                 // A password machine is reached through the app's own
                 // connection to it (#706), which isn't made yet, or failed.
-                if let failure = model.machineFailure(for: id) {
-                    return "\(failure) \(settings)"
-                }
-                return "Not connected to \(remote.title) yet."
+                return Remote.notMountedProblem(
+                    title: remote.title, failure: model.machineFailure(for: id), hint: settings)
             }
             return nil
         case .ssh(let id):

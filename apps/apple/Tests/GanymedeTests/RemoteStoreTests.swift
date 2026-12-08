@@ -586,4 +586,47 @@ final class RemoteStoreTests: XCTestCase {
         XCTAssertFalse(loaded.remotes[0].usesPassword)
         XCTAssertEqual(loaded.remotes[1].signInKind, .password)
     }
+
+    /// A machine's connection failure reads as a sentence before the
+    /// terminal's Settings hint and in the editor (#1277).
+    func testAFailureReadsAsASentence() {
+        XCTAssertEqual(
+            Remote.failureSentence("Ganymede couldn’t connect to m5: the server has stopped"),
+            "Ganymede couldn’t connect to m5: the server has stopped."
+        )
+        // One that already ends a sentence keeps its own mark, after trimming.
+        XCTAssertEqual(Remote.failureSentence("Refused.\n"), "Refused.")
+        XCTAssertEqual(Remote.failureSentence("Is it up?"), "Is it up?")
+        XCTAssertEqual(Remote.failureSentence("Waiting…"), "Waiting…")
+        XCTAssertEqual(Remote.failureSentence("Stopped!"), "Stopped!")
+        XCTAssertEqual(Remote.failureSentence(""), "")
+        // A sentence end inside a closing quote or bracket gets no period.
+        XCTAssertEqual(Remote.failureSentence("It said “Refused.”"), "It said “Refused.”")
+        XCTAssertEqual(Remote.failureSentence("(Stopped.)"), "(Stopped.)")
+        XCTAssertEqual(Remote.failureSentence("It said “no”"), "It said “no”.")
+    }
+
+    /// Edit shows a failed mount's reason, not "yet" for good (#1277).
+    func testEditSaysWhyAPasswordMachineIsNotConnected() {
+        XCTAssertEqual(
+            Remote.passwordConnectionNote(failure: "Ganymede couldn’t connect to m5: the server has stopped"),
+            "Ganymede couldn’t connect to m5: the server has stopped."
+        )
+        XCTAssertEqual(Remote.passwordConnectionNote(failure: nil), "Not connected to this machine yet.")
+    }
+
+    /// A terminal on a password machine that isn't mounted says why, then
+    /// the hint, with a period between (#1277).
+    func testTheTerminalSaysWhyAPasswordMachineIsNotMounted() {
+        XCTAssertEqual(
+            Remote.notMountedProblem(
+                title: "m5", failure: "Ganymede couldn’t connect to m5: the server has stopped",
+                hint: "Check Settings (⌘,)."),
+            "Ganymede couldn’t connect to m5: the server has stopped. Check Settings (⌘,)."
+        )
+        XCTAssertEqual(
+            Remote.notMountedProblem(title: "m5", failure: nil, hint: "Check Settings (⌘,)."),
+            "Not connected to m5 yet."
+        )
+    }
 }

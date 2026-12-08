@@ -65,7 +65,10 @@ final class AppModel {
     /// Set when a connected machine couldn't be mounted (#701); the page
     /// shows it in its own alert, not under "Keychain".
     var machineError: String?
-    @ObservationIgnored private var machineFailures: [String: String] = [:]
+    /// Why each machine's mount last failed, by id: observed, so the remote
+    /// editor's footer says why as soon as it fails (#1277). Written only
+    /// when it changes, since every sync passes through here.
+    private var machineFailures: [String: String] = [:]
     private let store: RemoteStore
     /// Tokens the keychain refused to store, used until the app quits.
     @ObservationIgnored private var unsavedTokens: [UUID: String] = [:]
@@ -848,6 +851,8 @@ final class AppModel {
     func syncMachines(fromStart: Bool = false, refreshTrust: Bool = true, syncTunnels: Bool = true) {
         guard ServerHost.machinesSupported, let server else {
             mounted = [:]
+            // No server, no mount attempt: a past failure isn't why now (#1277).
+            if !machineFailures.isEmpty { machineFailures = [:] }
             syncRemoteCapabilities(startProbing: false)
             #if os(macOS)
             // No server, no mounts: a server it verified isn't a place of
@@ -894,7 +899,8 @@ final class AppModel {
                 forgetThisMacTrust(id)
             }
         }
-        machineFailures = machineFailures.filter { wanted[$0.key] != nil }
+        let keptFailures = machineFailures.filter { wanted[$0.key] != nil }
+        if keptFailures.count != machineFailures.count { machineFailures = keptFailures }
         var fresh: [String] = []
         for id in changes.remounted {
             guard let entry = wanted[id], let mode = modes[id] else { continue }
@@ -913,7 +919,7 @@ final class AppModel {
                     try server.addMachine(id: id, url: entry.url, token: token)
                 }
                 mounted[id] = MachineMounts.key(url: entry.url, secret: entry.token, password: mode.isPassword)
-                machineFailures[id] = nil
+                if machineFailures[id] != nil { machineFailures[id] = nil }
             } catch {
                 mounted[id] = nil
                 // Said once for each failure, not on every persist.

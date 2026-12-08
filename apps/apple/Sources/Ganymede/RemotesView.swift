@@ -460,6 +460,7 @@ struct RemoteEditor: View {
                         waitingForTunnel: waitingForTunnel,
                         passwordUnsaved: passwordUnsaved,
                         passwordNotConnected: passwordNotConnected,
+                        machineFailure: model.machineFailure(for: remote.id),
                         secretName: secretLabel.lowercased(),
                         onCheck: {
                             if let target = currentProbeTarget {
@@ -858,6 +859,9 @@ private struct RemoteCapabilitiesSection: View {
     let passwordUnsaved: Bool
     /// A saved password remote with nothing to check through yet (#706).
     let passwordNotConnected: Bool
+    /// Why the app's own connection to this machine failed, if it did
+    /// (`AppModel.machineFailure(for:)`, #1277).
+    let machineFailure: String?
     /// What the secret is called in the notes: "token" or "password".
     let secretName: String
     let onCheck: () -> Void
@@ -922,7 +926,8 @@ private struct RemoteCapabilitiesSection: View {
                 + "with the password, and checks through that."
         }
         if passwordNotConnected {
-            return "Not connected to this machine yet."
+            // A failed connection says why, not "yet" for good (#1277).
+            return Remote.passwordConnectionNote(failure: machineFailure)
         }
         if state?.capabilities?.serverKind == .unknown {
             return "Couldn’t detect server capabilities. Check the server address, \(secretName), and network connection."
