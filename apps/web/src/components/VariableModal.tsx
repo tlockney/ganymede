@@ -683,7 +683,9 @@ export function VariableModal({
 
           {view === 'table' && !showingRichTable && (
             <div ref={scrollRef} className="variable-modal-table-wrap">
-              {(loading || (isTabularVariable(active) && richStatus === 'loading')) &&
+              {(loading ||
+                ((isTabularVariable(active) || active.variablesReference <= 0) &&
+                  richStatus !== 'ready')) &&
               items.length === 0 ? (
                 <p className="variable-modal-empty">Reading {active.name}…</p>
               ) : items.length === 0 ? (

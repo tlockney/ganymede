@@ -54,6 +54,11 @@ export type ModalLevelState = {
   sortBy: CollectionSortBy;
   sortDir: SortDir;
   view: VariableModalView;
+  /**
+   * Whether the person chose `view` (a view button) rather than the app, so a restore keeps a
+   * chosen Raw but may still move an app-chosen view to Table (#1252).
+   */
+  viewPicked: boolean;
   scrollTop: number;
   /**
    * The row (its path key) that was drilled from, at this level's top. When Tree branches
@@ -353,6 +358,18 @@ export function useVariableModal({
     [],
   );
 
+  // True once the person chose the view at the current level (a view button, or a breadcrumb
+  // restore of a level where they had). `loadRich` only switches to Table on its own while
+  // this is false, and clears it when it has to leave the view because it became unavailable.
+  const viewPickedRef = useRef(false);
+  const pickView = useCallback(
+    (next: VariableModalView | ((prev: VariableModalView) => VariableModalView)) => {
+      viewPickedRef.current = true;
+      setView(next);
+    },
+    [setView],
+  );
+
   const sessionSeqRef = useRef(0);
   const pageSeqRef = useRef(0);
   const nextTreeSeqRef = useRef(0);
@@ -485,6 +502,7 @@ export function useVariableModal({
         setRichContent(extractRichContent(null, target.value));
         setRichStatus('ready');
         if (!modalViewAvailability(target, false)[viewRef.current]) {
+          viewPickedRef.current = false;
           setView('raw');
         }
         return;
@@ -495,7 +513,21 @@ export function useVariableModal({
       const extracted = extractRichContent(bundle, target.value);
       setRichContent(extracted);
       setRichStatus('ready');
-      if (!modalViewAvailability(target, Boolean(extracted.tableResource))[viewRef.current]) {
+      // A view that is gone (Table with no table in the new bundle, Tree on a value that
+      // is no longer expandable) means the person's pick of it no longer applies, so a
+      // table can still take over below, and a later table may switch back to Table.
+      const available = modalViewAvailability(target, Boolean(extracted.tableResource));
+      if (!available[viewRef.current]) viewPickedRef.current = false;
+      // A value that is not expandable (a `jupyter.table`) opens in Raw before its bundle
+      // arrives; once the bundle has a DataResource table, show it unless the person chose.
+      if (
+        extracted.tableResource &&
+        viewRef.current !== 'table' &&
+        !viewPickedRef.current &&
+        target.variablesReference <= 0
+      ) {
+        setView('table');
+      } else if (!available[viewRef.current]) {
         setView('raw');
       }
     },
@@ -511,6 +543,7 @@ export function useVariableModal({
     pageSeqRef.current++;
     richSeqRef.current++;
     richLoadedForSeqRef.current = -1;
+    viewPickedRef.current = false;
     treeSeqRef.current.clear();
     treePagesRef.current.clear();
     expandedRef.current = new Set();
@@ -599,6 +632,7 @@ export function useVariableModal({
       pageSeqRef.current++;
       richSeqRef.current++;
       richLoadedForSeqRef.current = -1;
+      viewPickedRef.current = restore?.viewPicked ?? false;
       treeSeqRef.current.clear();
       treePagesRef.current.clear();
       expandedRef.current = new Set();
@@ -667,6 +701,7 @@ export function useVariableModal({
         sortBy: sortByRef.current,
         sortDir: sortDirRef.current,
         view: viewRef.current,
+        viewPicked: viewPickedRef.current,
         scrollTop: Math.max(0, scrollTop),
         anchor: childPath && childPath.length > 0 ? key(childPath.slice(0, 1)) : null,
         // Table never shows nested rows, so its saved offset stays exact.
@@ -1003,7 +1038,11 @@ export function useVariableModal({
       setLoading(false);
       if (isTabularVariable(resolved)) {
         if (viewRef.current === 'tree') setView('table');
-      } else {
+      } else if (viewRef.current !== 'table') {
+        // Table stays: `loadRich` falls back to Raw when the new bundle has no table. A
+        // picked Tree is gone on a value that is no longer expandable, so the pick no
+        // longer applies and a table in the new bundle can take over.
+        if (viewRef.current === 'tree') viewPickedRef.current = false;
         setView('raw');
       }
     }
@@ -1026,9 +1065,12 @@ export function useVariableModal({
     setView,
   ]);
 
+  // While the bundle reloads (a refresh clears it) a value shown in Table keeps Table enabled,
+  // so the pressed button is not also disabled; `loadRich` falls back to Raw if no table returns.
+  const tableKept = view === 'table' && richStatus !== 'ready';
   const availability = useMemo(
-    () => modalViewAvailability(active, Boolean(richContent.tableResource)),
-    [active, richContent.tableResource],
+    () => modalViewAvailability(active, Boolean(richContent.tableResource) || tableKept),
+    [active, richContent.tableResource, tableKept],
   );
 
   // Client-side filter/sort fallback when kernel does not advertise server-side filter/sort.
@@ -1060,7 +1102,7 @@ export function useVariableModal({
     trail,
     active,
     view,
-    setView,
+    setView: pickView,
     availability,
     filter,
     setFilter,

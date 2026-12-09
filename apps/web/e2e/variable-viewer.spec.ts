@@ -201,12 +201,11 @@ test("shows cdp-kernel's rich values in Table and Raw", async ({ page }) => {
   const { view, tree } = await openInspector(page, NOTEBOOK, 'crew');
   const title = await page.title();
 
-  // A jupyter.table value's data shows in the interactive Table view. It opens
-  // in Raw for now (#1252), so the test picks Table.
+  // A jupyter.table value opens in the interactive Table view once its rich
+  // bundle arrives.
   const crew = await openViewer(page, view, tree, 'crew');
   const tableButton = crew.getByRole('button', { name: 'Table', exact: true });
-  await expect(tableButton).toBeEnabled();
-  await tableButton.click();
+  await expect(tableButton).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 });
   await expect(crew.locator('.expanded-table-host')).toContainText('Europa', { timeout: 30_000 });
   await page.keyboard.press('Escape');
 

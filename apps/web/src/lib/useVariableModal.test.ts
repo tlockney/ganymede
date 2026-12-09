@@ -1187,6 +1187,7 @@ describe('useVariableModal (#1105)', () => {
         sortBy: 'natural',
         sortDir: 'asc',
         view: 'tree',
+        viewPicked: true,
         scrollTop: 420,
         anchor: '153',
         branchesOpen: false,
@@ -1295,5 +1296,301 @@ describe('useVariableModal (#1105)', () => {
     hook.rerender({ variable: { ...rowsVar } });
     expect(result.current.levelStates).toEqual([]);
     expect(result.current.trail).toHaveLength(1);
+  });
+});
+
+describe('useVariableModal opens a rich DataResource table in Table (#1252)', () => {
+  const tableBundle = {
+    data: {
+      [DATA_RESOURCE_MIME]: { schema: { fields: [{ name: 'a' }] }, data: [{ a: 1 }] },
+      'text/plain': 'a=1',
+    },
+  };
+  const tableVar: Variable = {
+    name: 't',
+    value: 'Object',
+    type: 'Object',
+    variablesReference: 0,
+    evaluateName: 't',
+  };
+  const open = (kernel: ReturnType<typeof debugKernel>, initialVariable: Variable = tableVar) =>
+    renderHook(() =>
+      useVariableModal({ kernel, capabilities: basicCaps, initialVariable, rootPath: ['t'] }),
+    );
+
+  it('switches a non-expandable value to Table once its bundle has a table', async () => {
+    const rich = deferred<Record<string, unknown>>();
+    const { result } = open(debugKernel({ richInspectVariables: () => rich.promise }));
+    expect(result.current.view).toBe('raw');
+    await act(async () => rich.resolve(tableBundle));
+    await waitFor(() => expect(result.current.view).toBe('table'));
+    expect(result.current.richContent.tableResource).toBeDefined();
+  });
+
+  it('stays in Raw when the bundle has no table', async () => {
+    const { result } = open(
+      debugKernel({
+        richInspectVariables: () => ({
+          data: { 'text/html': '<b>x</b>', 'text/plain': 'x', 'image/png': 'AAAA' },
+        }),
+      }),
+    );
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.view).toBe('raw');
+  });
+
+  it('does not override a view the person picked before the bundle arrived', async () => {
+    const rich = deferred<Record<string, unknown>>();
+    const { result } = open(debugKernel({ richInspectVariables: () => rich.promise }));
+    act(() => result.current.setView('raw'));
+    await act(async () => rich.resolve(tableBundle));
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.richContent.tableResource).toBeDefined();
+    expect(result.current.view).toBe('raw');
+  });
+
+  it('drops a stale bundle after the person opens another variable', async () => {
+    const rich = deferred<Record<string, unknown>>();
+    const other: Variable = { name: 'n', value: '7', type: 'number', variablesReference: 0 };
+    const kernel = debugKernel({
+      richInspectVariables: (args: Record<string, unknown>) =>
+        JSON.stringify(args).includes('"t"') ? rich.promise : { data: { 'text/plain': '7' } },
+    });
+    const hook = renderHook(
+      ({ variable }: { variable: Variable }) =>
+        useVariableModal({
+          kernel,
+          capabilities: basicCaps,
+          initialVariable: variable,
+          rootPath: [variable.name],
+        }),
+      { initialProps: { variable: tableVar } },
+    );
+    hook.rerender({ variable: other });
+    await waitFor(() => expect(hook.result.current.richStatus).toBe('ready'));
+    await act(async () => rich.resolve(tableBundle));
+    expect(hook.result.current.active.name).toBe('n');
+    expect(hook.result.current.view).toBe('raw');
+    expect(hook.result.current.richContent.tableResource).toBeUndefined();
+  });
+
+  it('resets the pick when the person drills into a table-valued child', async () => {
+    const child: Variable = { ...tableVar, name: 'child', evaluateName: 'root.child' };
+    const root: Variable = {
+      ...tableVar,
+      name: 'root',
+      variablesReference: 1,
+      evaluateName: 'root',
+    };
+    const kernel = debugKernel({
+      variables: () => ({ variables: [child], total: 1 }),
+      richInspectVariables: () => tableBundle,
+    });
+    const { result } = open(kernel, root);
+    await waitFor(() => expect(result.current.items).toHaveLength(1));
+    act(() => result.current.setView('tree'));
+    expect(result.current.view).toBe('tree');
+    act(() => result.current.drillInto(child));
+    await waitFor(() => expect(result.current.trail).toHaveLength(2));
+    await waitFor(() => expect(result.current.view).toBe('table'));
+  });
+
+  it('resets the pick when the opened variable changes', async () => {
+    const other: Variable = { ...tableVar, name: 'u', evaluateName: 'u' };
+    const kernel = debugKernel({ richInspectVariables: () => tableBundle });
+    const hook = renderHook(
+      ({ variable }: { variable: Variable }) =>
+        useVariableModal({
+          kernel,
+          capabilities: basicCaps,
+          initialVariable: variable,
+          rootPath: [variable.name],
+        }),
+      { initialProps: { variable: { ...tableVar, name: 'plain', value: '1', type: 'number' } } },
+    );
+    act(() => hook.result.current.setView('raw'));
+    hook.rerender({ variable: other });
+    await waitFor(() => expect(hook.result.current.active.name).toBe('u'));
+    await waitFor(() => expect(hook.result.current.view).toBe('table'));
+  });
+
+  describe('breadcrumb restore after a refresh made the ancestor a table value', () => {
+    const leaf: Variable = {
+      name: 'leaf',
+      value: '7',
+      type: 'number',
+      variablesReference: 0,
+      evaluateName: 'root.leaf',
+    };
+    const root: Variable = {
+      ...tableVar,
+      name: 'root',
+      variablesReference: 1,
+      evaluateName: 'root',
+    };
+    async function restoreRoot(pickFirst: 'tree' | 'raw' | null) {
+      const kernel = debugKernel({
+        variables: () => ({ variables: [leaf], total: 1 }),
+        evaluate: (args: Record<string, unknown>) =>
+          args.expression === 'root'
+            ? { result: 'Object', type: 'Object', variablesReference: 0 }
+            : { result: '7', type: 'number', variablesReference: 0 },
+        richInspectVariables: (args: Record<string, unknown>) =>
+          JSON.stringify(args).includes('leaf') ? { data: { 'text/plain': '7' } } : tableBundle,
+      });
+      const hook = renderHook(() =>
+        useVariableModal({
+          kernel,
+          capabilities: fullCaps,
+          initialVariable: root,
+          rootPath: ['root'],
+        }),
+      );
+      await waitFor(() => expect(hook.result.current.trail).toHaveLength(1));
+      await waitFor(() => expect(hook.result.current.loading).toBe(false));
+      if (pickFirst) act(() => hook.result.current.setView(pickFirst));
+      act(() => hook.result.current.drillInto(leaf));
+      await waitFor(() => expect(hook.result.current.trail).toHaveLength(2));
+      await act(() => hook.result.current.refresh());
+      await waitFor(() => expect(hook.result.current.richStatus).toBe('ready'));
+      expect(hook.result.current.trail[0]?.variablesReference).toBe(0);
+      act(() => hook.result.current.jumpToBreadcrumb(0));
+      await waitFor(() => expect(hook.result.current.trail).toHaveLength(1));
+      await waitFor(() => expect(hook.result.current.richStatus).toBe('ready'));
+      return hook;
+    }
+
+    it('keeps a view the person picked', async () => {
+      const hook = await restoreRoot('raw');
+      expect(hook.result.current.richContent.tableResource).toBeDefined();
+      expect(hook.result.current.view).toBe('raw');
+    });
+
+    it('moves a view the app chose to Table', async () => {
+      const hook = await restoreRoot(null);
+      expect(hook.result.current.richContent.tableResource).toBeDefined();
+      expect(hook.result.current.view).toBe('table');
+    });
+
+    it('moves a picked Tree that the value no longer has to Table', async () => {
+      const hook = await restoreRoot('tree');
+      expect(hook.result.current.richContent.tableResource).toBeDefined();
+      expect(hook.result.current.view).toBe('table');
+    });
+  });
+
+  it('moves a picked Tree to Table when a refresh makes the value a table', async () => {
+    let expandable = true;
+    const root: Variable = { ...tableVar, variablesReference: 1 };
+    const { result } = open(
+      debugKernel({
+        variables: () => ({
+          variables: [{ name: 'a', value: '1', type: 'number', variablesReference: 0 }],
+          total: 1,
+        }),
+        inspectVariables: () => ({
+          variables: [
+            { name: 't', value: 'Object', type: 'Object', variablesReference: expandable ? 1 : 0 },
+          ],
+        }),
+        richInspectVariables: () => tableBundle,
+      }),
+      root,
+    );
+    await waitFor(() => expect(result.current.items).toHaveLength(1));
+    act(() => result.current.setView('tree'));
+    expect(result.current.view).toBe('tree');
+
+    expandable = false;
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.active.variablesReference).toBe(0);
+    expect(result.current.view).toBe('table');
+  });
+
+  it('leaves Raw alone when a table arrives for a value that is expandable again', async () => {
+    let state: 'table' | 'plain' | 'expandable' = 'table';
+    const { result } = open(
+      debugKernel({
+        variables: () => ({
+          variables: [{ name: 'a', value: '1', type: 'number', variablesReference: 0 }],
+          total: 1,
+        }),
+        inspectVariables: () => ({
+          variables: [
+            {
+              name: 't',
+              value: 'Object',
+              type: 'Object',
+              variablesReference: state === 'expandable' ? 5 : 0,
+            },
+          ],
+        }),
+        richInspectVariables: () =>
+          state === 'plain' ? { data: { 'text/plain': 'plain' } } : tableBundle,
+      }),
+    );
+    await waitFor(() => expect(result.current.view).toBe('table'));
+
+    state = 'plain';
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.view).toBe('raw'));
+
+    state = 'expandable';
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.active.variablesReference).toBe(5);
+    expect(result.current.richContent.tableResource).toBeDefined();
+    expect(result.current.view).toBe('raw');
+  });
+
+  it('stays in Table across a refresh, then falls back to Raw when the bundle has no table', async () => {
+    let withTable = true;
+    const { result } = open(
+      debugKernel({
+        inspectVariables: () => ({
+          variables: [{ name: 't', value: 'Object', type: 'Object', variablesReference: 0 }],
+        }),
+        richInspectVariables: () => (withTable ? tableBundle : { data: { 'text/plain': 'plain' } }),
+      }),
+    );
+    await waitFor(() => expect(result.current.view).toBe('table'));
+
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.richStatus).toBe('ready'));
+    expect(result.current.view).toBe('table');
+    expect(result.current.richContent.tableResource).toBeDefined();
+
+    withTable = false;
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.view).toBe('raw'));
+    expect(result.current.richContent.text).toBe('plain');
+
+    // A refresh is not a pick: Raw returns to Table when the table comes back.
+    withTable = true;
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.view).toBe('table'));
+  });
+
+  it('forgets a Table pick when a refresh drops the table, so a returning table shows Table', async () => {
+    let withTable = true;
+    const { result } = open(
+      debugKernel({
+        inspectVariables: () => ({
+          variables: [{ name: 't', value: 'Object', type: 'Object', variablesReference: 0 }],
+        }),
+        richInspectVariables: () => (withTable ? tableBundle : { data: { 'text/plain': 'plain' } }),
+      }),
+    );
+    await waitFor(() => expect(result.current.view).toBe('table'));
+    act(() => result.current.setView('table'));
+
+    withTable = false;
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.view).toBe('raw'));
+
+    withTable = true;
+    await act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.view).toBe('table'));
   });
 });

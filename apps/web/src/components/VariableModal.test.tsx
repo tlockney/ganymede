@@ -24,6 +24,14 @@ const basicCaps: InspectorCapabilities = {
   pureEvaluate: false,
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 describe('VariableModal (#1105)', () => {
   it('opens a dialog with Escape close, sortable table headers, drill-in breadcrumbs, paging, and page size control', async () => {
     const onClose = vi.fn();
@@ -253,6 +261,72 @@ describe('VariableModal (#1105)', () => {
     expect(screen.getByText('2634')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Table' })).not.toBeDisabled();
     expect(screen.getByRole('button', { name: 'Tree' })).toBeDisabled();
+  }, 15_000);
+
+  it('opens a non-expandable Object with a DataResource bundle in Table, without an empty-table flash while it loads (#1252)', async () => {
+    const bundle = {
+      data: {
+        [DATA_RESOURCE_MIME]: {
+          schema: { fields: [{ name: 'moon', type: 'string' }] },
+          data: [{ moon: 'Ganymede' }],
+          ganymede: { rows: 1, shown: 1 },
+        },
+        'text/plain': 'Ganymede',
+      },
+      metadata: {},
+    };
+    let pending: {
+      promise: Promise<Record<string, unknown>>;
+      resolve: (v: Record<string, unknown>) => void;
+    } | null = deferred<Record<string, unknown>>();
+    const first = pending;
+    const kernel = debugKernel({
+      inspectVariables: () => ({
+        variables: [{ name: 'moons', value: 'Object', type: 'Object', variablesReference: 0 }],
+      }),
+      richInspectVariables: () => (pending ? pending.promise : bundle),
+    });
+    const obj: Variable = {
+      name: 'moons',
+      value: 'Object',
+      type: 'Object',
+      variablesReference: 0,
+      evaluateName: 'moons',
+    };
+    const { container } = render(
+      <VariableModal
+        kernel={kernel}
+        capabilities={basicCaps}
+        variable={obj}
+        rootPath={['moons']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+    // Before the bundle arrives the viewer is in Raw and loading, never an empty Table.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Raw' })).toHaveAttribute('aria-pressed', 'true'),
+    );
+    expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'false');
+    expect(container.textContent).not.toContain('No entries in moons.');
+    first.resolve(bundle);
+    await waitFor(() => expect(screen.getByText('Ganymede')).toBeInTheDocument(), {
+      timeout: 12_000,
+    });
+    expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
+    expect(container.textContent).not.toContain('No entries in moons.');
+
+    // Refresh keeps Table: while the bundle reloads the pane reads "Reading", not "No entries".
+    pending = deferred<Record<string, unknown>>();
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByText('Reading moons…')).toBeInTheDocument());
+    expect(screen.queryByText('No entries in moons.')).not.toBeInTheDocument();
+    // The pressed Table button is not disabled while the bundle reloads.
+    expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Table' })).toBeEnabled();
+    pending.resolve(bundle);
+    await waitFor(() => expect(screen.getByText('Ganymede')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
   }, 15_000);
 
   it('frames trusted HTML in Raw view, sanitizes untrusted HTML, toggles Plain text/Wrap, copies, and renders base64 images', async () => {
