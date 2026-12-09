@@ -151,6 +151,23 @@ Edit.
     there is nothing more to read. An edit to a cell they
     changed is refused until you have; then redo it on top of their
     text, keeping what they wrote.
+14. If an edit or run is refused because the notebook is read-only here
+    (it is open in another Ganymede server on this machine), look in
+    `notebook_open`'s reply, and at the end of the refusal, for a line
+    starting `Not using Ganymede.app's server` (or `Not using the
+    Ganymede background server`).
+    - With that line, this session couldn't join the app's server. Tell
+      the person what the line says: turn MCP on in the app's Settings
+      (Settings › General › MCP), or use the app's `ganymede` command
+      (Settings › General › Command Line Tool) when the versions differ,
+      then restart this session. Don't ask them to close the notebook or
+      quit the app.
+    - Without it, another Ganymede server on this machine has the
+      notebook open, and this session has no way to tell which. Say so
+      and ask the person which one it is; don't tell them to turn MCP on.
+
+    Until then, read the notebook and say what you would add; don't try
+    to write it somewhere else.
 
 ## Journal and notebook
 

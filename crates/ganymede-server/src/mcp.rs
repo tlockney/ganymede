@@ -87,6 +87,10 @@ pub struct McpOptions {
     /// Where long outputs and snapshot images go; `ganymede-mcp-outputs`
     /// in the Jupyter runtime dir when `None`.
     pub outputs_dir: Option<PathBuf>,
+    /// Why `ganymede mcp` didn't join the Mac app's or the background
+    /// server on this machine: one line, added to `notebook_open` and to
+    /// the refusal of an edit or run on a notebook the other server owns.
+    pub not_joined: Option<String>,
 }
 
 /// A server's `/mcp`: its options, read marks, and per-client state for
@@ -1041,6 +1045,10 @@ impl Notebooks {
                 out.push_str(&format!("Open in the Ganymede app: {link}\n"));
             }
         }
+        if let Some(note) = &self.opts.not_joined {
+            out.push_str(note);
+            out.push('\n');
+        }
         out.push('\n');
         out.push_str(&self.render(&nb, true));
         out.push_str(&format!("@@read {token}\n"));
@@ -1537,7 +1545,7 @@ impl Notebooks {
             Some(self.on_own_cell_done(&path)),
         )
         .await
-        .map_err(err)?;
+        .map_err(|e| self.refusal(e))?;
         let finished = end.finished;
         // The reply shows what ran, outputs and all; the notebook keeps
         // them all but those of the cells marked to leave them out.
@@ -2488,6 +2496,15 @@ impl Notebooks {
         json!({"ganymede": {"agent": {"by": self.client_name(), "mode": mode, "at": now()}}})
     }
 
+    /// An error for a refusal, with the `not_joined` note added when the
+    /// refusal is that another server owns the notebook.
+    fn refusal(&self, msg: String) -> McpError {
+        match &self.opts.not_joined {
+            Some(note) if msg.contains(room_ops::OPEN_ELSEWHERE) => err(format!("{msg}. {note}")),
+            _ => err(msg),
+        }
+    }
+
     fn can_edit(&self) -> Result<(), McpError> {
         if self.opts.read_only {
             return Err(err("this server is read-only"));
@@ -2871,9 +2888,9 @@ impl Notebooks {
             .await?;
         match r {
             Ok(r) => Ok(r),
-            Err(Refused::ReadOnly) => Err(err(format!(
-                "{path} is open in another Ganymede server on this machine, such as \
-                 the Mac app or a `ganymede serve`, so it is read-only here",
+            Err(Refused::ReadOnly) => Err(self.refusal(format!(
+                "{path} {}, so it is read-only here",
+                room_ops::OPEN_ELSEWHERE,
                 path = self.show(path)
             ))),
             Err(Refused::Unseen(id, token, cell)) => {
@@ -3431,7 +3448,8 @@ impl Notebooks {
             Some(self.on_own_cell_done(path)),
         )
         .await
-        .map_err(err)?
+        // Covers a room turning read-only between the edit and the run.
+        .map_err(|e| self.refusal(e))?
         .finished;
         let nb = self.notebook(path).await?;
         let mut shown = Vec::new();

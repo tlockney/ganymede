@@ -15,9 +15,16 @@ use serde_json::{json, Value};
 /// Why an edit is refused on a room another server owns (#272): its room
 /// would undo the edit and never save it. Names the cause, since it is
 /// almost always another Ganymede server on this machine with the
-/// notebook open, such as the Mac app's or a `ganymede serve` (#966).
-pub(crate) const READ_ONLY: &str = "the notebook is open in another Ganymede server \
+/// notebook open, such as the Mac app's or a `ganymede serve` (#966). It
+/// follows the notebook's name (or "the notebook"); `McpOptions::not_joined`
+/// is added to the refusals that contain it.
+pub(crate) const OPEN_ELSEWHERE: &str = "is open in another Ganymede server \
      on this machine, such as the Mac app or a `ganymede serve`";
+
+/// [`OPEN_ELSEWHERE`] said of "the notebook".
+pub(crate) fn read_only() -> String {
+    format!("the notebook {OPEN_ELSEWHERE}")
+}
 
 /// Whether `room` takes edits: false when another server owns its file.
 pub(crate) fn writable(room: &Room) -> bool {

@@ -34,13 +34,26 @@ themselves are unchanged: their paths start at the root.
 1. `--server URL` (with `--token` or `JUPYTER_TOKEN`).
 2. A running `ganymede serve --mcp` (or compatible multi-root server)
    whose root or active mounts hold the current directory (or
-   `--root-dir`), found by its
+   `--root-dir`), or the Mac app's background server, which serves MCP
+   by default, found by its
    [server info file](reference.md#server-info-file) after verifying its
    version matches the CLI's
    ([Attaching to a running server](reference.md#attaching-to-a-running-server)).
    Edits go through the server's document rooms, so they show live in
    JupyterLab (with `jupyter-collaboration`) or ganymede-ui while the
    agent works.
+
+   > [!NOTE]
+   > **Unreleased.** Available only from a build of `main` (HEAD), not in
+   > the latest release.
+
+   The background server (`ganymede serve --role background`) serves
+   MCP, with Edit and run, when `ganymede.toml` sets none of
+   `mcp_enabled`, `mcp_read_only` and `mcp_no_execute`, so `ganymede mcp`
+   joins it without a setting. `mcp_enabled = false` keeps it off, and
+   `mcp_read_only` or `mcp_no_execute` without `mcp_enabled` leave MCP
+   off as for any server. A server with another role, or none, serves MCP
+   only when told to, as before.
 3. Otherwise, a server of its own in the same process, on a loopback
    port with a random token, rooted at the current directory. It stops,
    saving open notebooks, when the agent closes the connection.
@@ -48,6 +61,19 @@ themselves are unchanged: their paths start at the root.
    another Ganymede server has open, such as one open in the Mac app,
    is read-only to the agent
    ([Rooms](rooms.md#two-servers-on-one-notebook)).
+
+   When the Mac app's server or the background server covers the folder
+   but `ganymede mcp` can't join it (MCP is off there, or it runs another
+   version), the agent is told why: `notebook_open`'s reply has a line
+   such as `Not using Ganymede.app's server on this Mac (MCP is off
+   there: Settings › General › MCP)`, and the refusal of an edit or run
+   on a notebook that server has open ends with the same line. The
+   agent passes it on, so the person can turn MCP on, or use the app's
+   `ganymede` command, and restart the session.
+
+   > [!NOTE]
+   > **Unreleased.** Available only from a build of `main` (HEAD), not in
+   > the latest release.
 
 Start a shared server with:
 
@@ -371,8 +397,9 @@ does this once, after it creates or opens the journal). Other platforms
 add no line, since no app there opens the link.
 
 How live the app's view is depends on which server it uses. When the app
-and the agent share a server (the app's MCP setting, or the background
-server), the app joins the same room and edits show as they happen. When
+and the agent share a server (the background server, which serves MCP
+by default, or the app's own server with its MCP setting on), the app
+joins the same room and edits show as they happen. When
 each runs its own server, whichever opens the notebook first owns it, and
 the other's copy is read-only, taking in the owner's saves. So when the
 agent opened it first, the app shows the agent's saves; see [two servers

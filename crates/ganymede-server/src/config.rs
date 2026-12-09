@@ -131,14 +131,27 @@ pub struct Config {
     /// default; the routes answer 404 until one is configured.
     pub language_servers: std::collections::BTreeMap<String, ganymede_lsp::LanguageServerSpec>,
     /// Serve the MCP server for agents at `/mcp` (streamable HTTP), behind
-    /// the token. Off by default.
+    /// the token. Off by default, except for a server started with
+    /// `--role background` when the config file has none of `mcp_enabled`,
+    /// `mcp_read_only` and `mcp_no_execute` (see `mcp_unset`), which serves it
+    /// with Edit and run (#1114).
     pub mcp_enabled: bool,
+    /// The config file set none of `mcp_enabled`, `mcp_read_only` and
+    /// `mcp_no_execute` (always true for `Config::default()`), so the
+    /// background server's default applies: [`Config::apply_role`].
+    pub mcp_unset: bool,
     /// `/mcp` reads notebooks only: no edits, no execution.
     pub mcp_read_only: bool,
     /// `/mcp` edits notebooks but runs no code.
     pub mcp_no_execute: bool,
     /// `/mcp` sends images in outputs to the model as image content.
     pub mcp_images: bool,
+    /// A line for agents saying why `ganymede mcp` didn't join the Mac
+    /// app's or the background server on this machine, so it runs a server
+    /// of its own and notebooks open there are read-only here. `/mcp` adds it
+    /// to `notebook_open` and to read-only refusals. Not read from the
+    /// config file; `ganymede mcp` sets it.
+    pub mcp_not_joined: Option<String>,
     /// A token `/mcp` accepts and no other route does, for agents: with
     /// the server's token an agent could also write contents, start
     /// kernels and change grants over REST. That holds only while the
@@ -340,7 +353,7 @@ struct RawConfig {
     terminals_enabled: bool,
     terminal_shell: Vec<String>,
     language_servers: BTreeMap<String, ganymede_lsp::LanguageServerSpec>,
-    mcp_enabled: bool,
+    mcp_enabled: Option<bool>,
     mcp_read_only: bool,
     mcp_no_execute: bool,
     mcp_images: bool,
@@ -390,7 +403,7 @@ impl Default for RawConfig {
             terminals_enabled: true,
             terminal_shell: vec![],
             language_servers: Default::default(),
-            mcp_enabled: false,
+            mcp_enabled: None,
             mcp_read_only: false,
             mcp_no_execute: false,
             mcp_images: false,
@@ -457,10 +470,12 @@ impl TryFrom<RawConfig> for Config {
             terminals_enabled: raw.terminals_enabled,
             terminal_shell: raw.terminal_shell,
             language_servers: raw.language_servers,
-            mcp_enabled: raw.mcp_enabled,
+            mcp_unset: raw.mcp_enabled.is_none() && !raw.mcp_read_only && !raw.mcp_no_execute,
+            mcp_enabled: raw.mcp_enabled.unwrap_or(false),
             mcp_read_only: raw.mcp_read_only,
             mcp_no_execute: raw.mcp_no_execute,
             mcp_images: raw.mcp_images,
+            mcp_not_joined: None,
             mcp_token: raw.mcp_token,
             crash_reporting: raw.crash_reporting,
             host: raw.host,
@@ -514,9 +529,11 @@ impl Default for Config {
             terminal_shell: vec![],
             language_servers: Default::default(),
             mcp_enabled: false,
+            mcp_unset: true,
             mcp_read_only: false,
             mcp_no_execute: false,
             mcp_images: false,
+            mcp_not_joined: None,
             mcp_token: None,
             crash_reporting: false,
             host: Default::default(),
@@ -532,6 +549,18 @@ impl Default for Config {
 impl Config {
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
+    }
+
+    /// Sets the server's role (`--role`), and with it the background
+    /// server's default: `/mcp` on, with Edit and run, unless the config
+    /// file set `mcp_enabled` (so `mcp_enabled = false` keeps it off) or
+    /// `mcp_read_only` or `mcp_no_execute`. Any other role, or none, changes
+    /// nothing: MCP stays off unless configured (#1114).
+    pub fn apply_role(&mut self, role: String) {
+        if role == "background" && self.mcp_unset {
+            self.mcp_enabled = true;
+        }
+        self.role = Some(role);
     }
 
     /// `allow_remote_access`, or whether `ip` listens beyond loopback:
@@ -562,6 +591,44 @@ impl Config {
 mod tests {
     use super::{no_usable_home_error, root_is_set, usable_home, usable_home_path, Config};
     use std::path::PathBuf;
+
+    /// `/mcp` is on for `--role background` when the config file doesn't
+    /// decide, off when it says `mcp_enabled = false`, and off for another
+    /// role or none (#1114).
+    #[test]
+    fn the_background_role_serves_mcp_unless_the_config_decides() {
+        let mcp_after = |toml: &str, role: Option<&str>| {
+            let mut cfg = Config::from_toml(toml).unwrap();
+            if let Some(r) = role {
+                cfg.apply_role(r.into());
+            }
+            (cfg.mcp_enabled, cfg.mcp_read_only, cfg.mcp_no_execute)
+        };
+        assert_eq!(mcp_after("", Some("background")), (true, false, false));
+        assert_eq!(
+            mcp_after("port = 1\n", Some("background")),
+            (true, false, false)
+        );
+        let mut cfg = Config::default();
+        cfg.apply_role("background".into());
+        assert!(cfg.mcp_enabled && cfg.role.as_deref() == Some("background"));
+        // An explicit key decides, either way.
+        assert!(!mcp_after("mcp_enabled = false", Some("background")).0);
+        assert!(mcp_after("mcp_enabled = true", Some("background")).0);
+        // The restricting keys without `mcp_enabled` keep today's behavior.
+        assert_eq!(
+            mcp_after("mcp_read_only = true", Some("background")),
+            (false, true, false)
+        );
+        assert_eq!(
+            mcp_after("mcp_no_execute = true", Some("background")),
+            (false, false, true)
+        );
+        // Another role, or none, leaves it off.
+        assert!(!mcp_after("", Some("ci")).0);
+        assert!(!mcp_after("", None).0);
+        assert!(mcp_after("mcp_enabled = true", None).0);
+    }
 
     #[test]
     fn a_usable_home_is_a_directory_that_is_not_the_filesystem_root() {
