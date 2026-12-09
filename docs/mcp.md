@@ -62,10 +62,6 @@ themselves are unchanged: their paths start at the root.
    is read-only to the agent
    ([Rooms](rooms.md#two-servers-on-one-notebook)).
 
-   > [!NOTE]
-   > **Unreleased.** Available only from a build of `main` (HEAD), not in
-   > the latest release.
-
    When the Mac app's server or the background server covers the folder
    but `ganymede mcp` can't join it (MCP is off there, or it runs another
    version), the agent is told why: `notebook_open`'s reply has a line
