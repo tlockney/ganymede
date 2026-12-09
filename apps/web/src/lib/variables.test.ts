@@ -615,6 +615,7 @@ describe('variables', () => {
   it('extracts DataResource tables, HTML, valid base64 images, JSON, plain text, and fallback (#1105)', () => {
     expect(extractRichContent(null, 'fallback text')).toEqual({
       text: 'fallback text',
+      copyText: 'fallback text',
       textKind: 'fallback',
     });
 
@@ -663,5 +664,50 @@ describe('variables', () => {
     );
     expect(objJson.text).toBe('{\n  "nested": [\n    1,\n    2\n  ]\n}');
     expect(objJson.textKind).toBe('json');
+    expect(objJson.copyText).toBe(objJson.text);
+    expect(rich.copyText).toBe('{\n  "a": 1\n}');
+  });
+
+  it('keeps colored text/plain for rendering and gives plain copyText (#1196)', () => {
+    const colored = "{ name: \u001b[32m'Io'\u001b[39m, n: \u001b[33m1.5\u001b[39m }";
+    const rich = extractRichContent(
+      { data: { 'text/plain': [colored] }, metadata: {} },
+      'Array(4)',
+    );
+    expect(rich.text).toBe(colored);
+    expect(rich.copyText).toBe("{ name: 'Io', n: 1.5 }");
+    expect(rich.textKind).toBe('plain');
+    // A kernel with no rich text: the fallback value is copied as plain text too.
+    expect(extractRichContent(null, '\u001b[31mred\u001b[0m').copyText).toBe('red');
+  });
+
+  it('strips ANSI escapes from variable values and types at the source (#1196)', () => {
+    const [v] = readVariables({
+      variables: [
+        {
+          name: 'o',
+          value: "{ a: \u001b[33m1\u001b[39m, s: \u001b[32m'x'\u001b[39m }",
+          type: '\u001b[1mObject\u001b[22m',
+          variablesReference: 3,
+        },
+      ],
+    });
+    expect(v?.value).toBe("{ a: 1, s: 'x' }");
+    expect(v?.type).toBe('Object');
+  });
+
+  it('strips ANSI escapes from the result and type of evaluateReadOnly (#1196)', async () => {
+    const kernel = debugKernel({
+      evaluate: {
+        result: "[ { name: \u001b[32m'Io'\u001b[39m } ]",
+        type: '\u001b[1mArray\u001b[22m',
+        variablesReference: 4,
+      },
+    });
+    const res = await evaluateReadOnly(kernel, 'moons');
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.variable.value).toBe("[ { name: 'Io' } ]");
+    expect(res.variable.type).toBe('Array');
   });
 });

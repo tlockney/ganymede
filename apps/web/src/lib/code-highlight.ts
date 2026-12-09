@@ -13,14 +13,14 @@ import {
   type IEditorLanguage,
 } from '@jupyterlab/codemirror';
 import { highlightTree } from '@lezer/highlight';
+import { MAX_HIGHLIGHTED_CODE_LENGTH } from './highlight-limits';
+
+export { MAX_HIGHLIGHTED_CODE_LENGTH };
 
 export interface HighlightRun {
   readonly text: string;
   readonly className: string;
 }
-
-/** Longer fences stay plain text, like long streaming replies (#1139). */
-export const MAX_HIGHLIGHTED_CODE_LENGTH = 20_000;
 
 let cachedLanguages: EditorLanguageRegistry | undefined;
 

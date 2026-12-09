@@ -79,6 +79,19 @@ test('switches views, sorts and pages, copies, refreshes and closes', async ({
   // Tree and Raw views; Copy says it copied.
   await dialog.getByRole('button', { name: 'Tree', exact: true }).click();
   await expect(dialog.getByRole('treegrid', { name: 'ships tree' })).toBeVisible();
+  // Copy from Tree, which never visited Raw: the dialog fetches the full text itself and
+  // shows "Copied" only once the clipboard write resolved, so this proves the write in each
+  // engine (Chromium here, WebKit in the nightly run).
+  const copyTree = dialog.getByRole('button', { name: 'Copy value of ships' });
+  await copyTree.click();
+  await expect(copyTree).toHaveText('Copied');
+  // Playwright's WebKit can't grant clipboard reads; Chromium checks the text: the whole
+  // value, not the summary, and without terminal escapes.
+  if (browserName === 'chromium') {
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toContain('s0001');
+    expect(copied).not.toContain('\u001b');
+  }
   await dialog.getByRole('button', { name: 'Raw', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
     'aria-pressed',

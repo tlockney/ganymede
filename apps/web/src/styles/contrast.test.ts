@@ -9,6 +9,7 @@ import {
   type CatalogTheme,
   type Scheme,
 } from '../lib/app-theme';
+import { ansiRunClass, parseAnsi } from '../lib/ansi';
 
 /*
  * Text contrast computed from the stylesheets and theme catalog (#799, #856):
@@ -1283,4 +1284,113 @@ describe('variables inspector (#1085)', () => {
       });
     }
   }
+});
+
+describe('ANSI colors in the variable dialog Raw view (#1196)', () => {
+  const NAMES = [
+    'black',
+    'red',
+    'green',
+    'yellow',
+    'blue',
+    'magenta',
+    'cyan',
+    'white',
+    'bright-black',
+    'bright-red',
+    'bright-green',
+    'bright-yellow',
+    'bright-blue',
+    'bright-magenta',
+    'bright-cyan',
+    'bright-white',
+  ];
+
+  /** The `--gn-ansi-*` tokens the Raw `<pre>` defines in a scheme (dark overrides light). */
+  function ansiTokens(scheme: Scheme): Map<string, string> {
+    const tokens = new Map<string, string>();
+    const take = (match: (r: Rule) => boolean) => {
+      for (const r of app) {
+        if (!match(r)) continue;
+        for (const [k, v] of r.decls) if (k.startsWith('--gn-ansi-')) tokens.set(k, v);
+      }
+    };
+    take(r => r.media === null && r.selector === '.variable-modal-raw-pre');
+    if (scheme === 'dark') {
+      take(
+        r => r.media === null && r.selector === ":root[data-scheme='dark'] .variable-modal-raw-pre",
+      );
+    }
+    return tokens;
+  }
+
+  // The no-JS dark fallback sets the same tokens as data-scheme='dark'.
+  function fallbackTokens(): Map<string, string> {
+    const tokens = new Map<string, string>();
+    for (const r of app) {
+      if (r.media === DARK && r.selector === ':root:not([data-scheme]) .variable-modal-raw-pre') {
+        for (const [k, v] of r.decls) tokens.set(k, v);
+      }
+    }
+    return tokens;
+  }
+
+  it('defines all 16 tokens for light, dark and the zero-JS dark fallback', () => {
+    for (const tokens of [ansiTokens('light'), ansiTokens('dark'), fallbackTokens()]) {
+      for (const name of NAMES) expect(tokens.has(`--gn-ansi-${name}`), name).toBe(true);
+    }
+    expect(fallbackTokens()).toEqual(ansiTokens('dark'));
+  });
+
+  for (const theme of THEMES) {
+    for (const scheme of schemes) {
+      it(`reads at ${AA}:1 on the Raw pane in ${theme.id} ${scheme}`, () => {
+        const vars = variables(scheme, theme);
+        const page = color(resolve('var(--window-bg)', vars));
+        const tokens = ansiTokens(scheme);
+        for (const name of NAMES) {
+          const fg = color(tokens.get(`--gn-ansi-${name}`)!);
+          expect(
+            contrast(fg, page),
+            `${theme.id} ${scheme} --gn-ansi-${name}`,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+      });
+    }
+  }
+
+  it('gives a basic-color background with no foreground a text color that reads on it', () => {
+    const rule = (selector: string) => app.find(r => r.media === null && r.selector === selector);
+    for (let n = 0; n < 16; n++) {
+      const code = n < 8 ? 40 + n : 100 + n - 8;
+      const [run] = parseAnsi(`\u001b[${code}mx`);
+      const classes = ansiRunClass(run!)!.split(' ');
+      const bgClass = classes.find(c => c.startsWith('gn-ansi-bg-'));
+      const fgClass = classes.find(c => c === 'gn-ansi-on-light' || c === 'gn-ansi-on-dark');
+      expect(bgClass, `index ${n} background`).toBe(`gn-ansi-bg-${n}`);
+      expect(fgClass, `index ${n} text class`).toBeDefined();
+      const bg = color(rule(`.${bgClass}`)!.decls.get('background-color')!);
+      const fg = color(rule(`.${fgClass}`)!.decls.get('color')!);
+      expect(contrast(fg, bg), `index ${n} (${fgClass})`).toBeGreaterThanOrEqual(AA);
+    }
+  });
+
+  it('declares each style class the parser emits', () => {
+    const rule = (selector: string) => app.find(r => r.media === null && r.selector === selector);
+    const expected: Record<string, [string, (v: string) => boolean]> = {
+      'gn-ansi-bold': ['font-weight', v => v === '700'],
+      // Dim lowers the opacity or sets its own color.
+      'gn-ansi-dim': ['opacity', v => Number(v) > 0 && Number(v) < 1],
+      'gn-ansi-italic': ['font-style', v => v === 'italic'],
+      'gn-ansi-underline': ['text-decoration', v => v === 'underline'],
+    };
+    const [run] = parseAnsi('\u001b[1;2;3;4mx');
+    const emitted = ansiRunClass(run!)!.split(' ');
+    expect(emitted).toEqual(Object.keys(expected));
+    for (const [name, [property, ok]] of Object.entries(expected)) {
+      const value = rule(`.${name}`)?.decls.get(property);
+      expect(value, `.${name} ${property}`).toBeDefined();
+      expect(ok(value!), `.${name} ${property}: ${value}`).toBe(true);
+    }
+  });
 });

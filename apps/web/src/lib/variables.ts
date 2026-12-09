@@ -1,5 +1,6 @@
 import type { Kernel } from '@jupyterlab/services';
 import { Signal } from '@lumino/signaling';
+import { stripAnsi } from './ansi';
 import type { TableResource } from './table-output';
 
 export const DATA_RESOURCE_MIME = 'application/vnd.dataresource+json';
@@ -256,8 +257,11 @@ export function readVariables(body: Record<string, unknown>): Variable[] {
     if (typeof name !== 'string' || !name) return [];
     const item: Variable = {
       name,
-      value: typeof value === 'string' ? value : value === undefined ? '' : String(value),
-      type: typeof type === 'string' ? type : '',
+      // A kernel may color its summaries for a terminal; list rows never show the escapes (#1196).
+      value: stripAnsi(
+        typeof value === 'string' ? value : value === undefined ? '' : String(value),
+      ),
+      type: typeof type === 'string' ? stripAnsi(type) : '',
       variablesReference:
         typeof variablesReference === 'number' && variablesReference > 0 ? variablesReference : 0,
     };
@@ -680,9 +684,10 @@ export async function evaluateReadOnly(
     const rawValue = body.result;
     const variable: Variable = {
       name: trimmed,
-      value:
+      value: stripAnsi(
         typeof rawValue === 'string' ? rawValue : rawValue === undefined ? '' : String(rawValue),
-      type: typeof body.type === 'string' ? body.type : '',
+      ),
+      type: typeof body.type === 'string' ? stripAnsi(body.type) : '',
       variablesReference:
         typeof body.variablesReference === 'number' && body.variablesReference > 0
           ? body.variablesReference
@@ -713,7 +718,10 @@ export type ExtractedRichContent = {
   html?: string;
   imageSrc?: string;
   imageMime?: 'image/png' | 'image/jpeg';
+  /** The value as the kernel sent it; `text/plain` may carry ANSI colors for the Raw view to render. */
   text: string;
+  /** `text` as plain text, with no escape sequences: what Copy puts on the clipboard (#1196). */
+  copyText: string;
   textKind: 'json' | 'plain' | 'fallback';
 };
 
@@ -861,6 +869,7 @@ export function extractRichContent(
     ...(html ? { html } : {}),
     ...(imageSrc && imageMime ? { imageSrc, imageMime } : {}),
     text,
+    copyText: stripAnsi(text),
     textKind,
   };
 }
