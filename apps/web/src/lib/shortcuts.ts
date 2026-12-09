@@ -25,6 +25,13 @@ export type Shortcut = {
    * toggle of the wrong one.
    */
   browserOnly?: true;
+  /**
+   * Bound and listed wherever the app doesn't run its own commands (#1183):
+   * a browser and the iPhone, which has no `appCommand` handler
+   * (`canRunAppCommands`). The Mac and iPad apps own it, so it is hidden
+   * there. The list follows the page's own binding of the key.
+   */
+  appOwned?: true;
 };
 
 export const SHORTCUTS: readonly Shortcut[] = [
@@ -143,7 +150,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     label: 'Toggle Inspector',
     group: 'App',
     keys: [['Ctrl Alt 0']],
-    browserOnly: true,
+    appOwned: true,
   },
 ];
 
@@ -541,6 +548,14 @@ export function firesInTextField(
  * the sidebar's, swallowing `}` on a German layout, `@` on a French one
  * and `ś` on a Polish one. The binding's own key comes from the shortcut's
  * current bindings, so a rebound key still works.
+ *
+ * Where the browser reports `getModifierState('AltGraph')`, that decides.
+ * Otherwise a Ctrl+Alt keydown whose character isn't the binding's own is
+ * AltGr, except on a non-Latin layout (#1183): a real Ctrl+Alt+S on a
+ * Russian or Greek layout reports `ы` or `σ`, a letter of a non-Latin
+ * script, but its physical key (`e.code`, `KeyS`) is the binding's own, so
+ * it is the binding. AltGr on a Latin layout types a Latin or symbol
+ * character, and a non-Latin letter on another physical key is text.
  */
 export function isAltGrText(event: KeyboardEvent, id: string): boolean {
   // A Mac browser may report AltGraph for Option; with ⌘ down nothing types.
@@ -551,5 +566,14 @@ export function isAltGrText(event: KeyboardEvent, id: string): boolean {
   const own = keysFor(id)
     .filter(keys => keys.length === 1)
     .map(keys => keys[0]!.trim().split(/\s+/).pop()!.toLowerCase());
-  return !own.includes(event.key.toLowerCase());
+  if (own.includes(event.key.toLowerCase())) return false;
+  const nonLatinLetter = /^\p{L}$/u.test(event.key) && !/^\p{Script=Latin}$/u.test(event.key);
+  return !(nonLatinLetter && own.some(k => physicalCode(k) === event.code));
+}
+
+/** The `KeyboardEvent.code` of a letter or digit key, or undefined for other keys. */
+function physicalCode(key: string): string | undefined {
+  if (/^[a-z]$/.test(key)) return `Key${key.toUpperCase()}`;
+  if (/^[0-9]$/.test(key)) return `Digit${key}`;
+  return undefined;
 }

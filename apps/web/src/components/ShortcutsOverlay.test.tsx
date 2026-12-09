@@ -254,11 +254,26 @@ describe('ShortcutsOverlay (#1170)', () => {
     });
   });
 
-  it('leaves the browser’s sidebar and inspector rows out in the apps', () => {
+  it('leaves the browser’s sidebar and inspector rows out in the Mac and iPad apps', () => {
+    history.replaceState(null, '', '/?chrome=native');
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage: vi.fn() } } });
+    show();
+    expect(screen.queryByText('Toggle Sidebar')).not.toBeInTheDocument();
+    expect(screen.queryByText('Toggle Inspector')).not.toBeInTheDocument();
+    expect(screen.getByText('Command palette')).toBeInTheDocument();
+  });
+
+  it('lists Toggle Inspector but not Toggle Sidebar on the iPhone (#1183)', () => {
+    // Native chrome and no `appCommand` handler.
     history.replaceState(null, '', '/?chrome=native');
     show();
     expect(screen.queryByText('Toggle Sidebar')).not.toBeInTheDocument();
-    expect(screen.getByText('Command palette')).toBeInTheDocument();
+    expect(screen.getByText('Toggle Inspector')).toBeInTheDocument();
+  });
+
+  it('lists the browser’s inspector row in a browser (#1183)', () => {
+    show();
+    expect(screen.getByText('Toggle Inspector')).toBeInTheDocument();
   });
 
   it('leaves a palette command that is for a browser out in the apps', () => {

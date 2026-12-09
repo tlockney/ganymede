@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { filterSections, overlaySections } from '../lib/shortcut-sections';
-import { nativeChrome, returnKeyboardToPage } from '../lib/native';
+import { canRunAppCommands, nativeChrome, returnKeyboardToPage } from '../lib/native';
 import {
   appShortcuts,
   customizations,
@@ -38,7 +38,7 @@ export function ShortcutsOverlay({ onClose, onCustomize }: Props) {
   const overrides = useSyncExternalStore(subscribe, customizations);
   const appRows = useSyncExternalStore(subscribe, appShortcuts);
   const sections = useMemo(
-    () => overlaySections(appRows, nativeChrome()),
+    () => overlaySections(appRows, nativeChrome(), canRunAppCommands()),
     // `overrides` is the keys' version: `keysFor` reads it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [appRows, overrides],

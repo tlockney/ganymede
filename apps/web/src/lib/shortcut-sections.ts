@@ -63,6 +63,7 @@ export function keyText(keys: Keys): string {
 export function overlaySections(
   appRows: readonly AppShortcut[],
   native: boolean,
+  appCommands: boolean,
 ): OverlaySection[] {
   const sections = new Map<string, OverlaySection>();
   const section = (group: string): OverlaySection => {
@@ -80,7 +81,8 @@ export function overlaySections(
     const note = GROUP_NOTES[group];
     if (note) s.note = note;
     for (const row of SHORTCUTS) {
-      if (row.group !== group || (row.browserOnly && native)) continue;
+      if (row.group !== group || (row.browserOnly && native) || (row.appOwned && appCommands))
+        continue;
       s.rows.push({ id: row.id, label: row.label, keys: keysFor(row.id) });
     }
   }

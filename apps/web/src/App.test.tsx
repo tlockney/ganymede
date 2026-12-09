@@ -1354,6 +1354,39 @@ describe('App', () => {
     expect(screen.getByRole('complementary', { name: 'Variables' })).toBeInTheDocument();
   });
 
+  it('runs the page’s toggles on Ctrl+Alt on a Russian layout (#1183)', async () => {
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    const pane = await screen.findByTestId('pane');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run Cell' })).toBeEnabled());
+    const win = document.querySelector('.window')!;
+    const collapsed = win.classList.contains('sidebar-collapsed');
+
+    // The physical S key reports ы, and a Cyrillic letter on another key is text.
+    const text = createEvent.keyDown(pane, {
+      key: 'ы',
+      code: 'KeyD',
+      keyCode: 68,
+      ctrlKey: true,
+      altKey: true,
+    });
+    fireEvent(pane, text);
+    expect(text.defaultPrevented).toBe(false);
+    const s = createEvent.keyDown(pane, {
+      key: 'ы',
+      code: 'KeyS',
+      keyCode: 83,
+      ctrlKey: true,
+      altKey: true,
+    });
+    fireEvent(pane, s);
+    expect(s.defaultPrevented).toBe(true);
+    expect(win.classList.contains('sidebar-collapsed')).toBe(!collapsed);
+  });
+
   it('runs the page’s Show Sidebar and Show Inspector from the palette (#1166)', async () => {
     mocks.controller = { dirty: false, save: vi.fn(async () => true), kernelName: 'python3' };
     const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });

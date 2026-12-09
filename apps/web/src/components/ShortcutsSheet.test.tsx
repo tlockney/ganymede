@@ -36,9 +36,11 @@ describe('ShortcutsSheet', () => {
     ).toHaveTextContent(/^(⌃⌥S|Ctrl\+Alt\+S)$/);
   });
 
-  it('leaves the browser’s sidebar and inspector rows out in the apps (#1166)', () => {
-    // The URL Settings › Shortcuts loads: `view=shortcuts`, `chrome=native`.
+  it('leaves the browser’s sidebar and inspector rows out in the Mac and iPad apps (#1166)', () => {
+    // The URL Settings › Shortcuts loads: `view=shortcuts`, `chrome=native`;
+    // the Mac and iPad register an `appCommand` handler.
     history.replaceState(null, '', '/?view=shortcuts&chrome=native');
+    vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage: vi.fn() } } });
     try {
       render(<ShortcutsSheet embedded onClose={vi.fn()} />);
       expect(screen.queryByText('Toggle Sidebar')).not.toBeInTheDocument();
@@ -51,8 +53,35 @@ describe('ShortcutsSheet', () => {
       // The rest of the App group stays.
       expect(screen.getByText('Command palette')).toBeInTheDocument();
     } finally {
+      vi.unstubAllGlobals();
       history.replaceState(null, '', '/');
     }
+  });
+
+  it('lists Toggle Inspector but not Toggle Sidebar on the iPhone (#1183)', async () => {
+    // Native chrome and no `appCommand` handler: the page binds the inspector.
+    history.replaceState(null, '', '/?view=shortcuts&chrome=native');
+    try {
+      render(<ShortcutsSheet embedded onClose={vi.fn()} />);
+      expect(screen.queryByText('Toggle Sidebar')).not.toBeInTheDocument();
+      const row = screen.getByText('Toggle Inspector').closest('.shortcut-row') as HTMLElement;
+      expect(row.querySelector('kbd')).toHaveTextContent(/^(⌃⌥0|Ctrl\+Alt\+0)$/);
+      // It can be rebound, and the key is checked for clashes as in a browser.
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Add a shortcut to Toggle Inspector' }),
+      );
+      fireEvent.keyDown(window, { key: 's', code: 'KeyS', keyCode: 83, ctrlKey: true });
+      expect(screen.getByRole('alert')).toHaveTextContent(/is already Save\./);
+      expect(keysFor('toggle-inspector')).toEqual([['Ctrl Alt 0']]);
+    } finally {
+      history.replaceState(null, '', '/');
+    }
+  });
+
+  it('lists both in a browser (#1183)', () => {
+    render(<ShortcutsSheet embedded onClose={vi.fn()} />);
+    expect(screen.getByText('Toggle Sidebar')).toBeInTheDocument();
+    expect(screen.getByText('Toggle Inspector')).toBeInTheDocument();
   });
 
   it('fills the page with no title or Done when embedded in the app’s Settings (#332)', () => {

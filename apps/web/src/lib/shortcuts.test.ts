@@ -182,6 +182,84 @@ describe('AltGr (#1166)', () => {
     expect(isAltGrText(acute, 'toggle-sidebar')).toBe(true);
   });
 
+  describe('non-Latin layouts (#1183)', () => {
+    const ctrlAlt = { ctrlKey: true, altKey: true };
+    const k = (init: KeyboardEventInit) => new KeyboardEvent('keydown', { ...ctrlAlt, ...init });
+
+    it('takes a Cyrillic or Greek letter on the binding’s own physical key', () => {
+      const ru = k({ key: 'ы', code: 'KeyS', keyCode: 83 });
+      expect(isAltGrText(ru, 'toggle-sidebar')).toBe(false);
+      expect(isAltGrText(k({ key: 'σ', code: 'KeyS', keyCode: 83 }), 'toggle-sidebar')).toBe(false);
+      // Lumino maps by keyCode, so the page's binding matches.
+      expect(matches(ru, 'toggle-sidebar')).toBe(true);
+    });
+
+    it('takes a non-Latin letter on the binding’s own digit key', () => {
+      // Thai Kedmanee: the 0 key types จ, so Ctrl+Alt+0 is the inspector's key.
+      const th = k({ key: 'จ', code: 'Digit0', keyCode: 48 });
+      expect(isAltGrText(th, 'toggle-inspector')).toBe(false);
+      expect(matches(th, 'toggle-inspector')).toBe(true);
+    });
+
+    it('still takes AltGr text on a Latin layout', () => {
+      expect(isAltGrText(k({ key: '}', code: 'Digit0', keyCode: 48 }), 'toggle-inspector')).toBe(
+        true,
+      );
+      expect(isAltGrText(k({ key: 'ś', code: 'KeyS', keyCode: 83 }), 'toggle-sidebar')).toBe(true);
+    });
+
+    it('takes a non-Latin letter on another physical key for text', () => {
+      expect(isAltGrText(k({ key: 'ы', code: 'KeyD', keyCode: 68 }), 'toggle-sidebar')).toBe(true);
+      // A non-Latin letter on the digit key's own code is not a letter key's.
+      expect(isAltGrText(k({ key: 'ы', code: 'Digit0', keyCode: 48 }), 'toggle-sidebar')).toBe(
+        true,
+      );
+    });
+
+    it('takes a non-letter character on the binding’s own physical key for text', () => {
+      // A symbol is not a non-Latin letter, so only AltGraph or the character rule applies.
+      expect(isAltGrText(k({ key: '}', code: 'KeyS', keyCode: 83 }), 'toggle-sidebar')).toBe(true);
+    });
+
+    it('lets a reported AltGraph win over the physical key', () => {
+      const ru = k({ key: 'ы', code: 'KeyS', keyCode: 83, modifierAltGraph: true });
+      expect(isAltGrText(ru, 'toggle-sidebar')).toBe(true);
+    });
+
+    it('follows a rebound key', () => {
+      setKeys('toggle-inspector', [['Ctrl Alt K']]);
+      try {
+        const e = k({ key: 'л', code: 'KeyK', keyCode: 75 });
+        expect(matches(e, 'toggle-inspector')).toBe(true);
+        expect(isAltGrText(e, 'toggle-inspector')).toBe(false);
+        // The old key's physical code no longer counts.
+        expect(isAltGrText(k({ key: 'ю', code: 'Digit0', keyCode: 48 }), 'toggle-inspector')).toBe(
+          true,
+        );
+      } finally {
+        resetKeys('toggle-inspector');
+      }
+    });
+
+    it('on a Mac, is false as before', async () => {
+      const { Platform } = await import('@lumino/domutils');
+      const wasMac = Platform.IS_MAC;
+      vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+      Reflect.set(Platform, 'IS_MAC', true);
+      vi.resetModules();
+      try {
+        const mac = await import('./shortcuts');
+        expect(mac.isAltGrText(k({ key: 'ы', code: 'KeyD', keyCode: 68 }), 'toggle-sidebar')).toBe(
+          false,
+        );
+      } finally {
+        Reflect.set(Platform, 'IS_MAC', wasMac);
+        vi.restoreAllMocks();
+        vi.resetModules();
+      }
+    });
+  });
+
   it('on a Mac, ⌘ with a reported AltGraph is not text (#1170)', async () => {
     const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
     try {

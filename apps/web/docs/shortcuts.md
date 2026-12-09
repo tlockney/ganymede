@@ -232,5 +232,14 @@ aside when you already gave it to another command.
 > the latest release, where `⇧/` does nothing and Show keyboard shortcuts
 > is `H` alone.
 
-The two Toggle rows are a browser's: the Mac and iPad apps draw their own
-sidebar and inspector, and the palette lists the apps' commands instead.
+Toggle Sidebar is a browser's, and Toggle Inspector is a browser's and the
+iPhone's: the Mac and iPad apps draw their own sidebar and inspector, and
+their lists leave both rows out for the apps' commands. The iPhone's Settings ›
+Shortcuts and overlay list Toggle Inspector, and its key can be changed there.
+
+On Windows and Linux, a Ctrl+Alt key that types a character on your layout
+(AltGr, as `}` on a German layout) types it and doesn't run the shortcut. On
+a Cyrillic, Greek or other non-Latin layout, Ctrl+Alt on the shortcut's own
+letter or digit key (`Ctrl+Alt+S` on the S key, whatever letter it types)
+runs it. A shortcut on a punctuation key, or a key that types a combining
+mark, still follows the AltGr rule there.
