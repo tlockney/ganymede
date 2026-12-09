@@ -1,6 +1,7 @@
 #if os(macOS)
 import Darwin
 import Foundation
+import Observation
 import ServiceManagement
 
 /// Constants for the persistent `GanymedeMenuBar.app` helper and its
@@ -333,6 +334,19 @@ enum ServiceControlCLI {
         )
     }
 
+    /// Restarts the background server so it reads `ganymede.toml` again (it
+    /// reads it only when it starts), when its status is `.enabled`. Off or
+    /// awaiting approval, there is no process to restart. Blocks while launchd
+    /// tears the agent down, so call it off the main thread. Returns whether
+    /// it restarted (#1297).
+    static func restartServerIfEnabled(
+        backend: any ServiceControlBackend = SystemServiceControlBackend()
+    ) throws -> Bool {
+        guard backend.status(for: .server) == .enabled else { return false }
+        try restart(.server, backend: backend)
+        return true
+    }
+
     private static func restart(
         _ agent: ServiceAgentKind, backend: any ServiceControlBackend
     ) throws {
@@ -649,6 +663,28 @@ struct MenuBarBundleIdentity: Equatable, Sendable {
             return false
         }
         return current != self
+    }
+}
+
+/// Decides when a change to the MCP settings queues a restart of the
+/// background server (#1297). One restart waits at a time: asking again while
+/// one is queued adds nothing, as the queued restart reads `ganymede.toml`
+/// after the latest change. One already running has read it, so a request
+/// then queues the next.
+struct BackgroundServerRestartGate: Equatable {
+    private(set) var queued = false
+
+    /// Returns whether the caller should queue a restart: the background
+    /// server is `.enabled` and none is queued yet.
+    mutating func request(status: SMAppService.Status) -> Bool {
+        guard status == .enabled, !queued else { return false }
+        queued = true
+        return true
+    }
+
+    /// The queued restart starts: later requests queue another.
+    mutating func started() {
+        queued = false
     }
 }
 #endif

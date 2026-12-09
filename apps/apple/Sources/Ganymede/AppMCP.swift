@@ -3,7 +3,8 @@ import Foundation
 /// What agents outside the app may do through `/mcp` on the app's server
 /// (#304): Claude Code, Claude Desktop and other MCP clients edit and run
 /// the notebooks open in the app, and each change shows in the window as
-/// it lands, through the notebook's room. Off by default.
+/// it lands, through the notebook's room. On by default (Edit and run)
+/// when nobody has chosen (#1297).
 enum MCPMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case off
     /// Reads notebooks; no edits, no runs (`mcp_read_only`).

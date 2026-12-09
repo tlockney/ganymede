@@ -521,10 +521,15 @@ private struct MCPSettings: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+            if let error = model.mcpRestartError {
+                Text("Could not restart the background server: \(error)")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
         } header: {
             Text("MCP")
         } footer: {
-            Text("Lets Claude Code, Claude Desktop and other agents read, edit and run the notebooks open here, and you see each change arrive. Agents set up with `ganymede mcp` use Ganymede while it runs, and a server of their own when it doesn’t. The server listens on this Mac only and needs the token. Agents set up either way get a token that opens MCP and nothing else, and the mode limits what they do there; an agent that can run code can still reach the rest of the server. Changing this restarts Ganymede’s server and its kernels.")
+            Text("Lets Claude Code, Claude Desktop and other agents read, edit and run the notebooks open here, and you see each change arrive. Agents set up with `ganymede mcp` use Ganymede while it runs, and a server of their own when it doesn’t. The server listens on this Mac only and needs the token. The app’s own server gives agents a token that opens MCP and nothing else; agents that join the background server use its server token, which also opens its REST API. The mode limits what they do over MCP, and an agent that can run code can still reach the rest of the server. Changing this restarts the app’s server and the background server, with their kernels.")
         }
     }
 }

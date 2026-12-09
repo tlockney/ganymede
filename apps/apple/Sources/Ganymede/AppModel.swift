@@ -136,6 +136,12 @@ final class AppModel {
     private(set) var configError: String?
     /// Error saving MCP settings to `ganymede.toml`, shown in Settings › MCP.
     private(set) var mcpConfigError: String?
+    /// Error restarting the background server after an MCP change, shown in Settings › MCP (#1297).
+    var mcpRestartError: String? { mcpSettings.restartError }
+    /// Decides whether an MCP change writes `ganymede.toml` and restarts the
+    /// background server. Until a choice is recorded, Settings shows the
+    /// default, and picking any mode writes it.
+    @ObservationIgnored private let mcpSettings: MCPSettingsController
     /// Error saving `[tailscale] allow` to `ganymede.toml`, shown in Settings › Tailnet.
     private(set) var tailnetConfigError: String?
     /// What agents outside the app may do through the server's `/mcp`
@@ -243,6 +249,16 @@ final class AppModel {
         let loadedConfig = SharedConfig.load(defaults: defaults, store: configStore)
         mcpMode = loadedConfig.settings.mcpMode
         mcpImages = loadedConfig.settings.mcpImages
+        // With no choice recorded, `mcpMode` is Edit and run in memory only:
+        // `ganymede.toml` is shared with hand-run servers, so the app doesn't
+        // write the default there (#1297).
+        let backgroundService = backgroundServerService
+        mcpSettings = MCPSettingsController(
+            choiceRecorded: loadedConfig.settings.mcpChoiceRecorded,
+            store: configStore,
+            backgroundStatus: { backgroundService.status },
+            backend: SystemServiceControlBackend()
+        )
         tailnetAllow = loadedConfig.settings.tailnetAllow
         configError = loadedConfig.error
         tailnetShare = defaults.bool(forKey: AppTailnet.shareKey)
@@ -733,6 +749,8 @@ final class AppModel {
         let previous = backgroundServerStatus
         backgroundServerStatus = backgroundServerService.status
         let updated = backgroundServerStatus
+        // Off or awaiting approval, there is no restart to have failed.
+        if updated != .enabled, previous != updated { mcpSettings.clearRestartError() }
         refreshThisMac()
         syncMachines(refreshTrust: false)
         if BackgroundServerRouting.shouldRestartEmbeddedForTailnetTransition(
@@ -1462,11 +1480,14 @@ final class AppModel {
     /// Sets what agents may do through `/mcp`, writes the change to
     /// `ganymede.toml` via `ganymede_config_set` (never writing `mcp_token`),
     /// and restarts the server with it: turning MCP off ends agents' sessions,
-    /// and kernels restart as when they move to a remote.
+    /// and kernels restart as when they move to a remote. It writes also when
+    /// no choice is recorded yet, so picking the shown default records it
+    /// (`SharedConfig.shouldWriteMCP`).
     func setMCP(_ mode: MCPMode, images: Bool) {
-        guard mode != mcpMode || images != mcpImages else { return }
         do {
-            try configStore.set(SharedConfig.mcpPatch(mode: mode, images: images))
+            guard try mcpSettings.record(
+                mode: mode, images: images, current: mcpMode, currentImages: mcpImages
+            ) else { return }
             mcpConfigError = nil
             configError = nil
         } catch {
@@ -1492,6 +1513,14 @@ final class AppModel {
             mcpToken = storeMCPToken(AppMCP.newToken())
         }
         start()
+        // Its kernels restart with it. This Mac's checks follow the server's
+        // exit and its new info file, and the status notification refreshes the
+        // menu bar helper and Settings.
+        mcpSettings.restartBackgroundServer { [weak self] changed in
+            guard changed else { return }
+            if !UITestHarness.isActive { ServiceControlCLI.postStatusChangedNotification() }
+            self?.backgroundServerStatusChanged()
+        }
     }
 
     /// Shares the server on the tailnet, or stops, saves `[tailscale] allow`

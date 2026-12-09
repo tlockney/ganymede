@@ -503,7 +503,7 @@ default app for notebooks, sets how it updates ([Updates](#updates)),
 turns crash reports on or off, installs the command line tool
 ([The command line tool](apps-mac-automation.md#the-command-line-tool)), keeps the bundled server
 running in the background ([Background server](apps-mac-automation.md#background-server)), lists the notebooks links may run
-([Links](apps-mac-automation.md#links)), turns on MCP for agents
+([Links](apps-mac-automation.md#links)), sets what agents may do over MCP
 ([Agents over MCP](apps-mac-automation.md#agents-over-mcp)), and shares Ganymede on your
 tailnet ([Sharing on your tailnet](apps-mac-automation.md#sharing-on-your-tailnet)), and opens
 the bundled cell API reference under Help. Appearance

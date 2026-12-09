@@ -1,5 +1,9 @@
 import Foundation
 import GanymedeFFI
+import Observation
+#if os(macOS)
+import ServiceManagement
+#endif
 
 /// Reading and updating `ganymede.toml` through ganymede-ffi's C ABI
 /// (`ganymede_config_read` and `ganymede_config_set`, ganymede#995).
@@ -155,8 +159,12 @@ enum SharedConfig {
 
     /// The Mac app's shared settings read from `ganymede.toml`.
     struct Settings: Equatable {
-        var mcpMode: MCPMode = .off
+        /// Edit and run when no choice is recorded (#1297).
+        var mcpMode: MCPMode = .full
         var mcpImages: Bool = false
+        /// Whether a choice of MCP mode is recorded (`hasMCPChoice`), in the
+        /// file or, unmigrated, in `UserDefaults`. False shows the default.
+        var mcpChoiceRecorded: Bool = false
         var tailnetAllow: [String] = []
         var hostFolders: [URL] = []
     }
@@ -167,12 +175,34 @@ enum SharedConfig {
         var error: String?
     }
 
-    /// Derives `MCPMode` from `ganymede.toml`'s MCP keys.
+    /// Whether `ganymede.toml` records a choice of MCP mode, Off included
+    /// (which is `mcp_enabled = false`). Ganymede's rule (`mcp_unset` in its
+    /// config.rs): none when `mcp_enabled` is absent and `mcp_read_only` and
+    /// `mcp_no_execute` are not true. A `false` on either of those two is no
+    /// choice.
+    static func hasMCPChoice(in config: [String: Any]) -> Bool {
+        config["mcp_enabled"] != nil
+            || GanymedeConfig.boolValue(config["mcp_read_only"]) == true
+            || GanymedeConfig.boolValue(config["mcp_no_execute"]) == true
+    }
+
+    /// Derives `MCPMode` from `ganymede.toml`'s MCP keys. With none of them
+    /// set, nobody chose, and the mode is Edit and run (#1297).
     static func mcpMode(from config: [String: Any]) -> MCPMode {
+        guard hasMCPChoice(in: config) else { return .full }
         guard GanymedeConfig.boolValue(config["mcp_enabled"]) == true else { return .off }
         if GanymedeConfig.boolValue(config["mcp_read_only"]) == true { return .readOnly }
         if GanymedeConfig.boolValue(config["mcp_no_execute"]) == true { return .editOnly }
         return .full
+    }
+
+    /// Whether picking `mode` and `images` in Settings writes
+    /// `ganymede.toml`: when it changes what is shown, and also when no
+    /// choice is recorded yet, so picking the shown default records it (#1297).
+    static func shouldWriteMCP(
+        mode: MCPMode, images: Bool, current: MCPMode, currentImages: Bool, recorded: Bool
+    ) -> Bool {
+        !recorded || mode != current || images != currentImages
     }
 
     /// JSON patch for MCP settings in `ganymede.toml`. Never contains `mcp_token`.
@@ -204,6 +234,7 @@ enum SharedConfig {
         return Settings(
             mcpMode: mcpMode(from: config),
             mcpImages: GanymedeConfig.boolValue(config["mcp_images"]) ?? false,
+            mcpChoiceRecorded: hasMCPChoice(in: config),
             tailnetAllow: allow,
             hostFolders: HostDefaults.folders(fromRead: readPaths)
         )
@@ -239,14 +270,15 @@ enum SharedConfig {
         }
 
         var patch: [String: Any] = [:]
-        if hasMCPMode,
-           existing["mcp_enabled"] == nil,
-           existing["mcp_read_only"] == nil,
-           existing["mcp_no_execute"] == nil {
-            let mode = defaults.string(forKey: AppMCP.modeKey).flatMap(MCPMode.init(rawValue:)) ?? .off
-            patch["mcp_enabled"] = mode != .off
-            patch["mcp_read_only"] = mode == .readOnly
-            patch["mcp_no_execute"] = mode == .editOnly
+        if hasMCPMode, !hasMCPChoice(in: existing) {
+            // A saved string that names no mode records no choice: it is
+            // left for the default to fill in, not turned into Off.
+            let mode = defaults.string(forKey: AppMCP.modeKey).flatMap(MCPMode.init(rawValue:))
+            if let mode {
+                patch["mcp_enabled"] = mode != .off
+                patch["mcp_read_only"] = mode == .readOnly
+                patch["mcp_no_execute"] = mode == .editOnly
+            }
         }
         if hasMCPImages, existing["mcp_images"] == nil {
             patch["mcp_images"] = defaults.bool(forKey: AppMCP.imagesKey)
@@ -294,7 +326,10 @@ enum SharedConfig {
             }
             return LoadResult(settings: loaded, error: migrationError)
         } catch {
+            // An unreadable file may hold a choice, Off included: MCP stays
+            // off until it reads (#1297).
             var fallback = Settings()
+            fallback.mcpMode = .off
             applyUnmigratedFallbacks(to: &fallback, file: [:], defaults: defaults)
             return LoadResult(settings: fallback, error: migrationError ?? error.localizedDescription)
         }
@@ -310,13 +345,18 @@ enum SharedConfig {
     ) -> Settings {
         do {
             let file = try store.read()
+            // No keys: `.full`, what the bundled ganymede's background server
+            // does (tlockney/ganymede#1114: `--role background` serves MCP
+            // unless `mcp_enabled = false`).
             var loaded = settings(from: file)
             if !defaults.bool(forKey: migratedKey) {
                 applyUnmigratedFallbacks(to: &loaded, file: file, defaults: defaults)
             }
             return loaded
         } catch {
+            // Unreadable: it may hold a choice, Off included, so report Off.
             var fallback = Settings()
+            fallback.mcpMode = .off
             if !defaults.bool(forKey: migratedKey) {
                 applyUnmigratedFallbacks(to: &fallback, file: [:], defaults: defaults)
             }
@@ -329,12 +369,11 @@ enum SharedConfig {
         file: [String: Any],
         defaults: UserDefaults
     ) {
-        if file["mcp_enabled"] == nil,
-           file["mcp_read_only"] == nil,
-           file["mcp_no_execute"] == nil,
+        if !hasMCPChoice(in: file),
            let raw = defaults.string(forKey: AppMCP.modeKey),
            let mode = MCPMode(rawValue: raw) {
             result.mcpMode = mode
+            result.mcpChoiceRecorded = true
         }
         if file["mcp_images"] == nil, defaults.object(forKey: AppMCP.imagesKey) != nil {
             result.mcpImages = defaults.bool(forKey: AppMCP.imagesKey)
@@ -461,6 +500,96 @@ enum SharedConfig {
         tailscale["allow"] = allow
         merged["tailscale"] = tailscale
         return merged
+    }
+}
+
+/// Records a change of the MCP mode in `ganymede.toml` and restarts the
+/// background server for it (#1297): the decision `AppModel.setMCP` makes,
+/// apart from the model so tests drive the real code path with a fake config
+/// store, status and backend.
+@MainActor
+@Observable
+final class MCPSettingsController {
+    /// Whether `ganymede.toml` records an MCP choice. Until it does, Settings
+    /// shows the default, and picking any mode writes it.
+    @ObservationIgnored private(set) var choiceRecorded: Bool
+    /// The last background server restart's error, shown in Settings › MCP.
+    /// Cleared when a change starts.
+    private(set) var restartError: String?
+    @ObservationIgnored private let store: any GanymedeConfigStore
+    @ObservationIgnored private let backgroundStatus: @Sendable () -> SMAppService.Status
+    @ObservationIgnored private let backend: any ServiceControlBackend
+    /// Queues at most one waiting restart of the background server.
+    @ObservationIgnored private var gate = BackgroundServerRestartGate()
+    /// Restarts run one at a time, in the order asked for.
+    @ObservationIgnored private var restartTask: Task<Void, Never>?
+
+    init(
+        choiceRecorded: Bool,
+        store: any GanymedeConfigStore,
+        backgroundStatus: @escaping @Sendable () -> SMAppService.Status,
+        backend: any ServiceControlBackend
+    ) {
+        self.choiceRecorded = choiceRecorded
+        self.store = store
+        self.backgroundStatus = backgroundStatus
+        self.backend = backend
+    }
+
+    /// Writes `mode` and `images` to `ganymede.toml` when that changes what is
+    /// shown or no choice is recorded yet (`SharedConfig.shouldWriteMCP`), and
+    /// clears the restart error. Returns whether it wrote; throws the store's
+    /// error, leaving the choice as it was.
+    func record(
+        mode: MCPMode, images: Bool, current: MCPMode, currentImages: Bool
+    ) throws -> Bool {
+        guard SharedConfig.shouldWriteMCP(
+            mode: mode, images: images, current: current, currentImages: currentImages,
+            recorded: choiceRecorded
+        ) else { return false }
+        restartError = nil
+        try store.set(SharedConfig.mcpPatch(mode: mode, images: images))
+        choiceRecorded = true
+        return true
+    }
+
+    /// Clears the restart error, as when the background server is no longer
+    /// enabled and there is no restart to have failed.
+    func clearRestartError() {
+        restartError = nil
+    }
+
+    /// Restarts the background server, if it is enabled, since it reads the
+    /// MCP settings in `ganymede.toml` only when it starts. Its kernels restart
+    /// with it. Runs off the main thread, as unregistering waits for launchd.
+    /// `finished` runs on the main actor with whether a restart ran or failed
+    /// (so the status may have changed), before an error is set. A restart
+    /// already waiting covers a later change (`BackgroundServerRestartGate`).
+    func restartBackgroundServer(finished: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        guard gate.request(status: backgroundStatus()) else { return }
+        let previous = restartTask
+        let backend = self.backend
+        restartTask = Task { [weak self] in
+            await previous?.value
+            self?.gate.started()
+            let result = await Task.detached(priority: .userInitiated) { () -> (restarted: Bool, error: String?) in
+                do {
+                    return (try ServiceControlCLI.restartServerIfEnabled(backend: backend), nil)
+                } catch {
+                    return (false, error.localizedDescription)
+                }
+            }.value
+            guard let self else { return }
+            finished(result.restarted || result.error != nil)
+            // After `finished`, whose status refresh clears the error when the
+            // server is no longer enabled: a failed restart shows its error.
+            self.restartError = result.error
+        }
+    }
+
+    /// Waits for the restarts asked for so far (tests).
+    func waitForRestarts() async {
+        await restartTask?.value
     }
 }
 #endif

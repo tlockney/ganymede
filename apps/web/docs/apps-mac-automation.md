@@ -317,11 +317,35 @@ servers are active, and a plain outline icon when all servers are stopped.
 Agents outside the app, such as Claude Code and Claude Desktop, can read,
 edit and run the notebooks open in Ganymede over
 [MCP](https://modelcontextprotocol.io), and each change shows in the
-window as it lands. Turn it on in Settings › General › MCP, which offers
-**Read only**, **Edit, don't run**, and **Edit and run**, plus whether
-images in outputs go to the model. It is off by default.
+window as it lands. Settings › General › MCP offers **Off**, **Read
+only**, **Edit, don’t run**, and **Edit and run**, plus whether images in
+outputs go to the model.
 
-With MCP on, Settings shows what to give the agent, with Copy:
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The latest release has MCP off until you turn it on.
+
+On a Mac where nobody has chosen before, MCP is on, set to **Edit and run**,
+and images stay off: Settings shows that, and the app's own server serves
+`/mcp`. The app doesn't write this default to `ganymede.toml`, which
+hand-run `ganymede serve`, `lab` and `ui` read too, so they keep MCP off
+until you turn it on in Settings; picking a mode there, even the one
+shown, writes it to the shared file, so it applies to them as well. The
+background server serves MCP by default too, unless MCP is Off in
+Settings (`mcp_enabled = false`), from the `ganymede` release the app bundles
+that includes it
+([ganymede#1114](https://github.com/tlockney/ganymede/issues/1114)). The background server reads
+`ganymede.toml` only when it starts, so each time you change MCP in
+Settings the app restarts it (if Keep Ganymede running in the background is
+on and approved), without asking, which also restarts its kernels; changes
+made while a restart waits share it. Agents started with `ganymede mcp`
+join the app's server and edit the same live notebook you have open.
+That is safe as a default because an agent's own `ganymede mcp` server
+already edits and runs code in its folder, and MCP is served on this Mac
+only (loopback). A choice you made earlier, Off included, is kept; choose
+**Off** in Settings to turn MCP off.
+
+While MCP is on, Settings shows what to give the agent, with Copy:
 
 - **Claude Code**: `claude mcp add --scope user ganymede -- ganymede mcp`.
 - **Claude Desktop**: an `mcpServers` entry for
@@ -353,14 +377,19 @@ The app writes the file in `~/Library/Jupyter/runtime`, or where
 a value set only in your shell's startup files doesn't reach the app, and
 then `ganymede mcp` won't find it.
 
-The server listens on this Mac only and needs the token. Agents get a
-token that opens `/mcp` and nothing else (the server's `mcp_token`), both
-in the HTTP config and in the server info file `ganymede mcp` reads, so
-an agent can't write files, start kernels or change grants over the REST
-API, and the mode limits what it does over MCP. That holds only while the
+The server listens on this Mac only and needs the token. The app's
+embedded server gives agents a token that opens `/mcp` and nothing else
+(its `mcp_token`), both in the HTTP config and in the server info file
+`ganymede mcp` reads, so an agent can't write files, start kernels or
+change grants over the REST API, and the mode limits what it does over
+MCP. The background server's agents use that server's own token, which
+sits in its server info file (mode `0600`) in the same directory and also
+opens its REST API. That holds only while the
 agent can't run code: a cell can read the server's own token, and an
-agent reads any output that shows it. Other readers of the server info
-file, such as `jupyter server list`, get a URL the server refuses. While MCP is on, the token is kept
+agent reads any output that shows it. Other readers of the embedded
+server's info file, such as `jupyter server list`, get a URL the server
+refuses; the background server's info file holds its full token, so
+anything that can read it can use the whole API. While MCP is on, the token is kept
 in the keychain and the port is the one the server had last time, so the
 HTTP config, and an agent session already running, keep working after
 Ganymede restarts.
@@ -368,7 +397,7 @@ Should that port be taken, Settings shows the new one. Reset Token makes a
 new token, after which HTTP agents need the new config and running
 `ganymede mcp` agents need restarting (`ganymede mcp watch` finds the
 server again on its own). Changing these
-settings restarts Ganymede's server, which restarts its kernels; turning
+settings restarts Ganymede's server and the background server, which restarts their kernels; turning
 MCP off ends agents' sessions and revokes the token, so turning it on
 again makes a new one.
 

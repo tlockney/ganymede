@@ -1015,12 +1015,18 @@ final class MenuBarHelperTests: XCTestCase {
         var config: [String: Any]
         var readError: Error?
         var setCalls = 0
+        var patches: [[String: Any]] = []
+        var setError: Error?
         init(_ config: [String: Any]) { self.config = config }
         func read() throws -> [String: Any] {
             if let readError { throw readError }
             return config
         }
-        func set(_ patch: [String: Any]) throws { setCalls += 1 }
+        func set(_ patch: [String: Any]) throws {
+            setCalls += 1
+            if let setError { throw setError }
+            patches.append(patch)
+        }
     }
 
     func testServiceControlStatusReadsMigratedMCPModeFromGanymedeConfig() throws {
@@ -1078,6 +1084,11 @@ final class MenuBarHelperTests: XCTestCase {
         XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .editOnly)
         store.config = ["mcp_enabled": false]
         XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .off)
+
+        // No mcp_* keys: nobody chose, so Edit and run (the bundled ganymede
+        // serves MCP in the background by default once #1114 is in GANYMEDE_REF).
+        store.config = [:]
+        XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .full)
 
         // Unmigrated fallback reads UserDefaults when ganymede.toml has no mcp_* keys.
         defaults.set(false, forKey: SharedConfig.migratedKey)
@@ -1206,6 +1217,141 @@ final class MenuBarHelperTests: XCTestCase {
             AppURL.resolvedURL(missingChild).path,
             BackgroundServer.resolvedFileURL(missingChild).path
         )
+    }
+
+    // MARK: MCP changes restart the background server (#1297)
+
+    @MainActor
+    private func makeMCPController(
+        recorded: Bool, store: FakeConfigStore, backend: FakeBackend
+    ) -> MCPSettingsController {
+        MCPSettingsController(
+            choiceRecorded: recorded,
+            store: store,
+            backgroundStatus: { backend.status(for: .server) },
+            backend: backend
+        )
+    }
+
+    @MainActor
+    func testPickingShownDefaultWithNothingRecordedWritesAndMarksRecorded() throws {
+        let store = FakeConfigStore([:])
+        let controller = makeMCPController(recorded: false, store: store, backend: FakeBackend())
+        XCTAssertTrue(try controller.record(mode: .full, images: false, current: .full, currentImages: false))
+        XCTAssertEqual(store.patches.count, 1)
+        XCTAssertEqual(
+            NSDictionary(dictionary: store.patches[0]),
+            NSDictionary(dictionary: SharedConfig.mcpPatch(mode: .full, images: false))
+        )
+        XCTAssertTrue(controller.choiceRecorded)
+        // Recorded now: picking it again writes nothing more.
+        XCTAssertFalse(try controller.record(mode: .full, images: false, current: .full, currentImages: false))
+        XCTAssertEqual(store.patches.count, 1)
+    }
+
+    @MainActor
+    func testSameModeWhenRecordedWritesNothing() throws {
+        let store = FakeConfigStore([:])
+        let controller = makeMCPController(recorded: true, store: store, backend: FakeBackend())
+        XCTAssertFalse(try controller.record(mode: .editOnly, images: true, current: .editOnly, currentImages: true))
+        XCTAssertEqual(store.setCalls, 0)
+        XCTAssertTrue(controller.choiceRecorded)
+    }
+
+    @MainActor
+    func testFailedWriteLeavesChoiceUnrecorded() {
+        let store = FakeConfigStore([:])
+        store.setError = FakeError(message: "disk full")
+        let controller = makeMCPController(recorded: false, store: store, backend: FakeBackend())
+        XCTAssertThrowsError(
+            try controller.record(mode: .full, images: false, current: .full, currentImages: false)
+        ) { XCTAssertEqual($0.localizedDescription, "disk full") }
+        XCTAssertFalse(controller.choiceRecorded)
+    }
+
+    @MainActor
+    func testMCPChangeRestartsEnabledBackgroundServerOnce() async throws {
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+        XCTAssertTrue(try controller.record(mode: .off, images: false, current: .full, currentImages: false))
+        var finished: [Bool] = []
+        controller.restartBackgroundServer { finished.append($0) }
+        // A second change while the first restart waits is covered by it.
+        controller.restartBackgroundServer { finished.append($0) }
+        await controller.waitForRestarts()
+        XCTAssertEqual(backend.ops, [.unregister(.server), .register(.server)])
+        XCTAssertEqual(finished, [true])
+        XCTAssertNil(controller.restartError)
+    }
+
+    @MainActor
+    func testMCPChangeDoesNotRestartBackgroundServerThatIsOffOrAwaitingApproval() async throws {
+        for status in [SMAppService.Status.notRegistered, .requiresApproval, .notFound] {
+            let backend = FakeBackend()
+            backend.setStatus(status, for: .server)
+            let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+            XCTAssertTrue(try controller.record(mode: .off, images: false, current: .full, currentImages: false))
+            var finished: [Bool] = []
+            controller.restartBackgroundServer { finished.append($0) }
+            await controller.waitForRestarts()
+            XCTAssertEqual(backend.ops, [], "status \(status)")
+            XCTAssertEqual(finished, [], "status \(status)")
+        }
+    }
+
+    @MainActor
+    func testRestartErrorIsKeptThenClearedWhenTheNextChangeStarts() async throws {
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        backend.registerError[.server] = FakeError(message: "register failed")
+        let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+        XCTAssertTrue(try controller.record(mode: .off, images: false, current: .full, currentImages: false))
+        var finished: [Bool] = []
+        controller.restartBackgroundServer { finished.append($0) }
+        await controller.waitForRestarts()
+        XCTAssertEqual(finished, [true])
+        XCTAssertEqual(controller.restartError, "register failed")
+
+        XCTAssertTrue(try controller.record(mode: .full, images: false, current: .off, currentImages: false))
+        XCTAssertNil(controller.restartError)
+    }
+
+    func testRestartServerIfEnabledChecksStatusItself() throws {
+        let backend = FakeBackend()
+        backend.setStatus(.requiresApproval, for: .server)
+        XCTAssertFalse(try ServiceControlCLI.restartServerIfEnabled(backend: backend))
+        XCTAssertEqual(backend.ops, [])
+    }
+
+    func testRestartGateCoalescesQueuedRestarts() {
+        var gate = BackgroundServerRestartGate()
+        XCTAssertTrue(gate.request(status: .enabled))
+        // Two more changes while the first waits add nothing.
+        XCTAssertFalse(gate.request(status: .enabled))
+        XCTAssertFalse(gate.request(status: .enabled))
+        // The queued restart starts: a change now queues the next one.
+        gate.started()
+        XCTAssertTrue(gate.request(status: .enabled))
+        XCTAssertFalse(gate.request(status: .enabled))
+    }
+
+    func testRestartGateIgnoresServerThatIsNotEnabled() {
+        var gate = BackgroundServerRestartGate()
+        for status in [SMAppService.Status.notRegistered, .requiresApproval, .notFound] {
+            XCTAssertFalse(gate.request(status: status), "\(status)")
+        }
+        XCTAssertFalse(gate.queued)
+        XCTAssertTrue(gate.request(status: .enabled))
+    }
+
+    func testBackgroundServerRestartErrorIsThrownForSettings() {
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        backend.registerError[.server] = FakeError(message: "register failed")
+        XCTAssertThrowsError(try ServiceControlCLI.restartServerIfEnabled(backend: backend)) {
+            XCTAssertEqual($0.localizedDescription, "register failed")
+        }
     }
 }
 #endif

@@ -23,7 +23,7 @@ permissions:
 # read it from this file.
 env:
   # A tag downloads the release's XCFramework; a commit builds it.
-  GANYMEDE_REF: 949bfd6d4a6cdeb6a557f1cd7d1c9f8b31082a6a
+  GANYMEDE_REF: c3ba895865b2d1b891977408e7b89759dd568433
 
 # A new push to a pull request cancels its older run; runs on main finish.
 concurrency:

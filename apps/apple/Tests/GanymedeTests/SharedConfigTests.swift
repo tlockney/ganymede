@@ -272,6 +272,139 @@ final class SharedConfigTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("ganymede.toml").path))
     }
 
+    // MARK: MCP on by default (#1297)
+
+    func testNoChoiceLoadsAsEditAndRun() throws {
+        let (defaults, suite) = try makeSuite()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SystemGanymedeConfigStore(directory: dir.path)
+
+        XCTAssertEqual(SharedConfig.mcpMode(from: [:]), .full)
+        // Other keys in the file are no choice either.
+        XCTAssertEqual(SharedConfig.mcpMode(from: ["mcp_images": true, "cull_idle_secs": 600]), .full)
+        XCTAssertFalse(SharedConfig.hasMCPChoice(in: ["mcp_images": true]))
+
+        let loaded = SharedConfig.load(defaults: defaults, store: store)
+        XCTAssertNil(loaded.error)
+        XCTAssertEqual(loaded.settings.mcpMode, .full)
+        XCTAssertEqual(loaded.settings.mcpImages, false)
+        XCTAssertFalse(loaded.settings.mcpChoiceRecorded)
+        // Loading and the read-only view write nothing: the default is not
+        // recorded in the file shared with hand-run servers.
+        XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: store).mcpMode, .full)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("ganymede.toml").path))
+    }
+
+    func testShouldWriteMCPWhenChangedOrNothingRecorded() {
+        // Picking the shown default records it when nothing is recorded.
+        XCTAssertTrue(SharedConfig.shouldWriteMCP(
+            mode: .full, images: false, current: .full, currentImages: false, recorded: false))
+        // Recorded and unchanged: no write.
+        XCTAssertFalse(SharedConfig.shouldWriteMCP(
+            mode: .full, images: false, current: .full, currentImages: false, recorded: true))
+        // Recorded and changed: write.
+        XCTAssertTrue(SharedConfig.shouldWriteMCP(
+            mode: .off, images: false, current: .full, currentImages: false, recorded: true))
+        XCTAssertTrue(SharedConfig.shouldWriteMCP(
+            mode: .full, images: true, current: .full, currentImages: false, recorded: true))
+    }
+
+    func testChoiceRecordedFollowsTheFile() throws {
+        XCTAssertFalse(SharedConfig.settings(from: ["mcp_images": true]).mcpChoiceRecorded)
+        for mode in [MCPMode.off, .readOnly, .editOnly, .full] {
+            let file = SharedConfig.mcpPatch(mode: mode, images: false)
+            XCTAssertTrue(SharedConfig.settings(from: file).mcpChoiceRecorded, "\(mode)")
+            XCTAssertEqual(SharedConfig.settings(from: file).mcpMode, mode)
+        }
+    }
+
+    func testRecordedOffInConfigStaysOffThroughLoad() throws {
+        let (defaults, suite) = try makeSuite()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SystemGanymedeConfigStore(directory: dir.path)
+        try store.set(SharedConfig.mcpPatch(mode: .off, images: false))
+
+        let loaded = SharedConfig.load(defaults: defaults, store: store)
+        XCTAssertNil(loaded.error)
+        XCTAssertEqual(loaded.settings.mcpMode, .off)
+        XCTAssertEqual(SharedConfig.mcpMode(from: try store.read()), .off)
+    }
+
+    func testLegacyOffInUserDefaultsMigratesAndStaysOff() throws {
+        let (defaults, suite) = try makeSuite()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(MCPMode.off.rawValue, forKey: AppMCP.modeKey)
+        let store = SystemGanymedeConfigStore(directory: dir.path)
+
+        let loaded = SharedConfig.load(defaults: defaults, store: store)
+        XCTAssertNil(loaded.error)
+        XCTAssertEqual(loaded.settings.mcpMode, .off)
+        XCTAssertEqual(SharedConfig.mcpMode(from: try store.read()), .off)
+    }
+
+    func testRecordedReadOnlyStays() throws {
+        let (defaults, suite) = try makeSuite()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SystemGanymedeConfigStore(directory: dir.path)
+        try store.set(SharedConfig.mcpPatch(mode: .readOnly, images: false))
+
+        XCTAssertEqual(SharedConfig.load(defaults: defaults, store: store).settings.mcpMode, .readOnly)
+        XCTAssertEqual(SharedConfig.mcpMode(from: try store.read()), .readOnly)
+    }
+
+    func testOnlyAChoiceKeyRecordsAChoice() {
+        // Ganymede's rule (`mcp_unset`): the choice is recorded when
+        // `mcp_enabled` is present, or `mcp_read_only` or `mcp_no_execute` is true.
+        XCTAssertFalse(SharedConfig.hasMCPChoice(in: [:]))
+        XCTAssertFalse(SharedConfig.hasMCPChoice(in: ["mcp_no_execute": false]))
+        XCTAssertFalse(SharedConfig.hasMCPChoice(in: ["mcp_read_only": false]))
+        XCTAssertFalse(SharedConfig.hasMCPChoice(in: ["mcp_read_only": false, "mcp_no_execute": false]))
+        XCTAssertTrue(SharedConfig.hasMCPChoice(in: ["mcp_enabled": false]))
+        XCTAssertTrue(SharedConfig.hasMCPChoice(in: ["mcp_enabled": true]))
+        XCTAssertTrue(SharedConfig.hasMCPChoice(in: ["mcp_read_only": true]))
+        XCTAssertTrue(SharedConfig.hasMCPChoice(in: ["mcp_no_execute": true]))
+        // Without a choice the mode is the default; with only a `false`, still.
+        XCTAssertEqual(SharedConfig.mcpMode(from: ["mcp_no_execute": false]), .full)
+        XCTAssertFalse(SharedConfig.settings(from: ["mcp_read_only": false]).mcpChoiceRecorded)
+    }
+
+    func testUnmigratedLegacyModeIsARecordedChoice() throws {
+        let (defaults, suite) = try makeSuite()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(MCPMode.editOnly.rawValue, forKey: AppMCP.modeKey)
+        let store = SystemGanymedeConfigStore(directory: dir.path)
+
+        let settings = SharedConfig.readOnlySettings(defaults: defaults, store: store)
+        XCTAssertEqual(settings.mcpMode, .editOnly)
+        XCTAssertTrue(settings.mcpChoiceRecorded)
+    }
+
+    func testLegacyUnparseableModeIsNoChoice() throws {
+        let (defaults, suite) = try makeSuite()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("bogus", forKey: AppMCP.modeKey)
+        let store = SystemGanymedeConfigStore(directory: dir.path)
+
+        let loaded = SharedConfig.load(defaults: defaults, store: store)
+        XCTAssertNil(loaded.error)
+        XCTAssertEqual(loaded.settings.mcpMode, .full)
+        XCTAssertNil(try store.read()["mcp_enabled"])
+    }
+
+    func testUnreadableConfigKeepsMCPOff() throws {
+        struct UnreadableStore: GanymedeConfigStore {
+            func read() throws -> [String: Any] { throw GanymedeConfig.ConfigError(message: "cannot read") }
+            func set(_ patch: [String: Any]) throws {}
+        }
+        let (defaults, suite) = try makeSuite()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let loaded = SharedConfig.load(defaults: defaults, store: UnreadableStore())
+        XCTAssertEqual(loaded.error, "cannot read")
+        XCTAssertEqual(loaded.settings.mcpMode, .off)
+        XCTAssertEqual(SharedConfig.readOnlySettings(defaults: defaults, store: UnreadableStore()).mcpMode, .off)
+    }
+
     func testMigrationFailureSurfacesErrorAndPreservesUserDefaultsForRetry() throws {
         final class FailingSetStore: GanymedeConfigStore, @unchecked Sendable {
             let message: String
