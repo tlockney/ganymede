@@ -74,6 +74,11 @@ it back as `X-XSRFToken` on requests that change state. Those pages are
 sent with `Cache-Control: no-cache` unless `static_headers` sets one, so a
 browser revalidates them on each load.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, whose pages carry no `Cache-Control` unless
+> `static_headers` sets one.
+
 ### Extensions
 
 JupyterLab loads prebuilt extensions at runtime, and packages on PyPI ship
