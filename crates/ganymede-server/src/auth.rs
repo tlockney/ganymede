@@ -676,12 +676,12 @@ fn safe_method(m: &Method) -> bool {
 /// state. A request that carries no usable cookie is answered in full: its
 /// `If-None-Match` and `If-Modified-Since` are dropped, because a 304 has
 /// no `Content-Type` and would leave the page without the cookie once the
-/// old one expired. An HTML page with no `Cache-Control` of its own gets
-/// `no-cache`, since `ServeDir` sends `Last-Modified` alone and a browser
-/// may then reuse the page by heuristic freshness without asking, so the
-/// cookie would never come back; every load revalidates instead. A
-/// `Cache-Control` from `static_headers`, which runs after this, replaces
-/// it. Other files are left as `ServeDir` sends them.
+/// old one expired. An HTML page gets `Cache-Control: no-cache`, since
+/// `ServeDir` sends no `Cache-Control` and a browser may then reuse the
+/// page by heuristic freshness without asking, so the cookie would never
+/// come back; every load revalidates instead. A `Cache-Control` from
+/// `static_headers` still wins: that layer runs after this one and
+/// replaces the header. Other files are left as `ServeDir` sends them.
 pub(crate) async fn static_page(
     State(state): State<AppState>,
     mut req: Request<Body>,
@@ -699,10 +699,8 @@ pub(crate) async fn static_page(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|t| t.starts_with("text/html"));
     if html {
-        if !resp.headers().contains_key(header::CACHE_CONTROL) {
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-        }
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         if let Some(c) = cookie {
             resp.headers_mut().append(header::SET_COOKIE, c);
         }

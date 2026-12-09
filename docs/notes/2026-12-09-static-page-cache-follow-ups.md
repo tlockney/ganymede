@@ -1,0 +1,3 @@
+## 2026-12-09, Static page cache follow-ups (#1109)
+
+Review follow-ups from PR #1108. `auth::static_page` now sets `Cache-Control: no-cache` on every HTML page without checking for an existing one: `ServeDir` never sends one, and a `Cache-Control` from `static_headers` wins anyway because that layer runs after this one and uses `insert`. The doc comment says so rather than crediting a guard. The comment and the #1107 dev-log entry now say `ServeDir` sends no `Cache-Control` (it sends `Last-Modified` and `ETag`), and that the conditional headers are dropped on any request without a usable cookie. `docs/frontends.md` marks the `no-cache` sentence as unreleased.
