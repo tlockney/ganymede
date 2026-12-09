@@ -386,7 +386,7 @@ impl ServeArgs {
             cfg.path_from_login_shell = true;
         }
         if let Some(role) = cli.role {
-            cfg.role = Some(role);
+            cfg.apply_role(role);
         }
         cfg.kernelspec_roots.extend(cli.kernelspec_root);
         cfg.labextensions_paths.extend(cli.labextensions_path);
@@ -1422,6 +1422,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
                     read_only: cfg.mcp_read_only,
                     no_execute: cfg.mcp_no_execute,
                     images: cfg.mcp_images,
+                    not_joined: cfg.mcp_not_joined.clone(),
                     outputs_dir: None,
                 })
                 .with_token(cfg.mcp_token.clone()),

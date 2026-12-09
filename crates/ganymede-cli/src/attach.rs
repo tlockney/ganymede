@@ -26,6 +26,10 @@ const MAX_INFO_BYTES: u64 = 64 << 10;
 /// Timeout for local HTTP liveness and capability probes.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Probe reasons, shared by `probe_mcp` and `not_joined_note`.
+const MCP_NOT_ENABLED: &str = "MCP is not enabled on that server";
+const NO_MCP_TOKEN: &str = "no valid MCP token in server info";
+
 /// What kind of attachment the caller needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -64,6 +68,27 @@ impl RunningServer {
     }
 }
 
+/// Which Ganymede-managed server a server info file describes: the Mac app's
+/// (`"ganymede_app": true`) or the background server (`"role": "background"`).
+/// A server that is neither (a `ganymede serve` someone started) has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagedKind {
+    App,
+    Background,
+}
+
+impl ManagedKind {
+    fn from_info(info: &serde_json::Value) -> Option<Self> {
+        if info["ganymede_app"].as_bool() == Some(true) {
+            Some(ManagedKind::App)
+        } else if info["role"].as_str() == Some("background") {
+            Some(ManagedKind::Background)
+        } else {
+            None
+        }
+    }
+}
+
 /// A live Ganymede server covering the target folder whose version differs
 /// from this CLI's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +98,8 @@ pub struct VersionMismatch {
     pub root_dir: PathBuf,
     pub server_version: String,
     pub cli_version: String,
+    /// The app's or the background server, if it is one.
+    pub kind: Option<ManagedKind>,
 }
 
 /// A live, version-matching Ganymede server covering the target folder that
@@ -84,6 +111,8 @@ pub struct McpUnavailable {
     pub pid: u32,
     pub root_dir: PathBuf,
     pub reason: &'static str,
+    /// The app's or the background server, if it is one.
+    pub kind: Option<ManagedKind>,
 }
 
 /// Outcome of scanning the runtime directory for a running Ganymede server.
@@ -151,6 +180,7 @@ pub fn discover_in(
         pid: u32,
         root_dir: PathBuf,
         version: Option<String>,
+        kind: Option<ManagedKind>,
         token: Option<String>,
         mcp_token: Option<String>,
         dir: Option<String>,
@@ -213,6 +243,7 @@ pub fn discover_in(
             pid,
             root_dir: server_root,
             version,
+            kind: ManagedKind::from_info(&info),
             token,
             mcp_token,
             dir,
@@ -247,6 +278,7 @@ pub fn discover_in(
                 root_dir: c.root_dir,
                 server_version: reported_version.to_string(),
                 cli_version: cli_version.to_string(),
+                kind: c.kind,
             });
             continue;
         }
@@ -264,6 +296,7 @@ pub fn discover_in(
                             root_dir: c.root_dir,
                             server_version: live_ver,
                             cli_version: cli_version.to_string(),
+                            kind: c.kind,
                         });
                         continue;
                     }
@@ -276,6 +309,7 @@ pub fn discover_in(
                             pid: c.pid,
                             root_dir: c.root_dir,
                             reason,
+                            kind: c.kind,
                         });
                         continue;
                     }
@@ -299,6 +333,7 @@ pub fn discover_in(
                             root_dir: c.root_dir,
                             server_version: live_ver,
                             cli_version: cli_version.to_string(),
+                            kind: c.kind,
                         });
                         continue;
                     }
@@ -322,6 +357,7 @@ pub fn discover_in(
                             pid: c.pid,
                             root_dir: c.root_dir,
                             reason,
+                            kind: c.kind,
                         });
                     }
                 }
@@ -377,6 +413,56 @@ pub fn warn_not_attached(
             u.reason
         );
     }
+}
+
+/// The line `ganymede mcp` gives its own server for agents when an app or
+/// background server covers the folder but couldn't be joined: which server,
+/// why, and what the person can do. `None` when no skipped server is one of
+/// those (a plain `ganymede serve` isn't named), so replies stay as they are.
+/// Never includes tokens.
+pub fn not_joined_note(
+    mismatched: &[VersionMismatch],
+    mcp_unavailable: &[McpUnavailable],
+) -> Option<String> {
+    let name = |kind: ManagedKind| match kind {
+        ManagedKind::App => "Ganymede.app's server",
+        ManagedKind::Background => "the Ganymede background server",
+    };
+    let open = |kind: ManagedKind| match kind {
+        ManagedKind::App => "Notebooks open in the app",
+        ManagedKind::Background => "Notebooks open there",
+    };
+    if let Some((u, kind)) = mcp_unavailable.iter().find_map(|u| u.kind.map(|k| (u, k))) {
+        let (why, fix) = match u.reason {
+            MCP_NOT_ENABLED => (
+                "MCP is off there: Settings › General › MCP".to_string(),
+                "ask the person to turn MCP on and restart this session",
+            ),
+            NO_MCP_TOKEN => (
+                "it refused this session's MCP token".to_string(),
+                "ask the person to restart the app and this session",
+            ),
+            other => (
+                other.to_string(),
+                "ask the person to restart the app and this session",
+            ),
+        };
+        return Some(format!(
+            "Not using {} on this Mac ({why}). {} are read-only here; {fix}.",
+            name(kind),
+            open(kind)
+        ));
+    }
+    let (m, kind) = mismatched.iter().find_map(|m| m.kind.map(|k| (m, k)))?;
+    Some(format!(
+        "Not using {} on this Mac (it runs Ganymede {}, this ganymede is {}). {} are read-only \
+         here; use the app's ganymede command (Settings › General › Command Line Tool) and \
+         restart this session.",
+        name(kind),
+        m.server_version,
+        m.cli_version,
+        open(kind)
+    ))
 }
 
 /// Build the display URL (never containing a token) and the browser-open URL
@@ -711,8 +797,8 @@ fn probe_mcp(agent: &ureq::Agent, base: &str, token: Option<&str>) -> Result<(),
     }
     match req.call() {
         Ok(resp) => match resp.status().as_u16() {
-            404 => Err("MCP is not enabled on that server"),
-            401 | 403 => Err("no valid MCP token in server info"),
+            404 => Err(MCP_NOT_ENABLED),
+            401 | 403 => Err(NO_MCP_TOKEN),
             _ => Ok(()),
         },
         Err(_) => Err("server did not respond on /mcp"),
@@ -1234,6 +1320,139 @@ mod tests {
         assert!(mismatched.is_empty());
         assert_eq!(mcp_unavailable.len(), 1);
         assert!(mcp_unavailable[0].reason.contains("not enabled"));
+    }
+
+    /// Run `discover_in` in MCP mode against one fake server info file
+    /// (`extra` merged in) whose mock reports `server_version` and has MCP
+    /// on or off.
+    fn skipped_server(
+        extra: serde_json::Value,
+        mcp: bool,
+        server_version: &'static str,
+    ) -> DiscoverOutcome {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = tmp.path().join("runtime");
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let mock = standard_mock("secret", None, mcp, server_version);
+        let mut info = json!({
+            "url": mock.url(),
+            "pid": std::process::id(),
+            "root_dir": root,
+            "token": "secret",
+            "ganymede_version": server_version,
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            info[k] = v.clone();
+        }
+        write_info_0600(&runtime, "jpserver-x.json", &info);
+        discover_in(&runtime, &root, "0.18.0", Mode::Mcp)
+    }
+
+    #[test]
+    fn skipped_servers_carry_whether_they_are_the_app_or_background() {
+        for (extra, want) in [
+            (json!({"ganymede_app": true}), Some(ManagedKind::App)),
+            (json!({"role": "background"}), Some(ManagedKind::Background)),
+            (json!({}), None),
+        ] {
+            // MCP off.
+            let DiscoverOutcome::None {
+                mcp_unavailable, ..
+            } = skipped_server(extra.clone(), false, "0.18.0")
+            else {
+                panic!("expected mcp_unavailable");
+            };
+            assert_eq!(mcp_unavailable.len(), 1);
+            assert_eq!(mcp_unavailable[0].kind, want, "{extra}");
+            // Version mismatch.
+            let DiscoverOutcome::None { mismatched, .. } =
+                skipped_server(extra.clone(), true, "0.17.0")
+            else {
+                panic!("expected mismatch");
+            };
+            assert_eq!(mismatched.len(), 1);
+            assert_eq!(mismatched[0].kind, want, "{extra}");
+        }
+    }
+
+    fn unavailable(reason: &'static str, kind: Option<ManagedKind>) -> McpUnavailable {
+        McpUnavailable {
+            url: "http://127.0.0.1:1/".into(),
+            pid: 1,
+            root_dir: PathBuf::from("/r"),
+            reason,
+            kind,
+        }
+    }
+
+    fn mismatch(kind: Option<ManagedKind>) -> VersionMismatch {
+        VersionMismatch {
+            url: "http://127.0.0.1:1/".into(),
+            pid: 1,
+            root_dir: PathBuf::from("/r"),
+            server_version: "0.17.0".into(),
+            cli_version: "0.18.0".into(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn not_joined_note_names_the_server_and_reason() {
+        let off = "MCP is not enabled on that server";
+        assert_eq!(
+            not_joined_note(&[], &[unavailable(off, Some(ManagedKind::App))]).unwrap(),
+            "Not using Ganymede.app's server on this Mac (MCP is off there: Settings › General › MCP). \
+             Notebooks open in the app are read-only here; ask the person to turn MCP on and restart this session."
+        );
+        assert_eq!(
+            not_joined_note(&[], &[unavailable(off, Some(ManagedKind::Background))]).unwrap(),
+            "Not using the Ganymede background server on this Mac (MCP is off there: Settings › General › MCP). \
+             Notebooks open there are read-only here; ask the person to turn MCP on and restart this session."
+        );
+        assert_eq!(
+            not_joined_note(&[mismatch(Some(ManagedKind::App))], &[]).unwrap(),
+            "Not using Ganymede.app's server on this Mac (it runs Ganymede 0.17.0, this ganymede is 0.18.0). \
+             Notebooks open in the app are read-only here; use the app's ganymede command \
+             (Settings › General › Command Line Tool) and restart this session."
+        );
+        let token = not_joined_note(
+            &[],
+            &[unavailable(
+                "no valid MCP token in server info",
+                Some(ManagedKind::App),
+            )],
+        )
+        .unwrap();
+        assert!(
+            token.contains("refused this session's MCP token"),
+            "{token}"
+        );
+        let other = not_joined_note(
+            &[],
+            &[unavailable(
+                "server did not respond on /mcp",
+                Some(ManagedKind::App),
+            )],
+        )
+        .unwrap();
+        assert!(
+            other.contains("(server did not respond on /mcp)"),
+            "{other}"
+        );
+    }
+
+    #[test]
+    fn not_joined_note_is_none_without_an_app_or_background_server() {
+        assert_eq!(not_joined_note(&[], &[]), None);
+        assert_eq!(
+            not_joined_note(
+                &[mismatch(None)],
+                &[unavailable("MCP is not enabled on that server", None)]
+            ),
+            None
+        );
     }
 
     #[test]

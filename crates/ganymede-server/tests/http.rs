@@ -6963,6 +6963,7 @@ async fn the_mcp_token_reaches_only_mcp() {
             no_execute: false,
             images: false,
             outputs_dir: Some(dir.path().join("spill")),
+            not_joined: None,
         })
         .with_token(Some(AGENT.into())),
     ));
@@ -7095,6 +7096,7 @@ async fn the_server_token_still_reaches_mcp_and_an_empty_mcp_token_is_none() {
                 no_execute: false,
                 images: false,
                 outputs_dir: Some(dir.path().join("spill")),
+                not_joined: None,
             })
             .with_token(Some(token.into())),
         ));
@@ -7130,6 +7132,7 @@ async fn publishing_replaces_the_mcp_token() {
             no_execute: false,
             images: false,
             outputs_dir: Some(dir.path().join("spill")),
+            not_joined: None,
         })
         .with_token(Some(AGENT.into())),
     ));
@@ -7179,6 +7182,7 @@ async fn mcp_journals_into_a_notebook() {
             no_execute: false,
             images: false,
             outputs_dir: Some(dir.path().join("spill")),
+            not_joined: None,
         },
     )));
     let app = build_router(st);
@@ -7414,9 +7418,131 @@ fn mcp_app_with(mut st: AppState, dir: &std::path::Path, no_execute: bool) -> ax
             no_execute,
             images: false,
             outputs_dir: Some(dir.join("spill")),
+            not_joined: None,
         },
     )));
     build_router(st)
+}
+
+/// `notebook_open` adds the `not_joined` note (why `ganymede mcp` didn't
+/// join the app's server) as one line after the first (and the app link, if
+/// any), and without it the reply is as it was (#1114).
+#[tokio::test]
+async fn notebook_open_says_why_the_apps_server_wasnt_joined() {
+    const NOTE: &str = "Not using Ganymede.app's server on this Mac (MCP is off there).";
+    let open = |note: Option<&str>| {
+        let note = note.map(str::to_string);
+        async move {
+            let dir = tempfile::tempdir().unwrap();
+            let mut st = state(dir.path());
+            st.mcp = Some(Arc::new(ganymede_server::mcp::McpState::new(
+                ganymede_server::mcp::McpOptions {
+                    read_only: false,
+                    no_execute: true,
+                    images: false,
+                    outputs_dir: Some(dir.path().join("spill")),
+                    not_joined: note,
+                },
+            )));
+            let app = build_router(st);
+            let sid = mcp_connect(&app, "agent").await;
+            let v = mcp_tool(&app, &sid, "notebook_open", json!({"path": "n.ipynb"})).await;
+            let reply = v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            // The `@@read` mark differs from run to run.
+            let root = dir.path().display().to_string();
+            reply
+                .rsplit_once("@@read ")
+                .unwrap()
+                .0
+                .replace(&root, "ROOT")
+        }
+    };
+    let plain = open(None).await;
+    let noted = open(Some(NOTE)).await;
+    assert!(!plain.contains(NOTE), "{plain}");
+    let (head, rest) = plain.split_once("\n\n").unwrap();
+    assert_eq!(noted, format!("{head}\n{NOTE}\n\n{rest}"));
+}
+
+/// A server told why `ganymede mcp` didn't join the app's server (#1114)
+/// ends the refusals of an edit and of a run on a notebook another server
+/// owns with that note; a server without the note refuses as it did.
+/// The owner's MCP session holds its room for the whole test, so the owner
+/// can't change.
+#[tokio::test]
+async fn read_only_refusals_end_with_the_not_joined_note() {
+    const NOTE: &str = "Not using Ganymede.app's server on this Mac (it runs another version: use the app's ganymede command, Settings › General › Command Line Tool).";
+    let dir = tempfile::tempdir().unwrap();
+    let locks = tempfile::tempdir().unwrap();
+    let nb = json!({"cells": [code_cell(Some("a"), "1", &[])],
+        "metadata": {"kernelspec": {"name": "fake", "display_name": "Fake"}},
+        "nbformat": 4, "nbformat_minor": 5});
+    std::fs::write(dir.path().join("owned.ipynb"), nb.to_string()).unwrap();
+    let server = |not_joined: Option<&str>| {
+        let mut s = state(dir.path());
+        s.collab = Arc::new(
+            ganymede_server::collab::Collab::new(
+                ganymede_contents::FileIds::in_memory(),
+                dir.path().canonicalize().ok(),
+            )
+            .with_room_locks(locks.path().join("rooms")),
+        );
+        s.mcp = Some(Arc::new(ganymede_server::mcp::McpState::new(
+            ganymede_server::mcp::McpOptions {
+                read_only: false,
+                no_execute: false,
+                images: false,
+                outputs_dir: None,
+                not_joined: not_joined.map(str::to_string),
+            },
+        )));
+        build_router(s)
+    };
+    let (owner, noted, plain) = (server(None), server(Some(NOTE)), server(None));
+    let sid = mcp_connect(&owner, "owner").await;
+    mcp_tool(
+        &owner,
+        &sid,
+        "notebook_open",
+        json!({"path": "owned.ipynb"}),
+    )
+    .await;
+
+    let refusal = |v: &Value| {
+        v["error"]["message"]
+            .as_str()
+            .or_else(|| v["result"]["content"][0]["text"].as_str())
+            .unwrap_or_else(|| panic!("no refusal in {v}"))
+            .to_string()
+    };
+    let mut plain_refusals = Vec::new();
+    for (app, note) in [(&plain, false), (&noted, true)] {
+        let sid = mcp_connect(app, "agent").await;
+        let open = mcp_tool(app, &sid, "notebook_open", json!({"path": "owned.ipynb"})).await;
+        assert_eq!(mcp_text(&open).contains(NOTE), note, "{open}");
+        for (tool, args) in [
+            ("cell_edit", json!({"id": "a", "source": "2"})),
+            ("notebook_run_all", json!({"restart": false})),
+        ] {
+            let v = mcp_tool(app, &sid, tool, args).await;
+            let msg = refusal(&v);
+            assert!(msg.contains("another Ganymede server"), "{tool}: {v}");
+            assert_eq!(msg.ends_with(&format!(". {NOTE}")), note, "{tool}: {v}");
+            if !note {
+                plain_refusals.push(msg);
+            } else {
+                assert!(
+                    plain_refusals.iter().any(|p| msg == format!("{p}. {NOTE}")),
+                    "{tool}: {msg}"
+                );
+            }
+        }
+    }
+    let saved = std::fs::read_to_string(dir.path().join("owned.ipynb")).unwrap();
+    assert!(!saved.contains("\"2\""), "{saved}");
 }
 
 /// The server declares the Skills extension and serves the journal
@@ -7852,6 +7978,7 @@ async fn mcp_http_2026_07_28_isolates_distinct_clients_and_provenance() {
             no_execute: true,
             images: false,
             outputs_dir: None,
+            not_joined: None,
         })
         .with_token(Some(AGENT_TOKEN.into())),
     ));
@@ -8243,6 +8370,7 @@ async fn mcp_http_2026_07_28_holds_rooms_and_reaps_idle_and_lru() {
             no_execute: true,
             images: false,
             outputs_dir: None,
+            not_joined: None,
         })
         .with_client_limits(2, Duration::from_millis(800)),
     ));
@@ -8319,6 +8447,7 @@ async fn mcp_http_2026_07_28_holds_rooms_and_reaps_idle_and_lru() {
             no_execute: true,
             images: false,
             outputs_dir: None,
+            not_joined: None,
         })
         .with_client_limits(2, Duration::from_secs(60)),
     ));
@@ -9935,6 +10064,7 @@ async fn mcp_cell_ids_outlive_an_idle_room() {
             no_execute: false,
             images: false,
             outputs_dir: None,
+            not_joined: None,
         },
     )));
     let app = build_router(st);
@@ -12579,6 +12709,7 @@ async fn a_second_servers_room_is_read_only_until_the_owner_leaves() {
                 no_execute: false,
                 images: false,
                 outputs_dir: None,
+                not_joined: None,
             },
         )));
         build_router(s)
@@ -12720,7 +12851,6 @@ async fn a_second_servers_room_is_read_only_until_the_owner_leaves() {
     );
     assert!(v.to_string().contains("read-only"), "{v}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-
     // The owner's edit is saved once and reaches the other server's client.
     type_at_end(&mut ws1, &doc1, " from one").await;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -13354,6 +13484,7 @@ async fn collaboration_rooms_lists_people_agents_and_changes() {
             no_execute: false,
             images: false,
             outputs_dir: Some(dir.path().join("spill")),
+            not_joined: None,
         },
     )));
     let app = build_router(st);
@@ -14010,6 +14141,7 @@ async fn a_tailnet_login_does_not_reach_mcp() {
             no_execute: false,
             images: false,
             outputs_dir: Some(dir.path().join("spill")),
+            not_joined: None,
         },
     )));
     let app = build_router(st);
@@ -14411,6 +14543,7 @@ async fn whois_does_not_reach_mcp() {
             no_execute: false,
             images: false,
             outputs_dir: Some(dir.path().join("spill")),
+            not_joined: None,
         },
     )));
     let app = build_router(st);
@@ -14535,6 +14668,7 @@ async fn room_edits_are_credited_to_the_tailnet_login() {
             no_execute: false,
             images: false,
             outputs_dir: Some(dir.path().join("spill")),
+            not_joined: None,
         },
     )));
     let app = build_router(st);
@@ -15568,6 +15702,7 @@ async fn api_status_reports_version_mcp_modes_and_tailscale_without_secrets() {
                 no_execute: false,
                 images: false,
                 outputs_dir: None,
+                not_joined: None,
             }),
             &["alice@example.com"],
             false,
@@ -15579,6 +15714,7 @@ async fn api_status_reports_version_mcp_modes_and_tailscale_without_secrets() {
                 no_execute: true,
                 images: false,
                 outputs_dir: None,
+                not_joined: None,
             }),
             &[],
             false,
@@ -15590,6 +15726,7 @@ async fn api_status_reports_version_mcp_modes_and_tailscale_without_secrets() {
                 no_execute: true,
                 images: false,
                 outputs_dir: None,
+                not_joined: None,
             }),
             &["alice@example.com", "bob@example.com"],
             true,
@@ -15601,6 +15738,7 @@ async fn api_status_reports_version_mcp_modes_and_tailscale_without_secrets() {
                 no_execute: false,
                 images: true,
                 outputs_dir: None,
+                not_joined: None,
             }),
             &["tag:agent"],
             true,

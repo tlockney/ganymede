@@ -570,6 +570,44 @@ fn mcp_attaches_with_clear_message_supports_mcp_token_and_handles_disabled_and_m
     assert!(!err.contains("attached to running Ganymede"), "{err}");
 }
 
+/// `serve --role background` serves `/mcp` when the config doesn't set
+/// `mcp_enabled`, so `ganymede mcp` joins it; `mcp_enabled = false` keeps it
+/// off, and a server without the role is off as before (#1114).
+#[test]
+fn mcp_joins_the_background_server_unless_config_turns_mcp_off() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("demo.ipynb"),
+        r#"{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}"#,
+    )
+    .unwrap();
+    let join = |config: Option<&str>, extra: &[&str]| {
+        let state = tempfile::tempdir().unwrap();
+        if let Some(config) = config {
+            let dir = state.path().join("config");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("ganymede.toml"), config).unwrap();
+        }
+        let (_server, _base) = start_server(root.path(), state.path(), "tok", extra);
+        let mut cmd = ganymede(&["mcp", "--root-dir"]);
+        cmd.arg(root.path());
+        isolate(&mut cmd, state.path());
+        let (text, err) = run_mcp_list(cmd);
+        assert_eq!(text, "demo.ipynb\n", "{err}");
+        err
+    };
+    let background = ["--own-server", "--role", "background"];
+    let err = join(None, &background);
+    assert!(err.contains("attached to running Ganymede"), "{err}");
+    let err = join(Some("mcp_enabled = false\n"), &background);
+    assert!(err.contains("MCP is not enabled"), "{err}");
+    assert!(!err.contains("attached to running Ganymede"), "{err}");
+    let err = join(None, &["--own-server", "--role", "other"]);
+    assert!(err.contains("MCP is not enabled"), "{err}");
+    let err = join(None, &[]);
+    assert!(err.contains("MCP is not enabled"), "{err}");
+}
+
 #[test]
 fn serve_role_flag_writes_role_in_info_file_and_omits_when_unset() {
     let root = tempfile::tempdir().unwrap();

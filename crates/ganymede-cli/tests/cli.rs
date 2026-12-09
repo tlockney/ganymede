@@ -2023,6 +2023,71 @@ fn mcp_on_stdio_uses_a_running_server() {
     let _ = server.wait();
 }
 
+/// `ganymede mcp` finds the Mac app's server (`ganymede_app: true` in its
+/// info file) with MCP off (`/mcp` answers 404), starts a server of its
+/// own, and that server's `notebook_open` says why it didn't join (#1114).
+#[test]
+fn mcp_on_stdio_says_why_it_didnt_join_the_apps_server() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("a.ipynb"),
+        r##"{"cells":[{"cell_type":"markdown","id":"m1","metadata":{"kernelspec":{"name":"k","display_name":"K"}},"source":"from disk"}],"metadata":{},"nbformat":4,"nbformat_minor":5}"##,
+    )
+    .unwrap();
+    // `ganymede mcp` without `--no-execute` and the like is the one that
+    // looks for a server to join; its own server needs a kernelspec.
+    std::fs::create_dir_all(state.path().join("data/kernels/k")).unwrap();
+    std::fs::write(state.path().join("data/kernels/k/kernel.json"), FAKE_SPEC).unwrap();
+    let env = |c: &mut std::process::Command| {
+        c.env("JUPYTER_RUNTIME_DIR", state.path().join("runtime"))
+            .env("JUPYTER_CONFIG_DIR", state.path().join("config"))
+            .env("GANYMEDE_CONFIG_DIR", state.path().join("config"))
+            .env("JUPYTER_DATA_DIR", state.path().join("data"))
+            .env("JUPYTER_PATH", "")
+            .env_remove("XDG_DATA_HOME");
+    };
+    // A real server with MCP off: its `/mcp` is a 404. Its info file says
+    // it is the app's.
+    let mut serve = ganymede(&["serve", "--port", "0", "--token", "secret", "--root-dir"]);
+    serve
+        .arg(root.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    env(&mut serve);
+    let mut server = serve.spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let info = state
+        .path()
+        .join("runtime")
+        .join(format!("jpserver-{}.json", server.id()));
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&info).unwrap()).unwrap();
+    assert_eq!(v["ganymede_version"], env!("CARGO_PKG_VERSION"));
+    v["ganymede_app"] = serde_json::json!(true);
+    std::fs::write(&info, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+
+    let mut cmd = ganymede(&["mcp", "--root-dir"]);
+    cmd.arg(root.path());
+    env(&mut cmd);
+    let mut mcp = McpClient::start(cmd);
+    let out = mcp.tool("notebook_open", serde_json::json!({"path": "a.ipynb"}));
+    assert!(out.contains("from disk"), "{out}");
+    let note = out
+        .lines()
+        .find(|l| l.starts_with("Not using Ganymede.app's server"))
+        .unwrap_or_else(|| panic!("no note in {out}"));
+    assert!(note.contains("MCP is off there"), "{note}");
+    assert!(note.contains("Settings › General › MCP"), "{note}");
+    assert!(mcp.finish().success());
+    unsafe {
+        kill(server.id() as i32, 15);
+    }
+    let _ = server.wait();
+}
+
 /// When the server has ended the session (here: it restarted), the
 /// proxy starts a new one and the call goes through.
 #[test]

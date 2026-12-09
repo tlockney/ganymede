@@ -76,13 +76,25 @@ same name in snake case, except where the last column says otherwise.
 | `--kernelspec-root` | As above. | `kernelspec_roots` |
 | `--startup-timeout` | As above. | `startup_timeout_secs` |
 | `-q`, `--quiet` | As above. | `quiet` |
-| `--mcp` | Serve notebook tools for coding agents at `/mcp`, behind the token; see [Agents over MCP](mcp.md). | `mcp_enabled` |
+| `--mcp` | Serve notebook tools for coding agents at `/mcp`, behind the token; see [Agents over MCP](mcp.md). Off by default, except with `--role background`; see [`mcp_enabled`](#config-file). | `mcp_enabled` |
 | `--check-for-updates` | Check GitHub once at start, then once a day, for a newer release, and report it at `GET /api/update`; see [Security](security.md#update-check). Off by default. A build of `main` is not checked. | `check_for_updates` |
 | `--path-from-login-shell` | Take `PATH` from the user's login shell (`$SHELL -l -c 'printf %s "$PATH"'`, fallback `/bin/zsh` on macOS and `/bin/sh` elsewhere, 5 s timeout) at start so kernels inherit it, for services launched with a minimal `PATH` such as launchd. Unix only (ignored with a warning on Windows). Off by default. | `path_from_login_shell` |
-| `--role <role>` | Optional server role tag (`[A-Za-z0-9_-]{1,64}`, e.g. `background`) written as `"role"` in `jpserver-<pid>.json` so managed service instances are distinguishable from manually started servers. CLI-only; omitted from the info file when unset. | |
+| `--role <role>` | Optional server role tag (`[A-Za-z0-9_-]{1,64}`, e.g. `background`) written as `"role"` in `jpserver-<pid>.json` so managed service instances are distinguishable from manually started servers. CLI-only; omitted from the info file when unset. `--role background` also serves MCP unless the config file sets `mcp_enabled`, `mcp_read_only` or `mcp_no_execute`; see the note below. | |
 | `--own-server` | `serve` and `ui`: start a dedicated server even when a running Ganymede server already covers the target folder; see [Attaching to a running server](#attaching-to-a-running-server). | |
 | `--config <file>` | The config file to read. Default: `ganymede.toml` in Ganymede's config dir, if it exists; see [Config file](#config-file). | |
 | `--log-level`, `--log-file` | See [Logging](#logging). | `log_file` |
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`ganymede serve --role background`, the server the Mac app runs for
+agents and the command line, serves `/mcp` with Edit and run when
+`ganymede.toml` sets none of `mcp_enabled`, `mcp_read_only` and
+`mcp_no_execute`, so `ganymede mcp` joins it. `mcp_enabled = false` keeps
+it off; `mcp_read_only` or `mcp_no_execute` without `mcp_enabled` leave
+it off, as for any server. Every other server, with another role or none,
+serves MCP only with `--mcp` or `mcp_enabled = true`.
 
 `serve` prints the URL, with its token, as the only line on stdout.
 [Security](security.md) covers what `--ip 0.0.0.0` and `--token ""`
@@ -390,7 +402,7 @@ max_body_size = 536870912        # 512 MiB
 # gateway_name = "work-laptop"   # unset: the gateway URL's host
 terminals_enabled = true         # false: no /api/terminals
 terminal_shell = []              # empty: $SHELL -l, or powershell.exe on Windows
-mcp_enabled = false              # true: notebook tools for agents at /mcp
+mcp_enabled = false              # true: notebook tools for agents at /mcp; unset: on for --role background
 mcp_read_only = false            # /mcp reads notebooks only
 mcp_no_execute = false           # /mcp edits notebooks but runs no code
 mcp_images = false               # /mcp sends images in outputs to the model

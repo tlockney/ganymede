@@ -545,7 +545,7 @@ fn enqueue(
         return (
             Err(Refused::Bad(format!(
                 "{}, so it is read-only here; run it there",
-                room_ops::READ_ONLY
+                room_ops::read_only()
             ))),
             Effects::default(),
         );

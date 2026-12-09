@@ -955,10 +955,7 @@ impl HostApi {
         self.hold(kernel_id, &room_id).await;
         let outcome = with_notebook(&state.collab, &state.contents, &room_id, move |room| {
             if !room_ops::writable(room) {
-                return (
-                    Err(Refused::Bad(room_ops::READ_ONLY.into())),
-                    Default::default(),
-                );
+                return (Err(Refused::Bad(room_ops::read_only())), Default::default());
             }
             room.edit(|txn, roots| {
                 let check =

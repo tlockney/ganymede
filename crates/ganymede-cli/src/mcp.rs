@@ -202,6 +202,7 @@ pub async fn run(
         };
         return tokio::task::spawn_blocking(move || proxy(ep)).await?;
     }
+    let mut not_joined = None;
     if !own {
         let outcome = tokio::task::spawn_blocking({
             let root = root.clone();
@@ -219,6 +220,7 @@ pub async fn run(
                 mcp_unavailable,
             } => {
                 crate::attach::warn_not_attached("mcp", &mismatched, &mcp_unavailable);
+                not_joined = crate::attach::not_joined_note(&mismatched, &mcp_unavailable);
             }
         }
     }
@@ -240,6 +242,7 @@ pub async fn run(
     cfg.mcp_read_only = args.read_only;
     cfg.mcp_no_execute = args.no_execute;
     cfg.mcp_images = args.images;
+    cfg.mcp_not_joined = not_joined;
     cfg.quiet = true;
     if let Some(t) = startup_timeout {
         cfg.startup_timeout_secs = t;
