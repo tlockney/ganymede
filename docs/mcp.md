@@ -355,6 +355,33 @@ Cells run through the server, as the
 them: outputs go into the document as they arrive, and a person watching
 the notebook sees them live.
 
+### The app link
+
+On macOS, `notebook_open` puts one more line after its first line, when
+the server knows the notebook's path on disk:
+
+```text
+Open in the Ganymede app: ganymede://open?path=/Users/me/journal/2026-12-08-trips.ipynb
+```
+
+The path is absolute and percent-encoded (a space is `%20`). The agent
+can give the link to the person, who opens it in the Mac app on the same
+machine to watch the notebook while the agent works (the journal skill
+does this once, after it creates or opens the journal). Other platforms
+add no line, since no app there opens the link.
+
+How live the app's view is depends on which server it uses. When the app
+and the agent share a server (the app's MCP setting, or the background
+server), the app joins the same room and edits show as they happen. When
+each runs its own server, whichever opens the notebook first owns it, and
+the other's copy is read-only, taking in the owner's saves. So when the
+agent opened it first, the app shows the agent's saves; see [two servers
+on one notebook](rooms.md#two-servers-on-one-notebook).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 ## Kernel for a new notebook
 
 A notebook `notebook_open` creates starts the kernel the call names.

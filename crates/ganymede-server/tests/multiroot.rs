@@ -1808,6 +1808,24 @@ async fn multi_root_mcp_lists_searches_publishes_and_scopes_dir_meta() {
         opened.contains(&a_canon.join("sub").display().to_string()),
         "expected resolved disk path in open banner: {opened}"
     );
+    // The app link names the notebook's file under the mount's root
+    // (#1110), on macOS only.
+    if cfg!(target_os = "macos") {
+        let link = opened
+            .lines()
+            .find_map(|l| l.strip_prefix("Open in the Ganymede app: ganymede://open?path="))
+            .unwrap_or_else(|| panic!("no app link: {opened}"));
+        let decoded = percent_encoding::percent_decode_str(link)
+            .decode_utf8()
+            .unwrap();
+        assert_eq!(
+            Path::new(decoded.as_ref()),
+            a_canon.join("sub/local.ipynb"),
+            "{opened}"
+        );
+    } else {
+        assert!(!opened.contains("ganymede://"), "{opened}");
+    }
 
     let cross_read = mcp_tool(
         &app,

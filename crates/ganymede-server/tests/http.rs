@@ -7260,6 +7260,27 @@ async fn mcp_journals_into_a_notebook() {
         "{out}"
     );
     assert!(out.contains("# Exploring"), "{out}");
+    // The Mac app's link, only where the app runs (#1110).
+    let (header, _) = out.split_once("\n\n").expect("header, blank line");
+    if cfg!(target_os = "macos") {
+        // The server's root is canonical (/private/var, not /var), and
+        // the link is that path with `journal.ipynb`, percent-encoded.
+        let disk = dir.path().canonicalize().unwrap().join("journal.ipynb");
+        const LINK_PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+            .remove(b'-')
+            .remove(b'.')
+            .remove(b'_')
+            .remove(b'~')
+            .remove(b'/');
+        let encoded = percent_encoding::utf8_percent_encode(disk.to_str().unwrap(), LINK_PATH);
+        assert_eq!(
+            header.lines().nth(1),
+            Some(format!("Open in the Ganymede app: ganymede://open?path={encoded}").as_str()),
+            "{out}"
+        );
+    } else {
+        assert!(!out.contains("ganymede://"), "{out}");
+    }
 
     let v = tool("cell_add", json!({"source": "Looking at the data."})).await;
     mcp_text(&v);

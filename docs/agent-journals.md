@@ -121,6 +121,15 @@ The Mac, iPad and iPhone apps open notebooks through rooms on a
 Ganymede server, including their own, so an agent's edits show as they
 happen ([ganymede-ui#510](https://github.com/tlockney/ganymede-ui/pull/510)).
 
+When the agent's Ganymede server runs on your Mac, the agent gives you a
+link that opens its journal in the Mac app, so you can watch it fill in
+as the agent works ([the app
+link](mcp.md#the-app-link)).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 ## These docs, for an agent
 
 [llms.txt](https://ganymede-server.com/llms.txt) indexes this site for

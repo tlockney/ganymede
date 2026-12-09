@@ -63,7 +63,7 @@ use serde_json::{json, Value};
 use sha2::Digest;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -864,7 +864,7 @@ impl Notebooks {
     }
 
     #[tool(
-        description = "Open a notebook, creating it if it doesn't exist, and start or join its kernel. Later calls may leave out `path`. Paths are relative to the directory the reply names: the server's root, or your own folder when `ganymede mcp` forwards to a server rooted above it, where a leading / starts at the root. Returns a compact view of the notebook. A failed open leaves no notebook current."
+        description = "Open a notebook, creating it if it doesn't exist, and start or join its kernel. Later calls may leave out `path`. Paths are relative to the directory the reply names: the server's root, or your own folder when `ganymede mcp` forwards to a server rooted above it, where a leading / starts at the root. Returns a compact view of the notebook. On macOS, when the server knows the notebook's path on disk, the reply has an `Open in the Ganymede app:` line with a `ganymede://open` link, which you can give the person to watch the notebook in the Ganymede app on that Mac. A failed open leaves no notebook current."
     )]
     async fn notebook_open(
         &self,
@@ -1017,7 +1017,7 @@ impl Notebooks {
             format!(" (the folder default, from {})", self.show(&f.file))
         };
         let mut out = format!(
-            "{} {}{root}{}\n\n",
+            "{} {}{root}{}\n",
             if exists { "Opened" } else { "Created" },
             self.show(&path),
             match (&kernel, &folder_default) {
@@ -1028,6 +1028,20 @@ impl Notebooks {
                 (None, None) => String::new(),
             }
         );
+        // The Mac app opens this link, so only a server built for macOS
+        // offers it (#1110).
+        if cfg!(target_os = "macos") {
+            if let Some(link) = self
+                .state
+                .collab
+                .disk_path(&path)
+                .as_deref()
+                .and_then(app_link)
+            {
+                out.push_str(&format!("Open in the Ganymede app: {link}\n"));
+            }
+        }
+        out.push('\n');
         out.push_str(&self.render(&nb, true));
         out.push_str(&format!("@@read {token}\n"));
         text(out)
@@ -4028,9 +4042,71 @@ fn svg_source(value: &Value) -> Option<String> {
     }
 }
 
+/// Bytes percent-encoded in a `ganymede://open` path: all but unreserved
+/// ASCII and `/`, so a space is `%20` (never `+`) and the app's
+/// `URLComponents.queryItems` reads the path back exactly.
+const LINK_PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    .remove(b'/');
+
+/// The `ganymede://open?path=<path>` link that opens the notebook at
+/// absolute OS path `disk` in the Mac app. `None` for a relative path or
+/// one that isn't valid UTF-8.
+fn app_link(disk: &Path) -> Option<String> {
+    if !disk.is_absolute() {
+        return None;
+    }
+    let path = disk.to_str()?;
+    Some(format!(
+        "ganymede://open?path={}",
+        percent_encoding::utf8_percent_encode(path, LINK_PATH)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_link_encodes_a_plain_path() {
+        assert_eq!(
+            app_link(Path::new("/Users/a/work/j-1_v.2~x.ipynb")).as_deref(),
+            Some("ganymede://open?path=/Users/a/work/j-1_v.2~x.ipynb")
+        );
+    }
+
+    #[test]
+    fn app_link_encodes_spaces_as_percent_20() {
+        assert_eq!(
+            app_link(Path::new("/Users/a/My Notes/a b.ipynb")).as_deref(),
+            Some("ganymede://open?path=/Users/a/My%20Notes/a%20b.ipynb")
+        );
+    }
+
+    #[test]
+    fn app_link_encodes_query_delimiters() {
+        assert_eq!(
+            app_link(Path::new("/a/+&#%?=.ipynb")).as_deref(),
+            Some("ganymede://open?path=/a/%2B%26%23%25%3F%3D.ipynb")
+        );
+    }
+
+    #[test]
+    fn app_link_encodes_non_ascii_as_utf8_bytes() {
+        assert_eq!(
+            app_link(Path::new("/Users/a/Résumé ü.ipynb")).as_deref(),
+            Some("ganymede://open?path=/Users/a/R%C3%A9sum%C3%A9%20%C3%BC.ipynb")
+        );
+    }
+
+    #[test]
+    fn app_link_needs_an_absolute_path() {
+        assert_eq!(app_link(Path::new("work/a.ipynb")), None);
+        assert_eq!(app_link(Path::new("a.ipynb")), None);
+    }
 
     /// A recorded step written bare goes in a ```text fence, so its
     /// `# comment` lines can't render as headings (#930).
