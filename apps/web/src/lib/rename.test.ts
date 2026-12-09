@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Contents } from '@jupyterlab/services';
 import {
   handOff,
+  handoffFailureOrigin,
   handedOff,
   pendingHandoffs,
   renameFile,
@@ -187,5 +188,147 @@ describe('renameFile', () => {
     c.get.mockRejectedValueOnce(Object.assign(new Error('x'), { response: { status: 404 } }));
     await renameFile(c as unknown as Contents.IManager, 'Io.ipynb', 'Europa.ipynb');
     expect(c.rename).toHaveBeenCalled();
+  });
+});
+
+describe('handoffFailureOrigin (#1294)', () => {
+  const settled = () => new Promise(r => setTimeout(r, 0));
+  const clear = () => pendingHandoffs().forEach(shownHandoff);
+
+  it('is undefined for a save that went through', async () => {
+    handOff(SCOPE, 'a/Io.ipynb', Promise.resolve(undefined));
+    const [save] = pendingHandoffs(SCOPE);
+    expect(await handoffFailureOrigin(save!)).toBeUndefined();
+    clear();
+  });
+
+  it('is the same for one failing save under two paths, and not for two saves alike', async () => {
+    const work = Promise.resolve('Couldn’t save');
+    handOff(SCOPE, 'a/Io.ipynb', work);
+    handOff(SCOPE, 'b/Io.ipynb', work);
+    handOff(SCOPE, 'c/Io.ipynb', Promise.resolve('Couldn’t save'));
+    const [a, c] = await Promise.all(pendingHandoffs(SCOPE).map(handoffFailureOrigin));
+    expect(a).toBeDefined();
+    expect(c).toBeDefined();
+    expect(a).not.toBe(c);
+    expect(pendingHandoffs(SCOPE)).toHaveLength(2);
+    clear();
+  });
+
+  it('is the new work when an earlier save went through and the work failed', async () => {
+    handOff(SCOPE, 'a/Io.ipynb', Promise.resolve(undefined));
+    const work = Promise.resolve('Couldn’t save');
+    handOff(SCOPE, 'a/Io.ipynb', work);
+    handOff(SCOPE, 'b/Io.ipynb', work);
+    await settled();
+    const saves = pendingHandoffs(SCOPE);
+    const origins = await Promise.all(saves.map(handoffFailureOrigin));
+    expect(origins.every(o => o === origins[0] && o !== undefined)).toBe(true);
+    clear();
+  });
+
+  it('is the earlier save’s origin when it failed and the new work went through', async () => {
+    let finish!: (why?: string) => void;
+    handOff(SCOPE, 'a/Io.ipynb', new Promise(r => (finish = r)));
+    handOff(SCOPE, 'a/Io.ipynb', Promise.resolve(undefined));
+    const [combined] = pendingHandoffs(SCOPE);
+    const earlier = handoffFailureOrigin(combined!);
+    finish('Couldn’t save');
+    expect(await earlier).toBeDefined();
+    expect(await combined).toBe('Couldn’t save');
+    clear();
+  });
+
+  it('is the work when both failed, as the combined message is', async () => {
+    handOff(SCOPE, 'a/Io.ipynb', Promise.resolve('Earlier'));
+    const work = Promise.resolve('Later');
+    handOff(SCOPE, 'a/Io.ipynb', work);
+    handOff(SCOPE, 'b/Io.ipynb', work);
+    const saves = pendingHandoffs(SCOPE);
+    expect(saves).toHaveLength(2);
+    const [x, y] = await Promise.all(saves.map(handoffFailureOrigin));
+    expect(x).toBeDefined();
+    expect(x).toBe(y);
+    expect(await saves[0]).toBe('Later');
+    clear();
+  });
+
+  it('is the rejecting promise for a rejection, and never rejects', async () => {
+    const rejecting = Promise.reject(new Error('Gone'));
+    handOff(SCOPE, 'a/Io.ipynb', rejecting);
+    handOff(SCOPE, 'b/Io.ipynb', rejecting);
+    handOff(SCOPE, 'c/Io.ipynb', Promise.reject(new Error('Gone')));
+    const saves = pendingHandoffs(SCOPE);
+    const [x, z] = await Promise.all(saves.map(handoffFailureOrigin));
+    expect(x).toBeDefined();
+    expect(z).toBeDefined();
+    expect(x).not.toBe(z);
+    // A rejection combined with an earlier save is the rejecting one.
+    handOff(SCOPE, 'd/Io.ipynb', Promise.resolve('Earlier'));
+    handOff(SCOPE, 'd/Io.ipynb', rejecting);
+    const combined = pendingHandoffs(SCOPE).at(-1)!;
+    expect(await handoffFailureOrigin(combined)).toBe(x);
+    clear();
+  });
+
+  it('is the earlier save when it rejects and the new work goes through', async () => {
+    handOff(SCOPE, 'e/Io.ipynb', Promise.reject(new Error('Earlier')));
+    const [earlier] = pendingHandoffs(SCOPE);
+    let finish!: (why?: string) => void;
+    handOff(SCOPE, 'e/Io.ipynb', new Promise<string | undefined>(r => (finish = r)));
+    const [combined] = pendingHandoffs(SCOPE);
+    expect(combined).not.toBe(earlier);
+    const origin = handoffFailureOrigin(combined!);
+    finish(undefined);
+    const o = await origin;
+    expect(o).toBeDefined();
+    expect(o).toBe(await handoffFailureOrigin(earlier!));
+    await expect(combined).rejects.toThrow('Earlier');
+    clear();
+  });
+
+  it('follows whichever rejects first when the earlier save and the new work both reject', async () => {
+    for (const first of ['earlier', 'work'] as const) {
+      let failEarlier!: (e: unknown) => void;
+      handOff(
+        SCOPE,
+        'f/Io.ipynb',
+        new Promise<string | undefined>((_, rej) => (failEarlier = rej)),
+      );
+      const [earlier] = pendingHandoffs(SCOPE);
+      let failWork!: (e: unknown) => void;
+      const work = new Promise<string | undefined>((_, rej) => (failWork = rej));
+      // Mid-rename: the new work at the new path (combined) and the old one.
+      handOff(SCOPE, 'f/Io.ipynb', work);
+      handOff(SCOPE, 'g/Io.ipynb', work);
+      const [combined, alone] = pendingHandoffs(SCOPE);
+      expect(alone).toBe(work);
+      const origins = Promise.all([combined!, alone!, earlier!].map(handoffFailureOrigin));
+      if (first === 'earlier') {
+        failEarlier(new Error('Earlier'));
+        await settled();
+        failWork(new Error('Work'));
+      } else {
+        failWork(new Error('Work'));
+        await settled();
+        failEarlier(new Error('Earlier'));
+      }
+      const [c, a, e] = await origins;
+      expect(c).toBeDefined();
+      if (first === 'earlier') {
+        expect(c).toBe(e);
+        expect(c).not.toBe(a);
+      } else {
+        expect(c).toBe(a);
+        expect(c).not.toBe(e);
+      }
+      clear();
+    }
+  });
+
+  it('stands a promise handOff did not store for itself', async () => {
+    const own = Promise.resolve('Couldn’t save');
+    expect(await handoffFailureOrigin(own)).toBe(await handoffFailureOrigin(own));
+    expect(await handoffFailureOrigin(Promise.resolve(undefined))).toBeUndefined();
   });
 });

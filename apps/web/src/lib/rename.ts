@@ -102,6 +102,7 @@ export function handOff(scope: string, path: string, work: Promise<string | unde
   const key = keyOf(scope, path);
   const before = handoffs.get(key)?.save;
   const all = before ? Promise.all([before, work]).then(([a, b]) => b ?? a) : work;
+  origins.set(all, before ? combinedOrigin(before, work) : failureOf(work));
   handoffs.set(key, { scope, save: all });
   void all.then(
     failed => {
@@ -111,6 +112,68 @@ export function handOff(scope: string, path: string, work: Promise<string | unde
     // the cleanup of one that went through.
     () => {},
   );
+}
+
+/**
+ * Which underlying save a stored one reports the failure of (#1294): a
+ * save stored by `handOff` to the promise of its failure origin, which
+ * resolves to the same object for every stored save that reports one
+ * `work`'s failure.
+ */
+const origins = new WeakMap<Promise<string | undefined>, Promise<object | undefined>>();
+
+/** One object for each promise, to stand for it: a promise can't be resolved with a promise. */
+const tokens = new WeakMap<object, object>();
+const tokenOf = (p: object): object => {
+  let token = tokens.get(p);
+  if (!token) tokens.set(p, (token = {}));
+  return token;
+};
+
+/** The origin of a save of its own: itself, if it resolves with a message or rejects. */
+function failureOf(work: Promise<string | undefined>): Promise<object | undefined> {
+  return work.then(
+    why => (why === undefined ? undefined : tokenOf(work)),
+    () => tokenOf(work),
+  );
+}
+
+/**
+ * The origin of `before` combined with `work`, as `handOff` combines them:
+ * `work`'s failure if it has one, else `before`'s origin (the `b ?? a` of
+ * the combined promise). If either rejects, the one that rejects first,
+ * which is the one `Promise.all` rejects with. Never rejects.
+ */
+function combinedOrigin(
+  before: Promise<string | undefined>,
+  work: Promise<string | undefined>,
+): Promise<object | undefined> {
+  const fromBefore = handoffFailureOrigin(before);
+  const fromWork = failureOf(work);
+  return new Promise<object | undefined>(resolve => {
+    // Resolving with a promise adopts its value; the first call wins.
+    before.catch(() => resolve(fromBefore));
+    work.catch(() => resolve(fromWork));
+    void Promise.all([before, work]).then(
+      ([a, b]) => resolve(b !== undefined ? fromWork : a !== undefined ? fromBefore : undefined),
+      () => {},
+    );
+  });
+}
+
+/**
+ * Which underlying save `save` (from `pendingHandoffs`) reports the
+ * failure of, once it settles: an object that is the same for two saves
+ * that report one failure, as a pane closing mid-rename leaves one `work`
+ * under two paths, in promises that differ when an earlier save was
+ * waiting at one of them (#1294); and different for two saves that don't,
+ * however alike their messages read. Undefined when it went through.
+ * Never rejects. A promise `handOff` didn't store stands for itself.
+ */
+export function handoffFailureOrigin(
+  save: Promise<string | undefined>,
+): Promise<object | undefined> {
+  return origins.get(save) ?? failureOf(save);
 }
 
 /**

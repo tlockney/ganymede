@@ -7488,11 +7488,11 @@ describe('a backend that arrives while the first one still serves the page (#122
         expect(await screen.findByRole('alert')).toHaveTextContent(told);
       });
 
-      it('tells once of two failures that read the same in one disposal', async () => {
+      it('tells each of two same-named notebooks that fail alike (#1294)', async () => {
         const { arrive } = await slowSecond();
         await openMoons();
         // Two files named alike in two folders, failing for the same reason:
-        // the text can't tell them apart, so it is told once.
+        // the text reads the same, but they are two saves.
         const settleA = leave('work/Moons.ipynb');
         const settleB = leave('other/Moons.ipynb');
         await arrive();
@@ -7500,16 +7500,35 @@ describe('a backend that arrives while the first one still serves the page (#122
           settleA(failure);
           settleB(failure);
         });
-        expect(await screen.findByRole('alert')).toHaveTextContent(told);
-        await act(async () => {});
-        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+        for (const alert of screen.getAllByRole('alert')) expect(alert).toHaveTextContent(told);
         // Both were marked shown, so neither tells again.
         expect(handedOff(oldScope, 'work/Moons.ipynb')).toBeUndefined();
         expect(handedOff(oldScope, 'other/Moons.ipynb')).toBeUndefined();
+        // Each Dismiss takes away its own.
+        await userEvent.click(
+          within(screen.getAllByRole('alert')[0]!).getByRole('button', { name: 'Dismiss' }),
+        );
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
         await userEvent.click(
           within(screen.getByRole('alert')).getByRole('button', { name: 'Dismiss' }),
         );
         expect(screen.queryByRole('alert')).toBeNull();
+      });
+
+      it('tells once of a save left under two paths with nothing earlier at either', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        let settle!: (why?: string) => void;
+        const work = new Promise<string | undefined>(r => (settle = r));
+        handOff(oldScope, 'work/Rings.ipynb', work);
+        handOff(oldScope, 'work/Moons.ipynb', work);
+        await arrive();
+        await act(async () => settle(failure));
+        expect(await screen.findByRole('alert')).toHaveTextContent(told);
+        await act(async () => {});
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        expect(pendingHandoffs(oldScope)).toEqual([]);
       });
 
       it('tells different failures separately', async () => {
@@ -7547,6 +7566,69 @@ describe('a backend that arrives while the first one still serves the page (#122
           settle(failure);
         });
         expect(await screen.findByRole('alert')).toHaveTextContent(told);
+        await act(async () => {});
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        expect(pendingHandoffs(oldScope)).toEqual([]);
+      });
+
+      it('tells once when the earlier save at the new path failed and the new work went through', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        const earlier = leave('work/Rings.ipynb');
+        let settle!: (why?: string) => void;
+        const work = new Promise<string | undefined>(r => (settle = r));
+        handOff(oldScope, 'work/Rings.ipynb', work);
+        handOff(oldScope, 'work/Moons.ipynb', work);
+        await arrive();
+        // The combined save reports the earlier failure; the other path's
+        // save went through, so it has nothing to tell.
+        await act(async () => {
+          earlier(failure);
+          settle(undefined);
+        });
+        expect(await screen.findByRole('alert')).toHaveTextContent(told);
+        await act(async () => {});
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        expect(pendingHandoffs(oldScope)).toEqual([]);
+      });
+
+      it('tells once when the earlier save and the new work both failed', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        const earlier = leave('work/Rings.ipynb');
+        let settle!: (why?: string) => void;
+        const work = new Promise<string | undefined>(r => (settle = r));
+        handOff(oldScope, 'work/Rings.ipynb', work);
+        handOff(oldScope, 'work/Moons.ipynb', work);
+        await arrive();
+        await act(async () => {
+          earlier('Couldn’t save the latest edits to Rings.ipynb: Disk full');
+          settle(failure);
+        });
+        // The combined save reports the new work's failure, as the other
+        // path does.
+        expect(await screen.findByRole('alert')).toHaveTextContent(told);
+        await act(async () => {});
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        expect(pendingHandoffs(oldScope)).toEqual([]);
+      });
+
+      it('tells once of a save that rejects, left under two paths mid-rename', async () => {
+        const { arrive } = await slowSecond();
+        await openMoons();
+        const earlier = leave('work/Rings.ipynb');
+        let reject!: (e: unknown) => void;
+        const work = new Promise<string | undefined>((_, rej) => (reject = rej));
+        handOff(oldScope, 'work/Rings.ipynb', work);
+        handOff(oldScope, 'work/Moons.ipynb', work);
+        await arrive();
+        await act(async () => {
+          earlier(undefined);
+          reject(new Error('Connection lost'));
+        });
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+          'On local server: Connection lost.',
+        );
         await act(async () => {});
         expect(screen.getAllByRole('alert')).toHaveLength(1);
         expect(pendingHandoffs(oldScope)).toEqual([]);

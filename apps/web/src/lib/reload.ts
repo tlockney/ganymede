@@ -6,7 +6,7 @@
  * the last save of a notebook just closed, whose pane is already gone;
  * it asks only when something couldn't be saved.
  */
-import { pendingHandoffs, shownHandoff } from './rename';
+import { handoffFailureOrigin, pendingHandoffs, shownHandoff } from './rename';
 
 /** Saves a notebook if it has edits; true when nothing is left unsaved. */
 export type ReloadGuard = () => Promise<boolean>;
@@ -50,7 +50,16 @@ async function run(reload: () => void, ask: (message: string) => boolean): Promi
   // Every failure of a save still pending when the reload began, even one
   // the page also told the person meanwhile (#1289): the notice goes with
   // the page, and this is the one they can still answer.
-  const why = [...new Set(handed.filter((m): m is string => !!m))];
+  // One line per save (#1294), not per text: two notebooks named alike
+  // failing alike are two failures, and one save under two paths is one.
+  const origins = await Promise.all(handoffs.map(handoffFailureOrigin));
+  const seen = new Set<object>();
+  const why = handed.filter((m, i): m is string => {
+    const origin = origins[i];
+    if (!m || !origin || seen.has(origin)) return false;
+    seen.add(origin);
+    return true;
+  });
   if (why.length > 0 || !saved.every(Boolean)) {
     // Asked, so said: a No leaves the page, and the pane that opens one
     // of these files later doesn't say it again.

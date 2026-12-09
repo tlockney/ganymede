@@ -106,6 +106,22 @@ describe('reloadPage and a closed notebook’s last save (#375)', () => {
     expect(handedOff(OTHER, 'moons/Io.ipynb')).toBeUndefined();
   });
 
+  it('lists each of two same-named notebooks that fail alike, and a save under two paths once (#1294)', async () => {
+    const why = 'Couldn’t save the latest edits to Io.ipynb: Disk full';
+    handOff(SCOPE, 'a/Io.ipynb', Promise.resolve(why));
+    handOff(SCOPE, 'b/Io.ipynb', Promise.resolve(why));
+    const work = Promise.resolve('Couldn’t save the latest edits to Ganymede.ipynb: Gone');
+    handOff(SCOPE, 'c/Ganymede.ipynb', Promise.resolve(undefined));
+    handOff(SCOPE, 'c/Ganymede.ipynb', work);
+    handOff(SCOPE, 'd/Ganymede.ipynb', work);
+    await new Promise(r => setTimeout(r, 0));
+    const ask = vi.fn(() => true);
+    expect(await reloadPage(vi.fn(), ask)).toBe(true);
+    expect(ask).toHaveBeenCalledWith(
+      `${why}\n\n${why}\n\nCouldn’t save the latest edits to Ganymede.ipynb: Gone\n\n${UNSAVED_RELOAD}`,
+    );
+  });
+
   it('lists a failure the page also told while it waited (#1289)', async () => {
     let finish!: (why?: string) => void;
     handOff(SCOPE, 'moons/Io.ipynb', new Promise(r => (finish = r)));
