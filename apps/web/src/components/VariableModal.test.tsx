@@ -1464,6 +1464,44 @@ describe('VariableModal Raw colors and Copy (#1196)', () => {
     expect(writeText).toHaveBeenCalledTimes(2);
   });
 
+  // Uses this block's fixtures; not about Copy.
+  describe('Table rows (#1258)', () => {
+    it('drills in on a double-click on an expandable row, but not on one in its actions cell', async () => {
+      const kernel = debugKernel({
+        variables: (args: Record<string, unknown>) =>
+          args.variablesReference === 11
+            ? {
+                variables: [{ name: 'k', value: '1', type: 'number', variablesReference: 0 }],
+                total: 1,
+              }
+            : {
+                variables: [
+                  {
+                    name: '0',
+                    value: 'Object',
+                    type: 'Object',
+                    variablesReference: 11,
+                    namedVariables: 1,
+                    collectionKind: 'object',
+                    entryKind: 'index',
+                    evaluateName: 'moons[0]',
+                  },
+                ],
+                total: 1,
+              },
+      });
+      open(kernel, arrayVar);
+      const drill = await screen.findByRole('button', { name: 'Drill into 0' });
+      const actions = drill.closest('td')!;
+      await userEvent.dblClick(actions);
+      expect(screen.queryByRole('navigation', { name: 'Variable path' })).not.toBeInTheDocument();
+      await userEvent.dblClick(drill.closest('tr')!.querySelector('td')!);
+      await waitFor(() =>
+        expect(screen.getByRole('navigation', { name: 'Variable path' })).toBeInTheDocument(),
+      );
+    });
+  });
+
   it('copies the full text, not the summary, when Copy is clicked in Raw while the bundle loads', async () => {
     const writeText = mockClipboard();
     const kernel = arrayKernel(colored);

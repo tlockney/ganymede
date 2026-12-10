@@ -5281,7 +5281,13 @@ button {
 }
 
 .variable-modal-col-actions {
-  width: 124px;
+  /* table-layout: fixed takes this width from the header cell, which is in
+     the buttons' 11px UI font, so em here tracks their text. With `*` set to
+     border-box, the width is the whole column, padding included. 62px is the
+     cell's padding plus both buttons' margins, padding and borders (74px
+     under .touch-ui, below); 7.5em
+     leaves room for "Copy" and "Drill in" in wider fallback fonts (#1258). */
+  width: calc(62px + 7.5em);
   text-align: right;
 }
 
@@ -5698,6 +5704,11 @@ button {
 .touch-ui .variable-modal-row-btn {
   min-height: 36px;
   padding: 0 10px;
+}
+
+/* The touch buttons' 10px side padding adds 12px to the fixed part. */
+.touch-ui .variable-modal-col-actions {
+  width: calc(74px + 7.5em);
 }
 
 .touch-ui .variable-modal .variable-pager-btn {

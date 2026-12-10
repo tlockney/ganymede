@@ -175,9 +175,17 @@ test('drills in past the first page and comes back to it', async ({ page }) => {
   });
   expect(middle).toBeGreaterThan(0);
   const target = tableRows(dialog).nth(middle);
-  // Double-clicking a row drills in too. The row's Drill in button can be cut
-  // off by the actions column with some fonts (#1258), so the test uses the row.
-  await target.locator('.variable-modal-cell-key').dblclick();
+  // The row's Drill in button fits inside the actions cell's content box,
+  // whatever the fonts (#1258): past it, the cell's ellipsis covers the button
+  // and takes its clicks. Check what is visible at both of its ends, then click.
+  const drill = target.getByRole('button', { name: /^Drill into / });
+  const visible = await drill.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const y = box.top + box.height / 2;
+    return [box.left + 1, box.right - 1].every(x => document.elementFromPoint(x, y) === el);
+  });
+  expect(visible).toBe(true);
+  await drill.click({ timeout: 5000 });
   const crumbs = dialog.getByRole('navigation', { name: 'Variable path' });
   const back = crumbs.getByRole('button').first();
   await expect(back).toHaveText('ships · 1,001–1,100');
