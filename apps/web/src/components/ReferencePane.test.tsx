@@ -42,6 +42,8 @@ function fakeFrameWindow() {
       events.dispatchEvent(event);
       return event;
     },
+    /** A key event made elsewhere, pressed in the frame. */
+    pressEvent: (event: KeyboardEvent) => events.dispatchEvent(event),
     focus: vi.fn(),
     __ganymedeReference: { setInsertEnabled: vi.fn() },
   };
@@ -261,6 +263,44 @@ describe('ReferencePane (#1178)', () => {
         expect(seen).toHaveLength(4);
       } finally {
         window.removeEventListener('keydown', app);
+      }
+    });
+
+    it('carry the key code in an engine that drops it from the event’s init dictionary', () => {
+      const Native = KeyboardEvent;
+      // An engine that ignores `keyCode` in `KeyboardEventInit` leaves it 0.
+      vi.stubGlobal(
+        'KeyboardEvent',
+        class extends Native {
+          constructor(type: string, init?: KeyboardEventInit) {
+            const { keyCode: _dropped, ...rest } = (init ?? {}) as KeyboardEventInit & {
+              keyCode?: number;
+            };
+            super(type, rest);
+          }
+        },
+      );
+      const { frame } = renderPane();
+      load(frame);
+      const seen: KeyboardEvent[] = [];
+      const app = (e: KeyboardEvent) => void seen.push(e);
+      window.addEventListener('keydown', app);
+      try {
+        // The press itself is made with the real constructor, as a browser does.
+        const press = new Native('keydown', {
+          key: '0',
+          code: 'Digit0',
+          keyCode: 48,
+          ctrlKey: true,
+          altKey: true,
+          cancelable: true,
+        } as KeyboardEventInit);
+        frameWindow.pressEvent(press);
+        expect(seen).toHaveLength(1);
+        expect(seen[0]!.keyCode).toBe(48);
+      } finally {
+        window.removeEventListener('keydown', app);
+        vi.unstubAllGlobals();
       }
     });
 

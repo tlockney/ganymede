@@ -78,6 +78,59 @@ test('open the reference from the sidebar, filter, open an entry, and Insert int
   await expect(page.locator('.jp-Cell .cm-content', { hasText: firstLine }).first()).toBeVisible();
 });
 
+test('a shortcut pressed in the reference frame reaches the app, and ⌃⌥0 leaves the inspector open (#1259)', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await useThisBrowser(page);
+  await expect(page.getByRole('button', { name: /This browser/ })).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'New Notebook' }).first().click();
+  await expect(page.locator('.jp-Cell').first()).toBeVisible({ timeout: 60_000 });
+  await waitForReady(page);
+  const variables = page.getByRole('complementary', { name: 'Variables' });
+  await expect(variables).toHaveCount(0);
+
+  const content = page.locator('main > .content');
+  const frameElement = page.locator('iframe[title="API Reference"]');
+  const frame = page.frameLocator('iframe[title="API Reference"]');
+  const openReference = async () => {
+    const toggle = page.getByRole('button', { name: 'API Reference' });
+    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+    await page
+      .getByRole('list', { name: 'API reference pages' })
+      .getByRole('button', { name: /^jupyter/ })
+      .first()
+      .click();
+    await expect(content).toHaveClass(/reference-open/);
+    // Focus in the frame: the press is the frame's own keydown, which the
+    // pane forwards to the app (with its key code, which the matcher reads).
+    const body = frame.locator('body');
+    await expect(frame.locator('h1, h2').first()).toBeVisible({ timeout: 60_000 });
+    await body.click({ position: { x: 5, y: 5 } });
+    expect(await frameElement.evaluate(el => el === document.activeElement)).toBe(true);
+  };
+
+  // ⌃⌥0 in the frame: the reference closes and the inspector opens.
+  await openReference();
+  await page.keyboard.press('Control+Alt+0');
+  await expect(frameElement).toHaveCount(0);
+  await expect(content).not.toHaveClass(/reference-open/);
+  await expect(variables).toBeVisible();
+
+  // Again with the inspector open under the reference: only the reference
+  // closes, and the inspector is still there.
+  await openReference();
+  await page.keyboard.press('Control+Alt+0');
+  await expect(frameElement).toHaveCount(0);
+  await expect(content).not.toHaveClass(/reference-open/);
+  await expect(variables).toBeVisible();
+
+  // With no reference up, the key hides it.
+  await page.locator('.jp-Cell').first().click();
+  await page.keyboard.press('Control+Alt+0');
+  await expect(variables).toHaveCount(0);
+});
+
 test.describe('offline', () => {
   test.use({ serviceWorkers: 'allow' });
 

@@ -7074,11 +7074,35 @@ describe('API Reference in the browser (#1178)', () => {
         await waitFor(() => expect(frames()).toHaveLength(0));
         expect(document.querySelector('.content')).not.toHaveClass('reference-open');
         expect(variables()).toBeInTheDocument();
-        // Pressed again with the reference up, it only closes the reference.
+        // Pressed again with the reference up over the open inspector, it
+        // only closes the reference: the inspector stays open (#1259).
         await opened();
         fireEvent.keyDown(window, ctrlAlt);
         await waitFor(() => expect(frames()).toHaveLength(0));
-        expect(variables()).not.toBeInTheDocument();
+        expect(document.querySelector('.content')).not.toHaveClass('reference-open');
+        expect(variables()).toBeInTheDocument();
+        // With no reference up, the key hides the inspector.
+        fireEvent.keyDown(window, ctrlAlt);
+        await waitFor(() => expect(variables()).not.toBeInTheDocument());
+      });
+
+      it('and the palette’s row says Show over the reference, and shows it', async () => {
+        await start();
+        fireEvent.keyDown(window, ctrlAlt);
+        await waitFor(() => expect(variables()).toBeInTheDocument());
+        await opened();
+        expect(await window.ganymede!.command('command-palette')).toBe(true);
+        await userEvent.type(await screen.findByRole('combobox', { name: 'Command' }), 'Inspector');
+        expect(await screen.findByRole('option', { name: /Show Inspector/ })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: /Hide Inspector/ })).not.toBeInTheDocument();
+        await userEvent.keyboard('{Enter}');
+        await waitFor(() => expect(frames()).toHaveLength(0));
+        expect(variables()).toBeInTheDocument();
+        // The app's command does the same.
+        await opened();
+        expect(await window.ganymede!.command('toggle-inspector')).toBe(true);
+        await waitFor(() => expect(frames()).toHaveLength(0));
+        expect(variables()).toBeInTheDocument();
       });
 
       it('and so does the same key pressed in the frame', async () => {

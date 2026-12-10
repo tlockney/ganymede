@@ -451,6 +451,8 @@ export function App() {
    * pick is a new object, so the one frame goes there again.
    */
   const [reference, setReference] = useState<ReferenceTarget>();
+  const referenceRef = useRef(reference);
+  referenceRef.current = reference;
   const showReference = useCallback((target: ReferenceTarget) => setReference({ ...target }), []);
   /**
    * Bumped by each New DuckDB Console: a new console is a new engine with
@@ -602,9 +604,18 @@ export function App() {
       return true;
     });
   }, []);
-  /** The inspector shows or hides on the tab it last had; it sits beside the notebook, which shows first (#1178). */
+  /**
+   * The inspector shows or hides on the tab it last had; it sits beside the
+   * notebook, which shows first (#1178). With the reference up, the key only
+   * uncovers the notebook and leaves the inspector shown, open or not before
+   * (#1259): the press shows it, never hides what the person couldn't see.
+   */
   const toggleInspector = useCallback(() => {
-    setReference(undefined);
+    if (referenceRef.current) {
+      setReference(undefined);
+      setInspectorOpen(true);
+      return;
+    }
     setInspectorOpen(open => !open);
   }, []);
   /** The app's Running list shows (#241): the page asks for each kernel's memory for it. */
@@ -2047,7 +2058,9 @@ export function App() {
     agentAvailable: agentSettings.enabled && !!loadedAgentKey,
     agentRunning: agentSnapshot.status === 'running',
     sidebarOpen,
-    inspectorOpen,
+    // With the reference up the inspector can't be seen, and its row shows
+    // it (#1259), so the row says Show.
+    inspectorOpen: inspectorOpen && !reference,
     appCommands,
     native,
     appCommandsAvailable,
