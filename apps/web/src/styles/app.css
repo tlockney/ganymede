@@ -5350,6 +5350,25 @@ button {
   white-space: nowrap;
 }
 
+/* The body is user-select: none; the viewer's Table and Tree text can be
+   selected and copied (#1264). Badges sit inside selectable cells and rows, so
+   they opt out; headers, buttons, the arrow and the pager never opt in. Tree
+   rules are scoped to the dialog's tree, not the sidebar's. */
+.variable-modal-table tbody td.variable-modal-cell-key,
+.variable-modal-table tbody td.variable-modal-cell-type,
+.variable-modal-table tbody td.variable-modal-cell-value,
+.variable-modal-tree .variable-name,
+.variable-modal-tree .variable-value {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.variable-modal-cell-badge,
+.variable-modal-tree .variable-badge {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .variable-modal-row-btn {
   margin-left: 4px;
   padding: 2px 7px;

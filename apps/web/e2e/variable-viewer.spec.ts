@@ -6,7 +6,8 @@
 // and cdp-kernel's rich values (a jupyter.table, HTML, a PNG) in Table and Raw.
 // The dialog over a dimmed notebook in Light and Dark, closed by a click on
 // the dimmed area but not by a selection dragged onto it, is here too; its
-// size and phone layout are in variable-modal.spec.ts. By touch at iPad and
+// size and phone layout are in variable-modal.spec.ts. Table and Tree text can
+// be selected by a drag, without drilling in (#1264). By touch at iPad and
 // iPhone widths, its controls are 44px targets and each works by tap.
 import { expect, type Locator, type Page, test } from '@playwright/test';
 import { APP_URL } from './env';
@@ -355,6 +356,118 @@ test('opens a large array as a dialog over a dimmed notebook, in Light and Dark'
   }
   // Dark mode draws the dialog in other colors than Light.
   expect(backgrounds[1]).not.toBe(backgrounds[0]);
+});
+
+test('Table and Tree text can be selected (#1264)', async ({ page, context, browserName }) => {
+  if (browserName === 'chromium') {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_URL });
+  }
+  const { view, tree } = await openInspector(page, NOTEBOOK, 'ships');
+  const dialog = await openViewer(page, view, tree, 'ships');
+  await expect(range(dialog)).toContainText('of 2,000');
+  await expect(tableRows(dialog).first()).toBeVisible();
+  const count = await tableRows(dialog).count();
+  const crumbs = dialog.getByRole('navigation', { name: 'Variable path' });
+
+  const selection = () => page.evaluate(() => String(window.getSelection()));
+  /** Drags from one edge of an element to the other and returns the page's selection. */
+  const dragAcross = async (target: Locator) => {
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+    const box = (await target.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 2, y, { steps: 8 });
+    await page.mouse.up();
+    return selection();
+  };
+  /** A drag across a selectable element selects some of its text, and only its text. */
+  const expectSelectable = async (target: Locator, what: string) => {
+    const text = ((await target.textContent()) ?? '').trim();
+    expect(text, `${what} text`).not.toBe('');
+    const picked = (await dragAcross(target)).trim();
+    expect(picked, `${what} selection`).not.toBe('');
+    expect(text, `${what} selection is within it`).toContain(picked);
+    return picked;
+  };
+  /** A drag across a control or header selects nothing. */
+  const expectUnselectable = async (target: Locator, what: string) => {
+    expect((await dragAcross(target)).trim(), `${what} selection`).toBe('');
+  };
+
+  // Table: a drag across the first row's key, type and value cells selects their
+  // text and doesn't drill in.
+  const first = tableRows(dialog).first();
+  await expectSelectable(first.locator('.variable-modal-cell-key'), 'key cell');
+  await expectSelectable(first.locator('.variable-modal-cell-type'), 'type cell');
+  const valueCell = first.locator('.variable-modal-cell-value');
+  const valuePicked = await expectSelectable(valueCell, 'value cell');
+  await expect(crumbs).toHaveCount(0);
+  await expect(tableRows(dialog)).toHaveCount(count);
+
+  // The badge in the value cell isn't selected by a drag across the whole cell.
+  const cellBadge = first.locator('.variable-modal-cell-badge');
+  await expect(cellBadge).toBeVisible();
+  const cellBadgeText = ((await cellBadge.textContent()) ?? '').trim();
+  expect(cellBadgeText).not.toBe('');
+  const cellBox = (await valueCell.boundingBox())!;
+  const badgeBox = (await cellBadge.boundingBox())!;
+  const cellY = cellBox.y + cellBox.height / 2;
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  await page.mouse.move(cellBox.x + 2, cellY);
+  await page.mouse.down();
+  await page.mouse.move(badgeBox.x + badgeBox.width - 1, cellY, { steps: 8 });
+  await page.mouse.up();
+  const throughBadge = await selection();
+  expect(throughBadge.trim(), 'drag through the badge selects the value').not.toBe('');
+  expect(throughBadge, 'drag through the badge leaves it out').not.toContain(cellBadgeText);
+
+  // A drag across the value text, selected, is what ⌘C copies (Chromium has a clipboard here).
+  if (browserName === 'chromium') {
+    await dragAcross(valueCell);
+    await page.keyboard.press('ControlOrMeta+c');
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toBe(await selection());
+    expect(copied.trim()).toBe(valuePicked);
+  }
+
+  // Headers and buttons stay unselectable.
+  await expectUnselectable(dialog.locator('.variable-modal-table thead th').first(), 'header');
+  await expectUnselectable(first.getByRole('button').first(), 'row button');
+
+  // A double-click on an expandable row (the ships are objects) still drills in.
+  await first.locator('.variable-modal-cell-type').dblclick();
+  // The breadcrumb appears, its first crumb the parent, and the dialog shows the child.
+  await expect(crumbs.getByRole('button').first()).toHaveText('ships');
+  await expect(range(dialog)).not.toContainText('of 2,000');
+  await crumbs.getByRole('button').first().click();
+  await expect(crumbs).toHaveCount(0);
+
+  // Tree: a drag across a row's name and value selects them, not the badge or buttons.
+  await dialog.getByRole('button', { name: 'Tree', exact: true }).click();
+  const treeView = dialog.getByRole('treegrid', { name: 'ships tree' });
+  const treeRow = treeView.locator('.variable-row').first();
+  await expect(treeRow).toBeVisible();
+  await expectSelectable(treeRow.locator('.variable-name'), 'tree name');
+  const treeValue = treeRow.locator('.variable-value');
+  await expect(treeValue).toBeVisible();
+  await expectSelectable(treeValue, 'tree value');
+  const treeBadge = treeRow.locator('.variable-badge');
+  await expect(treeBadge).toBeVisible();
+  const treeBadgeText = ((await treeBadge.textContent()) ?? '').trim();
+  expect(treeBadgeText).not.toBe('');
+  const nameBox = (await treeRow.locator('.variable-name').boundingBox())!;
+  const treeBadgeBox = (await treeBadge.boundingBox())!;
+  const treeY = nameBox.y + nameBox.height / 2;
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  await page.mouse.move(nameBox.x + 2, treeY);
+  await page.mouse.down();
+  await page.mouse.move(treeBadgeBox.x + treeBadgeBox.width - 1, treeY, { steps: 8 });
+  await page.mouse.up();
+  const treeThrough = await selection();
+  expect(treeThrough.trim(), 'tree drag through the badge selects the row text').not.toBe('');
+  expect(treeThrough, 'tree drag through the badge leaves it out').not.toContain(treeBadgeText);
+  await expectUnselectable(treeRow.getByRole('button').first(), 'tree toggle');
 });
 
 // Touch screens (#1202, from #273): the viewer's view tabs, pager controls and
