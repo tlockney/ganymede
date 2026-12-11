@@ -2,6 +2,13 @@
 //
 // - `kernelPage` loads `/kernel.html` with the COOP/COEP headers that
 //   `AppKernels.staticHeaders` configures on the Apple apps' embedded server.
+//   A small local HTTP proxy in front of `ganymede serve` sends those headers
+//   on the wire, as the apps' server does. Injecting them in the browser with
+//   `context.route` + `route.fulfill` doesn't work in Playwright's WebKit: the
+//   page becomes `crossOriginIsolated` but has no `SharedArrayBuffer`, so the
+//   kernel falls back to the comlink worker, which never starts under
+//   require-corp (#1198, #1311). The proxy origin also serves the kernel
+//   page's contents `baseUrl`, so its requests stay same-origin.
 // - `uiPage` loads the real Ganymede notebook UI (`?kernels=server`).
 // - The test plays Swift + the embedded server's registered-kernel bridge,
 //   relaying Jupyter messages (including base64 binary widget buffers) between
@@ -23,6 +30,8 @@
 // 6. In-place `interrupt` (`SharedArrayBuffer` SIGINT preserves variables),
 //    `restart` (resets state cleanly), and `stop` all work through the relay.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, type Page, type WebSocketRoute, test } from '@playwright/test';
 import { GANYMEDE_URL, ROOT_DIR, TOKEN } from './env';
@@ -152,6 +161,53 @@ function makeControlMessage(msgType: string, content: Record<string, unknown>): 
   });
 }
 
+/**
+ * Starts a local proxy to `GANYMEDE_URL` that adds the headers of
+ * `AppKernels.staticHeaders` (apple/Sources/Ganymede/AppKernels.swift):
+ * COOP + COEP on `/kernel.html`, COEP on `/assets/*`. Returns its origin.
+ */
+async function startIsolatingProxy(): Promise<{ origin: string; close: () => Promise<void> }> {
+  const target = new URL(GANYMEDE_URL);
+  const server = http.createServer((req, res) => {
+    const path = new URL(req.url ?? '/', 'http://proxy.invalid').pathname;
+    const extra: Record<string, string> = {};
+    if (path === '/kernel.html') {
+      extra['cross-origin-opener-policy'] = 'same-origin';
+      extra['cross-origin-embedder-policy'] = 'require-corp';
+    } else if (path.startsWith('/assets/')) {
+      extra['cross-origin-embedder-policy'] = 'require-corp';
+    }
+    const upstream = http.request(
+      {
+        host: target.hostname,
+        port: target.port,
+        method: req.method,
+        path: req.url,
+        headers: { ...req.headers, host: target.host },
+      },
+      upRes => {
+        res.writeHead(upRes.statusCode ?? 502, { ...upRes.headers, ...extra });
+        upRes.pipe(res);
+      },
+    );
+    upstream.on('error', err => {
+      if (!res.headersSent) res.writeHead(502);
+      res.end(String(err));
+    });
+    req.pipe(upstream);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise<void>(resolve => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
 async function runCell(page: Page, code: string, index: number) {
   const cell = page.locator('.jp-CodeCell').nth(index);
   await expect(cell).toBeVisible({ timeout: 30_000 });
@@ -203,31 +259,6 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
   await context.route(EXTERNAL_PY_HOSTS, route => {
     externalRequests.push(route.request().url());
     return route.abort();
-  });
-
-  // Mirror `AppKernels.staticHeaders`: cross-origin isolate `/kernel.html` and
-  // `/assets/*` so Pyodide's Worker gets SharedArrayBuffer, while leaving
-  // `index.html` un-isolated.
-  await context.route(`${GANYMEDE_URL}/kernel.html*`, async route => {
-    const res = await route.fetch();
-    await route.fulfill({
-      response: res,
-      headers: {
-        ...res.headers(),
-        'cross-origin-opener-policy': 'same-origin',
-        'cross-origin-embedder-policy': 'require-corp',
-      },
-    });
-  });
-  await context.route(`${GANYMEDE_URL}/assets/*`, async route => {
-    const res = await route.fetch();
-    await route.fulfill({
-      response: res,
-      headers: {
-        ...res.headers(),
-        'cross-origin-embedder-policy': 'require-corp',
-      },
-    });
   });
 
   // Page 1: the hidden kernel web view (`kernel.html`).
@@ -325,10 +356,18 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
     };
   `);
 
+  // Mirror `AppKernels.staticHeaders` with real response headers (see the file
+  // header): cross-origin isolate `/kernel.html` and `/assets/*` so Pyodide's
+  // Worker gets SharedArrayBuffer, while `index.html` stays un-isolated.
+  // Started right before `try`, whose `finally` closes it.
+  const proxy = await startIsolatingProxy();
   try {
-    await kernelPage.goto(`${GANYMEDE_URL}/kernel.html`);
+    await kernelPage.goto(`${proxy.origin}/kernel.html`);
     await kernelHostReady;
     expect(await kernelPage.evaluate(() => window.crossOriginIsolated)).toBe(true);
+    // Without SharedArrayBuffer the kernel takes the comlink worker, which can't
+    // do the in-place interrupt this test covers.
+    expect(await kernelPage.evaluate(() => typeof SharedArrayBuffer)).toBe('function');
 
     // Page 2: the real Ganymede UI (`?kernels=server`).
     const uiPage = await context.newPage();
@@ -391,7 +430,7 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
         name,
         location: loc,
         allowPackageInstalls: true,
-        ...(name === 'python' ? { contents: { baseUrl: `${GANYMEDE_URL}/`, token: TOKEN } } : {}),
+        ...(name === 'python' ? { contents: { baseUrl: `${proxy.origin}/`, token: TOKEN } } : {}),
       });
       return entry;
     };
@@ -534,7 +573,7 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
             location: k.location,
             allowPackageInstalls: true,
             ...(k.name === 'python'
-              ? { contents: { baseUrl: `${GANYMEDE_URL}/`, token: TOKEN } }
+              ? { contents: { baseUrl: `${proxy.origin}/`, token: TOKEN } }
               : {}),
           });
           return route.fulfill({
@@ -753,6 +792,7 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
     await uiPage.close();
   } finally {
     await kernelPage.close();
+    await proxy.close();
     rmSync(subDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     rmSync(outsideFile, { force: true });
   }

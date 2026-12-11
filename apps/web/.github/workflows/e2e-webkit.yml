@@ -18,7 +18,7 @@ concurrency:
 jobs:
   e2e-webkit:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +48,13 @@ jobs:
           path: ~/Library/Caches/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-webkit
       - run: npx playwright install webkit
-      - run: npm run e2e:webkit -- --global-timeout=1200000
+      # The suite never finished inside 20 min on macos-latest in Dec 2026
+      # (#1198). Estimated at about 21 min: 878 s measured for the 147 tests
+      # that ran in the 2026-12-10 nightly, plus ~335 s for the 53 that didn't
+      # (container time scaled by 1.31x), ~30 s for the relay test when it
+      # passes and ~30 s of per-test overhead. 30 min leaves ~9 min for growth
+      # and retries; the job limit stays 10 min above it for setup.
+      - run: npm run e2e:webkit -- --global-timeout=1800000
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
