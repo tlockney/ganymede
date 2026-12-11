@@ -63,7 +63,8 @@ test('the overlay opens and closes on its key, in a cell editor too', async ({ p
   await openWithToken(page);
   await openNotebook(page, FIXTURE);
   const overlay = page.getByRole('dialog', { name: 'Keyboard Shortcuts' });
-  const key = 'Control+Alt+/';
+  // Accel is ⌘ on a Mac and Ctrl elsewhere (#1256): the nightly WebKit run is on macOS.
+  const key = 'ControlOrMeta+Alt+/';
 
   await selectCell(page, 0);
   await page.keyboard.press(key);
@@ -89,7 +90,7 @@ test('the overlay fits a phone-width window and its filter works', async ({ page
   // Select first: at phone width the cell can sit under the floating sidebar.
   await selectCell(page, 0);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.keyboard.press('Control+Alt+/');
+  await page.keyboard.press('ControlOrMeta+Alt+/');
   const overlay = page.getByRole('dialog', { name: 'Keyboard Shortcuts' });
   await expect(overlay).toBeVisible();
 
