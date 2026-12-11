@@ -6,6 +6,9 @@
 // - When not cross-origin isolated (plain static server without COOP/COEP),
 //   interrupt falls back to restarting the kernel with a notice explaining why,
 //   and the kernel recovers cleanly for subsequent cells.
+// - When cross-origin isolated but `SharedArrayBuffer` is missing, the kernel
+//   takes the Comlink worker like a non-isolated page: cells run and interrupt
+//   restarts the kernel (#1311).
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { dirname, extname, resolve } from 'node:path';
@@ -57,8 +60,13 @@ async function openPyodideNotebook(page: Page, url: string) {
   await expect(statusLine(page)).toHaveAccessibleName(/Python \(Pyodide\)/, { timeout: 30_000 });
 }
 
-/** Serves `dist/` over HTTP without COOP/COEP headers so `crossOriginIsolated` is false. */
-async function startUnisolatedDistServer(): Promise<{ url: string; stop(): Promise<void> }> {
+/**
+ * Serves `dist/` over HTTP with `extraHeaders` only. With none, the page has no
+ * COOP/COEP, so `crossOriginIsolated` is false.
+ */
+async function startDistServer(
+  extraHeaders: Record<string, string> = {},
+): Promise<{ url: string; stop(): Promise<void> }> {
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
     const rel = parsed.pathname === '/' ? 'index.html' : parsed.pathname.replace(/^\/+/, '');
@@ -72,14 +80,18 @@ async function startUnisolatedDistServer(): Promise<{ url: string; stop(): Promi
       return;
     }
     const contentType = MIME_TYPES[extname(full)] ?? 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store' });
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Cache-Control': 'no-store',
+      ...extraHeaders,
+    });
     res.end(readFileSync(full));
   });
 
   await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
   const address = server.address();
   if (!address || typeof address === 'string') {
-    throw new Error('unisolated dist server failed to bind an ephemeral port');
+    throw new Error('dist server failed to bind an ephemeral port');
   }
 
   return {
@@ -205,7 +217,7 @@ test.describe('non-isolated Pyodide interrupt fallback', () => {
   let server: { url: string; stop(): Promise<void> };
 
   test.beforeAll(async () => {
-    server = await startUnisolatedDistServer();
+    server = await startDistServer();
   });
 
   test.afterAll(async () => {
@@ -266,5 +278,128 @@ test.describe('non-isolated Pyodide interrupt fallback', () => {
 
     expect(externalRequests).toEqual([]);
     expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe('isolated page without SharedArrayBuffer (#1311)', () => {
+  test.use({ serviceWorkers: 'allow' });
+
+  let server: { url: string; stop(): Promise<void> };
+
+  test.beforeAll(async () => {
+    server = await startDistServer({
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+    });
+  });
+
+  test.afterAll(async () => {
+    await server?.stop();
+  });
+
+  test('runs cells on the Comlink worker and interrupt restarts the kernel', async ({ page }) => {
+    test.setTimeout(240_000);
+
+    const externalRequests: string[] = [];
+    const pageErrors: Error[] = [];
+    page.on('pageerror', err => pageErrors.push(err));
+    await page.context().route(EXTERNAL_PY_HOSTS, route => {
+      externalRequests.push(route.request().url());
+      return route.abort();
+    });
+    // Browsers such as Safari can be isolated with no SharedArrayBuffer; remove it here.
+    await page.addInitScript(() => {
+      delete (globalThis as { SharedArrayBuffer?: unknown }).SharedArrayBuffer;
+    });
+
+    await openPyodideNotebook(page, `${server.url}/`);
+    const isolation = await page.evaluate(() => ({
+      isolated: self.crossOriginIsolated,
+      sharedArrayBuffer: typeof SharedArrayBuffer,
+    }));
+    expect(isolation).toEqual({ isolated: true, sharedArrayBuffer: 'undefined' });
+
+    const cell0 = await runCell(page, 'print("NO_SAB", 6*7)', 0);
+    await expect(
+      cell0.locator('.jp-OutputArea-output').filter({ hasText: 'NO_SAB 42' }),
+    ).toBeVisible({ timeout: 120_000 });
+    await waitForIdle(page, 60_000);
+
+    // Without SharedArrayBuffer interrupt can't happen in place: it restarts the kernel.
+    const cell1 = await runCell(page, 'print("RUNNING", flush=True)\nwhile True:\n    pass', 1);
+    await expect(cell1.locator('.jp-OutputArea-output').filter({ hasText: 'RUNNING' })).toBeVisible(
+      { timeout: 30_000 },
+    );
+    const interruptBtn = page
+      .locator('.toolbar')
+      .getByRole('button', { name: 'Interrupt', exact: true });
+    await expect(interruptBtn).toBeEnabled({ timeout: 10_000 });
+    await interruptBtn.click();
+    await expect(page.getByRole('alert')).toContainText(
+      'Interrupting Python restarted the kernel.',
+      { timeout: 30_000 },
+    );
+    await waitForIdle(page, 120_000);
+
+    // The restarted kernel runs cells again.
+    const cell2 = await runCell(page, 'print("RECOVERED", 6*7)', 2);
+    await expect(
+      cell2.locator('.jp-OutputArea-output').filter({ hasText: 'RECOVERED 42' }),
+    ).toBeVisible({ timeout: 90_000 });
+    await waitForIdle(page, 30_000);
+
+    expect(externalRequests).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  // Without the service worker the Comlink worker can't mount /drive. lite.ts
+  // used to mount it on any isolated page, so cwd became /drive, which isn't a
+  // directory, and every write failed with OSError 28.
+  test.describe('with service workers blocked', () => {
+    test.use({ serviceWorkers: 'block' });
+
+    test('starts in /home/pyodide and writes files in memory', async ({ page }) => {
+      test.setTimeout(240_000);
+
+      const externalRequests: string[] = [];
+      const pageErrors: Error[] = [];
+      page.on('pageerror', err => pageErrors.push(err));
+      await page.context().route(EXTERNAL_PY_HOSTS, route => {
+        externalRequests.push(route.request().url());
+        return route.abort();
+      });
+      await page.addInitScript(() => {
+        delete (globalThis as { SharedArrayBuffer?: unknown }).SharedArrayBuffer;
+      });
+
+      await openPyodideNotebook(page, `${server.url}/`);
+      expect(
+        await page.evaluate(
+          () => 'serviceWorker' in navigator && navigator.serviceWorker.controller,
+        ),
+      ).toBeFalsy();
+
+      const cell0 = await runCell(
+        page,
+        [
+          'import os',
+          'print("CWD", os.getcwd())',
+          'with open("x1311.txt", "w") as f:',
+          '    f.write("hello")',
+          'print("WROTE", open("x1311.txt").read(), "x1311.txt" in os.listdir("."))',
+        ].join('\n'),
+        0,
+      );
+      const output = cell0.locator('.jp-OutputArea-output');
+      await expect(output.filter({ hasText: 'WROTE hello True' })).toBeVisible({
+        timeout: 120_000,
+      });
+      await expect(output.filter({ hasText: 'CWD /home/pyodide' })).toBeVisible();
+      await expect(output.filter({ hasText: 'OSError' })).toHaveCount(0);
+      await waitForIdle(page, 60_000);
+
+      expect(externalRequests).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    });
   });
 });

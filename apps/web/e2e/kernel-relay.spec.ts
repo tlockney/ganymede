@@ -6,9 +6,10 @@
 //   on the wire, as the apps' server does. Injecting them in the browser with
 //   `context.route` + `route.fulfill` doesn't work in Playwright's WebKit: the
 //   page becomes `crossOriginIsolated` but has no `SharedArrayBuffer`, so the
-//   kernel falls back to the comlink worker, which never starts under
-//   require-corp (#1198, #1311). The proxy origin also serves the kernel
-//   page's contents `baseUrl`, so its requests stay same-origin.
+//   kernel takes the comlink worker, which can't interrupt in place, and this
+//   test covers the in-place interrupt (#1198, #1311). The proxy origin also
+//   serves the kernel page's contents `baseUrl`, so its requests stay
+//   same-origin.
 // - `uiPage` loads the real Ganymede notebook UI (`?kernels=server`).
 // - The test plays Swift + the embedded server's registered-kernel bridge,
 //   relaying Jupyter messages (including base64 binary widget buffers) between
@@ -366,7 +367,7 @@ test('runs Pyodide through the Apple kernel web view relay: picker, loading stat
     await kernelHostReady;
     expect(await kernelPage.evaluate(() => window.crossOriginIsolated)).toBe(true);
     // Without SharedArrayBuffer the kernel takes the comlink worker, which can't
-    // do the in-place interrupt this test covers.
+    // interrupt in place, and this test covers the in-place interrupt.
     expect(await kernelPage.evaluate(() => typeof SharedArrayBuffer)).toBe('function');
 
     // Page 2: the real Ganymede UI (`?kernels=server`).

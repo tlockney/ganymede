@@ -165,8 +165,10 @@ it runs:
   in it, as a kernel on that server could.
 
 In a browser, file access and `input()` need the page to be
-cross-origin isolated (see [Interrupt and restart](#interrupt-and-restart))
-or its service worker to be running. Without either, `/drive` isn't
+cross-origin isolated with `SharedArrayBuffer` available (see
+[Interrupt and restart](#interrupt-and-restart)) or its service worker to
+be running. An isolated page without `SharedArrayBuffer` needs the service
+worker, like a page that isn't isolated. Without either, `/drive` isn't
 mounted, Python doesn't start in the notebook's folder, and files it
 writes stay in memory.
 
@@ -199,7 +201,8 @@ The [device API](device.md) (`device`) is for TypeScript cells only.
 ## Interrupt and restart
 
 **Interrupt** stops the running cell with `KeyboardInterrupt` and keeps
-your variables. That needs cross-origin isolation:
+your variables. That needs cross-origin isolation with `SharedArrayBuffer`
+available:
 
 - In the apps, it always works.
 - In a browser, it works when the page is served with
@@ -208,7 +211,8 @@ your variables. That needs cross-origin isolation:
   `npm run preview`, or `ganymede serve` with those headers set for the
   page's paths under `[static_headers."/path"]` in `ganymede.toml`; see
   [Static headers](https://ganymede-server.com/docs/reference#static-headers)).
-  Without them, Interrupt restarts the kernel instead, and a notice
+  Without them, or on an isolated page where the browser has no
+  `SharedArrayBuffer`, Interrupt restarts the kernel instead, and a notice
   says the variables are gone.
 
 **Restart** clears variables and installed packages, as in any kernel.

@@ -23,6 +23,7 @@ import { WebSocket } from 'mock-socket';
 import { CDP_KERNEL_SPEC, CdpBrowserKernel } from './cdp-kernel';
 import { ServiceWorkerBridge } from './lite-sw';
 import {
+  canInterruptInPlace,
   createPyodideKernel,
   GanymedePyodideKernel,
   PYODIDE_KERNEL_SPEC,
@@ -152,18 +153,19 @@ export async function createLiteParts(
       // Wait briefly for the service worker to claim this page before spawning
       // the Pyodide Worker so synchronous DriveFS and stdin XHRs are intercepted.
       // Once a wait has timed out with no controller (e.g. service workers
-      // blocked), don't stall subsequent restarts for another 5 s.
-      const mountDrive =
-        typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated
+      // blocked), don't stall subsequent restarts for another 5 s. Only the
+      // coincident Worker (isolated and `SharedArrayBuffer`) mounts /drive
+      // without the service worker; the Comlink Worker needs it (#1311).
+      const mountDrive = canInterruptInPlace()
+        ? true
+        : typeof navigator !== 'undefined' && navigator.serviceWorker?.controller
           ? true
-          : typeof navigator !== 'undefined' && navigator.serviceWorker?.controller
-            ? true
-            : swTimedOut
-              ? false
-              : await waitForServiceWorker(bridge, 5_000, disposeController.signal).then(ok => {
-                  if (!ok && !disposeController.signal.aborted) swTimedOut = true;
-                  return ok;
-                });
+          : swTimedOut
+            ? false
+            : await waitForServiceWorker(bridge, 5_000, disposeController.signal).then(ok => {
+                if (!ok && !disposeController.signal.aborted) swTimedOut = true;
+                return ok;
+              });
       if (disposed) throw new Error('Lite backend has been disposed');
       return createPyodideKernel({
         ...options,

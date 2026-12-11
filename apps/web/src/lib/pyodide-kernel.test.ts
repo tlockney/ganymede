@@ -216,6 +216,139 @@ describe('pyodide-kernel', () => {
     expect(kernel.isDisposed).toBe(true);
   });
 
+  describe('isolated page without SharedArrayBuffer (#1311)', () => {
+    /** An isolated page whose `SharedArrayBuffer` is gone: the kernel must use Comlink. */
+    function startKernelWithoutSab(
+      extra: { logger?: ReturnType<typeof vi.fn>; failInitialize?: string } = {},
+    ) {
+      const posted: unknown[] = [];
+      const workers: FakeWorker[] = [];
+
+      class FakeWorker extends EventTarget {
+        url: string | URL;
+        constructor(url: string | URL) {
+          super();
+          this.url = url;
+          workers.push(this);
+        }
+        postMessage(data: unknown) {
+          posted.push(data);
+          const msg = data as ComlinkApplyMsg;
+          if (
+            extra.failInitialize !== undefined &&
+            msg.type === 'APPLY' &&
+            msg.id &&
+            msg.path?.[0] === 'initialize'
+          ) {
+            // Comlink's wire format for a value the worker threw.
+            queueMicrotask(() =>
+              this.dispatchEvent(
+                new MessageEvent('message', {
+                  data: {
+                    id: msg.id,
+                    type: 'HANDLER',
+                    name: 'throw',
+                    value: {
+                      isError: true,
+                      value: { message: extra.failInitialize, name: 'Error' },
+                    },
+                  },
+                }),
+              ),
+            );
+          }
+        }
+        terminate() {}
+      }
+
+      vi.stubGlobal('Worker', FakeWorker);
+      vi.stubGlobal('crossOriginIsolated', true);
+      vi.stubGlobal('SharedArrayBuffer', undefined);
+
+      const sendMessage = vi.fn();
+      const kernel = createPyodideKernel({
+        id: 'k-py-no-sab',
+        name: 'python',
+        location: '',
+        sendMessage,
+        contentsManager: {} as Contents.IManager,
+        mountDrive: false,
+        // The library reads `options.logger` but its option type omits it.
+        ...({ logger: extra.logger } as object),
+      });
+      return { kernel, posted, workers, sendMessage };
+    }
+
+    it('starts the Comlink worker and talks Comlink to it, not coincident', () => {
+      const { kernel, posted, workers } = startKernelWithoutSab();
+      try {
+        expect(canInterruptInPlace()).toBe(false);
+        expect(kernel.canInterruptInPlace).toBe(false);
+        expect(kernel.interruptBuffer).toBeUndefined();
+        expect(workers).toHaveLength(1);
+        expect(String(workers[0]!.url)).toMatch(/pyodide-comlink/);
+        expect(String(workers[0]!.url)).not.toMatch(/pyodide-coincident/);
+
+        expect(findComlinkCall(posted, 'initialize')).toBeDefined();
+        expect(posted.every(msg => parseCoincidentPost(msg) === null)).toBe(true);
+      } finally {
+        kernel.dispose();
+      }
+    });
+
+    it('rejects ready and logs a critical entry when initialize throws', async () => {
+      const logger = vi.fn();
+      const { kernel } = startKernelWithoutSab({ logger, failInitialize: 'boom 1311' });
+      try {
+        await expect(kernel.ready).rejects.toBe('boom 1311');
+        expect(logger).toHaveBeenCalledWith({
+          payload: { type: 'text', level: 'critical', data: 'boom 1311' },
+          kernelId: 'k-py-no-sab',
+        });
+      } finally {
+        kernel.dispose();
+      }
+    });
+
+    it("forwards the worker's log messages to the logger", () => {
+      const logger = vi.fn();
+      const { kernel, workers } = startKernelWithoutSab({ logger });
+      try {
+        const payload = { type: 'text', level: 'info', data: 'loading pyodide' };
+        workers[0]!.dispatchEvent(new MessageEvent('message', { data: { _logMessage: payload } }));
+        expect(logger).toHaveBeenCalledWith({ payload, kernelId: 'k-py-no-sab' });
+      } finally {
+        kernel.dispose();
+      }
+    });
+
+    it("delivers the worker's kernel messages to the kernel", () => {
+      const { kernel, workers, sendMessage } = startKernelWithoutSab();
+      try {
+        workers[0]!.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              _kernelMessage: {
+                type: 'stream',
+                bundle: { name: 'stdout', text: 'NO_SAB 42\n' },
+                parentHeader: { msg_id: 'parent-1' },
+              },
+            },
+          }),
+        );
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        const sent = sendMessage.mock.calls[0]![0] as {
+          header: { msg_type: string };
+          content: { name: string; text: string };
+        };
+        expect(sent.header.msg_type).toBe('stream');
+        expect(sent.content).toEqual({ name: 'stdout', text: 'NO_SAB 42\n' });
+      } finally {
+        kernel.dispose();
+      }
+    });
+  });
+
   it('ignores a caller-supplied interruptBuffer when not cross-origin isolated (#295)', () => {
     const posted: unknown[] = [];
 
