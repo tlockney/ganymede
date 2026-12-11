@@ -43,6 +43,52 @@ async function openViewer(page: Page, view: Locator, tree: Locator, name: string
   return page.getByRole('dialog');
 }
 
+/**
+ * Pixels between `el`'s right edge and the inner right edge of its scrolling
+ * ancestor, where an overlay scrollbar (macOS, iPadOS) lies over the content.
+ */
+function roomBeforeScrollbar(el: Locator): Promise<number> {
+  return el.evaluate(node => {
+    let scroller = node.parentElement;
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
+      scroller = scroller.parentElement;
+    }
+    if (!scroller) throw new Error('no scrolling ancestor');
+    const inner =
+      scroller.getBoundingClientRect().left + scroller.clientLeft + scroller.clientWidth;
+    return inner - node.getBoundingClientRect().right;
+  });
+}
+
+/**
+ * The Table's actions column is its fixed parts (the cell's padding, each
+ * button's margin, padding and border) plus 7.5em for the buttons' text
+ * (#1258, #1314). Check that the room left in a row with both buttons is
+ * 7.5em less their text, so every fixed part of the width is accounted for.
+ */
+async function expectActionsColumnSlack(row: Locator) {
+  const { slack, expected } = await row.locator('td.variable-modal-cell-actions').evaluate(td => {
+    const cs = getComputedStyle(td);
+    const content = td.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const buttons = [...td.querySelectorAll('button')];
+    let outer = 0;
+    let text = 0;
+    for (const b of buttons) {
+      const bs = getComputedStyle(b);
+      outer +=
+        b.getBoundingClientRect().width + parseFloat(bs.marginLeft) + parseFloat(bs.marginRight);
+      const range = document.createRange();
+      range.selectNodeContents(b);
+      text += range.getBoundingClientRect().width;
+    }
+    const th = td.closest('table')!.querySelector('th.variable-modal-col-actions')!;
+    const em = parseFloat(getComputedStyle(th).fontSize);
+    return { slack: content - outer, expected: 7.5 * em - text, count: buttons.length };
+  });
+  // 3px: the buttons' 0.5px hairline borders draw as 1px at 1x in Chromium.
+  expect(Math.abs(slack - expected), `slack ${slack} vs ${expected}`).toBeLessThanOrEqual(3);
+}
+
 const tableRows = (dialog: Locator) => dialog.locator('.variable-modal-table tbody tr');
 const footer = (dialog: Locator) => dialog.locator('.variable-modal-footer');
 const range = (dialog: Locator) => footer(dialog).locator('.variable-pager-range');
@@ -182,14 +228,24 @@ test('drills in past the first page and comes back to it', async ({ page }) => {
   const target = tableRows(dialog).nth(middle);
   // The row's Drill in button fits inside the actions cell's content box,
   // whatever the fonts (#1258): past it, the cell's ellipsis covers the button
-  // and takes its clicks. Check what is visible at both of its ends, then click.
+  // and takes its clicks. Check what is visible at both of its ends, naming
+  // what is there instead, then click.
   const drill = target.getByRole('button', { name: /^Drill into / });
-  const visible = await drill.evaluate(el => {
+  const hits = await drill.evaluate(el => {
     const box = el.getBoundingClientRect();
     const y = box.top + box.height / 2;
-    return [box.left + 1, box.right - 1].every(x => document.elementFromPoint(x, y) === el);
+    return [box.left + 1, box.right - 1].map(x => {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit) return 'nothing';
+      return hit === el ? 'button' : `${hit.tagName}.${hit.getAttribute('class') ?? ''}`;
+    });
   });
-  expect(visible).toBe(true);
+  expect(hits).toEqual(['button', 'button']);
+  // macOS and iPadOS overlay scrollbars take no layout space: they lie over the
+  // table's right edge and take the clicks there (#1314). Keep the button clear
+  // of the widest one (16px) inside the scroller's padding box.
+  expect(await roomBeforeScrollbar(drill)).toBeGreaterThanOrEqual(16);
+  await expectActionsColumnSlack(target);
   await drill.click({ timeout: 5000 });
   const crumbs = dialog.getByRole('navigation', { name: 'Variable path' });
   const back = crumbs.getByRole('button').first();
@@ -212,10 +268,23 @@ test('drills in past the first page and comes back to it', async ({ page }) => {
   const treeButton = dialog.getByRole('button', { name: 'Tree', exact: true });
   await treeButton.click();
   const treeView = dialog.getByRole('treegrid', { name: 'ships tree' });
-  await treeView
-    .getByRole('button', { name: /^Drill into / })
-    .first()
-    .click();
+  const treeDrill = treeView.getByRole('button', { name: /^Drill into / }).first();
+  // The Tree rows' buttons stay clear of an overlay scrollbar too (#1314).
+  await treeDrill.hover();
+  // The actions end the row (the value before them takes the free space), so
+  // the room measured is the row's own right edge.
+  const rowEnd = await treeDrill.evaluate(el => {
+    const row = el.closest('.variable-row')!;
+    const actions = el.closest('.variable-actions')!;
+    return (
+      row.getBoundingClientRect().right -
+      parseFloat(getComputedStyle(row).paddingRight) -
+      actions.getBoundingClientRect().right
+    );
+  });
+  expect(Math.abs(rowEnd)).toBeLessThanOrEqual(1);
+  expect(await roomBeforeScrollbar(treeDrill)).toBeGreaterThanOrEqual(16);
+  await treeDrill.click();
   await expect(back).toHaveText('ships · 1,001–1,100');
   await back.click();
   await expect(crumbs).toHaveCount(0);
@@ -572,6 +641,8 @@ for (const [device, viewport] of [
         'true',
       );
       await expect(tableRows(dialog).first()).toContainText('s0000');
+      // The touch buttons' wider padding is in the column width too.
+      await expectActionsColumnSlack(tableRows(dialog).first());
 
       // Pager: 44px buttons and page size, and Next / Last / First by tap.
       const pager = footer(dialog);
