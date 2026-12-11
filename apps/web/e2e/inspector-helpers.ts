@@ -11,6 +11,7 @@ import {
   openWithToken,
   removeFromServer,
   runAll,
+  selectCell,
   toolbarMenu,
   waitForIdle,
 } from './helpers';
@@ -20,23 +21,38 @@ export function useDataNotebook(notebook: string) {
   test.beforeEach(() => {
     copyFileSync(new URL(`./data/${notebook}`, import.meta.url), `${ROOT_DIR}/${notebook}`);
   });
-  test.afterEach(async () => {
-    const api = (path: string) => `${GANYMEDE_URL}${path}?token=${TOKEN}`;
-    const sessions: { id: string; path: string }[] = await (
-      await fetch(api('/api/sessions'))
-    ).json();
-    for (const s of sessions) {
-      if (s.path === notebook) await fetch(api(`/api/sessions/${s.id}`), { method: 'DELETE' });
-    }
-    await removeFromServer(notebook);
-  });
+  test.afterEach(() => removeDataNotebook(notebook));
 }
 
-/** Opens `notebook`, runs it, and shows the Variables view once `first` lists. */
-export async function openInspector(page: Page, notebook: string, first: string) {
+/** Closes `notebook`'s kernel sessions and removes it from the server's folder. */
+export async function removeDataNotebook(notebook: string) {
+  const api = (path: string) => `${GANYMEDE_URL}${path}?token=${TOKEN}`;
+  const sessions: { id: string; path: string }[] = await (await fetch(api('/api/sessions'))).json();
+  for (const s of sessions) {
+    if (s.path === notebook) await fetch(api(`/api/sessions/${s.id}`), { method: 'DELETE' });
+  }
+  await removeFromServer(notebook);
+}
+
+/**
+ * Opens `notebook`, runs it, and shows the Variables view once `first` lists.
+ * `run` is `'all'` or the index of the one cell to run (Run All would also
+ * trust a notebook's saved outputs, which a test of untrusted ones must not).
+ */
+export async function openInspector(
+  page: Page,
+  notebook: string,
+  first: string,
+  run: 'all' | number = 'all',
+) {
   await openWithToken(page);
   await openNotebook(page, notebook);
-  await runAll(page);
+  if (run === 'all') {
+    await runAll(page);
+  } else {
+    await selectCell(page, run);
+    await page.keyboard.press('Shift+Enter');
+  }
   await waitForIdle(page);
   await toolbarMenu(page, 'More', 'Show Variables');
   const view = page.getByRole('complementary', { name: 'Variables' });
