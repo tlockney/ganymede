@@ -277,6 +277,16 @@ beforeEach(() => {
   );
 });
 
+/**
+ * Runs a page command that needs the backend, once the page has one.
+ * `window.ganymede` is up before the fake backend's connect resolves, and
+ * until then such a command returns false and does nothing, so a slow run
+ * could see false on the first call (#1338). It tries again until it's true.
+ */
+async function commandOnceConnected(name: string, arg?: string) {
+  await waitFor(async () => expect(await window.ganymede!.command(name, arg)).toBe(true));
+}
+
 describe('App', () => {
   it('shows the start screen, not the sheet, on first start (#815)', async () => {
     render(<App />);
@@ -3453,7 +3463,7 @@ describe('App', () => {
     await waitFor(() => expect(window.ganymede).toBeDefined());
     const console = () => screen.getByTestId('duck-console');
 
-    expect(await window.ganymede!.command('new-duckdb-console', 'moons/inner')).toBe(true);
+    await commandOnceConnected('new-duckdb-console', 'moons/inner');
     await screen.findByTestId('duck-console');
     const first = console().dataset.mount;
     // New DuckDB Console on the same folder is a new console.
@@ -4064,7 +4074,7 @@ describe('App', () => {
     history.replaceState(null, '', '/?kernels=server');
     render(<App />);
     await waitFor(() => expect(window.ganymede).toBeDefined());
-    expect(await window.ganymede!.command('new-duckdb-console', 'moons')).toBe(true);
+    await commandOnceConnected('new-duckdb-console', 'moons');
     const console = () => screen.getByTestId('duck-console');
     await screen.findByTestId('duck-console');
     const mount = console().dataset.mount;
@@ -4098,7 +4108,7 @@ describe('App', () => {
     history.replaceState(null, '', '/?kernels=server');
     render(<App />);
     await waitFor(() => expect(window.ganymede).toBeDefined());
-    expect(await window.ganymede!.command('new-duckdb-console', 'moons')).toBe(true);
+    await commandOnceConnected('new-duckdb-console', 'moons');
     const mount = (await screen.findByTestId('duck-console')).dataset.mount;
 
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -4119,7 +4129,7 @@ describe('App', () => {
     history.replaceState(null, '', '/?kernels=server');
     render(<App />);
     await waitFor(() => expect(window.ganymede).toBeDefined());
-    expect(await window.ganymede!.command('new-duckdb-console', 'moons')).toBe(true);
+    await commandOnceConnected('new-duckdb-console', 'moons');
     expect(await screen.findByTestId('duck-console')).toHaveAttribute('data-folder', 'moons');
 
     expect(await window.ganymede!.command('connect')).toBe(true);
