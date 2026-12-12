@@ -45,9 +45,11 @@ jobs:
   # install-script, workstation) runs on Linux with every step skipped,
   # since a matrix job skipped whole wouldn't report per-cell checks. If
   # this job fails, its output is empty and everything runs. The
-  # schedule and manual runs run everything. Its `ffi` and `macos` outputs
-  # likewise move the macOS cells of ffi, e2e and workstation to Linux
-  # when the change can't affect them (#457, #841).
+  # schedule and manual runs run everything. Its `ffi` output likewise
+  # moves the macOS ffi cell to Linux when the change can't affect it
+  # (#457), and its `macos` output moves the macOS e2e and workstation
+  # cells to Linux on every pull request; pushes to main, the schedule
+  # and manual runs test macOS (#841, #1117).
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
