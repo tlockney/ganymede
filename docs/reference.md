@@ -84,10 +84,6 @@ same name in snake case, except where the last column says otherwise.
 | `--config <file>` | The config file to read. Default: `ganymede.toml` in Ganymede's config dir, if it exists; see [Config file](#config-file). | |
 | `--log-level`, `--log-file` | See [Logging](#logging). | `log_file` |
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 `ganymede serve --role background`, the server the Mac app runs for
 agents and the command line, serves `/mcp` with Edit and run when
 `ganymede.toml` sets none of `mcp_enabled`, `mcp_read_only` and
@@ -278,7 +274,7 @@ And the [server flags](#server-flags).
 
 | Flag | Effect |
 | --- | --- |
-| `--version <VERSION>` | ganymede-ui version, exactly. Default `0.19.0`. |
+| `--version <VERSION>` | ganymede-ui version, exactly. Default `0.20.0`. |
 | `--force` | Reinstall if this version is already installed. |
 
 ### `ui list`
@@ -715,7 +711,7 @@ given them.
 ```json
 {
   "base_url": "/",
-  "ganymede_version": "0.20.0",
+  "ganymede_version": "0.21.0",
   "hostname": "127.0.0.1",
   "password": false,
   "pid": 41237,

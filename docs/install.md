@@ -142,10 +142,6 @@ and `--force` reinstalls. It also installs the frontend halves of
 from PyPI. [JupyterLab and VS Code](frontends.md#extensions) has the
 details.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, which installs JupyterLab 4.6.6 by default.
-
 The default extensions are pinned too: each Ganymede release installs set
 versions and checks their wheels' SHA-256, as it does for JupyterLab.
 `--latest-extensions` takes the newest releases on PyPI instead.

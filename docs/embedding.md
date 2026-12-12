@@ -17,7 +17,7 @@ design is on [The iPad use case](ipados.md).
 ![Three ways to embed Ganymede: a Rust app calling the engine in-process; an app whose web view talks HTTP to the server that ganymede-ffi runs on loopback; and a wasm or iOS build with zmq and subprocess off, where the kernel sits behind an in-process transport.](images/architecture/embedding.svg)
 
 The crates are not on crates.io, so depend on them from git:
-`ganymede-engine = { git = "https://github.com/tlockney/ganymede", tag = "v0.20.0" }`.
+`ganymede-engine = { git = "https://github.com/tlockney/ganymede", tag = "v0.21.0" }`.
 
 ## The engine in a Rust app
 
@@ -582,10 +582,6 @@ mounted is a 404. [Security](security.md#connected-machines) says who may
 use the mount.
 
 #### Machines with a password
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 A machine does not have to be a Ganymede server: a stock `jupyter_server`
 2.x can be mounted, and works the same way for the routes above (contents,
