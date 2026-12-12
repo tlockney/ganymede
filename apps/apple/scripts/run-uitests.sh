@@ -153,7 +153,11 @@ run_sim() {
     was_booted=1
   fi
   xcrun simctl boot "$udid" 2>/dev/null || true
-  if ! xcrun simctl bootstatus "$udid" -b >/dev/null; then
+  # Read the status in an else branch: after `if ! cmd`, $? is the negated
+  # result (0), so a failed boot would be reported as a pass.
+  if xcrun simctl bootstatus "$udid" -b >/dev/null; then
+    :
+  else
     status=$?
     if [ "$was_booted" -eq 0 ]; then
       xcrun simctl shutdown "$udid" 2>/dev/null || true
