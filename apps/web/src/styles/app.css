@@ -1428,8 +1428,11 @@ button {
 .shortcuts-list {
   max-height: calc(100vh - var(--toolbar-h) - 150px);
   overflow-y: auto;
-  margin: 0 -6px;
-  padding: 0 6px;
+  /* macOS and iPadOS overlay scrollbars take no layout space and lie over
+     the list's right edge, where they take clicks; 20px keeps the + and ×
+     buttons clear of them, as in the variables viewer (#1314, #1328). */
+  margin: 0 -20px 0 -6px;
+  padding: 0 20px 0 6px;
 }
 
 /* The Apple apps' Settings › Shortcuts (#332): the list is the whole page,
