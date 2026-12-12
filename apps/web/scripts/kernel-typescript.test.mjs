@@ -47,6 +47,9 @@ describe('kernel-typescript', () => {
     expect(urls.module).toMatch(/^\/app\/kernel-typescript\/typescript-6[\d.]+\/typescript\.js$/);
     expect(urls.libs).toMatch(/^\/app\/kernel-typescript\/typescript-6[\d.]+\/lib\/$/);
     expect(urls.runtimeTypes).toMatch(/^\/app\/kernel-typescript\/cdp-kernel-[\d.]+\/runtime\/$/);
+    expect(urls.files).toHaveLength(servedFiles().size);
+    expect(urls.files).toContain(urls.module);
+    expect(urls.files.every(u => u.startsWith('/app/kernel-typescript/'))).toBe(true);
     plugin.generateBundle.call(context);
     expect(emitted).toContain(`kernel-typescript/${urls.module.split('/').slice(-2).join('/')}`);
     expect(emitted.length).toBe(servedFiles().size);

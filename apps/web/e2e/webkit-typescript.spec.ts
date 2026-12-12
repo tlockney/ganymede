@@ -5,7 +5,6 @@ import {
   removeFromServer,
   waitForIdle,
   waitForReady,
-  waitForServiceWorker,
   watchServiceWorker,
 } from './helpers';
 import { openNewBrowserNotebook, openNewServerNotebook, runPaletteCommand } from './webkit-helpers';
@@ -91,15 +90,19 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
   page,
   context,
 }) => {
+  // A worker keeps the controller its page had when it started, so a language
+  // worker started before Workbox's worker controls the page fetches TypeScript
+  // past it. The page warms `kernel-typescript` once the controller arrives
+  // (#1333). Hold the service worker's script until typed help has started, so
+  // this test always takes that path.
+  let releaseServiceWorker!: () => void;
+  const serviceWorkerHeld = new Promise<void>(resolve => (releaseServiceWorker = resolve));
+  await context.route('**/sw.js', async route => {
+    await serviceWorkerHeld;
+    await route.continue();
+  });
   await watchServiceWorker(page);
   await openNewBrowserNotebook(page);
-
-  // A worker keeps the controller its page had when it started. On a fresh
-  // context Workbox's worker may not control the page yet, and a language
-  // worker started then fetches TypeScript past it, so `kernel-typescript`
-  // never fills and the cache poll below times out. Wait for the controller
-  // before the first typed cell starts the language worker.
-  await waitForServiceWorker(page);
 
   // Start the in-app worker by running a typed binding first, matching real notebook editing.
   const cell0 = page.locator('.jp-Cell .cm-content').first();
@@ -125,6 +128,9 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
   await expect(page.locator('.cm-tooltip-lint')).toContainText(
     "Type 'number' is not assignable to type 'string'",
   );
+  // The language worker started while nothing controlled the page.
+  expect(await page.evaluate(() => navigator.serviceWorker.controller === null)).toBe(true);
+  releaseServiceWorker();
 
   // Wait for Workbox Service Worker controller + settled `kernel-typescript` Cache Storage assets.
   await expect

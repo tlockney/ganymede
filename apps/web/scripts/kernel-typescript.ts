@@ -6,7 +6,7 @@
 // `lib.esnext.d.ts` reaches, and the kernel package's `runtime/*.d.mts`,
 // which type `jupyter` (cdp-kernel docs/integration-browser.md).
 //
-// `virtual:kernel-typescript` exports those three URLs. The build emits
+// `virtual:kernel-typescript` exports those three URLs and every file's URL. The build emits
 // the files under kernel-typescript/, named by version so a new one is
 // never answered from a cache; the dev server serves them from
 // node_modules. Nothing loads them until a notebook asks the kernel for
@@ -85,6 +85,8 @@ export function kernelTypescript(): Plugin {
         module: at(`${ts}/typescript.js`),
         libs: at(`${ts}/lib/`),
         runtimeTypes: at(`${kernel}/runtime/`),
+        // Every file served, so the page can warm the cache with them (#1333).
+        files: [...served().keys()].map(at),
       };
       return `export default ${JSON.stringify(urls)};`;
     },

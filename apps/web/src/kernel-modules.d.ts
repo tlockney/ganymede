@@ -6,7 +6,7 @@ declare module 'virtual:kernel-modules' {
 
 declare module 'virtual:kernel-typescript' {
   /** Where the app serves TypeScript 6, its lib files and cdp-kernel's runtime types (#668). */
-  const urls: { module: string; libs: string; runtimeTypes: string };
+  const urls: { module: string; libs: string; runtimeTypes: string; files: string[] };
   export default urls;
 }
 
