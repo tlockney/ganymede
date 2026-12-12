@@ -168,6 +168,33 @@ class GanymedeUITestCase: XCTestCase {
         XCTAssertEqual(result, .completed, "Element did not disappear: \(element)", file: file, line: line)
     }
 
+    /// Whether `element` is there and enabled, read from one snapshot.
+    /// Reading `exists` and then `isEnabled` races an element that goes away
+    /// between the two reads: the second read fails the test with "Failed to
+    /// get matching snapshot". `snapshot()` throws instead, which reads as false.
+    func isEnabledNow(_ element: XCUIElement) -> Bool {
+        (try? element.snapshot())?.isEnabled ?? false
+    }
+
+    /// Whether `element` can be tapped now. `isHittable` fails the test
+    /// ("Failed to determine hittability") when the element vanishes or sits
+    /// off screen mid-animation, such as a split-view column sliding in, so
+    /// this checks one snapshot first and asks `isHittable` only when the
+    /// element's centre is on screen.
+    func isHittableNow(_ element: XCUIElement) -> Bool {
+        guard let snap = try? element.snapshot(), !snap.frame.isEmpty else { return false }
+        let centre = CGPoint(x: snap.frame.midX, y: snap.frame.midY)
+        guard app.frame.contains(centre) else { return false }
+        return element.isHittable
+    }
+
+    /// Where `element` is, for a failure message: its frame from one
+    /// snapshot and the app's, or that it isn't in the tree.
+    func whereIs(_ element: XCUIElement) -> String {
+        guard let snap = try? element.snapshot() else { return "not in the tree" }
+        return "frame \(snap.frame), app frame \(app.frame)"
+    }
+
     @discardableResult
     func waitUntil(timeout: TimeInterval = 20, pollInterval: TimeInterval = 0.2, condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -185,7 +212,8 @@ class GanymedeUITestCase: XCTestCase {
     /// synthetic keyboard as one. Until the app registers, a few keys
     /// later, the system sends ⌘, ⌃ and ⌥ to its own ⌘ overlay and the app
     /// gets the bare letter. Use it only for the first shortcut after a
-    /// launch, and only where the bare letter is harmless for whatever has
+    /// launch or a rotation, which can cost the app its key commands again,
+    /// and only where the bare letter is harmless for whatever has
     /// focus (in command mode `Z` undoes a cell operation; in a cell it
     /// types). Then a retry can't undo a press that worked; `wait` is long
     /// enough for a press that worked to show.

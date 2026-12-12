@@ -87,7 +87,7 @@ final class ScreenshotUITests: GanymedeUITestCase {
             let barReady = waitUntil(timeout: 35) {
                 let run = self.element("run-button")
                 let journalOutline = self.element("phone-journal-outline-button")
-                return (run.exists && run.isEnabled) || journalOutline.exists
+                return self.isEnabledNow(run) || journalOutline.exists
             }
             XCTAssertTrue(barReady, "Timed out waiting for notebook or journal bar on iPhone")
         }

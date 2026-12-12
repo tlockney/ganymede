@@ -116,7 +116,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         let inspector = element("inspector-panel")
         let toggle = element("inspector-toggle")
         waitFor(toggle, timeout: 10)
-        XCTAssertFalse(inspector.exists && inspector.isHittable)
+        XCTAssertFalse(isHittableNow(inspector))
 
         // Run markdown cell (advances to code cell) then code cell before
         // opening the inspector column so the standalone Run pill stays in the
@@ -172,7 +172,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         // Close inspector via the trailing toolbar toggle.
         waitFor(toggle, timeout: 5)
         toggle.tap()
-        let closed = waitUntil(timeout: 5) { !inspector.exists || !inspector.isHittable }
+        let closed = waitUntil(timeout: 5) { !isHittableNow(inspector) }
         XCTAssertTrue(closed, "Expected iPad inspector to hide when closed")
     }
 
@@ -345,9 +345,7 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
     private func waitForDisappearOrDisabledInterrupt(
         _ interrupt: XCUIElement, file: StaticString = #filePath, line: UInt = #line
     ) {
-        let stopped = waitUntil(timeout: 30) {
-            !interrupt.exists || !interrupt.isEnabled
-        }
+        let stopped = waitUntil(timeout: 30) { !isEnabledNow(interrupt) }
         XCTAssertTrue(stopped, "Interrupt didn't stop the cell", file: file, line: line)
     }
 }

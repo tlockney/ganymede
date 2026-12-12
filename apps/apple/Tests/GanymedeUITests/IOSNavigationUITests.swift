@@ -71,7 +71,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
 
         // Portrait rotation auto-hides the sidebar column and restoring landscape brings it back (#208).
         XCUIDevice.shared.orientation = .portrait
-        waitUntil(timeout: 10) { !element("sidebar-tab-files").isHittable }
+        waitUntil(timeout: 10) { !isHittableNow(element("sidebar-tab-files")) }
 
         XCUIDevice.shared.orientation = .landscapeLeft
         waitFor(element("sidebar-tab-files"), timeout: 10)
