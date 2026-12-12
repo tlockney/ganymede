@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Observation
 import WebKit
 import XCTest
 
@@ -816,26 +817,47 @@ final class WorkspaceTabStoreTests: XCTestCase {
     /// Browsing inside the reference records where the tab is without a new
     /// request (#1180): the token stays, so the view doesn't navigate, and a
     /// later pick of the page it now shows still does.
-    func testRecordingTheReferenceLocationKeepsTheRequestToken() {
+    func testRecordingTheReferenceLocationKeepsTheRequestToken() throws {
         let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
         let controller = WorkspaceTabController(target: .folder(root), root: root)
         _ = controller.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
-        let tab = try? XCTUnwrap(controller.activeReference)
-        let token = tab?.requestToken
+        let tab = try XCTUnwrap(controller.activeReference)
+        let token = tab.requestToken
 
-        tab?.recordLocation(page: "api/threads", anchor: "running")
-        XCTAssertEqual(tab?.page, "api/threads")
-        XCTAssertEqual(tab?.anchor, "running")
-        XCTAssertEqual(tab?.requestToken, token, "browsing is not a request to navigate")
+        tab.recordLocation(page: "api/threads", anchor: "running")
+        XCTAssertEqual(tab.page, "api/threads")
+        XCTAssertEqual(tab.anchor, "running")
+        XCTAssertEqual(tab.requestToken, token, "browsing is not a request to navigate")
 
-        tab?.recordLocation(page: nil, anchor: nil)
-        XCTAssertNil(tab?.page)
-        XCTAssertNil(tab?.anchor)
-        XCTAssertEqual(tab?.requestToken, token)
+        tab.recordLocation(page: nil, anchor: nil)
+        XCTAssertNil(tab.page)
+        XCTAssertNil(tab.anchor)
+        XCTAssertEqual(tab.requestToken, token)
 
-        tab?.recordLocation(page: "api/threads", anchor: "running")
+        tab.recordLocation(page: "api/threads", anchor: "running")
         _ = controller.openReference(page: "api/threads", anchor: "running", sidebarRoot: root)
-        XCTAssertNotEqual(tab?.requestToken, token, "picking the page it shows still navigates")
+        XCTAssertNotEqual(tab.requestToken, token, "picking the page it shows still navigates")
+    }
+
+    /// A new page or anchor that the page reports is an observed change
+    /// (#1280). Recording the location the tab already has isn't tested:
+    /// Swift 6.2's `@Observable` setter skips an equal write by itself, so
+    /// such a test passes with or without `recordLocation`'s guards.
+    func testRecordingANewReferenceLocationIsAChange() throws {
+        let root = URL(fileURLWithPath: "/Users/tester/Project", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        _ = controller.openReference(page: "api/tabs", anchor: "openReference", sidebarRoot: root)
+        let tab = try XCTUnwrap(controller.activeReference)
+
+        let page = ObservedChange()
+        withObservationTracking { _ = tab.page } onChange: { page.fired = true }
+        tab.recordLocation(page: "api/threads", anchor: "openReference")
+        XCTAssertTrue(page.fired)
+
+        let anchor = ObservedChange()
+        withObservationTracking { _ = tab.anchor } onChange: { anchor.fired = true }
+        tab.recordLocation(page: "api/threads", anchor: "running")
+        XCTAssertTrue(anchor.fired)
     }
 
     /// Quit and relaunch restore where the tab was browsed to, not the last
@@ -1554,5 +1576,9 @@ final class WorkspaceTabStoreTests: XCTestCase {
         insertion.onInserted()
         XCTAssertEqual(controller.selectedID, reference, "nothing to show leaves the reference selected")
     }
+}
+/// Set by an Observation `onChange`, which may run off the main actor.
+private final class ObservedChange: @unchecked Sendable {
+    var fired = false
 }
 #endif

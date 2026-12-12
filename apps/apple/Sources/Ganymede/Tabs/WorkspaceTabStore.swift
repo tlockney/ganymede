@@ -310,10 +310,12 @@ final class ReferenceTabState: Identifiable {
     /// merging and relaunch carry it. Unlike `retarget` it leaves
     /// `requestToken` alone: the web view already shows this location.
     func recordLocation(page: String?, anchor: String?) {
-        // The guards keep an unchanged value from being written: this can run
-        // synchronously inside `updateNSView`/`updateUIView` (via
+        // This can run synchronously inside `updateNSView`/`updateUIView` (via
         // `reportLocation`), where an @Observable write is a state change
-        // during the view update.
+        // during the view update. Swift 6.2's `@Observable` setter already
+        // skips an equal write of an Equatable value, so the guards are belt
+        // and braces: they keep the rule visible here and hold if the macro's
+        // behaviour changes. No test can tell they are there (#1280).
         if self.page != page { self.page = page }
         if self.anchor != anchor { self.anchor = anchor }
     }
