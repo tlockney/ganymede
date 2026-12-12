@@ -9,13 +9,29 @@ enum MenuKeysReadout {
     /// The accessibility identifier of the element holding the readout.
     static let identifier = "uitest-menu-keys"
 
+    /// View › Show/Hide Inspector and View › Show/Hide Toolbar (#1237): they
+    /// take the person's key through `.userMenuKey` like the table's entries
+    /// but aren't `menu:` rows, so the readout lists them besides the table.
+    static let viewEntries: [MenuCommandEntry] = [
+        MenuCommandEntry(
+            id: "toggle-inspector", menu: "View", titles: ["Show Inspector", "Hide Inspector"],
+            group: "View", shortcut: AppMenuShortcut.inspector),
+        MenuCommandEntry(
+            id: ZenMenu.toolbarID, menu: "View",
+            titles: [ZenMenu.showToolbarTitle, ZenMenu.hideToolbarTitle],
+            group: "View", shortcut: AppMenuShortcut.toolbar),
+    ]
+
+    /// What the readout lists: the table's entries, then `viewEntries`.
+    static let entries = MenuCommandTable.entries + viewEntries
+
     /// One `id=glyphs;` for each rebindable entry, read from `menu` by the
     /// code the palette uses (`MenuCommands.find`, `keys(for:)`): `glyphs` is
     /// the item's key as the menu writes it (`⌃⌥⌘A`), `none` for an item with
     /// no key, `hidden` for a hidden item, and `absent` when the menu has no
     /// such item (or there is no menu), which is not the same as a wrong key.
     @MainActor
-    static func text(menu: NSMenu?, entries: [MenuCommandEntry] = MenuCommandTable.entries) -> String {
+    static func text(menu: NSMenu?, entries: [MenuCommandEntry] = MenuKeysReadout.entries) -> String {
         entries.filter(\.rebindable).map { entry -> String in
             guard let menu, let found = MenuCommands.find(entry, in: menu) else {
                 return "\(entry.id)=absent;"

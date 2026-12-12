@@ -203,12 +203,12 @@ final class MenuCommandsTests: XCTestCase {
                 + "menu:terminal-panel=absent;menu:status-bar=absent;menu:fill-window=absent;"
                 + "menu:code-font-bigger=absent;menu:code-font-smaller=absent;"
                 + "menu:code-font-actual-size=absent;menu:api-reference=absent;"
-                + "menu:agent-settings=⌥⌘,;")
+                + "menu:agent-settings=⌥⌘,;toggle-inspector=absent;toggle-toolbar=absent;")
         // Settings… isn't rebindable, so it isn't listed.
         XCTAssertFalse(MenuKeysReadout.text(menu: menuBar()).contains("menu:settings"))
         // No menu bar: every entry is absent.
         let none = MenuKeysReadout.text(menu: nil)
-        XCTAssertEqual(none.split(separator: ";").count, MenuCommandTable.entries.filter(\.rebindable).count)
+        XCTAssertEqual(none.split(separator: ";").count, MenuKeysReadout.entries.filter(\.rebindable).count)
         XCTAssertTrue(none.split(separator: ";").allSatisfy { $0.hasSuffix("=absent") })
     }
     #endif
@@ -363,6 +363,12 @@ final class MenuCommandsTests: XCTestCase {
         ]
         let rebindable = MenuCommandTable.entries.filter(\.rebindable).map(\.id)
         XCTAssertEqual(seeded, rebindable)
+        #if DEBUG
+        // And the View items the readout lists besides the table (#1237).
+        XCTAssertEqual(
+            MenuKeysReadout.viewEntries.map(\.id), ["toggle-inspector", "toggle-toolbar"],
+            "the UI test seeds these two after the table's ids")
+        #endif
     }
 }
 #endif

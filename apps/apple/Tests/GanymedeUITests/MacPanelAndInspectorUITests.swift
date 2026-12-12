@@ -277,7 +277,8 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
     /// Every menu item of ours that takes a key from Settings › Shortcuts has
     /// the person's key, not only Zen's (#1169). Seeds a distinct key (⌃⌥⌘ and
     /// a letter, which nothing else on the Mac uses) for each rebindable
-    /// `menu:` command and reads each menu item's key from the app's DEBUG
+    /// `menu:` command, and for View › Show/Hide Inspector and Show/Hide
+    /// Toolbar (#1237), and reads each menu item's key from the app's DEBUG
     /// readout of the real menu bar (`MenuKeysReadout`). The page's palette
     /// can't show it: its storage is seeded with the same keys. A
     /// `.userMenuKey` call site that went back to a fixed key shows that key
@@ -304,6 +305,8 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         ("menu:code-font-actual-size", "V"),
         ("menu:api-reference", "W"),
         ("menu:agent-settings", "X"),
+        ("toggle-inspector", "Y"),
+        ("toggle-toolbar", "Z"),
     ]
 
     func testEveryMenuCommandShowsItsKeyFromSettings() throws {
