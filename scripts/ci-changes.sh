@@ -27,21 +27,13 @@
 # last passed then fails the PR that changed dependencies, not an
 # unrelated one. Every other event checks them regardless.
 #
-# macos is whether the change can affect what the macOS cells of the e2e
-# and workstation jobs test (#841): false when every changed file is
-# either not code (the paths above) or code whose behaviour can't differ
-# on macOS because neither job builds, runs or reads it. They build and
-# test the workspace (crates/, Cargo files, the toolchain), read e2e/,
-# validation/, docs/reference.md and docs/mcp-tools.md, and run
-# site/install.sh through scripts/test-install.sh, scripts/test-workstation.sh
-# and validation/nb-cli.sh, and ci.yml defines them. evals/, plugins/
-# (except plugins/ganymede-journal/skills, which is compiled into
-# ganymede-server and counts as code everywhere), container/, the other
-# workflows and scripts, and the rest of .github/ are only used by Linux
-# jobs. Only pull requests filter on it: a push
-# to main gives true whenever it gives code=true, so main still runs the
-# macOS cells for every code change. Like the others it fails open:
-# unknown paths, non-PR events and a failed diff give true.
+# macos is whether the macOS cells of the e2e and workstation jobs run:
+# false on every pull request, true for every other event (#841, #1117).
+# Pull requests waited 15 to 40 minutes for a macOS runner, so those
+# cells report from an ubuntu runner with every step skipped under the
+# same check names, and a push to main, the weekly run and manual runs
+# test macOS. To test a branch on macOS before it merges, run the
+# workflow on it by hand. The macOS ffi cell keeps its own `ffi` filter.
 set -eu
 
 everything() {
@@ -75,40 +67,38 @@ while IFS= read -r f; do
     Cargo.lock | Cargo.toml | */Cargo.toml | deny.toml) deps=true ;;
   esac
   case $f in
-    site/install.sh) code=true macos=true ;;
+    site/install.sh) code=true ;;
     # Its command flags are checked against the CLI (ganymede-cli's
     # reference.rs).
-    docs/reference.md) code=true macos=true ;;
+    docs/reference.md) code=true ;;
     # Generated from the MCP tools and checked by ganymede-server's
     # tests (src/mcp/reference.rs).
-    docs/mcp-tools.md) code=true macos=true ;;
+    docs/mcp-tools.md) code=true ;;
     # Compiled into ganymede-server (and so ganymede-ffi) as the skills
     # it serves over MCP, so before the `*.md` arm.
-    plugins/ganymede-journal/skills/*) code=true ffi=true macos=true ;;
+    plugins/ganymede-journal/skills/*) code=true ffi=true ;;
     *.md | docs/* | site/* | LICENSE | cliff.toml) ;;
     # Example notebooks and their data scripts, which the site renders.
     examples/*) ;;
     # Spikes with their own workspace and workflow (v8-spike.yml, #646).
     spikes/* | .github/workflows/v8-spike.yml) ;;
-    crates/ganymede-cli/* | crates/ganymede-engine/*) code=true macos=true ;;
+    crates/ganymede-cli/* | crates/ganymede-engine/*) code=true ;;
     # e2e/ is read by ganymede-cli's tests and validation/ is the
     # workstation job's Playwright and nb-cli tests.
-    e2e/* | validation/*) code=true macos=true ;;
+    e2e/* | validation/*) code=true ;;
     # Run by Linux jobs only (the plugin and image jobs).
     evals/* | plugins/* | container/*) code=true ;;
     scripts/build-xcframework.sh | scripts/ffi-smoke.sh) code=true ffi=true ;;
-    .github/workflows/ci.yml) code=true ffi=true macos=true ;;
-    # What the macOS e2e and workstation cells run.
-    scripts/test-workstation.sh | scripts/test-install.sh) code=true macos=true ;;
+    .github/workflows/ci.yml) code=true ffi=true ;;
     scripts/* | .github/*) code=true ;;
-    *) code=true ffi=true macos=true ;;
+    *) code=true ffi=true ;;
   esac
 done <<EOF2
 $files
 EOF2
 
-# Only pull requests skip the macOS cells; main runs them on every
-# code change (#841).
+# Pull requests never run the macOS e2e and workstation cells; every
+# other event does (#1117).
 [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || macos=true
 
 echo "code=$code"
