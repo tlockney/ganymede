@@ -370,10 +370,6 @@ app's own pages:
   `nbconvert/html/...` and for `files/...` when the machine's own policy
   was that published-page sandbox — never anything wider).
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 A machine mounted with a password
 ([Embedding](embedding.md#machines-with-a-password)) is held the same
 way. The password and the session the machine gave in return (its cookies

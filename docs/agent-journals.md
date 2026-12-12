@@ -126,10 +126,6 @@ link that opens its journal in the Mac app, so you can watch it fill in
 as the agent works ([the app
 link](mcp.md#the-app-link)).
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 ## These docs, for an agent
 
 [llms.txt](https://ganymede-server.com/llms.txt) indexes this site for

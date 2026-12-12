@@ -43,10 +43,6 @@ themselves are unchanged: their paths start at the root.
    JupyterLab (with `jupyter-collaboration`) or ganymede-ui while the
    agent works.
 
-   > [!NOTE]
-   > **Unreleased.** Available only from a build of `main` (HEAD), not in
-   > the latest release.
-
    The background server (`ganymede serve --role background`) serves
    MCP, with Edit and run, when `ganymede.toml` sets none of
    `mcp_enabled`, `mcp_read_only` and `mcp_no_execute`, so `ganymede mcp`
@@ -70,10 +66,6 @@ themselves are unchanged: their paths start at the root.
    on a notebook that server has open ends with the same line. The
    agent passes it on, so the person can turn MCP on, or use the app's
    `ganymede` command, and restart the session.
-
-   > [!NOTE]
-   > **Unreleased.** Available only from a build of `main` (HEAD), not in
-   > the latest release.
 
 Start a shared server with:
 
@@ -404,10 +396,6 @@ each runs its own server, whichever opens the notebook first owns it, and
 the other's copy is read-only, taking in the owner's saves. So when the
 agent opened it first, the app shows the agent's saves; see [two servers
 on one notebook](rooms.md#two-servers-on-one-notebook).
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 ## Kernel for a new notebook
 
