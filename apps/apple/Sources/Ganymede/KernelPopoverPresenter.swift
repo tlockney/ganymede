@@ -32,6 +32,7 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
     private final class ActivePresentation {
         var monitor: Any?
         var closeObserver: NSObjectProtocol?
+        var frameObservers: [NSObjectProtocol] = []
         var popover: NSPopover?
         var onDeinit: (() -> Void)?
 
@@ -44,6 +45,8 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
                 NotificationCenter.default.removeObserver(closeObserver)
                 self.closeObserver = nil
             }
+            frameObservers.forEach { NotificationCenter.default.removeObserver($0) }
+            frameObservers = []
             let current = popover
             popover = nil
             if closingPopover, let current {
@@ -65,6 +68,7 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
                 if let closeObserver {
                     NotificationCenter.default.removeObserver(closeObserver)
                 }
+                frameObservers.forEach { NotificationCenter.default.removeObserver($0) }
             }
             onDeinit?()
         }
@@ -80,6 +84,7 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
     var activePopover: NSPopover? { activePresentation?.popover }
     var hasActiveMonitor: Bool { activePresentation?.monitor != nil }
     var hasCloseObserver: Bool { activePresentation?.closeObserver != nil }
+    var hasFrameObservers: Bool { activePresentation?.frameObservers.isEmpty == false }
 
     /// Optional test hook invoked when an active presentation tears down on `deinit`.
     var onActivePresentationDeinit: (() -> Void)?
@@ -202,10 +207,16 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
         activePresentation = presentation
 
         switch target {
-        case .view(let anchor, _, let hitTarget):
+        case .view(let anchor, let parent, let hitTarget):
             activeHitTarget = hitTarget
-            let edge: NSRectEdge = anchor.isFlipped ? .maxY : .minY
-            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
+            let positioning = Self.positioning(for: anchor, in: parent)
+            let edge: NSRectEdge = positioning.view.isFlipped ? .maxY : .minY
+            popover.show(relativeTo: positioning.rect, of: positioning.view, preferredEdge: edge)
+            if positioning.view !== anchor {
+                presentation.frameObservers = followFrameChanges(
+                    of: anchor, in: parent, popover: popover
+                )
+            }
         case .toolbarItem(let item, _):
             activeHitTarget = item.view
             popover.show(relativeTo: item)
@@ -231,6 +242,49 @@ final class KernelPopoverPresenter: NSObject, NSPopoverDelegate {
             }
         }
         return true
+    }
+
+    /// The view and rect to show the popover against for a toolbar anchor: the
+    /// window's frame view, at the anchor's rect. On macOS 26 a toolbar item's
+    /// view isn't in the app's accessibility tree, and a popover shown against
+    /// it was left out too, so XCUITest and VoiceOver couldn't reach it (#1229).
+    /// The frame view is in the tree, and the popover still points at the pill.
+    /// Falls back to the anchor itself when the window has no frame view.
+    static func positioning(for anchor: NSView, in parent: NSWindow) -> (view: NSView, rect: NSRect) {
+        guard let frameView = parent.contentView?.superview, anchor.isDescendant(of: frameView) else {
+            return (anchor, anchor.bounds)
+        }
+        return (frameView, frameView.convert(anchor.bounds, from: anchor))
+    }
+
+    /// The rect is fixed in the frame view's coordinates, so when the pill
+    /// moves or resizes while the popover is open (its text follows the
+    /// kernel's status), move the popover's rect with it, as AppKit did when
+    /// the pill was the positioning view.
+    private func followFrameChanges(
+        of anchor: NSView,
+        in parent: NSWindow,
+        popover: NSPopover
+    ) -> [NSObjectProtocol] {
+        let views = [anchor, anchor.superview].compactMap { $0 }
+        return views.map { view in
+            view.postsFrameChangedNotifications = true
+            return NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: view,
+                queue: .main
+            ) { [weak anchor, weak parent, weak popover] _ in
+                MainActor.assumeIsolated {
+                    guard let anchor, let parent, let popover, popover.isShown else { return }
+                    let positioning = Self.positioning(for: anchor, in: parent)
+                    // Shown against the frame view, so only a frame-view rect fits.
+                    guard positioning.view !== anchor else { return }
+                    if popover.positioningRect != positioning.rect {
+                        popover.positioningRect = positioning.rect
+                    }
+                }
+            }
+        }
     }
 
     /// Processes local mouse-down and Escape key events while the popover is

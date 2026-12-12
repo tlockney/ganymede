@@ -612,6 +612,57 @@ final class KernelPopoverPresenterTests: XCTestCase {
         XCTAssertTrue(presenter.toggle(animates: false) { _ in Text("Kernel").padding() })
         XCTAssertTrue(presenter.isShown)
     }
+
+    func testPositionsAgainstTheWindowFrameViewAtTheAnchorsRect() throws {
+        // #1229: on macOS 26 a popover shown against a toolbar item's view is
+        // left out of the accessibility tree, so it's shown against the frame
+        // view (which is in the tree) at the same rect.
+        let window = makeWindow()
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let anchor = NSView(frame: NSRect(x: 40, y: 300, width: 184, height: 16))
+        content.addSubview(anchor)
+        window.contentView = content
+        let frameView = try XCTUnwrap(content.superview)
+
+        let positioning = KernelPopoverPresenter.positioning(for: anchor, in: window)
+        XCTAssertTrue(positioning.view === frameView)
+        XCTAssertEqual(positioning.rect, frameView.convert(anchor.bounds, from: anchor))
+        XCTAssertEqual(positioning.rect.size, anchor.bounds.size)
+
+        // An anchor outside the window's frame view keeps itself.
+        let stray = NSView(frame: NSRect(x: 0, y: 0, width: 50, height: 10))
+        let strayPositioning = KernelPopoverPresenter.positioning(for: stray, in: window)
+        XCTAssertTrue(strayPositioning.view === stray)
+        XCTAssertEqual(strayPositioning.rect, stray.bounds)
+    }
+
+    func testPopoverRectFollowsThePillWhenItMovesOrResizesWhileOpen() throws {
+        let window = makeWindow()
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let anchor = NSView(frame: NSRect(x: 40, y: 300, width: 184, height: 16))
+        content.addSubview(anchor)
+        window.contentView = content
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        let frameView = try XCTUnwrap(content.superview)
+
+        let presenter = KernelPopoverPresenter()
+        defer { presenter.close() }
+        presenter.registerAnchor(anchor)
+        XCTAssertTrue(presenter.show(animates: false) { _ in Text("Kernel").padding() })
+        XCTAssertTrue(presenter.hasFrameObservers)
+        let popover = try XCTUnwrap(presenter.activePopover)
+        XCTAssertEqual(popover.positioningRect, frameView.convert(anchor.bounds, from: anchor))
+
+        // The pill's text follows the kernel's status, so it can resize and
+        // move while the popover is open.
+        anchor.frame = NSRect(x: 60, y: 300, width: 240, height: 16)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(popover.positioningRect, frameView.convert(anchor.bounds, from: anchor))
+
+        presenter.close()
+        XCTAssertFalse(presenter.hasFrameObservers)
+    }
 }
 
 @MainActor
