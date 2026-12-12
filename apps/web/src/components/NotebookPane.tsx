@@ -2717,11 +2717,26 @@ export function NotebookPane({
       },
       insert: (type, source) => {
         if (journal || away()) return false;
+        if (source !== undefined) {
+          // The source goes in with the cell, where NotebookActions.insertBelow
+          // inserts an empty one: one undo step, and no step in the cell's own
+          // history that would leave it empty (#1211).
+          const index = notebook.activeCell ? notebook.activeCellIndex + 1 : 0;
+          model.sharedModel.insertCell(index, {
+            cell_type: type,
+            source,
+            metadata: type === 'code' ? { trusted: true } : {},
+          });
+          notebook.activeCellIndex = index;
+          notebook.deselectAll();
+          notebook.mode = 'command';
+          // As insertBelow's handleState: bring the new cell into view.
+          void notebook.scrollToItem(index, 'auto', 0).catch(() => {});
+          return true;
+        }
         NotebookActions.insertBelow(notebook);
-        const cell = notebook.widgets[notebook.activeCellIndex ?? -1];
-        if (source !== undefined && cell) cell.model.sharedModel.setSource(source);
         if (type !== 'code') NotebookActions.changeCellType(notebook, type);
-        notebook.mode = source === undefined ? 'edit' : 'command';
+        notebook.mode = 'edit';
         return true;
       },
       interrupt: report('interrupt the kernel', async () => {

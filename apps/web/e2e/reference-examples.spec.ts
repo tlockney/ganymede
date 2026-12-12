@@ -3,6 +3,19 @@
 // line of code, and showing them on hover or focus moves nothing.
 import { expect, type Page, test } from '@playwright/test';
 
+/**
+ * Gives the page the app's `referenceExample` handler, as the iPad and Mac
+ * apps' web views do, so its examples get an Insert button. It stays disabled
+ * until the app says a notebook can take it, which nothing here does (#1211).
+ */
+async function withAppHandler(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    (window as unknown as { webkit: unknown }).webkit = {
+      messageHandlers: { referenceExample: { postMessage() {} } },
+    };
+  });
+}
+
 async function openReference(page: Page): Promise<void> {
   await page.goto('/reference.html?page=jupyter');
   await expect(page.locator('.ref-example').first()).toBeVisible();
@@ -25,6 +38,7 @@ function actionsAboveCode(page: Page): Promise<{ total: number; above: number }>
 test('pointer: actions show on hover and focus, above the code, moving nothing (#1186)', async ({
   page,
 }) => {
+  await withAppHandler(page);
   await openReference(page);
   const { total, above } = await actionsAboveCode(page);
   expect(total).toBeGreaterThan(0);
@@ -44,6 +58,16 @@ test('pointer: actions show on hover and focus, above the code, moving nothing (
   await expect(actions).toHaveCSS('opacity', '0');
   await example.getByRole('button', { name: 'Copy' }).focus();
   await expect(actions).toHaveCSS('opacity', '1');
+
+  // Insert is disabled (no notebook), and a pointer keeps its tooltip: the
+  // line that says why is there but not shown (#1211).
+  const insert = example.getByRole('button', { name: 'Insert into notebook' });
+  await expect(insert).toBeDisabled();
+  await expect(insert).toHaveAttribute('title', 'Open a TypeScript notebook to insert');
+  const hint = example.locator('.ref-example-hint');
+  await expect(hint).toHaveCount(1);
+  await expect(hint).toHaveText('Open a TypeScript notebook to insert');
+  await expect(hint).toBeHidden();
 });
 
 test.describe('touch', () => {
@@ -55,5 +79,16 @@ test.describe('touch', () => {
     expect(total).toBeGreaterThan(0);
     expect(above).toBe(total);
     await expect(page.locator('.ref-example-actions').first()).toHaveCSS('opacity', '1');
+  });
+
+  test('a disabled Insert says why in a visible line (#1211)', async ({ page }) => {
+    await withAppHandler(page);
+    await openReference(page);
+    const example = page.locator('.ref-example').first();
+    await expect(example.getByRole('button', { name: 'Insert into notebook' })).toBeDisabled();
+    const hint = example.locator('.ref-example-hint');
+    await expect(hint).toHaveCount(1);
+    await expect(hint).toHaveText('Open a TypeScript notebook to insert');
+    await expect(hint).toBeVisible();
   });
 });

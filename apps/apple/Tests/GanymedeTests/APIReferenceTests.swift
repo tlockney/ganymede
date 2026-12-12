@@ -1084,6 +1084,21 @@ final class APIReferenceTests: XCTestCase {
         lonely.onInsert("x = 1", "python")
         XCTAssertFalse(lonely.insertEnabled)
         XCTAssertEqual(lonelyInserts, 0)
+        // ...and the page is told so, rather than asked to open a notebook.
+        XCTAssertTrue(lonely.insertUnavailable)
+        XCTAssertFalse(coordinator.insertUnavailable)
+        XCTAssertEqual(
+            APIReferenceWebCoordinator.insertEnabledCall(enabled: false, unavailable: true),
+            "window.__ganymedeReference?.setInsertEnabled(false, \"Insert isn't available here yet\")"
+        )
+        XCTAssertEqual(
+            APIReferenceWebCoordinator.insertEnabledCall(enabled: false, unavailable: false),
+            "window.__ganymedeReference?.setInsertEnabled(false)"
+        )
+        XCTAssertEqual(
+            APIReferenceWebCoordinator.insertEnabledCall(enabled: true, unavailable: false),
+            "window.__ganymedeReference?.setInsertEnabled(true)"
+        )
     }
 
     // MARK: - Reference example wiring (#1186)
@@ -1165,6 +1180,53 @@ final class APIReferenceTests: XCTestCase {
             "JSON.stringify(window.__testBridge.calls)"
         ) as? String
         XCTAssertEqual(secondBridge, "[true]", "a new bridge must receive the current Insert state")
+    }
+
+    /// With no notebook to insert into (`insertTarget: nil`) the page must
+    /// get the reason along with `false`, from both native hops: the
+    /// coordinator's push (`pushInsertEnabled` building the call with the
+    /// reason) and the `WKUserScript` stub that holds the value until the page
+    /// assigns its bridge and hands it to each new bridge (#1211). The test
+    /// bridge records `[value, reason]`, so a boolean-only push, or a stub that
+    /// drops `pending.reason`, records `[false, null]` and fails the asserts.
+    @MainActor
+    func testInsertUnavailableReasonReachesTheBridgeThroughThePushAndTheStub() async throws {
+        let reason = APIReferenceWebCoordinator.insertUnavailableReason
+        XCTAssertEqual(reason, "Insert isn't available here yet")
+        let coordinator = APIReferenceWebCoordinator(root: root)
+        coordinator.configure(insertEnabled: false, insertTarget: nil, onInserted: nil)
+        XCTAssertTrue(coordinator.insertUnavailable)
+        // `loadStubPage` waits for `didFinish` to push before returning; no
+        // bridge exists yet, so the stub holds the value and the reason.
+        let webView = try await loadStubPage(coordinator)
+
+        let makeBridge =
+            "window.__testBridge = { calls: [], setInsertEnabled(v, reason) {"
+            + " this.calls.push([v, reason === undefined ? null : reason]) } };"
+            + " window.__ganymedeReference = window.__testBridge; 'assigned'"
+
+        // The stub hands the first bridge the value and the reason it recorded.
+        _ = try await webView.evaluateJavaScript(makeBridge)
+        let expected = "[[false,\"\(reason)\"]]"
+        let first = try await calls(in: webView)
+        XCTAssertEqual(first, expected, "the stub must pass pending.reason to the first bridge")
+
+        // A push with the bridge in place is forwarded live, reason included.
+        coordinator.webView(webView, didFinish: nil)
+        let live = "[[false,\"\(reason)\"],[false,\"\(reason)\"]]"
+        try await waitForCalls(live, in: webView)
+
+        // A replaced bridge (another reference page) gets the reason too.
+        _ = try await webView.evaluateJavaScript(makeBridge)
+        let second = try await calls(in: webView)
+        XCTAssertEqual(second, expected, "a new bridge must receive the reason with the value")
+
+        // Enabled again, the push carries no reason and the stub forgets it.
+        coordinator.insertEnabled = true
+        try await waitForCalls("[[false,\"\(reason)\"],[true,null]]", in: webView)
+        _ = try await webView.evaluateJavaScript(makeBridge)
+        let third = try await calls(in: webView)
+        XCTAssertEqual(third, "[[true,null]]", "the reason must not outlive the disabled state")
     }
 
     /// `insertEnabled` changes push to the page, `didFinish` pushes again, and
@@ -1336,6 +1398,22 @@ final class APIReferenceTests: XCTestCase {
     @MainActor
     private func pushes(in webView: WKWebView) async throws -> String {
         try await webView.evaluateJavaScript("JSON.stringify(window.__testBridge.pushes)") as? String ?? "missing"
+    }
+
+    @MainActor
+    private func calls(in webView: WKWebView) async throws -> String {
+        try await webView.evaluateJavaScript("JSON.stringify(window.__testBridge.calls)") as? String ?? "missing"
+    }
+
+    @MainActor
+    private func waitForCalls(_ expected: String, in webView: WKWebView) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if try await calls(in: webView) == expected { break }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        let actual = try await calls(in: webView)
+        XCTAssertEqual(actual, expected)
     }
 
     @MainActor

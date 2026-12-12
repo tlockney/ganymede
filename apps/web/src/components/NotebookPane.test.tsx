@@ -5858,6 +5858,39 @@ describe('NotebookPane insert-snippet (#1186)', () => {
     expect(fakes.execute).not.toHaveBeenCalled();
   });
 
+  it('undoes an inserted snippet in one step (#1211)', async () => {
+    const view = setup();
+    await waitFor(() => expect(view.latest()?.path).toBe('moons/Io.ipynb'));
+    const notebook = fakes.notebooks[0] as unknown as {
+      activeCellIndex: number;
+      activeCell?: unknown;
+      notebookConfig?: { defaultCell: string };
+      scrollToItem: ReturnType<typeof vi.fn>;
+    };
+    notebook.activeCellIndex = 0;
+    notebook.notebookConfig = { defaultCell: 'code' };
+    Object.defineProperty(notebook, 'activeCell', {
+      configurable: true,
+      get: () => (notebook as unknown as { widgets: unknown[] }).widgets[notebook.activeCellIndex],
+    });
+    const model = modelOf();
+    const before = model.cells.length;
+    model.sharedModel.clearUndoHistory();
+
+    expect(view.latest()!.insert('code', 'jupyter.display(1)')).toBe(true);
+    expect(model.cells.length).toBe(before + 1);
+    // The new cell is the active one and scrolled into view, as insertBelow.
+    expect(notebook.activeCellIndex).toBe(1);
+    expect(notebook.scrollToItem).toHaveBeenCalledWith(1, 'auto', 0);
+
+    // The snippet arrives with the cell, so the cell's own history (⌘Z
+    // while editing it) has no step that would leave it empty.
+    expect(model.cells.get(1)!.sharedModel.canUndo()).toBe(false);
+    // And the notebook's one step removes the cell, snippet and all.
+    model.sharedModel.undo();
+    expect(model.cells.length).toBe(before);
+  });
+
   it('refuses a snippet while the journal shows', async () => {
     const content = structuredClone(NOTEBOOK);
     content.cells[0]!.metadata = {

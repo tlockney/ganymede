@@ -360,6 +360,17 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             pushInsertEnabled()
         }
     }
+    /// True when this view has no notebook to insert into at all (the iPhone,
+    /// the Mac reference window, a second iPad scene's sheet), so the page
+    /// says Insert isn't available here rather than asking for a notebook.
+    var insertUnavailable = false {
+        didSet {
+            guard insertUnavailable != oldValue else { return }
+            pushInsertEnabled()
+        }
+    }
+    /// What the page shows while Insert is disabled for `insertUnavailable`.
+    static let insertUnavailableReason = "Insert isn't available here yet"
     /// Copy: the code goes to the pasteboard as plain text, for every
     /// presentation of the reference (#1186). Tests replace it.
     var onCopy: (String) -> Void = { APIReferencePasteboard.write($0) }
@@ -445,13 +456,14 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         source: """
         (() => {
           const key = '__ganymedeReference';
-          const pending = { value: null };
+          const pending = { value: null, reason: undefined };
           let bridge = null;
           const stub = {
-            setInsertEnabled(enabled) {
+            setInsertEnabled(enabled, reason) {
               pending.value = !!enabled;
+              pending.reason = typeof reason === 'string' ? reason : undefined;
               if (bridge && typeof bridge.setInsertEnabled === 'function') {
-                bridge.setInsertEnabled(pending.value);
+                bridge.setInsertEnabled(pending.value, pending.reason);
               }
             },
           };
@@ -461,7 +473,7 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             set(value) {
               bridge = value;
               if (pending.value !== null && typeof value?.setInsertEnabled === 'function') {
-                value.setInsertEnabled(pending.value);
+                value.setInsertEnabled(pending.value, pending.reason);
               }
             },
           });
@@ -549,6 +561,7 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         onInserted: (() -> Void)?
     ) {
         self.insertEnabled = insertEnabled
+        self.insertUnavailable = insertTarget == nil
         guard let insertTarget else {
             onInsert = { _, _ in }
             return
@@ -577,10 +590,21 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         pushInsertEnabled()
     }
 
+    /// The script that tells the page whether Insert works. With no notebook
+    /// to insert into it carries the reason, as a JSON string literal.
+    static func insertEnabledCall(enabled: Bool, unavailable: Bool) -> String {
+        let call = "window.__ganymedeReference?.setInsertEnabled"
+        guard !enabled, unavailable,
+              let data = try? JSONEncoder().encode(insertUnavailableReason),
+              let reason = String(data: data, encoding: .utf8)
+        else { return "\(call)(\(enabled ? "true" : "false"))" }
+        return "\(call)(false, \(reason))"
+    }
+
     /// Tells the page whether its examples can insert (#1186).
     private func pushInsertEnabled() {
         webView?.evaluateJavaScript(
-            "window.__ganymedeReference?.setInsertEnabled(\(insertEnabled ? "true" : "false"))",
+            Self.insertEnabledCall(enabled: insertEnabled, unavailable: insertUnavailable),
             completionHandler: nil
         )
     }

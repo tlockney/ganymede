@@ -530,6 +530,20 @@ body.reference-body {
   cursor: default;
 }
 
+/* Why Insert is disabled. A pointer gets it as the button's tooltip; touch
+ * has none, so the line shows there (#1211). */
+.ref-example-hint {
+  align-self: center;
+  font: 11px/1.3 var(--font-ui);
+  color: var(--text-2);
+}
+
+@media (hover: hover) {
+  .ref-example-hint {
+    display: none;
+  }
+}
+
 /* Tables */
 
 .ref-table-wrap {
