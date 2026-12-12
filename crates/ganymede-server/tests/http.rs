@@ -4319,6 +4319,20 @@ async fn terminals_rest_and_websocket() {
         }
         out
     }
+    // Wait for the shell's prompt before resizing: macOS /bin/sh reads and
+    // writes back the window size (TIOCGWINSZ, then TIOCSWINSZ) while it sets
+    // up the tty for its first prompt, so a resize sent before then can be put
+    // back to 24x80 and every `stty size` below sees the old size (#861, #368).
+    // The prompt comes from parameter expansion, so the echoed input can't
+    // match it.
+    ws.send(TMsg::Text(
+        json!(["stdin", "M=p; PS1=\"${M}-2> \"\n"])
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    read_until(&mut ws, "p-2> ").await;
     ws.send(TMsg::Text(
         json!(["set_size", 33, 101, 600, 800]).to_string().into(),
     ))
