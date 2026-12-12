@@ -14,7 +14,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { statusLine, useThisBrowser, waitForIdle, waitForReady } from './helpers';
+import {
+  statusLine,
+  useThisBrowser,
+  waitForIdle,
+  waitForReady,
+  waitForServiceWorker,
+  watchServiceWorker,
+} from './helpers';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = resolve(HERE, '..', 'dist');
@@ -120,10 +127,12 @@ test.describe('cross-origin isolated Pyodide interrupt', () => {
       return route.abort();
     });
 
+    await watchServiceWorker(page);
     await openPyodideNotebook(page, '/');
 
     // Confirm COOP/COEP isolation holds on first load and once Workbox's
     // service worker claims the page (serving cached index.html on reload).
+    await waitForServiceWorker(page);
     const isolation = await page.evaluate(async () => {
       await navigator.serviceWorker.ready;
       if (!navigator.serviceWorker.controller) {

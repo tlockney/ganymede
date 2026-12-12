@@ -1,6 +1,13 @@
 // TypeScript language features (#676) and in-app kernel offline persistence (#668) on WebKit.
 import { expect, test } from '@playwright/test';
-import { outputs, removeFromServer, waitForIdle, waitForReady } from './helpers';
+import {
+  outputs,
+  removeFromServer,
+  waitForIdle,
+  waitForReady,
+  waitForServiceWorker,
+  watchServiceWorker,
+} from './helpers';
 import { openNewBrowserNotebook, openNewServerNotebook, runPaletteCommand } from './webkit-helpers';
 
 test.use({ serviceWorkers: 'allow' });
@@ -84,6 +91,7 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
   page,
   context,
 }) => {
+  await watchServiceWorker(page);
   await openNewBrowserNotebook(page);
 
   // A worker keeps the controller its page had when it started. On a fresh
@@ -91,16 +99,7 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
   // worker started then fetches TypeScript past it, so `kernel-typescript`
   // never fills and the cache poll below times out. Wait for the controller
   // before the first typed cell starts the language worker.
-  await page.evaluate(async () => {
-    await navigator.serviceWorker.ready;
-    if (!navigator.serviceWorker.controller) {
-      await new Promise<void>(resolve =>
-        navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), {
-          once: true,
-        }),
-      );
-    }
-  });
+  await waitForServiceWorker(page);
 
   // Start the in-app worker by running a typed binding first, matching real notebook editing.
   const cell0 = page.locator('.jp-Cell .cm-content').first();

@@ -4,7 +4,7 @@
 // open TypeScript notebook and shows it again. Uses the in-browser kernel,
 // so it needs no server, only the build (with `reference-index.json`).
 import { expect, test } from '@playwright/test';
-import { useThisBrowser, waitForReady } from './helpers';
+import { useThisBrowser, waitForReady, waitForServiceWorker, watchServiceWorker } from './helpers';
 
 test('open the reference from the sidebar, filter, open an entry, and Insert into a TypeScript notebook (#1178)', async ({
   page,
@@ -138,7 +138,9 @@ test.describe('offline', () => {
     page,
     context,
   }) => {
+    await watchServiceWorker(page);
     await page.goto('/');
+    await waitForServiceWorker(page, { controlled: false });
     const precached = await page.evaluate(async () => {
       await navigator.serviceWorker.ready;
       const urls: string[] = [];
