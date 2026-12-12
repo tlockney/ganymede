@@ -4,34 +4,24 @@ import XCTest
 final class NavigatorTabTests: XCTestCase {
     private let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
 
-    func testBothMacAndIPadHaveFindInPlaceOfSearchAndOutline() {
-        // Both list the API reference last (#1160).
+    func testTheTabsHaveFindInPlaceOfSearchAndOutline() {
+        // The API reference comes last (#1160); a machine has no Recents.
         XCTAssertEqual(
-            NavigatorTab.tabs(for: .thisDevice, on: .mac),
+            NavigatorTab.tabs(for: .thisDevice),
             [.files, .find, .running, .recents, .journals, .reference])
         XCTAssertEqual(
-            NavigatorTab.tabs(for: .machine(id), on: .mac),
+            NavigatorTab.tabs(for: .machine(id)),
             [.files, .find, .running, .journals, .reference])
-        for platform in [NavigatorTab.SidebarPlatform.mac, .iPad] {
-            let tabs = NavigatorTab.tabs(for: .thisDevice, on: platform)
-            XCTAssertFalse(tabs.contains(.search), "\(platform)")
-            XCTAssertFalse(tabs.contains(.outline), "\(platform)")
-        }
-        XCTAssertEqual(
-            NavigatorTab.tabs(for: .thisDevice, on: .iPad),
-            [.files, .find, .running, .recents, .journals, .reference])
-        XCTAssertEqual(
-            NavigatorTab.tabs(for: .machine(id), on: .iPad),
-            [.files, .find, .running, .journals, .reference])
+        let tabs = NavigatorTab.tabs(for: .thisDevice)
+        XCTAssertFalse(tabs.contains(.search))
+        XCTAssertFalse(tabs.contains(.outline))
     }
 
-    /// The Reference tab comes last on both (#1160), with its own name, symbol
+    /// The Reference tab comes last (#1160), with its own name, symbol
     /// and key; the iPhone's untabbed list leaves it out.
-    func testTheReferenceTabComesLastOnMacAndIPad() {
-        XCTAssertEqual(NavigatorTab.tabs(for: .thisDevice, on: .mac).last, .reference)
-        XCTAssertEqual(NavigatorTab.tabs(for: .machine(id), on: .mac).last, .reference)
-        XCTAssertEqual(NavigatorTab.tabs(for: .thisDevice, on: .iPad).last, .reference)
-        XCTAssertEqual(NavigatorTab.tabs(for: .machine(id), on: .iPad).last, .reference)
+    func testTheReferenceTabComesLast() {
+        XCTAssertEqual(NavigatorTab.tabs(for: .thisDevice).last, .reference)
+        XCTAssertEqual(NavigatorTab.tabs(for: .machine(id)).last, .reference)
 
         XCTAssertEqual(NavigatorTab.reference.title, "Reference")
         XCTAssertEqual(NavigatorTab.reference.symbol, "books.vertical")
@@ -41,22 +31,18 @@ final class NavigatorTabTests: XCTestCase {
     }
 
     func testAMachineHasNoRecents() {
-        for platform in [NavigatorTab.SidebarPlatform.mac, .iPad] {
-            XCTAssertFalse(NavigatorTab.tabs(for: .machine(id), on: platform).contains(.recents), "\(platform)")
-        }
+        XCTAssertFalse(NavigatorTab.tabs(for: .machine(id)).contains(.recents))
     }
 
-    func testAStoredSearchOrOutlineShowsAsFindOnMacAndIPad() {
-        for platform in [NavigatorTab.SidebarPlatform.mac, .iPad] {
-            let tabs = NavigatorTab.tabs(for: .thisDevice, on: platform)
-            XCTAssertEqual(NavigatorTab.shown(.search, in: tabs), .find, "\(platform)")
-            XCTAssertEqual(NavigatorTab.shown(.outline, in: tabs), .find, "\(platform)")
-            XCTAssertEqual(NavigatorTab.shown(.files, in: tabs), .files, "\(platform)")
-            // A machine's window has no Recents: the stored tab falls back to Files.
-            XCTAssertEqual(
-                NavigatorTab.shown(.recents, in: NavigatorTab.tabs(for: .machine(id), on: platform)),
-                .files, "\(platform)")
-        }
+    func testAStoredSearchOrOutlineShowsAsFind() {
+        let tabs = NavigatorTab.tabs(for: .thisDevice)
+        XCTAssertEqual(NavigatorTab.shown(.search, in: tabs), .find)
+        XCTAssertEqual(NavigatorTab.shown(.outline, in: tabs), .find)
+        XCTAssertEqual(NavigatorTab.shown(.files, in: tabs), .files)
+        // A machine's window has no Recents: the stored tab falls back to Files.
+        XCTAssertEqual(
+            NavigatorTab.shown(.recents, in: NavigatorTab.tabs(for: .machine(id))),
+            .files)
     }
 
     /// The Find tab's sections (#879).

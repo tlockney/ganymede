@@ -85,7 +85,8 @@ struct IPadTabHost: View {
                 token: tab.requestToken,
                 insertTarget: tabStore.referenceExampleInsertion.insertTarget,
                 onInserted: tabStore.referenceExampleInsertion.onInserted,
-                onLocationChange: { tab.recordLocation(page: $0, anchor: $1) }
+                onLocationChange: { tab.recordLocation(page: $0, anchor: $1) },
+                locationValue: tab.locationDescription
             )
         }
     }

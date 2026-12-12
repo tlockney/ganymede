@@ -779,6 +779,62 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertEqual(store.selectedSession?.id, editor)
     }
 
+    /// Picking This iPad from the reference pane's place menu (#1187) never
+    /// lands on the reference tab: it selects this device's most recent page
+    /// tab.
+    func testOpenPlaceThisDeviceFromTheReferenceTabSelectsTheLocalPageTab() {
+        let store = makeStore()
+        let page = store.selectedID
+        let reference = store.openReference(page: "api/index", anchor: nil)
+        XCTAssertEqual(store.selectedSession?.id, reference)
+
+        XCTAssertEqual(store.openPlace(.thisDevice), page)
+        XCTAssertEqual(store.selectedSession?.id, page)
+        XCTAssertNil(store.selectedSession?.referenceTab)
+    }
+
+    /// With no local page tab it opens a new blank one.
+    func testOpenPlaceThisDeviceFromTheReferenceTabOpensABlankTabWithoutAPageTab() {
+        let store = makeStore()
+        let blank = store.selectedID
+        let reference = store.openReference(page: "api/index", anchor: nil)
+        let machineTab = store.openPlace(.machine("studio"), machineName: "Studio Mac")
+        store.closeTab(blank)
+        store.select(reference)
+        XCTAssertEqual(store.selectedSession?.id, reference)
+        XCTAssertFalse(store.allPageTabs.contains { $0.place.isThisDevice })
+
+        let opened = store.openPlace(.thisDevice)
+        XCTAssertNotEqual(opened, reference)
+        XCTAssertNotEqual(opened, machineTab)
+        XCTAssertEqual(store.selectedSession?.id, opened)
+        XCTAssertNotNil(store.selectedSession?.pageTab)
+        XCTAssertTrue(store.selectedSession?.place.isThisDevice == true)
+    }
+
+    /// The toolbar's notebook controls (#1187): off on the reference tab only.
+    func testNotebookControlsShowExceptOnTheReferenceTab() {
+        let store = makeStore()
+        XCTAssertTrue(IPadTabStore.showsNotebookControls(selected: store.selectedSession))
+        let editor = store.openEditor(request: EditorRequest(path: "Ganymede/notes.md", place: .thisDevice))
+        XCTAssertEqual(store.selectedSession?.id, editor)
+        XCTAssertTrue(IPadTabStore.showsNotebookControls(selected: store.selectedSession))
+        _ = store.openReference(page: "api/index", anchor: nil)
+        XCTAssertFalse(IPadTabStore.showsNotebookControls(selected: store.selectedSession))
+        XCTAssertTrue(IPadTabStore.showsNotebookControls(selected: nil))
+    }
+
+    /// The value the reference view exposes to UI tests (#1187): the tab's
+    /// page and heading, following a retarget and a browse.
+    func testTheReferenceTabDescribesItsLocation() {
+        let tab = IPadReferenceTabState()
+        XCTAssertEqual(tab.locationDescription, "#")
+        tab.retarget(page: "jupyter", anchor: "jupyter-md")
+        XCTAssertEqual(tab.locationDescription, "jupyter#jupyter-md")
+        tab.recordLocation(page: "cells", anchor: nil)
+        XCTAssertEqual(tab.locationDescription, "cells#")
+    }
+
     func testReusingTheReferenceTabKeepsTheScenesPlace() {
         let store = makeStore()
         let local = store.selectedID

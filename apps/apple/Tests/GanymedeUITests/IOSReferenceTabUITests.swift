@@ -21,6 +21,17 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         waitForTextInWebView("Intro prose", timeout: 25)
         waitFor(element("ipad-tab-strip"), timeout: 15)
 
+        // The notebook tab's chrome, the baseline for what the reference tab
+        // leaves out (#1187). The iPad is landscape, so the Run pill and the
+        // Share button stand alone in the toolbar (`IPadLayout`), and a
+        // notebook has the inspector toggle and Rename… in the ⋯ menu. The
+        // sidebar's New menu is on the Files list.
+        waitFor(element("run-button"), timeout: 15)
+        waitFor(element("share-menu"), timeout: 15)
+        waitFor(element("inspector-toggle"), timeout: 15)
+        waitFor(element("sidebar-new-menu"), timeout: 15)
+        XCTAssertTrue(moreMenuShowsRename(), "a notebook's ⋯ menu has Rename…")
+
         // The capsule carries the Reference tab on the iPad now, last (#1160).
         waitFor(element("sidebar-tab-reference"), timeout: 15).tap()
 
@@ -28,6 +39,9 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         // bundled index, page by page.
         waitFor(element("reference-filter"), timeout: 15)
         waitFor(element("reference-pages"), timeout: 15)
+        // No New menu while the sidebar shows Reference: it lists no files
+        // to create in (#1187).
+        XCTAssertFalse(element("sidebar-new-menu").exists, "no New menu on the Reference pane")
 
         // A sidebar shortcut still reaches the sidebar while the reference
         // pane stands in for its list (#1160): ⌘4 switches it to Find at
@@ -52,6 +66,23 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         waitFor(element("api-reference-view"), timeout: 25)
         add(screenshot("ipad-reference-page.png"))
         XCTAssertEqual(element("notebook-title").label, "API Reference", "the reference is the main view's")
+
+        // The tab has no notebook, so the toolbar leaves out the notebook's
+        // controls (#1187); the notebook tab above had every one of them.
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { !self.element("run-button").exists },
+            "no Run pill on the reference tab")
+        XCTAssertFalse(element("share-menu").exists, "no Share button on the reference tab")
+        XCTAssertFalse(element("inspector-toggle").exists, "no inspector toggle on the reference tab")
+        // The sidebar still shows the index, so it has no New menu.
+        XCTAssertFalse(element("sidebar-new-menu").exists, "no New menu beside the reference page")
+
+        // The page's location is the first entry's heading: the anchor id
+        // `reference-index.json` gives `jupyter.display(obj, options?)`.
+        let view = element("api-reference-view")
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { (view.value as? String)?.contains("jupyter-display") == true },
+            "the reference tab shows jupyter.display's heading, not \(String(describing: view.value))")
         // Each tab nests buttons that repeat its label, so compare the count
         // rather than assert one; a second tab would double it.
         let stripMatches = tabStripButtons(containing: "API Reference").count
@@ -62,8 +93,80 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
             .containing(NSPredicate(format: "label CONTAINS 'jupyter.md'"))
             .firstMatch
         waitFor(other, timeout: 10).tap()
-        XCTAssertTrue(element("reference-pages").exists, "the index stays in the sidebar")
+
+        // The retarget took effect (#1187): the tab's location, which the
+        // reference view exposes as its value, moved from the first entry's
+        // heading to the second's. Both entries are on the `jupyter` page,
+        // so only the anchor tells them apart (`jupyter-md` is
+        // `jupyter.md`'s id in `reference-index.json`). The tab count is read
+        // once it has, so a second tab opened late would show.
+        XCTAssertTrue(
+            waitUntil(timeout: 25) { (view.value as? String)?.contains("jupyter-md") == true },
+            "the reference tab retargeted to jupyter.md, not \(String(describing: view.value))")
+        XCTAssertFalse(
+            (view.value as? String)?.contains("jupyter-display") == true,
+            "the first entry's heading is no longer the location")
+        let settled = waitUntil(timeout: 10) {
+            self.tabStripButtons(containing: "API Reference").count == stripMatches
+        }
+        XCTAssertTrue(settled, "the tab count settled at one reference tab")
         XCTAssertEqual(tabStripButtons(containing: "API Reference").count, stripMatches, "one reference tab")
+        XCTAssertTrue(element("reference-pages").exists, "the index stays in the sidebar")
+
+        // Last, since the open ⋯ menu covers the page: no Rename… there.
+        XCTAssertFalse(moreMenuShowsRename(), "no Rename… in the reference tab's ⋯ menu")
+    }
+
+    /// Picking This iPad in the place menu from the reference tab leaves it
+    /// for a page tab (#1187). The place menu shows on the Reference pane
+    /// only with a machine, so an unreachable one is seeded: `Places.entries`
+    /// lists a remote with a server whether it answers or not.
+    func testPickingThisIPadFromTheReferenceTabLandsOnANotebook() throws {
+        try XCTSkipUnless(isPad, "iPad-only reference tab test")
+
+        try writeNotebook(
+            relativePath: "guide.ipynb",
+            cells: [markdownCell("# Guide\n\nIntro prose.")]
+        )
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(
+            openPath: "guide.ipynb",
+            remoteURL: "http://127.0.0.1:9",
+            remoteToken: "unreachable",
+            remoteName: "Offline Machine"
+        )
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Intro prose", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 15)
+
+        waitFor(element("sidebar-tab-reference"), timeout: 15).tap()
+        waitFor(element("reference-pages"), timeout: 15)
+        let entry = app.buttons
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
+            .firstMatch
+        waitFor(entry, timeout: 20).tap()
+        waitFor(element("api-reference-view"), timeout: 25)
+        XCTAssertEqual(element("notebook-title").label, "API Reference", "the reference tab is selected")
+
+        // The place menu stands over the Reference pane, since the list's is
+        // gone with the list.
+        let placeMenu = waitFor(element("place-menu"), timeout: 15)
+        placeMenu.tap()
+        let thisIPad = app.buttons
+            .matching(NSPredicate(format: "label CONTAINS 'This iPad' AND identifier != 'place-menu'"))
+            .firstMatch
+        waitFor(thisIPad, timeout: 10).tap()
+
+        // This iPad goes to this device's notebook, never the reference tab.
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { self.element("notebook-title").label != "API Reference" },
+            "picking This iPad left the reference tab")
+        waitForNotebookOpen(timeout: 30)
+        // The notebook's own controls are back. The reference tab's view
+        // stays in the accessibility tree while hidden (#1227), so its
+        // absence can't be asserted.
+        waitFor(element("run-button"), timeout: 15)
     }
 
     /// The iPhone's reference (#1185): the list's API Reference row pushes the
@@ -286,6 +389,24 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
             }
         }
         XCTFail("Settings › Help never showed")
+    }
+
+    /// Opens the toolbar's ⋯ menu, says whether it has Rename…, and closes it
+    /// (#1187). Settings (`more-settings-button`) is in every ⋯ menu, so it says the
+    /// menu opened; a menu that never opened can't pass for one without Rename….
+    private func moreMenuShowsRename() -> Bool {
+        let more = waitFor(element("more-menu"), timeout: 15)
+        more.tap()
+        waitFor(element("more-settings-button"), timeout: 10)
+        let hasRename = app.buttons["Rename…"].firstMatch.exists
+        let dismiss = app.otherElements["PopoverDismissRegion"].firstMatch
+        if dismiss.exists {
+            dismiss.tap()
+        } else {
+            more.tap()
+        }
+        waitForDisappear(element("more-settings-button"), timeout: 10)
+        return hasRename
     }
 
     /// The tab strip's button whose label names `text`.

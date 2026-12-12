@@ -862,6 +862,10 @@ struct APIReferenceView: View {
     /// would build for them is already the one on screen: re-rendering with
     /// it does not reload.
     var onLocationChange: ((String?, String?) -> Void)? = nil
+    /// Where the owner says the view is, exposed as its accessibility value
+    /// so a UI test can tell which page and heading it shows (#1187). Nil
+    /// leaves the value empty.
+    var locationValue: String? = nil
 
     var body: some View {
         // Resolving the target here is what makes Insert follow the window's
@@ -888,6 +892,7 @@ struct APIReferenceView: View {
         }
         .background(ThemeColor(.windowBackground), ignoresSafeAreaEdges: .all)
         .accessibilityIdentifier("api-reference-view")
+        .accessibilityValue(locationValue ?? "")
     }
 }
 

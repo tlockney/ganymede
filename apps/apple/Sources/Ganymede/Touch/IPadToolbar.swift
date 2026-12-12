@@ -31,6 +31,12 @@ struct IPadRedesignedToolbar: ToolbarContent {
     var onCloseTab: (() -> Void)? = nil
     var onOpenSettings: () -> Void
     var onOpenFolder: () -> Void
+    /// False on the reference tab (`IPadTabStore.showsNotebookControls`):
+    /// it has no notebook, so the Run pill, Share, trust and access
+    /// buttons, journal picker, inspector toggle and the More menu's
+    /// notebook items stay off. The title and the More menu's Close Tab
+    /// and workspace actions stay.
+    var showsNotebookControls = true
 
     private var isCompact: Bool { IPadLayout.isNarrowSplitView(width: width) }
     private var isEditorActive: Bool { activeEditor != nil }
@@ -72,7 +78,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
                 moreMenu
             }
         } else {
-            if !isCompact, !page.state.trusted {
+            if showsNotebookControls, !isCompact, !page.state.trusted {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { page.run("trust") } label: {
                         Label("Trust Notebook", systemImage: "checkmark.shield")
@@ -80,7 +86,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
                     .accessibilityIdentifier("trust-button")
                 }
             }
-            if !isCompact, let wanted = page.state.accessWanted, !wanted.isEmpty {
+            if showsNotebookControls, !isCompact, let wanted = page.state.accessWanted, !wanted.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { page.run("notebook-access") } label: {
                         Label("Notebook Access", systemImage: "lock.shield")
@@ -89,13 +95,13 @@ struct IPadRedesignedToolbar: ToolbarContent {
                     .accessibilityIdentifier("access-button")
                 }
             }
-            if page.state.showsJournalPicker {
+            if page.state.showsJournalPicker, showsNotebookControls {
                 ToolbarItem(placement: .topBarTrailing) {
                     JournalViewPicker(page: page)
                         .fixedSize()
                 }
             }
-            if IPadLayout.showsStandaloneRunPill(width: width) {
+            if showsNotebookControls, IPadLayout.showsStandaloneRunPill(width: width) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         if page.state.editsCells { page.run("run") }
@@ -141,11 +147,11 @@ struct IPadRedesignedToolbar: ToolbarContent {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if IPadLayout.showsStandaloneShareButton(width: width) {
+                if showsNotebookControls, IPadLayout.showsStandaloneShareButton(width: width) {
                     shareMenu
                 }
                 moreMenu
-                if page.state.hasNotebook {
+                if showsNotebookControls, page.state.hasNotebook {
                     inspectorToggle
                 }
             }
@@ -234,7 +240,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
     /// remain reachable even with no notebook open.
     private var moreMenu: some View {
         Menu {
-            if !isEditorActive, page.state.hasNotebook {
+            if !isEditorActive, showsNotebookControls, page.state.hasNotebook {
                 editItems
                 Divider()
                 Button { page.run("shutdown-others") } label: {
@@ -252,7 +258,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
             }
             workspaceItems
             Divider()
-            if !isEditorActive, page.state.hasNotebook {
+            if !isEditorActive, showsNotebookControls, page.state.hasNotebook {
                 Button { page.run("show-shortcuts") } label: {
                     Label("Keyboard Shortcuts", systemImage: "keyboard")
                 }

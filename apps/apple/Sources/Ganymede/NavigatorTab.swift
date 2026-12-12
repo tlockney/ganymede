@@ -93,7 +93,7 @@ enum NavigatorTab: String, CaseIterable, Identifiable {
     /// (`Place.indexesLocally`). Journals is for every place. The Reference
     /// index is last on both the Mac and the iPad (#1160); the iPhone's list
     /// isn't tabbed and leaves it out for now.
-    static func tabs(for place: Place, on platform: SidebarPlatform = NavigatorTab.platform) -> [NavigatorTab] {
+    static func tabs(for place: Place) -> [NavigatorTab] {
         let recents: [NavigatorTab] = place.indexesLocally ? [.recents] : []
         return [.files, .find, .running] + recents + [.journals, .reference]
     }

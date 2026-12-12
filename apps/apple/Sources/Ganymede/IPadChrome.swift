@@ -169,6 +169,7 @@ struct IPadSidebar: View {
         } label: {
             Label("New", systemImage: "plus")
         }
+        .accessibilityIdentifier("sidebar-new-menu")
     }
 
     // `body` is split into steps: as one chain it is too much for the type
@@ -237,7 +238,7 @@ struct IPadSidebar: View {
         // pane shows, so every switch to or from Reference would rebuild
         // the watchers and `onChange`s below. The ZStack keeps them.
         ZStack {
-            if tabbed, shownTab == .reference {
+            if showsReferencePane {
                 referencePane
             } else {
                 filesList
@@ -295,7 +296,18 @@ struct IPadSidebar: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) { sidebarHeader }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                // The list's place menu is gone with the list, so it sits
+                // here, under the header, as it does above the other tabs.
+                VStack(spacing: 0) {
+                    sidebarHeader
+                    if showsPlaceMenu, let onPlace {
+                        placeMenu(onPlace)
+                            .padding(.horizontal)
+                            .padding(.vertical, 4)
+                    }
+                }
+            }
     }
 
     /// The brand header and capsule tabs over whichever pane shows (#251,
@@ -323,6 +335,9 @@ struct IPadSidebar: View {
         // reliably while `selection` still drives keyboard navigation (#787, #919).
         List { listContent }
             .accessibilityIdentifier("navigator-sidebar")
+            // Pull to refresh relists files, so only this list has it; the
+            // Reference pane's index isn't files.
+            .refreshable { generation += 1 }
             .listStyle(.sidebar)
             .scrollContentBackground(tabbed ? .hidden : .automatic)
             .background {
@@ -418,10 +433,15 @@ struct IPadSidebar: View {
                 onClearFocus: { findFocus.clear() }
             ))
             .toolbar {
-                ToolbarItem(placement: .primaryAction) { newMenu }
+                // The Reference index lists no files to create in.
+                if !showsReferencePane {
+                    ToolbarItem(placement: .primaryAction) { newMenu }
+                }
             }
-            .refreshable { generation += 1 }
     }
+
+    /// Whether the sidebar shows the Reference index in place of the list.
+    private var showsReferencePane: Bool { tabbed && shownTab == .reference }
 
     private var watched: some View {
         searching
@@ -457,7 +477,7 @@ struct IPadSidebar: View {
     /// The tabs of the place, as the Mac's (#251, #758, #879): Find replaces
     /// separate Search and Outline; Journals for every place, no Recents for a
     /// machine.
-    private var tabs: [NavigatorTab] { NavigatorTab.tabs(for: place, on: .iPad) }
+    private var tabs: [NavigatorTab] { NavigatorTab.tabs(for: place) }
 
     /// The selected tab, or the one that stands for it here (#879): a stored
     /// Search or Outline maps to Find; else Files (e.g. Recents on a machine).
@@ -548,6 +568,20 @@ struct IPadSidebar: View {
         }
     }
 
+    /// The iPad's place menu: the places, the current one marked, each
+    /// answering `onPlace`. The list's section and the Reference pane's
+    /// header both show it.
+    private func placeMenu(_ onPlace: @escaping (Place) -> Void) -> some View {
+        PlaceMenu(entries: model.places, current: place, reachability: .shared, pick: onPlace)
+    }
+
+    /// Whether the iPad's place menu shows: tabbed, with a way to pick
+    /// (`onPlace`), and a machine to pick or one being shown. The list and
+    /// the Reference pane both use it.
+    private var showsPlaceMenu: Bool {
+        tabbed && onPlace != nil && (model.places.contains { $0.place.isMachine } || place.isMachine)
+    }
+
     /// The connected machines, above the files: the iPhone's Places list,
     /// and the iPad's place switcher (#701). Nothing without a machine. A
     /// machine's scene has it even when the machine was removed meanwhile,
@@ -555,11 +589,10 @@ struct IPadSidebar: View {
     @ViewBuilder
     private var placesSection: some View {
         let machines = model.places.filter { $0.place.isMachine }
-        if let onPlace, !machines.isEmpty || place.isMachine, tabbed {
+        if let onPlace, showsPlaceMenu {
             // The iPad: the current place's name, with a dot, as the Mac's.
             Section {
-                PlaceMenu(
-                    entries: model.places, current: place, reachability: .shared, pick: onPlace)
+                placeMenu(onPlace)
             }
         } else if let onPlace, !machines.isEmpty || place.isMachine {
             Section("Places") {

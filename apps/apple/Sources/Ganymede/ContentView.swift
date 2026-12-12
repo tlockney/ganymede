@@ -2593,7 +2593,8 @@ struct ContentView: View {
                 onOpenFolder: {
                     pickPurpose = .openFolder
                     picking = true
-                }
+                },
+                showsNotebookControls: IPadTabStore.showsNotebookControls(selected: iPadTabStore.selectedSession)
             )
         }
         .alert("Rename Notebook", isPresented: $renaming) {

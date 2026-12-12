@@ -267,7 +267,7 @@ struct NavigatorSidebar: View {
 
     /// The tabs: not Recents for a machine, whose notebooks aren't in them.
     private var tabs: [NavigatorTab] {
-        NavigatorTab.tabs(for: place, on: .mac)
+        NavigatorTab.tabs(for: place)
     }
 
     /// The selected tab, or the one that stands for it here (#879).

@@ -69,6 +69,15 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   retargets that same tab rather than opening a second, and the index
   stays in the sidebar. The reference is read in the tab, never in the
   sidebar, and works offline.
+  While the sidebar shows Reference, it has no New menu and no pull to
+  refresh, since it lists no files. With a connected machine, the place
+  menu stays under the tabs, so you can switch place from the reference;
+  picking This iPad there goes to this device's most recently used tab,
+  or opens a new blank one, never the reference tab.
+  The reference tab has no notebook, so its toolbar leaves out the Run,
+  Share and inspector buttons and the ⋯ menu's notebook items. The ⋯
+  menu keeps Close Tab, Terminals, the terminal panel, Fill the Screen,
+  Add Folder… (on this device) and Settings.
   The tab remembers the page and heading you browsed to inside the
   reference, so reopening the app brings it back there rather than at the
   last page you picked in the sidebar.
@@ -76,7 +85,10 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
   > the latest release, where the tab comes back at the last page picked
-  > in the sidebar.
+  > in the sidebar, the place menu is missing from the Reference pane,
+  > picking This iPad from the reference tab can stay on it, the
+  > reference tab's toolbar shows the notebook's controls, and the
+  > Reference pane has a New menu and pull to refresh.
 
 - Above the workspace sits a touch tab strip for open notebooks, DuckDB
   consoles, text files, the API reference and connected machines: tapping
