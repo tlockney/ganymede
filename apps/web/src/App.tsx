@@ -79,6 +79,7 @@ import {
 } from './lib/agent-workspace';
 import {
   PALETTE_SHORTCUTS,
+  appOwnsKey,
   registerAppCommands,
   SHOW_SHORTCUTS_EVENT,
   firesInTextField,
@@ -2084,6 +2085,9 @@ export function App() {
   const runKeyedPaletteCommand = (e: KeyboardEvent) => {
     const row = PALETTE_SHORTCUTS.find(r => matches(e, r.id));
     if (!row || isAltGrText(e, row.id)) return;
+    // The iPad's menu owns this key (#1345): it ran the command before the
+    // page saw the press, so the page doesn't toggle again.
+    if (appOwnsKey(row.id)) return;
     // A text field outside the notebook (the sidebar's search, a sheet's
     // field) keeps the keys that type: only a modifier's key is the
     // command's there.

@@ -85,6 +85,15 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertNil(UITestHarness.menuKeysScriptSource([:]))
     }
 
+    /// The iPad menu's Keyboard Shortcuts key lives under the page's palette
+    /// row (#1345), not an `app:` row, which the page ignores for it.
+    func testMenuKeysScriptSourceSeedsTheKeyboardShortcutsRow() throws {
+        let source = try XCTUnwrap(
+            UITestHarness.menuKeysScriptSource(["menu:keyboard-shortcuts": "Accel Alt K"]))
+        XCTAssertTrue(source.contains(#"{"palette:show-shortcuts":[["Accel Alt K"]]}"#))
+        XCTAssertFalse(source.contains("app:menu:keyboard-shortcuts"))
+    }
+
     func testFileSecretStoreRoundTripAndDelete() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("uitest-secrets-\(UUID().uuidString)", isDirectory: true)

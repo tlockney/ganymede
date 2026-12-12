@@ -140,6 +140,20 @@ describe('ShortcutsOverlay (#1170)', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves the key to the iPad’s menu once the app lists its item (#1345)', () => {
+    const { onClose } = show();
+    registerAppCommands([app('menu:keyboard-shortcuts', 'Keyboard Shortcuts', 'Accel Alt /')]);
+    // The menu closes the overlay itself: the page acting too would reopen it.
+    toggle();
+    expect(onClose).not.toHaveBeenCalled();
+    // Esc is still the page's.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    registerAppCommands([]);
+    toggle();
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
   it('leaves AltGr typing a character to the field', () => {
     const { onClose } = show();
     // Some layouts type "\" on AltGr+/, which Windows reports as Ctrl+Alt.

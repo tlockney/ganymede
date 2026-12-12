@@ -4,12 +4,15 @@ import {
   GROUPS,
   PALETTE_SHORTCUTS,
   SHORTCUTS,
+  appOwnsKey,
+  appShortcuts,
   bindShortcuts,
   customizations,
   firesInTextField,
   formatKeys,
   isAltGrText,
   isCustomized,
+  isMenuKey,
   keysFor,
   matches,
   problemWith,
@@ -666,6 +669,122 @@ describe('the app’s own commands (#1169)', () => {
     expect(post).toHaveBeenLastCalledWith({
       id: 'app-command-keys',
       keys: { 'toggle-zen': 'Ctrl K' },
+    });
+  });
+
+  describe('Keyboard Shortcuts’ key on the iPad (#1345)', () => {
+    const owner = () => app('menu:keyboard-shortcuts', 'Keyboard Shortcuts', 'Accel Alt /');
+
+    it('is the page’s until the app lists the menu item', () => {
+      inApp();
+      expect(appOwnsKey('palette:show-shortcuts')).toBe(false);
+      registerAppCommands([app('toggle-zen', 'Enter Zen Mode', 'Accel Ctrl Z')]);
+      expect(appOwnsKey('palette:show-shortcuts')).toBe(false);
+      expect(isMenuKey('palette:show-shortcuts')).toBe(false);
+      // The page's row takes a function key and two keystrokes, as before.
+      expect(problemWith('palette:show-shortcuts', ['Alt F6'])).toBeUndefined();
+      expect(problemWith('palette:show-shortcuts', ['Ctrl K', 'Ctrl L'])).toBeUndefined();
+    });
+
+    it('moves to the app when it lists the item, with no row of its own', () => {
+      inApp();
+      registerAppCommands([owner()]);
+      expect(appOwnsKey('palette:show-shortcuts')).toBe(true);
+      expect(isMenuKey('palette:show-shortcuts')).toBe(true);
+      expect(appShortcuts().map(a => a.id)).toEqual([]);
+      // The default key is the menu's own: null.
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': null },
+      });
+      registerAppCommands([]);
+      expect(appOwnsKey('palette:show-shortcuts')).toBe(false);
+    });
+
+    it('sends the person’s key, and "" for none, as the menu key', () => {
+      inApp();
+      registerAppCommands([owner()]);
+      setKeys('palette:show-shortcuts', [['Accel Alt K']]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': 'Accel Alt K' },
+      });
+      setKeys('palette:show-shortcuts', []);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': '' },
+      });
+      resetKeys('palette:show-shortcuts');
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': null },
+      });
+    });
+
+    it('sends "" when another command holds the default, so the menu doesn’t take it', () => {
+      inApp();
+      registerAppCommands([owner()]);
+      setKeys('palette:run-all', [['Accel Alt /']]);
+      expect(keysFor('palette:show-shortcuts')).toEqual([]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': '' },
+      });
+      resetKeys('palette:run-all');
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': null },
+      });
+    });
+
+    it('sends "" for a stored key that isn’t a single menu key', () => {
+      inApp();
+      registerAppCommands([owner()]);
+      // Stored before the row was held to a menu key.
+      setKeys('palette:show-shortcuts', [['Alt F6']]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': '' },
+      });
+      setKeys('palette:show-shortcuts', [['Ctrl K', 'Ctrl L']]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': '' },
+      });
+      // A valid first binding is what the menu gets.
+      setKeys('palette:show-shortcuts', [['Accel Alt K'], ['Alt F6']]);
+      expect(post).toHaveBeenLastCalledWith({
+        id: 'app-command-keys',
+        keys: { 'menu:keyboard-shortcuts': 'Accel Alt K' },
+      });
+    });
+
+    it('lists and notifies with only the owned item, and sends its keys once', () => {
+      inApp();
+      const listener = vi.fn();
+      const stop = subscribe(listener);
+      try {
+        registerAppCommands([owner()]);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledTimes(1);
+        // The same list again changes nothing and resends nothing.
+        registerAppCommands([owner()]);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledTimes(1);
+      } finally {
+        stop();
+      }
+    });
+
+    it('holds the row to what a menu key can be', () => {
+      inApp();
+      registerAppCommands([owner()]);
+      expect(problemWith('palette:show-shortcuts', ['Ctrl K', 'Ctrl L'])).toBe(
+        'A menu key is a single keystroke.',
+      );
+      expect(problemWith('palette:show-shortcuts', ['Alt F6'])).toMatch(/can't be a menu key/);
+      expect(problemWith('palette:show-shortcuts', ['Accel Shift ='])).toMatch(/Shift types/);
+      expect(problemWith('palette:show-shortcuts', ['Accel Alt K'])).toBeUndefined();
     });
   });
 

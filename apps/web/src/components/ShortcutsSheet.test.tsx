@@ -260,6 +260,23 @@ describe('ShortcutsSheet', () => {
       });
     });
 
+    it('holds Keyboard Shortcuts to one key once the iPad menu owns it (#1345)', () => {
+      inApp();
+      render(<ShortcutsSheet embedded onClose={vi.fn()} />);
+      const addName = 'Add a shortcut to Keyboard Shortcuts';
+      // In a browser or the Mac the row takes more keys.
+      expect(screen.getByRole('button', { name: addName })).toBeInTheDocument();
+      act(() =>
+        registerAppCommands([
+          app('menu:keyboard-shortcuts', 'Keyboard Shortcuts', 'Accel Alt /', { group: 'Help' }),
+        ]),
+      );
+      // It has its default key, so a menu item's one key leaves no +.
+      expect(keysFor('palette:show-shortcuts')).toEqual([['Accel Alt /']]);
+      expect(screen.queryByRole('button', { name: addName })).not.toBeInTheDocument();
+      expect(screen.getAllByText('Keyboard Shortcuts')).toHaveLength(1);
+    });
+
     it('refuses a key the app’s fixed menu key has, and the other way round', async () => {
       inApp();
       render(<ShortcutsSheet embedded onClose={vi.fn()} />);

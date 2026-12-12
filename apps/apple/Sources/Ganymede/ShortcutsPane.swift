@@ -45,7 +45,8 @@ final class ShortcutsWebCoordinator: NSObject, WKNavigationDelegate {
         #if os(macOS)
         let items = MenuCommands.settingsItems(userKeys: UserMenuKeyStore.shared.keys)
         #else
-        let items = IPadMenuCommands.settingsItems(userKeys: UserMenuKeyStore.shared.keys)
+        let items = IPadMenuCommands.settingsItems(
+            userKeys: UserMenuKeyStore.shared.keys, phone: UIDevice.current.userInterfaceIdiom == .phone)
         #endif
         view?.evaluateJavaScript(
             PageCommand.script("app-commands", arg: AppCommandList.json(items)), completionHandler: nil)

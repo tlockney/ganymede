@@ -451,6 +451,10 @@ extension UITestHarness {
     /// (`KEY` in `src/lib/shortcuts.ts`).
     static let pageShortcutsStorageKey = "ganymede-ui:shortcuts"
 
+    /// The seeded ids whose page row isn't `app:<id>` (#1345): the iPad
+    /// menu's Keyboard Shortcuts is the page's palette row.
+    private static let pageRowIDs = ["menu:keyboard-shortcuts": "palette:show-shortcuts"]
+
     /// A document-start script that writes the seeded menu keys (command id
     /// to Lumino keystroke) into the page's shortcut overrides, as
     /// `app:<id>` rows holding one single-keystroke binding (`[["Accel Alt Y"]]`,
@@ -462,7 +466,9 @@ extension UITestHarness {
         guard !keys.isEmpty else { return nil }
         var seeded: [String: [[String]]] = [:]
         for (id, keystroke) in keys {
-            seeded["app:" + id] = [[keystroke]]
+            // The iPad menu's Keyboard Shortcuts is the page's palette row
+            // (#1345): the page keeps its key under that row's id.
+            seeded[pageRowIDs[id] ?? "app:" + id] = [[keystroke]]
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

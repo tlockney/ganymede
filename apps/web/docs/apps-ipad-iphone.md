@@ -332,6 +332,17 @@ Terminals and text files cover the screen.
   under Settings > Help and the iPad Help menu open ganymede-server.com, its
   docs and the apps guide in Safari.
 
+  Help > Keyboard Shortcuts (⌥⌘/) in the iPad's menu bar opens the read-only
+  list of every key (see [Keyboard shortcuts](shortcuts.md)), and the same
+  key closes it. It is a menu key because a hardware key reaches the page
+  only while a text field is active; the key you give Keyboard Shortcuts in
+  Settings > Shortcuts moves the menu's key.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the iPad has no Help > Keyboard Shortcuts and
+  > ⌥⌘/ does nothing.
+
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app
   generates or imports (Settings > SSH key; copy the public key into

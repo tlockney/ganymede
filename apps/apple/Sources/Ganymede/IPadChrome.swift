@@ -2026,10 +2026,52 @@ struct IPadCommands: Commands {
         }
         // The iPadOS 26 menu bar's Help menu (#409, #423).
         CommandGroup(replacing: .help) {
+            IPadKeyboardShortcutsButton()
             IPadAPIReferenceButton()
             Divider()
             HelpLinkCommands()
         }
+    }
+}
+
+/// Help › Keyboard Shortcuts (#1345, #1170): the page's read-only overlay of
+/// every key, from ⌥⌘/ (or the person's key) as a native menu key, since
+/// WebKit gives the page a hardware key only while a text input session is
+/// active and a native key command wins before it. Pressing it again closes
+/// the overlay, as the page's `show-shortcuts` does. The page leaves the key
+/// alone once it lists this item (`appOwnsKey`), so the press runs once.
+/// A page that hasn't loaded ignores the press: it would queue the command
+/// and open the overlay long after it.
+private struct IPadKeyboardShortcutsButton: View {
+    @FocusedValue(\.pageModel) private var page
+
+    var body: some View {
+        // iPad only: the iPhone's page never gets the app-owned list, so its
+        // rebinding wouldn't move this key and the page would act on it too.
+        if !isPhone {
+            button
+        }
+    }
+
+    private var button: some View {
+        Button(IPadMenuTitle.keyboardShortcuts) {
+            guard let page = page ?? PageModel.keyWindowPage, page.ready else { return }
+            // With focus in the sidebar, a terminal or a field that took the
+            // keyboard from the web view, the overlay's filter would take DOM
+            // focus while the web view isn't first responder: typing and Esc
+            // would go to the native view.
+            if let web = page.webView, web.window != nil, !web.isHidden {
+                _ = web.becomeFirstResponder()
+            }
+            page.run("show-shortcuts")
+        }
+        .userMenuKey(IPadMenuCommands.keyboardShortcutsID, fixed: AppMenuShortcut.keyboardShortcuts)
+        // Never disabled: SwiftUI doesn't rebuild the iPad menu on every
+        // focused-value or `ready` change, so a state taken before the page
+        // loaded stays and the item drops the key for good (seen on CI,
+        // #1345). The action checks `ready` when pressed instead, and the
+        // focused value can stay nil after a first launch, so it falls back
+        // to the key window's page.
     }
 }
 

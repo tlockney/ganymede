@@ -214,6 +214,26 @@ describe('paletteEntries', () => {
     expect(entries.find(e => e.id === 'app:toggle-inspector')!.disabled).toBe(true);
   });
 
+  it('lists the iPad’s Keyboard Shortcuts menu item once, as the page’s own row (#1345)', () => {
+    const ipad = paletteEntries({
+      ...CONTEXT,
+      native: true,
+      appCommandsAvailable: true,
+      appCommands: [
+        {
+          id: 'menu:keyboard-shortcuts',
+          label: 'Keyboard Shortcuts',
+          group: 'Help',
+          keys: '⌥⌘/',
+          enabled: true,
+        },
+      ],
+    });
+    expect(ipad.filter(e => e.label === 'Keyboard Shortcuts').map(e => e.id)).toEqual([
+      'show-shortcuts',
+    ]);
+  });
+
   it('replaces the page’s Settings… with the Mac app’s own, and keeps it elsewhere (#1167)', () => {
     const settings = {
       id: 'menu:settings',

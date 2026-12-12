@@ -6635,6 +6635,52 @@ describe('keys for the palette’s commands (#1169)', () => {
       await opens();
     });
 
+    it('on the iPad the menu owns the key: the page ignores it, and the app’s command toggles (#1345)', async () => {
+      vi.stubGlobal('webkit', { messageHandlers: { appCommand: { postMessage: vi.fn() } } });
+      try {
+        await loaded();
+        await waitFor(() => expect(window.ganymede).toBeDefined());
+        // Before the app lists its item the page owns ⌥⌘/, as in a browser.
+        await opens();
+        slash();
+        expect(overlay()).not.toBeInTheDocument();
+        const list = JSON.stringify([
+          {
+            id: 'menu:keyboard-shortcuts',
+            label: 'Keyboard Shortcuts',
+            group: 'Help',
+            keys: '⌥⌘/',
+            enabled: true,
+            keystroke: 'Accel Alt /',
+            rebindable: true,
+          },
+        ]);
+        expect(await window.ganymede!.command('app-commands', list)).toBe(true);
+        await act(async () => {});
+        // The press the menu already handled does nothing here.
+        const event = slash();
+        expect(event.defaultPrevented).toBe(false);
+        expect(overlay()).not.toBeInTheDocument();
+        // The menu's action is the page command, which toggles.
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        expect(
+          await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' }),
+        ).toBeInTheDocument();
+        slash();
+        expect(overlay()).toBeInTheDocument();
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        await act(async () => {});
+        expect(overlay()).not.toBeInTheDocument();
+        expect(await window.ganymede!.command('show-shortcuts')).toBe(true);
+        expect(
+          await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' }),
+        ).toBeInTheDocument();
+      } finally {
+        registerAppCommands([]);
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('is in the command palette with its key, and picking it opens the overlay', async () => {
       await loaded();
       paletteKey();

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } fro
 import { filterSections, overlaySections } from '../lib/shortcut-sections';
 import { canRunAppCommands, nativeChrome, returnKeyboardToPage } from '../lib/native';
 import {
+  appOwnsKey,
   appShortcuts,
   customizations,
   formatKeys,
@@ -67,7 +68,11 @@ export function ShortcutsOverlay({ onClose, onCustomize }: Props) {
   useEffect(() => {
     // Capture phase, ahead of the notebook's bindings and the app's keys.
     const onKey = (e: KeyboardEvent) => {
-      const same = matches(e, OVERLAY_COMMAND) && !isAltGrText(e, OVERLAY_COMMAND);
+      // On the iPad the menu owns the key and closes the overlay itself (#1345).
+      const same =
+        !appOwnsKey(OVERLAY_COMMAND) &&
+        matches(e, OVERLAY_COMMAND) &&
+        !isAltGrText(e, OVERLAY_COMMAND);
       if (e.key === 'Escape' || same) {
         e.preventDefault();
         e.stopPropagation();

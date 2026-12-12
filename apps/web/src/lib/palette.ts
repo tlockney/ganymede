@@ -1,4 +1,4 @@
-import { SHORTCUTS, formatKeys, keysFor } from './shortcuts';
+import { SHORTCUTS, formatKeys, isOwnedAppItem, keysFor } from './shortcuts';
 import { EXPORT_FORMATS } from './export';
 import { DEVICE_LABEL, DEVICE_MARK } from './kernel-device';
 import { type AppCommand } from './native';
@@ -301,7 +301,7 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
     // The app's menus' own commands (#1166), which replace those above.
     ...(context.appCommands ?? [])
       // `key:` rows only name a fixed menu key for the conflict check (#1169).
-      .filter(c => !c.id.startsWith('key:'))
+      .filter(c => !c.id.startsWith('key:') && !isOwnedAppItem(c.id))
       .map(c => ({
         id: `app:${c.id}`,
         label: c.label,

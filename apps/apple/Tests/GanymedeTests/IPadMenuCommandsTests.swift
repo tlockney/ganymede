@@ -182,7 +182,63 @@ final class IPadMenuCommandsTests: XCTestCase {
         XCTAssertEqual(Array(ids.prefix(4)), ["toggle-sidebar", "toggle-inspector", "toggle-zen", "toggle-toolbar"])
         let menu = IPadMenuCommands.items(state()).map(\.id)
         XCTAssertEqual(Array(ids.dropFirst(4).prefix(menu.count)), menu)
-        // Then the fixed keys that only the conflict check reads (#1169).
-        XCTAssertEqual(Array(ids.dropFirst(4 + menu.count)), FixedMenuKeys.iPad.map(\.id))
+        // Then Help › Keyboard Shortcuts, which the page's palette lists as its
+        // own row (#1345), and the fixed keys that only the conflict check
+        // reads (#1169).
+        XCTAssertEqual(ids[4 + menu.count], "menu:keyboard-shortcuts")
+        XCTAssertEqual(Array(ids.dropFirst(5 + menu.count)), FixedMenuKeys.iPad.map(\.id))
+    }
+
+    /// Help › Keyboard Shortcuts (#1345): the iPad's menu owns ⌥⌘/, and the
+    /// page learns that from this item.
+    func testKeyboardShortcutsItemNamesTheMenusKey() {
+        let item = IPadMenuCommands.keyboardShortcutsItem(userKeys: [:])
+        XCTAssertEqual(item.id, "menu:keyboard-shortcuts")
+        XCTAssertEqual(item.label, "Keyboard Shortcuts")
+        XCTAssertEqual(item.group, "Help")
+        XCTAssertEqual(item.keys, "⌥⌘/")
+        XCTAssertEqual(item.keystroke, "Accel Alt /")
+        XCTAssertTrue(item.rebindable)
+        XCTAssertEqual(AppMenuShortcut.keyboardShortcuts, MenuShortcut(key: "/", modifiers: [.command, .option]))
+        // Not a row of `items`, which the palette's actions and the Mac's
+        // table cover: the page's own Keyboard Shortcuts row is the palette's.
+        XCTAssertNil(IPadMenuCommands.items(state()).first { $0.id == item.id })
+        XCTAssertNil(IPadMenuCommands.action(for: item.id, state: state()))
+    }
+
+    func testKeyboardShortcutsKeyFollowsThePersonsKeyForThePageRow() {
+        // The page sends the key given to its Keyboard Shortcuts row as this id.
+        let id = IPadMenuCommands.keyboardShortcutsID
+        let moved = IPadMenuCommands.keyboardShortcutsItem(userKeys: [id: "Accel Alt K"])
+        XCTAssertEqual(moved.keys, "⌥⌘K")
+        XCTAssertEqual(moved.keystroke, "Accel Alt /", "Reset's key is still the menu's own")
+        XCTAssertEqual(IPadMenuCommands.keyboardShortcutsItem(userKeys: [id: ""]).keys, "")
+        XCTAssertEqual(
+            UserMenuKeys.effective(id: id, fixed: AppMenuShortcut.keyboardShortcuts, user: [id: "Accel Alt K"]),
+            MenuShortcut(key: "k", modifiers: [.command, .option]))
+        XCTAssertNil(
+            UserMenuKeys.effective(id: id, fixed: AppMenuShortcut.keyboardShortcuts, user: [id: ""]))
+        XCTAssertEqual(
+            UserMenuKeys.effective(id: id, fixed: AppMenuShortcut.keyboardShortcuts, user: [:]),
+            AppMenuShortcut.keyboardShortcuts)
+    }
+
+    func testSettingsListsKeyboardShortcutsOnce() {
+        let items = IPadMenuCommands.settingsItems(userKeys: [:])
+        XCTAssertEqual(items.filter { $0.id == "menu:keyboard-shortcuts" }.count, 1)
+    }
+
+    /// The iPhone has no Help menu item, and its page never gets the app-owned
+    /// list, so its lists leave the item out and the page keeps the key (#1345).
+    func testPhoneListsLeaveKeyboardShortcutsOut() {
+        let app = AppCommandState(
+            page: nil, ready: true, sidebarShown: true, sidebarAvailable: true, filled: nil,
+            inspectorShown: false, inspectorAvailable: true, zen: false, toolbarShown: true)
+        let sent = IPadMenuCommands.sentItems(app: app, menu: state(), phone: true).map(\.id)
+        XCTAssertFalse(sent.contains("menu:keyboard-shortcuts"))
+        XCTAssertEqual(
+            sent.count, IPadMenuCommands.sentItems(app: app, menu: state()).count - 1)
+        let settings = IPadMenuCommands.settingsItems(userKeys: [:], phone: true).map(\.id)
+        XCTAssertFalse(settings.contains("menu:keyboard-shortcuts"))
     }
 }

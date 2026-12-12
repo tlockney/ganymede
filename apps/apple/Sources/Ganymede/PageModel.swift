@@ -13,6 +13,16 @@ final class PageModel {
     /// Active scenes' page models, checked before restarting the local kernel
     /// server (#808).
     static var openPages: [PageModel] { attachedPages.allObjects }
+
+    /// The page shown in the key window, for a menu command whose scene's
+    /// focused `pageModel` hasn't reached the menus: after a first launch
+    /// that can stay nil until focus moves (#1345).
+    static var keyWindowPage: PageModel? {
+        openPages.first { page in
+            guard let web = page.webView, let window = web.window else { return false }
+            return window.isKeyWindow && !web.isHidden
+        }
+    }
     #endif
 
     private(set) var state = PageState()

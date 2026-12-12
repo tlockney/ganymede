@@ -229,6 +229,39 @@ export type AppShortcut = {
 
 const APP_PREFIX = 'app:';
 
+/**
+ * Palette commands whose key the iPad app's menu owns (#1345), by row id,
+ * with the app command id that names the menu item. WebKit takes a hardware
+ * key before the page sees it unless a text field is active, so only a
+ * native menu key reaches the page's overlay reliably. The app lists the
+ * item (`appOwned`) and, while it does, the person's key for the palette row
+ * moves the menu's key and the page no longer acts on it. A browser and the
+ * Mac, which don't list it, keep the page's.
+ */
+const APP_OWNED_PALETTE: Readonly<Record<string, string>> = {
+  'palette:show-shortcuts': 'menu:keyboard-shortcuts',
+};
+
+let appOwnedPalette: ReadonlySet<string> = new Set();
+
+/** Whether the app's menu, not the page, acts on the key of the palette row `id` (#1345). */
+export function appOwnsKey(id: string): boolean {
+  return appOwnedPalette.has(id);
+}
+
+/** Whether `id` names an app item that stands for a palette row (#1345): no row of its own. */
+export function isOwnedAppItem(id: string): boolean {
+  return Object.values(APP_OWNED_PALETTE).includes(id);
+}
+
+/**
+ * Whether the row `id` takes one keystroke because a native menu item holds
+ * it: the app's own commands, and the palette rows the app owns (#1345).
+ */
+export function isMenuKey(id: string): boolean {
+  return id.startsWith(APP_PREFIX) || appOwnsKey(id);
+}
+
 let appShortcutList: readonly AppShortcut[] = [];
 const appById = new Map<string, Row>();
 
@@ -246,7 +279,18 @@ const FUNCTION_KEY = /^F\d{1,2}$/;
  * before, since the app resends them whenever its menus change.
  */
 export function registerAppCommands(commands: readonly AppCommand[]): void {
+  // The palette rows the app's menu owns (#1345) have their own row, so the
+  // app's item gets none.
+  const ownedNow = new Set(
+    Object.entries(APP_OWNED_PALETTE)
+      .filter(([, app]) => commands.some(c => c.id === app))
+      .map(([row]) => row),
+  );
+  const ownerChanged =
+    ownedNow.size !== appOwnedPalette.size || [...ownedNow].some(id => !appOwnedPalette.has(id));
+  appOwnedPalette = ownerChanged ? ownedNow : appOwnedPalette;
   const next = commands
+    .filter(c => !isOwnedAppItem(c.id))
     // An app that sends no `keystroke` field has no key to restore.
     .filter(c => c.rebindable || c.keystroke)
     .map((c): AppShortcut => ({
@@ -268,13 +312,13 @@ export function registerAppCommands(commands: readonly AppCommand[]): void {
         sameKeys(a.keys, b.keys)
       );
     });
-  if (!same) {
+  if (!same || ownerChanged) {
     appShortcutList = next;
     appById.clear();
     for (const a of next) appById.set(a.id, { ...a, group: 'Palette' });
     listeners.forEach(l => l());
   }
-  if (!next.length) lastSentKeys = '';
+  if (!next.length && !appOwnedPalette.size) lastSentKeys = '';
   syncAppKeys();
 }
 
@@ -292,8 +336,20 @@ function syncAppKeys(): void {
     const own = overrides[a.id];
     keys[a.id.slice(APP_PREFIX.length)] = own === undefined ? null : (own[0]?.[0] ?? '');
   }
+  // A palette row the menu owns sends its key the same way (#1345).
+  for (const row of appOwnedPalette) {
+    const bindings = keysFor(row);
+    const first = bindings[0];
+    // The menu's own key stands only while the default is in effect. A
+    // default another command took (keysFor drops it), a key that isn't a
+    // single menu key, or none: send '' so the menu doesn't fall back to
+    // its fixed key and take it from the command that has it.
+    if (overrides[row] === undefined && first) keys[APP_OWNED_PALETTE[row]!] = null;
+    else if (!first || menuKeyProblem(first)) keys[APP_OWNED_PALETTE[row]!] = '';
+    else keys[APP_OWNED_PALETTE[row]!] = first[0]!;
+  }
   const text = JSON.stringify(keys);
-  if (!appShortcutList.length || text === lastSentKeys) return;
+  if (!Object.keys(keys).length || text === lastSentKeys) return;
   if (postAppCommandKeys(keys)) lastSentKeys = text;
 }
 
@@ -436,6 +492,24 @@ const EDITING_KEYS = new Set([
 ]);
 
 /**
+ * Why the binding `keys` can't be a native menu key, or undefined if it can:
+ * the menu takes one keystroke, and SwiftUI has no function keys (#1169).
+ */
+function menuKeyProblem(keys: readonly string[]): string | undefined {
+  if (keys.length > 1) return 'A menu key is a single keystroke.';
+  const parts = CommandRegistry.parseKeystroke(keys[0]!);
+  if (FUNCTION_KEY.test(parts.key)) {
+    return `${formatKeys(keys)} can't be a menu key in the app.`;
+  }
+  // AppKit matches a menu key by the character it types, so ⇧ with a
+  // symbol or digit (⇧= is +, ⇧9 is "(") would never fire as written.
+  if (parts.shift && parts.key.length === 1 && !/^[A-Za-z]$/.test(parts.key)) {
+    return `${formatKeys(keys)} can't be a menu key: the menu matches the character Shift types. Use the key without ${IS_MAC ? '⇧' : 'Shift'}.`;
+  }
+  return undefined;
+}
+
+/**
  * Why `keys` can't be added to the shortcut `id`, or undefined if it can:
  * a plain character where text is typed, or a binding another shortcut
  * that can fire at the same time already has.
@@ -443,18 +517,9 @@ const EDITING_KEYS = new Set([
 export function problemWith(id: string, keys: readonly string[]): string | undefined {
   const shortcut = lookup(id);
   if (!shortcut || !keys.length) return 'Not a shortcut.';
-  if (id.startsWith(APP_PREFIX)) {
-    // The menu takes one keystroke, and SwiftUI has no function keys (#1169).
-    if (keys.length > 1) return 'A menu key is a single keystroke.';
-    const parts = CommandRegistry.parseKeystroke(keys[0]!);
-    if (FUNCTION_KEY.test(parts.key)) {
-      return `${formatKeys(keys)} can't be a menu key in the app.`;
-    }
-    // AppKit matches a menu key by the character it types, so ⇧ with a
-    // symbol or digit (⇧= is +, ⇧9 is "(") would never fire as written.
-    if (parts.shift && parts.key.length === 1 && !/^[A-Za-z]$/.test(parts.key)) {
-      return `${formatKeys(keys)} can't be a menu key: the menu matches the character Shift types. Use the key without ${IS_MAC ? '⇧' : 'Shift'}.`;
-    }
+  if (isMenuKey(id)) {
+    const bad = menuKeyProblem(keys);
+    if (bad) return bad;
   }
   const typed = shortcut.group !== 'Command mode';
   if (typed) {

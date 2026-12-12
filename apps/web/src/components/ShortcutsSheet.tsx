@@ -12,6 +12,7 @@ import {
   customizations,
   formatKeys,
   isCustomized,
+  isMenuKey,
   keysFor,
   problemWith,
   resetKeys,
@@ -91,7 +92,7 @@ export function ShortcutsSheet({ onClose, embedded = false }: Props) {
   const row = (s: { id: string; label: string }) => {
     const keys = keysFor(s.id);
     // A menu item has one key (#1169): remove it to choose another.
-    const full = s.id.startsWith('app:') && keys.length > 0;
+    const full = isMenuKey(s.id) && keys.length > 0;
     return (
       <div className="shortcut-row" key={s.id}>
         <div className="shortcut-main">
