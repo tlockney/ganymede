@@ -101,11 +101,8 @@ test('switches views, sorts and pages, copies, refreshes and closes', async ({
   if (browserName === 'chromium') {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_URL });
   }
-  // A change the kernel makes a few seconds after the viewer opens, for Refresh.
   const { view, tree } = await openInspector(page, NOTEBOOK, 'ships');
-  await runInLastCell(page, "setTimeout(() => { ships[0].name = 'later'; }, 6000);");
-
-  const dialog = await openViewer(page, view, tree, 'ships');
+  let dialog = await openViewer(page, view, tree, 'ships');
   const tableButton = dialog.getByRole('button', { name: 'Table', exact: true });
   await expect(tableButton).toHaveAttribute('aria-pressed', 'true');
   await expect(tableRows(dialog)).toHaveCount(100, { timeout: 30_000 });
@@ -119,13 +116,21 @@ test('switches views, sorts and pages, copies, refreshes and closes', async ({
     await expect(tableRows(dialog)).toHaveCount(Number(n));
   }
 
-  // Refresh reads the kernel again: the change made after opening shows.
-  // Not yet changed here, so a Refresh that does nothing can't pass.
+  // Refresh reads the kernel again: a change the kernel makes after the viewer
+  // opened shows. The timer is armed only now, with the viewer closed and
+  // opened again around it, so the opening and the page-size fetches above
+  // can't already see the change on a slow runner (#1257). Not yet changed
+  // here, so a Refresh that does nothing can't pass.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await runInLastCell(page, "setTimeout(() => { ships[0].name = 'later'; }, 10000);");
+  dialog = await openViewer(page, view, tree, 'ships');
+  await expect(tableRows(dialog)).toHaveCount(100, { timeout: 30_000 });
   await expect(tableRows(dialog).first()).not.toContainText('later');
   await expect(async () => {
     await dialog.getByRole('button', { name: 'Refresh' }).click();
     await expect(tableRows(dialog).first()).toContainText('later', { timeout: 2_000 });
-  }).toPass({ timeout: 20_000 });
+  }).toPass({ timeout: 30_000 });
 
   // Tree and Raw views; Copy says it copied.
   await dialog.getByRole('button', { name: 'Tree', exact: true }).click();
@@ -199,7 +204,11 @@ test('sorts a Map by its columns', async ({ page }) => {
   const valueHeader = dialog.locator('th.variable-modal-col-value');
   const firstKey = tableRows(dialog).first();
 
-  // flights maps f000…f299 to 299…0, so a value sort is the reverse of a key sort.
+  // flights is inserted from f150 round to f149, with its values scattered
+  // over 0…299 (Viewer.ipynb), so the natural order and each of the four sorts
+  // start on a different row: each check below fails if that sort didn't run,
+  // whatever aria-sort says (#1257).
+  await expect(firstKey).toContainText('f150');
   await keyHeader.getByRole('button').click();
   await expect(keyHeader).toHaveAttribute('aria-sort', 'ascending');
   await expect(firstKey).toContainText('f000');
@@ -210,14 +219,14 @@ test('sorts a Map by its columns', async ({ page }) => {
   await valueHeader.getByRole('button').click();
   await expect(valueHeader).toHaveAttribute('aria-sort', 'ascending');
   await expect(keyHeader).toHaveAttribute('aria-sort', 'none');
-  await expect(firstKey).toContainText('f299');
+  await expect(firstKey).toContainText('f257');
   await valueHeader.getByRole('button').click();
   await expect(valueHeader).toHaveAttribute('aria-sort', 'descending');
-  await expect(firstKey).toContainText('f000');
+  await expect(firstKey).toContainText('f214');
   // A third click goes back to the natural (insertion) order.
   await valueHeader.getByRole('button').click();
   await expect(valueHeader).toHaveAttribute('aria-sort', 'none');
-  await expect(firstKey).toContainText('f000');
+  await expect(firstKey).toContainText('f150');
 });
 
 test('drills in past the first page and comes back to it', async ({ page }) => {
@@ -338,7 +347,21 @@ test("shows cdp-kernel's rich values in Table and Raw", async ({ page }) => {
   await expect(frame).toHaveAttribute('sandbox', /allow-scripts/);
   await expect(frame).not.toHaveAttribute('sandbox', /allow-same-origin/);
   await expect(frame.contentFrame().locator('#bold')).toHaveText('bold');
-  expect(await page.title()).toBe(title);
+  // The image loads from `x`, fails and runs its handler, which the sandbox keeps
+  // from reaching the app: wait for that error, then sample the title for 1.5 s,
+  // so the check can't run before the handler had its chance (#1257).
+  await expect
+    .poll(() =>
+      frame
+        .contentFrame()
+        .locator('img')
+        .evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 0),
+    )
+    .toBe(true);
+  for (let i = 0; i < 15; i++) {
+    expect(await page.title()).toBe(title);
+    await page.waitForTimeout(100);
+  }
   await page.keyboard.press('Escape');
 
   // A PNG shows in Raw as a base64 image.
