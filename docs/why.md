@@ -44,9 +44,8 @@ Four priorities, in order:
 4. **TypeScript notebooks for TypeScript developers**, with cdp-kernel
    as the first-class kernel.
 
-Not now: Python in the apps through Pyodide, MCP Apps, a native kernel
-for another language, CurveZMQ. The [Roadmap](roadmap.md) has what comes
-next under each priority.
+Not now: MCP Apps, a native kernel for another language, CurveZMQ. The
+[Roadmap](roadmap.md) has what comes next under each priority.
 
 ## Principles
 

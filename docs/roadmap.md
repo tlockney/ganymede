@@ -188,6 +188,9 @@ In order of priority.
    with no external server. The in-app kernel stays on the web view's
    Worker: jitless V8 was measured in `spikes/v8-engine/` and not adopted
    ([ganymede-ui#765](https://github.com/tlockney/ganymede-ui/issues/765)).
+   Python runs in the apps through Pyodide, a kernel the page loads, so
+   Python stays out of the product (ganymede-ui 0.20.0,
+   [ganymede-ui#258](https://github.com/tlockney/ganymede-ui/issues/258)).
    Next:
    - device APIs (ganymede-ui's [`packages/device`](https://github.com/tlockney/ganymede-ui/tree/main/packages/device));
    - automation: Shortcuts, links, MCP from the Mac app, Spotlight
@@ -225,9 +228,6 @@ In order of priority.
 
 Wanted eventually, but not being worked on:
 
-- A Python kernel in the apps through Pyodide
-  ([ganymede-ui#258](https://github.com/tlockney/ganymede-ui/issues/258)).
-  Python would stay out of the product: a kernel the page loads.
 - MCP Apps: a read-only notebook view for chat hosts
   ([#643](https://github.com/tlockney/ganymede/issues/643)).
 - A native kernel for a language other than JavaScript.
