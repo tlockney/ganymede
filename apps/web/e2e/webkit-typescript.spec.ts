@@ -86,6 +86,22 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
 }) => {
   await openNewBrowserNotebook(page);
 
+  // A worker keeps the controller its page had when it started. On a fresh
+  // context Workbox's worker may not control the page yet, and a language
+  // worker started then fetches TypeScript past it, so `kernel-typescript`
+  // never fills and the cache poll below times out. Wait for the controller
+  // before the first typed cell starts the language worker.
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise<void>(resolve =>
+        navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), {
+          once: true,
+        }),
+      );
+    }
+  });
+
   // Start the in-app worker by running a typed binding first, matching real notebook editing.
   const cell0 = page.locator('.jp-Cell .cm-content').first();
   await cell0.click();
@@ -95,9 +111,16 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
 
   const cell1 = page.locator('.jp-Cell .cm-content').nth(1);
   await cell1.click();
-  await page.keyboard.type('const badMoon: string = n;');
+  // Inserted whole, not typed key by key: a lint pass over a partly typed line
+  // marks other errors (TS2304 on `cons`), and the hover below could find one
+  // of those. The mark is the one over `badMoon`, where TS2322 lies.
+  await page.keyboard.insertText('const badMoon: string = n;');
 
-  const lintMark = page.locator('.jp-Cell').nth(1).locator('.cm-lintRange-error').first();
+  const lintMark = page
+    .locator('.jp-Cell')
+    .nth(1)
+    .locator('.cm-lintRange-error', { hasText: 'badMoon' })
+    .first();
   await expect(lintMark).toBeVisible({ timeout: 60_000 });
   await lintMark.hover();
   await expect(page.locator('.cm-tooltip-lint')).toContainText(
@@ -143,12 +166,19 @@ test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScri
     await waitForIdle(page);
 
     const offlineCell1 = page.locator('.jp-Cell .cm-content').nth(1);
-    const offlineLint = page.locator('.jp-Cell').nth(1).locator('.cm-lintRange-error').first();
+    // As above: the whole line at once, and the mark over `offMoon`. The
+    // nightly WebKit run at 943d343 hovered a stale TS2304 mark on `cons` left by
+    // a lint pass over the half-typed line.
+    const offlineLint = page
+      .locator('.jp-Cell')
+      .nth(1)
+      .locator('.cm-lintRange-error', { hasText: 'offMoon' })
+      .first();
     await expect(async () => {
       await offlineCell1.click();
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.press('Backspace');
-      await page.keyboard.type('const offMoon: string = offN;');
+      await page.keyboard.insertText('const offMoon: string = offN;');
       await expect(offlineLint).toBeVisible({ timeout: 10_000 });
     }).toPass({ timeout: 60_000 });
     await offlineLint.hover();

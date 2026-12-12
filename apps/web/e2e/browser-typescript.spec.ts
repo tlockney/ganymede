@@ -46,9 +46,11 @@ test('type errors and typed completion from TypeScript the app serves', async ({
 
   const second = page.locator('.jp-Cell .cm-content').nth(1);
   await second.click();
-  await page.keyboard.type('const s: string = n;');
-  // The language service loads (about a second), then the error shows.
-  const error = page.locator('.jp-Cell').nth(1).locator('.cm-lintRange-error');
+  // Inserted whole, so no lint pass sees a half-typed line and marks another
+  // error (TS2304 on `cons`) that the hover could find instead.
+  await page.keyboard.insertText('const s: string = n;');
+  // The language service loads (about a second), then the error shows, over `s`.
+  const error = page.locator('.jp-Cell').nth(1).locator('.cm-lintRange-error', { hasText: /^s$/ });
   await expect(error).toBeVisible({ timeout: 60_000 });
   await error.hover();
   await expect(page.getByText(/Type 'number' is not assignable to type 'string'/)).toBeVisible();
