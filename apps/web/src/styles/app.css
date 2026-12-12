@@ -3177,6 +3177,16 @@ button {
   padding: 2px 6px;
 }
 
+/* macOS and iPadOS overlay scrollbars take no layout space and lie over a
+   scroller's last ~15px, where they take clicks (#1314). The sidebar's trees
+   scroll in the inspector body and the expression drawer, so keep a row's
+   Copy and Drill in buttons 16px clear of the scroller's edge: 10px here plus
+   the row's 6px (#1317). */
+.inspector-body .variables-tree,
+.inspector-eval-drawer .variables-tree {
+  padding-right: 10px;
+}
+
 .variable-row:hover {
   background: var(--hover);
 }
@@ -3551,7 +3561,9 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 8px;
+  /* The head scrolls with the drawer: keep Dismiss clear of an overlay
+     scrollbar like the rows below it (#1317). */
+  padding: 4px 18px 4px 8px;
   border-bottom: 0.5px solid var(--separator);
 }
 

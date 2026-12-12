@@ -19,6 +19,7 @@ import {
   pageSize,
   pagerSettled,
   removeDataNotebook,
+  roomBeforeScrollbar,
   row,
   runInLastCell,
   step,
@@ -44,47 +45,34 @@ async function openViewer(page: Page, view: Locator, tree: Locator, name: string
 }
 
 /**
- * Pixels between `el`'s right edge and the inner right edge of its scrolling
- * ancestor, where an overlay scrollbar (macOS, iPadOS) lies over the content.
- */
-function roomBeforeScrollbar(el: Locator): Promise<number> {
-  return el.evaluate(node => {
-    let scroller = node.parentElement;
-    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
-      scroller = scroller.parentElement;
-    }
-    if (!scroller) throw new Error('no scrolling ancestor');
-    const inner =
-      scroller.getBoundingClientRect().left + scroller.clientLeft + scroller.clientWidth;
-    return inner - node.getBoundingClientRect().right;
-  });
-}
-
-/**
  * The Table's actions column is its fixed parts (the cell's padding, each
  * button's margin, padding and border) plus 7.5em for the buttons' text
  * (#1258, #1314). Check that the room left in a row with both buttons is
  * 7.5em less their text, so every fixed part of the width is accounted for.
  */
 async function expectActionsColumnSlack(row: Locator) {
-  const { slack, expected } = await row.locator('td.variable-modal-cell-actions').evaluate(td => {
-    const cs = getComputedStyle(td);
-    const content = td.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    const buttons = [...td.querySelectorAll('button')];
-    let outer = 0;
-    let text = 0;
-    for (const b of buttons) {
-      const bs = getComputedStyle(b);
-      outer +=
-        b.getBoundingClientRect().width + parseFloat(bs.marginLeft) + parseFloat(bs.marginRight);
-      const range = document.createRange();
-      range.selectNodeContents(b);
-      text += range.getBoundingClientRect().width;
-    }
-    const th = td.closest('table')!.querySelector('th.variable-modal-col-actions')!;
-    const em = parseFloat(getComputedStyle(th).fontSize);
-    return { slack: content - outer, expected: 7.5 * em - text, count: buttons.length };
-  });
+  const { slack, expected, count } = await row
+    .locator('td.variable-modal-cell-actions')
+    .evaluate(td => {
+      const cs = getComputedStyle(td);
+      const content = td.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const buttons = [...td.querySelectorAll('button')];
+      let outer = 0;
+      let text = 0;
+      for (const b of buttons) {
+        const bs = getComputedStyle(b);
+        outer +=
+          b.getBoundingClientRect().width + parseFloat(bs.marginLeft) + parseFloat(bs.marginRight);
+        const range = document.createRange();
+        range.selectNodeContents(b);
+        text += range.getBoundingClientRect().width;
+      }
+      const th = td.closest('table')!.querySelector('th.variable-modal-col-actions')!;
+      const em = parseFloat(getComputedStyle(th).fontSize);
+      return { slack: content - outer, expected: 7.5 * em - text, count: buttons.length };
+    });
+  // The fixed parts counted above must be both buttons' (#1317).
+  expect(count).toBe(2);
   // 3px: the buttons' 0.5px hairline borders draw as 1px at 1x in Chromium.
   expect(Math.abs(slack - expected), `slack ${slack} vs ${expected}`).toBeLessThanOrEqual(3);
 }

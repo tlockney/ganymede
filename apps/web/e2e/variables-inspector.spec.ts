@@ -7,6 +7,7 @@ import { expect, type Locator, type Page, test } from '@playwright/test';
 import {
   openInspector as open,
   pageSize,
+  roomBeforeScrollbar,
   row,
   runInLastCell,
   step,
@@ -140,6 +141,57 @@ test('pages a large Map inline and in Focus', async ({ page }) => {
   await expect(row(tree, 'moons')).toBeVisible();
   await expect(view.locator('.variable-pager-range').first()).toContainText('of 5,000');
   await expect(view.locator('.variable-pager-range').first()).not.toContainText('total');
+});
+
+// macOS and iPadOS overlay scrollbars take no layout space and lie over a
+// scroller's last ~15px, where they take clicks (#1314). The sidebar's rows keep
+// their buttons 16px clear of the edge, in the main tree and the expression
+// drawer, once the list is long enough to scroll (#1317).
+test('keeps row buttons clear of an overlay scrollbar', async ({ page }) => {
+  const { view, tree } = await openInspector(page);
+  const lastButton = async (scope: Locator, name: string) => {
+    const target = row(scope, name).first();
+    await target.hover();
+    const button = target.locator('.variable-actions button').last();
+    await expect(button).toBeVisible();
+    return button;
+  };
+  const scrolls = (button: Locator) =>
+    button.evaluate(node => {
+      let el = node.parentElement;
+      while (el && !/(auto|scroll)/.test(getComputedStyle(el).overflowY)) el = el.parentElement;
+      return !!el && el.scrollHeight > el.clientHeight;
+    });
+
+  await tree.getByRole('button', { name: 'Expand flights' }).click();
+  await expect(row(tree, '"f0049"')).toBeVisible();
+  const treeButton = await lastButton(tree, '"f0001"');
+  expect(await scrolls(treeButton)).toBe(true);
+  expect(await roomBeforeScrollbar(treeButton)).toBeGreaterThanOrEqual(16);
+
+  const evalSection = view.getByRole('region', { name: 'Read-only expression inspector' });
+  const input = view.getByRole('textbox', { name: 'Read-only expression' });
+  const expr = '[...flights.keys()].slice(0, 40)';
+  await input.fill(expr);
+  await input.press('Enter');
+  const result = evalSection.getByRole('treegrid', { name: 'Expression result' });
+  await expect(result).toBeVisible({ timeout: 30_000 });
+  // A refresh that lands during the first expand can leave the result open and
+  // empty (#1352); expand it again until its entries load.
+  await expect(async () => {
+    const collapse = result.getByRole('button', { name: `Collapse ${expr}` });
+    if (await collapse.isVisible()) await collapse.click();
+    await result.getByRole('button', { name: `Expand ${expr}` }).click();
+    await expect(row(result, '39')).toBeAttached({ timeout: 5000 });
+  }).toPass({ timeout: 30_000 });
+  const drawerButton = await lastButton(result, '1');
+  expect(await scrolls(drawerButton)).toBe(true);
+  expect(await roomBeforeScrollbar(drawerButton)).toBeGreaterThanOrEqual(16);
+  // The drawer's head scrolls with it, so its Dismiss button is under the
+  // scrollbar too at the top.
+  await evalSection.locator('.inspector-eval-drawer').evaluate(el => el.scrollTo(0, 0));
+  const dismiss = evalSection.getByRole('button', { name: 'Dismiss result' });
+  expect(await roomBeforeScrollbar(dismiss)).toBeGreaterThanOrEqual(16);
 });
 
 test('clamps the pager and leaves Focus when a cell changes the Map', async ({ page }) => {

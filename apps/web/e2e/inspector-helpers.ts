@@ -100,3 +100,20 @@ export async function pageSize(pager: Locator, select: Locator, size: string, ra
   await select.selectOption(size);
   await expect(label).toContainText(range);
 }
+
+/**
+ * Pixels between `el`'s right edge and the inner right edge of its scrolling
+ * ancestor, where an overlay scrollbar (macOS, iPadOS) lies over the content.
+ */
+export function roomBeforeScrollbar(el: Locator): Promise<number> {
+  return el.evaluate(node => {
+    let scroller = node.parentElement;
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
+      scroller = scroller.parentElement;
+    }
+    if (!scroller) throw new Error('no scrolling ancestor');
+    const inner =
+      scroller.getBoundingClientRect().left + scroller.clientLeft + scroller.clientWidth;
+    return inner - node.getBoundingClientRect().right;
+  });
+}
