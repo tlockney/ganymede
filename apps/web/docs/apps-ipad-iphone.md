@@ -82,14 +82,6 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   reference, so reopening the app brings it back there rather than at the
   last page you picked in the sidebar.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where the tab comes back at the last page picked
-  > in the sidebar, the place menu is missing from the Reference pane,
-  > picking This iPad from the reference tab can stay on it, the
-  > reference tab's toolbar shows the notebook's controls, and the
-  > Reference pane has a New menu and pull to refresh.
-
 - Above the workspace sits a touch tab strip for open notebooks, DuckDB
   consoles, text files, the API reference and connected machines: tapping
   an item in the sidebar opens it as a tab (or focuses it if already open),
@@ -134,11 +126,6 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   leaves the blank start tab, and on the blank start tab alone it does
   nothing. This holds while ⌘W is Close Tab's key; give Close Tab another
   key in Settings › Shortcuts and ⌘W is the system's Close Window again.
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where ⌘W on the blank start tab, or from it and
-  > one other tab, closed the app.
 
 - On the iPad, the Command Palette also lists the iPad menu's commands that
   it doesn't list itself, such as New Tab, Close Tab, Select Next Tab,
@@ -268,11 +255,6 @@ Terminals and text files cover the screen.
   Connect open this screen, and so does Customize… in the Keyboard
   Shortcuts list (see [Keyboard shortcuts](shortcuts.md)).
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where the page's Keyboard Shortcuts opens the
-  > Shortcuts tab of this screen directly.
-
 - **Shortcuts**:
 
   The Shortcuts app, Spotlight and Siri expose Ganymede's full set of
@@ -337,11 +319,6 @@ Terminals and text files cover the screen.
   key closes it. It is a menu key because a hardware key reaches the page
   only while a text field is active; the key you give Keyboard Shortcuts in
   Settings > Shortcuts moves the menu's key.
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where the iPad has no Help > Keyboard Shortcuts and
-  > ⌥⌘/ does nothing.
 
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app

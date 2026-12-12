@@ -163,10 +163,6 @@ dismissable notice naming that server for each last save left on it that
 failed and wasn't shown yet, unless the person has gone back to it, where
 the pane that opens the file tells them.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 ## In-page server and kernels
 
 This is the JupyterLite part: a stand-in for a Jupyter server that runs in

@@ -130,11 +130,6 @@ hidden, its tab and its expanded folders across launches.
   and reopening the app bring it back there rather than at the last page
   you picked in the sidebar.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where the tab comes back at the last page picked
-  > in the sidebar.
-
 The foot of the sidebar names the window's folder: its name, over the
 folder it is in and the place, as "moons" over "~/notes · This Mac" (the
 home folder shortened to "~"; a machine's paths as its server reports
@@ -597,8 +592,3 @@ show a read-only list of every key, whose Customize… opens Settings >
 Shortcuts (Help > Keyboard Shortcuts opens Settings > Shortcuts instead
 while the palette or another sheet is up, and closes the list when it is
 the one showing). The agent's API keys are kept in the keychain too.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where Help > Keyboard Shortcuts opens Settings >
-> Shortcuts.

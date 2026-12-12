@@ -45,10 +45,6 @@ A connected machine can also run a standard `jupyter_server` instead of
 `ganymede serve`, authenticated with a token (`Authorization: token`), or a
 password:
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release signs in with a token only.
-
 - **Password sign-in.** In Settings › Remotes, **Edit** has a **Sign in
   with** choice above the secret, **Token** or **Password**, for a remote
   with a server URL (not one connected over an SSH tunnel, whose token is
@@ -108,10 +104,6 @@ password:
   keep waiting (a token that arrives afterwards is still used, while the
   sheet stays on the Hub's token page), press **Try Again**, or paste a
   token.
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release. The latest release takes a pasted API token only.
 
 - **Capability detection in Settings › Remotes.** On Mac, iPad and iPhone,
   Settings › Remotes probes each machine with lightweight, read-only GET

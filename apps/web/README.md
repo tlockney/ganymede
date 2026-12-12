@@ -177,12 +177,6 @@ JupyterLab's; press `H` in command mode for the
 full list. Every shortcut can be rebound from its Customize… button, and
 changes stay in this browser. [docs/shortcuts.md](docs/shortcuts.md) lists the defaults.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. `H` (and `?`, and `⌥⌘/` anywhere) opens a read-only
-> list of every shortcut. The latest release's `H` opens the editing view
-> directly.
-
 The title has a status line under it: where the notebook is saved, where
 it runs, and the kernel, as in "Saved in this browser · Runs here ·
 TypeScript". With a Ganymede server it reads "Saved on _host_ · Runs on
@@ -258,10 +252,6 @@ indented by level; click one to select its cell and scroll to it. It
 updates as you edit. The Mac and iPad apps show the same list in their
 sidebar's Find tab, whose field shows the outline while it is empty and
 otherwise searches the open notebook and the folder.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 In a browser, the sidebar also has the offline API reference's contents:
 an **API Reference** section under the file list (collapsed until you open
