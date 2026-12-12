@@ -11,13 +11,6 @@ keyboard from command mode and from a cell, and the same key closes the list.
 Help › Keyboard Shortcuts there. The iPhone has no Help menu item, so its
 page keeps the key.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release has no `⌥⌘/` or `?`, and its `H`
-> and Help › Keyboard Shortcuts open the editing sheet (in the Mac, iPad
-> and iPhone apps, Settings › Shortcuts). The iPad's Help › Keyboard
-> Shortcuts item is new too.
-
 That opens a read-only list of every shortcut with the keys you have now,
 grouped as the sheet is (Notebook, Command mode, Edit mode, App, and the
 palette's File, Cell, Kernel, View, Agent and Help commands that have a
@@ -60,10 +53,6 @@ Conversation. Each is dimmed when it can't run: Close Notebook without a
 notebook, Shut Down Other Kernels without other kernels running, Stop Agent
 unless the built-in agent is on, set up with a key and running, New Agent
 Conversation unless it is on and set up with a key, and so on, as the menus do where they have the item. Close Notebook saves first, and asks when it can't.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 In a browser the palette also has Show API Reference, which opens the
 offline API reference over the notebook (see the README's sidebar notes);
@@ -123,12 +112,6 @@ A command you already gave that key keeps it, and Keyboard Shortcuts has
 none until you give it one (on the iPad the Help item has no key then, rather
 than keeping `⌥⌘/`). Only the iPad's Help item takes the key this way; the
 iPhone's page keeps it.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where Keyboard Shortcuts has no palette command or
-> key (`H` and the menus open the editing sheet), and the iPad's Help menu
-> has no Keyboard Shortcuts item.
 
 Any command in the [command palette](#command-palette) can take a key too.
 The sheet lists them after the shortcuts above, in a section for each of the
@@ -243,11 +226,6 @@ Show keyboard shortcuts in command mode is `H` or `⇧/` (`?`); `⇧/` steps
 aside when you already gave it to another command. On the iPad these don't
 work yet ([#1347](https://github.com/tlockney/ganymede-ui/issues/1347)): use
 `⌥⌘/` or Help › Keyboard Shortcuts.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where `⇧/` does nothing and Show keyboard shortcuts
-> is `H` alone.
 
 Toggle Sidebar is a browser's, and Toggle Inspector is a browser's and the
 iPhone's: the Mac and iPad apps draw their own sidebar and inspector, and

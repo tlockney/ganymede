@@ -321,10 +321,6 @@ window as it lands. Settings › General › MCP offers **Off**, **Read
 only**, **Edit, don’t run**, and **Edit and run**, plus whether images in
 outputs go to the model.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release has MCP off until you turn it on.
-
 On a Mac where nobody has chosen before, MCP is on, set to **Edit and run**,
 and images stay off: Settings shows that, and the app's own server serves
 `/mcp`. The app doesn't write this default to `ganymede.toml`, which

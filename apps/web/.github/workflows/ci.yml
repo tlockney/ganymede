@@ -23,7 +23,7 @@ permissions:
 # read it from this file.
 env:
   # A tag downloads the release's XCFramework; a commit builds it.
-  GANYMEDE_REF: c3ba895865b2d1b891977408e7b89759dd568433
+  GANYMEDE_REF: v0.21.0
 
 # A new push to a pull request cancels its older run; runs on main finish.
 concurrency:
@@ -161,7 +161,7 @@ jobs:
     timeout-minutes: 30
     env:
       # What this job installs, in one place.
-      GANYMEDE_VERSION: 0.20.0
+      GANYMEDE_VERSION: 0.21.0
       CDP_KERNEL_VERSION: 0.19.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
