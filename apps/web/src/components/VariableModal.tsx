@@ -57,9 +57,40 @@ function loadSanitizer() {
   return sanitizerPromise;
 }
 
-function copyText(text: string): void {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    void navigator.clipboard.writeText(text).catch(() => {});
+/**
+ * Writes text to the clipboard from a click (#1196, #1304). The write starts inside the click:
+ * browsers (WebKit, Firefox) refuse one that waits on the kernel first. Text that is `ready`
+ * is written at once; otherwise the write is handed a promise of the text (`ClipboardItem`),
+ * which keeps the gesture, or waits for it where `ClipboardItem` is missing. Rejects when the
+ * write is refused or the text went stale (`pending` resolved null).
+ */
+function writeClipboard(
+  ready: string | null,
+  pending: () => Promise<string | null>,
+): Promise<void> {
+  const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+  const writeText = (text: string): Promise<void> =>
+    clip?.writeText ? clip.writeText(text) : Promise.reject(new Error('no clipboard'));
+  try {
+    if (ready !== null) return writeText(ready);
+    const promised = pending();
+    if (clip?.write && typeof ClipboardItem !== 'undefined') {
+      try {
+        const blob = promised.then(text =>
+          text === null
+            ? Promise.reject(new Error('stale'))
+            : new Blob([text], { type: 'text/plain' }),
+        );
+        return clip.write([new ClipboardItem({ 'text/plain': blob })]);
+      } catch {
+        // A browser whose ClipboardItem takes no promise: wait for the text instead.
+      }
+    }
+    return promised.then(text =>
+      text === null ? Promise.reject(new Error('stale')) : writeText(text),
+    );
+  } catch (e) {
+    return Promise.reject(e);
   }
 }
 
@@ -149,12 +180,16 @@ function ModalTreeBranch({
   onToggle,
   onPage,
   onDrillIn,
+  onCopy,
+  copiedKey,
 }: {
   nodes: VariableNode[];
   expanded(node: VariableNode): boolean;
   onToggle(node: VariableNode): void;
   onPage(node: VariableNode, start: number): void;
   onDrillIn(node: Variable): void;
+  onCopy(node: VariableNode): void;
+  copiedKey: string | null;
 }) {
   return (
     <>
@@ -230,10 +265,10 @@ function ModalTreeBranch({
                     title="Copy value"
                     onClick={e => {
                       e.stopPropagation();
-                      copyText(node.value);
+                      onCopy(node);
                     }}
                   >
-                    Copy
+                    {copiedKey === node.path.join('\u0000') ? 'Copied' : 'Copy'}
                   </button>
                   {expandable && (
                     <button
@@ -259,6 +294,8 @@ function ModalTreeBranch({
                 onToggle={onToggle}
                 onPage={onPage}
                 onDrillIn={onDrillIn}
+                onCopy={onCopy}
+                copiedKey={copiedKey}
               />
             )}
             {showPager && node.page && (
@@ -297,6 +334,8 @@ export function VariableModal({
   const [rawMode, setRawMode] = useState<'rendered' | 'text'>('rendered');
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const rowCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const aliveRef = useRef(true);
 
   const modal = useVariableModal({
@@ -330,6 +369,7 @@ export function VariableModal({
     richContent,
     readyCopyText,
     copyTextForActive,
+    copyTextForNode,
     expanded,
     drillInto: drillIntoAt,
     jumpToBreadcrumb,
@@ -366,6 +406,7 @@ export function VariableModal({
     return () => {
       aliveRef.current = false;
       if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+      if (rowCopiedTimerRef.current !== null) clearTimeout(rowCopiedTimerRef.current);
     };
   }, []);
 
@@ -488,43 +529,12 @@ export function VariableModal({
     };
   }, [richStatus, view, rawMode, richContent.html, trusted]);
 
-  // Copy puts the whole value on the clipboard as plain text in every view (#1196). The write
-  // starts inside the click: browsers (WebKit, Firefox) refuse one that waits on the kernel
-  // first. A value the view has loaded is written at once; otherwise the write is handed a
-  // promise of the text (`ClipboardItem`), which keeps the gesture, or waits for it where
-  // `ClipboardItem` is missing. "Copied" shows once the write has resolved, never when it was
-  // refused or the text went stale (a drill-in or close while the kernel answered).
+  // Copy puts the whole value on the clipboard as plain text in every view (#1196), and a
+  // row's Copy its whole value too (#1304); `writeClipboard` keeps the write inside the click.
+  // "Copied" shows once the write has resolved, never when it was refused or the text went
+  // stale (a drill-in or close while the kernel answered).
   const handleCopy = () => {
-    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-    const writeText = (text: string): Promise<void> =>
-      clip?.writeText ? clip.writeText(text) : Promise.reject(new Error('no clipboard'));
-    const waitThenWrite = (pending: Promise<string | null>): Promise<void> =>
-      pending.then(text => (text === null ? Promise.reject(new Error('stale')) : writeText(text)));
-    const write = (): Promise<void> => {
-      const ready = readyCopyText();
-      if (ready !== null) return writeText(ready);
-      const pending = copyTextForActive();
-      if (clip?.write && typeof ClipboardItem !== 'undefined') {
-        try {
-          const blob = pending.then(text =>
-            text === null
-              ? Promise.reject(new Error('stale'))
-              : new Blob([text], { type: 'text/plain' }),
-          );
-          return clip.write([new ClipboardItem({ 'text/plain': blob })]);
-        } catch {
-          // A browser whose ClipboardItem takes no promise: wait for the text instead.
-        }
-      }
-      return waitThenWrite(pending);
-    };
-    let written: Promise<void>;
-    try {
-      written = write();
-    } catch (e) {
-      written = Promise.reject(e);
-    }
-    void written.then(
+    void writeClipboard(readyCopyText(), copyTextForActive).then(
       () => {
         if (!aliveRef.current) return;
         setCopied(true);
@@ -532,6 +542,23 @@ export function VariableModal({
         copiedTimerRef.current = setTimeout(() => {
           copiedTimerRef.current = null;
           setCopied(false);
+        }, 1500);
+      },
+      () => {},
+    );
+  };
+
+  // A Tree or Table row's Copy; only the row that was copied shows "Copied".
+  const copyRow = (node: VariableNode) => {
+    const rowKey = node.path.join('\u0000');
+    void writeClipboard(null, () => copyTextForNode(node)).then(
+      () => {
+        if (!aliveRef.current) return;
+        setCopiedKey(rowKey);
+        if (rowCopiedTimerRef.current !== null) clearTimeout(rowCopiedTimerRef.current);
+        rowCopiedTimerRef.current = setTimeout(() => {
+          rowCopiedTimerRef.current = null;
+          setCopiedKey(null);
         }, 1500);
       },
       () => {},
@@ -817,10 +844,10 @@ export function VariableModal({
                               aria-label={`Copy value of ${row.name}`}
                               onClick={e => {
                                 e.stopPropagation();
-                                copyText(row.value);
+                                copyRow(row);
                               }}
                             >
-                              Copy
+                              {copiedKey === row.path.join('\u0000') ? 'Copied' : 'Copy'}
                             </button>
                             {rowExpandable && (
                               <button
@@ -867,6 +894,8 @@ export function VariableModal({
                     onToggle={n => void toggleTreeNode(n)}
                     onPage={(n, start) => void setTreeNodePage(n, start)}
                     onDrillIn={drillInto}
+                    onCopy={copyRow}
+                    copiedKey={copiedKey}
                   />
                 </div>
               )}

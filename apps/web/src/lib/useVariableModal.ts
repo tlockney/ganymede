@@ -384,6 +384,11 @@ export function useVariableModal({
   richContentRef.current = richContent;
   // The text Copy fetched for a session, so two clicks before it arrives make one request.
   const copyFetchRef = useRef<{ session: number; promise: Promise<string | null> } | null>(null);
+  // Per-row Copy fetches (#1304), keyed by the row's inspect name; replaced when the session changes.
+  const nodeCopyRef = useRef<{ session: number; byName: Map<string, Promise<string | null>> }>({
+    session: 0,
+    byName: new Map(),
+  });
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -563,6 +568,28 @@ export function useVariableModal({
   }, []);
 
   /**
+   * The fetch behind both Copy paths (#1196, #1304): the bundle for `inspectName` as plain text,
+   * `fallback` (the value's summary) when the bundle has no text. Resolves null when the session
+   * changed or the dialog closed meanwhile, so nothing is copied. A failed fetch (no bundle) calls
+   * `drop`, so the caller forgets the promise and the next Copy asks the kernel again.
+   */
+  const fetchCopyText = useCallback(
+    (
+      kernel: DebugKernel,
+      inspectName: string,
+      fallback: string,
+      session: number,
+      drop: () => void,
+    ): Promise<string | null> =>
+      richInspectVariable(kernel, inspectName).then(bundle => {
+        if (!mountedRef.current || session !== sessionSeqRef.current) return null;
+        if (bundle === null) drop();
+        return extractRichContent(bundle, fallback).copyText;
+      }),
+    [],
+  );
+
+  /**
    * The text Copy puts on the clipboard: the whole value as plain text in every view (#1196).
    * Uses the view's content when it is loaded; otherwise fetches the bundle itself, without
    * touching `richContent`, `richStatus` or the view, so copying never changes what the
@@ -578,17 +605,51 @@ export function useVariableModal({
     const target = activeRef.current;
     const inspectName = richInspectName(target, trailRef.current.length, rootPath);
     if (!kernel || !inspectName) return Promise.resolve(stripAnsi(target.value));
-    const promise = richInspectVariable(kernel, inspectName).then(bundle => {
-      if (!mountedRef.current || session !== sessionSeqRef.current) return null;
-      // A failed fetch is not kept: the next Copy asks the kernel again.
-      if (bundle === null && copyFetchRef.current?.promise === promise) {
-        copyFetchRef.current = null;
-      }
-      return extractRichContent(bundle, target.value).copyText;
-    });
+    const promise: Promise<string | null> = fetchCopyText(
+      kernel,
+      inspectName,
+      target.value,
+      session,
+      () => {
+        if (copyFetchRef.current?.promise === promise) copyFetchRef.current = null;
+      },
+    );
     copyFetchRef.current = { session, promise };
     return promise;
-  }, [kernel, rootPath, readyCopyText]);
+  }, [kernel, rootPath, readyCopyText, fetchCopyText]);
+
+  /**
+   * The text a row's Copy puts on the clipboard: the row's whole value as plain text (#1304).
+   * Fetches the row's bundle by its `evaluateName` without touching `richContent`,
+   * `richStatus` or the view, once per row per session; a failed fetch is asked again by the
+   * next Copy. A row the kernel can't name copies its summary. Resolves null when the session
+   * changed or the dialog closed while it fetched, so nothing is copied.
+   */
+  const copyTextForNode = useCallback(
+    (node: Variable): Promise<string | null> => {
+      const inspectName = node.evaluateName?.trim() ?? '';
+      if (!kernel || !inspectName) return Promise.resolve(stripAnsi(node.value));
+      const session = sessionSeqRef.current;
+      if (nodeCopyRef.current.session !== session) {
+        nodeCopyRef.current = { session, byName: new Map() };
+      }
+      const { byName } = nodeCopyRef.current;
+      const cached = byName.get(inspectName);
+      if (cached) return cached;
+      const promise: Promise<string | null> = fetchCopyText(
+        kernel,
+        inspectName,
+        node.value,
+        session,
+        () => {
+          if (byName.get(inspectName) === promise) byName.delete(inspectName);
+        },
+      );
+      byName.set(inspectName, promise);
+      return promise;
+    },
+    [kernel, fetchCopyText],
+  );
 
   // Open / re-initialize when initialVariable or kernel changes.
   // When `capabilities.pureEvaluate` and `evaluateName` are available, also acquire an
@@ -1178,6 +1239,7 @@ export function useVariableModal({
     richContent,
     readyCopyText,
     copyTextForActive,
+    copyTextForNode,
     expanded: isExpanded,
     drillInto,
     jumpToBreadcrumb,

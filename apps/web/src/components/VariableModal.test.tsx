@@ -1,5 +1,5 @@
 import '../test/notebook-env';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATA_RESOURCE_MIME, type InspectorCapabilities, type Variable } from '../lib/variables';
@@ -1579,5 +1579,385 @@ describe('VariableModal Raw colors and Copy (#1196)', () => {
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(button).not.toHaveTextContent('Copied');
+  });
+});
+
+describe('VariableModal row Copy (#1304)', () => {
+  const E = '\u001b';
+  const colored = `[ ${E}[32m'a'${E}[39m, ${E}[33m2${E}[39m ]`;
+  const plain = "[ 'a', 2 ]";
+  const arrayVar: Variable = {
+    name: 'moons',
+    value: 'Array(3)',
+    type: 'Array',
+    variablesReference: 9,
+    indexedVariables: 3,
+    collectionKind: 'array',
+    evaluateName: 'moons',
+  };
+  const children = [
+    {
+      name: '0',
+      value: 'Array(2)',
+      type: 'Array',
+      variablesReference: 11,
+      indexedVariables: 2,
+      collectionKind: 'array',
+      entryKind: 'index',
+      evaluateName: 'moons[0]',
+    },
+    {
+      name: '1',
+      value: 'Object',
+      type: 'Object',
+      variablesReference: 12,
+      namedVariables: 1,
+      collectionKind: 'object',
+      entryKind: 'index',
+      evaluateName: 'moons[1]',
+    },
+    {
+      name: '2',
+      value: `${E}[32mshort${E}[39m`,
+      type: 'string',
+      variablesReference: 0,
+      entryKind: 'index',
+    },
+  ];
+
+  function rowKernel(options: { fullText?: (name: string) => string } = {}) {
+    const fullText = options.fullText ?? ((name: string) => `full ${name} ${colored}`);
+    return debugKernel({
+      evaluate: () => ({
+        result: 'Array(3)',
+        type: 'Array',
+        variablesReference: 9,
+        indexedVariables: 3,
+        collectionKind: 'array',
+      }),
+      variables: (args: Record<string, unknown>) =>
+        args.variablesReference === 9
+          ? { variables: children, total: 3 }
+          : { variables: [], total: 0 },
+      richInspectVariables: (args: Record<string, unknown>) => ({
+        data: { 'text/plain': fullText(String(args.variableName)) },
+      }),
+    });
+  }
+
+  function open(kernel: ReturnType<typeof debugKernel>) {
+    return render(
+      <VariableModal
+        kernel={kernel}
+        capabilities={fullCaps}
+        variable={arrayVar}
+        rootPath={['moons']}
+        trusted={false}
+        onClose={() => {}}
+      />,
+    );
+  }
+
+  const richCalls = (kernel: ReturnType<typeof debugKernel>) =>
+    kernel.requestDebug.mock.calls.filter(c => c[0].command === 'richInspectVariables');
+  const rowCopy = (name: string) => screen.getByRole('button', { name: `Copy value of ${name}` });
+  const full = (name: string) => `full ${name} ${plain}`;
+
+  function mockWriteText(impl: (text: string) => Promise<void> = async () => {}) {
+    const writeText = vi.fn(impl);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    vi.stubGlobal('ClipboardItem', undefined);
+    return writeText;
+  }
+
+  function mockClipboardItem() {
+    class FakeClipboardItem {
+      readonly items: Record<string, Promise<Blob> | Blob>;
+      constructor(items: Record<string, Promise<Blob> | Blob>) {
+        this.items = items;
+      }
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    const written: string[] = [];
+    const writeText = vi.fn(async () => {});
+    const write = vi.fn(async (items: FakeClipboardItem[]) => {
+      for (const item of items) {
+        const blob = await item.items['text/plain'];
+        written.push(
+          await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsText(blob);
+          }),
+        );
+      }
+    });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText, write },
+    });
+    return { write, writeText, written };
+  }
+
+  function holdRich(kernel: ReturnType<typeof debugKernel>) {
+    const original = kernel.requestDebug.getMockImplementation() as (req: { command: string }) => {
+      done: Promise<unknown>;
+    };
+    const gate = deferred<void>();
+    let released = false;
+    kernel.requestDebug.mockImplementation(((req: { command: string }) => {
+      const reply = original(req);
+      if (req.command !== 'richInspectVariables' || released) return reply;
+      return { done: gate.promise.then(() => reply.done) };
+    }) as never);
+    return {
+      release: () => {
+        released = true;
+        gate.resolve();
+      },
+    };
+  }
+
+  async function openView(kernel: ReturnType<typeof debugKernel>, view: 'Table' | 'Tree') {
+    open(kernel);
+    await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument());
+    await waitFor(() => expect(rowCopy('0')).toBeInTheDocument());
+    if (view === 'Tree') {
+      await userEvent.click(screen.getByRole('button', { name: 'Tree' }));
+      await waitFor(() => expect(screen.getByRole('treegrid')).toBeInTheDocument());
+      await waitFor(() => expect(rowCopy('0')).toBeInTheDocument());
+    }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  for (const view of ['Tree', 'Table'] as const) {
+    it(`${view}: a row's Copy writes its whole value, ANSI stripped, and then shows Copied`, async () => {
+      const writeText = mockWriteText();
+      const kernel = rowKernel();
+      await openView(kernel, view);
+      await userEvent.click(rowCopy('0'));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(full('moons[0]')));
+      expect(richCalls(kernel).map(c => c[0].arguments)).toEqual([{ variableName: 'moons[0]' }]);
+      await waitFor(() => expect(rowCopy('0')).toHaveTextContent('Copied'));
+      // Only the copied row says so.
+      expect(rowCopy('1')).toHaveTextContent('Copy');
+      expect(rowCopy('1')).not.toHaveTextContent('Copied');
+      expect(rowCopy('2')).not.toHaveTextContent('Copied');
+    });
+  }
+
+  it('asks the kernel once per row per session', async () => {
+    const writeText = mockWriteText();
+    const kernel = rowKernel();
+    await openView(kernel, 'Table');
+    await userEvent.click(rowCopy('0'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    await userEvent.click(rowCopy('0'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(richCalls(kernel)).toHaveLength(1);
+    await userEvent.click(rowCopy('1'));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(full('moons[1]')));
+    expect(richCalls(kernel)).toHaveLength(2);
+  });
+
+  it('asks again in a new session (refresh)', async () => {
+    const writeText = mockWriteText();
+    const kernel = rowKernel();
+    await openView(kernel, 'Table');
+    await userEvent.click(rowCopy('0'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    await waitFor(() => expect(rowCopy('0')).toBeInTheDocument());
+    await userEvent.click(rowCopy('0'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(richCalls(kernel)).toHaveLength(2);
+  });
+
+  // The row's value reaches the dialog already stripped of escapes (variables.ts does that for
+  // child values), so this proves the no-name fallback path and its no-request rule, not the
+  // `stripAnsi` call in `copyTextForNode`; no constructible node keeps escapes in `value`.
+  it('writes the plain summary of a row the kernel cannot name, with no request', async () => {
+    const writeText = mockWriteText();
+    const kernel = rowKernel();
+    await openView(kernel, 'Tree');
+    await userEvent.click(rowCopy('2'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('short'));
+    expect(richCalls(kernel)).toHaveLength(0);
+    await waitFor(() => expect(rowCopy('2')).toHaveTextContent('Copied'));
+  });
+
+  it('shows no Copied when the write is refused', async () => {
+    const writeText = mockWriteText(() => Promise.reject(new Error('NotAllowedError')));
+    const kernel = rowKernel();
+    await openView(kernel, 'Table');
+    await userEvent.click(rowCopy('0'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(rowCopy('0')).not.toHaveTextContent('Copied');
+  });
+
+  it('shows no Copied when ClipboardItem.write is refused', async () => {
+    const { write } = mockClipboardItem();
+    write.mockImplementation(async () => {
+      throw new Error('NotAllowedError');
+    });
+    const kernel = rowKernel();
+    await openView(kernel, 'Tree');
+    await userEvent.click(rowCopy('0'));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(rowCopy('0')).not.toHaveTextContent('Copied');
+  });
+
+  it('starts the write inside the click with a ClipboardItem that resolves to the full value', async () => {
+    const { write, writeText, written } = mockClipboardItem();
+    const kernel = rowKernel();
+    await openView(kernel, 'Tree');
+    const hold = holdRich(kernel);
+    await userEvent.click(rowCopy('0'));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(rowCopy('0')).not.toHaveTextContent('Copied');
+    hold.release();
+    await waitFor(() => expect(rowCopy('0')).toHaveTextContent('Copied'));
+    expect(written).toEqual([full('moons[0]')]);
+  });
+
+  it('writes nothing when the session changes while the row text is fetched', async () => {
+    const { write, writeText, written } = mockClipboardItem();
+    const kernel = rowKernel();
+    await openView(kernel, 'Table');
+    const hold = holdRich(kernel);
+    await userEvent.click(rowCopy('0'));
+    expect(write).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    hold.release();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(written).toEqual([]);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Copy value of 0' })).not.toHaveTextContent('Copied');
+  });
+
+  it('writes no text when the session changes and there is no ClipboardItem', async () => {
+    const writeText = mockWriteText();
+    const kernel = rowKernel();
+    await openView(kernel, 'Table');
+    const hold = holdRich(kernel);
+    await userEvent.click(rowCopy('0'));
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    hold.release();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it('keeps two rows copied quickly apart: each writes its own value, the last shows Copied', async () => {
+    const writeText = mockWriteText();
+    const kernel = rowKernel();
+    await openView(kernel, 'Tree');
+    const hold = holdRich(kernel);
+    await userEvent.click(rowCopy('0'));
+    await userEvent.click(rowCopy('1'));
+    hold.release();
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(writeText.mock.calls.map(c => c[0]).sort()).toEqual(
+      [full('moons[0]'), full('moons[1]')].sort(),
+    );
+    await waitFor(() => expect(rowCopy('1')).toHaveTextContent('Copied'));
+    expect(rowCopy('0')).not.toHaveTextContent('Copied');
+  });
+
+  it('asks again after a failed fetch: the first Copy writes the summary, the second the full value', async () => {
+    const writeText = mockWriteText();
+    let failures = 1;
+    const kernel = rowKernel();
+    const base = kernel.requestDebug.getMockImplementation() as (req: { command: string }) => {
+      done: Promise<unknown>;
+    };
+    kernel.requestDebug.mockImplementation(((req: { command: string }) => {
+      if (req.command === 'richInspectVariables' && failures-- > 0) {
+        return { done: Promise.resolve({ content: { success: false, message: 'boom' } }) };
+      }
+      return base(req);
+    }) as never);
+    await openView(kernel, 'Table');
+    await userEvent.click(rowCopy('0'));
+    // A failed fetch has no bundle, so the row's summary is what gets written.
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText).toHaveBeenLastCalledWith('Array(2)');
+    expect(richCalls(kernel)).toHaveLength(1);
+    await userEvent.click(rowCopy('0'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(richCalls(kernel)).toHaveLength(2);
+    expect(writeText).toHaveBeenLastCalledWith(full('moons[0]'));
+  });
+
+  it('writes nothing when the dialog unmounts while the row text is fetched', async () => {
+    const writeText = mockWriteText();
+    const kernel = rowKernel();
+    await openView(kernel, 'Table');
+    const hold = holdRich(kernel);
+    await userEvent.click(rowCopy('0'));
+    expect(richCalls(kernel)).toHaveLength(1);
+    cleanup();
+    hold.release();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  describe('Copied timers', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("a second row copied within the first one's 1.5 s keeps its own full 1.5 s", async () => {
+      const writeText = mockWriteText();
+      const kernel = rowKernel();
+      await openView(kernel, 'Tree');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const settle = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      fireEvent.click(rowCopy('0'));
+      await settle(0);
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(rowCopy('0')).toHaveTextContent('Copied');
+      await settle(1000);
+      fireEvent.click(rowCopy('1'));
+      await settle(0);
+      expect(writeText).toHaveBeenCalledTimes(2);
+      expect(rowCopy('1')).toHaveTextContent('Copied');
+      // Row 0's timer would fire here (t = 1.5 s) and clear row 1's label if it were kept.
+      await settle(600);
+      expect(rowCopy('1')).toHaveTextContent('Copied');
+      await settle(1000);
+      expect(rowCopy('1')).not.toHaveTextContent('Copied');
+    });
+
+    it('starts no "Copied" timer when the dialog unmounts during the write', async () => {
+      const gate = deferred<void>();
+      const writeText = mockWriteText(() => gate.promise);
+      const kernel = rowKernel();
+      await openView(kernel, 'Table');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      fireEvent.click(rowCopy('0'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      cleanup();
+      gate.resolve();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 });

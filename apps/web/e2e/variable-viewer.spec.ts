@@ -143,6 +143,33 @@ test('switches views, sorts and pages, copies, refreshes and closes', async ({
     expect(copied).toContain('s0001');
     expect(copied).not.toContain('\u001b');
   }
+  // A row's Copy (#1304): ships[0] is an object. Its one-line summary is `{id: 0, name: "later"}`
+  // (double quotes), the fetched util.inspect text `{ id: 0, name: 'later' }` (single quotes),
+  // so only the fetched text has `name: 'later'`. The clipboard is cleared first so a write that
+  // never happens can't pass on the main Copy's text (the whole `ships`, which holds `id: 1`).
+  // Tree, then Table.
+  const copyElement = async (): Promise<void> => {
+    const row = dialog.getByRole('button', { name: 'Copy value of 0', exact: true });
+    // The Tree row's "Copied" lasts 1.5 s and the Table row shares its key: wait it out.
+    await expect(row).toHaveText('Copy', { timeout: 5_000 });
+    if (browserName === 'chromium') {
+      await page.evaluate(() => navigator.clipboard.writeText(''));
+    }
+    await row.click();
+    await expect(row).toHaveText('Copied');
+    if (browserName === 'chromium') {
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      expect(copied).toContain("name: 'later'");
+      expect(copied).not.toContain('id: 1');
+      expect(copied).not.toContain('\u001b');
+    }
+  };
+  await copyElement();
+  await dialog.getByRole('button', { name: 'Table', exact: true }).click();
+  await expect(tableRows(dialog).first()).toContainText('later');
+  await copyElement();
+  await dialog.getByRole('button', { name: 'Tree', exact: true }).click();
+  await expect(dialog.getByRole('treegrid', { name: 'ships tree' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Raw', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
     'aria-pressed',
