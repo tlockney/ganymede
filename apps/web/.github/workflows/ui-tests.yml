@@ -141,6 +141,21 @@ jobs:
           path: apple/build/screenshots
           if-no-files-found: ignore
 
+      # A test whose app dies only says "is not running"; the crash report on
+      # the runner says why. Print its summary here and keep the files.
+      - name: Print app crash reports
+        if: failure()
+        run: |
+          shopt -s nullglob
+          reports=(~/Library/Logs/DiagnosticReports/Ganymede*.ips ~/Library/Logs/DiagnosticReports/Retired/Ganymede*.ips)
+          if [ ${#reports[@]} -eq 0 ]; then
+            echo "No Ganymede crash reports on this runner."
+            exit 0
+          fi
+          mkdir -p apple/build/uitest-results/crash-reports
+          cp "${reports[@]}" apple/build/uitest-results/crash-reports/
+          python3 -I apple/scripts/crash-report-summary.py "${reports[@]}" || true
+
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
