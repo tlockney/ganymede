@@ -708,11 +708,16 @@ export function useVariables(
       });
 
       // A page the user asked for during this refresh may differ from the page
-      // just committed (#1233). Ask for it again, once per refresh.
+      // just committed (#1233). A node expanded for the first time during the
+      // refresh has no children in the commit, and the commit dropped its load
+      // (#1352). Ask for either again, once per refresh.
       const rerequestPages = (list: VariableNode[]) => {
         for (const node of list) {
-          const wanted = pagesRef.current.get(key(node.path));
-          if (
+          const pk = key(node.path);
+          const wanted = pagesRef.current.get(pk);
+          if (!node.children && node.variablesReference && expandedRef.current.has(pk)) {
+            void loadNodePage(node, wanted?.start ?? 0, wanted?.pageSize ?? DEFAULT_PAGE_SIZE);
+          } else if (
             wanted &&
             node.page &&
             (wanted.start !== node.page.start || wanted.pageSize !== node.page.pageSize)
@@ -724,7 +729,8 @@ export function useVariables(
       };
       rerequestPages(nodes);
       for (const pin of mergedPinned) if (pin.node) rerequestPages([pin.node]);
-      // load() doesn't re-fetch the eval result, but the commit drops its pending page load.
+      // load() doesn't re-fetch the eval result, but the commit drops its pending page
+      // load: a page step (#1233) or a first expand (#1352).
       if (evalStateRef.current?.kind === 'result') rerequestPages([evalStateRef.current.node]);
     } catch (e) {
       if (mine === generation.current) {

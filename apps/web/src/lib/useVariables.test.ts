@@ -2181,6 +2181,15 @@ describe('useVariables page step during a refresh', () => {
     const plan: Array<'hold' | 'pass'> = [];
     const starts: number[] = [];
     const held: Held[] = [];
+    // An `evaluate` of an expression named here waits for its gate to open.
+    const gates = new Map<string, { open: () => void; wait: Promise<void>; hits: number }>();
+    const gate = (expression: string) => {
+      let open!: () => void;
+      const wait = new Promise<void>(r => (open = r));
+      const g = { open, wait, hits: 0 };
+      gates.set(expression, g);
+      return g;
+    };
     const body = (start: number) => ({
       content: {
         success: true,
@@ -2207,7 +2216,18 @@ describe('useVariables page step during a refresh', () => {
         if (content.command === 'debugInfo') {
           return ok({ supportsVariablePaging: true, supportsPureEvaluate: true });
         }
-        if (content.command === 'evaluate') return ok({ ...bigVar, result: bigVar.value });
+        if (content.command === 'evaluate') {
+          const g = gates.get(String(content.arguments?.expression));
+          if (g) {
+            g.hits++;
+            return {
+              done: g.wait.then(() => ({
+                content: { success: true, body: { ...bigVar, result: bigVar.value } },
+              })),
+            };
+          }
+          return ok({ ...bigVar, result: bigVar.value });
+        }
         if (content.command === 'inspectVariables') {
           return ok({
             variables: nested
@@ -2228,7 +2248,7 @@ describe('useVariables page step during a refresh', () => {
       requestDebug,
       info: Promise.resolve({ debugger: true }),
     } as unknown as DebugKernel;
-    return { plan, starts, held, kernel };
+    return { plan, starts, held, gate, kernel };
   };
 
   const open = async (kernel: DebugKernel, nested = false) => {
@@ -2452,5 +2472,191 @@ describe('useVariables page step during a refresh', () => {
     await settle();
     expect(big().page?.start).toBe(50);
     expect(big().children?.[0]?.name).toBe('50');
+  });
+  // A node expanded for the first time while a refresh loads: the commit drops
+  // its page load and the refresh did not fetch it (#1352).
+  describe('first expand during a refresh (#1352)', () => {
+    const openUnexpanded = async (kernel: DebugKernel) => {
+      const hook = renderHook(({ status }) => useVariables(kernel, status, true), {
+        initialProps: { status: 'idle' },
+      });
+      await waitFor(() => expect(hook.result.current.state.kind).toBe('ready'));
+      const ready = () => {
+        if (hook.result.current.state.kind !== 'ready') throw new Error('expected ready');
+        return hook.result.current.state;
+      };
+      const refresh = () => {
+        hook.rerender({ status: 'busy' });
+        hook.rerender({ status: 'idle' });
+      };
+      return { ...hook, ready, refresh };
+    };
+
+    it('loads a main tree node first expanded during the refresh', async () => {
+      const { plan, starts, held, gate, kernel } = setup();
+      const { result, ready, refresh } = await openUnexpanded(kernel);
+      await act(async () => {
+        await result.current.pinExpression('arr');
+      });
+      const g = gate('arr');
+      refresh();
+      await waitFor(() => expect(g.hits).toBe(1));
+
+      plan.push('hold');
+      let step!: Promise<void>;
+      act(() => {
+        step = result.current.toggle(ready().variables[0]!);
+      });
+      expect(held).toHaveLength(1);
+      g.open();
+      await waitFor(() => expect(starts).toEqual([0, 0]));
+      await waitFor(() => expect(ready().variables[0]!.children?.[0]?.name).toBe('0'));
+
+      held[0]!.release();
+      await act(async () => {
+        await step;
+      });
+      await settle();
+      expect(ready().variables[0]!.children?.[0]?.name).toBe('0');
+      expect(starts).toEqual([0, 0]);
+    });
+
+    it('loads a pinned tree node first expanded during the refresh', async () => {
+      const { plan, starts, held, gate, kernel } = setup();
+      const { result, ready, refresh } = await openUnexpanded(kernel);
+      await act(async () => {
+        await result.current.pinExpression('arr');
+        await result.current.pinExpression('arr2');
+      });
+      // The first pin is filled before the second one's evaluate is held.
+      const g = gate('arr2');
+      refresh();
+      await waitFor(() => expect(g.hits).toBe(1));
+
+      plan.push('hold');
+      let step!: Promise<void>;
+      act(() => {
+        step = result.current.toggle(ready().pinned![0]!.node!);
+      });
+      expect(held).toHaveLength(1);
+      g.open();
+      await waitFor(() => expect(starts).toEqual([0, 0]));
+      await waitFor(() => expect(ready().pinned![0]!.node!.children?.[0]?.name).toBe('0'));
+
+      held[0]!.release();
+      await act(async () => {
+        await step;
+      });
+      await settle();
+      expect(ready().pinned![0]!.node!.children?.[0]?.name).toBe('0');
+      expect(starts).toEqual([0, 0]);
+    });
+
+    it('loads an eval result first expanded during the refresh', async () => {
+      const { plan, starts, held, gate, kernel } = setup();
+      const { result, ready, refresh } = await openUnexpanded(kernel);
+      await act(async () => {
+        await result.current.pinExpression('pinned');
+        await result.current.evaluate('arr');
+      });
+      const evalNode = () => {
+        const e = ready().evalState;
+        if (e?.kind !== 'result') throw new Error('expected eval result');
+        return e.node;
+      };
+      const g = gate('pinned');
+      refresh();
+      await waitFor(() => expect(g.hits).toBe(1));
+
+      plan.push('hold');
+      let step!: Promise<void>;
+      act(() => {
+        step = result.current.toggle(evalNode());
+      });
+      expect(held).toHaveLength(1);
+      g.open();
+      await waitFor(() => expect(starts).toEqual([0, 0]));
+      await waitFor(() => expect(evalNode().children?.[0]?.name).toBe('0'));
+
+      held[0]!.release();
+      await act(async () => {
+        await step;
+      });
+      await settle();
+      expect(evalNode().children?.[0]?.name).toBe('0');
+      expect(starts).toEqual([0, 0]);
+    });
+
+    it('reloads a re-expanded node at its recorded page', async () => {
+      const { plan, starts, held, gate, kernel } = setup();
+      const { result, ready, refresh } = await openUnexpanded(kernel);
+      await act(async () => {
+        await result.current.pinExpression('arr');
+        await result.current.pinExpression('arr2');
+      });
+      const node = () => ready().pinned![0]!.node!;
+      await act(async () => {
+        await result.current.toggle(node());
+      });
+      await act(async () => {
+        await result.current.setPage(node(), 50);
+      });
+      expect(node().children?.[0]?.name).toBe('50');
+      // Collapsed: no children, but the page stays recorded.
+      await act(async () => {
+        await result.current.toggle(node());
+      });
+      refresh();
+      await waitFor(() => expect(node().children).toBeUndefined());
+      await settle();
+
+      const g = gate('arr2');
+      refresh();
+      await waitFor(() => expect(g.hits).toBe(1));
+      starts.length = 0;
+      plan.push('hold');
+      let step!: Promise<void>;
+      act(() => {
+        step = result.current.toggle(node());
+      });
+      expect(held).toHaveLength(1);
+      g.open();
+      await waitFor(() => expect(starts).toEqual([50, 50]));
+      await waitFor(() => expect(node().children?.[0]?.name).toBe('50'));
+
+      held[0]!.release();
+      await act(async () => {
+        await step;
+      });
+      await settle();
+      expect(node().children?.[0]?.name).toBe('50');
+      expect(starts).toEqual([50, 50]);
+    });
+
+    it('does not load a node collapsed again before the refresh commits', async () => {
+      const { plan, starts, held, gate, kernel } = setup();
+      const { result, ready, refresh } = await openUnexpanded(kernel);
+      await act(async () => {
+        await result.current.pinExpression('arr');
+      });
+      const g = gate('arr');
+      refresh();
+      await waitFor(() => expect(g.hits).toBe(1));
+
+      plan.push('hold');
+      act(() => {
+        void result.current.toggle(ready().variables[0]!);
+      });
+      expect(held).toHaveLength(1);
+      await act(async () => {
+        await result.current.toggle(ready().variables[0]!);
+      });
+      g.open();
+      await settle();
+      held[0]!.release();
+      await settle();
+      expect(starts).toEqual([0]);
+      expect(ready().variables[0]!.children).toBeUndefined();
+    });
   });
 });

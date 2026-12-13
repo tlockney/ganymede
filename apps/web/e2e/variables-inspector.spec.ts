@@ -176,14 +176,8 @@ test('keeps row buttons clear of an overlay scrollbar', async ({ page }) => {
   await input.press('Enter');
   const result = evalSection.getByRole('treegrid', { name: 'Expression result' });
   await expect(result).toBeVisible({ timeout: 30_000 });
-  // A refresh that lands during the first expand can leave the result open and
-  // empty (#1352); expand it again until its entries load.
-  await expect(async () => {
-    const collapse = result.getByRole('button', { name: `Collapse ${expr}` });
-    if (await collapse.isVisible()) await collapse.click();
-    await result.getByRole('button', { name: `Expand ${expr}` }).click();
-    await expect(row(result, '39')).toBeAttached({ timeout: 5000 });
-  }).toPass({ timeout: 30_000 });
+  await result.getByRole('button', { name: `Expand ${expr}` }).click();
+  await expect(row(result, '39')).toBeAttached({ timeout: 5000 });
   const drawerButton = await lastButton(result, '1');
   expect(await scrolls(drawerButton)).toBe(true);
   expect(await roomBeforeScrollbar(drawerButton)).toBeGreaterThanOrEqual(16);
