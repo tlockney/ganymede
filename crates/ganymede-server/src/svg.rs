@@ -19,9 +19,111 @@ pub fn to_png(svg: &str) -> Option<Vec<u8>> {
     render(svg)
 }
 
+/// The system fonts, with every generic family resolving to an installed
+/// one (see `fix_generic_families`).
+#[cfg(feature = "svg")]
+fn system_fonts() -> resvg::usvg::fontdb::Database {
+    let mut db = resvg::usvg::fontdb::Database::new();
+    db.load_system_fonts();
+    fix_generic_families(&mut db);
+    db
+}
+
+/// Points each generic family (`serif`, `sans-serif`, `monospace`,
+/// `cursive`, `fantasy`) at an installed family when it names a missing one.
+///
+/// `load_system_fonts` sets each generic to the first family fontconfig's
+/// alias list prefers, installed or not (on a host without DejaVu Sans,
+/// `sans-serif` may still be "DejaVu Sans"). A `<text font-family="sans-serif">`
+/// then matches no face and draws nothing. A generic that already resolves
+/// is left alone; an empty database is a no-op.
+#[cfg(feature = "svg")]
+fn fix_generic_families(db: &mut resvg::usvg::fontdb::Database) {
+    use resvg::usvg::fontdb::{Database, Family, Query};
+
+    fn installed(db: &Database, name: &str) -> bool {
+        db.query(&Query {
+            families: &[Family::Name(name)],
+            ..Query::default()
+        })
+        .is_some()
+    }
+    fn resolves(db: &Database, generic: Family) -> bool {
+        db.query(&Query {
+            families: &[generic],
+            ..Query::default()
+        })
+        .is_some()
+    }
+    fn first_installed(db: &Database, names: &[&str]) -> Option<String> {
+        names
+            .iter()
+            .find(|n| installed(db, n))
+            .map(|n| n.to_string())
+    }
+
+    if db.is_empty() {
+        return;
+    }
+    // Sans-serif first: it is the fallback for the others.
+    if !resolves(db, Family::SansSerif) {
+        let name = first_installed(
+            db,
+            &[
+                "DejaVu Sans",
+                "Liberation Sans",
+                "Noto Sans",
+                "Arial",
+                "Helvetica",
+                "Ubuntu",
+                "Cantarell",
+            ],
+        )
+        .or_else(|| db.faces().next().map(|f| f.families[0].0.clone()));
+        if let Some(name) = name {
+            db.set_sans_serif_family(name);
+        }
+    }
+    let sans = db.family_name(&Family::SansSerif).to_string();
+    if !resolves(db, Family::Serif) {
+        let name = first_installed(
+            db,
+            &[
+                "DejaVu Serif",
+                "Liberation Serif",
+                "Noto Serif",
+                "Times New Roman",
+                "Times",
+            ],
+        )
+        .unwrap_or_else(|| sans.clone());
+        db.set_serif_family(name);
+    }
+    if !resolves(db, Family::Monospace) {
+        let name = first_installed(
+            db,
+            &[
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+                "Noto Sans Mono",
+                "Menlo",
+                "Courier New",
+            ],
+        )
+        .unwrap_or_else(|| sans.clone());
+        db.set_monospace_family(name);
+    }
+    if !resolves(db, Family::Cursive) {
+        db.set_cursive_family(sans.clone());
+    }
+    if !resolves(db, Family::Fantasy) {
+        db.set_fantasy_family(sans);
+    }
+}
+
 #[cfg(feature = "svg")]
 fn render(svg: &str) -> Option<Vec<u8>> {
-    use resvg::{tiny_skia, usvg};
+    use resvg::usvg;
     use std::sync::OnceLock;
 
     // Loading system fonts reads every font file once; keep the result.
@@ -38,12 +140,17 @@ fn render(svg: &str) -> Option<Vec<u8>> {
             resolve_string: Box::new(|_, _, _| None),
         },
         font: FONTS.get_or_init(|| {
-            let mut db = usvg::fontdb::Database::new();
-            db.load_system_fonts();
+            let db = system_fonts();
             usvg::FontdbResolver::new(move || db)
         }),
     };
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers).ok()?;
+    render_with(svg, &resolvers)
+}
+
+#[cfg(feature = "svg")]
+fn render_with(svg: &str, resolvers: &resvg::usvg::Resolvers) -> Option<Vec<u8>> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), resolvers).ok()?;
     let size = tree.size();
     let longest = size.width().max(size.height());
     if !longest.is_finite() || longest <= 0.0 {
@@ -167,6 +274,82 @@ mod tests {
         let p = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
         let ink = p.pixels().iter().filter(|c| c.red() < 128).count();
         assert!(ink > 50, "text in {family} drew {ink} dark pixels");
+    }
+
+    /// Renders `svg` the way `render` does, with `db` for fonts.
+    fn render_with_fonts(svg: &str, db: resvg::usvg::fontdb::Database) -> Vec<u8> {
+        use resvg::usvg;
+        let font = usvg::FontdbResolver::new(move || db);
+        let resolvers = usvg::Resolvers {
+            image_href: usvg::ImageHrefResolver::default(),
+            font: &font,
+        };
+        render_with(svg, &resolvers).expect("a PNG")
+    }
+
+    // Not driven through FONTCONFIG_FILE: env vars are process-global
+    // (`set_var` is unsafe in edition 2024 and races other tests) and the
+    // `FONTS` cell loads once. Setting the generic to a missing family
+    // gives the state fontdb builds from a fonts.conf preferring one.
+    #[test]
+    fn generic_family_naming_a_missing_font_gets_an_installed_one() {
+        use resvg::usvg::fontdb::{Database, Family, Query};
+        let mut db = Database::new();
+        db.load_system_fonts();
+        if db.is_empty() {
+            eprintln!("skipping: no system fonts on this host");
+            return;
+        }
+        db.set_sans_serif_family("No Such Family 1131");
+        let sans = |db: &Database| {
+            db.query(&Query {
+                families: &[Family::SansSerif],
+                ..Query::default()
+            })
+        };
+        assert!(sans(&db).is_none());
+        fix_generic_families(&mut db);
+        assert!(sans(&db).is_some());
+        for generic in [
+            Family::Serif,
+            Family::Monospace,
+            Family::Cursive,
+            Family::Fantasy,
+        ] {
+            let found = db.query(&Query {
+                families: &[generic],
+                ..Query::default()
+            });
+            assert!(found.is_some(), "{generic:?} resolves");
+        }
+
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
+            <text x="5" y="45" font-size="40" font-family="sans-serif" fill="black">Hello</text></svg>"#;
+        let png = render_with_fonts(svg, db);
+        let p = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+        let ink = p.pixels().iter().filter(|c| c.red() < 128).count();
+        assert!(ink > 50, "sans-serif text drew {ink} dark pixels");
+    }
+
+    #[test]
+    fn generic_family_that_resolves_is_left_alone() {
+        use resvg::usvg::fontdb::{Database, Family};
+        let mut db = Database::new();
+        db.load_system_fonts();
+        let Some(name) = db.faces().next().map(|f| f.families[0].0.clone()) else {
+            eprintln!("skipping: no system fonts on this host");
+            return;
+        };
+        db.set_sans_serif_family(name.clone());
+        fix_generic_families(&mut db);
+        assert_eq!(db.family_name(&Family::SansSerif), name);
+    }
+
+    #[test]
+    fn fixing_an_empty_database_does_nothing() {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        fix_generic_families(&mut db);
+        assert!(db.is_empty());
     }
 
     #[test]
