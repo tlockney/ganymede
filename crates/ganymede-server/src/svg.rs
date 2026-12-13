@@ -148,16 +148,25 @@ mod tests {
     fn draws_text_with_system_fonts() {
         let mut db = resvg::usvg::fontdb::Database::new();
         db.load_system_fonts();
-        if db.is_empty() {
+        // Name an installed family: generic names (`sans-serif`) map to
+        // fontconfig's first preference, which may not be installed.
+        let Some(family) = db
+            .faces()
+            .map(|f| f.families[0].0.clone())
+            .find(|name| name.contains("Sans"))
+            .or_else(|| db.faces().next().map(|f| f.families[0].0.clone()))
+        else {
             eprintln!("skipping: no system fonts on this host");
             return;
-        }
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
-            <text x="5" y="45" font-size="40" font-family="sans-serif" fill="black">Hello</text></svg>"#;
-        let png = to_png(svg).expect("a PNG");
+        };
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
+            <text x="5" y="45" font-size="40" font-family="{family}" fill="black">Hello</text></svg>"#
+        );
+        let png = to_png(&svg).expect("a PNG");
         let p = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
         let ink = p.pixels().iter().filter(|c| c.red() < 128).count();
-        assert!(ink > 50, "text drew {ink} dark pixels");
+        assert!(ink > 50, "text in {family} drew {ink} dark pixels");
     }
 
     #[test]

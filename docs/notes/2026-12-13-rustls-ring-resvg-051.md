@@ -21,7 +21,10 @@ bumps that changed APIs:
   resolves only `data:` URLs; nested SVGs ignore external images in 0.51
   as before. A new test, `draws_text_with_system_fonts`, checks that text
   draws ink (skipped on a host with no fonts); with an empty font
-  database it fails.
+  database it fails. It names an installed family: on GitHub's ubuntu
+  runners `sans-serif` drew nothing, because fontdb maps a generic family
+  to fontconfig's first preference even when that font isn't installed.
+  main (resvg 0.50) does the same; the fix is #1131.
 - **New crates from resvg 0.51**: `filtra`, `filtra_core`,
   `filtra_kernels`, `filtra_types` 0.1.1 (LaurenzV/filtra, resvg's new
   filter backend) and `fearless_simd` 1.3.0 (linebender), all
