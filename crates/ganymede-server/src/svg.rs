@@ -22,29 +22,28 @@ pub fn to_png(svg: &str) -> Option<Vec<u8>> {
 #[cfg(feature = "svg")]
 fn render(svg: &str) -> Option<Vec<u8>> {
     use resvg::{tiny_skia, usvg};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::OnceLock;
 
     // Loading system fonts reads every font file once; keep the result.
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    let fontdb = FONTS
-        .get_or_init(|| {
-            let mut db = usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            Arc::new(db)
-        })
-        .clone();
-    let options = usvg::Options {
-        fontdb,
+    // Load here rather than through `FontdbResolver::system()`, whose lazy
+    // load would poison for good if it panicked; a panic here leaves the
+    // cell empty and the next SVG tries again.
+    static FONTS: OnceLock<usvg::FontdbResolver> = OnceLock::new();
+    let resolvers = usvg::Resolvers {
         // usvg reads any local file an `<image href>` names (`/dev/zero`
         // would never end, and other files would be drawn for the agent).
         // Images inside the SVG come only from `data:` URLs.
-        image_href_resolver: usvg::ImageHrefResolver {
+        image_href: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..usvg::Options::default()
+        font: FONTS.get_or_init(|| {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            usvg::FontdbResolver::new(move || db)
+        }),
     };
-    let tree = usvg::Tree::from_str(svg, &options).ok()?;
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers).ok()?;
     let size = tree.size();
     let longest = size.width().max(size.height());
     if !longest.is_finite() || longest <= 0.0 {
@@ -143,6 +142,31 @@ mod tests {
         );
         assert!(!blank(&to_png(&svg).unwrap()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn draws_text_with_system_fonts() {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        // Name an installed family: generic names (`sans-serif`) map to
+        // fontconfig's first preference, which may not be installed.
+        let Some(family) = db
+            .faces()
+            .map(|f| f.families[0].0.clone())
+            .find(|name| name.contains("Sans"))
+            .or_else(|| db.faces().next().map(|f| f.families[0].0.clone()))
+        else {
+            eprintln!("skipping: no system fonts on this host");
+            return;
+        };
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
+            <text x="5" y="45" font-size="40" font-family="{family}" fill="black">Hello</text></svg>"#
+        );
+        let png = to_png(&svg).expect("a PNG");
+        let p = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+        let ink = p.pixels().iter().filter(|c| c.red() < 128).count();
+        assert!(ink > 50, "text in {family} drew {ink} dark pixels");
     }
 
     #[test]
