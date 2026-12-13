@@ -21,7 +21,7 @@
 ARG GANYMEDE_SOURCE=release
 ARG CDP_KERNEL_VERSION=0.19.0
 
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS node
+FROM node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS node
 
 # The binary, from the release or from the checkout. Only the stage that
 # GANYMEDE_SOURCE names is built.
