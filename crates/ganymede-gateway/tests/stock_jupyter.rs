@@ -342,6 +342,8 @@ async fn local() -> Local {
     }
 }
 
+// rustls deprecated its ring provider; the gateway uses ring (see src/lib.rs).
+#[expect(deprecated)]
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .tls_backend_preconfigured(

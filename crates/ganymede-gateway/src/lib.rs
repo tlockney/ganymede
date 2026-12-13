@@ -229,6 +229,10 @@ fn next_refresh(reachable: bool, every: Duration) -> Duration {
     }
 }
 
+// rustls 0.23.48 deprecated its ring provider (no post-quantum key exchange)
+// in favour of aws-lc-rs, which does not cross-build for iOS without cmake
+// (see Cargo.toml). ring stays until that changes.
+#[expect(deprecated)]
 fn tls_config() -> Result<rustls::ClientConfig> {
     use rustls_platform_verifier::BuilderVerifierExt;
     let provider = Arc::new(rustls::crypto::ring::default_provider());

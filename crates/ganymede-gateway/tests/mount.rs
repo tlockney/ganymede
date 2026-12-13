@@ -149,6 +149,8 @@ async fn machine() -> Server {
     start(|cfg| cfg.token = Some(MACHINE_TOKEN.into())).await
 }
 
+// rustls deprecated its ring provider; the gateway uses ring (see src/lib.rs).
+#[expect(deprecated)]
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .tls_backend_preconfigured(
@@ -951,6 +953,8 @@ async fn published_page_on_a_real_machine_keeps_allow_downloads() {
 }
 
 /// A client that follows redirects, as a page's `fetch` does for a 307.
+// rustls deprecated its ring provider; the gateway uses ring (see src/lib.rs).
+#[expect(deprecated)]
 fn following_client() -> reqwest::Client {
     reqwest::Client::builder()
         .tls_backend_preconfigured(
