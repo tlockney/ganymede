@@ -179,7 +179,10 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
     func testKernelBusyInterruptAndSettingsRemotesCRUD() throws {
         try writeNotebook(
             relativePath: "busy.ipynb",
-            cells: [codeCell("await new Promise(r => setTimeout(r, 300000));\nconsole.log('ios-done');")]
+            // The first line prints a marker the source doesn't contain, so
+            // the test can see that the cell itself is running.
+            cells: [codeCell(
+                "console.log('ios-' + 'started');\nawait new Promise(r => setTimeout(r, 300000));\nconsole.log('ios-done');")]
         )
 
         XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
@@ -195,6 +198,13 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         // two checks (#1190, #1230). The cell runs 300 s, longer than both
         // waits, so only Interrupt can stop it in time.
         waitForEnabled(interrupt, timeout: 45)
+        // Interrupt enables on any busy status, which can come from a
+        // request ahead of the cell on the kernel's queue (a comm, say).
+        // cdp-kernel stops only what runs at that moment: it drops an
+        // interrupt with nothing running, and leaves queued cells to run, so
+        // the cell would then run its full 300 s. Wait for the cell's own
+        // output before tapping.
+        waitForTextInWebView("ios-started", timeout: 45)
         interrupt.tap()
         waitForDisappearOrDisabledInterrupt(interrupt)
 
