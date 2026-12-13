@@ -32,9 +32,11 @@ fn system_fonts() -> resvg::usvg::fontdb::Database {
 /// Points each generic family (`serif`, `sans-serif`, `monospace`,
 /// `cursive`, `fantasy`) at an installed family when it names a missing one.
 ///
-/// `load_system_fonts` sets each generic to the first family fontconfig's
-/// alias list prefers, installed or not (on a host without DejaVu Sans,
-/// `sans-serif` may still be "DejaVu Sans"). A `<text font-family="sans-serif">`
+/// `load_system_fonts` walks every `<alias>` block in fontconfig's config and
+/// each one overwrites the generic with that block's first entry, installed
+/// or not, so the last alias block for a generic wins (not necessarily what
+/// `fc-match` returns). On a host without that family, `sans-serif` may name
+/// "DejaVu Sans" with no such face, and a `<text font-family="sans-serif">`
 /// then matches no face and draws nothing. A generic that already resolves
 /// is left alone; an empty database is a no-op.
 ///
@@ -83,6 +85,8 @@ fn fix_generic_families(db: &mut resvg::usvg::fontdb::Database) {
                 "FreeSans",
                 "Bitstream Vera Sans",
                 "Roboto",
+                "Nimbus Sans",
+                "TeX Gyre Heros",
             ],
         )
         // No listed family: any face, preferring one that isn't monospaced
@@ -110,6 +114,8 @@ fn fix_generic_families(db: &mut resvg::usvg::fontdb::Database) {
                 "Times",
                 "FreeSerif",
                 "Bitstream Vera Serif",
+                "Nimbus Roman",
+                "TeX Gyre Termes",
             ],
         )
         .unwrap_or_else(|| sans.clone());
@@ -126,6 +132,8 @@ fn fix_generic_families(db: &mut resvg::usvg::fontdb::Database) {
                 "Courier New",
                 "FreeMono",
                 "Bitstream Vera Sans Mono",
+                "Nimbus Mono PS",
+                "TeX Gyre Cursor",
             ],
         )
         // Any installed monospaced face before falling back to sans.
@@ -367,30 +375,81 @@ mod tests {
         assert!(ink > 50, "sans-serif text drew {ink} dark pixels");
     }
 
-    #[test]
-    fn no_listed_family_installed_falls_back_to_a_face_in_the_database() {
-        use resvg::usvg::fontdb::{Database, Family, Source};
+    /// A database of faces borrowed from one real system font file but named
+    /// as the given `(family, monospaced)` pairs, in order, none on any
+    /// preference list. `None` (skip) when the host has no font file.
+    fn unlisted_faces(faces: &[(&str, bool)]) -> Option<resvg::usvg::fontdb::Database> {
+        use resvg::usvg::fontdb::{Database, Language, Source};
         let mut all = Database::new();
         all.load_system_fonts();
-        let Some(path) = all.faces().find_map(|f| match &f.source {
-            Source::File(path) => Some(path.clone()),
-            _ => None,
-        }) else {
+        let Some(template) = all
+            .faces()
+            .find(|f| matches!(f.source, Source::File(_)))
+            .cloned()
+        else {
             eprintln!("skipping: no system font files on this host");
-            return;
+            return None;
         };
         let mut db = Database::new();
-        if db.load_font_file(&path).is_err() || db.is_empty() {
-            eprintln!("skipping: {} did not load", path.display());
-            return;
+        for (name, monospaced) in faces {
+            let mut info = template.clone();
+            info.families = vec![(name.to_string(), Language::English_UnitedStates)];
+            info.monospaced = *monospaced;
+            db.push_face_info(info);
         }
+        Some(db)
+    }
+
+    #[test]
+    fn unlisted_faces_prefer_a_proportional_sans_and_a_monospaced_mono() {
+        use resvg::usvg::fontdb::Family;
+        // The monospaced face comes first: sans-serif must skip it.
+        let Some(mut db) =
+            unlisted_faces(&[("Unlisted Mono 1131", true), ("Unlisted Sans 1131", false)])
+        else {
+            return;
+        };
         db.set_sans_serif_family("No Such Family 1131");
-        assert!(!resolves(&db, Family::SansSerif));
+        db.set_serif_family("No Such Family 1131");
+        db.set_monospace_family("No Such Family 1131");
         fix_generic_families(&mut db);
-        let only = db.faces().next().unwrap().families[0].0.clone();
-        assert_eq!(db.family_name(&Family::SansSerif), only);
-        assert!(resolves(&db, Family::SansSerif));
+        assert_eq!(db.family_name(&Family::SansSerif), "Unlisted Sans 1131");
+        assert_eq!(db.family_name(&Family::Monospace), "Unlisted Mono 1131");
+        assert_eq!(db.family_name(&Family::Serif), "Unlisted Sans 1131");
+    }
+
+    #[test]
+    fn only_unlisted_proportional_faces_monospace_falls_back_to_sans() {
+        use resvg::usvg::fontdb::Family;
+        let Some(mut db) = unlisted_faces(&[
+            ("Unlisted Sans 1131", false),
+            ("Unlisted Other 1131", false),
+        ]) else {
+            return;
+        };
+        db.set_sans_serif_family("No Such Family 1131");
+        db.set_serif_family("No Such Family 1131");
+        db.set_monospace_family("No Such Family 1131");
+        fix_generic_families(&mut db);
+        assert_eq!(db.family_name(&Family::SansSerif), "Unlisted Sans 1131");
+        assert_eq!(db.family_name(&Family::Monospace), "Unlisted Sans 1131");
         assert!(resolves(&db, Family::Monospace));
+    }
+
+    #[test]
+    fn only_unlisted_monospaced_faces_sans_serif_takes_one_anyway() {
+        use resvg::usvg::fontdb::Family;
+        let Some(mut db) = unlisted_faces(&[("Unlisted Mono 1131", true)]) else {
+            return;
+        };
+        db.set_sans_serif_family("No Such Family 1131");
+        db.set_serif_family("No Such Family 1131");
+        db.set_monospace_family("No Such Family 1131");
+        fix_generic_families(&mut db);
+        for generic in [Family::SansSerif, Family::Serif, Family::Monospace] {
+            assert_eq!(db.family_name(&generic), "Unlisted Mono 1131");
+            assert!(resolves(&db, generic));
+        }
     }
 
     #[test]
@@ -447,6 +506,16 @@ mod tests {
             eprintln!("skipping: no system font directories on this host");
             return;
         }
+        // Empty directories would draw nothing in the child, failing for
+        // the wrong reason.
+        let mut fonts = resvg::usvg::fontdb::Database::new();
+        for d in &dirs {
+            fonts.load_fonts_dir(d);
+        }
+        if fonts.is_empty() {
+            eprintln!("skipping: the font directories hold no fonts");
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("ganymede-fc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let conf = dir.join("fonts.conf");
@@ -454,7 +523,14 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"fonts.dtd\">\n<fontconfig>\n",
         );
         for d in &dirs {
-            xml.push_str(&format!("<dir>{}</dir>\n", d.display()));
+            let path = d
+                .display()
+                .to_string()
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;");
+            xml.push_str(&format!("<dir>{path}</dir>\n"));
         }
         for generic in ["sans-serif", "serif"] {
             xml.push_str(&format!(
