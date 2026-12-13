@@ -230,11 +230,13 @@ the connect sheet.
   [the iPad and iPhone](ganymede-ui/apps-ipad-iphone.md).
 
 - **Shortcuts.** JupyterLab's defaults. ⌥⌘/ (Ctrl+Alt+/ on Windows and
-  Linux), ? or H in command mode, Help › Keyboard Shortcuts, the toolbar's
-  ⋯ menu or the command palette opens a read-only list. Its Customize…
-  button opens Settings › Shortcuts in the Mac, iPad and iPhone apps, or
-  the shortcuts sheet in a browser, where bindings change; a browser keeps
-  them.
+  Linux), the toolbar's ⋯ menu or the command palette opens a read-only
+  list, as do ? or H in command mode (not yet on the iPad,
+  ganymede-ui#1347) and Help › Keyboard Shortcuts on the Mac and iPad. Its
+  Customize… button opens Settings › Shortcuts in the Mac, iPad and iPhone
+  apps, or the shortcuts sheet in a browser, where bindings change; a
+  browser keeps them. ganymede-ui's
+  [shortcuts page](ganymede-ui/shortcuts.md) has the details.
 
 - **Trust.** Outputs of a notebook you didn't run are sanitized until you
   trust it, as in JupyterLab; on Ganymede, trusting signs the file. The
