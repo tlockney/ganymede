@@ -165,12 +165,25 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         return text
     }
 
+    /// The text of a file in this Mac's test folder, or nil while it
+    /// doesn't exist yet: what a shell on this Mac writes.
+    private func localText(_ relativePath: String) -> String? {
+        try? String(contentsOf: rootDir.appendingPathComponent(relativePath), encoding: .utf8)
+    }
+
     /// Types `command` into the focused terminal and waits for the file it
     /// writes, typing again (after a click into the terminal) if the shell
-    /// wasn't ready for the first try. Returns the file's text.
+    /// wasn't ready for the first try. Returns the file's text. The file is
+    /// on the machine, unless `onThisMac` says the shell runs here.
     @discardableResult
-    private func runInTerminal(_ command: String, writes relativePath: String, file: StaticString = #filePath, line: UInt = #line) -> String {
-        if externalRemote != nil, !uploadedPaths.contains(relativePath) {
+    private func runInTerminal(
+        _ command: String,
+        writes relativePath: String,
+        onThisMac: Bool = false,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> String {
+        if !onThisMac, externalRemote != nil, !uploadedPaths.contains(relativePath) {
             uploadedPaths.append(relativePath)
         }
         var text: String?
@@ -180,7 +193,7 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
             }
             app.typeText(command + "\n")
             if waitUntil(timeout: 10, condition: {
-                text = remoteText(relativePath)
+                text = onThisMac ? localText(relativePath) : remoteText(relativePath)
                 return !(text ?? "").isEmpty
             }) {
                 return text!
@@ -632,6 +645,88 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         XCTAssertTrue(
             waitUntil(timeout: 10) { (self.remoteTerminalCount() ?? before) < before },
             "Closing the terminal should end its shell on the machine"
+        )
+    }
+
+    /// #1199's checks on This Mac's own window, with a machine set up
+    /// (#399, #858): its terminals still run here, in the open notebook's
+    /// folder, it keeps the Kernel Log, and a panel restored at launch
+    /// starts its shell in that folder too.
+    func testThisMacWindowTerminalsStartInTheNotebooksFolderAndKeepKernelLog() throws {
+        try writeNotebook(relativePath: "sub/local.ipynb", cells: [codeCell("console.log('local-' + 'ran');")])
+        let notebookFolder = rootDir.appendingPathComponent("sub").path
+        func isNotebookFolder(_ pwd: String) -> Bool {
+            // /var and /private/var name the same folder, so compare the
+            // test folder's own name and the subfolder.
+            pwd.hasSuffix("/" + rootDir.lastPathComponent + "/sub")
+        }
+
+        launchApp(
+            openPath: "sub/local.ipynb",
+            remoteURL: remoteURLString,
+            remoteToken: remoteToken,
+            remoteName: "Lab Server",
+            windowSize: "1000x700"
+        )
+        waitForNotebookOpen(timeout: 30)
+
+        // The kernel popover's Kernel Log is live in This Mac's window, and
+        // opens the panel's Kernel Log tab. Run the cell first, so the
+        // kernel has an id.
+        element("run-button").click()
+        waitForTextInWebView("local-ran", timeout: 30)
+        let chip = element("kernel-chip")
+        waitForEnabled(chip, timeout: 15)
+        chip.click()
+        waitFor(element("kernel-popover"), timeout: 5)
+        let logButton = waitFor(element("kernel-log-button"), timeout: 5)
+        waitForEnabled(logButton, timeout: 5)
+        logButton.click()
+        waitFor(element("bottom-panel"), timeout: 10)
+        waitFor(element("bottom-panel-tab-kernel-log"), timeout: 10)
+        if element("kernel-popover").exists {
+            app.typeKey(.escape, modifierFlags: [])
+        }
+
+        // File > New Terminal starts a shell on this Mac, in the notebook's
+        // folder.
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        fileMenu.click()
+        let newTerminal = fileMenu.menuItems["New Terminal"].firstMatch
+        waitForEnabled(newTerminal, timeout: 5)
+        newTerminal.click()
+        let terminalTab = element("bottom-panel").buttons.matching(NSPredicate(format: "label BEGINSWITH 'Terminal'")).firstMatch
+        waitFor(terminalTab, timeout: 10)
+        XCTAssertFalse(
+            element("bottom-panel").buttons.matching(NSPredicate(format: "label CONTAINS 'Lab Server'")).firstMatch.exists,
+            "This Mac's terminal shouldn't be the machine's"
+        )
+        XCTAssertTrue(element("bottom-panel-tab-kernel-log").exists, "This Mac's panel keeps its Kernel Log tab")
+        let pwd = runInTerminal("pwd > local-pwd.txt", writes: "sub/local-pwd.txt", onThisMac: true)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(isNotebookFolder(pwd), "This Mac's terminal should start in \(notebookFolder), got \(pwd)")
+
+        // Relaunch with the panel showing: the restored panel starts a new
+        // shell, in the open notebook's folder.
+        app.terminate()
+        launchApp(
+            openPath: "sub/local.ipynb",
+            remoteURL: remoteURLString,
+            remoteToken: remoteToken,
+            remoteName: "Lab Server",
+            windowSize: "1000x700",
+            keepState: true
+        )
+        waitForNotebookOpen(timeout: 30)
+        waitFor(element("bottom-panel"), timeout: 15)
+        let restoredTab = element("bottom-panel").buttons.matching(NSPredicate(format: "label BEGINSWITH 'Terminal'")).firstMatch
+        waitFor(restoredTab, timeout: 10)
+        restoredTab.click()
+        let restoredPwd = runInTerminal("pwd > restored-pwd.txt", writes: "sub/restored-pwd.txt", onThisMac: true)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(
+            isNotebookFolder(restoredPwd),
+            "A panel restored at launch should start its shell in \(notebookFolder), got \(restoredPwd)"
         )
     }
 
