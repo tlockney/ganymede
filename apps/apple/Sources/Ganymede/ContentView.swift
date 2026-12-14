@@ -811,9 +811,13 @@ struct ContentView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .modifier(PhoneReferenceChrome())
                 case .reference(let page, let anchor):
+                    // Insert goes to the notebook the list last opened, when
+                    // it takes one, and then shows it (#1211).
                     APIReferenceView(
                         url: APIReferenceResources.pageURL(page: page, anchor: anchor),
-                        token: referenceRequest
+                        token: referenceRequest,
+                        insertTarget: { pageModel.state.takesReferenceExample ? pageModel : nil },
+                        onInserted: { phonePath = phonePathAfterReferenceInsert(phonePath) }
                     )
                     .navigationTitle(APIReferenceResources.title)
                     .navigationBarTitleDisplayMode(.inline)

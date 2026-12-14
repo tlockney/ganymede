@@ -317,8 +317,10 @@ Terminals and text files cover the screen.
   opened. Insert
   is disabled when there is no such tab (the line beside the button says to
   open a TypeScript notebook), and in a second iPad window's reference sheet
-  and on the iPhone for now (#1211), where the line says Insert isn't
-  available there yet. One Undo removes an inserted example. On the iPhone, the first screen's
+  for now (#1211), where the line says Insert isn't available there yet. On
+  the iPhone, Insert goes to the notebook the list last opened, when it is a
+  TypeScript notebook, and then shows that notebook. One Undo removes an
+  inserted example. On the iPhone, the first screen's
   Help section and Settings > Help > API Reference open the reference as a
   screen from the main list: Settings closes first, the list's row pushes
   the index and Settings pushes the reference's first page, with the system
@@ -327,9 +329,10 @@ Terminals and text files cover the screen.
   docs and the apps guide in Safari.
 
   > [!NOTE]
-  > **Unreleased.** Insert into a notebook tab the iPad has put to sleep is
-  > available only from a build of `main` (HEAD); the latest release skips
-  > sleeping tabs.
+  > **Unreleased.** Insert on the iPhone, and into a notebook tab the iPad
+  > has put to sleep, is available only from a build of `main` (HEAD); in
+  > the latest release Insert is disabled on the iPhone and skips sleeping
+  > iPad tabs.
 
   Help > Keyboard Shortcuts (⌥⌘/) in the iPad's menu bar opens the read-only
   list of every key (see [Keyboard shortcuts](shortcuts.md)), and the same

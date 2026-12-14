@@ -451,6 +451,126 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         add(screenshot("iphone-parked-ticks.png"))
     }
 
+    /// Insert from a reference opened from the list (#1211): the notebook the
+    /// list last opened takes the example, though its page waits in the
+    /// parking view behind the list, and the notebook screen is pushed back
+    /// with one more cell holding the example's code.
+    func testPhoneInsertFromTheListsReferenceLandsInTheParkedNotebook() throws {
+        try XCTSkipUnless(!isPad, "iPhone-only reference screen test")
+
+        try writeNotebook(relativePath: "parked.ipynb", cells: [codeCell("console.log('parked-ready');")])
+        launchApp()
+
+        let list = app.collectionViews["navigator-sidebar"]
+        let row = sidebarRow("parked.ipynb", in: list)
+        waitFor(row, timeout: 45)
+        row.tap()
+        waitForNotebookOpen(timeout: 40)
+        waitForTextInWebView("parked-ready", timeout: 30)
+        XCTAssertTrue(waitUntil(timeout: 15) { self.phoneCodeCells() == 1 }, "the notebook starts with one code cell")
+
+        // Back to the list, then its Help row's reference, and a page.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let referenceRow = waitFor(element("phone-api-reference"), timeout: 20)
+        for _ in 0..<6 where !referenceRow.isHittable {
+            app.swipeUp()
+        }
+        referenceRow.tap()
+        waitFor(element("reference-pages"), timeout: 25)
+        let entry = app.buttons
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
+            .firstMatch
+        waitFor(entry, timeout: 20).tap()
+        waitFor(element("api-reference-view"), timeout: 30)
+
+        try phoneEnabledInsert().tap()
+
+        // The notebook screen is pushed back, with the example below its cell.
+        waitFor(element("phone-bottom-bar"), timeout: 20)
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { !self.app.navigationBars["API Reference"].exists },
+            "the reference screens gave way to the notebook")
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { self.phoneCodeCells() == 2 },
+            "one more code cell, not \(phoneCodeCells())")
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { self.phoneHasExampleCode(besides: "parked-ready") },
+            "the new cell holds the example's code")
+        add(screenshot("iphone-insert-from-list-reference.png"))
+    }
+
+    /// Insert from a reference pushed over the open notebook (#1211): the
+    /// screens above the notebook go, and it shows the example's new cell.
+    func testPhoneInsertFromAReferenceOverTheNotebookReturnsToIt() throws {
+        try XCTSkipUnless(!isPad, "iPhone-only reference screen test")
+
+        try writeNotebook(relativePath: "probe.ipynb", cells: [codeCell("console.log('probe-ready');")])
+        launchApp(openPath: "probe.ipynb")
+        waitForNotebookOpen(timeout: 40)
+        waitForTextInWebView("probe-ready", timeout: 30)
+        XCTAssertTrue(waitUntil(timeout: 15) { self.phoneCodeCells() == 1 }, "the notebook starts with one code cell")
+
+        openSettingsFromMore()
+        element("settings-api-reference").tap()
+        waitFor(element("api-reference-view"), timeout: 30)
+
+        // The page opens at its top: its contents table's jupyter.display
+        // link goes to that member and its example.
+        let link = app.webViews.links
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.displa'"))
+            .firstMatch
+        waitFor(link, timeout: 20).tap()
+
+        try phoneEnabledInsert().tap()
+
+        waitFor(element("phone-bottom-bar"), timeout: 20)
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { !self.app.navigationBars["API Reference"].exists },
+            "the reference screen gave way to the notebook")
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { self.phoneCodeCells() == 2 },
+            "one more code cell, not \(phoneCodeCells())")
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { self.phoneHasExampleCode(besides: "probe-ready") },
+            "the new cell holds the example's code")
+    }
+
+    /// The reference page's first enabled, tappable Insert into notebook
+    /// button; touch shows the buttons without hover.
+    private func phoneEnabledInsert() throws -> XCUIElement {
+        var insert: XCUIElement?
+        let found = waitUntil(timeout: 25) {
+            insert = self.app.webViews.buttons
+                .matching(NSPredicate(format: "label == 'Insert into notebook'"))
+                .allElementsBoundByIndex
+                .first { $0.isEnabled && self.isHittableNow($0) }
+            return insert != nil
+        }
+        XCTAssertTrue(found, "an enabled Insert into notebook button on the reference page")
+        return try XCTUnwrap(insert)
+    }
+
+    /// The code cells' editors in the notebook's page: the most any web view
+    /// has, since the reference's may linger in the tree.
+    private func phoneCodeCells() -> Int {
+        app.webViews.allElementsBoundByIndex.map { $0.textViews.count }.max() ?? 0
+    }
+
+    /// Whether the notebook's page, the one showing `marker` from its own
+    /// cell, also shows the code of `jupyter.display`'s example, which both
+    /// tests insert. CodeMirror splits the code into spans, so look for the
+    /// call's name in the page that holds the fixture's cell, not in the
+    /// reference's page, which may linger in the tree.
+    private func phoneHasExampleCode(besides marker: String) -> Bool {
+        let has = { (text: String) in
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+        }
+        guard let notebook = app.webViews.allElementsBoundByIndex.first(where: {
+            $0.descendants(matching: .any).matching(has(marker)).firstMatch.exists
+        }) else { return false }
+        return notebook.descendants(matching: .any).matching(has("display")).firstMatch.exists
+    }
+
     /// A reference pushed over an open notebook (#1185): the page leaves the
     /// window under it, so it waits in the parking view; going Back finds
     /// the same page, not a reloaded one. The cell ticks for two minutes, and

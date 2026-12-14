@@ -880,6 +880,34 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(state.grantPickerTarget(coverShown: true), .cover)
     }
 
+    /// After the iPhone's reference inserts an example (#1211), the notebook
+    /// that took it shows: the screens over it go, and a reference opened
+    /// from the list pushes the notebook.
+    func testPhoneInsertShowsTheNotebook() {
+        XCTAssertEqual(phonePathAfterReferenceInsert([.notebook, .reference(page: nil, anchor: nil)]), [.notebook])
+        XCTAssertEqual(
+            phonePathAfterReferenceInsert([.notebook, .referenceIndex, .reference(page: "jupyter", anchor: nil)]),
+            [.notebook]
+        )
+        XCTAssertEqual(phonePathAfterReferenceInsert([.referenceIndex, .reference(page: "jupyter", anchor: nil)]), [.notebook])
+        XCTAssertEqual(phonePathAfterReferenceInsert([]), [.notebook])
+    }
+
+    /// The iPhone's reference passes its notebook as the Insert target
+    /// (#1211): the page the list's notebook screen shows, when it takes one.
+    func testPhoneReferenceWiresInsertToItsNotebook() throws {
+        let content = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Sources/Ganymede/ContentView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(content.contains("insertTarget: { pageModel.state.takesReferenceExample ? pageModel : nil }"))
+        XCTAssertTrue(content.contains("onInserted: { phonePath = phonePathAfterReferenceInsert(phonePath) }"))
+    }
+
     func testPhoneReferencePushAppendsOnceAndKeepsATopReference() {
         XCTAssertEqual(
             phonePathAfterOpeningReference([]),

@@ -225,8 +225,7 @@ Settings > Remotes.
   cell below the active cell of the most recently used TypeScript notebook tab
   in that window and switches to it. In the reference's own window, Insert
   goes to the frontmost notebook window with a TypeScript notebook and brings
-  it to the front. Insert is disabled while no TypeScript notebook is open,
-  and on the iPhone for now (#1211).
+  it to the front. Insert is disabled while no TypeScript notebook is open.
 
   > [!NOTE]
   > **Unreleased.** Insert from the reference's own window is available only

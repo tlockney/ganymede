@@ -17,6 +17,14 @@ func phonePathAfterOpeningReference(_ path: [PhoneScreen]) -> [PhoneScreen] {
     return path + [.reference(page: nil, anchor: nil)]
 }
 
+/// The iPhone's path after its reference inserted an example (#1211): the
+/// notebook that took it, with the reference screens over it gone, or pushed
+/// when the reference was opened from the list.
+func phonePathAfterReferenceInsert(_ path: [PhoneScreen]) -> [PhoneScreen] {
+    guard let notebook = path.lastIndex(of: .notebook) else { return [.notebook] }
+    return Array(path[...notebook])
+}
+
 /// Whether a reference screen covers the notebook screen in `path` (#1185):
 /// UIKit takes a covered screen's views out of the window, so the notebook's
 /// page must wait in `parking` there instead of being suspended where it sits
