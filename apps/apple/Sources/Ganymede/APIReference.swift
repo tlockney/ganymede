@@ -211,7 +211,8 @@ enum APIReferenceResources {
 }
 
 /// What an example's Copy or Insert button posts to the app's
-/// `referenceExample` handler (#1186): `{ action, code, language }`, as
+/// `referenceExample` handler (#1186): `{ action, code, language }`, and
+/// for an Insert the `request` number its refusal names (#1211), as
 /// `src/lib/reference.ts` sends it.
 struct APIReferenceExampleMessage: Equatable, Sendable {
     enum Action: String, Sendable {
@@ -222,6 +223,9 @@ struct APIReferenceExampleMessage: Equatable, Sendable {
     let action: Action
     let code: String
     let language: String
+    /// Which Insert click this is, for `insertRefused(request)` to name; nil
+    /// from a page that doesn't number them.
+    let request: Int?
 
     /// The most example code the app takes. The page posts what it shows,
     /// and nothing on it is near this large.
@@ -242,6 +246,7 @@ struct APIReferenceExampleMessage: Equatable, Sendable {
         self.action = action
         self.code = code
         self.language = language
+        self.request = (body["request"] as? NSNumber).map(\.intValue)
     }
 
     /// The `insert-snippet` command's `arg`: `{ code, language }` as JSON, with
@@ -376,7 +381,7 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var onCopy: (String) -> Void = { APIReferencePasteboard.write($0) }
     /// Insert into the notebook `configure(insertEnabled:insertTarget:onInserted:)`
     /// names; nothing when the view has no notebook to insert into.
-    var onInsert: (String, String) -> Void = { _, _ in }
+    var onInsert: (_ code: String, _ language: String, _ request: Int?) -> Void = { _, _, _ in }
     /// The page and heading the main frame committed (#1180), whether from a
     /// load or from the page navigating itself. Not called for a URL that
     /// isn't the bundled reference page. Nil when the owner doesn't record
@@ -465,6 +470,9 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
               if (bridge && typeof bridge.setInsertEnabled === 'function') {
                 bridge.setInsertEnabled(pending.value, pending.reason);
               }
+            },
+            insertRefused(request) {
+              if (bridge && typeof bridge.insertRefused === 'function') bridge.insertRefused(request);
             },
           };
           Object.defineProperty(window, key, {
@@ -558,24 +566,41 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     func configure(
         insertEnabled: Bool,
         insertTarget: (() -> PageModel?)?,
+        prepareInsert: (() -> Void)? = nil,
         onInserted: (() -> Void)?
     ) {
         self.insertEnabled = insertEnabled
         self.insertUnavailable = insertTarget == nil
         guard let insertTarget else {
-            onInsert = { _, _ in }
+            onInsert = { _, _, _ in }
             return
         }
-        onInsert = { code, language in
+        onInsert = { [weak self] code, language, request in
             guard let page = insertTarget() else { return }
-            // A sleeping iPad tab wakes after this and opens its notebook
-            // later, so the insert waits for the notebook (#1211).
-            page.runWhenNotebookOpens("insert-snippet", arg: APIReferenceExampleMessage.insertArgument(
-                code: code,
-                language: language
-            ))
-            onInserted?()
+            let arg = APIReferenceExampleMessage.insertArgument(code: code, language: language)
+            // A sleeping iPad tab wakes off screen and opens its notebook
+            // later, so the insert waits for the notebook; the view shows the
+            // notebook only if it took the example, and otherwise the page
+            // says it couldn't (#1211).
+            prepareInsert?()
+            Task { @MainActor in
+                if await page.commandWhenNotebookOpens("insert-snippet", arg: arg) {
+                    onInserted?()
+                } else {
+                    self?.insertRefused(request: request)
+                }
+            }
         }
+    }
+
+    /// Tells the page the Insert numbered `request` was refused (#1211).
+    /// Tests replace it.
+    var reportInsertRefused: ((_ request: Int?) -> Void)?
+
+    private func insertRefused(request: Int?) {
+        if let reportInsertRefused { return reportInsertRefused(request) }
+        let arg = request.map(String.init) ?? "undefined"
+        webView?.evaluateJavaScript("window.__ganymedeReference?.insertRefused?.(\(arg))", completionHandler: nil)
     }
 
     /// The web view is going away: the configuration's content controller
@@ -625,7 +650,7 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             onCopy(example.code)
         case .insert:
             guard insertEnabled else { return }
-            onInsert(example.code, example.language)
+            onInsert(example.code, example.language, example.request)
         }
     }
 
@@ -794,6 +819,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
     let token: Int
     let insertEnabled: Bool
     let insertTarget: (() -> PageModel?)?
+    let prepareInsert: (() -> Void)?
     let onInserted: (() -> Void)?
     let onLocationChange: ((String?, String?) -> Void)?
 
@@ -806,6 +832,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,
+            prepareInsert: prepareInsert,
             onInserted: onInserted
         )
         context.coordinator.onLocationChange = onLocationChange
@@ -817,6 +844,7 @@ private struct APIReferenceWebView: NSViewRepresentable {
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,
+            prepareInsert: prepareInsert,
             onInserted: onInserted
         )
         context.coordinator.onLocationChange = onLocationChange
@@ -834,6 +862,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
     let token: Int
     let insertEnabled: Bool
     let insertTarget: (() -> PageModel?)?
+    let prepareInsert: (() -> Void)?
     let onInserted: (() -> Void)?
     let onLocationChange: ((String?, String?) -> Void)?
 
@@ -846,6 +875,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,
+            prepareInsert: prepareInsert,
             onInserted: onInserted
         )
         context.coordinator.onLocationChange = onLocationChange
@@ -857,6 +887,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,
+            prepareInsert: prepareInsert,
             onInserted: onInserted
         )
         context.coordinator.onLocationChange = onLocationChange
@@ -882,7 +913,10 @@ struct APIReferenceView: View {
     /// Mac's reference window goes to a notebook window, and the iPhone's to
     /// the list's notebook.
     var insertTarget: (() -> PageModel?)? = nil
-    /// Shows the notebook that took the insert, once the command is queued.
+    /// Readies the target before the insert (#1211): the iPad wakes a
+    /// sleeping notebook tab without showing it.
+    var prepareInsert: (() -> Void)? = nil
+    /// Shows the notebook that took the insert, once it has (#1211).
     var onInserted: (() -> Void)? = nil
     /// Called with the page and heading the reference shows after each
     /// navigation inside it (#1180), so the owner can keep them. The URL it
@@ -906,6 +940,7 @@ struct APIReferenceView: View {
                     token: token,
                     insertEnabled: insertEnabled,
                     insertTarget: insertTarget,
+                    prepareInsert: prepareInsert,
                     onInserted: onInserted,
                     onLocationChange: onLocationChange
                 )

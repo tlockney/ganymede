@@ -553,7 +553,7 @@ struct PageState: Decodable, Equatable {
 
     /// Whether the notebook at `path` has opened (#1211), which a page that
     /// has just set `path` may not have yet. A command held for the notebook
-    /// (`PageModel.runWhenNotebookOpens`) is settled then: it runs if the
+    /// (`PageModel.commandWhenNotebookOpens`) is settled then: it runs if the
     /// notebook's cells can be edited, and is dropped if it opened as the
     /// journal or read-only.
     var notebookHasOpened: Bool { hasNotebook && notebookOpen == true }

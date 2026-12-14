@@ -175,7 +175,8 @@ final class IPadPageTabState: Identifiable {
         lastFocusedAt: Int = 0,
         cachedTitle: String? = nil,
         cachedLanguage: String? = nil,
-        cachedMachineName: String? = nil
+        cachedMachineName: String? = nil,
+        cachedEditsCells: Bool? = nil
     ) {
         self.id = id
         self.target = target
@@ -185,6 +186,7 @@ final class IPadPageTabState: Identifiable {
         self.cachedTitle = cachedTitle
         self.cachedLanguage = cachedLanguage
         self.cachedMachineName = cachedMachineName
+        self.cachedEditsCells = cachedEditsCells
         self.loadedPlace = target.place
         self.loadedTarget = target
         self.pendingOpenPath = target.notebookPath
@@ -259,8 +261,8 @@ final class IPadPageTabState: Identifiable {
     /// live notebook whose page takes the example, or a sleeping notebook
     /// whose remembered kernel language is TypeScript and that wasn't left
     /// in the journal or read-only. Waking it opens the notebook, and the
-    /// insert waits for that (`runWhenNotebookOpens`), which drops it if the
-    /// notebook opens taking no edits after all.
+    /// insert waits for that (`commandWhenNotebookOpens`), which answers
+    /// false if the notebook opens taking no edits after all.
     var takesReferenceExample: Bool {
         if isHydrated { return page.state.takesReferenceExample }
         guard target.notebookPath != nil, cachedEditsCells != false else { return false }
@@ -498,7 +500,16 @@ struct IPadTabDescriptor: Identifiable, Equatable {
 /// `@SceneStorage("ipad.tabs")`.
 struct IPadRestorableTabSet: Codable, Equatable {
     enum SavedTab: Codable, Equatable {
-        case page(target: IPadTabTarget, title: String?, language: String?, machineName: String?)
+        /// `editsCells` is the tab's `cachedEditsCells` (#1211), so a
+        /// sleeping notebook left in the journal or read-only stays out of
+        /// Insert's reach after a relaunch; absent from older builds' JSON.
+        case page(
+            target: IPadTabTarget,
+            title: String?,
+            language: String?,
+            machineName: String?,
+            editsCells: Bool? = nil
+        )
         case editor(request: EditorRequest)
         /// The bundled API reference (#1160): the page and heading it showed.
         /// Nothing in it belongs to a place, so the tab reopens on this device.
@@ -657,12 +668,32 @@ final class IPadTabStore {
         select(id)
     }
 
+    /// Wakes the reference's Insert target if the iPad put it to sleep
+    /// (#1211), without selecting it: its notebook loads behind the reference
+    /// tab, the insert waits for it, and the tab shows only if it took the
+    /// example. The pool makes room by putting another tab to sleep, never
+    /// the one just woken, even when every other live tab is dirty or busy.
+    func wakeReferenceInsertTarget() {
+        guard let id = referenceInsertTarget(),
+              let tab = allPageTabs.first(where: { $0.id == id }),
+              !tab.isHydrated
+        else { return }
+        hydrate(tab)
+        evictIfNeeded(sparing: id)
+    }
+
     /// The reference tab's example wiring (#1186), which `IPadTabHost` hands
     /// to `APIReferenceView`: Insert goes to the scene's most recently focused
-    /// TypeScript notebook tab, and the view then shows that notebook.
-    var referenceExampleInsertion: (insertTarget: () -> PageModel?, onInserted: () -> Void) {
+    /// TypeScript notebook tab, waking it first (#1211), and the view then
+    /// shows that notebook.
+    var referenceExampleInsertion: (
+        insertTarget: () -> PageModel?,
+        prepareInsert: () -> Void,
+        onInserted: () -> Void
+    ) {
         (
             insertTarget: { [weak self] in self?.referenceInsertPage() },
+            prepareInsert: { [weak self] in self?.wakeReferenceInsertTarget() },
             onInserted: { [weak self] in self?.showReferenceInsertedPage() }
         )
     }
@@ -1038,12 +1069,13 @@ final class IPadTabStore {
     // MARK: - LRU WebView Pool & Memory Pressure
 
     /// Hibernates background page tabs so no more than `maxLiveWebViews` stay
-    /// hydrated. Never evicts the selected tab or tabs with unsaved edits;
-    /// evicts idle tabs before busy tabs in oldest-focused order.
-    func evictIfNeeded() {
+    /// hydrated. Never evicts the selected tab, `sparing` (a tab woken in
+    /// the background, #1211) or tabs with unsaved edits; evicts idle tabs
+    /// before busy tabs in oldest-focused order.
+    func evictIfNeeded(sparing: UUID? = nil) {
         while hydratedCount > maxLiveWebViews {
             let candidates = livePageTabs.filter { tab in
-                tab.id != selectedID && !tab.page.state.dirty
+                tab.id != selectedID && tab.id != sparing && !tab.page.state.dirty
             }
             guard let victim = candidates.min(by: { lhs, rhs in
                 let lhsBusy = lhs.page.state.isBusy
@@ -1372,7 +1404,8 @@ final class IPadTabStore {
                     target: tab.target,
                     title: tab.page.state.title ?? tab.page.state.console?.name ?? tab.cachedTitle,
                     language: tab.page.state.kernelLanguage ?? tab.cachedLanguage,
-                    machineName: tab.cachedMachineName
+                    machineName: tab.cachedMachineName,
+                    editsCells: tab.cachedEditsCells
                 )
             case .editor(let tab):
                 return .editor(request: tab.request)
@@ -1395,7 +1428,7 @@ final class IPadTabStore {
         for (index, item) in saved.tabs.enumerated() {
             let isSelected = index == selectedIndex
             switch item {
-            case .page(let target, let title, let language, let machineName):
+            case .page(let target, let title, let language, let machineName, let editsCells):
                 let tab = IPadPageTabState(
                     target: target,
                     page: pageModelFactory(),
@@ -1403,7 +1436,8 @@ final class IPadTabStore {
                     lastFocusedAt: isSelected ? nextFocusStamp() : 0,
                     cachedTitle: title,
                     cachedLanguage: language,
-                    cachedMachineName: machineName
+                    cachedMachineName: machineName,
+                    cachedEditsCells: editsCells
                 )
                 restored.append(IPadTabSession(tab))
             case .editor(let request):

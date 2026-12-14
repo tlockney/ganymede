@@ -84,6 +84,7 @@ struct IPadTabHost: View {
                 url: APIReferenceResources.pageURL(page: tab.page, anchor: tab.anchor),
                 token: tab.requestToken,
                 insertTarget: tabStore.referenceExampleInsertion.insertTarget,
+                prepareInsert: tabStore.referenceExampleInsertion.prepareInsert,
                 onInserted: tabStore.referenceExampleInsertion.onInserted,
                 onLocationChange: { tab.recordLocation(page: $0, anchor: $1) },
                 locationValue: tab.locationDescription

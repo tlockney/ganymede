@@ -693,12 +693,12 @@ describe('Insert in the browser web app’s frame (#1178)', () => {
       expect(insert!.disabled).toBe(false);
       insert!.click();
       expect(parent.postMessage).toHaveBeenCalledWith(
-        {
+        expect.objectContaining({
           type: 'ganymede-reference-example',
           action: 'insert',
           code: 'go()',
           language: 'typescript',
-        },
+        }),
         window.location.origin,
       );
       await expect.poll(() => copy!.textContent).toBe('Copied');
@@ -729,11 +729,10 @@ describe('Insert in the browser web app’s frame (#1178)', () => {
         code: 'go()',
         language: 'typescript',
       });
-      expect(handler.postMessage).toHaveBeenNthCalledWith(2, {
-        action: 'insert',
-        code: 'go()',
-        language: 'typescript',
-      });
+      expect(handler.postMessage).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ action: 'insert', code: 'go()', language: 'typescript' }),
+      );
       expect(parent.postMessage).not.toHaveBeenCalled();
     });
 
@@ -1115,7 +1114,11 @@ describe('exampleActions (#1186)', () => {
     expect(insert.disabled).toBe(false);
     expect(insert.title).toBe('');
     insert.click();
-    expect(post).toHaveBeenCalledWith({ action: 'insert', code: 'go()', language: 'typescript' });
+    expect(post).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'insert', code: 'go()', language: 'typescript' }),
+    );
+    const sent = post.mock.calls[0]![0] as { request?: unknown };
+    expect(typeof sent.request).toBe('number');
   });
 
   it('shows why Insert is disabled as text a touch user can see (#1211)', () => {
@@ -1175,6 +1178,60 @@ describe('exampleActions (#1186)', () => {
     expect(hint.textContent).toBe('Open a TypeScript notebook to insert');
   });
 
+  it('says so on the Insert button when the app refuses the insert (#1211)', () => {
+    vi.useFakeTimers();
+    try {
+      const host = example('<pre><code class="language-ts">go()\n</code></pre>');
+      exampleActions(host, vi.fn());
+      window.__ganymedeReference!.setInsertEnabled(true);
+      const insert = button(groups(host)[0]!, 'Insert into notebook');
+
+      insert.click();
+      window.__ganymedeReference!.insertRefused?.();
+      expect(insert.textContent).toBe('Couldn’t insert');
+
+      vi.advanceTimersByTime(COPY_RESET_MS);
+      expect(insert.textContent).toBe('Insert into notebook');
+
+      // With no Insert clicked yet there is nothing to mark.
+      window.__ganymedeReference!.insertRefused?.();
+      expect(insert.textContent).toBe('Insert into notebook');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks the Insert a refusal names when two are in flight (#1211)', () => {
+    vi.useFakeTimers();
+    try {
+      const host = example(
+        '<pre><code class="language-ts">one()\n</code></pre><pre><code class="language-ts">two()\n</code></pre>',
+      );
+      const post = vi.fn();
+      exampleActions(host, post);
+      window.__ganymedeReference!.setInsertEnabled(true);
+      const [first, second] = groups(host).map(g => button(g, 'Insert into notebook'));
+
+      first!.click();
+      second!.click();
+      const requestOf = (call: number): number =>
+        (post.mock.calls[call]![0] as { request: number }).request;
+      expect(requestOf(0)).not.toBe(requestOf(1));
+
+      // The first is refused after the second was clicked: the first says so.
+      window.__ganymedeReference!.insertRefused?.(requestOf(0));
+      expect(first!.textContent).toBe('Couldn’t insert');
+      expect(second!.textContent).toBe('Insert into notebook');
+
+      // A refusal is told once: the same request again marks nothing.
+      vi.advanceTimersByTime(COPY_RESET_MS);
+      window.__ganymedeReference!.insertRefused?.(requestOf(0));
+      expect(first!.textContent).toBe('Insert into notebook');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('without an app offers Copy alone, writing the code to the clipboard', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -1231,11 +1288,13 @@ describe('exampleActions (#1186)', () => {
 
       window.__ganymedeReference!.setInsertEnabled(true);
       button(group, 'Insert into notebook').click();
-      expect(postMessage).toHaveBeenLastCalledWith({
-        action: 'insert',
-        code: 'const x: number = 1;',
-        language: 'typescript',
-      });
+      expect(postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: 'insert',
+          code: 'const x: number = 1;',
+          language: 'typescript',
+        }),
+      );
     } finally {
       delete g.webkit;
     }

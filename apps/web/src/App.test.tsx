@@ -1850,6 +1850,73 @@ describe('App', () => {
     expect(untilEditable).toHaveBeenCalledTimes(3);
   });
 
+  it('inserts into the notebook shown once the room is editable, not the one asked (#1211)', async () => {
+    const insert = vi.fn(() => true);
+    let editable: (ok: boolean) => void = () => {};
+    const untilEditable = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          editable = resolve;
+        }),
+    );
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), insert, untilEditable };
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+    await waitFor(() => expect(window.ganymede).toBeDefined());
+    await waitFor(() => expect(mocks.onController).toBeDefined());
+    const arg = JSON.stringify({ code: 'jupyter.display(1)', language: 'typescript' });
+    const base = {
+      name: 'Io.ipynb',
+      status: 'idle',
+      trusted: true,
+      hostWants: () => [],
+      recordedParams: () => '{}',
+      dirty: false,
+      save: vi.fn(async () => true),
+      untilEditable: vi.fn(async () => true),
+    };
+
+    // The same notebook renders again while the room comes back: the new
+    // controller takes the cell, not the old one.
+    let answer = window.ganymede!.command('insert-snippet', arg);
+    await waitFor(() => expect(untilEditable).toHaveBeenCalledTimes(1));
+    const rerendered = vi.fn(() => true);
+    act(() => mocks.onController!({ ...base, path: 'Io.ipynb', insert: rerendered }));
+    await act(async () => editable(true));
+    expect(await answer).toBe(true);
+    expect(rerendered).toHaveBeenCalledWith('code', 'jupyter.display(1)');
+    expect(insert).not.toHaveBeenCalled();
+
+    // Another notebook is shown by then: false, and no cell anywhere.
+    const waiting = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          editable = resolve;
+        }),
+    );
+    act(() =>
+      mocks.onController!({
+        ...base,
+        path: 'Io.ipynb',
+        insert: rerendered,
+        untilEditable: waiting,
+      }),
+    );
+    answer = window.ganymede!.command('insert-snippet', arg);
+    await waitFor(() => expect(waiting).toHaveBeenCalledTimes(1));
+    const other = vi.fn(() => true);
+    act(() =>
+      mocks.onController!({ ...base, name: 'Other.ipynb', path: 'Other.ipynb', insert: other }),
+    );
+    await act(async () => editable(true));
+    expect(await answer).toBe(false);
+    expect(other).not.toHaveBeenCalled();
+    expect(rerendered).toHaveBeenCalledTimes(1);
+  });
+
   it('switches the notebook to its journal view from the toolbar and the app (#184, #1083)', async () => {
     const states: Record<string, unknown>[] = [];
     vi.stubGlobal('webkit', {

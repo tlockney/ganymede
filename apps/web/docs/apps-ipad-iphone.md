@@ -314,7 +314,10 @@ Terminals and text files cover the screen.
   button, which adds a code cell below the active cell of the most recently
   used TypeScript notebook tab in that scene and switches to it, waking the
   tab if the iPad has put it to sleep; the cell lands once its notebook has
-  opened. Insert
+  opened. If the notebook can't take the cell (a woken notebook opens in
+  its journal view or read-only, or its connection doesn't come back within
+  ten seconds), the reference stays in front and the button reads "Couldn't
+  insert". Insert
   is disabled when there is no such tab (the line beside the button says to
   open a TypeScript notebook), and in a second iPad window's reference sheet
   for now (#1211), where the line says Insert isn't available there yet. On
@@ -329,10 +332,11 @@ Terminals and text files cover the screen.
   docs and the apps guide in Safari.
 
   > [!NOTE]
-  > **Unreleased.** Insert on the iPhone, and into a notebook tab the iPad
-  > has put to sleep, is available only from a build of `main` (HEAD); in
-  > the latest release Insert is disabled on the iPhone and skips sleeping
-  > iPad tabs.
+  > **Unreleased.** Insert on the iPhone, into a notebook tab the iPad has
+  > put to sleep, and "Couldn't insert" when the notebook can't take the
+  > cell, are available only from a build of `main` (HEAD); in the latest
+  > release Insert is disabled on the iPhone, skips sleeping iPad tabs and
+  > switches to the notebook whatever happened.
 
   Help > Keyboard Shortcuts (⌥⌘/) in the iPad's menu bar opens the read-only
   list of every key (see [Keyboard shortcuts](shortcuts.md)), and the same

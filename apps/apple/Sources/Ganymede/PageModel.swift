@@ -65,11 +65,23 @@ final class PageModel {
     var pendingCommands: [String] { pending }
 
     /// Commands that need the page's notebook open, not only the page
-    /// connected (#1211): an Insert queued for a sleeping iPad tab before the
-    /// tab wakes and opens its notebook. They wait for that one open only.
-    @ObservationIgnored private var awaitingNotebook: [String] = []
-    /// The queued command scripts waiting for a notebook (for tests).
-    var awaitingNotebookCommands: [String] { awaitingNotebook }
+    /// connected (#1211): an Insert for a sleeping iPad tab, sent before the
+    /// tab wakes and opens its notebook. They wait for that one open only:
+    /// each runs when it opens taking edits, and answers false if it opens
+    /// as the journal or read-only, or the page is forgotten or the wait
+    /// times out first.
+    @ObservationIgnored private var awaitingNotebook: [AwaitingCommand] = []
+    /// How many commands wait for a notebook (for tests).
+    var awaitingNotebookCount: Int { awaitingNotebook.count }
+    /// Runs one of the page's commands and answers whether the page took it.
+    /// Nil uses the web view (`callAsyncJavaScript`); tests replace it.
+    @ObservationIgnored var commandCall: (@MainActor (String, String?) async -> Bool)?
+
+    private struct AwaitingCommand {
+        let id: UUID
+        let run: @MainActor () -> Void
+        let drop: @MainActor () -> Void
+    }
 
     /// Views that want the kernels' memory (#241).
     @ObservationIgnored private var memoryWatch = MemoryWatch()
@@ -95,11 +107,13 @@ final class PageModel {
             let waiting = awaitingNotebook
             awaitingNotebook = []
             // A notebook that opened as the journal or read-only (#839) takes
-            // no edits: drop the commands rather than hold them until a later
-            // Open as Notebook, long after the Insert was asked for.
-            guard state.editsCells else { return }
-            pending.append(contentsOf: waiting)
-            flush()
+            // no edits: answer false now rather than hold the commands until a
+            // later Open as Notebook, long after the Insert was asked for.
+            guard state.editsCells else {
+                for command in waiting { command.drop() }
+                return
+            }
+            for command in waiting { command.run() }
         }
     }
 
@@ -122,18 +136,66 @@ final class PageModel {
         flush()
     }
 
-    /// Runs a command that edits the open notebook (#1211), such as the
-    /// reference's `insert-snippet`: at once when the page's notebook has
-    /// opened, else when it next does (`PageState.notebookHasOpened`).
-    /// `ready` only says the page is connected, which a waking iPad tab is
-    /// before its notebook has opened, and a page sets `path` as it starts
-    /// to open it. If that notebook opens as the journal or read-only, the
-    /// command is dropped; one already open answers for itself.
-    func runWhenNotebookOpens(_ id: String, arg: String? = nil) {
-        if ready, state.notebookHasOpened {
-            run(id, arg: arg)
-        } else {
-            awaitingNotebook.append(PageCommand.script(id, arg: arg))
+    /// Runs a command that acts on the open notebook, such as the reference's
+    /// `insert-snippet`, and answers whether the page took it (#1211): at once
+    /// when the page's notebook has opened, else when it next does
+    /// (`PageState.notebookHasOpened`). `ready` only says the page is
+    /// connected, which a waking iPad tab is before its notebook has opened,
+    /// and a page sets `path` as it starts to open it. False when the page
+    /// refuses (in the journal, read-only, or its room not live in time), or
+    /// the notebook opens taking no edits, or the page is forgotten first, or
+    /// no notebook opens within `timeout`.
+    func commandWhenNotebookOpens(
+        _ id: String,
+        arg: String? = nil,
+        timeout: Duration = .seconds(30)
+    ) async -> Bool {
+        if ready, state.notebookHasOpened { return await command(id, arg: arg) }
+        return await withCheckedContinuation { done in
+            let once = AnswerOnce(done)
+            let entry = AwaitingCommand(
+                id: UUID(),
+                run: { [weak self] in
+                    Task { @MainActor in once.answer(await self?.command(id, arg: arg) ?? false) }
+                },
+                drop: { once.answer(false) }
+            )
+            awaitingNotebook.append(entry)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: timeout)
+                self?.awaitingNotebook.removeAll { $0.id == entry.id }
+                once.answer(false)
+            }
+        }
+    }
+
+    /// Runs one of the page's commands now and answers whether it took it.
+    private func command(_ id: String, arg: String?) async -> Bool {
+        if let commandCall { return await commandCall(id, arg) }
+        guard ready, let webView else { return false }
+        // The completion-handler form: the async one traps on a null answer.
+        return await withCheckedContinuation { done in
+            webView.callAsyncJavaScript(
+                "return window.ganymede ? await window.ganymede.command(id, arg ?? undefined) : false",
+                arguments: ["id": id, "arg": arg ?? NSNull()],
+                in: nil,
+                in: .page
+            ) { result in
+                switch result {
+                case .success(let value): done.resume(returning: value as? Bool ?? false)
+                case .failure: done.resume(returning: false)
+                }
+            }
+        }
+    }
+
+    /// Resumes a continuation once, whichever answer comes first.
+    private final class AnswerOnce {
+        private var continuation: CheckedContinuation<Bool, Never>?
+        init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+        func answer(_ value: Bool) {
+            continuation?.resume(returning: value)
+            continuation = nil
         }
     }
 
@@ -164,7 +226,9 @@ final class PageModel {
         agent.resetState()
         ready = false
         pending = []
+        let waiting = awaitingNotebook
         awaitingNotebook = []
+        for command in waiting { command.drop() }
         started = nil
         pageStart = -1
     }

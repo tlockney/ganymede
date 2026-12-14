@@ -30,6 +30,7 @@ final class APIReferenceTests: XCTestCase {
 
         let iPadHost = try source("Touch/IPadTabHost.swift")
         XCTAssertTrue(iPadHost.contains("insertTarget: tabStore.referenceExampleInsertion.insertTarget"))
+        XCTAssertTrue(iPadHost.contains("prepareInsert: tabStore.referenceExampleInsertion.prepareInsert"))
         XCTAssertTrue(iPadHost.contains("onInserted: tabStore.referenceExampleInsertion.onInserted"))
 
         let reference = try source("APIReference.swift")
@@ -44,6 +45,7 @@ final class APIReferenceTests: XCTestCase {
         context.coordinator.configure(
                     insertEnabled: insertEnabled,
                     insertTarget: insertTarget,
+                    prepareInsert: prepareInsert,
                     onInserted: onInserted
                 )
         """
@@ -1024,6 +1026,11 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(insert.action, .insert)
         XCTAssertEqual(insert.code, "const view = new CellView()\nview.render()")
         XCTAssertEqual(insert.language, "typescript")
+        XCTAssertNil(insert.request, "a page that doesn't number its Inserts")
+        let numbered = try XCTUnwrap(APIReferenceExampleMessage(body: [
+            "action": "insert", "code": "go()", "language": "typescript", "request": 7,
+        ]))
+        XCTAssertEqual(numbered.request, 7)
 
         // The argument is the JSON the page's `insert-snippet` parses, with the
         // code's own quotes, newlines and backslashes escaped.
@@ -1084,31 +1091,50 @@ final class APIReferenceTests: XCTestCase {
     /// runs once the page shows a notebook: a sleeping iPad tab opens its
     /// notebook only after it wakes (#1211).
     @MainActor
-    func testConfiguredInsertRunsInsertSnippetOnTheTargetsPage() throws {
+    func testConfiguredInsertRunsInsertSnippetOnTheTargetsPage() async throws {
         let page = PageModel()
         var open = PageState()
         open.backend = PageState.Backend(label: "Ganymede", detail: "local server")
         open.path = "Ganymede/alpha.ipynb"
         open.notebookOpen = true
         page.update(open)
-        var inserted = 0
+        var sent: [(String, String?)] = []
+        var answer = true
+        page.commandCall = { id, arg in sent.append((id, arg)); return answer }
+        var prepared = 0
+        let inserted = expectation(description: "the notebook took the example")
         let coordinator = APIReferenceWebCoordinator(root: root)
+        coordinator.reportInsertRefused = { _ in XCTFail("not refused") }
         coordinator.configure(
             insertEnabled: true,
             insertTarget: { page },
-            onInserted: { inserted += 1 }
+            prepareInsert: { prepared += 1 },
+            onInserted: { inserted.fulfill() }
         )
 
-        coordinator.onInsert("x = 1", "python")
+        coordinator.onInsert("x = 1", "python", 1)
+        await fulfillment(of: [inserted], timeout: 5)
 
-        XCTAssertEqual(inserted, 1)
+        XCTAssertEqual(prepared, 1, "the target is readied first (a sleeping iPad tab wakes)")
+        XCTAssertEqual(sent.map(\.0), ["insert-snippet"])
         XCTAssertEqual(
-            page.pendingCommands.last,
-            PageCommand.script(
-                "insert-snippet",
-                arg: APIReferenceExampleMessage.insertArgument(code: "x = 1", language: "python")
-            )
+            sent.first?.1,
+            APIReferenceExampleMessage.insertArgument(code: "x = 1", language: "python")
         )
+
+        // A refusal stays on the reference and says so on the page (#1211).
+        answer = false
+        let refused = expectation(description: "the page is told the insert was refused")
+        var refusedRequest: Int?
+        coordinator.reportInsertRefused = { refusedRequest = $0; refused.fulfill() }
+        coordinator.configure(
+            insertEnabled: true,
+            insertTarget: { page },
+            onInserted: { XCTFail("a refused insert doesn't show the notebook") }
+        )
+        coordinator.onInsert("x = 1", "python", 2)
+        await fulfillment(of: [refused], timeout: 5)
+        XCTAssertEqual(refusedRequest, 2, "the refusal names the click it answers")
 
         // With no notebook to insert into there is no command, whatever the
         // page posts.
@@ -1119,7 +1145,7 @@ final class APIReferenceTests: XCTestCase {
             insertTarget: nil,
             onInserted: { lonelyInserts += 1 }
         )
-        lonely.onInsert("x = 1", "python")
+        lonely.onInsert("x = 1", "python", nil)
         XCTAssertFalse(lonely.insertEnabled)
         XCTAssertEqual(lonelyInserts, 0)
         // ...and the page is told so, rather than asked to open a notebook.
@@ -1170,7 +1196,7 @@ final class APIReferenceTests: XCTestCase {
     func testReceivedInsertRequiresAnEnabledInsertAndAMainFrame() {
         let coordinator = APIReferenceWebCoordinator(root: root)
         var inserted: [(String, String)] = []
-        coordinator.onInsert = { inserted.append(($0, $1)) }
+        coordinator.onInsert = { code, language, _ in inserted.append((code, language)) }
         let body: [String: Any] = ["action": "insert", "code": "inserted()", "language": "typescript"]
 
         coordinator.handle(referenceExample: body, isMainFrame: true)
@@ -1312,7 +1338,7 @@ final class APIReferenceTests: XCTestCase {
         var copied: [String] = []
         var inserted: [(String, String)] = []
         coordinator.onCopy = { copied.append($0) }
-        coordinator.onInsert = { inserted.append(($0, $1)) }
+        coordinator.onInsert = { code, language, _ in inserted.append((code, language)) }
         let webView = try await loadStubPage(coordinator)
 
         // The script ends in a value: WebKit's async `evaluateJavaScript`
