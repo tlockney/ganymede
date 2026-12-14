@@ -190,6 +190,26 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         return ""
     }
 
+    /// How many terminals the machine's server is running, or nil if the
+    /// list couldn't be read.
+    private func remoteTerminalCount() -> Int? {
+        let base = remoteURLString.hasSuffix("/") ? String(remoteURLString.dropLast()) : remoteURLString
+        guard let url = URL(string: "\(base)/api/terminals") else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("token \(remoteToken)", forHTTPHeaderField: "Authorization")
+        let sem = DispatchSemaphore(value: 0)
+        var count: Int?
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 200, let data,
+               let list = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+                count = list.count
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 10)
+        return count
+    }
+
     /// Opens Lab Server's machine window from the place menu.
     private func openMachineWindow() {
         let placeMenu = element("place-menu")
@@ -527,6 +547,92 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         waitFor(element("bottom-panel"), timeout: 10)
         let alive = runInTerminal("echo $GCHK > alive-check.txt", writes: "sub/alive-check.txt")
         XCTAssertEqual(alive.trimmingCharacters(in: .whitespacesAndNewlines), "alive", "Hiding the panel should keep the same shell")
+    }
+
+    /// #1199's machine-terminal checks (#399, #248): a machine's terminal
+    /// moves to a tab of its own and back with the same shell, closing it
+    /// ends its shell on the machine, and the kernel popover's Kernel Log is
+    /// dimmed there.
+    func testMachineTerminalMovesToATabAndBackAndClosingEndsItsShell() throws {
+        try writeRemoteNotebook(relativePath: "sub/move.ipynb", cells: [codeCell("console.log('move-' + 'ran');")])
+
+        launchApp(
+            remoteURL: remoteURLString,
+            remoteToken: remoteToken,
+            remoteName: "Lab Server",
+            windowSize: "1000x700"
+        )
+        waitFor(element("folder-sidebar"), timeout: 25)
+        openMachineWindow()
+        let folderRow = sidebarRow("sub")
+        waitFor(folderRow, timeout: 20)
+        folderRow.click()
+        let notebookRow = sidebarRow("move.ipynb")
+        waitFor(notebookRow, timeout: 10)
+        notebookRow.click()
+        waitForActiveNotebook("move")
+        waitForNotebookOpen(timeout: 25)
+
+        // The kernel popover's Kernel Log is dimmed on a machine. The button is
+        // also dimmed while the kernel has no id, so run the cell first: once
+        // its output shows, the kernel has one, and only the machine window
+        // (no panel for the popover) can dim the button.
+        element("run-button").click()
+        waitForTextInWebView("move-ran", timeout: 30)
+        let chip = element("kernel-chip")
+        waitForEnabled(chip, timeout: 15)
+        chip.click()
+        waitFor(element("kernel-popover"), timeout: 5)
+        XCTAssertTrue(element("kernel-popover-restart").isEnabled, "The kernel should be running before the Kernel Log check")
+        let logButton = waitFor(element("kernel-log-button"), timeout: 5)
+        XCTAssertFalse(logButton.isEnabled, "The kernel popover's Kernel Log should be dimmed in a machine window")
+        app.typeKey(.escape, modifierFlags: [])
+        waitForDisappear(element("kernel-popover"), timeout: 5)
+
+        // A machine shell in the panel, with a variable set in it.
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        fileMenu.click()
+        let newTerminal = fileMenu.menuItems["New Terminal"].firstMatch
+        waitForEnabled(newTerminal, timeout: 5)
+        newTerminal.click()
+        waitFor(element("bottom-panel"), timeout: 10)
+        let tabPredicate = NSPredicate(format: "label == 'Terminal on Lab Server'")
+        let panelTab = element("bottom-panel").buttons.matching(tabPredicate).firstMatch
+        waitFor(panelTab, timeout: 10)
+        runInTerminal("export GCHK=moved; echo set > move-set.txt", writes: "sub/move-set.txt")
+
+        // Move to Tab gives the shell a tab of its own; Move to Panel brings
+        // it back to the panel, still the same shell.
+        let tabsBefore = elements("workspace-tab").count
+        panelTab.rightClick()
+        let moveToTab = app.menuItems["Move to Tab"].firstMatch
+        waitFor(moveToTab, timeout: 5)
+        moveToTab.click()
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { self.elements("workspace-tab").count > tabsBefore },
+            "Move to Tab should add a workspace tab"
+        )
+        let moveToPanel = app.buttons.matching(NSPredicate(format: "label == 'Move to Panel'")).firstMatch
+        waitForEnabled(moveToPanel, timeout: 10)
+        moveToPanel.click()
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { self.elements("workspace-tab").count == tabsBefore },
+            "Move to Panel should take the terminal's tab away"
+        )
+        waitFor(element("bottom-panel"), timeout: 10)
+        waitFor(element("bottom-panel").buttons.matching(tabPredicate).firstMatch, timeout: 10)
+        let moved = runInTerminal("echo $GCHK > move-alive.txt", writes: "sub/move-alive.txt")
+        XCTAssertEqual(moved.trimmingCharacters(in: .whitespacesAndNewlines), "moved", "Moving to a tab and back should keep the same shell")
+
+        // Closing the terminal ends its shell on the machine.
+        let before = try XCTUnwrap(remoteTerminalCount(), "Couldn't list the machine's terminals")
+        let close = element("bottom-panel").buttons.matching(NSPredicate(format: "label == 'Close Terminal on Lab Server'")).firstMatch
+        waitFor(close, timeout: 5)
+        close.click()
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { (self.remoteTerminalCount() ?? before) < before },
+            "Closing the terminal should end its shell on the machine"
+        )
     }
 
     func testRemovedRemoteMachineTerminalPlusMenuDisablesNewTerminal() throws {
