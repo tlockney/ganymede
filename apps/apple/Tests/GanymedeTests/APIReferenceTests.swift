@@ -33,6 +33,9 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertTrue(iPadHost.contains("onInserted: tabStore.referenceExampleInsertion.onInserted"))
 
         let reference = try source("APIReference.swift")
+        // The reference's own window inserts into a notebook window (#1211).
+        XCTAssertTrue(reference.contains("insertTarget: { WorkspaceTabs.referenceWindowInsertion()?.controller.referenceInsertPage() }"))
+        XCTAssertTrue(reference.contains("onInserted: { WorkspaceTabs.showReferenceWindowInsertion() }"))
         XCTAssertTrue(
             reference.contains("let insertEnabled = insertTarget.map { $0() != nil } ?? false"),
             "APIReferenceView must enable Insert from its target"

@@ -3,7 +3,8 @@ import XCTest
 
 /// macOS workspace UI tests covering window tabs (#247, #904, #905), toolbar
 /// layout stability & Interrupt/popover (#892, #357), kernel memory (#241),
-/// and Finder document open (#216).
+/// Finder document open (#216), and the reference window's Insert into a
+/// notebook window (#1211).
 @MainActor
 final class MacWorkspaceUITests: GanymedeUITestCase {
     func testWindowTabsOpenFocusOverviewDetachAndMerge() throws {
@@ -166,6 +167,198 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
                     NSPredicate(format: "label CONTAINS 'second-doc' OR value CONTAINS 'second-doc'")
                 ).firstMatch.exists
         }
+    }
+    // MARK: - Reference window Insert (#1211)
+
+    /// Help › API Reference with no notebook window open has its own window,
+    /// with no tabs. Insert there is disabled until a notebook window opens
+    /// (the view follows the window registry), then goes to that window's
+    /// TypeScript notebook: it selects the notebook's tab, which a text file
+    /// had covered, and brings the window in front of the reference.
+    func testReferenceWindowInsertGoesToANotebookWindowOpenedAfterIt() throws {
+        let alpha = try writeNotebook(relativePath: "alpha.ipynb", cells: [codeCell("console.log('alpha-ready');")])
+        try writeTextFile(relativePath: "notes.txt", contents: "hello from text editor")
+
+        let reference = try openReferenceWindowAlone(launchingWith: alpha)
+        let disabled = insertButtons(in: reference).firstMatch
+        waitFor(disabled, timeout: 20)
+        XCTAssertFalse(disabled.isEnabled, "no notebook window, so Insert is disabled")
+
+        // A notebook window opens after the reference: Insert enables.
+        openRecent(alpha)
+        let notebook = waitFor(notebookWindow("alpha"), timeout: 30)
+        waitForTextInWebView("alpha-ready", timeout: 30)
+        XCTAssertEqual(codeCells(in: notebook), 1, "alpha starts with one code cell")
+
+        // A text file's tab covers the notebook's.
+        app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
+        let sidebar = element("folder-sidebar")
+        waitFor(sidebar, timeout: 10)
+        let notesRow = sidebarRow("notes.txt", in: sidebar)
+        waitFor(notesRow, timeout: 10).click()
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { notebook.webViews.count == 0 || !self.notebookIsShown(in: notebook) },
+            "the text file's tab is selected")
+
+        // The reference in front, then its Insert.
+        let insert = try enabledInsert(in: bringToFront(reference))
+        insert.click()
+
+        // The notebook window comes in front, its notebook tab selected, with
+        // one more cell holding the example's code.
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { self.frontWindowTitle().contains("alpha") },
+            "the notebook window came in front, not \(frontWindowTitle())")
+        XCTAssertTrue(waitUntil(timeout: 15) { self.notebookIsShown(in: notebook) }, "the notebook's tab is selected")
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { self.codeCells(in: notebook) == 2 },
+            "one more code cell, not \(codeCells(in: notebook))")
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { self.hasExampleCode(in: notebook) },
+            "the new cell holds the example's code")
+    }
+
+    /// With two notebook windows, the reference window's Insert goes to the
+    /// one nearer the front (#1211): first the window opened last, then,
+    /// once the other is brought forward, that one.
+    func testReferenceWindowInsertGoesToTheFrontNotebookWindow() throws {
+        let alpha = try writeNotebook(relativePath: "alpha.ipynb", cells: [codeCell("console.log('alpha-ready');")])
+        let beta = try writeNotebook(relativePath: "beta.ipynb", cells: [codeCell("console.log('beta-ready');")])
+
+        let reference = try openReferenceWindowAlone(launchingWith: alpha)
+        waitFor(insertButtons(in: reference).firstMatch, timeout: 20)
+
+        // alpha opens in a window, beta in a tab of it, which then moves to a
+        // window of its own: beta's is in front.
+        openRecent(alpha)
+        let alphaWindow = waitFor(notebookWindow("alpha"), timeout: 30)
+        waitForTextInWebView("alpha-ready", timeout: 30)
+        app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
+        let sidebar = element("folder-sidebar")
+        waitFor(sidebar, timeout: 10)
+        waitFor(sidebarRow(beta.lastPathComponent, in: sidebar), timeout: 10).click()
+        waitForTextInWebView("beta-ready", timeout: 30)
+        let move = app.menuBars.menuBarItems["Window"].menuItems["Move Tab to New Window"]
+        waitFor(move, timeout: 5).click()
+        let betaWindow = waitFor(notebookWindow("beta"), timeout: 15)
+        XCTAssertTrue(waitUntil(timeout: 15) { self.notebookIsShown(in: betaWindow) }, "beta has its own window")
+        XCTAssertTrue(waitUntil(timeout: 15) { self.notebookIsShown(in: alphaWindow) }, "alpha keeps its window")
+        XCTAssertEqual(codeCells(in: alphaWindow), 1)
+        XCTAssertEqual(codeCells(in: betaWindow), 1)
+
+        // beta's window is the front notebook window: it takes the insert.
+        try enabledInsert(in: bringToFront(reference)).click()
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { self.codeCells(in: betaWindow) == 2 },
+            "beta, in front, took the insert")
+        XCTAssertTrue(waitUntil(timeout: 15) { self.frontWindowTitle().contains("beta") }, "beta's window came in front")
+        XCTAssertEqual(codeCells(in: alphaWindow), 1, "alpha, behind, didn't")
+
+        // alpha's window forward, then the reference: alpha takes it.
+        bringToFront(alphaWindow)
+        try enabledInsert(in: bringToFront(reference)).click()
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { self.codeCells(in: alphaWindow) == 2 },
+            "alpha, now in front, took the insert")
+        XCTAssertTrue(waitUntil(timeout: 15) { self.frontWindowTitle().contains("alpha") }, "alpha's window came in front")
+        XCTAssertEqual(codeCells(in: betaWindow), 2, "beta, behind now, didn't")
+        XCTAssertTrue(hasExampleCode(in: alphaWindow), "alpha's new cell holds the example's code")
+    }
+
+    /// Launches with `notebook`, closes every window it shows (the app stays
+    /// running), and opens Help › API Reference, which then has its own
+    /// window. The notebook's page loads first, so the launch has finished
+    /// opening windows; then each window with a close button is closed in
+    /// turn until none comes back, and the failure names any left.
+    private func openReferenceWindowAlone(launchingWith notebook: URL) throws -> XCUIElement {
+        launchApp(openPath: notebook.lastPathComponent, windowSize: "1000x700")
+        waitForNotebookOpen(timeout: 30)
+        waitFor(app.windows.firstMatch.webViews.firstMatch, timeout: 25)
+        let closable = { self.app.windows.containing(.button, identifier: XCUIIdentifierCloseWindow) }
+        for _ in 0..<5 {
+            if closable().count == 0 {
+                // None for a moment: done, unless one opens again.
+                if !waitUntil(timeout: 2, condition: { closable().count > 0 }) { break }
+            }
+            let open = closable().count
+            closable().firstMatch.buttons[XCUIIdentifierCloseWindow].firstMatch.click()
+            _ = waitUntil(timeout: 5) { closable().count < open }
+        }
+        XCTAssertEqual(
+            closable().count, 0,
+            "every window closed; left: \(app.windows.allElementsBoundByIndex.map(\.title))")
+        app.menuBars.menuBarItems["Help"].click()
+        app.menuBars.menuBarItems["Help"].menuItems["API Reference"].click()
+        return waitFor(app.windows["API Reference"], timeout: 20)
+    }
+
+    /// Opens `url` from File › Open Recent, which a UI test keeps to the
+    /// notebooks it opened. (Not `open -a`: LaunchServices could hand the
+    /// file to an installed Ganymede running beside the test build.)
+    private func openRecent(_ url: URL) {
+        let file = app.menuBars.menuBarItems["File"]
+        file.click()
+        let recent = file.menuItems["Open Recent"]
+        waitFor(recent, timeout: 5).hover()
+        waitFor(recent.menuItems[url.lastPathComponent], timeout: 5).click()
+    }
+
+    /// The window whose title names `name`.
+    private func notebookWindow(_ name: String) -> XCUIElement {
+        app.windows.matching(NSPredicate(format: "title CONTAINS %@", name)).firstMatch
+    }
+
+    /// The front window's title: XCUITest lists windows front to back.
+    private func frontWindowTitle() -> String {
+        (try? app.windows.firstMatch.snapshot())?.title ?? ""
+    }
+
+    @discardableResult
+    private func bringToFront(_ window: XCUIElement) -> XCUIElement {
+        let title = (try? window.snapshot())?.title ?? ""
+        // Window › its title: a window behind another can't be clicked.
+        let menu = app.menuBars.menuBarItems["Window"]
+        menu.click()
+        waitFor(menu.menuItems[title], timeout: 5).click()
+        XCTAssertTrue(waitUntil(timeout: 10) { self.frontWindowTitle() == title }, "\(title) came in front")
+        return window
+    }
+
+    private func insertButtons(in window: XCUIElement) -> XCUIElementQuery {
+        // A web page's button on macOS has its text as its title, not label.
+        window.webViews.buttons.matching(
+            NSPredicate(format: "title == 'Insert into notebook' OR label == 'Insert into notebook'"))
+    }
+
+    /// The first enabled Insert into notebook button on the reference page.
+    private func enabledInsert(in reference: XCUIElement) throws -> XCUIElement {
+        var insert: XCUIElement?
+        let found = waitUntil(timeout: 25) {
+            insert = self.insertButtons(in: reference).allElementsBoundByIndex.first { $0.isEnabled }
+            return insert != nil
+        }
+        XCTAssertTrue(found, "an enabled Insert into notebook button")
+        return try XCTUnwrap(insert)
+    }
+
+    /// Whether `window` shows a notebook (its page, with a Run button).
+    private func notebookIsShown(in window: XCUIElement) -> Bool {
+        let run = window.descendants(matching: .any).matching(identifier: "run-button").firstMatch
+        return (try? run.snapshot()) != nil
+    }
+
+    /// The code cells' editors in `window`'s notebook page: the most in any
+    /// of its web views, as a tab that showed a text file keeps one too.
+    private func codeCells(in window: XCUIElement) -> Int {
+        window.webViews.allElementsBoundByIndex.map { $0.textViews.count }.max() ?? 0
+    }
+
+    /// Whether a cell in `window` holds the code of the page's first
+    /// example, `jupyter.display`'s; the fixtures' cells don't. CodeMirror
+    /// splits a line into spans, so the match is on one word.
+    private func hasExampleCode(in window: XCUIElement) -> Bool {
+        let code = NSPredicate(format: "label CONTAINS 'display' OR value CONTAINS 'display'")
+        return window.webViews.textViews.matching(code).firstMatch.exists
     }
 }
 #endif

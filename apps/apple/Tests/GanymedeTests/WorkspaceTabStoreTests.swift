@@ -1415,6 +1415,32 @@ final class WorkspaceTabStoreTests: XCTestCase {
         XCTAssertEqual(controller.referenceInsertTarget(), beta)
     }
 
+    /// The reference's own window has no tabs: its Insert goes to the first
+    /// notebook window, front to back, with a TypeScript notebook (#1211).
+    func testReferenceWindowInsertGoesToTheFrontmostWindowWithATypeScriptNotebook() {
+        let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
+        func notebookWindow(_ name: String, language: String) -> WorkspaceTabController {
+            let controller = WorkspaceTabController(
+                target: .file(root.appendingPathComponent("\(name).ipynb")),
+                root: root
+            )
+            var state = readyPageState
+            state.path = "Users/tester/Notebooks/\(name).ipynb"
+            state.kernelLanguage = language
+            controller.sessions[0].pageTab?.page.update(state)
+            return controller
+        }
+        let folder = WorkspaceTabController(target: .folder(root), root: root)
+        let python = notebookWindow("Py", language: "python")
+        let typescript = notebookWindow("Ts", language: "typescript")
+        let other = notebookWindow("Other", language: "typescript")
+
+        XCTAssertTrue(WorkspaceTabs.firstReferenceInsertTarget(in: [folder, python, typescript]) === typescript)
+        XCTAssertTrue(WorkspaceTabs.firstReferenceInsertTarget(in: [other, typescript]) === other)
+        XCTAssertNil(WorkspaceTabs.firstReferenceInsertTarget(in: [folder, python]))
+        XCTAssertNil(WorkspaceTabs.firstReferenceInsertTarget(in: []))
+    }
+
     func testReferenceInsertTargetIsNilWithoutANotebookThatEditsCells() {
         let root = URL(fileURLWithPath: "/Users/tester/Notebooks", isDirectory: true)
         // A folder tab has no notebook.

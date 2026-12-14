@@ -109,6 +109,31 @@ enum WorkspaceTabs {
         return allControllers.first?.controller
     }
 
+    /// The notebook window that takes an Insert from the reference's own
+    /// window (#1211), which has no tabs: front to back, the first with a
+    /// TypeScript notebook that can take one. Reads the registry's revision,
+    /// so a view that asks follows windows opening and closing.
+    static func referenceWindowInsertion() -> (window: NSWindow, controller: WorkspaceTabController)? {
+        _ = registryState.revision
+        let windows = allControllers
+        guard let controller = firstReferenceInsertTarget(in: windows.map(\.controller)) else { return nil }
+        return windows.first { $0.controller === controller }
+    }
+
+    /// Shows the notebook that took the reference window's Insert (#1211):
+    /// selects its tab and brings its window to the front.
+    static func showReferenceWindowInsertion() {
+        guard let insertion = referenceWindowInsertion() else { return }
+        insertion.controller.showReferenceInsertedPage()
+        insertion.window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The first of `controllers`, in order, with a notebook that takes the
+    /// reference's Insert (#1211).
+    static func firstReferenceInsertTarget(in controllers: [WorkspaceTabController]) -> WorkspaceTabController? {
+        controllers.first { $0.referenceInsertTarget() != nil }
+    }
+
     static var allControllers: [(window: NSWindow, controller: WorkspaceTabController)] {
         var result: [(window: NSWindow, controller: WorkspaceTabController)] = []
         var seen = Set<ObjectIdentifier>()
