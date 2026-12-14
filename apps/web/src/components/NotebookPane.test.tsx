@@ -4659,6 +4659,26 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     expect(fakes.execute).toHaveBeenCalledWith('notebook:run-cell');
   });
 
+  it('waits for a reconnecting room before an edit, up to a limit (#1211)', async () => {
+    const { latest, setLive } = await joinWithLive();
+    // Live: editable at once.
+    expect(await latest()!.untilEditable()).toBe(true);
+
+    // Reconnecting: waits, and is editable once the room is live again.
+    act(() => setLive(false));
+    const waiting = latest()!.untilEditable();
+    let answered = false;
+    void waiting.then(() => (answered = true));
+    await Promise.resolve();
+    expect(answered).toBe(false);
+    act(() => setLive(true));
+    expect(await waiting).toBe(true);
+
+    // A room that stays away answers false after the limit.
+    act(() => setLive(false));
+    expect(await latest()!.untilEditable(20)).toBe(false);
+  });
+
   it('keeps the machine-specific banner wording for a connected machine', async () => {
     const { model, setLive } = await joinWithLive({
       kind: 'ganymede',
@@ -5889,6 +5909,16 @@ describe('NotebookPane insert-snippet (#1186)', () => {
     // And the notebook's one step removes the cell, snippet and all.
     model.sharedModel.undo();
     expect(model.cells.length).toBe(before);
+  });
+
+  it('waits for no room in the journal (#1211)', async () => {
+    const content = structuredClone(NOTEBOOK);
+    content.cells[0]!.metadata = {
+      ganymede: { agent: { by: 'claude-code', mode: 'executed', at: '2026-11-20T10:00:00Z' } },
+    };
+    const view = setup(vi.fn(async () => ({ path: 'moons/Io.ipynb', content })));
+    await waitFor(() => expect(view.latest()?.journal).toBe(true));
+    expect(await view.latest()!.untilEditable()).toBe(false);
   });
 
   it('refuses a snippet while the journal shows', async () => {

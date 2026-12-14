@@ -276,6 +276,13 @@ export type NotebookController = {
    * false in a journal, while away, or when the notebook can't take it (#1186).
    */
   insert(type: 'code' | 'markdown', source?: string): boolean;
+  /**
+   * Waits until the notebook can take an edit (#1211): true at once when its
+   * room is live, else once it is (a woken page's room may still be syncing,
+   * or reconnecting), false after `timeoutMs`. False at once in the journal
+   * or read-only (#839), which waiting doesn't change.
+   */
+  untilEditable(timeoutMs?: number): Promise<boolean>;
   /** The active cell's type. */
   cellType: CellType;
   /**
@@ -544,6 +551,8 @@ function runFailed(
 
 /** How long after a room's last save in a burst to read which cells the server trusts. */
 const TRUST_CHECK_DELAY_MS = 2_000;
+/** How long `untilEditable` waits for a room to be live (#1211). */
+export const EDITABLE_WAIT_MS = 10_000;
 
 /**
  * The kernel a first run starts for a file naming `wanted`: that one if it
@@ -2738,6 +2747,28 @@ export function NotebookPane({
         if (type !== 'code') NotebookActions.changeCellType(notebook, type);
         notebook.mode = 'edit';
         return true;
+      },
+      untilEditable: (timeoutMs = EDITABLE_WAIT_MS) => {
+        if (journal || readOnlyRef.current) return Promise.resolve(false);
+        const room = open.room;
+        if (!room || isRoomLive(room)) return Promise.resolve(true);
+        return new Promise<boolean>(resolve => {
+          let settled = false;
+          const watch: { stop?: () => void } = {};
+          const settle = (editable: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            watch.stop?.();
+            resolve(editable && !readOnlyRef.current);
+          };
+          const timer = setTimeout(() => settle(false), timeoutMs);
+          watch.stop = watchRoomConnection(room, live => {
+            if (live) settle(true);
+          });
+          // The watch may answer at once, before `stop` was set.
+          if (settled) watch.stop();
+        });
       },
       interrupt: report('interrupt the kernel', async () => {
         await session.session?.kernel?.interrupt();

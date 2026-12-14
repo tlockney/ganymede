@@ -470,6 +470,9 @@ struct PageState: Decodable, Equatable {
     var activeCell: Int?
     /// Total number of cells in the open notebook (#913); absent from older pages.
     var cellCount: Int?
+    /// Whether the notebook at `path` has opened (#1211): false while it is
+    /// still opening, when `path` is already set; absent from older pages.
+    var notebookOpen: Bool?
     /// Count of code cells with a non-null execution count (#913); absent from older pages.
     var ranCellCount: Int?
     /// Whether the open notebook shows as a journal (#184); absent from a
@@ -548,6 +551,13 @@ struct PageState: Decodable, Equatable {
     /// journal shows (#184, #724) or another server owns the notebook (#839).
     var editsCells: Bool { hasNotebook && journal != true && readOnly != true }
 
+    /// Whether the notebook at `path` has opened (#1211), which a page that
+    /// has just set `path` may not have yet. A command held for the notebook
+    /// (`PageModel.runWhenNotebookOpens`) is settled then: it runs if the
+    /// notebook's cells can be edited, and is dropped if it opened as the
+    /// journal or read-only.
+    var notebookHasOpened: Bool { hasNotebook && notebookOpen == true }
+
     /// Whether the API reference's Insert can add a cell here (#1186): the
     /// notebook edits cells, and its kernel runs TypeScript, the language
     /// every bundled example is written in (JavaScript kernels can't parse
@@ -555,7 +565,14 @@ struct PageState: Decodable, Equatable {
     /// takes none.
     var takesReferenceExample: Bool {
         guard editsCells else { return false }
-        guard let language = kernelLanguage?
+        return Self.isReferenceExampleLanguage(kernelLanguage)
+    }
+
+    /// Whether a kernel language runs the reference's examples (#1186):
+    /// TypeScript. Also asked of a sleeping iPad tab's remembered language
+    /// (#1211).
+    static func isReferenceExampleLanguage(_ language: String?) -> Bool {
+        guard let language = language?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         else { return false }

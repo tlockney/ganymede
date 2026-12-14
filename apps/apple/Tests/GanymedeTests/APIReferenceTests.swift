@@ -1049,10 +1049,17 @@ final class APIReferenceTests: XCTestCase {
     }
 
     /// Insert runs `insert-snippet` with the example's JSON on the page the
-    /// view names, then tells the view to show that notebook (#1186).
+    /// view names, then tells the view to show that notebook (#1186). It
+    /// runs once the page shows a notebook: a sleeping iPad tab opens its
+    /// notebook only after it wakes (#1211).
     @MainActor
     func testConfiguredInsertRunsInsertSnippetOnTheTargetsPage() throws {
         let page = PageModel()
+        var open = PageState()
+        open.backend = PageState.Backend(label: "Ganymede", detail: "local server")
+        open.path = "Ganymede/alpha.ipynb"
+        open.notebookOpen = true
+        page.update(open)
         var inserted = 0
         let coordinator = APIReferenceWebCoordinator(root: root)
         coordinator.configure(

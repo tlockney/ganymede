@@ -41,6 +41,7 @@ function controller(over: Partial<NotebookController> = {}): NotebookController 
     clearOutputs: vi.fn(),
     exportAs: vi.fn(async () => {}),
     insert: vi.fn(),
+    untilEditable: vi.fn(async () => true),
     interrupt: vi.fn(async () => {}),
     restart: vi.fn(async () => {}),
     restartAndRunAll: vi.fn(async () => {}),

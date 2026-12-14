@@ -312,7 +312,9 @@ Terminals and text files cover the screen.
   one at the reference's first page. Every example in the reference has a Copy
   button, which puts its code on the clipboard, and an Insert into notebook
   button, which adds a code cell below the active cell of the most recently
-  used awake TypeScript notebook tab in that scene and switches to it. Insert
+  used TypeScript notebook tab in that scene and switches to it, waking the
+  tab if the iPad has put it to sleep; the cell lands once its notebook has
+  opened. Insert
   is disabled when there is no such tab (the line beside the button says to
   open a TypeScript notebook), and in a second iPad window's reference sheet
   and on the iPhone for now (#1211), where the line says Insert isn't
@@ -323,6 +325,11 @@ Terminals and text files cover the screen.
   back button returning. The other links
   under Settings > Help and the iPad Help menu open ganymede-server.com, its
   docs and the apps guide in Safari.
+
+  > [!NOTE]
+  > **Unreleased.** Insert into a notebook tab the iPad has put to sleep is
+  > available only from a build of `main` (HEAD); the latest release skips
+  > sleeping tabs.
 
   Help > Keyboard Shortcuts (⌥⌘/) in the iPad's menu bar opens the read-only
   list of every key (see [Keyboard shortcuts](shortcuts.md)), and the same

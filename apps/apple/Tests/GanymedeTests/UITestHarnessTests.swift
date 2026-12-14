@@ -21,6 +21,7 @@ final class UITestHarnessTests: XCTestCase {
                 "--uitest-window-size", "1280x820",
                 "--uitest-keep-state",
                 "--uitest-examples",
+                "--uitest-max-live-webviews", "1",
             ],
             temporaryDirectory: tmp,
             processIdentifier: 42
@@ -38,6 +39,7 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(parsed?.windowSize, CGSize(width: 1280, height: 820))
         XCTAssertEqual(parsed?.keepState, true)
         XCTAssertEqual(parsed?.includeExamples, true)
+        XCTAssertEqual(parsed?.maxLiveWebViews, 1)
         XCTAssertTrue(parsed?.suiteName.hasPrefix("com.ganymede-server.Ganymede.uitesting.") ?? false)
         XCTAssertTrue(parsed?.stateDirectory.path.hasPrefix(tmp.path) ?? false)
     }
@@ -62,6 +64,7 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertNil(config?.windowSize)
         XCTAssertEqual(config?.keepState, false)
         XCTAssertEqual(config?.includeExamples, false)
+        XCTAssertNil(config?.maxLiveWebViews)
         XCTAssertEqual(config?.userMenuKeys, [:])
     }
 

@@ -1051,6 +1051,76 @@ final class IPadTabStoreTests: XCTestCase {
         XCTAssertEqual(store.referenceInsertTarget(), beta)
     }
 
+    /// A sleeping notebook tab still takes the reference's Insert (#1211): its
+    /// remembered kernel language counts, so the most recently focused
+    /// TypeScript notebook wins whether or not its web view was released.
+    func testReferenceInsertTargetCountsSleepingTypeScriptNotebooks() {
+        let store = makeStore()
+        let alpha = store.openNotebook(path: "Ganymede/alpha.ipynb", place: .thisDevice)
+        store.session(id: alpha)?.pageTab?.page.update(makeState(path: "Ganymede/alpha.ipynb"))
+        let beta = store.openNotebook(path: "Ganymede/beta.ipynb", place: .thisDevice)
+        store.session(id: beta)?.pageTab?.page.update(makeState(path: "Ganymede/beta.ipynb"))
+        _ = store.openReference(page: "api/cells")
+
+        // Beta was focused last; asleep, it is still the target, rather than
+        // the older live alpha.
+        store.session(id: beta)?.pageTab?.hibernate()
+        XCTAssertFalse(store.session(id: beta)?.pageTab?.isHydrated ?? true)
+        XCTAssertEqual(store.referenceInsertTarget(), beta)
+        XCTAssertTrue(store.referenceInsertPage() === store.session(id: beta)?.pageTab?.page)
+
+        // A sleeping notebook whose kernel isn't TypeScript takes none.
+        store.session(id: beta)?.pageTab?.cachedLanguage = "python"
+        XCTAssertEqual(store.referenceInsertTarget(), alpha)
+
+        // Nor does a sleeping tab with no notebook.
+        store.session(id: alpha)?.pageTab?.hibernate()
+        store.session(id: alpha)?.pageTab?.target = .blank(place: .thisDevice, folder: nil)
+        XCTAssertNil(store.referenceInsertTarget())
+    }
+
+    /// A notebook reopens in the view it was left in (#1211): asleep after
+    /// it showed the journal, or read-only (#839), it takes no insert, which
+    /// would otherwise wait unseen for a later Open as Notebook.
+    func testReferenceInsertTargetSkipsASleepingNotebookLeftInTheJournalOrReadOnly() {
+        let store = makeStore()
+        /// Opens `name`, shows it the page's `states` in order, and puts it to sleep.
+        func sleeping(_ name: String, _ states: [(inout PageState) -> Void]) -> IPadPageTabState? {
+            let path = "Ganymede/\(name).ipynb"
+            let id = store.openNotebook(path: path, place: .thisDevice)
+            let tab = store.session(id: id)?.pageTab
+            for change in states {
+                var state = makeState(path: path)
+                change(&state)
+                tab?.page.update(state)
+                // As the tab's host does on each state.
+                tab?.syncFromPageState()
+            }
+            tab?.hibernate()
+            return tab
+        }
+        let alpha = store.openNotebook(path: "Ganymede/alpha.ipynb", place: .thisDevice)
+        var open = makeState(path: "Ganymede/alpha.ipynb")
+        open.notebookOpen = true
+        store.session(id: alpha)?.pageTab?.page.update(open)
+
+        let beta = sleeping("beta", [{ $0.notebookOpen = true; $0.journal = true }])
+        XCTAssertEqual(beta?.cachedEditsCells, false)
+        let gamma = sleeping("gamma", [{ $0.notebookOpen = true; $0.readOnly = true }])
+        XCTAssertEqual(gamma?.cachedEditsCells, false)
+        _ = store.openReference(page: "api/cells")
+        XCTAssertEqual(store.referenceInsertTarget(), alpha, "beta was left in the journal, gamma read-only")
+
+        // Left editable, a sleeping notebook is the target; a later state
+        // of a page still opening doesn't overwrite what it showed.
+        let delta = sleeping("delta", [
+            { $0.notebookOpen = true },
+            { $0.notebookOpen = false; $0.journal = true },
+        ])
+        XCTAssertEqual(delta?.cachedEditsCells, true)
+        XCTAssertEqual(store.referenceInsertTarget(), delta?.id)
+    }
+
     func testReferenceInsertTargetIsNilWithNoNotebook() {
         let store = makeStore()
         // The initial blank start tab has no notebook.

@@ -120,6 +120,7 @@ describe('native', () => {
       cellType: 'code',
       activeCell: 2,
       cellCount: 14,
+      notebookOpen: true,
       ranCellCount: 12,
       journal: false,
       isJournal: false,

@@ -38,6 +38,9 @@ enum UITestHarness {
         let windowSize: CGSize?
         let keepState: Bool
         let includeExamples: Bool
+        /// `--uitest-max-live-webviews N`: how many iPad tabs keep a live web
+        /// view, so a test can put a tab to sleep with one more open (#1211).
+        let maxLiveWebViews: Int?
         /// Keys for the app's commands, as the page's `app-command-keys`
         /// message would have set them (#1169): command id to Lumino keystroke.
         let userMenuKeys: [String: String]
@@ -101,6 +104,7 @@ enum UITestHarness {
             windowSize: value(after: "--uitest-window-size").flatMap(parseSize),
             keepState: arguments.contains("--uitest-keep-state"),
             includeExamples: arguments.contains("--uitest-examples"),
+            maxLiveWebViews: value(after: "--uitest-max-live-webviews").flatMap(Int.init),
             // `--uitest-menu-keys '{"toggle-zen":"Accel Alt Y"}'`: the keys the
             // person would have set in Settings › Shortcuts.
             userMenuKeys: UserMenuKeys.decode(value(after: "--uitest-menu-keys").map { Data($0.utf8) }),

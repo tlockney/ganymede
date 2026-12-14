@@ -707,6 +707,33 @@ final class PageStateTests: XCTestCase {
         XCTAssertEqual(header?.short, "Read-only · Runs on This Mac")
     }
 
+    /// A page sets `path` as it starts opening a notebook, and says when
+    /// the notebook has opened (#1211): only then is a command held for the
+    /// notebook, such as the reference's Insert, settled.
+    func testANotebookHasOpenedOnceThePageSaysSo() {
+        var body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+        ]
+        // Absent from an older page: it never says it opened.
+        XCTAssertNil(PageState(body: body)?.notebookOpen)
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, false)
+
+        body["notebookOpen"] = false
+        XCTAssertEqual(PageState(body: body)?.hasNotebook, true, "the path is set")
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, false, "still opening")
+
+        body["notebookOpen"] = true
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, true)
+        XCTAssertEqual(PageState(body: body)?.editsCells, true)
+
+        // Opened in the journal: opened, but taking no edits.
+        body["journal"] = true
+        XCTAssertEqual(PageState(body: body)?.notebookHasOpened, true)
+        XCTAssertEqual(PageState(body: body)?.editsCells, false)
+    }
+
     /// A data file open in the page has no kernel or cells: the notebook
     /// menus disable (#671).
     func testADataFileIsNotANotebook() {

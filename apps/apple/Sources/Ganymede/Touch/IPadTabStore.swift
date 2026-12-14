@@ -145,6 +145,10 @@ final class IPadPageTabState: Identifiable {
     var cachedTitle: String?
     /// Last known kernel language preserved across hibernation.
     var cachedLanguage: String?
+    /// Whether the notebook last showed editable cells, not the journal and
+    /// not read-only (#839), kept across hibernation (#1211): a notebook
+    /// reopens in the view it was left in. Nil until it has opened.
+    var cachedEditsCells: Bool?
     /// Last known machine display name preserved across hibernation.
     var cachedMachineName: String?
     /// Optional live `WKWebView` store owned while hydrated (iOS only).
@@ -203,6 +207,7 @@ final class IPadPageTabState: Identifiable {
                     break
                 default:
                     target = .notebook(path: clean, place: place)
+                    cachedEditsCells = nil
                 }
             }
             if state.hasNotebook {
@@ -212,10 +217,14 @@ final class IPadPageTabState: Identifiable {
                 if let lang = state.kernelLanguage, !lang.isEmpty {
                     cachedLanguage = lang
                 }
+                if state.notebookHasOpened {
+                    cachedEditsCells = state.editsCells
+                }
             } else {
                 // Data files (.csv, .parquet, .json) don't carry notebook titles or kernels.
                 cachedTitle = nil
                 cachedLanguage = nil
+                cachedEditsCells = nil
             }
         } else if let console = state.console {
             pendingOpenPath = nil
@@ -230,6 +239,7 @@ final class IPadPageTabState: Identifiable {
                 cachedTitle = console.name
             }
             cachedLanguage = "sql"
+            cachedEditsCells = nil
         } else if page.ready,
                   !state.hasNotebook,
                   !state.showsData,
@@ -240,8 +250,21 @@ final class IPadPageTabState: Identifiable {
                 target = p.isMachine ? .machine(place: p, folder: nil) : .blank(place: p, folder: nil)
                 cachedTitle = nil
                 cachedLanguage = nil
+                cachedEditsCells = nil
             }
         }
+    }
+
+    /// Whether the reference's Insert can go to this tab (#1186, #1211): a
+    /// live notebook whose page takes the example, or a sleeping notebook
+    /// whose remembered kernel language is TypeScript and that wasn't left
+    /// in the journal or read-only. Waking it opens the notebook, and the
+    /// insert waits for that (`runWhenNotebookOpens`), which drops it if the
+    /// notebook opens taking no edits after all.
+    var takesReferenceExample: Bool {
+        if isHydrated { return page.state.takesReferenceExample }
+        guard target.notebookPath != nil, cachedEditsCells != false else { return false }
+        return PageState.isReferenceExampleLanguage(cachedLanguage)
     }
 
     /// Releases the live `WKWebView` while keeping the tab and its metadata in
@@ -616,7 +639,7 @@ final class IPadTabStore {
     /// there is none — Insert stays disabled.
     func referenceInsertTarget() -> UUID? {
         allPageTabs
-            .filter { $0.page.state.takesReferenceExample }
+            .filter(\.takesReferenceExample)
             .max(by: { $0.lastFocusedAt < $1.lastFocusedAt })?
             .id
     }

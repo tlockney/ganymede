@@ -413,6 +413,11 @@ export type PageState = {
   activeCell: number | null;
   /** Total number of cells in the open notebook (#913); 0 when none is open. */
   cellCount: number;
+  /**
+   * Whether the notebook at `path` has opened (#1211): false while it is
+   * still opening, when `path` is already set but no command can act on it.
+   */
+  notebookOpen: boolean;
   /** Number of code cells whose `execution_count != null` (#913); 0 when none is open. */
   ranCellCount: number;
   /** Whether the open notebook shows as a journal (#184, #724): the app's View as Journal / Open as Notebook. */

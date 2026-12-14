@@ -879,6 +879,8 @@ describe('App', () => {
         outline: [{ level: 1, text: 'Io', cell: 2, ran: true }],
         activeCell: 2,
         cellCount: 14,
+        // The notebook has opened, so commands can act on it (#1211).
+        notebookOpen: true,
         ranCellCount: 12,
         notebookFind: {
           query: 'volcano',
@@ -1805,7 +1807,8 @@ describe('App', () => {
 
   it('inserts an example the app posts with insert-snippet (#1186)', async () => {
     const insert = vi.fn(() => true);
-    mocks.controller = { dirty: false, save: vi.fn(async () => true), insert };
+    const untilEditable = vi.fn(async () => true);
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), insert, untilEditable };
     const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
     mocks.connect.mockResolvedValue(fakeBackend(fake.services));
     history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
@@ -1834,6 +1837,17 @@ describe('App', () => {
       ),
     ).toBe(false);
     expect(insert).toHaveBeenCalledTimes(2);
+
+    // A room that doesn't come back in time (#1211): false, and no cell.
+    untilEditable.mockResolvedValueOnce(false);
+    expect(
+      await window.ganymede!.command(
+        'insert-snippet',
+        JSON.stringify({ code: 'jupyter.display(3)', language: 'typescript' }),
+      ),
+    ).toBe(false);
+    expect(insert).toHaveBeenCalledTimes(2);
+    expect(untilEditable).toHaveBeenCalledTimes(3);
   });
 
   it('switches the notebook to its journal view from the toolbar and the app (#184, #1083)', async () => {

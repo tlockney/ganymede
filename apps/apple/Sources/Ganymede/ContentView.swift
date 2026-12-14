@@ -188,7 +188,10 @@ struct ContentView: View {
     @State private var agentSync = AgentInspectionSync()
     /// Multi-WebView tab store for iPad scenes (notebooks, DuckDB consoles,
     /// connected machines, and text files) with bounded LRU WebView pooling.
-    @State private var iPadTabStore = IPadTabStore(editorDocumentFactory: { EditorDocument($0) })
+    @State private var iPadTabStore = IPadTabStore(
+        maxLiveWebViews: UITestHarness.active?.maxLiveWebViews ?? IPadTabStore.defaultMaxLiveWebViews,
+        editorDocumentFactory: { EditorDocument($0) }
+    )
     @SceneStorage("ipad.tabs") private var savedIPadTabs = ""
     @State private var didRestoreIPadTabs = false
     /// Guards closing dirty iPad notebook tabs (save / download / discard).

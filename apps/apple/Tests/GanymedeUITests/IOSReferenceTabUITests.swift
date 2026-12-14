@@ -117,6 +117,134 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         XCTAssertFalse(moreMenuShowsRename(), "no Rename… in the reference tab's ⋯ menu")
     }
 
+    /// Insert into a sleeping notebook tab (#1211). With one live web view,
+    /// opening a data file puts the TypeScript notebook to sleep; the
+    /// reference's Insert still targets it, wakes it, and the example's cell
+    /// lands once its notebook has opened. Sent as soon as the page was
+    /// connected, before the notebook loaded, the insert would be refused and
+    /// the notebook would show its own text alone.
+    func testIPadInsertWakesASleepingNotebookAndLandsOnceItOpens() throws {
+        try XCTSkipUnless(isPad, "iPad-only sleeping-tab insert")
+
+        try writeNotebook(relativePath: "alpha.ipynb", cells: [markdownCell("# Alpha\n\nAlpha prose.")])
+        try writeTextFile(relativePath: "data.csv", contents: "moon,count\nio,4\neuropa,2\n")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "alpha.ipynb", extraArguments: ["--uitest-max-live-webviews", "1"])
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Alpha prose", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 15)
+
+        // A second page tab, with one live web view allowed, puts the
+        // notebook to sleep.
+        waitFor(element("sidebar-tab-files"), timeout: 10).tap()
+        let sidebar = app.collectionViews["navigator-sidebar"]
+        waitFor(sidebar, timeout: 15)
+        let row = sidebar.buttons
+            .matching(NSPredicate(format: "label == 'data.csv' OR label BEGINSWITH 'data.csv,'"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        if !row.isHittable { sidebar.swipeDown() }
+        row.tap()
+        waitForTextInWebView("europa", timeout: 25)
+
+        // The reference opens in its own tab.
+        waitFor(element("sidebar-tab-reference"), timeout: 15).tap()
+        let entry = app.buttons
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
+            .firstMatch
+        waitFor(entry, timeout: 20).tap()
+        waitFor(element("api-reference-view"), timeout: 25)
+
+        // Insert is enabled for the sleeping TypeScript notebook; touch shows
+        // the buttons without hover.
+        var insert: XCUIElement?
+        let found = waitUntil(timeout: 25) {
+            insert = self.selectedWebView(timeout: 2).buttons
+                .matching(NSPredicate(format: "label == 'Insert into notebook'"))
+                .allElementsBoundByIndex
+                .first { $0.isHittable && $0.isEnabled }
+            return insert != nil
+        }
+        XCTAssertTrue(found, "an enabled Insert into notebook button on the reference page")
+        add(screenshot("ipad-sleeping-insert-reference.png"))
+        try XCTUnwrap(insert).tap()
+
+        // The notebook wakes and opens, and the example's code cell follows
+        // its own text: the insert waited for the notebook.
+        waitForNotebookOpen(timeout: 45)
+        let web = selectedWebView(timeout: 15)
+        let prose = NSPredicate(format: "label CONTAINS 'Alpha prose' OR value CONTAINS 'Alpha prose'")
+        // CodeMirror splits the code into spans: `jupyter.display`'s
+        // example, the page's first, shows its call's name in one.
+        let code = NSPredicate(format: "label CONTAINS 'display' OR value CONTAINS 'display'")
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { web.staticTexts.containing(prose).firstMatch.exists },
+            "the woken notebook shows its own text")
+        XCTAssertTrue(
+            waitUntil(timeout: 30) {
+                web.textViews.matching(code).firstMatch.exists
+                    || web.staticTexts.containing(code).firstMatch.exists
+            },
+            "the inserted example's code is in the woken notebook")
+        XCTAssertEqual(web.textViews.count, 1, "one code cell, the example's, went in")
+        add(screenshot("ipad-sleeping-insert-notebook.png"))
+    }
+
+    /// A notebook tab the iPad put to sleep comes back connected (#1211):
+    /// woken by its tab, its notebook opens editable and stays so past
+    /// y-websocket's 30-second quiet-connection check, and a new cell lands.
+    func testIPadWokenNotebookReconnectsAndTakesEdits() throws {
+        try XCTSkipUnless(isPad, "iPad-only sleeping-tab test")
+
+        try writeNotebook(relativePath: "alpha.ipynb", cells: [codeCell("console.log('alpha-ready');")])
+        try writeTextFile(relativePath: "data.csv", contents: "moon,count\nio,4\neuropa,2\n")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "alpha.ipynb", extraArguments: ["--uitest-max-live-webviews", "1"])
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("alpha-ready", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 15)
+
+        // The CSV's tab puts the notebook to sleep.
+        waitFor(element("sidebar-tab-files"), timeout: 10).tap()
+        let sidebar = app.collectionViews["navigator-sidebar"]
+        waitFor(sidebar, timeout: 15)
+        let row = sidebar.buttons
+            .matching(NSPredicate(format: "label == 'data.csv' OR label BEGINSWITH 'data.csv,'"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        if !row.isHittable { sidebar.swipeDown() }
+        row.tap()
+        waitForTextInWebView("europa", timeout: 25)
+
+        // Its tab wakes it.
+        let alphaTab = element("ipad-tab-strip").buttons
+            .containing(NSPredicate(format: "label CONTAINS 'alpha'"))
+            .firstMatch
+        waitFor(alphaTab, timeout: 10).tap()
+        waitForNotebookOpen(timeout: 45)
+        waitForTextInWebView("alpha-ready", timeout: 30)
+
+        // Past one quiet-connection check, the notebook is live: no
+        // Reconnecting banner, and Add Code Cell adds a cell.
+        RunLoop.current.run(until: Date().addingTimeInterval(40))
+        let banner = app.webViews.staticTexts
+            .containing(NSPredicate(format: "label CONTAINS 'Reconnecting'"))
+            .firstMatch
+        XCTAssertTrue(waitUntil(timeout: 15) { !banner.exists }, "the woken notebook is connected")
+        let web = selectedWebView(timeout: 10)
+        XCTAssertEqual(web.textViews.count, 1, "alpha has one code cell")
+        let addCode = web.buttons.matching(NSPredicate(format: "label == 'Add Code Cell'")).firstMatch
+        waitFor(addCode, timeout: 10)
+        if !isHittableNow(addCode) { web.swipeUp() }
+        addCode.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { web.textViews.count == 2 },
+            "the woken notebook took a new cell, \(web.textViews.count) code cells")
+        add(screenshot("ipad-woken-notebook-editable.png"))
+    }
+
     /// Picking This iPad in the place menu from the reference tab leaves it
     /// for a page tab (#1187). The place menu shows on the Reference pane
     /// only with a machine, so an unreachable one is seeded: `Places.entries`
