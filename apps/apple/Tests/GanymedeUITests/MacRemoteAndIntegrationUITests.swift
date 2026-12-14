@@ -138,6 +138,68 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         return resultStatus
     }
 
+    /// The text of a file on the machine, or nil while it doesn't exist yet.
+    /// A terminal's output can't be read through accessibility (SwiftTerm
+    /// exposes none), so terminal checks have the shell write a file and
+    /// read it back here.
+    private func remoteText(_ relativePath: String) -> String? {
+        guard let remote = externalRemote else {
+            let url = server!.serveRoot.appendingPathComponent(relativePath)
+            return try? String(contentsOf: url, encoding: .utf8)
+        }
+        let base = remote.url.hasSuffix("/") ? String(remote.url.dropLast()) : remote.url
+        let encodedPath = relativePath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? relativePath
+        guard let url = URL(string: "\(base)/api/contents/\(encodedPath)?content=1&type=file&format=text") else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("token \(remote.token)", forHTTPHeaderField: "Authorization")
+        let sem = DispatchSemaphore(value: 0)
+        var text: String?
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            if (response as? HTTPURLResponse)?.statusCode == 200, let data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                text = json["content"] as? String
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 10)
+        return text
+    }
+
+    /// Types `command` into the focused terminal and waits for the file it
+    /// writes, typing again (after a click into the terminal) if the shell
+    /// wasn't ready for the first try. Returns the file's text.
+    @discardableResult
+    private func runInTerminal(_ command: String, writes relativePath: String, file: StaticString = #filePath, line: UInt = #line) -> String {
+        if externalRemote != nil, !uploadedPaths.contains(relativePath) {
+            uploadedPaths.append(relativePath)
+        }
+        var text: String?
+        for attempt in 0..<3 {
+            if attempt > 0 {
+                element("bottom-panel").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).click()
+            }
+            app.typeText(command + "\n")
+            if waitUntil(timeout: 10, condition: {
+                text = remoteText(relativePath)
+                return !(text ?? "").isEmpty
+            }) {
+                return text!
+            }
+        }
+        XCTFail("The terminal never wrote \(relativePath) for `\(command)`", file: file, line: line)
+        return ""
+    }
+
+    /// Opens Lab Server's machine window from the place menu.
+    private func openMachineWindow() {
+        let placeMenu = element("place-menu")
+        waitFor(placeMenu, timeout: 15)
+        placeMenu.click()
+        let machineChoice = placeMenu.menuItems.containing(NSPredicate(format: "title CONTAINS 'Lab Server'")).firstMatch
+        waitFor(machineChoice, timeout: 10)
+        machineChoice.click()
+    }
+
     func testConnectedMachineNotebookAccessLinksAndDevicePrompts() throws {
         try writeRemoteNotebook(
             relativePath: "sub/target.ipynb",
@@ -367,6 +429,104 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         )
         (sheetDontAllow.exists ? sheetDontAllow : dialogDontAllow).click()
         waitForTextInWebView("CLIP_ERR:denied", timeout: 15)
+    }
+
+    /// #1199's machine-terminal checks (#399, #858): a machine window's
+    /// terminals run on the machine, in the right folder, and survive the
+    /// panel being hidden.
+    func testMachineWindowTerminalsRunOnTheMachineInTheRightFolder() throws {
+        try writeRemoteNotebook(relativePath: "sub/term.ipynb", cells: [codeCell("console.log('term');")])
+
+        launchApp(
+            remoteURL: remoteURLString,
+            remoteToken: remoteToken,
+            remoteName: "Lab Server",
+            windowSize: "1000x700"
+        )
+        waitFor(element("folder-sidebar"), timeout: 25)
+        openMachineWindow()
+        let folderRow = sidebarRow("sub")
+        waitFor(folderRow, timeout: 20)
+
+        // A machine window with no notebook: showing the panel starts a
+        // shell on the machine, at its root, and the panel has no Kernel Log.
+        app.menuBars.menuBarItems["View"].menuItems["Show Terminal Panel"].click()
+        waitFor(element("bottom-panel"), timeout: 10)
+        let machineTab = element("bottom-panel").buttons.matching(NSPredicate(format: "label == 'Terminal on Lab Server'")).firstMatch
+        waitFor(machineTab, timeout: 10)
+        XCTAssertFalse(element("bottom-panel-tab-kernel-log").exists, "A machine window's panel has no Kernel Log tab")
+        let rootPwd = runInTerminal("pwd > root-pwd.txt", writes: "root-pwd.txt")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(rootPwd.hasSuffix("/sub"), "The first shell should start at the machine's root, got \(rootPwd)")
+        app.menuBars.menuBarItems["View"].menuItems["Hide Terminal Panel"].click()
+        waitForDisappear(element("bottom-panel"), timeout: 5)
+
+        // Open sub/term.ipynb on the machine.
+        folderRow.click()
+        let notebookRow = sidebarRow("term.ipynb")
+        waitFor(notebookRow, timeout: 10)
+        notebookRow.click()
+        waitForActiveNotebook("term")
+        waitForNotebookOpen(timeout: 25)
+
+        // File > New Terminal On lists the machine's server terminal.
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        fileMenu.click()
+        let terminalOn = fileMenu.menuItems["New Terminal On"].firstMatch
+        waitFor(terminalOn, timeout: 5)
+        terminalOn.hover()
+        XCTAssertTrue(
+            terminalOn.menuItems["Lab Server (Server)"].firstMatch.waitForExistence(timeout: 5),
+            "File > New Terminal On should list Lab Server (Server)"
+        )
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.escape, modifierFlags: [])
+
+        // File > New Terminal is enabled and starts a second shell on the
+        // machine, in the notebook's folder.
+        fileMenu.click()
+        let newTerminal = fileMenu.menuItems["New Terminal"].firstMatch
+        waitForEnabled(newTerminal, timeout: 5)
+        newTerminal.click()
+        waitFor(element("bottom-panel"), timeout: 10)
+        XCTAssertTrue(
+            waitUntil(timeout: 10) {
+                self.element("bottom-panel").buttons.matching(NSPredicate(format: "label == 'Terminal on Lab Server'")).count >= 2
+            },
+            "File > New Terminal should add a second Terminal on Lab Server tab"
+        )
+        let subPwd = runInTerminal("pwd > pwd-check.txt", writes: "sub/pwd-check.txt")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(subPwd.hasSuffix("/sub"), "New Terminal should start in the notebook's folder, got \(subPwd)")
+
+        // The panel's + menu offers New Terminal and the machine's terminal.
+        // Opened as the connected-machine test above opens it: its arrow if
+        // it shows one, else a click, else a press and hold.
+        let plus = element("bottom-panel-new-terminal")
+        waitFor(plus, timeout: 5)
+        let plusItem = plus.menuItems["New Terminal"].firstMatch
+        let chevron = plus.menuButtons.firstMatch
+        if chevron.exists {
+            chevron.click()
+        } else {
+            plus.click()
+        }
+        if !plusItem.waitForExistence(timeout: 3) {
+            plus.press(forDuration: 1.2)
+        }
+        XCTAssertTrue(plusItem.waitForExistence(timeout: 5), "The panel's + menu should open and offer New Terminal")
+        XCTAssertTrue(plus.menuItems["Lab Server (Server)"].firstMatch.exists, "The + menu should offer Lab Server (Server)")
+        app.typeKey(.escape, modifierFlags: [])
+
+        // The shell survives hiding and showing the panel.
+        element("bottom-panel").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).click()
+        runInTerminal("export GCHK=alive; echo set > set-check.txt", writes: "sub/set-check.txt")
+        app.menuBars.menuBarItems["View"].menuItems["Hide Terminal Panel"].click()
+        waitForDisappear(element("bottom-panel"), timeout: 5)
+        app.menuBars.menuBarItems["View"].menuItems["Show Terminal Panel"].click()
+        waitFor(element("bottom-panel"), timeout: 10)
+        let alive = runInTerminal("echo $GCHK > alive-check.txt", writes: "sub/alive-check.txt")
+        XCTAssertEqual(alive.trimmingCharacters(in: .whitespacesAndNewlines), "alive", "Hiding the panel should keep the same shell")
     }
 
     func testRemovedRemoteMachineTerminalPlusMenuDisablesNewTerminal() throws {
