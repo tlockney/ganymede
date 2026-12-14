@@ -7,8 +7,6 @@ import {
   type RootSort,
   type SortDir,
   compactValueText,
-  filterAndSortCollectionClient,
-  filterAndSortRootVariables,
   isSyntheticVariablePath,
   pageRangeLabel,
   valueTone,
@@ -17,7 +15,9 @@ import {
 } from '../lib/variables';
 import {
   defaultVariablesQuery,
+  expandControls,
   nodeAt,
+  shownVariableNodes,
   type VariableNode,
   type VariablePageInfo,
   useVariables,
@@ -129,6 +129,9 @@ export function VariablesPanel({
     expanded,
     history,
     toggle,
+    expandAll,
+    collapseAll,
+    expandingAll,
     setPage,
     focus,
     setRootFilter,
@@ -413,32 +416,20 @@ export function VariablesPanel({
   let hiddenFunctionCount = 0;
   let visibleList: VariableNode[] = [];
   let fallbackMode: 'filter' | 'sort' | 'both' | null = null;
+  let canExpandAll = false;
+  let canCollapseAll = false;
 
   if (state.kind === 'ready') {
-    if (focused) {
+    // The same rows `pageVariables` posts to the apps (#1195).
+    const shown = shownVariableNodes({ ...state, query });
+    visibleList = shown.nodes;
+    hiddenFunctionCount = shown.hiddenFunctionCount ?? 0;
+    if (shown.collectionClientFallback) {
       const clientFilter = !state.capabilities.filter && query.collectionFilter.trim().length > 0;
       const clientSort = !state.capabilities.sort && query.collectionSortBy !== 'natural';
-      const rawChildren = focused.children ?? [];
-      visibleList =
-        clientFilter || clientSort
-          ? filterAndSortCollectionClient(rawChildren, {
-              query: clientFilter ? query.collectionFilter : '',
-              sortBy: clientSort ? query.collectionSortBy : 'natural',
-              sortDir: query.collectionSortDir,
-            })
-          : rawChildren;
-      if ((clientFilter || clientSort) && focused.page && focused.page.total > focused.page.count) {
-        fallbackMode = clientFilter && clientSort ? 'both' : clientFilter ? 'filter' : 'sort';
-      }
-    } else {
-      const filtered = filterAndSortRootVariables(state.variables, {
-        query: query.rootFilter,
-        sort: query.rootSort,
-        hideFunctions: query.hideFunctions,
-      });
-      visibleList = filtered.items;
-      hiddenFunctionCount = filtered.hiddenFunctionCount;
+      fallbackMode = clientFilter && clientSort ? 'both' : clientFilter ? 'filter' : 'sort';
     }
+    ({ canExpandAll, canCollapseAll } = expandControls(state, expanded, expandingAll, visibleList));
   }
 
   const showFocusPager =
@@ -736,6 +727,26 @@ export function VariablesPanel({
               </button>
             </>
           )}
+          <button
+            type="button"
+            className="inspector-tree-toggle"
+            aria-label="Expand all variables"
+            title="Expand all (3 levels, up to 100 containers per press)"
+            disabled={!canExpandAll}
+            onClick={() => void expandAll()}
+          >
+            ⊞
+          </button>
+          <button
+            type="button"
+            className="inspector-tree-toggle"
+            aria-label="Collapse all variables"
+            title="Collapse all"
+            disabled={!canCollapseAll}
+            onClick={() => collapseAll()}
+          >
+            ⊟
+          </button>
         </div>
       )}
       {fallbackMode && focused?.page && (

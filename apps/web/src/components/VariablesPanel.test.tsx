@@ -772,4 +772,74 @@ describe('VariablesPanel', () => {
     });
     expect(onExpand.mock.calls[3]![0].path[0].startsWith('\u0001pin:')).toBe(true);
   });
+  it('has Expand all and Collapse all buttons in the controls bar, at Globals and focused (#1195)', async () => {
+    const kernel = debugKernel({
+      inspectVariables: {
+        variables: [
+          { name: 'leaf', value: '1', type: 'number', variablesReference: 0 },
+          { name: 'moon', value: '{name}', type: 'object', variablesReference: 5 },
+        ],
+      },
+      variables: (args: Record<string, unknown>) =>
+        args.variablesReference === 5
+          ? {
+              variables: [
+                { name: 'name', value: '"Io"', type: 'string', variablesReference: 0 },
+                { name: 'orbit', value: '{…}', type: 'object', variablesReference: 6 },
+              ],
+            }
+          : { variables: [{ name: 'days', value: '1.77', type: 'number', variablesReference: 0 }] },
+    });
+    render(<VariablesPanel kernel={kernel} status="idle" onClose={() => {}} />);
+    const expandAll = await screen.findByRole('button', { name: 'Expand all variables' });
+    const collapseAll = screen.getByRole('button', { name: 'Collapse all variables' });
+    expect(expandAll).toHaveAttribute('title', expect.stringContaining('3 levels'));
+    expect(expandAll).toHaveAttribute('title', expect.stringContaining('100'));
+    expect(collapseAll).toHaveAttribute('title');
+    // Something to expand, nothing yet to collapse.
+    expect(expandAll).toBeEnabled();
+    expect(collapseAll).toBeDisabled();
+    // They come after the sort and ƒ controls.
+    const bar = expandAll.parentElement!;
+    const order = [...bar.children].map(c => c.getAttribute('aria-label'));
+    expect(order.slice(-2)).toEqual(['Expand all variables', 'Collapse all variables']);
+
+    await userEvent.click(expandAll);
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole('row').map(r => r.querySelector('.variable-name')?.textContent),
+      ).toEqual(['leaf', 'moon', 'name', 'orbit', 'days']),
+    );
+    await waitFor(() => expect(collapseAll).toBeEnabled());
+
+    await userEvent.click(collapseAll);
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole('row').map(r => r.querySelector('.variable-name')?.textContent),
+      ).toEqual(['leaf', 'moon']),
+    );
+    expect(collapseAll).toBeDisabled();
+    expect(expandAll).toBeEnabled();
+
+    // Focused on moon, the same two buttons stay at the end of the bar.
+    await userEvent.click(screen.getByRole('button', { name: 'Focus moon' }));
+    const focusedBar = (await screen.findByRole('searchbox', { name: 'Filter moon' }))
+      .parentElement!;
+    expect([...focusedBar.children].map(c => c.getAttribute('aria-label')).slice(-2)).toEqual([
+      'Expand all variables',
+      'Collapse all variables',
+    ]);
+    expect(screen.getByRole('button', { name: 'Expand all variables' })).toBeEnabled();
+  });
+
+  it('disables Expand all when nothing shown can expand (#1195)', async () => {
+    const kernel = debugKernel({
+      inspectVariables: {
+        variables: [{ name: 'leaf', value: '1', type: 'number', variablesReference: 0 }],
+      },
+    });
+    render(<VariablesPanel kernel={kernel} status="idle" onClose={() => {}} />);
+    expect(await screen.findByRole('button', { name: 'Expand all variables' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Collapse all variables' })).toBeDisabled();
+  });
 });

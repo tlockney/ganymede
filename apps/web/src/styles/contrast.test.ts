@@ -929,6 +929,7 @@ describe('variables inspector (#1085)', () => {
           ['.inspector-filter-input', controlBg],
           ['.inspector-sort-select', controlBg],
           ['.inspector-fn-toggle', page],
+          ['.inspector-tree-toggle', page],
           ['.inspector-fallback-note', controlBg],
           ['.inspector-section-label', page],
           ['.inspector-eval-error', page],

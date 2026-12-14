@@ -2,7 +2,16 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugKernel } from '../test/debug-kernel';
 import { EVAL_PATH_ROOT, resetHideFunctionsForTests, type DebugKernel } from './variables';
-import { findVariableNode, pinSucceeded, useVariables, type PinResult } from './useVariables';
+import {
+  EXPAND_ALL_BUDGET,
+  EXPAND_ALL_DEPTH,
+  findVariableNode,
+  nodeAt,
+  pinSucceeded,
+  useVariables,
+  type PinResult,
+  type VariableNode,
+} from './useVariables';
 
 afterEach(() => {
   resetHideFunctionsForTests();
@@ -2658,5 +2667,442 @@ describe('useVariables page step during a refresh', () => {
       expect(starts).toEqual([0]);
       expect(ready().variables[0]!.children).toBeUndefined();
     });
+  });
+});
+
+describe('useVariables Expand All and Collapse All (#1195)', () => {
+  type V = { name: string; ref?: number };
+  const variable = (v: V) => ({
+    name: v.name,
+    value: v.ref ? '{…}' : '1',
+    type: v.ref ? 'object' : 'number',
+    variablesReference: v.ref ?? 0,
+  });
+
+  // A kernel whose containers are `children[ref]`. `fetched` lists the
+  // `variables` requests in order; `holdNext(ref)` stalls the next one until
+  // released; it answers with the same members as an unheld one, so a walk that
+  // went on after the release would have more to fetch and open.
+  const treeKernel = (
+    roots: V[],
+    children: Record<number, V[]>,
+    evals: Record<string, V & { ref: number }> = {},
+  ) => {
+    const fetched: number[] = [];
+    let inflight = 0;
+    let maxInflight = 0;
+    const held = new Map<number, { release: () => void; wait: Promise<void> }>();
+    const requestDebug = vi.fn(
+      (content: { command: string; arguments?: Record<string, unknown> }) => {
+        const reply = (body: unknown) => ({
+          done: Promise.resolve({ content: { success: true, body } }),
+        });
+        if (content.command === 'debugInfo') return reply({ supportsPureEvaluate: true });
+        if (content.command === 'inspectVariables') {
+          return reply({ variables: roots.map(variable) });
+        }
+        if (content.command === 'evaluate') {
+          const hit = evals[String(content.arguments?.expression)];
+          return reply({
+            result: '{…}',
+            type: 'object',
+            variablesReference: hit?.ref ?? 0,
+          });
+        }
+        const ref = Number(content.arguments?.variablesReference);
+        fetched.push(ref);
+        const hold = held.get(ref);
+        held.delete(ref);
+        const members = children[ref] ?? [];
+        inflight++;
+        maxInflight = Math.max(maxInflight, inflight);
+        const answer = { content: { success: true, body: { variables: members.map(variable) } } };
+        return {
+          done: (hold ? hold.wait : Promise.resolve()).then(() => {
+            inflight--;
+            return answer;
+          }),
+        };
+      },
+    );
+    const holdNext = (ref: number) => {
+      let release!: () => void;
+      const wait = new Promise<void>(r => (release = r));
+      held.set(ref, { release, wait });
+      return release;
+    };
+    return {
+      kernel: { requestDebug, info: Promise.resolve({ debugger: true }) } as unknown as DebugKernel,
+      fetched,
+      holdNext,
+      maxInflight: () => maxInflight,
+    };
+  };
+
+  const open = async (kernel: DebugKernel) => {
+    const hook = renderHook(({ k, status }) => useVariables(k, status, true), {
+      initialProps: { k: kernel, status: 'idle' },
+    });
+    await waitFor(() => expect(hook.result.current.state.kind).toBe('ready'));
+    const vars = () => {
+      const state = hook.result.current.state;
+      if (state.kind !== 'ready') throw new Error('expected ready');
+      return state.variables;
+    };
+    const at = (...path: string[]) => nodeAt(vars(), path);
+    const isOpen = (...path: string[]) => {
+      const node = at(...path);
+      return !!node && hook.result.current.expanded(node);
+    };
+    return { ...hook, vars, at, isOpen };
+  };
+
+  // a (1) > b (2) > c (3) > d (4) > e (5): d is 3 levels below the shown row a.
+  const chain = (): [V[], Record<number, V[]>] => [
+    [{ name: 'a', ref: 1 }, { name: 'n' }],
+    {
+      1: [{ name: 'b', ref: 2 }],
+      2: [{ name: 'c', ref: 3 }],
+      3: [{ name: 'd', ref: 4 }],
+      4: [{ name: 'e', ref: 5 }],
+    },
+  ];
+
+  it('expands shown rows and descendants to the depth cap, not past it (row 1)', async () => {
+    expect(EXPAND_ALL_DEPTH).toBe(3);
+    const t = treeKernel(...chain());
+    const { result, at, isOpen } = await open(t.kernel);
+    await act(async () => {
+      await result.current.expandAll();
+    });
+    expect(t.fetched).toEqual([1, 2, 3]);
+    expect(isOpen('a')).toBe(true);
+    expect(isOpen('a', 'b')).toBe(true);
+    expect(isOpen('a', 'b', 'c')).toBe(true);
+    // Row d is visible (3 levels below a) but not expanded, and its children weren't asked for.
+    expect(at('a', 'b', 'c')?.children?.map(c => c.name)).toEqual(['d']);
+    expect(isOpen('a', 'b', 'c', 'd')).toBe(false);
+    expect(at('a', 'b', 'c', 'd')?.children).toBeUndefined();
+    expect(result.current.expandingAll).toBe(false);
+  });
+
+  it('fetches at most 100 containers a press, continues on the next, never twice (row 2)', async () => {
+    expect(EXPAND_ALL_BUDGET).toBe(100);
+    const roots = Array.from({ length: 120 }, (_, i) => ({
+      name: `v${String(i).padStart(3, '0')}`,
+      ref: 100 + i,
+    }));
+    const t = treeKernel(roots, {});
+    const { result, isOpen } = await open(t.kernel);
+    await act(async () => {
+      await result.current.expandAll();
+    });
+    expect(t.fetched).toHaveLength(100);
+    expect(new Set(t.fetched).size).toBe(100);
+    expect(isOpen('v099')).toBe(true);
+    expect(isOpen('v100')).toBe(false);
+
+    await act(async () => {
+      await result.current.expandAll();
+    });
+    expect(t.fetched).toHaveLength(120);
+    expect(new Set(t.fetched).size).toBe(120);
+    expect(isOpen('v119')).toBe(true);
+    // One container at a time.
+    expect(t.maxInflight()).toBe(1);
+  });
+
+  it('expands only filtered-in rows at Globals, and only the focused collection when focused (row 3)', async () => {
+    const t = treeKernel(
+      [
+        { name: 'keepA', ref: 1 },
+        { name: 'other', ref: 2 },
+      ],
+      { 1: [{ name: 'k', ref: 11 }], 2: [{ name: 'o', ref: 21 }], 11: [], 21: [] },
+    );
+    const { result, at, isOpen } = await open(t.kernel);
+    act(() => result.current.setRootFilter('keep'));
+    await act(async () => {
+      await result.current.expandAll();
+    });
+    expect(t.fetched).toEqual([1, 11]);
+    expect(isOpen('other')).toBe(false);
+
+    // Focused on other: its children and below, not keepA's tree again.
+    act(() => result.current.setRootFilter(''));
+    act(() => result.current.collapseAll());
+    t.fetched.length = 0;
+    await act(async () => {
+      await result.current.focus(['other'], at('other'));
+    });
+    expect(t.fetched).toEqual([2]);
+    await act(async () => {
+      await result.current.expandAll();
+    });
+    expect(t.fetched).toEqual([2, 21]);
+    expect(isOpen('other', 'o')).toBe(true);
+    expect(isOpen('keepA')).toBe(false);
+  });
+
+  it('expands pinned watch roots, not the eval result (row 4)', async () => {
+    const t = treeKernel(
+      [{ name: 'x' }],
+      { 20: [{ name: 'p', ref: 21 }], 21: [], 30: [{ name: 'q', ref: 31 }], 31: [] },
+      { watched: { name: 'watched', ref: 20 }, probe: { name: 'probe', ref: 30 } },
+    );
+    const { result } = await open(t.kernel);
+    await act(async () => {
+      await result.current.pinExpression('watched');
+    });
+    await act(async () => {
+      await result.current.evaluate('probe');
+    });
+    await act(async () => {
+      await result.current.expandAll();
+    });
+    expect(t.fetched).toEqual([20, 21]);
+    const state = result.current.state;
+    if (state.kind !== 'ready') throw new Error('expected ready');
+    expect(result.current.expanded(state.pinned![0]!.node!)).toBe(true);
+    expect(
+      state.evalState?.kind === 'result' && result.current.expanded(state.evalState.node),
+    ).toBe(false);
+  });
+
+  it('Collapse All clears main and pinned expansions, not the eval result’s (row 5)', async () => {
+    const t = treeKernel(
+      [{ name: 'a', ref: 1 }],
+      { 1: [{ name: 'b' }], 20: [{ name: 'p' }], 30: [{ name: 'q' }] },
+      { watched: { name: 'watched', ref: 20 }, probe: { name: 'probe', ref: 30 } },
+    );
+    const { result, at, isOpen } = await open(t.kernel);
+    await act(async () => {
+      await result.current.pinExpression('watched');
+      await result.current.evaluate('probe');
+    });
+    const readyState = () => {
+      const state = result.current.state;
+      if (state.kind !== 'ready') throw new Error('expected ready');
+      return state;
+    };
+    const evalNode = () => {
+      const evalState = readyState().evalState;
+      if (evalState?.kind !== 'result') throw new Error('expected an eval result');
+      return evalState.node;
+    };
+    await act(async () => {
+      await result.current.toggle(at('a')!);
+      await result.current.toggle(readyState().pinned![0]!.node!);
+      await result.current.toggle(evalNode());
+    });
+    expect(isOpen('a')).toBe(true);
+    expect(result.current.expanded(readyState().pinned![0]!.node!)).toBe(true);
+    expect(result.current.expanded(evalNode())).toBe(true);
+
+    act(() => result.current.collapseAll());
+    expect(isOpen('a')).toBe(false);
+    expect(result.current.expanded(readyState().pinned![0]!.node!)).toBe(false);
+    expect(result.current.expanded(evalNode())).toBe(true);
+    expect(readyState().focusPath).toEqual([]);
+  });
+
+  describe('stale runs (row 6)', () => {
+    const settle = () =>
+      act(async () => {
+        await new Promise(r => setTimeout(r, 50));
+      });
+
+    // Whether `path` is expanded, even if no row shows it (the row may not exist).
+    const keyOpen = (
+      result: { current: { expanded: (n: VariableNode) => boolean } },
+      ...path: string[]
+    ) => result.current.expanded({ name: path.at(-1)!, path } as VariableNode);
+
+    const startRun = async () => {
+      const t = treeKernel(...chain());
+      const opened = await open(t.kernel);
+      const release = t.holdNext(2);
+      let run!: Promise<void>;
+      act(() => {
+        run = opened.result.current.expandAll();
+      });
+      await waitFor(() => expect(t.fetched).toEqual([1, 2]));
+      expect(opened.result.current.expandingAll).toBe(true);
+      return { t, ...opened, release, run: () => run };
+    };
+
+    it('a refresh mid-run stops the walk and drops the late reply', async () => {
+      const { t, result, at, isOpen, release, run } = await startRun();
+      await act(async () => {
+        await result.current.refresh();
+      });
+      expect(result.current.expandingAll).toBe(false);
+      const before = t.fetched.length;
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      expect(t.fetched).toHaveLength(before);
+      expect(t.fetched).not.toContain(3);
+      expect(at('a', 'b')?.children?.map(c => c.name)).toEqual(['c']);
+      expect(isOpen('a', 'b', 'c')).toBe(false);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    it('a kernel change mid-run drops the late reply', async () => {
+      const { t, result, rerender, release, run } = await startRun();
+      const other = treeKernel([{ name: 'z' }], {});
+      await act(async () => {
+        rerender({ k: other.kernel, status: 'idle' });
+      });
+      await waitFor(() =>
+        expect(result.current.state).toMatchObject({ kind: 'ready', variables: [{ name: 'z' }] }),
+      );
+      expect(result.current.expandingAll).toBe(false);
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      expect(t.fetched).toEqual([1, 2]);
+      expect(other.fetched).toEqual([]);
+      expect(keyOpen(result, 'a')).toBe(false);
+      expect(keyOpen(result, 'a', 'b')).toBe(false);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+      expect(result.current.state).toMatchObject({ variables: [{ name: 'z' }] });
+    });
+
+    it('a kernel change clears the flag at once, before the new kernel has loaded', async () => {
+      const { result, rerender } = await startRun();
+      // The new kernel never answers, so no load commit can clear the flag.
+      const stalled = {
+        requestDebug: vi.fn(() => ({ done: new Promise(() => undefined) })),
+        info: Promise.resolve({ debugger: true }),
+      } as unknown as DebugKernel;
+      await act(async () => {
+        rerender({ k: stalled, status: 'idle' });
+      });
+      expect(result.current.expandingAll).toBe(false);
+      // Still the old rows: the new kernel's load hasn't committed.
+      expect(result.current.state).toMatchObject({ variables: [{ name: 'a' }, { name: 'n' }] });
+    });
+
+    it('Collapse All mid-run stops the walk', async () => {
+      const { t, result, isOpen, release, run } = await startRun();
+      act(() => result.current.collapseAll());
+      expect(result.current.expandingAll).toBe(false);
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      expect(t.fetched).toEqual([1, 2]);
+      expect(isOpen('a')).toBe(false);
+      expect(isOpen('a', 'b')).toBe(false);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    it('a focus change mid-run stops the walk', async () => {
+      const { t, result, at, release, run } = await startRun();
+      await act(async () => {
+        await result.current.focus(['a'], at('a'));
+      });
+      expect(result.current.expandingAll).toBe(false);
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      expect(t.fetched).toEqual([1, 2]);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    it.each([
+      ['a root filter', (r: ReturnType<typeof useVariables>) => r.setRootFilter('a')],
+      ['a root sort', (r: ReturnType<typeof useVariables>) => r.setRootSort('name-desc')],
+      ['a collection filter', (r: ReturnType<typeof useVariables>) => r.setCollectionFilter('c')],
+      [
+        'a collection sort',
+        (r: ReturnType<typeof useVariables>) => r.setCollectionSort('key', 'desc'),
+      ],
+      ['hiding functions', (r: ReturnType<typeof useVariables>) => r.setHideFunctions(false)],
+    ])('%s mid-run stops the walk', async (_name, change) => {
+      const { t, result, release, run } = await startRun();
+      act(() => change(result.current));
+      expect(result.current.expandingAll).toBe(false);
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      expect(t.fetched).toEqual([1, 2]);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
+      expect(result.current.expandingAll).toBe(false);
+    });
+
+    it('a new press supersedes the old run, whose end doesn’t clear the flag', async () => {
+      const { t, result, release, run } = await startRun();
+      // The second run asks for b's members again and waits for them.
+      const releaseSecond = t.holdNext(2);
+      let second!: Promise<void>;
+      act(() => {
+        second = result.current.expandAll();
+      });
+      await waitFor(() => expect(t.fetched).toEqual([1, 2, 2]));
+      await act(async () => {
+        release();
+        await run();
+      });
+      await settle();
+      // The first run, released, adds no key and asks for nothing; the second still waits.
+      expect(t.fetched).toEqual([1, 2, 2]);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(false);
+      expect(result.current.expandingAll).toBe(true);
+      await act(async () => {
+        releaseSecond();
+        await second;
+      });
+      expect(t.fetched).toEqual([1, 2, 2, 3]);
+      expect(keyOpen(result, 'a', 'b', 'c')).toBe(true);
+      expect(result.current.expandingAll).toBe(false);
+    });
+  });
+
+  it('keeps the rows open across an idle refresh (row 7)', async () => {
+    const t = treeKernel(...chain());
+    const { result, rerender, at, isOpen } = await open(t.kernel);
+    await act(async () => {
+      await result.current.expandAll();
+    });
+    rerender({ k: t.kernel, status: 'busy' });
+    rerender({ k: t.kernel, status: 'idle' });
+    await waitFor(() => expect(t.fetched.length).toBeGreaterThan(3));
+    await waitFor(() => expect(at('a', 'b', 'c')?.children?.[0]?.name).toBe('d'));
+    expect(isOpen('a')).toBe(true);
+    expect(isOpen('a', 'b')).toBe(true);
+    expect(isOpen('a', 'b', 'c')).toBe(true);
+  });
+
+  it('costs no fetch for a node already loaded (row 8)', async () => {
+    const t = treeKernel(...chain());
+    const { result, at, isOpen } = await open(t.kernel);
+    await act(async () => {
+      await result.current.toggle(at('a')!);
+    });
+    expect(t.fetched).toEqual([1]);
+    await act(async () => {
+      await result.current.expandAll();
+    });
+    expect(t.fetched).toEqual([1, 2, 3]);
+    await act(async () => {
+      await result.current.expandAll();
+    });
+    expect(t.fetched).toEqual([1, 2, 3]);
+    expect(isOpen('a', 'b', 'c')).toBe(true);
   });
 });

@@ -337,6 +337,27 @@ final class PageStateTests: XCTestCase {
         XCTAssertNil(PageState(body: body)?.variables)
     }
 
+    func testReadsTheExpandAllState() throws {
+        var body: [String: Any] = [
+            "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",
+            "kernelDisplayName": "TypeScript", "kernelMissing": false, "trusted": true,
+            "cellType": "code", "kernels": [Any](), "backend": NSNull(),
+            "variables": [
+                "state": "ready", "message": NSNull(), "rows": [Any](),
+                "canExpandAll": true, "canCollapseAll": false,
+            ],
+        ]
+        let present = try XCTUnwrap(PageState(body: body)?.variables)
+        XCTAssertEqual(present.canExpandAll, true)
+        XCTAssertEqual(present.canCollapseAll, false)
+
+        // An older page has neither; the inspector then leaves both buttons disabled.
+        body["variables"] = ["state": "ready", "message": NSNull(), "rows": [Any]()]
+        let absent = try XCTUnwrap(PageState(body: body)?.variables)
+        XCTAssertNil(absent.canExpandAll)
+        XCTAssertNil(absent.canCollapseAll)
+    }
+
     func testReadsPagedAndFocusedVariables() throws {
         let body: [String: Any] = [
             "path": "Io.ipynb", "dirty": false, "status": "idle", "kernel": "cdp",

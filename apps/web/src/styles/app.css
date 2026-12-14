@@ -3469,6 +3469,33 @@ button {
   font-weight: 600;
 }
 
+/* Expand all and Collapse all (#1195): the ƒ toggle's look, upright. */
+.inspector-tree-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border: 0.5px solid var(--separator);
+  border-radius: 5px;
+  background: var(--window-bg);
+  color: var(--meta-color);
+  font: 14px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.inspector-tree-toggle:hover:not(:disabled) {
+  background: var(--control-bg-hover);
+  color: var(--text);
+}
+
+.inspector-tree-toggle:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 .inspector-fallback-note {
   padding: 4px 8px;
   border-bottom: 0.5px solid var(--separator);

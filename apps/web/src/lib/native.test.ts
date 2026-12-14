@@ -32,7 +32,7 @@ import {
   variablePath,
   variableQueryUpdate,
 } from './native';
-import { nodeAt, type VariableNode } from './useVariables';
+import { nodeAt, type VariableNode, type VariablesState } from './useVariables';
 import { EVAL_PATH_ROOT, PIN_PATH_PREFIX } from './variables';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -806,6 +806,113 @@ describe('native', () => {
 
   it('registers expand-variable as a single-arg page command (#1105)', () => {
     expect(PAGE_COMMANDS['expand-variable']).toBe('arg');
+  });
+
+  it('registers the Expand All and Collapse All page commands (#1195)', () => {
+    expect(PAGE_COMMANDS['expand-all-variables']).toBe('');
+    expect(PAGE_COMMANDS['collapse-all-variables']).toBe('');
+  });
+
+  describe('Expand All and Collapse All state (#1195)', () => {
+    const caps = { paging: false, filter: false, sort: false, pureEvaluate: true };
+    const leaf = (path: string[]): VariableNode => ({
+      name: path[path.length - 1]!,
+      value: '1',
+      type: 'number',
+      variablesReference: 0,
+      path,
+    });
+    const box = (path: string[], children?: VariableNode[]): VariableNode => ({
+      name: path[path.length - 1]!,
+      value: '{…}',
+      type: 'object',
+      variablesReference: 9,
+      path,
+      ...(children ? { children } : {}),
+    });
+    const ready = (
+      variables: VariableNode[],
+      extra: Partial<Extract<VariablesState, { kind: 'ready' }>> = {},
+    ): VariablesState => ({
+      kind: 'ready',
+      variables,
+      capabilities: caps,
+      focusPath: [],
+      ...extra,
+    });
+    const openKeys = (...keys: string[]) => {
+      const set = new Set(keys);
+      return (n: VariableNode) => set.has(n.path.join('.'));
+    };
+
+    it('can expand when a shown row is expandable, and not while running', () => {
+      const state = ready([leaf(['x']), box(['a'])]);
+      expect(pageVariables(state, () => false)).toMatchObject({
+        canExpandAll: true,
+        canCollapseAll: false,
+      });
+      const running = pageVariables(state, () => false, true);
+      expect(running.canExpandAll).toBe(false);
+      expect(running.expandingAll).toBe(true);
+      expect(pageVariables(state, () => false)).not.toHaveProperty('expandingAll');
+      expect(pageVariables(ready([leaf(['x'])]), () => false).canExpandAll).toBe(false);
+    });
+
+    it('counts a pinned root, and an expanded row or descendant, for collapsing', () => {
+      const pinned = [{ id: '1', expression: 'p', node: box([`${PIN_PATH_PREFIX}1`]) }];
+      const onlyPin = ready([leaf(['x'])], { pinned });
+      expect(pageVariables(onlyPin, () => false)).toMatchObject({
+        canExpandAll: true,
+        canCollapseAll: false,
+      });
+      expect(pageVariables(onlyPin, openKeys(`${PIN_PATH_PREFIX}1`)).canCollapseAll).toBe(true);
+      // A collapsed parent with an expanded child still has something to collapse.
+      const nested = ready([box(['a'], [box(['a', 'b'], [leaf(['a', 'b', 'c'])])])]);
+      expect(pageVariables(nested, openKeys('a.b')).canCollapseAll).toBe(true);
+      expect(pageVariables(nested, openKeys('a')).canCollapseAll).toBe(true);
+    });
+
+    it('leaves the eval result out of both', () => {
+      const evalOnly = ready([leaf(['x'])], {
+        evalState: { kind: 'result', expression: 'e', node: box([EVAL_PATH_ROOT]) },
+      });
+      expect(pageVariables(evalOnly, () => true)).toMatchObject({
+        canExpandAll: false,
+        canCollapseAll: false,
+      });
+    });
+
+    it('follows the shown rows: filtered out at Globals, the focused children when focused', () => {
+      const query = {
+        rootFilter: 'keep',
+        rootSort: 'name-asc' as const,
+        hideFunctions: false,
+        collectionFilter: '',
+        collectionSortBy: 'natural' as const,
+        collectionSortDir: 'asc' as const,
+      };
+      const variables = [leaf(['keep']), box(['other'])];
+      expect(pageVariables(ready(variables, { query }), () => false).canExpandAll).toBe(false);
+      expect(
+        pageVariables(ready(variables, { query: { ...query, rootFilter: '' } }), () => false)
+          .canExpandAll,
+      ).toBe(true);
+      const focusedTree = [box(['f'], [leaf(['f', 'x'])]), box(['g'])];
+      expect(
+        pageVariables(ready(focusedTree, { focusPath: ['f'] }), () => false).canExpandAll,
+      ).toBe(false);
+      expect(
+        pageVariables(ready(focusedTree, { focusPath: ['f'] }), openKeys('g')).canCollapseAll,
+      ).toBe(false);
+    });
+
+    it('omits them unless ready', () => {
+      expect(pageVariables({ kind: 'loading' }, () => false)).toEqual({
+        state: 'loading',
+        message: null,
+        rows: [],
+      });
+    });
   });
 });
 

@@ -229,6 +229,15 @@ sort and scroll position you drilled in from. It works with kernels that speak t
 targets, ipykernel, and in-app Python via Pyodide); others say they can't list
 variables.
 
+The toolbar ends with **Expand all** and **Collapse all** buttons: Expand all
+opens every expandable row shown and each pinned watch, three levels below the
+shown rows and at most 100 containers per press (press again to continue), and
+Collapse all closes them. Neither touches the expression result.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 > [!NOTE]
 > Memory needs a Ganymede with the metrics endpoint
 > (tlockney/ganymede#361), which is 0.6.0 or later.

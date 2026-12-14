@@ -10,7 +10,8 @@ import type { SearchState } from './search';
 import type { OutlineItem } from './outline';
 import type { NotebookFind } from './notebook-find';
 import {
-  nodeAt,
+  expandControls,
+  shownVariableNodes,
   type VariableNode,
   type VariablePageInfo,
   type VariablesState,
@@ -19,8 +20,6 @@ import {
   DEFAULT_PAGE_SIZE,
   PAGE_SIZES,
   compactValueText,
-  filterAndSortCollectionClient,
-  filterAndSortRootVariables,
   valueTone,
   variableBadge,
   type CollectionKind,
@@ -112,7 +111,10 @@ export type NativeHooks = {
  * a row: its `path`, as JSON. `page-variable` pages an expanded or focused
  * collection: `{ path, start, count? }` as JSON (#1085). `focus-variable`
  * drills into a collection (or returns to Globals with `[]`): its `path`
- * as JSON (#1085).
+ * as JSON (#1085). `expand-all-variables` expands every expandable row the
+ * inspector shows, and the pinned watches, three levels down, loading at most
+ * 100 containers per press; `collapse-all-variables` collapses them all. Neither
+ * takes an argument or touches the expression result (#1195).
  * `toggle-agent` shows or hides the browser Agent panel (#123).
  * `app-commands` takes a JSON array of the app's own commands (`AppCommand`)
  * for the command palette (#1166); `toggle-sidebar` and `toggle-inspector`
@@ -183,6 +185,8 @@ export const PAGE_COMMANDS = {
   'toggle-variable': 'arg',
   'page-variable': 'arg',
   'focus-variable': 'arg',
+  'expand-all-variables': '',
+  'collapse-all-variables': '',
   'query-variables': 'arg',
   'eval-variable': 'arg',
   'dismiss-eval-variable': '',
@@ -511,6 +515,12 @@ export type PageVariables = {
   evalResult?: PageVariableEval | null;
   /** Pinned watch expressions (#1087). */
   pinned?: PagePinnedVariable[];
+  /** A shown row or pinned watch can be expanded and Expand All isn't running (#1195). */
+  canExpandAll?: boolean;
+  /** A shown row, a descendant, or a pinned tree has an expanded row (#1195). */
+  canCollapseAll?: boolean;
+  /** Expand All is running; present only then (#1195). The native apps don't read it: `canExpandAll` already accounts for it. */
+  expandingAll?: boolean;
 };
 
 export type PageVariable = {
@@ -594,6 +604,7 @@ function flattenVariableNodes(
 export function pageVariables(
   state: VariablesState,
   expanded: (node: VariableNode) => boolean,
+  expandingAll = false,
 ): PageVariables {
   if (state.kind !== 'ready') {
     return {
@@ -603,43 +614,19 @@ export function pageVariables(
     };
   }
 
-  const focusPath = state.focusPath ?? [];
-  const focused = focusPath.length > 0 ? nodeAt(state.variables, focusPath) : undefined;
   const q = state.query;
-  let hiddenFunctionCount: number | undefined;
-  let collectionClientFallback: boolean | undefined;
-  let visibleNodes: VariableNode[];
-
-  if (focused) {
-    let children = focused.children ?? [];
-    if (q) {
-      const clientFilter = !state.capabilities.filter && q.collectionFilter.trim().length > 0;
-      const clientSort = !state.capabilities.sort && q.collectionSortBy !== 'natural';
-      if (clientFilter || clientSort) {
-        children = filterAndSortCollectionClient(children, {
-          query: clientFilter ? q.collectionFilter : '',
-          sortBy: clientSort ? q.collectionSortBy : 'natural',
-          sortDir: q.collectionSortDir,
-        });
-        if (focused.page && focused.page.total > focused.page.count) {
-          collectionClientFallback = true;
-        }
-      }
-    }
-    visibleNodes = children;
-  } else if (q) {
-    const filtered = filterAndSortRootVariables(state.variables, {
-      query: q.rootFilter,
-      sort: q.rootSort,
-      hideFunctions: q.hideFunctions,
-    });
-    visibleNodes = filtered.items;
-    hiddenFunctionCount = filtered.hiddenFunctionCount;
-  } else {
-    visibleNodes = state.variables;
-  }
+  const shown = shownVariableNodes(state);
+  const { focused, hiddenFunctionCount, collectionClientFallback } = shown;
+  const visibleNodes = shown.nodes;
 
   const rows = flattenVariableNodes(visibleNodes, expanded, 0);
+
+  const { canExpandAll, canCollapseAll } = expandControls(
+    state,
+    expanded,
+    expandingAll,
+    visibleNodes,
+  );
 
   const focusPager =
     focused?.page &&
@@ -699,6 +686,9 @@ export function pageVariables(
     ...(queryPayload ? { query: queryPayload } : {}),
     ...(evalResult ? { evalResult } : {}),
     ...(pinned ? { pinned } : {}),
+    canExpandAll,
+    canCollapseAll,
+    ...(expandingAll ? { expandingAll: true } : {}),
   };
 }
 

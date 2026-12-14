@@ -1,7 +1,7 @@
 // The Variables inspector's controls on cdp-kernel's Node kernel (#1202,
 // checks moved from #399): the ƒ toggle that hides top-level functions, the
 // filter and sort, a large Map's inline pager, Focus with its breadcrumbs and
-// footer pager, and the read-only expression bar with Pin.
+// footer pager, the read-only expression bar with Pin, and Expand all / Collapse all.
 // Map keys show quoted (`"f0050"`).
 import { expect, type Locator, type Page, test } from '@playwright/test';
 import {
@@ -264,4 +264,37 @@ test('evaluates read-only expressions and pins one', async ({ page }) => {
   await expect(pinnedValue).toHaveText('3');
   await runInLastCell(page, 'arr.push(4, 5);');
   await expect(pinnedValue).toHaveText('5');
+});
+
+test('Expand all opens rows three levels down, and Collapse all closes them (#1195)', async ({
+  page,
+}) => {
+  const { view, tree } = await openInspector(page);
+  await runInLastCell(page, 'const nest = { a: { b: { c: { d: 1 } } } };');
+  await expect(row(tree, 'nest')).toBeVisible({ timeout: 30_000 });
+  const names = (name: string) =>
+    tree.locator('.variable-name').filter({ hasText: new RegExp(`^${name}$`) });
+  const expandAll = view.getByRole('button', { name: 'Expand all variables' });
+  const collapseAll = view.getByRole('button', { name: 'Collapse all variables' });
+
+  // Nothing is open yet, so there is nothing to collapse.
+  await expect(expandAll).toBeEnabled();
+  await expect(collapseAll).toBeDisabled();
+
+  await expandAll.click();
+  // nest, a and b are open: c, three levels below nest, shows its row but stays shut.
+  await expect(names('c')).toBeVisible();
+  await expect(tree.getByRole('button', { name: 'Collapse b' })).toBeVisible();
+  await expect(tree.getByRole('button', { name: 'Expand c' })).toBeVisible();
+  await expect(names('d')).toHaveCount(0);
+  await expect(collapseAll).toBeEnabled();
+  // The array and the first page of the Map open too.
+  await expect(row(tree, '"f0000"')).toBeVisible();
+
+  await collapseAll.click();
+  await expect(names('a')).toHaveCount(0);
+  await expect(row(tree, '"f0000"')).toHaveCount(0);
+  await expect(row(tree, 'nest')).toBeVisible();
+  await expect(collapseAll).toBeDisabled();
+  await expect(expandAll).toBeEnabled();
 });

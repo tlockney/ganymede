@@ -1353,6 +1353,18 @@ export function App() {
         await vars.toggle(node);
         return true;
       }
+      case 'expand-all-variables': {
+        const vars = appVariablesRef.current;
+        if (vars.state.kind !== 'ready') return false;
+        await vars.expandAll();
+        return true;
+      }
+      case 'collapse-all-variables': {
+        const vars = appVariablesRef.current;
+        if (vars.state.kind !== 'ready') return false;
+        vars.collapseAll();
+        return true;
+      }
       case 'page-variable': {
         const req = variablePageRequest(arg);
         const vars = appVariablesRef.current;
@@ -1904,8 +1916,10 @@ export function App() {
   appVariablesRef.current = inspected;
   const variablesKey = useMemo(
     () =>
-      appVariables ? JSON.stringify(pageVariables(inspected.state, inspected.expanded)) : 'null',
-    [appVariables, inspected.state, inspected.expanded],
+      appVariables
+        ? JSON.stringify(pageVariables(inspected.state, inspected.expanded, inspected.expandingAll))
+        : 'null',
+    [appVariables, inspected.state, inspected.expanded, inspected.expandingAll],
   );
   // The app's sidebar's search and Recents (#240): the page's sidebar has
   // its own, so these run only with `chrome=native`.

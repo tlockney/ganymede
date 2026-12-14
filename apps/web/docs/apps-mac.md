@@ -357,6 +357,16 @@ of opening a separate web panel, and variable and agent updates pause
 automatically whenever the inspector is folded behind a filled notebook or
 panel.
 
+Two buttons at the end of the inspector's Variables controls bar, **Expand All** and
+**Collapse All**, open or close every row the list shows and each pinned
+watch: Expand All loads each container's page, down three levels below the
+shown rows and at most 100 containers per press (press again to continue),
+and Collapse All closes them all. Neither touches the expression result.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 An **Agent** tab joins **Variables** in the Mac and iPad
 inspectors. When the optional built-in agent is turned on in
 Settings > Agent (off by default, with zero agent runtime code loaded

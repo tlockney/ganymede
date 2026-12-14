@@ -202,7 +202,11 @@ struct VariablesInspector: View {
                 VariablesControlsBar(
                     focusPath: focusPath,
                     query: variables.query,
-                    onQuery: { arg in page.run("query-variables", arg: arg) }
+                    canExpandAll: variables.canExpandAll ?? false,
+                    canCollapseAll: variables.canCollapseAll ?? false,
+                    onQuery: { arg in page.run("query-variables", arg: arg) },
+                    onExpandAll: { page.run("expand-all-variables") },
+                    onCollapseAll: { page.run("collapse-all-variables") }
                 )
                 if variables.query?.collectionClientFallback == true, let focusPager {
                     VariablesFallbackBanner(count: focusPager.count, total: focusPager.total)
@@ -388,7 +392,11 @@ private struct VariablesControlsBar: View {
     @Environment(\.colorScheme) private var colorScheme
     let focusPath: [String]
     let query: PageState.Variables.Query?
+    let canExpandAll: Bool
+    let canCollapseAll: Bool
     let onQuery: (String) -> Void
+    let onExpandAll: () -> Void
+    let onCollapseAll: () -> Void
 
     @State private var filterText = ""
     @FocusState private var filterFocused: Bool
@@ -424,6 +432,31 @@ private struct VariablesControlsBar: View {
             hideFunctions: hideFunctions,
             hiddenCount: hiddenFunctionCount
         )
+    }
+
+    private func treeButton(
+        symbol: String,
+        help: String,
+        label: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                #if os(iOS)
+                .frame(minWidth: IPadLayout.minimumTouchTarget, minHeight: IPadLayout.minimumTouchTarget)
+                #else
+                .frame(minWidth: 22, minHeight: 22)
+                #endif
+                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(label)
+        .disabled(!enabled)
     }
 
     var body: some View {
@@ -543,6 +576,22 @@ private struct VariablesControlsBar: View {
                     .accessibilityValue(fnToggle.accessibilityValue)
                     .accessibilityAddTraits(fnToggle.isActive ? .isSelected : [])
                 }
+
+                // Expand All and Collapse All, at Globals and when focused (#1195).
+                treeButton(
+                    symbol: "rectangle.expand.vertical",
+                    help: "Expand All",
+                    label: "Expand all variables",
+                    enabled: canExpandAll,
+                    action: onExpandAll
+                )
+                treeButton(
+                    symbol: "rectangle.compress.vertical",
+                    help: "Collapse All",
+                    label: "Collapse all variables",
+                    enabled: canCollapseAll,
+                    action: onCollapseAll
+                )
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
