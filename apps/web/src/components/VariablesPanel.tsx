@@ -22,6 +22,7 @@ import {
   type VariablePageInfo,
   useVariables,
 } from '../lib/useVariables';
+import { fetchVariableCopyText, writeClipboard } from '../lib/variable-copy';
 
 type Props = {
   /** The notebook's running kernel; none before the first run. */
@@ -139,6 +140,7 @@ export function VariablesPanel({
     dismissEval,
     pinExpression,
     unpinExpression,
+    snapshot,
   } = useVariables(kernel, status, true);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -147,26 +149,100 @@ export function VariablesPanel({
   const [historyCursor, setHistoryCursor] = useState<number | null>(null);
   const draftBeforeHistoryRef = useRef('');
 
-  useEffect(
-    () => () => {
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
       if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
+
+  const showCopied = (key: string) => {
+    if (!aliveRef.current) return;
+    setCopiedKey(key);
+    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKey(cur => (cur === key ? null : cur));
+    }, 1400);
+  };
 
   const copyText = (text: string, key: string) => {
     const clipboard = navigator.clipboard;
     if (!clipboard?.writeText) return;
     void clipboard
       .writeText(text)
-      .then(() => {
-        setCopiedKey(key);
-        if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = window.setTimeout(() => {
-          setCopiedKey(cur => (cur === key ? null : cur));
-        }, 1400);
-      })
+      .then(() => showCopied(key))
       .catch(() => {});
+  };
+
+  // The whole text of a row, by its evaluateName: one request per row per refresh (#1336). The
+  // cache is dropped when the rows are replaced (a refresh) or the kernel changes. The kernel is
+  // kept in the key although a kernel change also bumps `snapshot`: that bump runs in an effect
+  // after the render, so the key must not rely on it alone;
+  // a fetch that finds no bundle copies the summary and is forgotten, so the next click asks again.
+  const nodeCopyRef = useRef<{
+    kernel: DebugKernel | undefined;
+    snapshot: number;
+    byName: Map<string, Promise<string | null>>;
+  }>({ kernel: undefined, snapshot: -1, byName: new Map() });
+
+  const copyTextForNode = (node: VariableNode): Promise<string | null> => {
+    const inspectName = node.evaluateName?.trim() ?? '';
+    if (!kernel || !inspectName) return Promise.resolve(node.value);
+    const cache = nodeCopyRef.current;
+    if (cache.kernel !== kernel || cache.snapshot !== snapshot.current) {
+      nodeCopyRef.current = { kernel, snapshot: snapshot.current, byName: new Map() };
+    }
+    const { byName } = nodeCopyRef.current;
+    const cached = byName.get(inspectName);
+    if (cached) return cached;
+    const promise: Promise<string | null> = fetchVariableCopyText(
+      kernel,
+      inspectName,
+      node.value,
+    ).then(({ text, found }) => {
+      // As in the dialog: no bundle (a kernel without rich inspection, or a failed request)
+      // copies the summary, and is forgotten so the next click asks again.
+      if (!found && byName.get(inspectName) === promise) byName.delete(inspectName);
+      return text;
+    });
+    byName.set(inspectName, promise);
+    return promise;
+  };
+
+  // A row's Copy puts the kernel's full text form on the clipboard, as the dialog's Copy does
+  // (#1336, #1304). For a string that is cdp-kernel's text/plain (Node util.inspect: single-quoted,
+  // joined with `+` when multi-line, itself cut past 10,000 characters). Two kinds of row show
+  // only part of it: one with children (`Array(4)`) and a string the kernel cut at 200 characters,
+  // which ends in `…` (cdp-kernel's formatString emits `"text…"`, JSON-quoted). Both fetch their
+  // text by `evaluateName`; any other leaf copies `node.value` at once, with no request. A short
+  // string that happens to end in `…` (e.g. "Loading…") also asks the kernel, which is harmless:
+  // the text it gets back is that string. `writeClipboard`
+  // keeps the write inside the click, and "Copied" shows once the write has resolved. The text is
+  // dropped (nothing is written, no "Copied") when the panel unmounted, the kernel changed or
+  // the rows were replaced while the fetch was out: it then belongs to a value no longer shown.
+  const kernelRef = useRef(kernel);
+  kernelRef.current = kernel;
+  const copyRowValue = (node: VariableNode, key: string) => {
+    const cut = /…["']?$/.test(node.value);
+    if (!(node.variablesReference || cut) || !node.evaluateName?.trim() || !kernel) {
+      copyText(node.value, key);
+      return;
+    }
+    const clickKernel = kernel;
+    const clickSnapshot = snapshot.current;
+    void writeClipboard(null, () =>
+      copyTextForNode(node).then(text =>
+        !aliveRef.current || kernelRef.current !== clickKernel || snapshot.current !== clickSnapshot
+          ? null
+          : text,
+      ),
+    ).then(
+      () => showCopied(key),
+      () => {},
+    );
   };
 
   const renderRows = (
@@ -243,7 +319,7 @@ export function VariablesPanel({
                 aria-label={`Copy value of ${node.name}`}
                 onClick={e => {
                   e.stopPropagation();
-                  copyText(node.value, valCopyKey);
+                  copyRowValue(node, valCopyKey);
                 }}
               >
                 {copiedKey === valCopyKey ? '✓' : '⧉'}

@@ -1078,6 +1078,8 @@ export function useVariables(
     pinExpression,
     unpinExpression,
     refresh: load,
+    /** Bumped whenever the rows are replaced (a refresh commits) or the kernel changes. */
+    snapshot: committedSnapRef,
   };
 }
 

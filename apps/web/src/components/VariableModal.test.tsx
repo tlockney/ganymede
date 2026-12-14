@@ -1873,6 +1873,32 @@ describe('VariableModal row Copy (#1304)', () => {
     expect(rowCopy('0')).not.toHaveTextContent('Copied');
   });
 
+  it('clears the row Copied timer when the dialog unmounts while Copied shows', async () => {
+    const writeText = mockWriteText();
+    const kernel = rowKernel();
+    await openView(kernel, 'Table');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(rowCopy('0'));
+      await waitFor(() => expect(rowCopy('0')).toHaveTextContent('Copied'));
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      cleanup();
+      // Let React's own unmount work settle; the 1.5 s Copied timer is still pending unless
+      // the unmount effect cleared it.
+      await act(async () => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('asks again after a failed fetch: the first Copy writes the summary, the second the full value', async () => {
     const writeText = mockWriteText();
     let failures = 1;

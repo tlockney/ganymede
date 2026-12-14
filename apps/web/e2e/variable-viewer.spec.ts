@@ -182,6 +182,26 @@ test('switches views, sorts and pages, copies, refreshes and closes', async ({
   const again = await openViewer(page, view, tree, 'flights');
   await again.getByRole('button', { name: 'Close' }).click();
   await expect(again).toHaveCount(0);
+
+  // The sidebar row's Copy (#1336): ships[0] is an object, so its row shows a summary
+  // (`{id: 0, name: "later"}`, double quotes) and Copy writes the fetched text
+  // (`{ id: 0, name: 'later' }`, single quotes). The clipboard is cleared first so a write that
+  // never happens can't pass on an earlier Copy's text.
+  await view.getByRole('button', { name: 'Expand ships' }).click();
+  const sidebarRow = view.getByRole('button', { name: 'Copy value of 0', exact: true });
+  await row(tree, '0').first().hover();
+  await expect(sidebarRow).toBeVisible();
+  if (browserName === 'chromium') {
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+  }
+  await sidebarRow.click();
+  await expect(sidebarRow).toHaveText('✓');
+  if (browserName === 'chromium') {
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toContain("name: 'later'");
+    expect(copied).not.toContain('id: 1');
+    expect(copied).not.toContain('\u001b');
+  }
 });
 
 test('sorts a Map by its columns', async ({ page }) => {

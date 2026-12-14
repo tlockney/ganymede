@@ -21,6 +21,7 @@ import {
   variableTotal,
 } from './variables';
 import { stripAnsi } from './ansi';
+import { fetchVariableCopyText } from './variable-copy';
 import { messageOf } from './problems';
 import {
   type VariableNode,
@@ -581,10 +582,10 @@ export function useVariableModal({
       session: number,
       drop: () => void,
     ): Promise<string | null> =>
-      richInspectVariable(kernel, inspectName).then(bundle => {
+      fetchVariableCopyText(kernel, inspectName, fallback).then(({ text, found }) => {
         if (!mountedRef.current || session !== sessionSeqRef.current) return null;
-        if (bundle === null) drop();
-        return extractRichContent(bundle, fallback).copyText;
+        if (!found) drop();
+        return text;
       }),
     [],
   );
