@@ -758,4 +758,165 @@ final class IPadChromeTests: XCTestCase {
         XCTAssertFalse(layout.isInspectorFillingColumn(inspectorVisible: true, mode: .column, measured: false))
         XCTAssertFalse(layout.hidesNotebook(panelShown: false, inspectorVisible: true, inspectorMode: .column, measured: false))
     }
+
+    // MARK: - Reference tab toolbar guards (#1337)
+
+    /// A notebook tab on a wide iPad with every notebook-only item due.
+    private func toolbarItems(
+        showsNotebookControls: Bool = true,
+        isCompact: Bool = false,
+        isEditorActive: Bool = false,
+        trusted: Bool = false,
+        accessWanted: [String]? = ["files"],
+        showsJournalPicker: Bool = true,
+        hasNotebook: Bool = true
+    ) -> IPadToolbarNotebookItems {
+        IPadToolbarNotebookItems(
+            showsNotebookControls: showsNotebookControls,
+            isCompact: isCompact,
+            isEditorActive: isEditorActive,
+            trusted: trusted,
+            accessWanted: accessWanted,
+            showsJournalPicker: showsJournalPicker,
+            hasNotebook: hasNotebook
+        )
+    }
+
+    func testNotebookTabShowsEveryNotebookToolbarItem() {
+        let items = toolbarItems()
+        XCTAssertTrue(items.trust, "an untrusted notebook shows Trust")
+        XCTAssertTrue(items.access, "a notebook wanting access shows Notebook Access")
+        XCTAssertTrue(items.journalPicker, "a journal shows the journal picker")
+        XCTAssertTrue(items.keyboardShortcuts, "a notebook shows Keyboard Shortcuts")
+    }
+
+    func testReferenceTabShowsNoNotebookToolbarItem() {
+        let items = toolbarItems(showsNotebookControls: false)
+        XCTAssertFalse(items.trust, "the Trust guard must hide Trust on the reference tab")
+        XCTAssertFalse(items.access, "the Notebook Access guard must hide it on the reference tab")
+        XCTAssertFalse(items.journalPicker, "the journal picker guard must hide it on the reference tab")
+        XCTAssertFalse(items.keyboardShortcuts, "the Keyboard Shortcuts guard must hide it on the reference tab")
+    }
+
+    func testCompactWidthDropsTrustAndAccessOnly() {
+        let items = toolbarItems(isCompact: true)
+        XCTAssertFalse(items.trust, "Trust moves into the More menu when compact")
+        XCTAssertFalse(items.access, "Notebook Access moves into the More menu when compact")
+        XCTAssertTrue(items.journalPicker)
+        XCTAssertTrue(items.keyboardShortcuts)
+    }
+
+    func testTrustedNotebookWithoutAccessWantedHidesTrustAndAccess() {
+        for wanted: [String]? in [nil, []] {
+            let items = toolbarItems(trusted: true, accessWanted: wanted)
+            XCTAssertFalse(items.trust, "a trusted notebook has no Trust button")
+            XCTAssertFalse(items.access, "no access wanted (\(String(describing: wanted))) has no Notebook Access button")
+        }
+    }
+
+    func testEditorHidesKeyboardShortcutsItem() {
+        XCTAssertFalse(toolbarItems(isEditorActive: true).keyboardShortcuts)
+    }
+
+    func testNoNotebookHidesKeyboardShortcutsItem() {
+        XCTAssertFalse(toolbarItems(hasNotebook: false).keyboardShortcuts)
+    }
+
+    func testNoJournalHidesJournalPicker() {
+        XCTAssertFalse(toolbarItems(showsJournalPicker: false).journalPicker)
+    }
+
+    /// The toolbar itself reads each guard from `notebookItems`, built from
+    /// the reference tab's `showsNotebookControls`, so the helper's tests
+    /// cover what the iPad shows (#1337).
+    func testIPadToolbarGatesNotebookItemsOnTheHelper() throws {
+        let toolbarURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // GanymedeTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // apple
+            .appendingPathComponent("Sources/Ganymede/Touch/IPadToolbar.swift")
+        let toolbar = try String(contentsOf: toolbarURL, encoding: .utf8)
+        for (guardText, item) in [
+            ("showsNotebookControls: showsNotebookControls,", "the reference tab's flag feeding notebookItems"),
+            ("if notebookItems.trust {", "Trust"),
+            ("if notebookItems.access, let wanted", "Notebook Access"),
+            ("if page.state.showsJournalPicker, notebookItems.journalPicker {", "the journal picker"),
+            ("if notebookItems.keyboardShortcuts {", "Keyboard Shortcuts"),
+        ] {
+            XCTAssertTrue(
+                toolbar.contains(guardText),
+                "IPadToolbar.swift must gate \(item) with `\(guardText)` so the reference tab hides it (#1337)"
+            )
+        }
+    }
+
+    // MARK: - No pull to refresh on the Reference pane (#1337)
+
+    /// The iPad sidebar's Reference pane is the Mac's `ReferenceNavigator`,
+    /// whose index isn't files, so pull to refresh (which relists files)
+    /// belongs to `filesList` alone (#1187, #1337).
+    func testReferencePaneHasNoPullToRefresh() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // GanymedeTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // apple
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+
+        func read(_ relativePath: String) throws -> String {
+            try String(
+                contentsOf: sourcesDir.appendingPathComponent(relativePath),
+                encoding: .utf8
+            )
+        }
+
+        /// The text from `declaration` up to the next `private var `.
+        func body(of declaration: String, in source: String) throws -> String {
+            let start = try XCTUnwrap(
+                source.range(of: declaration),
+                "IPadChrome.swift must still declare \(declaration)"
+            )
+            let rest = source[start.upperBound...]
+            let end = rest.range(of: "private var ")?.lowerBound ?? rest.endIndex
+            return String(rest[..<end])
+        }
+
+        let chrome = try read("IPadChrome.swift")
+        let referencePane = try body(of: "private var referencePane: some View {", in: chrome)
+        XCTAssertFalse(
+            referencePane.contains(".refreshable"),
+            "The Reference pane's index isn't files, so it has no pull to refresh (#1187, #1337)"
+        )
+
+        let filesList = try body(of: "private var filesList: some View {", in: chrome)
+        XCTAssertTrue(
+            filesList.contains(".refreshable"),
+            "Pull to refresh relists files, so the files list keeps it (#1337)"
+        )
+        XCTAssertEqual(
+            chrome.components(separatedBy: ".refreshable").count - 1,
+            1,
+            "Only the files list has pull to refresh: the Reference pane's index isn't files (#1187, #1337)"
+        )
+
+        // `.refreshable` reaches every List below it, so one added on a view
+        // that hosts the sidebar would reach the Reference pane too: the
+        // files list is the only place in the app sources that has it.
+        var refreshables = 0
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: sourcesDir, includingPropertiesForKeys: nil))
+        for case let file as URL in enumerator where file.pathExtension == "swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            refreshables += source.components(separatedBy: ".refreshable").count - 1
+        }
+        XCTAssertEqual(
+            refreshables,
+            1,
+            "Only the iPad files list has pull to refresh; one higher up would reach the Reference pane (#1187, #1337)"
+        )
+
+        let navigator = try read("ReferenceNavigator.swift")
+        XCTAssertFalse(
+            navigator.contains(".refreshable"),
+            "The Reference pane's index isn't files, so ReferenceNavigator has no pull to refresh (#1187, #1337)"
+        )
+    }
 }

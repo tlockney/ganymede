@@ -41,6 +41,20 @@ struct IPadRedesignedToolbar: ToolbarContent {
     private var isCompact: Bool { IPadLayout.isNarrowSplitView(width: width) }
     private var isEditorActive: Bool { activeEditor != nil }
 
+    /// The notebook-only items that show now (#1337), as a value a unit
+    /// test checks.
+    private var notebookItems: IPadToolbarNotebookItems {
+        IPadToolbarNotebookItems(
+            showsNotebookControls: showsNotebookControls,
+            isCompact: isCompact,
+            isEditorActive: isEditorActive,
+            trusted: page.state.trusted,
+            accessWanted: page.state.accessWanted,
+            showsJournalPicker: page.state.showsJournalPicker,
+            hasNotebook: page.state.hasNotebook
+        )
+    }
+
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             titleStack
@@ -78,7 +92,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
                 moreMenu
             }
         } else {
-            if showsNotebookControls, !isCompact, !page.state.trusted {
+            if notebookItems.trust {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { page.run("trust") } label: {
                         Label("Trust Notebook", systemImage: "checkmark.shield")
@@ -86,7 +100,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
                     .accessibilityIdentifier("trust-button")
                 }
             }
-            if showsNotebookControls, !isCompact, let wanted = page.state.accessWanted, !wanted.isEmpty {
+            if notebookItems.access, let wanted = page.state.accessWanted {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { page.run("notebook-access") } label: {
                         Label("Notebook Access", systemImage: "lock.shield")
@@ -95,7 +109,8 @@ struct IPadRedesignedToolbar: ToolbarContent {
                     .accessibilityIdentifier("access-button")
                 }
             }
-            if page.state.showsJournalPicker, showsNotebookControls {
+            // The first condition stays spelled out: a source scan looks for it.
+            if page.state.showsJournalPicker, notebookItems.journalPicker {
                 ToolbarItem(placement: .topBarTrailing) {
                     JournalViewPicker(page: page)
                         .fixedSize()
@@ -258,7 +273,7 @@ struct IPadRedesignedToolbar: ToolbarContent {
             }
             workspaceItems
             Divider()
-            if !isEditorActive, showsNotebookControls, page.state.hasNotebook {
+            if notebookItems.keyboardShortcuts {
                 Button { page.run("show-shortcuts") } label: {
                     Label("Keyboard Shortcuts", systemImage: "keyboard")
                 }
