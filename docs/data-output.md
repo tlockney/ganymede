@@ -32,8 +32,16 @@ well:
   plot with a legend is a `<figure>` holding HTML and SVG, which shows as
   HTML: agents can't see it and `ganymede nb publish` frames it. A
   Vega-Lite spec shows as `application/vnd.vegalite.v5+json`, which the
-  apps and the published page don't draw, so the example notebooks each
-  carry their own `vega.View(...).toSVG()` helper.
+  published page doesn't draw, so the example notebooks each carry their
+  own `vega.View(...).toSVG()` helper. The apps draw
+  `application/vnd.vegalite.v5+json` and `.v6+json` and
+  `application/vnd.vega.v5+json` and `.v6+json` as charts, in the
+  notebook and the journal.
+
+  > [!NOTE]
+  > **Unreleased in ganymede-ui.** Available only from a build of
+  > ganymede-ui's `main`, not in its latest release, where the apps show
+  > these outputs as their text fallback.
 
 The pieces exist: `display.mjs` already recognises Vega specs and
 Polars-style DataFrames and writes a text summary of a chart (#321).
