@@ -1,15 +1,16 @@
 //! Kernel conformance: what a kernel must do for Ganymede's frontends and
 //! callers to work with it, checked by driving it over the Jupyter protocol.
-//! The spec these check is `docs/kernel-protocols.md` (#1136); until it
-//! lands, the shapes are the ones the code uses today:
+//! The spec these check is `docs/kernel-protocols.md` (#1136). The checks
+//! hold a kernel to what the spec requires and no more: optional fields
+//! may be missing, and extra fields are allowed.
 //!
 //! 1. The run contract (`docs/programs.md`, `docs/reference.md`): the
 //!    parameters of a run arrive, and a named result comes back as an
 //!    `application/vnd.ganymede.result+json` output `{ name, value }`,
 //!    through `ganymede execute` and `POST /api/notebooks/run`.
 //! 2. Tables: a displayed table is `application/vnd.dataresource+json`
-//!    (Table Schema `schema.fields`, `data` rows as objects, `ganymede`
-//!    row counts). A table cut by the row cap can be paged over comm
+//!    (Table Schema `schema.fields`, `data` rows as objects or arrays,
+//!    `ganymede` row counts). A table cut by the row cap can be paged over comm
 //!    `ganymede.table.v1`: open with `{ id }` (the output's
 //!    `ganymede.page`), send `{ request, offset, limit, sort? }`, get
 //!    `{ request, offset, total, rows }` or `{ request, error }`.
@@ -54,8 +55,9 @@ struct Fixture {
     /// only the first 10 are embedded, so it can be paged.
     table_paged: &'static str,
     /// Prints one line `HOST <json>`: `{ protocol, server, notebook,
-    /// methods, run }` from the host's hello, and `run`, the error code of
-    /// a `notebooks.run` call (or `ok`).
+    /// methods, list, run }` from the host's hello, and `list` and `run`,
+    /// the error code of a `notebooks.list` and of a `notebooks.run` call
+    /// (or `ok`).
     host_probe: &'static str,
 }
 
@@ -66,7 +68,7 @@ const KERNELS: &[Fixture] = &[Fixture {
     publish_result: "jupyter.result('weekday_drop', -0.19)",
     table_small: "jupyter.table([{ name: 'a', n: 1, ok: true }, { name: 'b', n: 2, ok: false }, { name: 'c', n: 3, ok: true }])",
     table_paged: "jupyter.table(Array.from({ length: 25 }, (_, id) => ({ id, label: 'row' + id })), { limit: 10 })",
-    host_probe: "const h = await jupyter.host();\nconst run = await h!.call('notebooks.run', { path: 'other.ipynb' }).then(() => 'ok', (e) => e.code);\nconsole.log('HOST ' + JSON.stringify({ protocol: h!.protocol, server: h!.server, notebook: h!.notebook, methods: h!.methods, run }))",
+    host_probe: "const h = await jupyter.host();\nconst list = await h!.call('notebooks.list', {}).then(() => 'ok', (e) => e.code);\nconst run = await h!.call('notebooks.run', { path: 'other.ipynb' }).then(() => 'ok', (e) => e.code);\nconsole.log('HOST ' + JSON.stringify({ protocol: h!.protocol, server: h!.server, notebook: h!.notebook, methods: h!.methods, list, run }))",
 }];
 
 fn fixtures() -> impl Iterator<Item = &'static Fixture> {
@@ -113,10 +115,115 @@ fn assert_result_output(output: &Value, name: &str, value: &Value, kernel: &str)
     );
     let data = &output["data"][RESULT_MIME];
     assert_eq!(
-        data,
-        &json!({ "name": name, "value": value }),
-        "{kernel}: {RESULT_MIME} must hold exactly name and value: {output}"
+        data["name"], name,
+        "{kernel}: {RESULT_MIME} must hold the name: {output}"
     );
+    assert_eq!(
+        data.get("value").unwrap_or(&Value::Null),
+        value,
+        "{kernel}: {RESULT_MIME} must hold the value (missing reads as null): {output}"
+    );
+}
+
+/// The output among `outputs` that publishes result `name` (the last one
+/// wins, as for the server).
+fn result_output<'a>(outputs: &'a [Value], name: &str, kernel: &str) -> &'a Value {
+    outputs
+        .iter()
+        .rev()
+        .find(|o| o["data"][RESULT_MIME]["name"] == name)
+        .unwrap_or_else(|| panic!("{kernel}: no result {name} in {outputs:?}"))
+}
+
+/// The rows of a table data resource as objects keyed by field name: a row
+/// is an object, or an array in field order (Table Schema `data`).
+fn table_rows(table: &Value) -> Vec<Value> {
+    let names: Vec<&str> = table["schema"]["fields"]
+        .as_array()
+        .expect("schema.fields must be an array")
+        .iter()
+        .map(|f| f["name"].as_str().expect("a field has a name"))
+        .collect();
+    table["data"]
+        .as_array()
+        .expect("data must be an array")
+        .iter()
+        .map(|row| match row {
+            Value::Object(_) => row.clone(),
+            Value::Array(cells) => {
+                assert_eq!(
+                    cells.len(),
+                    names.len(),
+                    "a row has a cell per field: {row}"
+                );
+                Value::Object(
+                    names
+                        .iter()
+                        .map(|n| n.to_string())
+                        .zip(cells.iter().cloned())
+                        .collect(),
+                )
+            }
+            other => panic!("a row is an object or an array, got {other}"),
+        })
+        .collect()
+}
+
+/// The shape every table must have: `schema.fields` with names (and a
+/// `type` that is a string when present), `data` rows, and `ganymede`
+/// counts with `rows` at least `shown`. Returns the field names and the
+/// rows as objects.
+fn assert_table_shape(table: &Value, kernel: &str) -> (Vec<String>, Vec<Value>) {
+    let fields = table["schema"]["fields"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{kernel}: schema.fields must be an array: {table}"));
+    let names: Vec<String> = fields
+        .iter()
+        .map(|f| {
+            assert!(
+                f.get("type").is_none_or(Value::is_string),
+                "{kernel}: a field's type, when present, is a string: {f}"
+            );
+            f["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{kernel}: a field has a name: {f}"))
+                .to_string()
+        })
+        .collect();
+    let rows = table_rows(table);
+    let (total, shown) = (&table["ganymede"]["rows"], &table["ganymede"]["shown"]);
+    assert!(
+        total.is_u64() && shown.is_u64(),
+        "{kernel}: ganymede.rows and ganymede.shown are integers: {table}"
+    );
+    assert_eq!(
+        shown.as_u64().unwrap() as usize,
+        rows.len(),
+        "{kernel}: ganymede.shown is how many rows data holds: {table}"
+    );
+    assert!(total.as_u64() >= shown.as_u64(), "{kernel}: {table}");
+    (names, rows)
+}
+
+#[test]
+fn table_shape_accepts_array_rows_and_untyped_fields() {
+    // The spec allows both row forms and an optional field type; no kernel
+    // is needed to check that the shape check follows it.
+    let by_object = json!({
+        "schema": { "fields": [{ "name": "a", "type": "integer" }, { "name": "b" }] },
+        "data": [{ "a": 1, "b": "x" }, { "a": 2, "b": "y" }],
+        "ganymede": { "rows": 2, "shown": 2 },
+    });
+    let by_array = json!({
+        "schema": { "fields": [{ "name": "a" }, { "name": "b", "type": "string" }] },
+        "data": [[1, "x"], [2, "y"]],
+        "ganymede": { "rows": 5, "shown": 2, "page": "p" },
+    });
+    let (names, o) = assert_table_shape(&by_object, "unit");
+    let (_, a) = assert_table_shape(&by_array, "unit");
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(o, a);
+    assert_eq!(a[1], json!({ "a": 2, "b": "y" }));
 }
 
 // 1. The run contract.
@@ -156,16 +263,19 @@ fn run_contract_through_execute() {
         let executed: Value =
             serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
         let echoed = outputs(&executed, 0);
-        assert_eq!(echoed.len(), 1, "{}: {echoed:?}", f.kernel);
         assert_result_output(
-            &echoed[0],
+            result_output(&echoed, "echoed", f.kernel),
             "echoed",
             &json!({ "counter": "2nd Ave", "days": 7 }),
             f.kernel,
         );
         let dropped = outputs(&executed, 1);
-        assert_eq!(dropped.len(), 1, "{}: {dropped:?}", f.kernel);
-        assert_result_output(&dropped[0], "weekday_drop", &json!(-0.19), f.kernel);
+        assert_result_output(
+            result_output(&dropped, "weekday_drop", f.kernel),
+            "weekday_drop",
+            &json!(-0.19),
+            f.kernel,
+        );
         // The run records its parameters in the notebook it writes.
         assert_eq!(
             executed["metadata"]["ganymede"]["params"],
@@ -259,8 +369,8 @@ fn run_contract_through_the_run_endpoint() {
 
 // 2. Tables.
 
-/// The `display_data` or `execute_result` bundle of table MIME type in a
-/// run of `source`, from the messages the kernel sent.
+/// The `display_data` or `execute_result` bundle of table MIME type among
+/// the messages the kernel sent for a run.
 fn table_output(messages: &[Message]) -> Value {
     messages
         .iter()
@@ -288,37 +398,21 @@ fn a_table_is_a_dataresource_with_schema_and_data() {
             let bundle = table_output(&r.messages);
             let table = &bundle[TABLE_MIME];
 
-            let fields = table["schema"]["fields"]
-                .as_array()
-                .unwrap_or_else(|| panic!("{}: schema.fields must be an array: {table}", f.kernel));
-            let described: Vec<(&str, &str)> = fields
-                .iter()
-                .map(|f| (f["name"].as_str().unwrap(), f["type"].as_str().unwrap()))
-                .collect();
+            let (names, rows) = assert_table_shape(table, f.kernel);
+            assert_eq!(names, ["name", "n", "ok"], "{}", f.kernel);
             assert_eq!(
-                described,
-                [("name", "string"), ("n", "integer"), ("ok", "boolean")],
+                rows,
+                [
+                    json!({ "name": "a", "n": 1, "ok": true }),
+                    json!({ "name": "b", "n": 2, "ok": false }),
+                    json!({ "name": "c", "n": 3, "ok": true }),
+                ],
                 "{}",
                 f.kernel
             );
-            assert_eq!(
-                table["data"],
-                json!([
-                    { "name": "a", "n": 1, "ok": true },
-                    { "name": "b", "n": 2, "ok": false },
-                    { "name": "c", "n": 3, "ok": true },
-                ]),
-                "{}",
-                f.kernel
-            );
-            // A whole table says so, and names no page.
+            // A whole table says so: rows is no more than shown.
             assert_eq!(table["ganymede"]["rows"], 3, "{}: {table}", f.kernel);
             assert_eq!(table["ganymede"]["shown"], 3, "{}: {table}", f.kernel);
-            assert!(
-                table["ganymede"].get("page").is_none(),
-                "{}: {table}",
-                f.kernel
-            );
             // Frontends that don't know the type fall back to these.
             assert!(bundle["text/plain"].is_string(), "{}: {bundle}", f.kernel);
             assert!(bundle["text/html"].is_string(), "{}: {bundle}", f.kernel);
@@ -340,8 +434,8 @@ async fn open(
     next_on(sub, id).await
 }
 
-/// The next message on comm `id`: `Some((msg_type, data))`. Waits at most
-/// a second for one when `quiet_ok`, returning `None`.
+/// The next message on comm `id`: `Some((msg_type, data))`, or `None` when
+/// none comes within 10 seconds.
 async fn next_on(
     sub: &mut tokio::sync::broadcast::Receiver<(Channel, Message)>,
     id: &str,
@@ -386,7 +480,8 @@ fn a_cut_table_can_be_paged_over_its_comm() {
             let table = table_output(&r.messages)[TABLE_MIME].clone();
             assert_eq!(table["ganymede"]["rows"], 25, "{}: {table}", f.kernel);
             assert_eq!(table["ganymede"]["shown"], 10, "{}: {table}", f.kernel);
-            assert_eq!(table["data"].as_array().unwrap().len(), 10, "{}", f.kernel);
+            let (_, rows) = assert_table_shape(&table, f.kernel);
+            assert_eq!(rows.len(), 10, "{}", f.kernel);
             let page = table["ganymede"]["page"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{}: a cut table names its page id: {table}", f.kernel));
@@ -398,11 +493,13 @@ fn a_cut_table_can_be_paged_over_its_comm() {
             // A page: the rows asked for, as arrays in field order.
             let (kind, reply) = ask(&k, &mut sub, comm, json!({ "request": 1, "offset": 10, "limit": 3 })).await;
             assert_eq!(kind, "comm_msg", "{}", f.kernel);
+            assert_eq!(reply["request"], 1, "{}: {reply}", f.kernel);
+            assert_eq!(reply["offset"], 10, "{}: {reply}", f.kernel);
+            assert_eq!(reply["total"], 25, "{}: {reply}", f.kernel);
             assert_eq!(
-                reply,
-                json!({ "request": 1, "offset": 10, "total": 25,
-                        "rows": [[10, "row10"], [11, "row11"], [12, "row12"]] }),
-                "{}",
+                reply["rows"],
+                json!([[10, "row10"], [11, "row11"], [12, "row12"]]),
+                "{}: {reply}",
                 f.kernel
             );
 
@@ -421,8 +518,8 @@ fn a_cut_table_can_be_paged_over_its_comm() {
             .await;
             assert_eq!(reply["rows"], json!([[24, "row24"], [23, "row23"]]), "{}: {reply}", f.kernel);
 
-            // Bad requests are answered with { request, error } and no
-            // rows, and the comm stays usable.
+            // Bad requests are answered with { request, error }, and the
+            // comm stays usable.
             for (request, bad) in [
                 (4, json!({ "request": 4, "offset": -1, "limit": 3 })),
                 (5, json!({ "request": 5, "offset": 0, "limit": 0 })),
@@ -437,7 +534,6 @@ fn a_cut_table_can_be_paged_over_its_comm() {
                     "{}: {bad} must get an error string: {reply}",
                     f.kernel
                 );
-                assert!(reply.get("rows").is_none(), "{}: {reply}", f.kernel);
             }
             let (_, reply) = ask(&k, &mut sub, comm, json!({ "request": 8, "offset": 0, "limit": 1 })).await;
             assert_eq!(reply["rows"], json!([[0, "row0"]]), "{}: {reply}", f.kernel);
@@ -541,6 +637,9 @@ fn the_host_comm_says_hello_and_refuses_calls_without_a_grant() {
                 f.kernel
             );
         }
+        // A method the hello offers works, so the refusal below can only
+        // come from the missing grant.
+        assert_eq!(hello["list"], "ok", "{}: {hello}", f.kernel);
         // Nothing grants a run, so it isn't offered, and calling it is refused.
         assert!(!methods.contains(&"notebooks.run"), "{}: {hello}", f.kernel);
         assert_eq!(hello["run"], "denied", "{}: {hello}", f.kernel);

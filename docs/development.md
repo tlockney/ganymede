@@ -51,8 +51,8 @@ These variables make the end-to-end tests strict or add to them:
   are compared after normalizing timestamps and ids. Mismatches are kept
   under `$TMPDIR/ganymede-parity-*`. Also checks that `ganymede trust` and
   `jupyter trust` share one signature store.
-- `conformance.rs`: what a kernel must do for Ganymede (the checks behind
-  `docs/kernel-protocols.md`, #1136), driven over the Jupyter protocol: the
+- `conformance.rs`: what a kernel must do for Ganymede (the checks follow the spec in
+  `docs/kernel-protocols.md`, #1136, and no more), driven over the Jupyter protocol: the
   run contract through `ganymede execute` and `POST /api/notebooks/run`
   (parameters in, a named `application/vnd.ganymede.result+json` out), a
   table output as `application/vnd.dataresource+json` and paging it over
