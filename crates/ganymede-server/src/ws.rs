@@ -1,6 +1,7 @@
 //! `/api/kernels/{id}/channels`: one websocket per client, framed with the
 //! v1 subprotocol when the client offers it and legacy JSON otherwise.
 
+use crate::connections::{go_away, is_remote, ConnGuard, GOING_AWAY, SHUTTING_DOWN};
 use crate::mounts::MountEvent;
 use crate::routes::{origin_allowed, HttpError};
 use crate::write_observer::WriteEvent;
@@ -25,6 +26,7 @@ pub async fn channels(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<ChannelsQuery>,
+    peer: crate::connections::Peer,
     user: Option<axum::Extension<crate::auth::TailnetUser>>,
     headers: HeaderMap,
 ) -> Response {
@@ -38,14 +40,18 @@ pub async fn channels(
         Ok(c) => c,
         Err(e) => return HttpError::from(e).into_response(),
     };
+    let guard = state.conns.open(is_remote(
+        crate::connections::peer_addr(peer),
+        user.is_some(),
+    ));
     if let Some(axum::Extension(crate::auth::TailnetUser(name))) = user {
         client.set_actor(Some(name));
     }
     ws.protocols([v1::SUBPROTOCOL])
-        .on_upgrade(move |socket| run(socket, client))
+        .on_upgrade(move |socket| run(socket, client, guard))
 }
 
-async fn run(mut socket: WebSocket, mut client: ClientConnection) {
+async fn run(mut socket: WebSocket, mut client: ClientConnection, mut guard: ConnGuard) {
     let use_v1 = socket.protocol().and_then(|p| p.to_str().ok()) == Some(v1::SUBPROTOCOL);
     tracing::debug!(
         kernel = client.kernel_id(),
@@ -54,6 +60,10 @@ async fn run(mut socket: WebSocket, mut client: ClientConnection) {
     );
     loop {
         tokio::select! {
+            () = guard.stopping() => {
+                go_away(&mut socket).await;
+                break;
+            }
             incoming = socket.recv() => {
                 let decoded = match incoming {
                     Some(Ok(WsMessage::Binary(b))) => {
@@ -120,6 +130,8 @@ async fn run(mut socket: WebSocket, mut client: ClientConnection) {
 pub async fn events(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
+    peer: crate::connections::Peer,
+    user: Option<axum::Extension<crate::auth::TailnetUser>>,
     headers: HeaderMap,
 ) -> Response {
     if !origin_allowed(&state, &headers) {
@@ -129,7 +141,11 @@ pub async fn events(
     // and upgrade is not missed.
     let writes = state.write_observer.subscribe();
     let mounts = state.mounts.subscribe();
-    ws.on_upgrade(move |socket| run_events(socket, writes, mounts, EVENT_SEND_WAIT))
+    let guard = state.conns.open(is_remote(
+        crate::connections::peer_addr(peer),
+        user.is_some(),
+    ));
+    ws.on_upgrade(move |socket| run_events(socket, writes, mounts, EVENT_SEND_WAIT, guard))
 }
 
 /// Sends `writes` and `mounts` events to `socket` until either ends. A client
@@ -141,6 +157,7 @@ async fn run_events<S, E>(
     mut writes: broadcast::Receiver<WriteEvent>,
     mut mounts: broadcast::Receiver<MountEvent>,
     send_wait: std::time::Duration,
+    mut guard: ConnGuard,
 ) where
     S: futures::Stream<Item = Result<WsMessage, E>> + futures::Sink<WsMessage> + Unpin,
 {
@@ -149,6 +166,14 @@ async fn run_events<S, E>(
     let mut mounts_closed = false;
     loop {
         let frame = tokio::select! {
+            () = guard.stopping() => {
+                let close = WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                    code: GOING_AWAY,
+                    reason: SHUTTING_DOWN.into(),
+                }));
+                let _ = tokio::time::timeout(send_wait.min(GO_AWAY_SEND), socket.send(close)).await;
+                break;
+            }
             incoming = socket.next() => match incoming {
                 Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => continue,
@@ -188,6 +213,9 @@ async fn run_events<S, E>(
 /// How long the events socket waits for a client to take one frame before
 /// it drops the client (#978).
 const EVENT_SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The most the events socket waits to send its shutdown close.
+const GO_AWAY_SEND: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What the events socket sends next: the next write as a text frame in
 /// `jupyter_events`' envelope, or, when writes came faster than this
@@ -229,6 +257,8 @@ pub async fn terminal(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(name): Path<String>,
+    peer: crate::connections::Peer,
+    user: Option<axum::Extension<crate::auth::TailnetUser>>,
     headers: HeaderMap,
 ) -> Response {
     if !origin_allowed(&state, &headers) {
@@ -238,10 +268,18 @@ pub async fn terminal(
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
-    ws.on_upgrade(move |socket| run_terminal(socket, client))
+    let guard = state.conns.open(is_remote(
+        crate::connections::peer_addr(peer),
+        user.is_some(),
+    ));
+    ws.on_upgrade(move |socket| run_terminal(socket, client, guard))
 }
 
-async fn run_terminal(mut socket: WebSocket, mut client: ganymede_terminals::TerminalClient) {
+async fn run_terminal(
+    mut socket: WebSocket,
+    mut client: ganymede_terminals::TerminalClient,
+    mut guard: ConnGuard,
+) {
     use ganymede_terminals::Output;
     use serde_json::{json, Value};
     let text = |v: Value| WsMessage::Text(v.to_string().into());
@@ -255,6 +293,10 @@ async fn run_terminal(mut socket: WebSocket, mut client: ganymede_terminals::Ter
     }
     loop {
         tokio::select! {
+            () = guard.stopping() => {
+                go_away(&mut socket).await;
+                break;
+            }
             incoming = socket.recv() => {
                 let t = match incoming {
                     Some(Ok(WsMessage::Text(t))) => t,
@@ -302,6 +344,8 @@ pub async fn language_server(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(name): Path<String>,
+    peer: crate::connections::Peer,
+    user: Option<axum::Extension<crate::auth::TailnetUser>>,
     headers: HeaderMap,
 ) -> Response {
     if !origin_allowed(&state, &headers) {
@@ -311,12 +355,24 @@ pub async fn language_server(
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
-    ws.on_upgrade(move |socket| run_language_server(socket, client))
+    let guard = state.conns.open(is_remote(
+        crate::connections::peer_addr(peer),
+        user.is_some(),
+    ));
+    ws.on_upgrade(move |socket| run_language_server(socket, client, guard))
 }
 
-async fn run_language_server(mut socket: WebSocket, mut client: ganymede_lsp::LspClient) {
+async fn run_language_server(
+    mut socket: WebSocket,
+    mut client: ganymede_lsp::LspClient,
+    mut guard: ConnGuard,
+) {
     loop {
         tokio::select! {
+            () = guard.stopping() => {
+                go_away(&mut socket).await;
+                break;
+            }
             incoming = socket.recv() => match incoming {
                 Some(Ok(WsMessage::Text(t))) => client.send(t.as_str().to_owned()).await,
                 Some(Ok(WsMessage::Binary(b))) => {
@@ -421,11 +477,13 @@ mod tests {
         let registry = crate::mounts::MountRegistry::new();
         let writes = observer.subscribe();
         let mounts = registry.subscribe();
+        let conns = std::sync::Arc::new(crate::connections::Connections::default());
         let run = tokio::spawn(run_events(
             Stuck,
             writes,
             mounts,
             std::time::Duration::from_millis(50),
+            conns.open(false),
         ));
         observer.notify(Path::new("/root/x"), "a.ipynb", None, Some("after"), false);
         tokio::time::timeout(std::time::Duration::from_secs(10), run)

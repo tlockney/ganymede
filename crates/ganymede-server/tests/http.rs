@@ -134,6 +134,7 @@ fn state_specs(
         mounts: Default::default(),
         registered: None,
         update: Default::default(),
+        conns: Default::default(),
     }
 }
 
@@ -15799,4 +15800,91 @@ async fn api_status_reports_version_mcp_modes_and_tailscale_without_secrets() {
             assert!(!raw.contains(login), "tailscale login leaked: {raw}");
         }
     }
+}
+
+/// `remote_connections` counts open websockets whose peer isn't loopback,
+/// and every way a socket ends uncounts it (#1135).
+#[tokio::test]
+async fn status_counts_remote_websockets_and_uncounts_every_way_one_ends() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = build_router(state(dir.path()));
+    // Peers by request path prefix: `/remote` ones act as if from 10.0.0.5,
+    // the rest are the real (loopback) peer.
+    let remote_peer: std::net::SocketAddr = "10.0.0.5:4000".parse().unwrap();
+    let marked = app.clone().layer(axum::middleware::from_fn(
+        move |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+            if req.headers().contains_key("x-test-remote") {
+                req.extensions_mut()
+                    .insert(axum::extract::ConnectInfo(remote_peer));
+            }
+            next.run(req).await
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            marked.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let connect = |remote: bool| {
+        let mut req = format!("ws://{addr}/api/events/subscribe")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert("Authorization", format!("token {TOKEN}").parse().unwrap());
+        if remote {
+            req.headers_mut()
+                .insert("x-test-remote", "1".parse().unwrap());
+        }
+        async move { tokio_tungstenite::connect_async(req).await.unwrap().0 }
+    };
+    let remote_connections = || {
+        let app = app.clone();
+        async move {
+            let (code, body) = call(&app, "GET", "/api/status", None, Some(TOKEN)).await;
+            assert_eq!(code, StatusCode::OK);
+            body["remote_connections"].clone()
+        }
+    };
+    // Present, and zero, before any socket.
+    assert_eq!(remote_connections().await, json!(0));
+
+    let local = connect(false).await;
+    assert_eq!(
+        remote_connections().await,
+        json!(0),
+        "loopback isn't counted"
+    );
+    let mut closes = connect(true).await;
+    let abrupt = connect(true).await;
+    let dropped = connect(true).await;
+    let wait_for = |want: u64| async move {
+        for _ in 0..200 {
+            if remote_connections().await == json!(want) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!(
+            "remote_connections never became {want}: {}",
+            remote_connections().await
+        );
+    };
+    wait_for(3).await;
+
+    // A clean close.
+    closes.close(None).await.unwrap();
+    wait_for(2).await;
+    // The client's socket dropped with no close frame: the TCP stream ends.
+    drop(abrupt);
+    wait_for(1).await;
+    drop(dropped);
+    wait_for(0).await;
+    drop(local);
 }

@@ -2058,9 +2058,11 @@ pub async fn room(
     State(state): State<AppState>,
     Path(room_id): Path<String>,
     Query(query): Query<RoomQuery>,
+    peer: crate::connections::Peer,
     user: Option<axum::Extension<crate::auth::TailnetUser>>,
     headers: HeaderMap,
 ) -> Response {
+    let remote = crate::connections::is_remote(crate::connections::peer_addr(peer), user.is_some());
     let user = user.map(|axum::Extension(u)| u.0);
     if !origin_allowed(&state, &headers) {
         return HttpError(403, "origin not allowed".into()).into_response();
@@ -2068,9 +2070,12 @@ pub async fn room(
     // No message larger than a notebook the contents API would take.
     // Browsers send each message as one frame, so the frame limit (16 MiB
     // by default) has to match.
+    let guard = state.conns.open(remote);
     ws.max_message_size(state.max_body_size)
         .max_frame_size(state.max_body_size)
-        .on_upgrade(move |socket| serve_socket(socket, state, room_id, query.session_id, user))
+        .on_upgrade(move |socket| {
+            serve_socket(socket, state, room_id, query.session_id, user, guard)
+        })
 }
 
 async fn serve_socket(
@@ -2079,6 +2084,7 @@ async fn serve_socket(
     room_id: String,
     session_id: Option<String>,
     user: Option<String>,
+    mut guard: crate::connections::ConnGuard,
 ) {
     let collab = state.collab.clone();
     let parts: Vec<&str> = room_id.splitn(3, ':').collect();
@@ -2131,6 +2137,10 @@ async fn serve_socket(
     let mut last_heard = Instant::now();
     loop {
         tokio::select! {
+            () = guard.stopping() => {
+                crate::connections::go_away(&mut socket).await;
+                break;
+            }
             incoming = socket.recv() => {
                 last_heard = Instant::now();
                 match incoming {

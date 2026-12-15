@@ -30,6 +30,27 @@ or `"full"`), and `tailscale`
 `token`, `mcp_token`, nor individual `[tailscale] allow` entries are
 included.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`GET /api/status` also returns `remote_connections`: the number of open
+websockets whose peer is not a loopback address (`127.0.0.0/8`, `::1`, or an
+IPv4-mapped loopback address). It counts connections, not people, and covers
+every websocket the server serves: kernel channels, document rooms, the events
+socket, terminals, language servers, and the sockets of a machine's
+`/machines/{id}/` mount. The app's own web view is loopback and isn't counted;
+a request let in by tailnet identity is, even when `tailscale serve` forwards it
+from loopback. A peer the server can't tell counts as remote. `connections`
+stays `jupyter_server`'s count of kernel-channel clients.
+
+On a clean stop (Ctrl-C or SIGTERM to `ganymede serve`, or the embedding app
+stopping its server) the server first closes every open websocket with close
+code 1001 (Going Away) and the reason `server shutting down`, then drains open
+requests, then stops its kernels. A client that doesn't answer the close is
+dropped after a second or so, so a stop never waits on one. Clients that ignore
+the reason just see the socket close, as before.
+
 Without the token, the API answers `403`. A browser opening a page with
 `?token=` is logged in with a cookie and redirected without the token:
 

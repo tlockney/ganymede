@@ -1,0 +1,296 @@
+//! The websockets the server is serving: how many are open, how many come
+//! from other machines, and telling them all the server is stopping (#1135).
+//!
+//! Every websocket route takes a [`ConnGuard`] when it accepts a client and
+//! holds it for as long as it serves the socket. The guard counts the
+//! connection and, on drop, uncounts it, whichever way the handler ends
+//! (a close, an error, a panic, the task being dropped). It also carries
+//! the server's stop signal, which a handler waits on beside its other
+//! work and answers with [`go_away`].
+
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::http::Extensions;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// Close code 1001, Going Away.
+pub const GOING_AWAY: u16 = 1001;
+/// The close reason clients can show or match on. Part of the contract
+/// with the apps.
+pub const SHUTTING_DOWN: &str = "server shutting down";
+
+/// How long [`go_away`] waits to send its close frame, and again to hear
+/// the client's answer, so a slow client never holds the server up.
+const GO_AWAY_WAIT: Duration = Duration::from_millis(750);
+
+/// Open websockets, and the signal that the server is stopping.
+#[derive(Debug)]
+pub struct Connections {
+    open: AtomicUsize,
+    remote: AtomicUsize,
+    stopping: watch::Sender<bool>,
+}
+
+impl Default for Connections {
+    fn default() -> Self {
+        Self {
+            open: AtomicUsize::new(0),
+            remote: AtomicUsize::new(0),
+            stopping: watch::channel(false).0,
+        }
+    }
+}
+
+impl Connections {
+    /// Counts a connection until the returned guard is dropped. `remote`
+    /// is [`is_remote`]'s answer for the request.
+    pub fn open(self: &Arc<Self>, remote: bool) -> ConnGuard {
+        self.open.fetch_add(1, Ordering::SeqCst);
+        if remote {
+            self.remote.fetch_add(1, Ordering::SeqCst);
+        }
+        ConnGuard {
+            conns: self.clone(),
+            remote,
+            stop: self.stopping.subscribe(),
+        }
+    }
+
+    /// Open websockets of any peer.
+    pub fn open_count(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
+    }
+
+    /// Open websockets whose peer is not loopback: see [`is_remote`].
+    pub fn remote_count(&self) -> usize {
+        self.remote.load(Ordering::SeqCst)
+    }
+
+    /// Tells every open websocket, and any that opens later, to close
+    /// with 1001 `server shutting down`.
+    pub fn begin_shutdown(&self) {
+        self.stopping.send_replace(true);
+    }
+}
+
+/// One counted websocket; see the module docs.
+#[derive(Debug)]
+pub struct ConnGuard {
+    conns: Arc<Connections>,
+    remote: bool,
+    stop: watch::Receiver<bool>,
+}
+
+impl ConnGuard {
+    /// Resolves when the server begins to stop. Cancel-safe.
+    pub async fn stopping(&mut self) {
+        // The sender lives as long as `conns`, which the guard holds.
+        let _ = self.stop.wait_for(|stopping| *stopping).await;
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.conns.open.fetch_sub(1, Ordering::SeqCst);
+        if self.remote {
+            self.conns.remote.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Closes `socket` as the server stops: a 1001 close frame with
+/// [`SHUTTING_DOWN`], then a short wait for the client's own close, so the
+/// frame isn't lost to a reset when the socket is dropped with data
+/// unread. Each wait is bounded.
+pub async fn go_away(socket: &mut WebSocket) {
+    let frame = Message::Close(Some(CloseFrame {
+        code: GOING_AWAY,
+        reason: SHUTTING_DOWN.into(),
+    }));
+    if !matches!(
+        tokio::time::timeout(GO_AWAY_WAIT, socket.send(frame)).await,
+        Ok(Ok(()))
+    ) {
+        return;
+    }
+    let _ = tokio::time::timeout(GO_AWAY_WAIT, async {
+        while let Some(Ok(msg)) = socket.recv().await {
+            if matches!(msg, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+/// The peer address a websocket route extracts: the connection info the
+/// server adds to each request, when it has any.
+pub type Peer = Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>;
+
+/// The address in a [`Peer`].
+pub fn peer_addr(peer: Peer) -> Option<SocketAddr> {
+    peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr)
+}
+
+/// Whether a request is from another machine: its peer address is not
+/// loopback (127.0.0.0/8, `::1`, or an IPv4-mapped loopback address), or
+/// it was let in by tailnet identity, which `tailscale serve` forwards from
+/// a loopback address. A peer that isn't known counts as remote, so the
+/// count errs towards warning someone.
+pub fn is_remote(peer: Option<SocketAddr>, tailnet_user: bool) -> bool {
+    tailnet_user || peer.is_none_or(|p| !is_loopback(p.ip()))
+}
+
+fn is_loopback(ip: IpAddr) -> bool {
+    ip.to_canonical().is_loopback()
+}
+
+/// [`is_remote`] for a request's extensions, as the websocket routes
+/// have them.
+pub fn request_is_remote(ext: &Extensions) -> bool {
+    let peer = ext
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|axum::extract::ConnectInfo(p)| *p);
+    is_remote(peer, ext.get::<crate::auth::TailnetUser>().is_some())
+}
+
+/// What `ganymede serve` prints to stderr when it is stopped.
+pub fn stopping_message(connections: usize, kernels: usize) -> String {
+    fn count(n: usize, one: &str, many: &str) -> Option<String> {
+        match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {many}")),
+        }
+    }
+    let parts: Vec<String> = [
+        count(connections, "client connection", "client connections"),
+        count(kernels, "kernel", "kernels"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if parts.is_empty() {
+        "Stopping.".to_string()
+    } else {
+        format!("Stopping: ending {}.", parts.join(" and "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(s: &str) -> Option<SocketAddr> {
+        Some(s.parse().unwrap())
+    }
+
+    #[test]
+    fn loopback_and_remote_peers() {
+        let cases: &[(Option<SocketAddr>, bool, bool)] = &[
+            (peer("127.0.0.1:1"), false, false),
+            (peer("127.9.9.9:1"), false, false),
+            (peer("[::1]:1"), false, false),
+            (peer("[::ffff:127.0.0.1]:1"), false, false),
+            (peer("10.0.0.5:1"), false, true),
+            (peer("192.168.1.2:1"), false, true),
+            (peer("100.64.0.9:1"), false, true),
+            (peer("[fd7a:115c:a1e0::1]:1"), false, true),
+            (peer("[::ffff:10.0.0.5]:1"), false, true),
+            (peer("[::]:1"), false, true),
+            (peer("0.0.0.0:1"), false, true),
+            // Unknown peer: remote.
+            (None, false, true),
+            // `tailscale serve` forwards from loopback with an identity.
+            (peer("127.0.0.1:1"), true, true),
+        ];
+        for (p, tailnet, want) in cases {
+            assert_eq!(is_remote(*p, *tailnet), *want, "{p:?} tailnet={tailnet}");
+        }
+    }
+
+    #[test]
+    fn a_guard_counts_until_dropped_on_every_path() {
+        let conns = Arc::new(Connections::default());
+        let a = conns.open(false);
+        let b = conns.open(true);
+        let c = conns.open(true);
+        assert_eq!((conns.open_count(), conns.remote_count()), (3, 2));
+        drop(a);
+        assert_eq!((conns.open_count(), conns.remote_count()), (2, 2));
+        drop(b);
+        assert_eq!((conns.open_count(), conns.remote_count()), (1, 1));
+        // A task that panics, and one that is aborted while waiting, both
+        // drop their guard.
+        let panicking = {
+            let g = conns.open(true);
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    tokio::spawn(async move {
+                        let _g = g;
+                        panic!("handler failed");
+                    })
+                    .await
+                    .unwrap_err()
+                })
+        };
+        assert!(panicking.is_panic());
+        assert_eq!((conns.open_count(), conns.remote_count()), (1, 1));
+        drop(c);
+        assert_eq!((conns.open_count(), conns.remote_count()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn an_aborted_task_uncounts_its_connection() {
+        let conns = Arc::new(Connections::default());
+        let g = conns.open(true);
+        let task = tokio::spawn(async move {
+            let _g = g;
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(conns.remote_count(), 1);
+        task.abort();
+        let _ = task.await;
+        assert_eq!((conns.open_count(), conns.remote_count()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn shutdown_reaches_open_and_later_guards() {
+        let conns = Arc::new(Connections::default());
+        let mut early = conns.open(false);
+        let waiting = tokio::time::timeout(Duration::from_millis(50), early.stopping()).await;
+        assert!(waiting.is_err(), "not stopping yet");
+        conns.begin_shutdown();
+        tokio::time::timeout(Duration::from_secs(5), early.stopping())
+            .await
+            .expect("open guard told");
+        let mut late = conns.open(false);
+        tokio::time::timeout(Duration::from_secs(5), late.stopping())
+            .await
+            .expect("a guard opened after shutdown began is told at once");
+    }
+
+    #[test]
+    fn stopping_message_text() {
+        assert_eq!(stopping_message(0, 0), "Stopping.");
+        assert_eq!(
+            stopping_message(3, 2),
+            "Stopping: ending 3 client connections and 2 kernels."
+        );
+        assert_eq!(
+            stopping_message(1, 1),
+            "Stopping: ending 1 client connection and 1 kernel."
+        );
+        assert_eq!(stopping_message(0, 2), "Stopping: ending 2 kernels.");
+        assert_eq!(
+            stopping_message(4, 0),
+            "Stopping: ending 4 client connections."
+        );
+    }
+}

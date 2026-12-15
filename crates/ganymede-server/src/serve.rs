@@ -890,6 +890,7 @@ impl LocalHost {
             registered: None,
             // `ganymede grant`'s host API asks no one anything.
             update: Default::default(),
+            conns: Default::default(),
         };
         let api = Arc::new(crate::host::HostApi::new(state.clone(), &cfg.host));
         let responder: Arc<dyn ganymede_host::Responder> = api.clone();
@@ -1384,6 +1385,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         .running_version
         .clone()
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let conns = Arc::new(crate::connections::Connections::default());
     let update = Arc::new(crate::update::Update::new(
         running,
         cfg.check_for_updates,
@@ -1434,6 +1436,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         mounts: mounts_registry.clone(),
         registered: Some(registered),
         update: update.clone(),
+        conns: conns.clone(),
     };
 
     // Kept here for as long as the server runs: the manager holds it
@@ -1599,7 +1602,18 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
     // with a twenty-second limit, so that wait is short.
     let update_task = update.start();
 
-    serve_until(listener, app, stop, DRAIN_TIMEOUT).await?;
+    serve_until(listener, app, stop, DRAIN_TIMEOUT, || {
+        // Before anything is stopped: the clients are told first, then the
+        // server drains, then the kernels go (below).
+        if !embedded {
+            eprintln!(
+                "{}",
+                crate::connections::stopping_message(conns.open_count(), kernels.list().len())
+            );
+        }
+        conns.begin_shutdown();
+    })
+    .await?;
     mounts_registry.unbind();
     if let Some(task) = update_task {
         task.abort();
@@ -1625,11 +1639,14 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// finish until `drain` passes or a second message arrives. axum's
 /// graceful shutdown alone waits for every connection without limit, so
 /// one unfinished request kept Ctrl-C from stopping the server (#125).
+/// `on_stop` runs once, at the first message and before the server stops
+/// taking connections: it tells the websocket clients (#1135).
 async fn serve_until(
     listener: tokio::net::TcpListener,
     app: axum::Router,
     mut stop: tokio::sync::mpsc::Receiver<()>,
     drain: Duration,
+    on_stop: impl FnOnce(),
 ) -> std::io::Result<()> {
     let stopping = Arc::new(tokio::sync::Notify::new());
     let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
@@ -1645,6 +1662,7 @@ async fn serve_until(
         Some(()) = stop.recv() => {}
     }
     tracing::info!("shutting down kernels");
+    on_stop();
     stopping.notify_one();
     tokio::select! {
         r = server => r,
@@ -2250,7 +2268,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        let server = tokio::spawn(serve_until(listener, app, rx, drain));
+        let server = tokio::spawn(serve_until(listener, app, rx, drain, || {}));
         let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         // Headers without the blank line that ends them.
         conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n")
@@ -2274,7 +2292,13 @@ mod tests {
             ),
         );
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        let server = tokio::spawn(serve_until(listener, app, rx, Duration::from_millis(100)));
+        let server = tokio::spawn(serve_until(
+            listener,
+            app,
+            rx,
+            Duration::from_millis(100),
+            || {},
+        ));
         let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             .await
@@ -2324,6 +2348,7 @@ mod tests {
             axum::Router::new(),
             rx,
             Duration::from_secs(3600),
+            || {},
         ));
         let _conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;

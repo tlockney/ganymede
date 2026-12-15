@@ -12,6 +12,7 @@ pub mod collab;
 pub mod combined;
 pub mod config;
 pub mod config_file;
+pub mod connections;
 pub mod execute;
 pub mod folder;
 pub mod host;
@@ -135,6 +136,8 @@ pub struct AppState {
     /// release, and what the last check found (#956). Off unless
     /// `check_for_updates` is set and the binary gave a way to check.
     pub update: Arc<update::Update>,
+    /// Open websockets, and the stop signal sent to them ([`connections`]).
+    pub conns: Arc<connections::Connections>,
 }
 
 /// The API router, login pages, and JupyterLab or generic static assets
