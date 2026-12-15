@@ -80,5 +80,22 @@ The app is a client of Ganymede's REST and websocket API, which matches
 `jupyter_server`. Changes the app needs from the server go to
 [tlockney/ganymede](https://github.com/tlockney/ganymede) as issues there.
 
+## Dependency overrides
+
+`package.json` has an `overrides` block. Two entries exist only to clear
+advisories that a dependency's own ranges don't allow:
+
+- `mermaid` is pinned to 12.4.1. `@jupyterlab/mermaid` asks for `^11`,
+  whose `katex ^0.16` has GHSA-238p-pmpm-9mq7; 12.4.1 uses katex 0.18.x.
+- `workbox-build` gets `glob` 15.0.5. `workbox-build` 7.4.1 asks for
+  `glob ^11`, which carries GHSA-c6wh-w8c3-cv3g and GHSA-3g3m-2fjr-6pw4
+  and pulls in a minimatch with GHSA-g3hv-75wg-m249 and
+  GHSA-c859-jr93-m5j4. `workbox-build` only calls `globSync` with `cwd`,
+  `follow` and `ignore`, which glob 15 still takes.
+
+Drop an entry once the dependency's own range covers the fix. After any
+change here, run `npm audit` and check that `npm run build` lists the
+same precache entries as before.
+
 Report security problems privately, as [SECURITY.md](SECURITY.md) says,
 not in a public issue.
