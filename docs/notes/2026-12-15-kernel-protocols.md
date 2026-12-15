@@ -13,5 +13,5 @@ The kernel and the viewer differ in small ways the page states as they are: the
 kernel's reply echoes the requested `offset` and the viewer ignores it, and the
 kernel clamps an offset past the end to an empty page. The two sort
 comparisons are separate copies (`compareEncoded` in cdp-kernel,
-`compareValues` in ganymede-ui) and treat a non-numeric value in a column of
-unknown type slightly differently; the page describes the common rule.
+`compareValues` in ganymede-ui). A side-by-side run found no differences, so
+they agree today and must be kept in step.

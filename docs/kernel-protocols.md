@@ -25,6 +25,10 @@ A run is a notebook executed top to bottom in a fresh kernel, from
 `notebooks.run`. [Notebooks as programs](programs.md) is the user's view.
 This is the kernel's.
 
+**Version:** unversioned. The MIME types and the variable carry no
+version; new fields are optional, and a breaking change would take a new
+name.
+
 ### Parameters
 
 The server sets the environment variable `GANYMEDE_PARAMS` when it
@@ -38,10 +42,12 @@ launches the kernel for a run.
   `-p NAME=VALUE` reads VALUE as JSON when it parses and as a string
   otherwise, so `-p n=7` gives the number 7 and `-p n=seven` the string
   `"seven"`. Over HTTP and the host API, `params` is a JSON object and
-  its values arrive as sent. The server refuses `params` that is not an
-  object (`400`).
+  its values arrive as sent. A `params` that is not an object is
+  refused: `400` over HTTP, error code `failed` from the host API's
+  `notebooks.run`, and an error exit from the command line.
 - **Limit:** 32,767 bytes of JSON. A larger set fails the run before a
-  kernel starts (`400`, "pass a path to a file instead").
+  kernel starts, with "pass a path to a file instead": `400` over HTTP,
+  `failed` from `notebooks.run`, an error exit from the command line.
 - **Record:** the executed notebook keeps the parameters in
   `metadata.ganymede.params`. The kernel doesn't write this.
 
@@ -101,6 +107,10 @@ the request adds `copy`, the path of the executed notebook under `runs/`.
 
 ## Table output
 
+**Version:** unversioned. The MIME types carry no version; new fields,
+including new keys under `ganymede`, are optional, and a breaking change
+would take a new name.
+
 A table is one output with three representations in one MIME bundle, so
 every reader has something to show:
 
@@ -133,7 +143,7 @@ the Frictionless Table Schema with Ganymede's own `ganymede` key:
 `type` is one of the Table Schema types a kernel writes: `string`,
 `integer`, `number`, `boolean`, `date`, `datetime`, `time`, `duration`,
 `array`, `object`. The apps right-align `integer` and `number` columns,
-sort them as numbers, and sort the other types as text (booleans as false, then true). A column name is
+sort them as numbers, and sort other columns as text unless both values are numbers (booleans as false, then true). A column name is
 unique: the second `id` in a join is `id_1`.
 
 Cell values follow Table Schema JSON, with these rules, which paging
@@ -250,10 +260,12 @@ kernel that serves paging should begin its message with those words.
   Ties keep the source's order. Nulls, and values that are not numbers in
   a numeric column, sort last in either direction; integers sent as
   strings compare exactly. cdp-kernel keeps the last two sort orders.
-- A busy kernel answers after its cell ends. The viewer starts a 30
-  second timer for the first reply only while the kernel is idle, and
-  after one reply waits as long as it takes. Paging doesn't need a
-  subshell.
+- A kernel without subshells, or a cell holding the thread, answers
+  after the cell ends. The viewer starts a 30 second timer for the first
+  reply only while the kernel is idle, and after one reply waits as long
+  as it takes. Paging doesn't need a subshell: the apps put the comm on
+  one when the kernel lists `kernel subshells`, and cdp-kernel answers
+  there while an awaiting cell runs.
 
 ### What the viewer does
 
@@ -263,6 +275,13 @@ and `ganymede.rows` is more than `data` holds. A comm that closes, a
 kernel restart, or no answer in time sends the table back to its embedded
 rows, and the next page or sort tries the kernel again where the cause
 was no kernel or no answer.
+
+After any error on an unsorted request, the viewer closes its comm and
+falls back to the embedded rows, with no retry (the retry above is only
+for no kernel or no answer). A closed comm on a sorted request does the
+same. Any other error on a sorted request drops the sort
+and shows the error's message, and the viewer goes on paging in the
+source's order.
 
 ## Host API
 
@@ -324,5 +343,6 @@ Which parts to do first:
    the app. They need subshells (JEP 91).
 
 [cdp-kernel](https://cdp-kernel.org) is the reference implementation of
-all five, and [Other kernels](kernels.md) lists what a kernel like
+the first four. The device client is `@tlockney/ganymede-device/remote`
+in ganymede-ui. [Other kernels](kernels.md) lists what a kernel like
 ipykernel gets without them.
