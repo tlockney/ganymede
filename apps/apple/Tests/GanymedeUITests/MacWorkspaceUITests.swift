@@ -79,7 +79,11 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
     func testToolbarLayoutStabilityInterruptKernelPopoverAndMemory() throws {
         try writeNotebook(
             relativePath: "slow.ipynb",
-            cells: [codeCell("await new Promise(r => setTimeout(r, 15000));\nconsole.log('done-wait');")]
+            // The cell outlasts every wait around the tap (300 s), so the test
+            // passes only if the interrupt stops it. The marker strings are
+            // split so the source doesn't contain them (#1360).
+            cells: [codeCell(
+                "console.log('mac-' + 'started');\nawait new Promise(r => setTimeout(r, 300000));\nconsole.log('mac-' + 'done');")]
         )
 
         launchApp(openPath: "slow.ipynb", windowSize: "1000x700")
@@ -116,6 +120,10 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         // Trigger the slow cell and confirm Interrupt enables with zero horizontal toolbar shift (#892, #357).
         runButton.click()
         waitForEnabled(interruptButton, timeout: 15)
+        // Interrupt enables on any busy status, which can come from a request
+        // ahead of the cell (a comm, say); an interrupt then is dropped. Wait
+        // for the cell's own output before the popover and the tap (#1360).
+        waitForTextInWebView("mac-started", timeout: 30)
         XCTAssertLessThan(abs(runButton.frame.minX - runXBefore), 1.5)
         XCTAssertLessThan(abs(shareMenu.frame.minX - shareXBefore), 1.5)
         XCTAssertLessThan(abs(moreMenu.frame.minX - moreXBefore), 1.5)
@@ -133,7 +141,9 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
 
         // Check memory row inside Running tab or popover (#241) and interrupt from popover.
         element("kernel-popover-interrupt").click()
-        waitForDisabled(interruptButton, timeout: 15)
+        // 30 s is far below the cell's 300 s: the button disables only if the
+        // interrupt landed (#1360).
+        waitForDisabled(interruptButton, timeout: 30)
 
         // Switch to Running navigator tab & inspect status bar (#241, #882).
         setSidebarVisible(true)
