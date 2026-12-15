@@ -77,6 +77,29 @@ enum WidgetCleanup {
         return (try? resolvedCopies.move(from: old, to: new)) ?? 0
     }
 
+    /// Notebook Widgets were turned off: forgets everything published, so a
+    /// widget placed earlier doesn't keep showing old content and turning the
+    /// switch back on starts clean. Background-refresh copies stay: they are
+    /// the person's setup, not published content, and nothing runs from them
+    /// while the switch is off (#494).
+    @discardableResult
+    static func switchedOff(store: WidgetStore? = nil) -> Int {
+        guard let resolvedStore = store ?? defaultStore() else { return 0 }
+        return PublishedWidgets(store: resolvedStore).removeAll()
+    }
+
+    /// The Notebook Widgets switch changed. Off clears everything published;
+    /// on leaves the store alone. Either way `reload` runs so placed widgets
+    /// pick up the new state at once (#494).
+    static func switchChanged(
+        enabled: Bool,
+        store: WidgetStore? = nil,
+        reload: () -> Void
+    ) {
+        if !enabled { switchedOff(store: store) }
+        reload()
+    }
+
     /// Removes only App Group background-refresh copies (used when
     /// `DeviceBridge` already removed `PublishedWidgets`).
     @discardableResult

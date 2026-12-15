@@ -1031,7 +1031,13 @@ struct WidgetSettings: View {
     var body: some View {
         Section {
             Toggle("Notebook Widgets", isOn: $enabled)
-                .onChange(of: enabled) { WidgetCenter.shared.reloadTimelines(ofKind: AppGroup.widgetKind) }
+                .onChange(of: enabled) {
+                    // Off forgets what was published (#494); the reload makes
+                    // placed widgets show the off state at once.
+                    WidgetCleanup.switchChanged(enabled: enabled) {
+                        WidgetCenter.shared.reloadTimelines(ofKind: AppGroup.widgetKind)
+                    }
+                }
             if enabled {
                 ForEach(notebooks) { notebook in
                     LabeledContent {
@@ -1048,7 +1054,7 @@ struct WidgetSettings: View {
                 Text(failure).foregroundStyle(.red)
             }
         } footer: {
-            Text("Experimental. A notebook's cells can publish what a Ganymede widget shows with device.widget.update; edit the widget to pick one. Tapping the widget opens the notebook. To let a widget rerun a notebook on a schedule, add a copy here and turn on Refresh in Background in Edit Widget (off by default). Background refresh runs the copy taken when you add the notebook (add it again to update it) and uses only permissions allowed with Always. The switch applies at once, to notebooks already open.")
+            Text("Experimental. A notebook's cells can publish what a Ganymede widget shows with device.widget.update; edit the widget to pick one. Tapping the widget opens the notebook. To let a widget rerun a notebook on a schedule, add a copy here and turn on Refresh in Background in Edit Widget (off by default). Background refresh runs the copy taken when you add the notebook (add it again to update it) and uses only permissions allowed with Always. The switch applies at once, to notebooks already open. Turning it off clears what notebooks published.")
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: ShareSheetSettings.notebookTypes) { result in
             let url: URL

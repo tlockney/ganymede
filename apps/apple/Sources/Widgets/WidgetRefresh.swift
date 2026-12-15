@@ -186,6 +186,12 @@ enum WidgetRefresher {
         // Re-read the switch after the async run in case the user turned
         // Notebook Widgets off while the refresh was executing.
         let stillEnabled = enabled ?? (defaults?.bool(forKey: AppGroup.widgetsKey) ?? false)
+        if ran, !stillEnabled, let defaults {
+            // The switch went off mid-run: whatever the run published after the
+            // switch-off cleared the store must not come back (#494).
+            let store = UserDefaultsWidgetStore(defaults: defaults, widgetKind: nil, reloadsTimelines: false)
+            PublishedWidgets(store: store).removeAll()
+        }
         let state = WidgetState.resolve(
             enabled: stillEnabled,
             published: WidgetState.published(in: defaults),

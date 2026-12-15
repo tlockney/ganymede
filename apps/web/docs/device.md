@@ -282,6 +282,17 @@ and interrupting the cell closes it with `cancelled`.
 
 <!-- device-table:end -->
 
+`device.has('widget.update')` stays true while Settings › Device ›
+Notebook Widgets is off, and `device.widget.update` then fails
+`unavailable`: catch that error rather than testing `has`.
+
+Turning the switch off also clears everything notebooks published.
+
+> [!NOTE]
+> **Unreleased.** Clearing on switch-off comes only from a build of `main`
+> (HEAD); the latest release keeps what was published. The rest of this
+> section is in the latest release.
+
 `writeImage` takes PNG, JPEG, GIF, HEIC or TIFF bytes (a `Uint8Array`,
 `ArrayBuffer` or `Blob`). Haptics are there only on an iPhone: iPads and
 Macs have no Taptic Engine, so [`device.has('haptics.impact')`](https://ganymede-server.com/docs/cell-api/device#device-has-method) is false

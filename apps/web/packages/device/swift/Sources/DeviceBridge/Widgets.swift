@@ -265,6 +265,17 @@ public final class PublishedWidgets {
         return removed
     }
 
+    /// Forgets everything published, for turning Notebook Widgets off (#494).
+    /// Returns how many entries were removed; reloads timelines when any was.
+    @discardableResult
+    public func removeAll() -> Int {
+        let removed = store.load().count
+        guard removed > 0 else { return 0 }
+        store.save([])
+        store.reload()
+        return removed
+    }
+
     /// Drops entries whose absolute notebook path no longer exists on disk.
     /// Non-absolute pseudo-paths (such as `shortcuts/foo.ipynb`) are kept.
     /// Returns how many entries were removed.

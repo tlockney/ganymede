@@ -186,6 +186,21 @@ final class RunTests: XCTestCase {
         XCTAssertEqual(Set(published.all.map(\.notebook)), ["/n/foobar/c.ipynb", "/n/keep.ipynb"])
     }
 
+    func testRemoveAllForgetsEverythingAndReloadsOnlyWhenSomethingWasThere() throws {
+        let published = PublishedWidgets(store: widgets)
+        XCTAssertEqual(published.removeAll(), 0)
+        XCTAssertEqual(widgets.reloads, 0)
+        for path in ["/n/a.ipynb", "/n/b.ipynb", "shortcuts/s.ipynb"] {
+            published.publish(try WidgetContent(["title": path]), notebook: path, kind: "k")
+        }
+        let reloadsBefore = widgets.reloads
+        XCTAssertEqual(published.removeAll(), 3)
+        XCTAssertTrue(published.all.isEmpty)
+        XCTAssertEqual(widgets.reloads, reloadsBefore + 1)
+        XCTAssertEqual(published.removeAll(), 0)
+        XCTAssertEqual(widgets.reloads, reloadsBefore + 1)
+    }
+
     func testMoveFollowsFolderRenameWithStrictSlashBoundary() throws {
         let published = PublishedWidgets(store: widgets)
         for path in ["/n/foo/a.ipynb", "/n/foo/sub/b.ipynb", "/n/foobar/c.ipynb", "/n/foo.ipynb"] {
