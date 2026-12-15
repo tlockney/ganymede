@@ -393,10 +393,6 @@ opens the link in the Mac app on that machine.
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 When the agent reached the server over the network (a non-loopback
 address, including `ganymede mcp --server <URL>` with a URL that isn't
 `localhost`), on any OS:
@@ -423,6 +419,10 @@ gets an `https` link from its `Host` the same way. Without those, a
 loopback peer gets no server link, and a caller whose `Host` is refused
 gets no line at all, never a path on disk. The server never guesses a
 name for itself. The link goes only to the caller that named the server.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
 
 > [!NOTE]
 > **Unreleased in ganymede-ui.** Available only from a build of
