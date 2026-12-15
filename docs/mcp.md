@@ -387,11 +387,14 @@ Open in the Ganymede app: ganymede://open?path=/Users/me/journal/2026-12-08-trip
 ```
 
 The path is absolute and percent-encoded (a space is `%20`). The person
-opens the link in the Mac app on that machine.
+opens the link in the Mac app on that machine. Over an SSH tunnel the
+server can't tell the caller isn't local, so the agent's side gets a
+`path=` link to a file on the server's machine: a known limit.
 
 > [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
+> **Unreleased.** In the latest release every macOS caller gets the
+> `path=` link; from a build of `main` (HEAD) only a caller on the
+> server's own machine does.
 
 When the agent reached the server over the network (a non-loopback
 address, including `ganymede mcp --server <URL>` with a URL that isn't
@@ -421,15 +424,15 @@ gets no line at all, never a path on disk. The server never guesses a
 name for itself. The link goes only to the caller that named the server.
 
 > [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
+> **Unreleased.** The `server=` link is available only from a build of
+> `main` (HEAD), not in the latest release.
 
 > [!NOTE]
 > **Unreleased in ganymede-ui.** Available only from a build of
 > ganymede-ui's `main`, not in its latest release: the app opening
 > `server=` links, in the window of the connected machine whose server
-> URL matches (ganymede-ui#1385). With no matching machine it is meant to
-> say which URL it needs and open nothing: a link never adds a machine.
+> URL matches (ganymede-ui#1385). With no matching machine it says
+> which URL it needs and opens nothing: a link never adds a machine.
 
 On other platforms with a loopback caller, no line is added, since no app
 there opens a `path=` link. The journal skill gives the person the link
