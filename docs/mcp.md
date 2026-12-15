@@ -375,18 +375,58 @@ the notebook sees them live.
 
 ### The app link
 
-On macOS, `notebook_open` puts one more line after its first line, when
-the server knows the notebook's path on disk:
+`notebook_open` puts one more line after its first line when it can name
+the notebook in a way the person's app can open. There are two forms.
+
+On macOS, when the agent runs on the server's own machine (a loopback
+caller) and the server knows the notebook's path on disk:
 
 ```text
 Open in the Ganymede app: ganymede://open?path=/Users/me/journal/2026-12-08-trips.ipynb
 ```
 
-The path is absolute and percent-encoded (a space is `%20`). The agent
-can give the link to the person, who opens it in the Mac app on the same
-machine to watch the notebook while the agent works (the journal skill
-does this once, after it creates or opens the journal). Other platforms
-add no line, since no app there opens the link.
+The path is absolute and percent-encoded (a space is `%20`). The person
+opens the link in the Mac app on that machine.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+When the agent reached the server over the network (a non-loopback
+address, including `ganymede mcp --server <URL>` with a URL that isn't
+`localhost`), on any OS:
+
+```text
+Open in the Ganymede app: ganymede://open?server=http%3A//mini.local%3A8888/&path=journal/2026-12-08-trips.ipynb
+```
+
+`server` is the address the caller used: its scheme (`https` only behind
+a proxy the server trusts with `trust_xheaders`), the `Host` it sent and
+the server's `base_url`. `path` is the notebook's path relative to the
+server root, as `/api/contents` takes it, not a path on disk. Both are
+percent-encoded. The server adds the link only for a `Host` that is a
+valid `host[:port]` naming no loopback address, and a caller behind a
+local reverse proxy (a loopback peer) gets the `path=` form or no line.
+It never guesses a name for itself. The link goes only to the caller
+that named the server.
+
+The app opens it in the window of the connected machine whose server URL
+matches (scheme, host, port and base path; default ports and a trailing
+slash don't matter). With no matching machine it says which URL it needs
+and opens nothing: a link never adds a machine.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+> [!NOTE]
+> **Unreleased in ganymede-ui.** Available only from a build of
+> ganymede-ui's `main`, not in its latest release: opening `server=`
+> links (ganymede-ui#1385).
+
+On other platforms with a loopback caller, no line is added, since no app
+there opens a `path=` link. The journal skill gives the person the link
+once, after it creates or opens the journal.
 
 How live the app's view is depends on which server it uses. When the app
 and the agent share a server (the background server, which serves MCP

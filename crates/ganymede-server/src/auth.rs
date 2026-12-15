@@ -231,7 +231,7 @@ fn header_value(s: String) -> HeaderValue {
 /// Whether the client reached the server over HTTPS. This server only
 /// speaks plain HTTP, so that means through a TLS-terminating proxy, which
 /// is believed only with `trust_xheaders` (tornado's `xheaders`).
-fn is_https(state: &AppState, headers: &HeaderMap) -> bool {
+pub(crate) fn is_https(state: &AppState, headers: &HeaderMap) -> bool {
     if !state.trust_xheaders {
         return false;
     }

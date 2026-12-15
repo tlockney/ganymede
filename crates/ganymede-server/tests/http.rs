@@ -7172,6 +7172,135 @@ async fn publishing_replaces_the_mcp_token() {
     assert!(!page.contains(AGENT));
 }
 
+/// `notebook_open`'s reply to a caller at `peer` (none: no connection
+/// info) that sent `Host: host`, over `/mcp` on a server serving MCP.
+async fn open_reply_for(peer: Option<&str>, host: &str, path: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = state(dir.path());
+    st.allow_remote_access = true;
+    st.mcp = Some(Arc::new(ganymede_server::mcp::McpState::new(
+        ganymede_server::mcp::McpOptions {
+            read_only: false,
+            no_execute: false,
+            images: false,
+            outputs_dir: Some(dir.path().join("spill")),
+            not_joined: None,
+        },
+    )));
+    let app = build_router(st);
+    let call = |session: Option<String>, body: Value| {
+        let app = app.clone();
+        async move {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, host)
+                .header(header::AUTHORIZATION, format!("token {TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-06-18");
+            if let Some(s) = &session {
+                req = req.header("mcp-session-id", s);
+            }
+            let mut req = req.body(Body::from(body.to_string())).unwrap();
+            if let Some(peer) = peer {
+                req.extensions_mut().insert(axum::extract::ConnectInfo(
+                    peer.parse::<std::net::SocketAddr>().unwrap(),
+                ));
+            }
+            let resp = app.oneshot(req).await.unwrap();
+            assert!(resp.status().is_success(), "{}", resp.status());
+            let sid = resp
+                .headers()
+                .get("mcp-session-id")
+                .map(|v| v.to_str().unwrap().to_string());
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&bytes).to_string();
+            let v = body
+                .lines()
+                .rev()
+                .filter_map(|l| l.strip_prefix("data: "))
+                .find_map(|d| serde_json::from_str::<Value>(d).ok())
+                .unwrap_or(Value::Null);
+            (sid, v)
+        }
+    };
+    let (sid, _) = call(
+        None,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "test-agent", "version": "1"}}}),
+    )
+    .await;
+    call(
+        sid.clone(),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+    let (_, v) = call(
+        sid,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "notebook_open", "arguments": {"path": path}}}),
+    )
+    .await;
+    mcp_text(&v)
+}
+
+fn open_link(reply: &str) -> Option<&str> {
+    reply
+        .lines()
+        .find_map(|l| l.strip_prefix("Open in the Ganymede app: "))
+}
+
+#[tokio::test]
+async fn notebook_open_links_a_remote_caller_to_the_server_it_reached() {
+    // A peer on another machine: the link names the server by the Host it
+    // used, and the notebook by its API path, on any OS.
+    for (peer, host, server) in [
+        (
+            "192.168.1.9:50000",
+            "mini.local:8888",
+            "http://mini.local:8888/",
+        ),
+        (
+            "[fd00::9]:50000",
+            "[fd00::2]:8888",
+            "http://[fd00::2]:8888/",
+        ),
+    ] {
+        let out = open_reply_for(Some(peer), host, "notes/j 1.ipynb").await;
+        let link = open_link(&out).unwrap_or_else(|| panic!("no link: {out}"));
+        let query = link.strip_prefix("ganymede://open?").expect(link);
+        let got: std::collections::HashMap<_, _> = form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        assert_eq!(got["server"], server, "{link}");
+        assert_eq!(got["path"], "notes/j 1.ipynb", "{link}");
+        assert_eq!(got.len(), 2, "{link}");
+    }
+}
+
+#[tokio::test]
+async fn notebook_open_gives_no_server_link_to_a_local_or_unclear_caller() {
+    // Loopback peers (v4, v6): no server link, whatever Host they sent
+    // (only a Mac's own `open?path=` link, which these tests don't see
+    // through a name).
+    for peer in ["127.0.0.1:50000", "[::1]:50000"] {
+        let out = open_reply_for(Some(peer), "mini.local:8888", "a.ipynb").await;
+        assert!(!out.contains("server="), "{peer}: {out}");
+    }
+    // A remote peer whose Host is loopback, or not a host:port at all.
+    for host in ["localhost:8888", "127.0.0.1:8888", "[::1]:8888"] {
+        let out = open_reply_for(Some("192.168.1.9:50000"), host, "a.ipynb").await;
+        assert!(!out.contains("server="), "{host}: {out}");
+    }
+    // No connection info: not known to be remote.
+    let out = open_reply_for(None, "mini.local:8888", "a.ipynb").await;
+    assert!(!out.contains("server="), "{out}");
+}
+
 #[tokio::test]
 async fn mcp_journals_into_a_notebook() {
     let dir = tempfile::tempdir().unwrap();
