@@ -152,3 +152,55 @@ describe('docs/device.md method table links', () => {
     expect(seenMethods).toEqual(Object.keys(SUPPORT));
   });
 });
+
+describe('every cell-api/device link in docs/device.md', () => {
+  // Inline link destinations into the reference, with an optional `<...>` wrapper and title.
+  const linkPattern =
+    /\]\(\s*<?(https:\/\/ganymede-server\.com\/docs\/cell-api\/device[^)\s>]*)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
+
+  it('points at a heading in packages/device/docs/reference.md, so a renamed method fails', () => {
+    const slugs = new Set(referenceAnchors(referenceDoc).values());
+    const hrefs = [...deviceDoc.matchAll(linkPattern)].map(m => m[1]);
+    // Any cell-api/device text the pattern did not capture is a link it can't check.
+    expect(
+      hrefs.length,
+      'a cell-api/device reference is not a plain [text](url) link (title, <...>, or bare URL)',
+    ).toBe(deviceDoc.split('cell-api/device').length - 1);
+    for (const href of hrefs) {
+      const [base, slug] = href.split('#');
+      expect(base, `${href}: not the reference page`).toBe(REFERENCE_URL);
+      if (slug === undefined) continue;
+      expect(slugs.has(slug), `${href}: #${slug} is not a heading in reference.md`).toBe(true);
+    }
+  });
+
+  it('links the first mention of each device.* method in every section of the prose', () => {
+    const from = deviceDoc.indexOf(START_MARKER);
+    const to = deviceDoc.indexOf(END_MARKER);
+    const prose = deviceDoc.slice(0, from) + '\n' + deviceDoc.slice(to + END_MARKER.length);
+    const unlinked = [];
+    let seen = new Set();
+    let fence = null;
+    for (const line of prose.split(/\r?\n/)) {
+      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fence) {
+        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
+        continue;
+      }
+      if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+        fence = marker[1];
+        continue;
+      }
+      if (/^#{1,6} /.test(line)) seen = new Set();
+      for (const span of line.matchAll(/`([^`]+)`/g)) {
+        const call = /^device\.([\w.]+)\(/.exec(span[1]);
+        if (!call || !(call[1] in SUPPORT) || seen.has(call[1])) continue;
+        seen.add(call[1]);
+        const linked =
+          line[span.index - 1] === '[' && line.startsWith('](', span.index + span[0].length);
+        if (!linked) unlinked.push(`device.${call[1]}: ${line.trim()}`);
+      }
+    }
+    expect(unlinked, 'first mention in a section is not linked to the reference').toEqual([]);
+  });
+});
