@@ -50,8 +50,8 @@ Edit.
    so they can watch it fill in as you work. Don't repeat it on later
    opens unless they ask. A `ganymede://open?path=` link opens the
    notebook in the Ganymede app on the Mac where the server runs, so it
-   only helps a person at that Mac. A `ganymede://open?server=` link
-   opens it in an app that has this server set up as a connected
+   only helps a person at that Mac. A `ganymede://open?server=...&notebook=...`
+   link opens it in an app that has this server set up as a connected
    machine, on any Mac, iPad or iPhone; say so when you give it. If the
    reply has no such line, don't make one up.
 3. Under the title, add a Markdown cell: the goal in a sentence or two,
