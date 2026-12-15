@@ -23,6 +23,11 @@ Environment:
   UITEST_GAN_CLI     Path to ganymede CLI for test servers
   IPAD_UDID          Specific iPad Simulator UDID (default: newest iPad Pro)
   IPHONE_UDID        Specific iPhone Simulator UDID (default: newest iPhone Pro)
+  UITEST_ONLY        Space- or comma-separated tests to run, as xcodebuild's
+                     -only-testing takes them without the target, e.g.
+                     "MacWorkspaceUITests MacFilesSidebarUITests/testX".
+                     Names that aren't in a platform's target are skipped
+                     there; if none are, that platform is skipped.
 EOF
 }
 
@@ -43,6 +48,20 @@ xc_common=(
   CODE_SIGN_STYLE=Manual
   DEVELOPMENT_TEAM=
 )
+
+# -only-testing arguments for one UI test target, from UITEST_ONLY. A Mac
+# target gets the names starting with "Mac" or "Screenshot", an iOS target
+# the ones starting with "IOS" or "Screenshot".
+only_args() {
+  local target=$1 prefix=$2 name
+  only=()
+  [ -n "${UITEST_ONLY:-}" ] || return 0
+  for name in ${UITEST_ONLY//,/ }; do
+    case "$name" in
+      "$prefix"*|Screenshot*) only+=("-only-testing:$target/$name") ;;
+    esac
+  done
+}
 
 pick_device() {
   local regex=$1
@@ -136,11 +155,17 @@ run_macos() {
   if cli=$(find_cli 2>/dev/null); then
     cli_env=("TEST_RUNNER_UITEST_GAN_CLI=$cli")
   fi
+  only_args GanymedeUITests Mac
+  if [ -n "${UITEST_ONLY:-}" ] && [ ${#only[@]} -eq 0 ]; then
+    echo "==> Skipping macOS: UITEST_ONLY names no Mac test"
+    return 0
+  fi
   echo "==> Running GanymedeUITests (macOS)"
   xcodebuild test "${xc_common[@]}" \
     -scheme GanymedeUITests \
     -destination platform=macOS \
     -resultBundlePath "$bundle" \
+    ${only[@]+"${only[@]}"} \
     "${cli_env[@]}"
 }
 
@@ -148,6 +173,11 @@ run_sim() {
   local label=$1 udid=$2
   local bundle="$result_dir/GanymedeUITests-${label}.xcresult"
   local was_booted=0 status=0
+  only_args GanymedeUITests-iOS IOS
+  if [ -n "${UITEST_ONLY:-}" ] && [ ${#only[@]} -eq 0 ]; then
+    echo "==> Skipping $label: UITEST_ONLY names no iOS test"
+    return 0
+  fi
   rm -rf "$bundle" || return $?
   if xcrun simctl list devices booted 2>/dev/null | grep -Fq "$udid"; then
     was_booted=1
@@ -170,6 +200,7 @@ run_sim() {
     -destination "platform=iOS Simulator,id=$udid" \
     -destination-timeout 180 \
     -resultBundlePath "$bundle" \
+    ${only[@]+"${only[@]}"} \
     ARCHS=arm64 || status=$?
   # Shut down simulators we booted so back-to-back iPad -> iPhone runs do not
   # exhaust CI memory or stall CoreSimulatorService enumeration (#920).

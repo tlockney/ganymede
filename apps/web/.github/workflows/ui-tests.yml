@@ -23,6 +23,11 @@ on:
         required: true
         default: true
         type: boolean
+      only_testing:
+        description: Test classes or Class/testMethod to run, space-separated (empty runs all)
+        required: false
+        default: ''
+        type: string
 
 env:
   CDP_KERNEL_VERSION: '0.18.0'
@@ -124,6 +129,7 @@ jobs:
           DERIVED_DATA: apple/build/DerivedData
           UITEST_RESULT_DIR: apple/build/uitest-results
           UITEST_GAN_CLI: ${{ github.workspace }}/apple/build/cli/ganymede
+          UITEST_ONLY: ${{ inputs.only_testing || '' }}
         run: apple/scripts/run-uitests.sh "${{ inputs.platform || 'all' }}"
 
       - name: Capture Fremont Bridge screenshots
