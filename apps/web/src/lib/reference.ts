@@ -336,7 +336,11 @@ function showInsertState(button: HTMLButtonElement, hint: HTMLElement, enabled: 
 const insertRequests = new Map<number, { button: HTMLButtonElement; win: Window }>();
 const MAX_INSERT_REQUESTS = 20;
 let nextInsertRequest = 1;
-let refusedTimer: number | undefined;
+/**
+ * Each Insert button's pending reset from "Couldn't insert" (#1375): one
+ * timer per button, so a refusal of another button can't cancel it.
+ */
+const refusedTimers = new WeakMap<HTMLButtonElement, number>();
 
 /** Numbers an Insert click on `button`, for a refusal to name. */
 function insertRequest(button: HTMLButtonElement, win: Window): number {
@@ -361,10 +365,15 @@ function insertRefused(request?: number): void {
   if (!clicked?.button.isConnected) return;
   const { button, win } = clicked;
   button.textContent = 'Couldn’t insert';
-  win.clearTimeout(refusedTimer);
-  refusedTimer = win.setTimeout(() => {
-    button.textContent = 'Insert into notebook';
-  }, COPY_RESET_MS);
+  // A second refusal of the same button restarts its wait.
+  win.clearTimeout(refusedTimers.get(button));
+  refusedTimers.set(
+    button,
+    win.setTimeout(() => {
+      refusedTimers.delete(button);
+      button.textContent = 'Insert into notebook';
+    }, COPY_RESET_MS),
+  );
 }
 
 function setInsertEnabled(enabled: boolean, reason?: string): void {

@@ -322,7 +322,9 @@ Terminals and text files cover the screen.
   open a TypeScript notebook), and in a second iPad window's reference sheet
   for now (#1211), where the line says Insert isn't available there yet. On
   the iPhone, Insert goes to the notebook the list last opened, when it is a
-  TypeScript notebook, and then shows that notebook. One Undo removes an
+  TypeScript notebook, and then shows that notebook; if that notebook can't
+  take the cell, the reference stays on screen and the button reads
+  "Couldn't insert", as on the iPad. One Undo removes an
   inserted example. On the iPhone, the first screen's
   Help section and Settings > Help > API Reference open the reference as a
   screen from the main list: Settings closes first, the list's row pushes

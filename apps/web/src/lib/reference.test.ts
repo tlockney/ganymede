@@ -1232,6 +1232,52 @@ describe('exampleActions (#1186)', () => {
     }
   });
 
+  it('resets each refused Insert on its own when two are refused (#1375)', () => {
+    vi.useFakeTimers();
+    try {
+      const host = example(
+        '<pre><code class="language-ts">one()\n</code></pre><pre><code class="language-ts">two()\n</code></pre>',
+      );
+      const post = vi.fn();
+      exampleActions(host, post);
+      window.__ganymedeReference!.setInsertEnabled(true);
+      const [first, second] = groups(host).map(g => button(g, 'Insert into notebook'));
+
+      first!.click();
+      second!.click();
+      const requestOf = (call: number): number =>
+        (post.mock.calls[call]![0] as { request: number }).request;
+
+      // Both are refused within one wait: the second refusal must not cancel
+      // the first button's reset.
+      window.__ganymedeReference!.insertRefused?.(requestOf(0));
+      vi.advanceTimersByTime(COPY_RESET_MS / 2);
+      window.__ganymedeReference!.insertRefused?.(requestOf(1));
+      expect(first!.textContent).toBe('Couldn’t insert');
+      expect(second!.textContent).toBe('Couldn’t insert');
+
+      vi.advanceTimersByTime(COPY_RESET_MS / 2);
+      expect(first!.textContent).toBe('Insert into notebook');
+      expect(second!.textContent).toBe('Couldn’t insert');
+
+      vi.advanceTimersByTime(COPY_RESET_MS / 2);
+      expect(second!.textContent).toBe('Insert into notebook');
+
+      // The same button refused again restarts its own wait.
+      first!.click();
+      first!.click();
+      window.__ganymedeReference!.insertRefused?.(requestOf(2));
+      vi.advanceTimersByTime(COPY_RESET_MS / 2);
+      window.__ganymedeReference!.insertRefused?.(requestOf(3));
+      vi.advanceTimersByTime(COPY_RESET_MS / 2);
+      expect(first!.textContent).toBe('Couldn’t insert');
+      vi.advanceTimersByTime(COPY_RESET_MS / 2);
+      expect(first!.textContent).toBe('Insert into notebook');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('without an app offers Copy alone, writing the code to the clipboard', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
