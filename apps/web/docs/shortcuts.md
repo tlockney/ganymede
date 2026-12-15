@@ -61,11 +61,17 @@ the apps open it from their Reference tab and Help menu.
 Show Sidebar and Hide Sidebar, and Show Inspector and Hide Inspector, open
 and close the sidebar and the inspector, labelled by whatever they would do
 next. In a browser they are the page's own panels, on `Ctrl+Alt+S` and
-`Ctrl+Alt+0` (`⌃⌥S` and `⌃⌥0` in Safari or a browser on a Mac, iPad or iPhone), and they work while you
-edit a cell too. In the Mac and iPad apps the sidebar and inspector are the
-apps' own, so the palette lists the app's View commands in their place:
-`⌃⌘S` and `⌥⌘0`, as the app's menus write them. The iPhone keeps the page's
-inspector, so its palette keeps Show Inspector and Hide Inspector.
+`Ctrl+Alt+0` (`⌃⌥S` and `⌃⌥0` in a browser on a Mac, iPad or iPhone), and
+they work while you edit a cell too. In the Mac and iPad apps the sidebar
+and inspector are the apps' own, so the palette lists the app's View
+commands in their place: `⌃⌘S` and `⌥⌘0`, as the app's menus write them.
+The iPhone keeps the page's inspector, so its palette keeps Show Inspector
+and Hide Inspector.
+
+> [!NOTE]
+> **Unreleased.** On an iPhone, `⌃⌥S` and `⌃⌥0` come only from a build of
+> `main` (HEAD). The latest release writes `Ctrl+Alt+S` and `Ctrl+Alt+0`
+> there.
 
 The Mac and iPad apps' View menus also have Enter Zen Mode and Exit Zen Mode
 (`⌃⌘Z`), which hide the sidebar, inspector, panel and toolbar and bring them
