@@ -337,6 +337,7 @@ fn state(
         mounts: Default::default(),
         registered: Some(registered.clone()),
         update: Default::default(),
+        conns: Default::default(),
     }
 }
 

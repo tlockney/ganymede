@@ -902,6 +902,7 @@ mod tests {
             mounts: registry.clone(),
             registered: None,
             update: Default::default(),
+            conns: Default::default(),
         };
 
         // Keep an unrelated sibling kernel on MountA running throughout.
