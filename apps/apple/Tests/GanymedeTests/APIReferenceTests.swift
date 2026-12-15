@@ -1153,7 +1153,7 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertFalse(coordinator.insertUnavailable)
         XCTAssertEqual(
             APIReferenceWebCoordinator.insertEnabledCall(enabled: false, unavailable: true),
-            "window.__ganymedeReference?.setInsertEnabled(false, \"Insert isn't available here yet\")"
+            "window.__ganymedeReference?.setInsertEnabled(false, \"Insert isn't available here\")"
         )
         XCTAssertEqual(
             APIReferenceWebCoordinator.insertEnabledCall(enabled: false, unavailable: false),
@@ -1256,7 +1256,7 @@ final class APIReferenceTests: XCTestCase {
     @MainActor
     func testInsertUnavailableReasonReachesTheBridgeThroughThePushAndTheStub() async throws {
         let reason = APIReferenceWebCoordinator.insertUnavailableReason
-        XCTAssertEqual(reason, "Insert isn't available here yet")
+        XCTAssertEqual(reason, "Insert isn't available here")
         let coordinator = APIReferenceWebCoordinator(root: root)
         coordinator.configure(insertEnabled: false, insertTarget: nil, onInserted: nil)
         XCTAssertTrue(coordinator.insertUnavailable)

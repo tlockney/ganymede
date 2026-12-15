@@ -319,8 +319,9 @@ Terminals and text files cover the screen.
   ten seconds), the reference stays in front and the button reads "Couldn't
   insert". Insert
   is disabled when there is no such tab (the line beside the button says to
-  open a TypeScript notebook), and in a second iPad window's reference sheet
-  for now (#1211), where the line says Insert isn't available there yet. On
+  open a TypeScript notebook), and in a second iPad window's reference sheet,
+  which opens only from the Terminal and Editor windows, where there is no
+  notebook to insert into and the line says Insert isn't available there. On
   the iPhone, Insert goes to the notebook the list last opened, when it is a
   TypeScript notebook, and then shows that notebook; if that notebook can't
   take the cell, the reference stays on screen and the button reads

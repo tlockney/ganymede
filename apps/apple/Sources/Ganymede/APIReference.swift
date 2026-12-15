@@ -375,7 +375,7 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         }
     }
     /// What the page shows while Insert is disabled for `insertUnavailable`.
-    static let insertUnavailableReason = "Insert isn't available here yet"
+    static let insertUnavailableReason = "Insert isn't available here"
     /// Copy: the code goes to the pasteboard as plain text, for every
     /// presentation of the reference (#1186). Tests replace it.
     var onCopy: (String) -> Void = { APIReferencePasteboard.write($0) }
