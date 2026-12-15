@@ -1,7 +1,7 @@
 //! `/api/kernels/{id}/channels`: one websocket per client, framed with the
 //! v1 subprotocol when the client offers it and legacy JSON otherwise.
 
-use crate::connections::{go_away, is_remote, ConnGuard, GOING_AWAY, SHUTTING_DOWN};
+use crate::connections::{go_away, is_remote, ConnGuard, GO_AWAY_WAIT};
 use crate::mounts::MountEvent;
 use crate::routes::{origin_allowed, HttpError};
 use crate::write_observer::WriteEvent;
@@ -43,6 +43,8 @@ pub async fn channels(
     let guard = state.conns.open(is_remote(
         crate::connections::peer_addr(peer),
         user.is_some(),
+        &headers,
+        state.trust_xheaders,
     ));
     if let Some(axum::Extension(crate::auth::TailnetUser(name))) = user {
         client.set_actor(Some(name));
@@ -61,7 +63,7 @@ async fn run(mut socket: WebSocket, mut client: ClientConnection, mut guard: Con
     loop {
         tokio::select! {
             () = guard.stopping() => {
-                go_away(&mut socket).await;
+                go_away(&mut socket, GO_AWAY_WAIT).await;
                 break;
             }
             incoming = socket.recv() => {
@@ -144,6 +146,8 @@ pub async fn events(
     let guard = state.conns.open(is_remote(
         crate::connections::peer_addr(peer),
         user.is_some(),
+        &headers,
+        state.trust_xheaders,
     ));
     ws.on_upgrade(move |socket| run_events(socket, writes, mounts, EVENT_SEND_WAIT, guard))
 }
@@ -167,11 +171,7 @@ async fn run_events<S, E>(
     loop {
         let frame = tokio::select! {
             () = guard.stopping() => {
-                let close = WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: GOING_AWAY,
-                    reason: SHUTTING_DOWN.into(),
-                }));
-                let _ = tokio::time::timeout(send_wait.min(GO_AWAY_SEND), socket.send(close)).await;
+                go_away(&mut socket, send_wait.min(GO_AWAY_WAIT)).await;
                 break;
             }
             incoming = socket.next() => match incoming {
@@ -213,9 +213,6 @@ async fn run_events<S, E>(
 /// How long the events socket waits for a client to take one frame before
 /// it drops the client (#978).
 const EVENT_SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The most the events socket waits to send its shutdown close.
-const GO_AWAY_SEND: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What the events socket sends next: the next write as a text frame in
 /// `jupyter_events`' envelope, or, when writes came faster than this
@@ -271,6 +268,8 @@ pub async fn terminal(
     let guard = state.conns.open(is_remote(
         crate::connections::peer_addr(peer),
         user.is_some(),
+        &headers,
+        state.trust_xheaders,
     ));
     ws.on_upgrade(move |socket| run_terminal(socket, client, guard))
 }
@@ -294,7 +293,7 @@ async fn run_terminal(
     loop {
         tokio::select! {
             () = guard.stopping() => {
-                go_away(&mut socket).await;
+                go_away(&mut socket, GO_AWAY_WAIT).await;
                 break;
             }
             incoming = socket.recv() => {
@@ -358,6 +357,8 @@ pub async fn language_server(
     let guard = state.conns.open(is_remote(
         crate::connections::peer_addr(peer),
         user.is_some(),
+        &headers,
+        state.trust_xheaders,
     ));
     ws.on_upgrade(move |socket| run_language_server(socket, client, guard))
 }
@@ -370,7 +371,7 @@ async fn run_language_server(
     loop {
         tokio::select! {
             () = guard.stopping() => {
-                go_away(&mut socket).await;
+                go_away(&mut socket, GO_AWAY_WAIT).await;
                 break;
             }
             incoming = socket.recv() => match incoming {

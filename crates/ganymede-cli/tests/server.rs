@@ -1221,6 +1221,58 @@ fn parallel_starts_through_serve() {
     }
 }
 
+/// A stop (SIGTERM, as Ctrl-C) prints one line to stderr saying how many
+/// client connections and kernels it ends, and tells each websocket client
+/// with close 1001 `server shutting down` (#1135).
+#[test]
+fn a_stop_says_what_it_ends_and_tells_the_clients() {
+    let Some(c) = CODE.iter().find(|c| have_kernel(c.kernel)) else {
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut s = start_ganymede();
+    let mut events = rt.block_on(async {
+        let cl = Client {
+            http: reqwest::Client::new(),
+            base: s.base.clone(),
+            transcript: vec![],
+        };
+        cl.wait_ready().await;
+        let (st, k) = cl
+            .call(
+                reqwest::Method::POST,
+                "api/kernels",
+                Some(json!({"name": c.kernel})),
+            )
+            .await;
+        assert_eq!(st, 201, "{k}");
+        let url = format!(
+            "{}api/events/subscribe?token={TOKEN}",
+            s.base.replacen("http://", "ws://", 1)
+        );
+        ws_connect("connecting the events socket", url).await
+    });
+    s.stop_child();
+    let close = rt.block_on(within(10, "the close frame", async {
+        loop {
+            match events.next().await {
+                Some(Ok(WsMessage::Close(Some(f)))) => {
+                    return Some((u16::from(f.code), f.reason.to_string()))
+                }
+                Some(Ok(_)) => {}
+                _ => return None,
+            }
+        }
+    }));
+    assert_eq!(close, Some((1001, "server shutting down".to_string())));
+    let log = std::fs::read_to_string(&s.log_path).unwrap();
+    assert!(
+        log.lines()
+            .any(|l| l == "Stopping: ending 1 client connection and 1 kernel."),
+        "{log}"
+    );
+}
+
 /// A restart whose new kernel never comes up, on a real kernel: the
 /// kernelspec wraps the installed one in a script that runs it once and
 /// fails every launch after that. Clients see `restarting`, then `dead`,

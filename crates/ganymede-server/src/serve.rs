@@ -1480,7 +1480,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
     }
 
     let embedded = startup.stop.is_some();
-    let stop = match startup.stop {
+    let mut stop = match startup.stop {
         Some(stop) => stop,
         None => stop_signals()?,
     };
@@ -1602,7 +1602,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
     // with a twenty-second limit, so that wait is short.
     let update_task = update.start();
 
-    serve_until(listener, app, stop, DRAIN_TIMEOUT, || {
+    serve_until(listener, app, &mut stop, DRAIN_TIMEOUT, || {
         // Before anything is stopped: the clients are told first, then the
         // server drains, then the kernels go (below).
         if !embedded {
@@ -1614,6 +1614,13 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         conns.begin_shutdown();
     })
     .await?;
+    // The handlers write their close frames on their own tasks, and the
+    // process may exit as soon as this returns: wait for them (a second
+    // stop signal cuts it short).
+    tokio::select! {
+        () = conns.wait_closed(crate::connections::CLOSE_WAIT) => {}
+        Some(()) = stop.recv() => {}
+    }
     mounts_registry.unbind();
     if let Some(task) = update_task {
         task.abort();
@@ -1644,7 +1651,7 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 async fn serve_until(
     listener: tokio::net::TcpListener,
     app: axum::Router,
-    mut stop: tokio::sync::mpsc::Receiver<()>,
+    stop: &mut tokio::sync::mpsc::Receiver<()>,
     drain: Duration,
     on_stop: impl FnOnce(),
 ) -> std::io::Result<()> {
@@ -2268,7 +2275,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        let server = tokio::spawn(serve_until(listener, app, rx, drain, || {}));
+        let server = tokio::spawn(async move {
+            let mut rx = rx;
+            serve_until(listener, app, &mut rx, drain, || {}).await
+        });
         let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         // Headers without the blank line that ends them.
         conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n")
@@ -2292,13 +2302,10 @@ mod tests {
             ),
         );
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        let server = tokio::spawn(serve_until(
-            listener,
-            app,
-            rx,
-            Duration::from_millis(100),
-            || {},
-        ));
+        let server = tokio::spawn(async move {
+            let mut rx = rx;
+            serve_until(listener, app, &mut rx, Duration::from_millis(100), || {}).await
+        });
         let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             .await
@@ -2343,13 +2350,17 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        let server = tokio::spawn(serve_until(
-            listener,
-            axum::Router::new(),
-            rx,
-            Duration::from_secs(3600),
-            || {},
-        ));
+        let server = tokio::spawn(async move {
+            let mut rx = rx;
+            serve_until(
+                listener,
+                axum::Router::new(),
+                &mut rx,
+                Duration::from_secs(3600),
+                || {},
+            )
+            .await
+        });
         let _conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         tx.send(()).await.unwrap();

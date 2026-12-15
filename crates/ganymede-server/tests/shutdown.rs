@@ -190,20 +190,158 @@ async fn a_clean_stop_closes_room_kernel_and_events_sockets_with_1001() {
         .unwrap();
 }
 
-/// A client that never reads (here, one that has stopped answering) can't
-/// hold the stop up.
+/// A client that never reads (the close frame sits unread in its socket)
+/// can't hold the stop up: it ends within the wait for sockets to close,
+/// on routes that run `go_away` (kernel channels, a room).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_client_does_not_hold_the_stop_up() {
     let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("a.ipynb"),
+        r#"{ "cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5 }"#,
+    )
+    .unwrap();
     let (addr, stop, server) = serve(root.path()).await;
-    let (_events, _) =
-        tokio_tungstenite::connect_async(ws_request(format!("ws://{addr}/api/events/subscribe")))
-            .await
-            .unwrap();
+    let (_, kernel) = call(
+        &addr,
+        "POST",
+        "/api/kernels",
+        Some(json!({"name": "local"})),
+    )
+    .await;
+    let (_, session) = call(
+        &addr,
+        "PUT",
+        "/api/collaboration/session/a.ipynb",
+        Some(json!({"format": "json", "type": "notebook"})),
+    )
+    .await;
+    // Connected, then never polled again: nothing reads, nothing answers.
+    let (_channels, _) = tokio_tungstenite::connect_async(ws_request(format!(
+        "ws://{addr}/api/kernels/{}/channels",
+        kernel["id"].as_str().unwrap()
+    )))
+    .await
+    .unwrap();
+    let (_room, _) = tokio_tungstenite::connect_async(ws_request(format!(
+        "ws://{addr}/api/collaboration/room/json:notebook:{}?sessionId={}",
+        session["fileId"].as_str().unwrap(),
+        session["sessionId"].as_str().unwrap()
+    )))
+    .await
+    .unwrap();
+    let (_, status) = call(&addr, "GET", "/api/status", None).await;
+    assert_eq!(status["connections"], 1, "{status}");
+
+    let started = std::time::Instant::now();
     stop.send(()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), server)
         .await
         .expect("the server stopped though a client never answered")
         .unwrap()
         .unwrap();
+    // A handler waits up to 750 ms for the client's close, and the stop
+    // waits for the handlers, at most two seconds in all.
+    assert!(
+        started.elapsed() >= Duration::from_millis(700),
+        "stopped after {:?}, before the handlers were done with their sockets",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "stopped after {:?}",
+        started.elapsed()
+    );
+}
+
+/// The process may exit the moment `run_with` returns, as `ganymede serve`
+/// and the app's FFI do: every socket has already been sent its close by
+/// then, though the handlers run on tasks the dropped runtime would end.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_socket_hears_goodbye_though_the_runtime_is_dropped_at_once() {
+    const SOCKETS: usize = 300;
+    let root = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        port: 0,
+        token: Some("t".into()),
+        root_dir: root.path().into(),
+        cookie_secret_file: Some(root.path().join("secret")),
+        notary_dir: Some(root.path().join("notary")),
+        ..Default::default()
+    };
+    let (url_tx, url_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(1);
+    // The server on a runtime of its own, dropped right after `run_with`
+    // returns, as `main` does.
+    let server = std::thread::spawn(move || {
+        // One worker, so the handlers queue behind the server's own task.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let app = Arc::new(App);
+        let result = rt.block_on(run_with(
+            cfg,
+            Startup {
+                on_listening: Some(Box::new(move |url: &str| {
+                    let _ = url_tx.send(url.to_string());
+                })),
+                stop: Some(stop_rx),
+                kernelspecs: Some(app.clone()),
+                provisioner: Some(app.clone()),
+                transports: Some(app),
+                room_locks: RoomLocks::Off,
+                ..Default::default()
+            },
+        ));
+        drop(rt);
+        result
+    });
+    let url = tokio::task::spawn_blocking(move || url_rx.recv().unwrap())
+        .await
+        .unwrap();
+    let addr = url.trim_start_matches("http://").split('/').next().unwrap();
+
+    // Clients that read as they would in a browser, each noting the close
+    // it was sent.
+    let mut readers = Vec::new();
+    for _ in 0..SOCKETS {
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_request(format!(
+            "ws://{addr}/api/events/subscribe"
+        )))
+        .await
+        .unwrap();
+        readers.push(tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match ws.next().await {
+                        Some(Ok(TMsg::Close(Some(f)))) => {
+                            return Some((u16::from(f.code), f.reason.to_string()))
+                        }
+                        Some(Ok(_)) => {}
+                        _ => return None,
+                    }
+                }
+            })
+            .await
+            .unwrap_or(None)
+        }));
+    }
+    let (_, status) = call(addr, "GET", "/api/status", None).await;
+    assert_eq!(status["remote_connections"], 0, "{status}");
+
+    stop_tx.send(()).await.unwrap();
+    tokio::task::spawn_blocking(move || server.join().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let want = Some((1001, "server shutting down".to_string()));
+    let mut heard = 0;
+    for r in readers {
+        if r.await.unwrap() == want {
+            heard += 1;
+        }
+    }
+    assert_eq!(heard, SOCKETS, "sockets that heard 1001 with the reason");
 }

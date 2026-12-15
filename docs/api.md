@@ -35,21 +35,34 @@ included.
 > the latest release.
 
 `GET /api/status` also returns `remote_connections`: the number of open
-websockets whose peer is not a loopback address (`127.0.0.0/8`, `::1`, or an
-IPv4-mapped loopback address). It counts connections, not people, and covers
-every websocket the server serves: kernel channels, document rooms, the events
-socket, terminals, language servers, and the sockets of a machine's
-`/machines/{id}/` mount. The app's own web view is loopback and isn't counted;
-a request let in by tailnet identity is, even when `tailscale serve` forwards it
-from loopback. A peer the server can't tell counts as remote. `connections`
-stays `jupyter_server`'s count of kernel-channel clients.
+websockets that come from another machine. It counts connections, not people,
+and covers every websocket the server serves: kernel channels, document rooms,
+the events socket, terminals, language servers, and the sockets of a machine's
+`/machines/{id}/` mount. A connection is remote when:
+
+- its peer address is not loopback (`127.0.0.0/8`, `::1`, or an IPv4-mapped
+  loopback address), or the server can't tell the peer;
+- it was let in by tailnet identity, which `tailscale serve` forwards from
+  loopback;
+- it comes from loopback but carries a `Tailscale-User-Login` header, whatever
+  `[tailscale] allow` says (only `tailscale serve` sets it, so the request was
+  proxied from the tailnet, even when the token let it in);
+- with `trust_xheaders`, the first hop of its `X-Forwarded-For` is not
+  loopback.
+
+The app's own web view is loopback and isn't counted. An SSH port forward
+connects from loopback with nothing to tell it apart, so it counts as local, as
+does any other proxy on this machine that adds none of those headers.
+`connections` stays `jupyter_server`'s count of kernel-channel clients.
 
 On a clean stop (Ctrl-C or SIGTERM to `ganymede serve`, or the embedding app
 stopping its server) the server first closes every open websocket with close
 code 1001 (Going Away) and the reason `server shutting down`, then drains open
-requests, then stops its kernels. A client that doesn't answer the close is
-dropped after a second or so, so a stop never waits on one. Clients that ignore
-the reason just see the socket close, as before.
+requests, then stops its kernels. A socket gets 0.75 s to take the close and
+0.75 s more for the client's own close, and the stop waits at most 2 s in all
+for the sockets to finish, so a client that doesn't answer can't hold it up; a
+second Ctrl-C cuts the wait short. Clients that ignore the reason just see the
+socket close, as before.
 
 Without the token, the API answers `403`. A browser opening a page with
 `?token=` is logged in with a cookie and redirected without the token:

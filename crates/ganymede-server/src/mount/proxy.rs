@@ -54,9 +54,11 @@ async fn forward(State(state): State<AppState>, req: Request) -> Response {
     // `base_url` ends in `/`.
     let prefix = format!("{}machines/{id}", state.base_url);
     if is_websocket(req.headers()) {
-        let guard = state
-            .conns
-            .open(crate::connections::request_is_remote(req.extensions()));
+        let guard = state.conns.open(crate::connections::request_is_remote(
+            req.extensions(),
+            req.headers(),
+            state.trust_xheaders,
+        ));
         return proxy_socket(machine, rest, query.as_deref(), req, guard).await;
     }
     let (parts, body) = req.into_parts();
@@ -204,19 +206,19 @@ async fn pump(socket: WebSocket, upstream: Upstream, mut guard: crate::connectio
     };
     // Best effort: either side may be gone already.
     if let Some(reason) = gone {
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+        let wait = crate::connections::GO_AWAY_WAIT;
+        let to_page = tokio::time::timeout(
+            wait,
             page_tx.send(Message::Close(Some(CloseFrame {
                 code: 1001,
                 reason: reason.into(),
             }))),
-        )
-        .await;
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+        );
+        let to_machine = tokio::time::timeout(
+            wait,
             machine_tx.send(Frame::Close(Some((1001, reason.into())))),
-        )
-        .await;
+        );
+        let _ = tokio::join!(to_page, to_machine);
     }
     machine_tx.close().await;
     let _ = page_tx.close().await;

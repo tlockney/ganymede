@@ -2062,7 +2062,12 @@ pub async fn room(
     user: Option<axum::Extension<crate::auth::TailnetUser>>,
     headers: HeaderMap,
 ) -> Response {
-    let remote = crate::connections::is_remote(crate::connections::peer_addr(peer), user.is_some());
+    let remote = crate::connections::is_remote(
+        crate::connections::peer_addr(peer),
+        user.is_some(),
+        &headers,
+        state.trust_xheaders,
+    );
     let user = user.map(|axum::Extension(u)| u.0);
     if !origin_allowed(&state, &headers) {
         return HttpError(403, "origin not allowed".into()).into_response();
@@ -2138,7 +2143,7 @@ async fn serve_socket(
     loop {
         tokio::select! {
             () = guard.stopping() => {
-                crate::connections::go_away(&mut socket).await;
+                crate::connections::go_away(&mut socket, crate::connections::GO_AWAY_WAIT).await;
                 break;
             }
             incoming = socket.recv() => {
