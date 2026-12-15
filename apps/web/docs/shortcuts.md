@@ -68,6 +68,16 @@ commands in their place: `⌃⌘S` and `⌥⌘0`, as the app's menus write them.
 The iPhone keeps the page's inspector, so its palette keeps Show Inspector
 and Hide Inspector.
 
+Show or Hide Variables and Show or Hide Agent toggle the inspector on that
+tab. With the API Reference over the notebook they close it and show the
+inspector on that tab, as `⌃⌥0` does, never hiding a pane you can't see;
+the palette rows then read Show Variables and Show Agent. The toolbar's ⋯
+(More) menu items, Show/Hide Variables and Show/Hide Agent, do the same.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 > [!NOTE]
 > **Unreleased.** On an iPhone, `⌃⌥S` and `⌃⌥0` come only from a build of
 > `main` (HEAD). The latest release writes `Ctrl+Alt+S` and `Ctrl+Alt+0`

@@ -77,6 +77,8 @@ export type PaletteContext = {
   sidebarOpen?: boolean;
   /** Whether the page's inspector is open (#1166), for the toggle's label. */
   inspectorOpen?: boolean;
+  /** The API Reference is over the notebook: the inspector toggles show, never hide (#1307). */
+  reference?: boolean;
   /** The app's own commands, from its `app-commands` message (#1166). */
   appCommands?: AppCommand[];
   /** Whether the app draws the chrome (#1166): its own sidebar and inspector. */
@@ -269,8 +271,15 @@ export function paletteEntries(context: PaletteContext): PaletteEntry[] {
       label: context.journal ? 'Open as Notebook' : 'View as Journal',
       disabled: !open,
     }),
-    fixed('toggle-variables', { disabled: !open }),
-    fixed('toggle-agent', { disabled: !open }),
+    // With the reference up a press shows the tab (#1307), so the row says so.
+    fixed('toggle-variables', {
+      disabled: !open,
+      ...(context.reference ? { label: 'Show Variables' } : {}),
+    }),
+    fixed('toggle-agent', {
+      disabled: !open,
+      ...(context.reference ? { label: 'Show Agent' } : {}),
+    }),
     fixed('agent-stop', {
       disabled: !context.agentAvailable || !context.agentRunning,
     }),
