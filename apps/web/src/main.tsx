@@ -1,3 +1,5 @@
+// First: Lumino reads the platform when a key binding is made (#1378).
+import './lib/apple-keys';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';

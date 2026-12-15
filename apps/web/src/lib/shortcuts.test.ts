@@ -264,6 +264,9 @@ describe('AltGr (#1166)', () => {
   });
 
   it('on a Mac, ⌘ with a reported AltGraph is not text (#1170)', async () => {
+    const { Platform } = await import('@lumino/domutils');
+    // Importing shortcuts on a Mac sets Lumino's flag; put it back.
+    const wasMac = Platform.IS_MAC;
     const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
     try {
       vi.resetModules();
@@ -275,6 +278,7 @@ describe('AltGr (#1166)', () => {
         true,
       );
     } finally {
+      Reflect.set(Platform, 'IS_MAC', wasMac);
       platform.mockRestore();
       vi.resetModules();
     }

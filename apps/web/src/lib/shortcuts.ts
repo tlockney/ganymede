@@ -1,3 +1,4 @@
+import { IS_APPLE } from './apple-keys';
 import { CommandRegistry } from '@lumino/commands';
 import { DisposableDelegate, DisposableSet, type IDisposable } from '@lumino/disposable';
 import { PALETTE_COMMANDS, paletteRowId } from './palette-commands';
@@ -464,10 +465,11 @@ export function subscribe(listener: () => void): () => void {
 }
 
 /**
- * Whether this is a Mac, as Lumino decides it. False where there is no
- * `navigator` (a worker, a test environment without one).
+ * Whether ⌘ is the page's Accel key: a Mac, iPad, iPhone or iPod, the same
+ * test as `apple-keys.ts` makes of Lumino's `Platform.IS_MAC`, which this
+ * agrees with (#1378).
  */
-export const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
+export const IS_MAC = IS_APPLE;
 
 /** Groups whose shortcuts can fire on the same keydown. */
 const overlap = (a: Row['group'], b: Row['group']) =>

@@ -2391,7 +2391,8 @@ button {
   font-family: var(--font-mono);
 }
 
-.keyboard-bar-key.primary {
+.keyboard-bar-key.primary,
+.keyboard-bar-key[aria-pressed='true'] {
   background: var(--accent-fill);
   color: var(--on-accent);
   font-weight: 600;
