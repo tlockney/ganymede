@@ -4,32 +4,15 @@
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
+import { serveDuckdb } from './duckdb-route';
 import { ROOT_DIR } from './env';
 import { openWithToken, removeFromServer, sidebarItem, toolbarMenu } from './helpers';
 
-const DIST = join(process.cwd(), 'node_modules/@duckdb/duckdb-wasm/dist');
-const JSDELIVR =
-  /^https:\/\/cdn\.jsdelivr\.net\/npm\/@duckdb\/duckdb-wasm@[\d.]+\/dist\/([\w.-]+)$/;
 const CSV = 'name,radius_km\nIo,1821.6\nEuropa,1560.8\nGanymede,2634.1\n';
 
 test.afterEach(async () => {
   await removeFromServer('console-moons.csv', 'console-moons.parquet', 'duckdb-console.ipynb');
 });
-
-/** DuckDB's wasm and worker come from the package, not jsDelivr. */
-async function serveDuckdb(page: Page) {
-  await page.context().route(JSDELIVR, route => {
-    const file = JSDELIVR.exec(route.request().url())![1];
-    return route.fulfill({
-      body: readFileSync(join(DIST, file)),
-      contentType: file.endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
-      headers: {
-        'access-control-allow-origin': '*',
-        'cross-origin-resource-policy': 'cross-origin',
-      },
-    });
-  });
-}
 
 async function openConsole(page: Page) {
   await openWithToken(page);
@@ -180,4 +163,45 @@ test('shows nested values, intervals and long timestamps as DuckDB writes them',
     '1 day',
     '2024-01-02 03:04:05.123456',
   ]);
+});
+
+// A console is renamed from its header: the header shows the new name, it is
+// the name the console is listed under in the palette, and it survives a
+// reload (the console's record is kept). An empty name keeps the old one.
+test('renames a console from its header, and the name persists after a reload', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await serveDuckdb(page);
+  await openConsole(page);
+  await enter(page, 'select 1 as one;');
+  await expect(page.locator('.duck-entry').first().locator('.gm-table')).toBeVisible();
+
+  const name = page.locator('.duck-console .duck-name');
+  const before = (await name.textContent())!;
+  await name.click();
+  const field = page.getByRole('textbox', { name: 'Console name' });
+  // An empty name keeps the old one; Escape leaves it as it was.
+  await field.fill('   ');
+  await page.keyboard.press('Enter');
+  await expect(name).toHaveText(before);
+  await name.click();
+  await field.fill('Discarded');
+  await page.keyboard.press('Escape');
+  await expect(name).toHaveText(before);
+
+  await name.click();
+  await field.fill('Moons scratch');
+  await page.keyboard.press('Enter');
+  await expect(name).toHaveText('Moons scratch');
+  await expect(page.getByRole('textbox', { name: 'Console name' })).toHaveCount(0);
+
+  // After a reload the console is listed under the new name, not the old one.
+  await page.reload();
+  await toolbarMenu(page, 'More', 'Command Palette…');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await palette.getByRole('combobox', { name: 'Command' }).fill('Moons scratch');
+  await expect(palette.getByRole('option', { name: /Moons scratch/ })).toBeVisible();
+  await palette.getByRole('combobox', { name: 'Command' }).fill(before);
+  await expect(palette.getByRole('option', { name: new RegExp(`^${before}\\b`) })).toHaveCount(0);
 });

@@ -44,6 +44,7 @@ export default async function globalSetup() {
       TOKEN,
       '--root-dir',
       ROOT_DIR,
+      '--mcp',
       '--default-kernel',
       KERNEL,
       '--static-dir',

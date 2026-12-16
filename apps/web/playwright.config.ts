@@ -21,6 +21,8 @@ const WEBKIT_DESKTOP_IGNORE = [
   // blocking sw.js drops non-persistent Cache Storage across page.goto('/') reloads;
   // offline DuckDB Cache Storage on WebKit is covered in webkit-data-views & webkit-duckdb-console.
   '**/offline-sql.spec.ts',
+  // Scripted-model agent panel tests; run and verified on Chromium only so far:
+  '**/agent-panel.spec.ts',
   // Generates README screenshots in the Chromium CI job:
   '**/screenshots.spec.ts',
   // Routed across the 4 responsive touch WebKit projects instead:
