@@ -8,7 +8,9 @@ import { ShortcutsSheet } from './components/ShortcutsSheet';
 import { startTheme } from './lib/app-theme';
 import { startCodeFont } from './lib/code-font';
 import { startCrashReports } from './lib/crash-reports';
+import { startHardwareKeys } from './lib/hardware-keys';
 import { untrackRequestStatuses } from './lib/kernel-status';
+import { isNativeApp } from './lib/native';
 import { startShortcutsPage } from './lib/shortcuts-page';
 
 import './styles/app.css';
@@ -24,6 +26,8 @@ startTheme();
 startCodeFont();
 // Only when the user turned reports on (#319); otherwise the SDK isn't loaded.
 void startCrashReports();
+// The iPad app hands the page the hardware keys WebKit doesn't (#1347).
+if (isNativeApp()) startHardwareKeys();
 
 // The Apple apps' Settings › Shortcuts (#332) shows only the shortcuts.
 const shortcutsOnly = new URLSearchParams(window.location.search).get('view') === 'shortcuts';

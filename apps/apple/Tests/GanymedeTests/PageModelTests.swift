@@ -131,6 +131,25 @@ final class PageModelTests: XCTestCase {
         XCTAssertEqual(sent.activity.last, off())
     }
 
+    #if os(iOS)
+    /// The iPad's keyboard goes with the selected tab: the page's web view
+    /// follows its tab's selection, also when it is made after the tab was
+    /// left (while the server starts, say) (#1217, #1347).
+    func testThePagesWebViewFollowsItsTabsSelection() {
+        let page = PageModel()
+        page.tabSelected = false
+        let web = PageWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        page.webView = web
+        XCTAssertFalse(web.isSelectedTab, "made after its tab was left, it starts unselected")
+        page.tabSelected = true
+        XCTAssertTrue(web.isSelectedTab)
+        page.tabSelected = false
+        XCTAssertFalse(web.isSelectedTab)
+        page.webView = nil
+        withExtendedLifetime(web) {}
+    }
+    #endif
+
     func testAPageStopsListeningWhenItIsGone() {
         let sent = Sent()
         weak var weakPage: PageModel?

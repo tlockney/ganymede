@@ -6,10 +6,19 @@ press `H` or `?` in command mode, choose Keyboard Shortcuts in the
 toolbar's ⋯ menu, or choose Help › Keyboard Shortcuts in the Mac or iPad app.
 On the iPad, `⌥⌘/` is that Help item's own key, so it works with a hardware
 keyboard from command mode and from a cell, and the same key closes the list.
-`H` and `?` don't work in command mode on the iPad yet
-([#1347](https://github.com/tlockney/ganymede-ui/issues/1347)): use `⌥⌘/` or
-Help › Keyboard Shortcuts there. The iPhone has no Help menu item, so its
-page keeps the key.
+`H` and `?` open it from command mode on the iPad too, as the other
+command-mode keys (`A`, `B`, `J`, `K`, `M` and the rest) work there with a
+hardware keyboard, also right after a notebook opens, before anything is
+tapped. An iPad keyboard has no `Esc` key: `⌘.` is `Esc` there, as in
+other iPad apps, so it leaves a cell's editor and closes the list. The
+iPhone has no Help menu item, so its page keeps the key.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. In the latest release the iPad's command-mode keys,
+> `H` and `?` among them, don't reach the notebook
+> ([#1347](https://github.com/tlockney/ganymede-ui/issues/1347)): use
+> `⌥⌘/` or Help › Keyboard Shortcuts there.
 
 That opens a read-only list of every shortcut with the keys you have now,
 grouped as the sheet is (Notebook, Command mode, Edit mode, App, and the

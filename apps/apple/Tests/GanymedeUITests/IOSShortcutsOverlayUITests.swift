@@ -1,10 +1,10 @@
 #if os(iOS)
 import XCTest
 
-/// The Keyboard Shortcuts overlay on the iPad (#1170, #1345): ⌥⌘/ opens and
-/// closes it through Help › Keyboard Shortcuts, a native menu key that wins
-/// before WebKit. The page gets no keydown in command mode without a text
-/// input session (#1248), so the page's own key can't be what this tests.
+/// The Keyboard Shortcuts overlay on the iPad (#1170, #1345, #1248): ⌥⌘/
+/// opens and closes it through Help › Keyboard Shortcuts, a native menu key
+/// that wins before WebKit, and Esc closes it. The page's own `?` and H are
+/// IOSKeyDeliveryUITests'.
 @MainActor
 final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
     func testIPadKeyboardShortcutsOverlayOpensAndClosesOnItsKey() throws {
@@ -28,6 +28,18 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
         waitFor(webText("Overlay prose"), timeout: 10).tap()
         XCTAssertTrue(typeShortcut("/", modifierFlags: [.command, .option], retries: 12) { overlay.exists })
 
+        // Esc closes it. An iPad keyboard has no Esc key; ⌘. is its Esc,
+        // which UIKit gives as `UIKeyInputEscape` and the app hands the page
+        // as Esc (#1347). A typed Esc never reaches the app on the simulator
+        // (seen in the key log on CI), so ⌘. stands in for it here.
+        app.typeKey(".", modifierFlags: [.command])
+        waitForDisappear(overlay, timeout: 10)
+
+        // And opens again with its key.
+        XCTAssertTrue(
+            typeShortcut("/", modifierFlags: [.command, .option], retries: 2) { overlay.exists },
+            "⌥⌘/ didn't open the overlay again after Esc closed it")
+
         // The same key closes it: the menu toggles, and the page doesn't act
         // on the press as well (which would close it and open it again).
         app.typeKey("/", modifierFlags: [.command, .option])
@@ -37,12 +49,6 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
         XCTAssertTrue(
             typeShortcut("/", modifierFlags: [.command, .option], retries: 2) { overlay.exists },
             "⌥⌘/ didn't open the overlay again after it closed")
-
-        // No Esc check: on the simulator a typed Esc doesn't reach the
-        // overlay's filter, as the web view has no text input session (an
-        // XCUITest and simulator limit, #1248), so it would fail for a reason
-        // that isn't the app's. Esc is a by-hand line on ganymede-ui#1206,
-        // with a hardware keyboard. The key closes the overlay again.
         app.typeKey("/", modifierFlags: [.command, .option])
         waitForDisappear(overlay, timeout: 10)
 

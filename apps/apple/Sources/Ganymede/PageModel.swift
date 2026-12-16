@@ -40,6 +40,11 @@ final class PageModel {
     @ObservationIgnored weak var webView: WKWebView? {
         didSet {
             if webView != nil { Self.attachedPages.add(self) }
+            #if os(iOS)
+            // Made after the tab's selection was set (while the server
+            // starts, say), it starts with the tab's (#1347).
+            (webView as? PageWebView)?.isSelectedTab = tabSelected
+            #endif
             watchWindowActivity()
             flush()
         }
@@ -53,6 +58,10 @@ final class PageModel {
     @ObservationIgnored var tabSelected = true {
         didSet {
             if tabSelected != oldValue { sendWindowActivity() }
+            #if os(iOS)
+            // The keyboard goes with the selected tab (#1217, #1347).
+            (webView as? PageWebView)?.isSelectedTab = tabSelected
+            #endif
         }
     }
 
@@ -191,7 +200,13 @@ final class PageModel {
         // After `forgetPage` until the new page's load commits: a page the
         // scene has dropped may still post.
         guard pageStart >= 0 else { return }
+        let wasOpen = self.state.notebookHasOpened
         if state != self.state { self.state = state }
+        #if os(iOS)
+        // A notebook opening on the iPad takes the keyboard when nothing has
+        // it, so its keys work without a tap first (#1217).
+        if state.notebookHasOpened, !wasOpen { (webView as? PageWebView)?.claimKeyboardSoon() }
+        #endif
         // Ready once it is connected: before that, `open` and
         // `new-notebook` have no backend to act on.
         if !ready, pageStart >= awaitedStart, state.backend != nil {

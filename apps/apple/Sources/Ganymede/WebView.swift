@@ -685,8 +685,17 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             loaded: loaded,
             place: place,
             settings: settings,
-            extraScripts: [CrashReports.shared.pageScript]
+            extraScripts: extraPageScripts
         )
+    }
+
+    private static var extraPageScripts: [WKUserScript] {
+        var scripts = [CrashReports.shared.pageScript]
+        #if DEBUG && os(iOS)
+        // UI tests' key log (#1217, #1347).
+        if let trace = KeyTrace.pageScript { scripts.append(trace) }
+        #endif
+        return scripts
     }
 
     /// `keepRunning`: the page runs at full speed while it isn't visible
@@ -696,7 +705,15 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         if keepRunning {
             config.preferences.inactiveSchedulingPolicy = .none
         }
+        #if os(iOS)
+        // Hands the page the hardware keys WebKit doesn't (#1347); the
+        // iPad's takes the keyboard when nothing has it (#1217).
+        let paged = PageWebView(frame: .zero, configuration: config)
+        paged.claimsKeyboard = !isPhone
+        let view: WKWebView = paged
+        #else
         let view = WKWebView(frame: .zero, configuration: config)
+        #endif
         view.navigationDelegate = self
         view.uiDelegate = self
         webView = view
@@ -735,6 +752,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             view.evaluateJavaScript(PyodideSettings.updateScript(), completionHandler: nil)
         }
         let handlers = view.configuration.userContentController
+        #if DEBUG && os(iOS)
+        if KeyTrace.enabled { handlers.add(KeyTrace.PageHandler(), name: "uitestKeyLog") }
+        #endif
         // The page's sidebar opens text files in the app's editor (#122).
         if names.contains("openFile") { handlers.add(OpenFileHandler(self), name: "openFile") }
         // What the page shows, for native toolbars and menus (#205).

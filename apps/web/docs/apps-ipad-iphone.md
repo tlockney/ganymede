@@ -357,9 +357,16 @@ Terminals and text files cover the screen.
 
   Help > Keyboard Shortcuts (⌥⌘/) in the iPad's menu bar opens the read-only
   list of every key (see [Keyboard shortcuts](shortcuts.md)), and the same
-  key closes it. It is a menu key because a hardware key reaches the page
-  only while a text field is active; the key you give Keyboard Shortcuts in
-  Settings > Shortcuts moves the menu's key.
+  key closes it. It is a menu key, so it works from a cell's editor too;
+  the key you give Keyboard Shortcuts in Settings > Shortcuts moves the
+  menu's key. In command mode `H` and `?` open the list as well, and the
+  notebook's other command-mode keys work with a hardware keyboard, also
+  right after a notebook opens, with nothing tapped.
+
+  > [!NOTE]
+  > **Unreleased.** Command-mode keys on the iPad are available only from a
+  > build of `main` (HEAD), not in the latest release, where a hardware key
+  > reaches the notebook only while a cell is being edited.
 
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app

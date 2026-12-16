@@ -14,6 +14,9 @@ struct GanymedeApp: App {
         CrashReports.shared.startIfChosen()
         // A tap on a journal notification opens the journal (#1391).
         JournalNotifier.shared.install()
+        #if DEBUG && os(iOS)
+        KeyTrace.install()
+        #endif
     }
 
     // Separate bodies, since a `#if` inside a scene builder that starts

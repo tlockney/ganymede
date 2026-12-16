@@ -757,6 +757,9 @@ targets:
       - path: Sources/Ganymede/DocumentWindow.swift
       - path: Sources/Ganymede/PageState.swift
       - path: Sources/Ganymede/PageModel.swift
+      # The page's iOS web view and the hardware keys it hands the page (#1347).
+      - path: Sources/Ganymede/PageWebView.swift
+      - path: Sources/Ganymede/HardwareKeys.swift
       # The app's own commands in the page's palette (#1166).
       - path: Sources/Ganymede/AppCommands.swift
       # The keys given to those commands, and how menus take them (#1169).
@@ -939,6 +942,9 @@ targets:
       - path: Sources/Ganymede/DocumentWindow.swift
       - path: Sources/Ganymede/PageState.swift
       - path: Sources/Ganymede/PageModel.swift
+      # The page's iOS web view and the hardware keys it hands the page (#1347).
+      - path: Sources/Ganymede/PageWebView.swift
+      - path: Sources/Ganymede/HardwareKeys.swift
       # The app's own commands in the page's palette (#1166).
       - path: Sources/Ganymede/AppCommands.swift
       # The keys given to those commands, and how menus take them (#1169).
