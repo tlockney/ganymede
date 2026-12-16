@@ -7,8 +7,9 @@ and y-websocket relies on that: it closes a socket that has heard nothing
 for 30 s (`messageReconnectTimeout`), and its own awareness renewal every
 15 s only counts once the server echoes it. So a lone client in a quiet
 notebook was dropped and reconnected every 30 s, read-only for a moment
-each time. ganymede-ui works around it with an awareness query
-(ganymede-ui#1374); other y-websocket clients didn't.
+each time. ganymede-ui PR 1448 (open, for ganymede-ui#1374) works
+around it in the app with an awareness query; other y-websocket clients
+would still be dropped.
 
 `Room::receive` now sends an awareness update to `Target::All`.
 
