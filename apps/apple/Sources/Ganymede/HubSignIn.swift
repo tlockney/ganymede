@@ -134,6 +134,24 @@ struct HubServer: Equatable {
         status >= 400 && isTokenPage(url)
     }
 
+    /// Whether `url` is Google's sign-in: `https` on `accounts.google.com` or
+    /// a subdomain of it, on the default port (none or 443). The host is
+    /// matched whole, case-insensitively and with one trailing dot allowed, so
+    /// `accounts.google.com.evil.test`, `notaccounts.google.com` and
+    /// `google.com` are not. Google refuses to sign anyone in inside a web
+    /// view (#1283). Plain http is not matched: the apps' App Transport
+    /// Security refuses it, and Google redirects to https, which is.
+    static func isGoogleSignIn(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "https", let rawHost = parts.host
+        else { return false }
+        var host = bareHost(rawHost)
+        if host.hasSuffix(".") { host.removeLast() }
+        let google = "accounts.google.com"
+        guard host == google || host.hasSuffix("." + google) else { return false }
+        return parts.port == nil || parts.port == 443
+    }
+
     /// Whether `url` is on the Hub's origin: the Hub's scheme, host and
     /// effective port (80 for http and 443 for https when none is written),
     /// whatever the path.
@@ -479,7 +497,16 @@ struct HubSignInState: Equatable {
         case signingIn
         case minting
         case failed(String)
+        /// The main frame went to Google's sign-in, which refuses web views
+        /// (#1283): the navigation was cancelled and the sheet sends the
+        /// person to the Hub's Token page in their browser instead. Final:
+        /// no mint runs after it, and Try Again isn't offered.
+        case googleRefused
     }
+
+    /// What the sheet tells the person in `googleRefused`.
+    static let googleRefusedMessage =
+        "Google doesn't allow signing in inside apps. Open the Hub's Token page in your browser, create a token, then use Paste a Token to paste it into the remote."
 
     /// The apps' App Transport Security allows plain http only to local
     /// addresses, so a web view can't load an http Hub elsewhere.
@@ -547,6 +574,21 @@ struct HubSignInState: Equatable {
         !sweepRunning
     }
 
+    /// The web view's main frame or a subframe is about to navigate to `url`:
+    /// true to let it, false to cancel it. Only a main-frame navigation to
+    /// Google's sign-in (`HubServer.isGoogleSignIn`) is refused: the
+    /// sheet then shows `googleRefused`, the mint in flight (if any) is
+    /// replaced, so a token it makes late is deleted on the Hub, not used,
+    /// and nothing mints afterwards (`pageFinished`). A subframe (an iframe
+    /// on a Hub page) to Google is allowed, and after close everything is.
+    mutating func navigationAllowed(to url: URL, isMainFrame: Bool) -> Bool {
+        guard isMainFrame, !closed, HubServer.isGoogleSignIn(url) else { return true }
+        supersededThrough = generation
+        minting = false
+        phase = .googleRefused
+        return false
+    }
+
     /// A page finished loading. True: start a mint now (for the generation
     /// in `generation`), which replaces the mints before it: a token one of
     /// them makes late is deleted, not used (the token page can load again
@@ -554,7 +596,7 @@ struct HubSignInState: Equatable {
     /// without a Try Again). False for any other page, while a mint is in
     /// flight, and after close; another page shows the sign-in.
     mutating func pageFinished(isTokenPage: Bool) -> Bool {
-        guard !closed, !responseFailure else { return false }
+        guard !closed, !responseFailure, phase != .googleRefused else { return false }
         guard isTokenPage else {
             if !minting { phase = .signingIn }
             return false
@@ -573,7 +615,7 @@ struct HubSignInState: Equatable {
     /// domain: App Transport Security refusing a plain http load gets its own
     /// text, since the system's says nothing a person can act on.
     mutating func loadFailed(cancelled: Bool, code: Int?, description: String) {
-        guard !cancelled, !closed, !minting else { return }
+        guard !cancelled, !closed, !minting, phase != .googleRefused else { return }
         if code == NSURLErrorAppTransportSecurityRequiresSecureConnection {
             phase = .failed(Self.insecureHubMessage)
         } else {
@@ -585,7 +627,7 @@ struct HubSignInState: Equatable {
     /// (the page still shows). Fails with where it happened, so a wrong URL
     /// is easy to see. Ignored after close and while minting.
     mutating func responseFailed(status: Int, path: String) {
-        guard !closed, !minting else { return }
+        guard !closed, !minting, phase != .googleRefused else { return }
         responseFailure = true
         phase = .failed(
             "The Hub answered \(status) for \(path). Is the URL the server's /user/<name>/ address?")

@@ -155,6 +155,27 @@ final class HubSignInController: NSObject, WKNavigationDelegate, WKUIDelegate {
         state.loadFailed(cancelled: cancelled, code: code, description: nsError.localizedDescription)
     }
 
+    /// Cancels a main-frame navigation to Google's sign-in, so the page never
+    /// loads (#1283): Google refuses web views, and the sheet says to use the
+    /// Token page in a browser (`HubSignInState.navigationAllowed`). Redirects
+    /// come through here too. Subframes are always allowed.
+    func webView(
+        _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+        if state.navigationAllowed(to: url, isMainFrame: isMainFrame) {
+            decisionHandler(.allow)
+        } else {
+            timeout?.cancel()
+            decisionHandler(.cancel)
+        }
+    }
+
     /// A main-frame answer from the Hub with an error status still shows (the
     /// Hub's own error page), and the sheet says what it answered and for
     /// where: a wrong URL is the usual cause. Always allowed.
@@ -290,6 +311,7 @@ private struct HubWebView: UIViewRepresentable {
 struct HubSignInView: View {
     let onToken: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var controller: HubSignInController
 
     init(server: HubServer, onToken: @escaping (String) -> Void) {
@@ -317,7 +339,11 @@ struct HubSignInView: View {
             }
             .padding()
             Divider()
-            HubWebView(webView: controller.webView)
+            if case .googleRefused = controller.phase {
+                googleRefused
+            } else {
+                HubWebView(webView: controller.webView)
+            }
             Divider()
             HStack {
                 status
@@ -342,6 +368,29 @@ struct HubSignInView: View {
         .onDisappear { controller.cancel() }
     }
 
+    /// Google refused: the Token page opens in the browser, and the token
+    /// goes in the remote's own token field behind this sheet (Paste a Token
+    /// closes the sheet; no second field here).
+    private var googleRefused: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Text(HubSignInState.googleRefusedMessage)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("hub-sign-in-google-refused")
+            Button("Open Token Page") { openURL(controller.server.tokenPageURL) }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("hub-sign-in-open-token-page")
+            Button("Paste a Token") {
+                controller.cancel()
+                dismiss()
+            }
+            .accessibilityIdentifier("hub-sign-in-paste-token")
+            Spacer()
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     @ViewBuilder private var status: some View {
         switch controller.phase {
         case .loading:
@@ -356,6 +405,9 @@ struct HubSignInView: View {
         case .failed(let message):
             Text(message).font(.caption).foregroundStyle(.red)
                 .accessibilityIdentifier("hub-sign-in-error")
+        case .googleRefused:
+            Text("Paste the token in the remote's token field.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

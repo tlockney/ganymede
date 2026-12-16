@@ -90,9 +90,23 @@ password:
   one server (before JupyterHub 3.0) is refused: the app deletes the token it
   made, or, if the Hub won't delete it, tells you which one to revoke. If the
   Hub answers its token page with an error (a wrong URL, usually), the sheet says what
-  it answered and for which path. A Hub that signs in through Google may
-  refuse the in-app page (#1283): paste an API token from the Hub's **Token**
-  page instead. On a Hub with `subdomain_host` set, which serves each
+  it answered and for which path. A Hub that signs in through Google can't
+  sign in inside the app, because Google refuses web views: paste an API
+  token from the Hub's **Token** page instead.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, which shows Google's refusal page.
+
+  When the sheet's page would go to Google's sign-in
+  (`accounts.google.com`), the sheet stops it before it loads and says:
+  "Google doesn't allow signing in inside apps. Open the Hub's Token page in
+  your browser, create a token, then use Paste a Token to paste it into the
+  remote." **Open Token Page** opens the Hub's Token page in your default
+  browser, and **Paste a Token** closes the sheet, back at the remote's token
+  field. No token is kept.
+
+  On a Hub with `subdomain_host` set, which serves each
   user's server on a host of its own, paste a token too: the Hub's sign-in
   and Token page can be on another host than the server URL, and the sheet
   then doesn't make a token. It may stay on "Sign in; Ganymede then asks
