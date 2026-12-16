@@ -6,6 +6,7 @@ import {
   ServerConnection,
   ServiceManager,
 } from '@jupyterlab/services';
+import { xsrfFetch } from './xsrf';
 import { relayAvailable, reportDeleted, reportMoved } from './kernel-relay';
 
 /**
@@ -167,6 +168,12 @@ export function settingsFor(config: BackendConfig & { kind: 'ganymede' }, origin
           WebSocket: confinedWebSocket(origin, config.machine),
         }
       : {}),
+    // The page's own server on its login cookie (the served build, the Apple
+    // apps' This Mac window): a write after `_xsrf` is gone refreshes it
+    // (#1418). Token connections never need XSRF, the token authenticates.
+    // Machine windows keep `confinedFetch` above: their credential is added
+    // by the app's server, and the page never sends a cookie of its own.
+    ...(!config.url && !config.token && !config.machine ? { fetch: xsrfFetch(base) } : {}),
   });
 }
 

@@ -39,6 +39,8 @@ import {
   machinePrefix,
   saveConfig,
   serverBase,
+  settingsFor,
+  SAME_ORIGIN,
   signedInHere,
   trustNotebook,
 } from './backends';
@@ -586,5 +588,44 @@ describe('saved config', () => {
     });
     expect(() => saveConfig({ kind: 'browser' })).not.toThrow();
     expect(loadConfig()).toBeUndefined();
+  });
+});
+
+describe('settingsFor: XSRF refresh (#1418)', () => {
+  /** Posts through `settings.fetch` with no `_xsrf` cookie and returns the URLs fetched. */
+  async function postUrls(make: () => ServerConnection.ISettings, url: string) {
+    const { fetch } = fakeServer();
+    const settings = make();
+    await settings.fetch(new Request(url, { method: 'POST', body: '{}' }));
+    return fetch.mock.calls.map(c => new Request(c[0]).url);
+  }
+  const origin = () => window.location.origin;
+
+  it('gives the page’s own server on its cookie the XSRF fetch', async () => {
+    const make = () => settingsFor(SAME_ORIGIN as never, origin());
+    const urls = await postUrls(make, `${origin()}/api/x`);
+    expect(urls[0]).toMatch(/\/\?_xsrf_refresh=\d+$/);
+  });
+
+  it('does not give it to a token connection', async () => {
+    const make = () => settingsFor({ kind: 'ganymede', url: '', token: 't' }, origin());
+    expect(await postUrls(make, `${origin()}/api/x`)).toEqual([`${origin()}/api/x`]);
+  });
+
+  it('does not give it to another server on a cookie', async () => {
+    const make = () =>
+      settingsFor({ kind: 'ganymede', url: 'https://k.example', token: '' }, origin());
+    expect(await postUrls(make, 'https://k.example/api/x')).toEqual(['https://k.example/api/x']);
+  });
+
+  it('keeps a machine’s confined fetch', async () => {
+    const make = () =>
+      settingsFor({ kind: 'ganymede', url: '', token: '', machine: 'm1' }, origin());
+    expect(await postUrls(make, `${origin()}/machines/m1/api/x`)).toEqual([
+      `${origin()}/machines/m1/api/x`,
+    ]);
+    await expect(
+      make().fetch(new Request(`${origin()}/api/x`, { method: 'POST' })),
+    ).rejects.toThrow(/outside the machine/);
   });
 });

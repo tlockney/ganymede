@@ -145,3 +145,34 @@ test('kernel.html is revalidated each time, while hashed assets are cacheable', 
   expect(hashed.headers()['cache-control'] ?? '').not.toMatch(/no-cache|no-store|max-age=0/);
   expect(hashed.headers()['etag'] ?? hashed.headers()['last-modified']).toBeTruthy();
 });
+
+// Ganymede sets `_xsrf` only on the HTML it serves, and the worker answers
+// navigations from the precache, so a cleared or expired cookie was never
+// set again: every write got a 403 (#1418). The app asks the server's page
+// for a fresh one when a write finds none.
+test('saves after the _xsrf cookie is gone, with the service worker in control (#1418)', async ({
+  page,
+}) => {
+  await watchServiceWorker(page);
+  await page.goto(`${GANYMEDE_URL}/?token=${TOKEN}`);
+  await waitForServiceWorker(page);
+  if (!(await page.evaluate(() => !!navigator.serviceWorker.controller))) {
+    await page.reload();
+  }
+  expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+
+  await page.context().clearCookies({ name: '_xsrf' });
+  expect(await page.evaluate(() => document.cookie)).not.toContain('_xsrf');
+
+  await openNotebook(page, COPY);
+  await page.locator('.jp-CodeCell').first().click();
+  await page.keyboard.press('Shift+Enter');
+  await expect(
+    outputs(page).filter({ hasText: 'Ganymede is the largest moon in the solar system' }),
+  ).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+s');
+
+  await expect
+    .poll(() => readFileSync(join(ROOT_DIR, COPY), 'utf8'))
+    .toContain('Ganymede is the largest moon in the solar system');
+});

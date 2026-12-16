@@ -231,6 +231,8 @@ const config: UserConfig = {
         // Offline reference.html links carry `?page=` and `?theme=`; ignore them
         // when matching precached entries (#423). Keep `?token=` unignored so the
         // server's login cookie exchange on `/?token=…` still hits the network.
+        // Likewise `_xsrf_refresh` must stay unignored: `xsrfFetch` (#1418) gets a
+        // fresh `_xsrf` cookie with `/?_xsrf_refresh=…`, which must not hit the precache.
         ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^page$/, /^theme$/],
         // The server API is never cached. The other pages (kernel.html,
         // reference.html, when a browser opens them under this worker): with a

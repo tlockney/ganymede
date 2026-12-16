@@ -107,7 +107,9 @@ describe('a machine page', () => {
   const outside = (seen: string[]) => seen.filter(p => !p.startsWith(P));
 
   it('builds confined settings only for a machine', () => {
-    const own = settingsFor({ kind: 'ganymede', url: '', token: '' }, ORIGIN);
+    // A token connection keeps the plain fetch; the page's own server on its
+    // cookie gets the XSRF fetch (#1418), not a confined one.
+    const own = settingsFor({ kind: 'ganymede', url: '', token: 't' }, ORIGIN);
     expect(own.fetch).toBe(globalThis.fetch);
     expect(
       settingsFor({ kind: 'ganymede', url: '', token: '', machine: ID }, ORIGIN).fetch,
