@@ -156,6 +156,21 @@ enum WorkspaceTabs {
         return result
     }
 
+    /// Selects the tab that shows `page` and returns its window, or nil when
+    /// no window's tab does (#1391).
+    @discardableResult
+    static func selectTab(owning page: PageModel) -> NSWindow? {
+        for (window, controller) in allControllers {
+            for session in controller.sessions {
+                if case .page(let tab) = session.payload, tab.page === page {
+                    controller.select(session.id)
+                    return window
+                }
+            }
+        }
+        return nil
+    }
+
     private static func refreshRegistryState() {
         let currentIDs = Set(allControllers.map { ObjectIdentifier($0.window) })
         guard currentIDs != registeredWindowIDs else { return }

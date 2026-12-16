@@ -198,6 +198,11 @@ private struct IPadPageTabContentView: View {
             }
         }
         .background(surfaceColor)
+        // A hidden tab's page is still in the window: it is told it isn't
+        // in view, so a journal notifies (#1391).
+        .onChange(of: isSelected, initial: true) { _, selected in
+            tab.page.tabSelected = selected
+        }
         .task { model.startIfNeeded() }
         .onAppear {
             model.refreshThisMac()

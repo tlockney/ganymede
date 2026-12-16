@@ -13,7 +13,16 @@ import {
   savePosition,
   sourceFingerprint,
 } from '../lib/journal';
+import { resetWindowActiveForTests } from '../lib/window-activity';
+import {
+  NOTIFY_ASKS_LABEL,
+  NOTIFY_FINISHED_LABEL,
+  notifyAsksEnabled,
+  notifyFinishedEnabled,
+  resetNotifySettingsForTests,
+} from '../lib/journal-notify-settings';
 import type { NotebookRoom } from '../lib/room';
+import { ALLOW_NOTIFICATIONS_LABEL } from './AllowNotifications';
 import { JournalView } from './JournalView';
 
 /** A rendermime whose renderers print their mime type and data as text. */
@@ -1397,5 +1406,138 @@ describe('clean-run badge (#702, ganymede#944)', () => {
       expect(screen.queryByText('Ran from a fresh kernel')).not.toBeInTheDocument();
       view.unmount();
     }
+  });
+});
+
+describe('JournalView notifications (#1391)', () => {
+  const post = vi.fn();
+  const key = { server: 'http://s', path: 'Trend.ipynb' };
+  const askCell = (id: string, source = 'Which file should I use?') => ({
+    id,
+    cell_type: 'markdown' as const,
+    source,
+    metadata: agent('note'),
+  });
+
+  beforeEach(() => {
+    post.mockClear();
+    (globalThis as { webkit?: unknown }).webkit = {
+      messageHandlers: { notify: { postMessage: post } },
+    };
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    resetNotifySettingsForTests();
+    resetWindowActiveForTests();
+  });
+  afterEach(() => {
+    delete (globalThis as { webkit?: unknown }).webkit;
+    vi.restoreAllMocks();
+    resetNotifySettingsForTests();
+  });
+
+  it('tells the app when the agent asks, and not about the history it opened with', async () => {
+    const nb = journal();
+    nb.addCell(askCell('old'));
+    show(nb, undefined, { positionKey: key });
+    expect(post).not.toHaveBeenCalled();
+    await act(async () => {
+      changedElsewhere(nb, other => other.addCell(askCell('new')));
+    });
+    await waitFor(() => expect(post).toHaveBeenCalledOnce());
+    expect(post).toHaveBeenCalledWith({
+      id: 'http://s#Trend.ipynb#new',
+      title: 'Agent asks in Trend',
+      body: 'Which file should I use?',
+      path: 'Trend.ipynb',
+    });
+  });
+
+  it('says nothing while the journal is in view', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const nb = journal();
+    show(nb, undefined, { positionKey: key });
+    await act(async () => {
+      changedElsewhere(nb, other => other.addCell(askCell('new')));
+    });
+    await new Promise(r => setTimeout(r, 50));
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('has the header’s "Notify when the agent asks" checkbox, on until turned off', async () => {
+    show(journal(), undefined, { positionKey: key });
+    const box = screen.getByRole('checkbox', { name: NOTIFY_ASKS_LABEL });
+    expect(box).toBeChecked();
+    await userEvent.click(box);
+    expect(box).not.toBeChecked();
+    expect(notifyAsksEnabled()).toBe(false);
+    await userEvent.click(box);
+    expect(notifyAsksEnabled()).toBe(true);
+  });
+
+  it('offers "Allow notifications" in a browser that has not been asked, and only there', async () => {
+    class Fake {
+      static permission: NotificationPermission = 'default';
+      static requestPermission = vi.fn(async () => {
+        Fake.permission = 'granted';
+        return Fake.permission;
+      });
+    }
+    const requestPermission = Fake.requestPermission;
+    vi.stubGlobal('Notification', Fake);
+    delete (globalThis as { webkit?: unknown }).webkit;
+    try {
+      show(journal(), undefined, { positionKey: key });
+      const button = screen.getByRole('button', { name: ALLOW_NOTIFICATIONS_LABEL });
+      await userEvent.click(button);
+      expect(requestPermission).toHaveBeenCalledOnce();
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: ALLOW_NOTIFICATIONS_LABEL })).toBeNull(),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('asks the browser for permission when the checkbox is turned on, not when it is turned off', async () => {
+    class Fake {
+      static permission: NotificationPermission = 'default';
+      static requestPermission = vi.fn(async () => {
+        Fake.permission = 'granted';
+        return Fake.permission;
+      });
+    }
+    vi.stubGlobal('Notification', Fake);
+    delete (globalThis as { webkit?: unknown }).webkit;
+    try {
+      show(journal(), undefined, { positionKey: key });
+      const box = screen.getByRole('checkbox', { name: NOTIFY_ASKS_LABEL });
+      await userEvent.click(box);
+      expect(Fake.requestPermission).not.toHaveBeenCalled();
+      await userEvent.click(box);
+      expect(Fake.requestPermission).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not offer "Allow notifications" in the apps, which ask the system', () => {
+    class Fake {
+      static permission: NotificationPermission = 'default';
+    }
+    vi.stubGlobal('Notification', Fake);
+    try {
+      show(journal(), undefined, { positionKey: key });
+      expect(screen.queryByRole('button', { name: ALLOW_NOTIFICATIONS_LABEL })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the per-journal "Notify when finished" switch off until it is turned on', async () => {
+    show(journal(), undefined, { positionKey: key });
+    const box = screen.getByRole('checkbox', { name: NOTIFY_FINISHED_LABEL });
+    expect(box).not.toBeChecked();
+    await userEvent.click(box);
+    expect(box).toBeChecked();
+    expect(notifyFinishedEnabled(key.server, key.path)).toBe(true);
   });
 });

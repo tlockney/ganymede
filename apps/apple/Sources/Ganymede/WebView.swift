@@ -542,6 +542,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             // handlers, it has.
             guard place.takesInPlace(new) else { return }
             place = new
+            page?.place = new
             pageRoot = root
             sharesName = name
             if let view = webView { downgrade(view) }
@@ -594,7 +595,10 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     var reloadURL: (() -> URL?)?
     #endif
     var page: PageModel? {
-        didSet { page?.webView = webView }
+        didSet {
+            page?.webView = webView
+            page?.place = place
+        }
     }
     #if os(macOS)
     var document: PageDocument? {
@@ -721,6 +725,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // The page's Settings, Keyboard Shortcuts and Connect open the
         // app's Settings at a tab (#332).
         if names.contains("settings") { handlers.add(SettingsHandler(self), name: "settings") }
+        // A journal's notifications: the agent asked, or finished (#1391).
+        if names.contains("notify") { handlers.add(NotifyHandler(self), name: "notify") }
         // Command Palette Show/Hide Variables and Show/Hide Agent route to the
         // native inspector on Mac and iPad (#123, #249, #276); iPhone has no
         // native inspector so it keeps the page's own inspector panel.
@@ -1223,6 +1229,24 @@ private final class OpenFileHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         coordinator?.received(openFile: message)
+    }
+}
+
+/// The `notify` handler (#1391). Only the page itself may send it: output
+/// frames see the same handlers. The notification is stamped with the
+/// window's place as it is when the message arrives, which a tap routes by.
+private final class NotifyHandler: NSObject, WKScriptMessageHandler {
+    weak var coordinator: WebViewCoordinator?
+
+    init(_ coordinator: WebViewCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let coordinator, coordinator.place.allows(.notify),
+              let notification = JournalNotification(body: message.body, place: coordinator.place)
+        else { return }
+        Task { @MainActor in JournalNotifier.shared.show(notification) }
     }
 }
 

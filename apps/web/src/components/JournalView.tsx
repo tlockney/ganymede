@@ -58,6 +58,16 @@ import { outputMetaText, outputTableExpandInfo } from '../lib/output-labels';
 import { countSourceLines, isLongSource } from '../lib/source-expand';
 import { tableWidgetFor } from '../lib/table-output';
 import { agentsAt, composerHint, useRooms } from '../lib/journals';
+import { AllowNotifications } from './AllowNotifications';
+import { requestBrowserPermission } from '../lib/journal-notify-deliver';
+import { useJournalNotifications } from '../lib/useJournalNotifications';
+import {
+  NOTIFY_ASKS_LABEL,
+  NOTIFY_FINISHED_LABEL,
+  notifyAsksEnabled,
+  setNotifyAsksEnabled,
+  subscribeNotifySettings,
+} from '../lib/journal-notify-settings';
 import type { NotebookRoom } from '../lib/room';
 import { READONLY_BANNER } from '../lib/room-readonly';
 import { useNarrow } from '../lib/useNarrow';
@@ -634,6 +644,15 @@ export function JournalView({
   const hint = composerHint(agents);
   const metadata = useMetadata(notebook);
   const header = journalHeader(metadata, cells, name);
+  const notify = useJournalNotifications({
+    cells,
+    agents,
+    answer: rooms,
+    key: positionKey,
+    title: header.title,
+  });
+  const [notifyAsks, setNotifyAsks] = useState(notifyAsksEnabled);
+  useEffect(() => subscribeNotifySettings(() => setNotifyAsks(notifyAsksEnabled())), []);
   const now = useNow(15_000);
   const badge = cleanRunBadge(cleanRunStatus(metadata, cells, { inRoom: !!room }), now);
   const [live, setLive] = useState(() => room?.live ?? true);
@@ -936,6 +955,30 @@ export function JournalView({
           Open as Notebook
         </button>
       </div>
+      {positionKey && (
+        <div className="journal-notify">
+          <label>
+            <input
+              type="checkbox"
+              checked={notify.finished}
+              onChange={e => notify.setFinished(e.target.checked)}
+            />{' '}
+            {NOTIFY_FINISHED_LABEL}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={notifyAsks}
+              onChange={e => {
+                setNotifyAsksEnabled(e.target.checked);
+                if (e.target.checked) void requestBrowserPermission();
+              }}
+            />{' '}
+            {NOTIFY_ASKS_LABEL}
+          </label>
+          <AllowNotifications />
+        </div>
+      )}
       {!live ? (
         <div className="journal-banner" role="status">
           Reconnecting… The journal is read-only until the connection returns.

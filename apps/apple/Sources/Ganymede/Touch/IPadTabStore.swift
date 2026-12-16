@@ -567,6 +567,19 @@ final class IPadTabStore {
         }
     }
 
+    /// Selects the tab, in whichever live scene, that shows `page`; false when
+    /// no tab does (a hibernated tab's page has no web view) (#1391).
+    @discardableResult
+    static func selectTab(owning page: PageModel) -> Bool {
+        for store in liveStores.allObjects {
+            if let session = store.sessions.first(where: { $0.pageTab?.page === page }) {
+                store.select(session.id)
+                return true
+            }
+        }
+        return false
+    }
+
     /// Whether an iOS `WKWebView` should register the `openTab` bridge handler:
     /// enabled on iPad with native chrome whenever `openFile` is allowed, and
     /// disabled on iPhone (#1082).

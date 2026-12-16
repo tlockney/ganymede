@@ -97,6 +97,9 @@ export type NativeHooks = {
  * on or off (#669). `toggle-live-markdown` does the same for the live
  * Markdown preview in Markdown cells (#672). `toggle-wrap-code` turns the
  * wrapping of long lines in cells on or off (#813).
+ * `window-active` takes `on` or `off`: whether the app's window for this page
+ * is in front and key, which `document.hasFocus()` can't say in a web view
+ * (journal notifications stay quiet for the journal in view, #1391).
  * `restart-run-all` restarts the kernel, then runs every cell (#812).
  * `insert-snippet` takes `{ code, language }` as JSON (the API reference's
  * example) and adds it as a code cell below the active cell (#1186).
@@ -181,6 +184,7 @@ export const PAGE_COMMANDS = {
   'show-reference': '',
   'find-in-notebook': 'arg',
   'watch-memory': 'arg',
+  'window-active': 'arg',
   'inspect-variables': 'arg',
   'toggle-variable': 'arg',
   'page-variable': 'arg',
@@ -1073,6 +1077,7 @@ const APP_HANDLERS = [
   'appCommand',
   'openFile',
   'openTab',
+  'notify',
   'agent',
   'agentKeys',
   'kernelRelay',
@@ -1120,6 +1125,37 @@ export function openTab(
   request: { path: string } | { console: 'duckdb'; folder: string; session?: string },
 ): void {
   handler('openTab')?.postMessage(request);
+}
+
+/** A local notification for the app to show (#1391). */
+export type NativeNotification = {
+  /** Which notification: the app replaces one it showed with the same id. */
+  id: string;
+  title: string;
+  body: string;
+  /** The notebook a tap opens, a path on the page's server (`ganymede://open?path=`). */
+  path: string;
+};
+
+/**
+ * Whether the app shows local notifications (#1391): the Mac, iPad and
+ * iPhone apps register a `notify` handler in every window, a connected
+ * machine's too (a tap opens the journal on that machine); a browser has
+ * none.
+ */
+export function canNotifyNatively(): boolean {
+  return !!handler('notify');
+}
+
+/**
+ * Asks the app to show a notification, which asks the person's permission
+ * the first time one is needed. False when there is no `notify` handler.
+ */
+export function postNotification(notification: NativeNotification): boolean {
+  const h = handler('notify');
+  if (!h) return false;
+  h.postMessage(notification);
+  return true;
 }
 
 /** Exposes `hooks` to the app until the returned function is called. */

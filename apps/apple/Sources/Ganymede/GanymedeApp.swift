@@ -12,6 +12,8 @@ struct GanymedeApp: App {
     init() {
         // First, so a crash while launching is reported too (#318).
         CrashReports.shared.startIfChosen()
+        // A tap on a journal notification opens the journal (#1391).
+        JournalNotifier.shared.install()
     }
 
     // Separate bodies, since a `#if` inside a scene builder that starts

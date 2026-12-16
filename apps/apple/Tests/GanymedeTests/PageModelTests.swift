@@ -1,4 +1,10 @@
+import WebKit
 import XCTest
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// When the page counts as ready for commands (#205, #640).
 @MainActor
@@ -15,6 +21,147 @@ final class PageModelTests: XCTestCase {
         XCTAssertFalse(page.ready, "no backend yet")
         page.update(connected)
         XCTAssertTrue(page.ready)
+    }
+
+    // MARK: Window activity (#1391)
+
+    private func off() -> String { PageCommand.script("window-active", arg: "off") }
+    private func on() -> String { PageCommand.script("window-active", arg: "on") }
+
+    /// A ready page whose scripts are collected, in a window the test says is
+    /// active or not (`active`); a test host has no key window to rely on.
+    private func readyPage(active: Bool = true) -> (page: PageModel, sent: Sent) {
+        let page = PageModel()
+        let sent = Sent()
+        page.scriptRunner = { sent.scripts.append($0) }
+        page.windowActivityProbe = { sent.windowActive }
+        sent.windowActive = active
+        page.webView = sent.web  // `webView` is weak; `sent` keeps it
+        page.update(connected)
+        return (page, sent)
+    }
+
+    private final class Sent {
+        var scripts: [String] = []
+        var windowActive = true
+        let web = WKWebView()
+        var activity: [String] { scripts.filter { $0.contains("window-active") } }
+    }
+
+    /// Posts `name` and waits for the page's observer, which runs on the main queue.
+    private func post(_ name: Notification.Name, until done: () -> Bool) {
+        NotificationCenter.default.post(name: name, object: nil)
+        let deadline = Date().addingTimeInterval(2)
+        while !done(), Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    }
+
+    #if os(macOS)
+    private let resign = NSWindow.didResignKeyNotification
+    private let becomeActive = NSWindow.didBecomeKeyNotification
+    #else
+    private let resign = UIScene.willDeactivateNotification
+    private let becomeActive = UIScene.didActivateNotification
+    #endif
+
+    /// The page can't tell its window's activity from `document.hasFocus()`,
+    /// which follows the first responder, so the app tells it when it connects.
+    func testAPageIsToldItsWindowsActivityWhenItConnects() {
+        XCTAssertEqual(readyPage(active: true).sent.activity, [on()])
+        XCTAssertEqual(readyPage(active: false).sent.activity, [off()])
+    }
+
+    func testAPageNotYetReadyHasTheCommandQueued() {
+        let page = PageModel()
+        page.scriptRunner = { _ in XCTFail("nothing is sent before the page connects") }
+        page.windowActivityProbe = { true }
+        page.sendWindowActivity()
+        XCTAssertEqual(page.pendingCount, 0, "not queued either: it is told when it connects")
+    }
+
+    func testAPageWithoutAWebViewIsToldNothing() {
+        let page = PageModel()
+        page.update(connected)
+        XCTAssertFalse(page.pendingCommands.contains { $0.contains("window-active") })
+    }
+
+    func testAWindowThatLosesItsActivityTellsThePageOff() {
+        let (page, sent) = readyPage(active: true)
+        sent.windowActive = false
+        post(resign) { sent.activity.count == 2 }
+        XCTAssertEqual(sent.activity, [on(), off()])
+        withExtendedLifetime(page) {}
+    }
+
+    #if os(iOS)
+    /// `willDeactivate` arrives while the scene still says it is active.
+    func testASceneThatIsLeavingTellsThePageOffWhileItStillReportsActive() {
+        let (page, sent) = readyPage(active: true)
+        post(resign) { sent.activity.count == 2 }
+        XCTAssertEqual(sent.activity, [on(), off()])
+        withExtendedLifetime(page) {}
+    }
+    #endif
+
+    func testAWindowThatBecomesActiveTellsThePageOn() {
+        let (page, sent) = readyPage(active: false)
+        sent.windowActive = true
+        post(becomeActive) { sent.activity.count == 2 }
+        XCTAssertEqual(sent.activity, [off(), on()])
+        withExtendedLifetime(page) {}
+    }
+
+    /// The tab hosts keep an unselected tab's web view in the window, hidden
+    /// by opacity only, so selecting another tab tells the page it is not in view.
+    func testSelectingAnotherTabTellsThePageOffAndSelectingItOnAgain() {
+        let (page, sent) = readyPage(active: true)
+        XCTAssertTrue(page.windowIsActive)
+        page.tabSelected = false
+        XCTAssertFalse(page.windowIsActive, "the window is active, the tab is not")
+        XCTAssertEqual(sent.activity, [on(), off()])
+        page.tabSelected = true
+        XCTAssertEqual(sent.activity, [on(), off(), on()])
+        page.tabSelected = true
+        XCTAssertEqual(sent.activity.count, 3, "no change, nothing sent")
+    }
+
+    func testAnInactiveWindowKeepsASelectedTabOff() {
+        let (page, sent) = readyPage(active: false)
+        page.tabSelected = false
+        page.tabSelected = true
+        XCTAssertEqual(sent.activity.last, off())
+    }
+
+    func testAPageStopsListeningWhenItIsGone() {
+        let sent = Sent()
+        weak var weakPage: PageModel?
+        do {
+            let web = WKWebView()
+            let page = PageModel()
+            weakPage = page
+            page.scriptRunner = { sent.scripts.append($0) }
+            page.webView = web
+            page.update(connected)
+            sent.scripts = []
+        }
+        XCTAssertNil(weakPage, "the observers don't keep the page alive")
+        NotificationCenter.default.post(name: resign, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(sent.scripts.isEmpty)
+    }
+
+    func testANewWebViewReplacesTheObserversAndNilRemovesThem() {
+        let (page, sent) = readyPage(active: true)
+        let web = WKWebView()
+        page.webView = web
+        sent.scripts = []
+        post(resign) { sent.activity.count == 1 }
+        XCTAssertEqual(sent.activity.count, 1, "one observer set, not two")
+        page.webView = nil
+        sent.scripts = []
+        NotificationCenter.default.post(name: resign, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(sent.activity.isEmpty, "no web view, no observers")
+        withExtendedLifetime(web) {}
     }
 
     /// The reference's Insert into a waking iPad tab waits for the tab's

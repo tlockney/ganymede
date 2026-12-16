@@ -32,6 +32,13 @@ import {
   pyodideSetting,
   savePyodideSettings,
 } from '../lib/pyodide-settings';
+import { requestBrowserPermission } from '../lib/journal-notify-deliver';
+import {
+  NOTIFY_ASKS_LABEL,
+  notifyAsksEnabled,
+  setNotifyAsksEnabled,
+} from '../lib/journal-notify-settings';
+import { AllowNotifications } from './AllowNotifications';
 import { CodeFontSection } from './CodeFontSection';
 import { OfflineSqlSection } from './OfflineSqlSection';
 import { ThemeSection } from './ThemeSection';
@@ -73,6 +80,8 @@ export function SettingsSheet({
   pyodide = pyodideSetting(),
 }: Props) {
   const [theme, setTheme] = useState(loadedTheme.setting);
+  const [notifyAsks, setNotifyAsks] = useState(notifyAsksEnabled);
+  const initialNotifyAsksRef = useRef(notifyAsks);
   const initialThemeRef = useRef(loadedTheme.setting);
   const themeTouchedRef = useRef(false);
   const themeSavedRef = useRef(false);
@@ -246,6 +255,8 @@ export function SettingsSheet({
         saveThemeSetting(theme);
       }
       if (loadedFont.owner === 'page') saveCodeFont(codeFont);
+      // Only a change is written, so Save doesn't undo what another window set meanwhile.
+      if (notifyAsks !== initialNotifyAsksRef.current) setNotifyAsksEnabled(notifyAsks);
       if (pyodide.owner === 'page') {
         savePyodideSettings({ allowPackageInstalls: allowPyodidePackages });
       }
@@ -451,6 +462,31 @@ export function SettingsSheet({
         {loadedFont.owner === 'page' && <CodeFontSection value={codeFont} onChange={setCodeFont} />}
 
         <OfflineSqlSection />
+
+        <section>
+          <h3>Journals</h3>
+          <div className="form-rows">
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={notifyAsks}
+                onChange={e => {
+                  setNotifyAsks(e.target.checked);
+                  // Turning it on is the one time a browser is asked for permission.
+                  if (e.target.checked) void requestBrowserPermission();
+                }}
+              />
+              <span>{NOTIFY_ASKS_LABEL}</span>
+            </label>
+            <p className="hint">
+              Shows a notification when the agent in a journal asks you something, unless you are
+              looking at that journal. Each journal has its own “Notify when finished” switch in its
+              header. A browser asks for permission when you turn this on, or when you click Allow
+              notifications.
+            </p>
+            <AllowNotifications />
+          </div>
+        </section>
 
         {pyodide.owner === 'page' && (
           <section>

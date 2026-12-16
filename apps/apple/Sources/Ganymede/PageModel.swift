@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 import WebKit
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// What a window's page shows, and the commands it runs: the native
 /// toolbar and menus read `state` and call `run` (#205).
@@ -25,14 +30,108 @@ final class PageModel {
     }
     #endif
 
+    /// The place of the window this page is in, kept by its web view's
+    /// coordinator: where a journal notification's tap finds the window
+    /// to open a machine's notebook in (#1391).
+    @ObservationIgnored var place: Place?
     private(set) var state = PageState()
     /// Built-in agent inspector snapshots posted to the dedicated `agent` handler (#123, #249).
     let agent = AgentInspectorModel()
     @ObservationIgnored weak var webView: WKWebView? {
         didSet {
             if webView != nil { Self.attachedPages.add(self) }
+            watchWindowActivity()
             flush()
         }
+    }
+
+    /// Whether this page's tab is the window's selected one. The tab hosts
+    /// keep an unselected tab's web view in the window and only hide it
+    /// (`.opacity(0)`), so its window being key says nothing about the
+    /// person seeing it: they set this as the selection changes (#1391). A
+    /// page that is in no tab host is always selected.
+    @ObservationIgnored var tabSelected = true {
+        didSet {
+            if tabSelected != oldValue { sendWindowActivity() }
+        }
+    }
+
+    /// Whether the page is the one the person is looking at: its tab is the
+    /// selected one, and its scene is in front on iOS, or the app is active
+    /// and the window key on the Mac. A web view's `document.hasFocus()`
+    /// follows its first responder instead, so the page is told this one
+    /// (`window-active`, #1391).
+    var windowIsActive: Bool {
+        guard tabSelected else { return false }
+        if let windowActivityProbe { return windowActivityProbe() }
+        guard let window = webView?.window else { return false }
+        #if os(macOS)
+        return NSApp.isActive && window.isKeyWindow
+        #else
+        return window.windowScene?.activationState == .foregroundActive
+        #endif
+    }
+
+    /// Replaces the window's own activity (not the tab's) in `windowIsActive`;
+    /// tests set it, as a test host has no key window to rely on.
+    @ObservationIgnored var windowActivityProbe: (@MainActor () -> Bool)?
+    /// Runs a command script on the page; nil uses the web view. Tests
+    /// replace it to see what is sent.
+    @ObservationIgnored var scriptRunner: (@MainActor (String) -> Void)?
+
+    /// The observers that tell the page when its window's activity changes.
+    @ObservationIgnored private var activityObservers: [NSObjectProtocol] = []
+
+    /// Tells the page, once it is ready, whether it is in view; a page that
+    /// has not heard falls back to its own focus.
+    ///
+    /// `leaving`: the scene is going out of front, but still reports itself
+    /// active while `willDeactivate` is delivered, so the page is told off.
+    func sendWindowActivity(leaving: Bool = false) {
+        guard ready, webView != nil || scriptRunner != nil else { return }
+        run("window-active", arg: !leaving && windowIsActive ? "on" : "off")
+    }
+
+    private func stopWatchingWindowActivity() {
+        for token in activityObservers { NotificationCenter.default.removeObserver(token) }
+        activityObservers = []
+    }
+
+    private func watchWindowActivity() {
+        stopWatchingWindowActivity()
+        guard webView != nil else { return }
+        #if os(macOS)
+        let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+            NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+        ]
+        activityObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.sendWindowActivity() }
+            }
+        }
+        #else
+        // Another scene going away says nothing about this page's.
+        let leaving: [Notification.Name] = [UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification]
+        let arriving: [Notification.Name] = [UIScene.didActivateNotification]
+        activityObservers = (leaving + arriving).map { name in
+            let goes = leaving.contains(name)
+            return NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if let scene = note.object as? UIScene, scene !== self.webView?.window?.windowScene { return }
+                    self.sendWindowActivity(leaving: goes)
+                }
+            }
+        }
+        #endif
+    }
+
+    // `webView` is weak, so it going away doesn't reach its `didSet`: the
+    // observers are removed here, and a page that gets another web view
+    // replaces them in `watchWindowActivity`.
+    deinit {
+        for token in activityObservers { NotificationCenter.default.removeObserver(token) }
     }
 
     var notebookDisplayName: String {
@@ -97,6 +196,11 @@ final class PageModel {
         // `new-notebook` have no backend to act on.
         if !ready, pageStart >= awaitedStart, state.backend != nil {
             ready = true
+            // A page that was loaded after its window became active, or
+            // inactive, learns which (#1391).
+            if webView != nil || scriptRunner != nil {
+                pending.append(PageCommand.script("window-active", arg: windowIsActive ? "on" : "off"))
+            }
             // A page loaded again starts without being asked.
             if let arg = memoryWatch.onReload, !pending.contains(PageCommand.script("watch-memory", arg: arg)) {
                 pending.append(PageCommand.script("watch-memory", arg: arg))
@@ -338,11 +442,11 @@ final class PageModel {
     }
 
     private func flush() {
-        guard ready, let webView, !pending.isEmpty else { return }
+        guard ready, webView != nil || scriptRunner != nil, !pending.isEmpty else { return }
         let scripts = pending
         pending = []
         for script in scripts {
-            webView.evaluateJavaScript(script, completionHandler: nil)
+            if let scriptRunner { scriptRunner(script) } else { webView?.evaluateJavaScript(script, completionHandler: nil) }
         }
     }
 }

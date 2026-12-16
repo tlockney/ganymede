@@ -26,6 +26,12 @@ import {
 } from './lib/journal';
 import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
 import { loadRecents, recentsKey } from './lib/recents';
+import { resetWindowActiveForTests, windowActive } from './lib/window-activity';
+import {
+  notifyFinishedEnabled,
+  resetNotifySettingsForTests,
+  setNotifyFinishedEnabled,
+} from './lib/journal-notify-settings';
 import { problemWith, registerAppCommands, resetKeys, setKeys } from './lib/shortcuts';
 import {
   createMemoryLocalRecoveryStore,
@@ -2948,6 +2954,7 @@ describe('App', () => {
     const originalStorageKey = createdOptions.storageKey;
     expect(originalStorageKey).toContain('Users/me/project/Io.ipynb');
 
+    setNotifyFinishedEnabled(recentsKey(backendConfig), 'Users/me/project/Io.ipynb', true);
     // Rename the enclosing folder via native `file-moved`, which flows through `followFolder`.
     expect(
       await run('file-moved', JSON.stringify({ from: 'Users/me/project', to: 'Users/me/renamed' })),
@@ -2958,6 +2965,15 @@ describe('App', () => {
     await waitFor(() =>
       expect(createdOptions.target.notebookPath()).toBe('Users/me/renamed/Io.ipynb'),
     );
+
+    // "Notify when finished" moved with the folder (#1391).
+    expect(notifyFinishedEnabled(recentsKey(backendConfig), 'Users/me/renamed/Io.ipynb')).toBe(
+      true,
+    );
+    expect(notifyFinishedEnabled(recentsKey(backendConfig), 'Users/me/project/Io.ipynb')).toBe(
+      false,
+    );
+    resetNotifySettingsForTests();
 
     // `moveAgentStorageKeys` kept the session attached to its original durable key without recreating it.
     expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
@@ -3259,6 +3275,13 @@ describe('App', () => {
     );
     expect(asked[0]).toMatch(/kernel_usage\/get_usage\/k1/);
     expect(await run('watch-memory', 'off')).toBe(true);
+    // The app says whether its window is the active one (#1391).
+    expect(await run('window-active', 'maybe')).toBe(false);
+    expect(await run('window-active', 'on')).toBe(true);
+    expect(windowActive()).toBe(true);
+    expect(await run('window-active', 'off')).toBe(true);
+    expect(windowActive()).toBe(false);
+    resetWindowActiveForTests();
     vi.unstubAllGlobals();
   });
 
@@ -3336,7 +3359,12 @@ describe('App', () => {
     chooseView(recentsKey(backend.config), 'Io.ipynb', false);
     const place = { cell: 'c1', offset: 4, cells: 3 };
     savePosition(recentsKey(backend.config), 'Io.ipynb', place);
+    // "Notify when finished" follows the rename too (#1391).
+    setNotifyFinishedEnabled(recentsKey(backend.config), 'Io.ipynb', true);
     expect(await run('file-moved', JSON.stringify(move))).toBe(true);
+    expect(notifyFinishedEnabled(recentsKey(backend.config), 'moons/Europa.ipynb')).toBe(true);
+    expect(notifyFinishedEnabled(recentsKey(backend.config), 'Io.ipynb')).toBe(false);
+    resetNotifySettingsForTests();
     expect(chosenView(recentsKey(backend.config), 'moons/Europa.ipynb')).toBe(false);
     expect(readPosition(recentsKey(backend.config), 'moons/Europa.ipynb')).toEqual(place);
     expect(readPosition(recentsKey(backend.config), 'Io.ipynb')).toBeUndefined();
@@ -4589,7 +4617,14 @@ describe('App', () => {
     chooseView('another server', 'work/Orbits.ipynb', true);
     const place = { cell: 'c1', offset: 4, cells: 3 };
     savePosition(server, 'work/Orbits.ipynb', place);
+    // "Notify when finished" is a choice of the notebook too (#1391).
+    setNotifyFinishedEnabled(server, 'work/Orbits.ipynb', true);
+    setNotifyFinishedEnabled('another server', 'work/Orbits.ipynb', true);
     act(() => mocks.onRenamed!('work/Orbits.ipynb', 'work/Kepler.ipynb'));
+    expect(notifyFinishedEnabled(server, 'work/Kepler.ipynb')).toBe(true);
+    expect(notifyFinishedEnabled(server, 'work/Orbits.ipynb')).toBe(false);
+    expect(notifyFinishedEnabled('another server', 'work/Orbits.ipynb')).toBe(true);
+    resetNotifySettingsForTests();
     expect(readPosition(server, 'work/Kepler.ipynb')).toEqual(place);
     expect(readPosition(server, 'work/Orbits.ipynb')).toBeUndefined();
     forgetPositions();

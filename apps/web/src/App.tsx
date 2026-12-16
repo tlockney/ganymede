@@ -135,6 +135,8 @@ import { sendTestReport } from './lib/crash-reports';
 import { useSignals } from './lib/useSignal';
 import { fileActions, within } from './lib/file-actions';
 import { moveChosenViews, movePositions } from './lib/journal';
+import { moveNotifyFinished } from './lib/journal-notify-settings';
+import { setWindowActive } from './lib/window-activity';
 import { getLocalRecoveryStore } from './lib/local-recovery';
 import { useFileSearch } from './lib/search';
 import {
@@ -261,6 +263,7 @@ const KEEPS_REFERENCE = new Set([
   'toggle-live-markdown',
   'toggle-wrap-code',
   'watch-memory',
+  'window-active',
   'inspect-variables',
   'shutdown-kernel',
   'shutdown-others',
@@ -367,6 +370,7 @@ export function App() {
       const scope = recentsKey(b.config);
       moveChosenViews(scope, from, to);
       movePositions(scope, from, to);
+      moveNotifyFinished(scope, from, to);
       // The recent consoles in it follow, as the one shown does (#735).
       moveConsoleFolders(scope, from, to);
       moveAgentStorageKeys(scope, from, to);
@@ -496,6 +500,7 @@ export function App() {
         const scope = recentsKey(b.config);
         moveChosenViews(scope, from, to);
         movePositions(scope, from, to);
+        moveNotifyFinished(scope, from, to);
         moveAgentStorageKeys(scope, from, to);
         void getLocalRecoveryStore().moveUnder(scope, from, to);
       }
@@ -1345,6 +1350,10 @@ export function App() {
       case 'watch-memory':
         if (arg !== 'on' && arg !== 'off') return false;
         setWatchMemory(arg === 'on');
+        return true;
+      case 'window-active':
+        if (arg !== 'on' && arg !== 'off') return false;
+        setWindowActive(arg === 'on');
         return true;
       case 'inspect-variables':
         if (arg !== 'on' && arg !== 'off') return false;

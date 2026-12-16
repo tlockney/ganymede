@@ -60,7 +60,17 @@ final class PlaceTests: XCTestCase {
         // Only what the machine's own page needs; a new capability must be
         // considered here.
         let allowed = Place.Capability.allCases.filter { machine.allows($0) }
-        XCTAssertEqual(Set(allowed.map { "\($0)" }), ["settings", "nativeChrome", "agentKeys", "openFile"])
+        XCTAssertEqual(Set(allowed.map { "\($0)" }), ["settings", "nativeChrome", "agentKeys", "openFile", "notify"])
+    }
+
+    func testEveryPlacesWindowMayNotify() {
+        // A tap routes by the window's place, so a machine's journal opens
+        // on the machine (#1391).
+        XCTAssertTrue(Place.thisDevice.allows(.notify))
+        XCTAssertTrue(Place.thisMac(id).allows(.notify))
+        XCTAssertTrue(Place.machine(id).allows(.notify))
+        XCTAssertTrue(Place.machine(id).handlerNames(PlaceSettings()).contains("notify"))
+        XCTAssertTrue(Place.machine(id).handlerNames(PlaceSettings(usesDevice: true)).contains("notify"))
     }
 
     func testKernelLocationIsThisDevicesOnly() {
@@ -84,7 +94,7 @@ final class PlaceTests: XCTestCase {
         XCTAssertEqual(
             Set(Place.Capability.allCases.filter { machine.allows($0, PlaceSettings(sharesName: true)) }
                 .map { "\($0)" }),
-            ["settings", "nativeChrome", "agentKeys", "openFile", "personName"])
+            ["settings", "nativeChrome", "agentKeys", "openFile", "personName", "notify"])
         for capability in Place.Capability.allCases where capability != .personName {
             XCTAssertEqual(
                 machine.allows(capability, PlaceSettings(sharesName: true)),
@@ -118,7 +128,7 @@ final class PlaceTests: XCTestCase {
         XCTAssertEqual(
             Set(Place.Capability.allCases.filter { machine.allows($0, onlyDevice) }
                 .map { "\($0)" }),
-            ["settings", "nativeChrome", "agentKeys", "openFile", "deviceRemote"])
+            ["settings", "nativeChrome", "agentKeys", "openFile", "deviceRemote", "notify"])
         for capability in Place.Capability.allCases where capability != .deviceRemote {
             XCTAssertEqual(
                 machine.allows(capability, onlyDevice),
@@ -173,8 +183,8 @@ final class PlaceTests: XCTestCase {
         // The native window reads a machine's page through `state` and `document` (#740).
         // The agent's keys too, from the Keychain (#849), and its files through
         // the app's editor (#855).
-        XCTAssertEqual(off.count, 5)
-        XCTAssertEqual(Set(off), ["settings", "state", "document", "agentKeys", "openFile"])
+        XCTAssertEqual(off.count, 6)
+        XCTAssertEqual(Set(off), ["settings", "state", "document", "agentKeys", "openFile", "notify"])
         for name in ["kernelRelay", "deviceRemote"] {
             XCTAssertFalse(off.contains(name), name)
             XCTAssertTrue(Place.thisDevice.handlerNames(PlaceSettings()).contains(name), name)
@@ -182,7 +192,7 @@ final class PlaceTests: XCTestCase {
         // On, the remote handler alone is added: a machine's window never
         // registers the ledger's (#877).
         let on = Place.machine(id).handlerNames(PlaceSettings(usesDevice: true))
-        XCTAssertEqual(on.count, 6)
+        XCTAssertEqual(on.count, 7)
         XCTAssertTrue(on.contains("deviceRemote"))
         XCTAssertFalse(on.contains("kernelRelay"))
         for name in ["openFile", "state", "document", "agentKeys"] {
@@ -192,7 +202,7 @@ final class PlaceTests: XCTestCase {
         for uses in [true, false] {
             XCTAssertEqual(
                 Place.thisDevice.handlerNames(PlaceSettings(usesDevice: uses)),
-                ["kernelRelay", "deviceRemote", "openFile", "state", "document", "agentKeys", "settings"])
+                ["kernelRelay", "deviceRemote", "openFile", "state", "document", "agentKeys", "settings", "notify"])
         }
     }
 

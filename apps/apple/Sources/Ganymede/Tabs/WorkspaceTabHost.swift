@@ -23,6 +23,11 @@ struct WorkspaceTabHost: View {
                     .opacity(session.id == controller.selectedID ? 1 : 0)
                     .allowsHitTesting(session.id == controller.selectedID)
                     .accessibilityHidden(session.id != controller.selectedID)
+                    // A hidden tab's page is still in the window: it is told
+                    // it isn't in view, so a journal notifies (#1391).
+                    .onChange(of: session.id == controller.selectedID, initial: true) { _, selected in
+                        if case .page(let tab) = session.payload { tab.page.tabSelected = selected }
+                    }
             }
         }
         .background(
