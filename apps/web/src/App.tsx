@@ -662,10 +662,17 @@ export function App() {
   const agentReadyRef = useRef<Promise<AgentSessionHandle | null> | null>(null);
   const otherSheetShown = useRef(false);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  // The ref changes with the state, not at render: two `show-shortcuts`
+  // calls before the next render each see the other's change (#1248).
   const overlayOpenRef = useRef(false);
-  overlayOpenRef.current = overlayOpen;
-  const closeOverlay = useCallback(() => setOverlayOpen(false), []);
-  const showOverlay = useCallback(() => setOverlayOpen(true), []);
+  const closeOverlay = useCallback(() => {
+    overlayOpenRef.current = false;
+    setOverlayOpen(false);
+  }, []);
+  const showOverlay = useCallback(() => {
+    overlayOpenRef.current = true;
+    setOverlayOpen(true);
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   /** Notebook Access, for the notebook open when it was asked for. */
@@ -709,6 +716,7 @@ export function App() {
   // page's sheets are for the browser.
   // The editing view: the overlay's Customize… (#1170).
   const openShortcuts = useCallback(() => {
+    overlayOpenRef.current = false;
     setOverlayOpen(false);
     if (!showAppSettings('shortcuts')) setShortcutsOpen(true);
   }, []);
@@ -1299,7 +1307,7 @@ export function App() {
         // for Settings, whose close would hand focus back behind it.
         if (overlayOpenRef.current) closeOverlay();
         else if (!otherSheetShown.current && !paletteOpenRef.current) showOverlay();
-        else if (showAppSettings('shortcuts')) setOverlayOpen(false);
+        else if (showAppSettings('shortcuts')) closeOverlay();
         return true;
       case 'show-settings':
         openSettings();

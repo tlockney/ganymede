@@ -573,8 +573,10 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
 
     /// Help › Keyboard Shortcuts with the keyboard focus in the native sidebar
     /// (#1170): the page is given the keyboard first, so Esc reaches it and
-    /// closes the overlay. Guards `makeFirstResponder(web)` in
-    /// `KeyboardShortcutsCommand`: without it Esc goes to the sidebar's outline.
+    /// closes the overlay, and what is typed goes to its filter. Not proven as a
+    /// guard of `makeFirstResponder(web)` in `KeyboardShortcutsCommand`: with
+    /// that line removed it still passed on CI (#1248), so the overlay's own
+    /// DOM focus seems to give the web view the keyboard in this scenario.
     func testHelpKeyboardShortcutsWithFocusInTheSidebarOpensAndEscCloses() throws {
         try writeNotebook(relativePath: "sidebar-focus.ipynb", cells: [markdownCell("Sidebar focus prose")])
         launchApp(openPath: "sidebar-focus.ipynb", windowSize: "1000x700")
@@ -592,6 +594,14 @@ final class MacPanelAndInspectorUITests: GanymedeUITestCase {
         app.menuBars.menuBarItems["Help"].click()
         app.menuBars.menuBarItems["Help"].menuItems["Keyboard Shortcuts"].click()
         waitFor(overlay, timeout: 10)
+        // A typed character lands in the overlay's filter field, not in the
+        // sidebar's outline (type-to-select).
+        let filter = app.webViews.searchFields["Filter shortcuts"].firstMatch
+        waitFor(filter, timeout: 10)
+        app.typeText("zen")
+        let typed = expectation(
+            for: NSPredicate(format: "value == %@", "zen"), evaluatedWith: filter)
+        wait(for: [typed], timeout: 10)
         app.typeKey(.escape, modifierFlags: [])
         waitForDisappear(overlay, timeout: 10)
     }

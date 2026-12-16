@@ -1025,7 +1025,8 @@ describe('App', () => {
     );
     expect(asked).toEqual(['agent', 'kernels', 'shortcuts']);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    act(() => void window.dispatchEvent(new Event('ganymede:show-shortcuts')));
+    // Customize closed the overlay, so the next command opens it (#1248).
+    expect(await run('show-shortcuts')).toBe(true);
     await userEvent.click(
       within(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).getByRole(
         'button',
@@ -6838,6 +6839,17 @@ describe('keys for the palette’s commands (#1169)', () => {
         registerAppCommands([]);
         vi.unstubAllGlobals();
       }
+    });
+
+    it('two show-shortcuts calls before a render toggle the overlay open, then closed (#1248)', async () => {
+      await loaded();
+      await act(async () => {
+        await Promise.all([
+          window.ganymede!.command('show-shortcuts'),
+          window.ganymede!.command('show-shortcuts'),
+        ]);
+      });
+      expect(screen.queryByRole('dialog', { name: 'Keyboard Shortcuts' })).not.toBeInTheDocument();
     });
 
     it('is in the command palette with its key, and picking it opens the overlay', async () => {
