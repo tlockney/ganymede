@@ -192,8 +192,11 @@ describe('every cell-api/device link in docs/device.md', () => {
         continue;
       }
       if (/^#{1,6} /.test(line)) seen = new Set();
+      // A method named with or without its call parentheses
+      // (`device.photos.save(...)`, `device.photos.save`); a namespace
+      // (`device.contacts`) is no SUPPORT key, so it is left out.
       for (const span of line.matchAll(/`([^`]+)`/g)) {
-        const call = /^device\.([\w.]+)\(/.exec(span[1]);
+        const call = /^device\.([\w.]+?)(?:\(|$)/.exec(span[1]);
         if (!call || !(call[1] in SUPPORT) || seen.has(call[1])) continue;
         seen.add(call[1]);
         const linked =

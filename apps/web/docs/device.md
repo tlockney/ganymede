@@ -190,8 +190,9 @@ has the details.
 > the latest release.
 
 A cell on a server kernel that keeps asking, such as one that calls
-`device.ui.alert` in a loop, can be stopped without closing the
-notebook. Every dialog a server kernel raises, and every click prompt in
+[`device.ui.alert`](https://ganymede-server.com/docs/cell-api/device#device-ui-alert-message-options)
+in a loop, can be stopped without closing the notebook. Every dialog a
+server kernel raises, and every click prompt in
 a browser, has "Mute `<server>` for this session". It mutes the server the
 kernel runs on, not just the notebook: every notebook of that server at
 once. In the app that is every window; in a browser, every notebook in
@@ -354,7 +355,9 @@ or a connected machine. A browser keys it by the server's base URL.
 <!-- device-table:end -->
 
 `device.has('widget.update')` stays true while Settings › Device ›
-Notebook Widgets is off, and `device.widget.update` then fails
+Notebook Widgets is off, and
+[`device.widget.update`](https://ganymede-server.com/docs/cell-api/device#device-widget-update-kind-content-options)
+then fails
 `unavailable`: catch that error rather than testing `has`.
 
 Turning the switch off also clears everything notebooks published.
