@@ -430,6 +430,252 @@ final class AgentCodeHighlightTests: XCTestCase {
         }
     }
 
+    func testUsingDeclarationsAreKeywordsAndDefinitionsLikeCells() {
+        // Lezer tags `using` / `await` as keywords and the bound name as a
+        // definition; neither pinned grammar parses them (#1163).
+        let code = """
+        using ua1 = open();
+        await using ua2 = open();
+        a(); using ua3 = open();
+        { using ua4 = open() }
+        for (using ua5 of xs) {}
+        for (await using ua6 of xs) {}
+        for (using ua7 in o) {}
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            for name in ["ua1", "ua2", "ua3", "ua4", "ua5", "ua6", "ua7"] {
+                XCTAssertEqual(color(of: name, in: attributed), palette.definition.color, "\(name) \(language)")
+                XCTAssertEqual(color(of: "using \(name)", in: attributed), palette.keyword.color, "using \(name) \(language)")
+                XCTAssertTrue(isBold("using \(name)", in: attributed), "bold \(name) \(language)")
+            }
+            XCTAssertEqual(color(of: "await using ua2", in: attributed), palette.keyword.color, "await \(language)")
+            XCTAssertEqual(color(of: "await using ua6", in: attributed), palette.keyword.color, "for await \(language)")
+        }
+    }
+
+    func testUsingWithoutADeclarationStaysAPlainName() {
+        // A call, an assignment, a member, a declared name and a property
+        // are not declarations, and a match inside a string, a template or
+        // a comment is text; a cell leaves all of these alone too.
+        let code = """
+        using(ub1);
+        using = ub2;
+        using.ub3;
+        let using = ub4;
+        xs.using = ub5;
+        const s = "using ub6 = 1";
+        const t = `using ub7 = 1`;
+        // using ub8 = 1
+        /* a
+        using ub9 = 1 */
+        abusing ub10 = 1;
+        a = using ub11 = 1;
+        f(using ub12 = 1);
+        using ub13 of xs;
+        const u = `
+        using ub14 = 1
+        `;
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            for needle in ["using(ub1", "using = ub2", "using.ub3", "using = ub5"] {
+                XCTAssertNotEqual(color(of: needle, in: attributed), palette.keyword.color, "\(needle) \(language)")
+            }
+            XCTAssertEqual(color(of: "ub6", in: attributed), palette.string.color, "string \(language)")
+            XCTAssertEqual(color(of: "ub7", in: attributed), palette.string.color, "template \(language)")
+            XCTAssertEqual(color(of: "ub8", in: attributed), palette.comment.color, "comment \(language)")
+            XCTAssertEqual(color(of: "ub9", in: attributed), palette.comment.color, "block comment \(language)")
+            XCTAssertNotEqual(color(of: "ub10", in: attributed), palette.definition.color, "abusing \(language)")
+            XCTAssertNotEqual(color(of: "using ub11", in: attributed), palette.keyword.color, "mid-expression \(language)")
+            // Only the `for`-head check rejects a call argument; only the
+            // `for`-head gate rejects `of` outside a head; only the string
+            // skip rejects a template's line.
+            XCTAssertNotEqual(color(of: "ub12", in: attributed), palette.definition.color, "call argument \(language)")
+            XCTAssertNotEqual(color(of: "using ub12", in: attributed), palette.keyword.color, "call argument \(language)")
+            XCTAssertNotEqual(color(of: "ub13", in: attributed), palette.definition.color, "of outside for \(language)")
+            XCTAssertEqual(color(of: "ub14", in: attributed), palette.string.color, "template line \(language)")
+            XCTAssertEqual(color(of: "using ub14", in: attributed), palette.string.color, "template line using \(language)")
+        }
+    }
+
+    func testUsingDeclarationsWithTypeAnnotationsAndLaterDeclarators() {
+        // Lezer colors `using r: R = f()` like `using r = f()`, and every
+        // declarator's name as a definition.
+        let code = """
+        using ta1: Res = res();
+        await using ta2: (a: number) => T = f();
+        using ta3: Map<A, B> = f(), ta4: { a: B } = g();
+        using ta5 = f(a, b), ta6 = [1, 2],
+          ta7 = "x, ta8 = 1", ta9 = `y, ta10 = 1`; // z, ta11 = 1
+        for (using ta12 = f(), ta13 = 2; ;) {}
+        for (
+          using ta14 of xs) {}
+        for await (
+          await using ta15 of xs) {}
+        using ta16 = g(h, ta17 = 1);
+        using ta18 = (1, ta19 = 2);
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .tsx] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            for name in ["ta1", "ta2", "ta3", "ta4", "ta5", "ta6", "ta7", "ta9", "ta12", "ta13", "ta14", "ta15", "ta16", "ta18"] {
+                XCTAssertEqual(color(of: name, in: attributed), palette.definition.color, "\(name) \(language)")
+            }
+            for name in ["ta1", "ta2", "ta3", "ta5", "ta12", "ta14", "ta15"] {
+                XCTAssertEqual(color(of: "using \(name)", in: attributed), palette.keyword.color, "using \(name) \(language)")
+            }
+            XCTAssertEqual(color(of: "await using ta2", in: attributed), palette.keyword.color, "await \(language)")
+            // Names inside a string, a template, a comment or brackets are
+            // not declarators.
+            XCTAssertEqual(color(of: "ta8", in: attributed), palette.string.color, "string \(language)")
+            XCTAssertEqual(color(of: "ta10", in: attributed), palette.string.color, "template \(language)")
+            XCTAssertEqual(color(of: "ta11", in: attributed), palette.comment.color, "comment \(language)")
+            XCTAssertNotEqual(color(of: "ta17", in: attributed), palette.definition.color, "argument \(language)")
+            XCTAssertNotEqual(color(of: "ta19", in: attributed), palette.definition.color, "parenthesized \(language)")
+        }
+        // JavaScript fences take further declarators too.
+        let js = "using jd1 = f(a, b), jd2 = 2;"
+        guard let attributed = AgentCodeHighlighter.highlight(js, language: .javascript, palette: palette) else {
+            return XCTFail(grammarFailure("JavaScript"))
+        }
+        XCTAssertEqual(color(of: "jd1", in: attributed), palette.definition.color)
+        XCTAssertEqual(color(of: "jd2", in: attributed), palette.definition.color)
+    }
+
+    func testUsingInJSXTextIsNotADeclaration() {
+        // JSX text is text, as in a cell; a declaration next to it still is
+        // one.
+        let code = """
+        using jx1 = open();
+        const el = <div>
+        using jx2 = y
+        </div>;
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.tsx, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            XCTAssertEqual(color(of: "jx1", in: attributed), palette.definition.color, "declaration \(language)")
+            XCTAssertNotEqual(color(of: "jx2", in: attributed), palette.definition.color, "jsx text \(language)")
+            XCTAssertNotEqual(color(of: "using jx2", in: attributed), palette.keyword.color, "jsx text \(language)")
+        }
+    }
+
+    func testUsingAfterAGreaterThanDependsOnJSXAndArrows() {
+        // Each condition of the `>` guard decides alone. In a TypeScript
+        // fence (no JSX) a `>` that ends a type does not hide a declaration
+        // on the next line; Lezer colors it (checked with
+        // `@lezer/javascript`'s `ts` dialect).
+        let afterType = "type Ag1 = B<C>\nusing ag2 = y"
+        // After `=>` the line is an arrow's body: Lezer leaves
+        // `using ag4 = y` plain (a name, then `ag4`, `=`) in the JS and TS
+        // dialects alike, so a fence does too, whatever the language.
+        let afterArrow = "const ag3 = () =>\nusing ag4 = y"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        guard let type = AgentCodeHighlighter.highlight(afterType, language: .typescript, palette: palette) else {
+            return XCTFail(grammarFailure("typescript"))
+        }
+        XCTAssertEqual(color(of: "ag2", in: type), palette.definition.color, "after a type's > in TypeScript")
+        XCTAssertEqual(color(of: "using ag2", in: type), palette.keyword.color, "after a type's > in TypeScript")
+        for language in [TextLanguage.typescript, .javascript, .tsx] {
+            guard let arrow = AgentCodeHighlighter.highlight(afterArrow, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            XCTAssertNotEqual(color(of: "ag4", in: arrow), palette.definition.color, "arrow body \(language)")
+            XCTAssertNotEqual(color(of: "using ag4", in: arrow), palette.keyword.color, "arrow body \(language)")
+        }
+        // The same pass directly: `jsx` alone decides for a type's `>`.
+        let plain = AgentCodeHighlighter.addingUsingDeclarations(to: [], code: afterType, jsx: false)
+        let asJSX = AgentCodeHighlighter.addingUsingDeclarations(to: [], code: afterType, jsx: true)
+        XCTAssertEqual(plain.filter { $0.name == "definition" }.count, 1)
+        XCTAssertTrue(asJSX.isEmpty)
+    }
+
+    func testUsingStatementStartsAfterBracesLabelsAndComments() {
+        // Lezer colors `using` as a declaration after each of these
+        // (`if (a) {} using x = y`, `case 1: using x = y`, `/* c */ using
+        // x = y`, `outer: using x = y`), so a fence does too.
+        let code = """
+        if (a) {} using sb1 = y;
+        switch (a) { case 1: using sb2 = y }
+        /* c */ using sb3 = y;
+        outer: using sb4 = y;
+        """
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            for name in ["sb1", "sb2", "sb3", "sb4"] {
+                XCTAssertEqual(color(of: name, in: attributed), palette.definition.color, "\(name) \(language)")
+                XCTAssertEqual(color(of: "using \(name)", in: attributed), palette.keyword.color, "using \(name) \(language)")
+            }
+        }
+        // The `/* c */` step steps over the comment's own span: with only
+        // that span, `using` after it starts a statement.
+        let afterComment = "/* a */ using sb6 = y;"
+        XCTAssertEqual(
+            AgentCodeHighlighter.addingUsingDeclarations(
+                to: [AgentCodeHighlightSpan(range: NSRange(location: 0, length: 7), name: "comment", pattern: 0)],
+                code: afterComment
+            ).filter { $0.name == "definition" }.map(\.range),
+            [NSRange(location: 14, length: 3)])
+        // A `*/` inside a string is no comment's end.
+        let inString = "const s = \"x */ using sb5 = y\""
+        XCTAssertEqual(
+            AgentCodeHighlighter.addingUsingDeclarations(
+                to: [AgentCodeHighlightSpan(range: NSRange(location: 10, length: 20), name: "string", pattern: 0)],
+                code: inString
+            ).filter { $0.name == "definition" }.count, 0)
+    }
+
+    func testUsingBeforeOfNeedsASpace() {
+        // `uxof` is the bound name; `of` after a name with no space is part
+        // of it, as in a cell.
+        let code = "for (using uxof of ys) {}"
+        let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))
+        for language in [TextLanguage.typescript, .javascript] {
+            guard let attributed = AgentCodeHighlighter.highlight(code, language: language, palette: palette) else {
+                return XCTFail(grammarFailure("\(language)"))
+            }
+            XCTAssertEqual(color(of: "uxof", in: attributed), palette.definition.color, "name \(language)")
+        }
+        let spans = AgentCodeHighlighter.addingUsingDeclarations(to: [], code: "for (using uxof of ys) {}")
+        XCTAssertEqual(spans.filter { $0.name == "definition" }.map(\.range), [NSRange(location: 11, length: 4)])
+        // With no space, `of` can't be split off a name: `xof ys` declares
+        // nothing (without the space rule the name would be `x`).
+        let glued = AgentCodeHighlighter.addingUsingDeclarations(to: [], code: "for (using xof ys) {}")
+        XCTAssertEqual(glued.filter { $0.name == "definition" }.count, 0)
+    }
+
+    func testUsingDeclarationSpansReplaceTheGrammarsCaptures() {
+        // The captures a grammar made for the tokens are dropped, not
+        // layered under the new ones; others are kept.
+        let code = "using r = res();"
+        let old = [
+            AgentCodeHighlightSpan(range: NSRange(location: 0, length: 5), name: "variable", pattern: 0),
+            AgentCodeHighlightSpan(range: NSRange(location: 6, length: 1), name: "function.call", pattern: 3),
+            AgentCodeHighlightSpan(range: NSRange(location: 10, length: 3), name: "function.call", pattern: 3),
+        ]
+        let spans = AgentCodeHighlighter.addingUsingDeclarations(to: old, code: code)
+        XCTAssertEqual(spans.count, 3)
+        XCTAssertTrue(spans.contains(old[2]))
+        XCTAssertEqual(spans.filter { $0.name == "keyword" }.map(\.range), [NSRange(location: 0, length: 5)])
+        XCTAssertEqual(spans.filter { $0.name == "definition" }.map(\.range), [NSRange(location: 6, length: 1)])
+        // Code with no `using` is returned as it came.
+        XCTAssertEqual(AgentCodeHighlighter.addingUsingDeclarations(to: old, code: "const r = 1"), old)
+    }
+
     func testTypeScriptParametersAreDefinitionsLikeCells() {
         let code = "function h({p}: T, [q]?: U, r = r0) {}\nfunction th(this: Window) {}"
         let palette = NotebookSyntaxPalette.light(editorNumber: SidebarRGB(red: 1, green: 2, blue: 3))

@@ -104,6 +104,9 @@ enum AgentCodeHighlighter {
                 }
             }
         }
+        // Neither pinned grammar parses `using` declarations (see
+        // `addingUsingDeclarations`), so they are colored from the text.
+        if isScript { spans = addingUsingDeclarations(to: spans, code: code, jsx: language != .typescript) }
         // An empty result is cached too, so a fence with nothing to color
         // is not parsed again on every re-render.
         cache[key] = spans
@@ -137,6 +140,280 @@ enum AgentCodeHighlighter {
         bindingQueries[language] = .some(query)
         return query
     }
+
+    /// `using r = res()`, `await using r: R = res()` and
+    /// `for (using x of xs)`: the optional `await`, `using`, the bound name,
+    /// and what follows it (`=`, a `:` type annotation, or `of` / `in`).
+    /// Not after `.` or a name character, so `x.using = 1` and `abusing x =`
+    /// don't match.
+    private static let usingDeclaration = try? NSRegularExpression(
+        pattern: #"(?<![\p{L}\p{N}_$.])(?:(await)[ \t]+)?(using)[ \t]+([\p{L}_$][\p{L}\p{N}_$]*)[ \t]*(=(?![=>])|:|(?<=[ \t])(?:of|in)(?![\p{L}\p{N}_$]))"#)
+    /// The end of the text before a `(` that opens a `for` head.
+    private static let forHeadStart = try? NSRegularExpression(pattern: #"\bfor\s*(?:await\s*)?\(\s*$"#)
+    /// Capture heads whose text is never code.
+    private static let nonCodeHeads: Set<String> = ["string", "character", "comment", "escape", "regex"]
+
+    /// Colors `using` / `await using` declarations like a cell. Lezer
+    /// (`@lezer/javascript`, JS and TS alike) tags `using` and `await` as
+    /// keywords and the bound name `t.definition(t.variableName)`, but
+    /// tree-sitter-javascript 0.23.1 reads `using r = res()` as an assignment
+    /// with an error node, and tree-sitter-typescript 0.23.2 (its latest
+    /// release) drops the `using` token, so the queries color them wrongly or
+    /// not at all (#1163). tree-sitter-javascript 0.25 parses them, but
+    /// TypeScript fences have no grammar that does.
+    ///
+    /// So the text is scanned for `using <name> =` (also `using <name>: T =`,
+    /// and `of` / `in` inside a `for` head) where a statement starts: the
+    /// start of the code or of a line, or after `;`, `{`, `}`, `:` (`case 1:
+    /// using x = 1`) or a same-line block comment, or right after `for (` /
+    /// `for await (`, which may be on the previous line. A
+    /// call (`using(x)`), an assignment (`using = 1`), a member (`using.foo`,
+    /// `x.using`) or a declared name (`let using = 1`) has no name after
+    /// `using`, so it doesn't match, as in a cell. A match inside a string,
+    /// template or comment (by the captures already made) is skipped. So is
+    /// one that follows `=>` (an arrow's body is an expression, plain in a
+    /// cell), and, when `jsx` is set, one right after any other `>`, which is
+    /// JSX text. Known gap: later lines of the same JSX text, or
+    /// text after a `{expr}`, are not told from code, so `using x = 1` there
+    /// is still colored. Further declarators (`using r = 1, s = 2`) get their
+    /// names colored as definitions: the initializer is scanned for a `,` at
+    /// the top level of brackets, outside strings, templates and comments,
+    /// followed by `name =` or `name: T =`. The captures the grammar made for
+    /// the matched tokens are dropped, so the new ones replace them.
+    static func addingUsingDeclarations(
+        to spans: [AgentCodeHighlightSpan],
+        code: String,
+        jsx: Bool = false
+    ) -> [AgentCodeHighlightSpan] {
+        guard code.contains("using"), let regex = usingDeclaration, let forHead = forHeadStart else { return spans }
+        let text = code as NSString
+        let units = Array(code.utf16)
+        var result = spans
+        func inNonCode(_ position: Int) -> Bool {
+            spans.contains { span in
+                guard let head = span.name.split(separator: ".").first, nonCodeHeads.contains(String(head)) else {
+                    return false
+                }
+                return span.range.location <= position && position < span.range.location + span.range.length
+            }
+        }
+        func commentStart(containing position: Int) -> Int? {
+            spans.first { span in
+                span.name.split(separator: ".").first == "comment"
+                    && span.range.location <= position && position < span.range.location + span.range.length
+            }?.range.location
+        }
+        // Drops what the grammar made of the tokens, so the old colors are
+        // replaced, not layered under the new ones, then adds the new ones.
+        func replace(_ targets: [(range: NSRange, name: String)]) {
+            let extentStart = targets[0].range.location
+            let extentEnd = targets.map { $0.range.location + $0.range.length }.max() ?? extentStart
+            result.removeAll { span in
+                span.range.location >= extentStart
+                    && span.range.location + span.range.length <= extentEnd
+                    && targets.contains { NSIntersectionRange($0.range, span.range).length > 0 }
+            }
+            for target in targets {
+                result.append(
+                    AgentCodeHighlightSpan(range: target.range, name: target.name, pattern: usingPatternOffset))
+            }
+        }
+        for match in regex.matches(in: code, range: NSRange(location: 0, length: text.length)) {
+            let awaitRange = match.range(at: 1)
+            let usingRange = match.range(at: 2)
+            let nameRange = match.range(at: 3)
+            let start = match.range.location
+            guard usingRange.location != NSNotFound, nameRange.location != NSNotFound else { continue }
+            // Where a statement starts, or a `for` head. A block comment on
+            // the same line (`/* c */ using x = 1`) is stepped over.
+            var index = start
+            while true {
+                while index > 0, [0x20, 0x09].contains(units[index - 1]) { index -= 1 }
+                guard index >= 2, units[index - 1] == 0x2F, units[index - 2] == 0x2A,
+                    let opener = commentStart(containing: index - 1)
+                else { break }
+                index = opener
+            }
+            var atStatement = index == 0
+            if index > 0, [0x0A, 0x0D, 0x3B, 0x7B, 0x7D, 0x3A].contains(units[index - 1]) {
+                // newline, `;`, `{`, `}`, and `:` (`case 1: using x = 1`, a label)
+                atStatement = true
+            }
+            // The last character before, past newlines too: a `for (` head
+            // may break after the `(`, and JSX text follows a `>`.
+            var before = index
+            while before > 0, [0x20, 0x09, 0x0A, 0x0D].contains(units[before - 1]) { before -= 1 }
+            var inForHead = false
+            if before > 0, units[before - 1] == 0x28 { // `(`
+                let from = max(0, before - 64)
+                let head = text.substring(with: NSRange(location: from, length: before - from))
+                inForHead = forHead.firstMatch(
+                    in: head, range: NSRange(location: 0, length: (head as NSString).length)) != nil
+                if inForHead { atStatement = true }
+            }
+            guard atStatement else { continue }
+            // After `=>` the line is an arrow's expression body, which a cell
+            // leaves plain. After another `>` in JSX it is JSX text.
+            if before > 0, units[before - 1] == 0x3E {
+                let arrow = before >= 2 && units[before - 2] == 0x3D
+                if arrow || jsx { continue }
+            }
+            let follower = text.substring(with: match.range(at: 4))
+            // `of` / `in` end a declaration only in a `for` head.
+            if follower != "=", follower != ":", !inForHead { continue }
+            if inNonCode(usingRange.location) { continue }
+
+            // Where the initializer starts: after the `=`, or after a type
+            // annotation's.
+            var initializer: Int?
+            let followerEnd = match.range(at: 4).location + match.range(at: 4).length
+            switch follower {
+            case "=": initializer = followerEnd
+            case ":": initializer = annotationEnd(units, from: followerEnd).map { $0 + 1 }
+            default: break
+            }
+            if follower == "=" || follower == ":", initializer == nil { continue }
+
+            var targets: [(range: NSRange, name: String)] = [(usingRange, "keyword"), (nameRange, "definition")]
+            if awaitRange.location != NSNotFound { targets.insert((awaitRange, "keyword"), at: 0) }
+            if let initializer {
+                for range in furtherDeclarators(units, from: initializer) where !inNonCode(range.location) {
+                    targets.append((range, "definition"))
+                }
+            }
+            replace(targets)
+        }
+        return result
+    }
+
+    private static func isNameUnit(_ unit: UInt16) -> Bool {
+        unit == 0x5F || unit == 0x24 || (0x30...0x39).contains(unit) || (0x41...0x5A).contains(unit)
+            || (0x61...0x7A).contains(unit) || unit > 0x7F
+    }
+
+    /// The index just past a string, template or comment that starts at
+    /// `index`, or nil when one doesn't start there.
+    private static func skipLiteral(_ units: [UInt16], at index: Int) -> Int? {
+        let unit = units[index]
+        if unit == 0x27 || unit == 0x22 || unit == 0x60 { // `'`, `"`, `` ` ``
+            var i = index + 1
+            while i < units.count, units[i] != unit {
+                if units[i] == 0x5C { i += 1 } // backslash
+                else if units[i] == 0x0A, unit != 0x60 { return i }
+                i += 1
+            }
+            return min(i + 1, units.count)
+        }
+        if unit == 0x2F, index + 1 < units.count { // `/`
+            if units[index + 1] == 0x2F {
+                var i = index + 2
+                while i < units.count, units[i] != 0x0A { i += 1 }
+                return i
+            }
+            if units[index + 1] == 0x2A {
+                var i = index + 2
+                while i + 1 < units.count, !(units[i] == 0x2A && units[i + 1] == 0x2F) { i += 1 }
+                return min(i + 2, units.count)
+            }
+        }
+        return nil
+    }
+
+    /// The index of the `=` that ends a type annotation starting at `from`:
+    /// the first `=` outside brackets (`()`, `[]`, `{}` and `<>`, so
+    /// `() => T`, `Map<A, B>` and `{a: B}` don't end it), not part of `=>`,
+    /// `==` or an operator like `>=`. Nil at a `;`, a newline or a closing
+    /// bracket with no opener, which is a declaration with no initializer.
+    private static func annotationEnd(_ units: [UInt16], from: Int) -> Int? {
+        var depth = 0
+        var i = from
+        while i < units.count {
+            if let next = skipLiteral(units, at: i) {
+                i = next
+                continue
+            }
+            switch units[i] {
+            case 0x28, 0x5B, 0x7B, 0x3C: depth += 1 // ( [ { <
+            case 0x29, 0x5D, 0x7D: // ) ] }
+                if depth == 0 { return nil }
+                depth -= 1
+            case 0x3E: // `>`, not an arrow's
+                if depth > 0 { depth -= 1 }
+            case 0x3B, 0x0A, 0x0D: // `;` and newlines end it at the top level
+                if depth == 0 { return nil }
+            case 0x3D: // `=`
+                let next: UInt16 = i + 1 < units.count ? units[i + 1] : 0
+                if next == 0x3E { i += 1 } // `=>`
+                else if next == 0x3D { i += 1 } // `==`
+                else if depth == 0 { return i }
+            default: break
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// The names of the declarators after the first, in the initializer that
+    /// starts at `from`: each follows a `,` at the top level of brackets and
+    /// is followed by `=` or a type annotation and then `=`. Stops at the
+    /// `;` or the unbracketed newline (one after a `,` continues) that ends
+    /// the declaration, or a closing bracket with no opener.
+    private static func furtherDeclarators(_ units: [UInt16], from: Int) -> [NSRange] {
+        var names: [NSRange] = []
+        var depth = 0
+        var last: UInt16 = 0
+        var i = from
+        while i < units.count {
+            if let next = skipLiteral(units, at: i) {
+                last = units[i] == 0x2F ? last : 0x22
+                i = next
+                continue
+            }
+            let unit = units[i]
+            switch unit {
+            case 0x28, 0x5B, 0x7B: depth += 1
+            case 0x29, 0x5D, 0x7D:
+                if depth == 0 { return names }
+                depth -= 1
+            case 0x3B:
+                if depth == 0 { return names }
+            case 0x0A, 0x0D:
+                if depth == 0, last != 0x2C { return names }
+            case 0x2C where depth == 0: // `,`
+                var j = i + 1
+                while j < units.count, [0x20, 0x09, 0x0A, 0x0D].contains(units[j]) { j += 1 }
+                let nameStart = j
+                while j < units.count, isNameUnit(units[j]) { j += 1 }
+                let nameEnd = j
+                if nameEnd > nameStart, !(0x30...0x39).contains(units[nameStart]) {
+                    while j < units.count, [0x20, 0x09].contains(units[j]) { j += 1 }
+                    if j < units.count {
+                        let next: UInt16 = j + 1 < units.count ? units[j + 1] : 0
+                        var isDeclarator = false
+                        if units[j] == 0x3D, next != 0x3D, next != 0x3E {
+                            isDeclarator = true
+                        } else if units[j] == 0x3A, annotationEnd(units, from: j + 1) != nil {
+                            isDeclarator = true
+                        }
+                        if isDeclarator {
+                            names.append(NSRange(location: nameStart, length: nameEnd - nameStart))
+                            last = units[nameEnd - 1]
+                            i = nameEnd
+                            continue
+                        }
+                    }
+                }
+            default: break
+            }
+            if ![0x20, 0x09, 0x0A, 0x0D].contains(unit) { last = unit }
+            i += 1
+        }
+        return names
+    }
+
+    /// The pattern index of the `using` spans: after the highlights'
+    /// patterns and the second query's.
+    private static let usingPatternOffset = 2_000
 
     /// The parent's field (`name`, `parameter`, `pattern` or `key`) that
     /// `node` fills, if any: enough to tell a declaration's name from its
