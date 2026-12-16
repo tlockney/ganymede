@@ -9,13 +9,85 @@ import AppKit
 enum MenuBarIconRenderer {
     static let iconSize = NSSize(width: 18, height: 18)
 
-    static func image(
+    /// How symbols are looked up. A seam for tests, which swap in a counting
+    /// loader; the default is `NSImage(systemSymbolName:accessibilityDescription:)`.
+    @MainActor static var symbolLoader: (String) -> NSImage? = { name in
+        NSImage(systemSymbolName: name, accessibilityDescription: "Ganymede")
+    }
+
+    /// The two SF Symbols the icon draws, loaded once per cache fill.
+    /// The drawing handlers below run on every redraw, so a symbol lookup there
+    /// ran on each redraw. The likely trigger for #1181 is that
+    /// `NSImage(systemSymbolName:)` consults the running app's bundle catalog
+    /// before the system's, so each redraw made CoreUI reopen
+    /// `GanymedeMenuBar.app`'s catalog; after Sparkle replaced the bundle on
+    /// disk that failed with "unable to find a bundle" about every 16 s. The
+    /// fix removes the per-redraw lookups whatever the exact CoreUI path.
+    /// `apple/scripts/check-menubar-bundle-swap.sh` (ui-tests.yml) proves it by
+    /// swapping the bundle under a running helper. The cache is filled by the
+    /// first `image(for:)` call, at launch, and the handlers only read it.
+    @MainActor private static var glyphCache: [String: NSImage]?
+
+    @MainActor static var glyphs: [String: NSImage] {
+        if let glyphCache { return glyphCache }
+        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+        var loaded: [String: NSImage] = [:]
+        for name in ["book.closed", "book.closed.fill"] {
+            if let symbol = symbolLoader(name)?.withSymbolConfiguration(config) {
+                loaded[name] = symbol
+            }
+        }
+        glyphCache = loaded
+        return loaded
+    }
+
+    /// Images already built, keyed by what they draw. The handlers read
+    /// dynamic colors and redraw by themselves, so one image per key is enough.
+    @MainActor private static var imageCache: [ImageKey: NSImage] = [:]
+
+    private struct ImageKey: Hashable {
+        let state: MenuBarIconState
+        let differentiateWithoutColor: Bool
+    }
+
+    /// Number of images built so far (for tests).
+    @MainActor static var cachedImageCount: Int { imageCache.count }
+
+    /// Drops the symbol and image caches (for tests).
+    @MainActor static func resetCaches() {
+        glyphCache = nil
+        imageCache = [:]
+    }
+
+    @MainActor static func image(
         for state: MenuBarIconState,
         differentiateWithoutColor: Bool = NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor
     ) -> NSImage {
+        _ = glyphs
+        let cacheKey = ImageKey(
+            state: state,
+            // Only the busy badge changes shape with the setting.
+            differentiateWithoutColor: state == .runningBusy && differentiateWithoutColor
+        )
+        if let cached = imageCache[cacheKey] { return cached }
+        let built = makeImage(for: state, differentiateWithoutColor: differentiateWithoutColor)
+        imageCache[cacheKey] = built
+        return built
+    }
+
+    /// Carries the cached symbols into the drawing handlers, which only read them.
+    private struct Glyphs: @unchecked Sendable {
+        let symbols: [String: NSImage]
+    }
+
+    @MainActor private static func makeImage(
+        for state: MenuBarIconState,
+        differentiateWithoutColor: Bool
+    ) -> NSImage {
+        let loaded = Glyphs(symbols: glyphs)
         if state == .stopped {
             let image = NSImage(size: iconSize, flipped: false) { rect in
-                drawGlyph(symbolName: "book.closed", in: rect, color: .black)
+                drawGlyph(loaded.symbols["book.closed"], in: rect, color: .black)
                 return true
             }
             image.isTemplate = true
@@ -28,7 +100,7 @@ enum MenuBarIconRenderer {
             let glyphColor = isMuted
                 ? NSColor.labelColor.withAlphaComponent(0.65)
                 : NSColor.labelColor
-            drawGlyph(symbolName: symbolName, in: rect, color: glyphColor)
+            drawGlyph(loaded.symbols[symbolName], in: rect, color: glyphColor)
             drawBadge(for: state, in: rect, differentiateWithoutColor: differentiateWithoutColor)
             return true
         }
@@ -36,11 +108,8 @@ enum MenuBarIconRenderer {
         return image
     }
 
-    private static func drawGlyph(symbolName: String, in rect: NSRect, color: NSColor) {
-        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
-        guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Ganymede")?
-            .withSymbolConfiguration(config)
-        else { return }
+    private static func drawGlyph(_ symbol: NSImage?, in rect: NSRect, color: NSColor) {
+        guard let symbol else { return }
 
         let size = symbol.size
         // Shift slightly top-left when rendering inside 18×18 so the bottom-right

@@ -742,6 +742,7 @@ targets:
       - path: Sources/Ganymede/MenuBar.swift
       - path: Sources/Ganymede/MenuBarDiscovery.swift
       - path: Sources/Ganymede/MenuBarTree.swift
+      - path: Sources/MenuBar/MenuBarIconRenderer.swift
       - path: Sources/Ganymede/EmbeddedKernelBridge.swift
       - path: Sources/Ganymede/KernelProviderClient.swift
       - path: Sources/Ganymede/ThisMacVerifier.swift

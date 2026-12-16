@@ -288,7 +288,7 @@ struct MenuBarServerInstance: Equatable, Identifiable, Sendable {
 }
 
 /// Visual status indicator state for the persistent Mac menu bar icon (#1091).
-enum MenuBarIconState: Equatable, Sendable {
+enum MenuBarIconState: Hashable, Sendable {
     /// Background (or embedded) server is running and all kernels are idle.
     case runningIdle
     /// Background (or embedded) server is running and at least one kernel is busy.

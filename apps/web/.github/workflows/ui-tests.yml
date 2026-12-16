@@ -132,6 +132,11 @@ jobs:
           UITEST_ONLY: ${{ inputs.only_testing || '' }}
         run: apple/scripts/run-uitests.sh "${{ inputs.platform || 'all' }}"
 
+      # After an update replaces the bundle on disk, the menu bar helper must not
+      # keep faulting CoreUI (#1181). Needs the build the XCUITests just made.
+      - name: Check the menu bar helper survives a bundle swap
+        run: apple/scripts/check-menubar-bundle-swap.sh apple/build/DerivedData/Build/Products/Debug/Ganymede.app/Contents/Helpers/GanymedeMenuBar.app
+
       - name: Capture Fremont Bridge screenshots
         if: ${{ inputs.capture_screenshots != false }}
         env:
