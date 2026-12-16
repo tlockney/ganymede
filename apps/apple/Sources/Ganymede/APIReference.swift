@@ -1065,8 +1065,10 @@ struct APIReferenceScreen: View {
 }
 
 /// Offline API reference presented as a page-sized sheet from a secondary iOS
-/// scene's menu bar Help › API Reference item (#423). The main window's iPad
-/// tab and iPhone screens don't use it (#1160, #1185).
+/// scene's menu bar Help › API Reference item (#423), and from the main
+/// window's third iOS root (neither pad nor phone), which has no tab or
+/// screen to show it in (#1209). The iPad tab and iPhone screens don't use it
+/// (#1160, #1185).
 struct APIReferenceSheet: View {
     let done: () -> Void
 

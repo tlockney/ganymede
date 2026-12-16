@@ -612,6 +612,55 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         add(screenshot("iphone-notebook-ticks-after-reference.png"))
     }
 
+    /// The covered flag must clear on Back (#1209): the notebook goes back
+    /// to the list, and straight into the notebook again, after a reference
+    /// covered it. Popping the notebook screen dismantles its web view, which
+    /// parks the page plainly at once and again 0.6 s later
+    /// (`WebView.dismantleUIView`), and the list's `onAppear` parks it too.
+    /// Reopening at once puts the notebook on screen when that late plain
+    /// park lands. Without `cover.rehost()` the flag stays set from the
+    /// reference, `park()` takes the plain park for a covered one, and parks
+    /// the visible page: the notebook goes blank and gets no more ticks.
+    /// With it cleared, a plain park leaves a page that is in a window alone.
+    /// (The third root's sheet has no test: it only shows on an idiom that is
+    /// neither phone nor pad, and no target runs on one.)
+    func testPhoneNotebookStaysVisibleAfterAReferenceAndAQuickReopen() throws {
+        try XCTSkipUnless(!isPad, "iPhone-only reference screen test")
+
+        try writeNotebook(
+            relativePath: "reopen.ipynb",
+            cells: [codeCell(Self.tickingCell)]
+        )
+        launchApp(openPath: "reopen.ipynb")
+        waitForNotebookOpen(timeout: 40)
+        waitForTextInWebView("gan-tick-", timeout: 30)
+        waitFor(element("run-button"), timeout: 15).tap()
+        waitForTextInWebView("gan-tick-3.", timeout: 40)
+
+        // The reference over the notebook, then Back: the page is rehosted.
+        openSettingsFromMore()
+        let row = waitFor(element("settings-api-reference"), timeout: 20)
+        for _ in 0..<10 where !row.isHittable {
+            app.swipeUp()
+        }
+        row.tap()
+        waitFor(element("api-reference-view"), timeout: 30)
+        app.navigationBars["API Reference"].buttons.element(boundBy: 0).tap()
+        waitFor(element("phone-bottom-bar"), timeout: 20)
+
+        // Back to the list and in again without pausing, so the dismantle's
+        // delayed plain park lands on the visible notebook.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let list = app.collectionViews["navigator-sidebar"]
+        let notebookRow = sidebarRow("reopen.ipynb", in: list)
+        waitFor(notebookRow, timeout: 20).tap()
+        waitFor(element("phone-bottom-bar"), timeout: 20)
+
+        // Later ticks show only on a page that is still running in a window.
+        waitForTextInWebView("gan-tick-200.", timeout: 110)
+        add(screenshot("iphone-notebook-ticks-after-reopen.png"))
+    }
+
     /// Logs `gan-tick-N.` every half second for two minutes. The trailing
     /// `.` keeps `gan-tick-20.` from matching `gan-tick-200.`, and the source
     /// holds no literal tick a test waits for.

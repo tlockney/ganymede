@@ -928,6 +928,32 @@ final class APIReferenceTests: XCTestCase {
         XCTAssertEqual(phonePathAfterOpeningReference(showing), showing)
     }
 
+    /// A parked page returns to the notebook screen only when nothing covers
+    /// it and there is a view to hold it (#1209).
+    func testPhonePageRehostsOnlyWhenParkedUncoveredAndHosted() {
+        XCTAssertTrue(phonePageShouldRehost(parked: true, coveredByReference: false, hostInWindow: true))
+        XCTAssertFalse(phonePageShouldRehost(parked: false, coveredByReference: false, hostInWindow: true))
+        XCTAssertFalse(phonePageShouldRehost(parked: true, coveredByReference: true, hostInWindow: true))
+        // A host out of a window (the covered screen's views) would suspend it.
+        XCTAssertFalse(phonePageShouldRehost(parked: true, coveredByReference: false, hostInWindow: false))
+    }
+
+    /// The covered flag is sticky (#1209): a plain park (the server's start
+    /// reloads the page while a reference still covers it) must not clear it;
+    /// only a rehost does.
+    func testReferenceCoverStaysUntilRehost() {
+        var cover = PhoneReferenceCover()
+        XCTAssertFalse(cover.covered)
+        cover.park(coveredByReference: true)
+        XCTAssertTrue(cover.covered)
+        cover.park(coveredByReference: false)
+        XCTAssertTrue(cover.covered)
+        cover.rehost()
+        XCTAssertFalse(cover.covered)
+        cover.park(coveredByReference: false)
+        XCTAssertFalse(cover.covered)
+    }
+
     /// The page must wait in `parking` while a reference covers the notebook
     /// screen (#1185): UIKit takes a covered screen's views out of the window,
     /// and WebKit suspends a page in none.

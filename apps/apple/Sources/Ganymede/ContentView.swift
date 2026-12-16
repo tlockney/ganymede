@@ -163,6 +163,9 @@ struct ContentView: View {
     /// A reference page's request token: a new value reloads the page even
     /// when the index picks the same one twice.
     @State private var referenceRequest = 0
+    /// The reference as a sheet, on the idiom with neither the iPad's tab nor
+    /// the iPhone's screen (#1209).
+    @State private var referenceSheetShown = false
     /// The iPad's bottom panel (#251): terminals on remotes. The iPhone
     /// has none; its sidebar lists this one's (empty) terminals.
     @State private var panel = PanelController()
@@ -1047,6 +1050,12 @@ struct ContentView: View {
     private func openReferenceOnPhone() {
         sheetState.pendingSettings = false
         sheetState.dismissSettings()
+        guard isPhone else {
+            // The third root's sheet waits for Settings' sheet to finish
+            // closing: one presented during that is dropped (#1209).
+            Self.afterPresentationEnds { referenceSheetShown = true }
+            return
+        }
         let next = phonePathAfterOpeningReference(phonePath)
         if next != phonePath {
             referenceRequest += 1
@@ -1071,9 +1080,12 @@ struct ContentView: View {
             } else {
                 // Neither pad nor phone (no other idiom in this target, whose
                 // family is iPhone and iPad): this stack has no reference
-                // screen to push onto, so Help and Settings › Help would open
-                // nothing (#1209).
+                // screen to push onto, so Help and Settings › Help show the
+                // reference as a sheet, as a secondary scene's do (#1209).
                 NavigationStack { notebook }
+                    .sheet(isPresented: $referenceSheetShown) {
+                        APIReferenceSheet { referenceSheetShown = false }
+                    }
             }
         }
         .focusedSceneValue(\.pageModel, isIPadTabbed ? iPadTabStore.activePageTab?.page : currentPageModel)

@@ -225,6 +225,10 @@ struct WebView: UIViewRepresentable {
         if let superview = view.superview, superview !== store?.parking {
             store?.hostContainer = superview
         }
+        // A screen SwiftUI rebuilt under the reference may have found the page
+        // still parked when it appeared; put it back once nothing covers it
+        // (#1209).
+        store?.rehostIfUncovered()
         context.coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
         context.coordinator.page = page
         context.coordinator.onOpenFile = onOpenFile
@@ -353,6 +357,9 @@ final class WebViewStore {
     /// The view SwiftUI gave the page on the notebook screen, recorded by
     /// `WebView.updateUIView`: where a parked page goes back to (#1185).
     weak var hostContainer: UIView?
+    /// Whether a reference covers the notebook screen (#1209); sticky, see
+    /// `PhoneReferenceCover`.
+    private var cover = PhoneReferenceCover()
 
     /// Loads the page off screen, if it isn't already.
     func load(_ url: URL, page: PageModel, pageRoot: PageRoot, onOpenFile: @escaping (String) -> Void) {
@@ -397,7 +404,9 @@ final class WebViewStore {
     /// suspends a web view in no window: the page waits in `parking`, which is
     /// kept in a window of its own, so going Back finds it running.
     func park(coveredByReference: Bool = false) {
-        guard phonePageShouldPark(hostedCount: coordinator.hostedCount, coveredByReference: coveredByReference)
+        cover.park(coveredByReference: coveredByReference)
+        let covered = cover.covered
+        guard phonePageShouldPark(hostedCount: coordinator.hostedCount, coveredByReference: covered)
         else { return }
         // Nothing made (no page yet) has nowhere to go.
         guard let view = made, view.superview !== parking else { return }
@@ -405,7 +414,7 @@ final class WebViewStore {
         // covering the notebook parks at once: UIKit takes the covered
         // screen's views out of the window when the push ends, and a page in
         // no window is suspended, then reloaded (#1185).
-        if !coveredByReference, view.window != nil, view.superview != nil { return }
+        if !covered, view.window != nil, view.superview != nil { return }
         // `parking` is the list's background while the list shows; a notebook
         // and the reference over it leave that out of the window.
         if parking.window == nil { attachParkingToWindow() }
@@ -416,10 +425,25 @@ final class WebViewStore {
     /// SwiftUI gave it, which `updateUIView` recorded before the reference
     /// covered the screen.
     func rehost() {
+        cover.rehost()
         guard let view = made, view.superview === parking, let host = hostContainer else { return }
         view.frame = host.bounds
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.addSubview(view)
+    }
+
+    /// The fallback for `rehost` (#1209): `updateUIView` on a notebook screen
+    /// that SwiftUI replaced under the reference, whose `onAppear` found no
+    /// host. Rehosts when the page is parked, no reference covers it, and the
+    /// host is in a window (a covered screen's views are out of one, and a
+    /// page put there would be suspended).
+    func rehostIfUncovered() {
+        guard phonePageShouldRehost(
+            parked: made?.superview === parking,
+            coveredByReference: cover.covered,
+            hostInWindow: hostContainer?.window != nil
+        ) else { return }
+        rehost()
     }
 
     /// Moves `parking` into the scene's window, where a covered page can wait
