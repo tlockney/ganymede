@@ -34,7 +34,7 @@ Usage: install.sh [options]
   --bin-dir DIR     Where to put the binary (default: ~/.local/bin).
   --no-kernel       Skip installing cdp-kernel.
   --runtime NAME    cdp-kernel target runtime: node (default), deno, bun,
-                    workerd, celld.
+                    workerd, celld (deprecated: use workerd).
   -h, --help        Show this help.
 EOF
 }
