@@ -181,7 +181,18 @@ the kernel restarts.
   `plt.show()`.
 - **Tables and HTML:** a `DataFrame` as the last expression renders as a
   table; `IPython.display` handles HTML, Markdown, images and JSON.
-- **Charts:** Altair and other Vega-Lite charts don't render yet.
+- **Charts:** Vega-Lite and Vega outputs draw as charts, offline and in the
+  app's light or dark theme: `application/vnd.vegalite.v5+json`,
+  `application/vnd.vegalite.v6+json`, `application/vnd.vega.v5+json` and
+  `application/vnd.vega.v6+json`, as Altair emits them. A spec that loads
+  data from a URL fetches it only when the notebook is trusted. Altair isn't
+  in the in-app Python's packages yet, so use it on a server kernel.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, which shows the output's text fallback (such as
+  > `alt.Chart(...)`) in place of the chart.
+
 - **Widgets:** `ipywidgets` controls render, and changes flow both ways
   between the control and Python.
 - **Input:** `input()` and `getpass()` show a prompt under the cell.

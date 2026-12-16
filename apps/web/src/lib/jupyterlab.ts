@@ -69,6 +69,7 @@ import { Widget } from '@lumino/widgets';
 import { canCollapse, expandAll } from './code-collapse';
 import { installOutputFrames } from './output-frames';
 import { installTableOutput } from './table-output';
+import { installVegaOutput } from './vega-output';
 import { bindShortcuts, SHOW_SHORTCUTS_EVENT } from './shortcuts';
 import { dismissSignatureHelp, SIGNATURE_OPEN } from './language-editor';
 
@@ -187,6 +188,8 @@ for (const extension of mimeExtensions) {
 installOutputFrames(baseRendermime);
 // Tables from jupyter.table and jupyter.sql (ganymede#747).
 installTableOutput(baseRendermime);
+// Vega-Lite and Vega charts, from altair and other kernels (ganymede#1096).
+installVegaOutput(baseRendermime);
 
 /**
  * JupyterLab's resolver, with `resolveUrl` that doesn't read Node's `process`.

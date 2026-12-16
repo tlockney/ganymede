@@ -73,3 +73,46 @@ test('TypeScript and a chart run with no network, and nothing asks for DuckDB', 
     await page.evaluate(async () => (await caches.keys()).filter(n => n.startsWith('duckdb-'))),
   ).toEqual([]);
 });
+
+// #1386: a Vega-Lite mime bundle (what altair emits) draws as a chart in the
+// app, in the dark theme, with nothing fetched.
+test('a Vega-Lite display draws offline in the dark theme', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const away: string[] = [];
+  await page.context().route(
+    url => !['127.0.0.1', 'localhost'].includes(url.hostname),
+    route => {
+      away.push(route.request().url());
+      return route.abort();
+    },
+  );
+  await page.goto('/');
+  await useThisBrowser(page);
+  await expect(page.getByRole('button', { name: /This browser/ })).toBeVisible({
+    timeout: 60_000,
+  });
+  await page.getByRole('button', { name: 'New Notebook' }).first().click();
+  await expect(page.locator('.jp-Cell').first()).toBeVisible({ timeout: 60_000 });
+  await waitForReady(page);
+
+  await page.locator('.jp-CodeCell').last().locator('.cm-content').click();
+  await page.keyboard.insertText(
+    'await jupyter.display({ "application/vnd.vegalite.v5+json": { data: { values: [{ a: "x", b: 1 }, { a: "y", b: 2 }] }, mark: "bar", encoding: { x: { field: "a", type: "nominal" }, y: { field: "b", type: "quantitative" } } } }, { raw: true });',
+  );
+  await page.keyboard.press('Shift+Enter');
+  const chart = page.locator('.jp-RenderedVega img');
+  await expect(chart.first()).toBeVisible({ timeout: 60_000 });
+  expect(
+    await chart.first().evaluate(img => (img as HTMLImageElement).naturalWidth),
+  ).toBeGreaterThan(0);
+  // The SVG's text color is the dark theme's light text, not black.
+  const svgText = await chart
+    .first()
+    .evaluate(async img => (await fetch((img as HTMLImageElement).src)).text());
+  const color = /<svg[^>]*\scolor="([^"]+)"/.exec(svgText)?.[1] ?? '';
+  // The app's text variable is a hex color (#f5f5f7 in the dark theme).
+  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+  expect(hex, `color="${color}"`).not.toBeNull();
+  expect(Math.min(...hex!.slice(1).map(h => parseInt(h, 16)))).toBeGreaterThan(128);
+  expect(away).toEqual([]);
+});
