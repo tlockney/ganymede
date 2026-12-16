@@ -1279,6 +1279,29 @@ final class IPadTabStoreTests: XCTestCase {
     }
 }
 
+#if os(iOS)
+extension IPadTabStoreTests {
+    /// The iPad menu's tab items (#1164): equal for one scene with the same
+    /// enabling state, unequal when the scene or any of that state differs.
+    func testIPadTabCommandsEqualityFollowsSceneAndState() {
+        func commands(
+            _ id: UUID, close: Bool = true, cycle: Bool = true, console: Bool = true
+        ) -> IPadTabCommands {
+            IPadTabCommands(
+                id: id, canClose: close, canCycle: cycle, canCreateConsole: console,
+                newTab: {}, newNotebook: {}, newConsole: {},
+                closeTab: {}, nextTab: {}, previousTab: {})
+        }
+        let scene = UUID()
+        XCTAssertEqual(commands(scene), commands(scene))
+        XCTAssertNotEqual(commands(scene), commands(UUID()))
+        XCTAssertNotEqual(commands(scene), commands(scene, close: false))
+        XCTAssertNotEqual(commands(scene), commands(scene, cycle: false))
+        XCTAssertNotEqual(commands(scene), commands(scene, console: false))
+    }
+}
+#endif
+
 /// Set by an Observation `onChange`, which may run off the main actor.
 private final class IPadObservedChange: @unchecked Sendable {
     var fired = false
