@@ -1706,7 +1706,9 @@ button {
 
 .pane-notice {
   position: absolute;
-  top: calc(var(--toolbar-h) + 8px);
+  /* Below the pane's top banners (--top-banners-h, set by TopBanners), so a
+   * notice never covers a button in one, such as Retry (#1383). */
+  top: calc(var(--toolbar-h) + var(--top-banners-h, 0px) + 8px);
   left: 50%;
   z-index: 10;
   display: flex;
@@ -5841,6 +5843,29 @@ button {
 
 .pane-top-banners > * {
   pointer-events: auto;
+}
+
+.banner-retry {
+  margin-left: 10px;
+  padding: 1px 10px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.banner-retry:hover {
+  /* currentColor follows the banner's text, so it shows on dark and light. */
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+@media (pointer: coarse) {
+  .banner-retry {
+    min-height: 32px;
+    padding: 4px 14px;
+  }
 }
 
 .pane-top-banners .machine-banner,

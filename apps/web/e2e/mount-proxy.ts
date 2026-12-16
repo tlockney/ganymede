@@ -22,6 +22,17 @@ export type MountProxy = {
   url: string;
   /** While down, the machine answers nothing: requests fail and sockets close. */
   setDown(down: boolean): void;
+  /**
+   * What a stopping `ganymede serve` does (ganymede#1135): the machine goes
+   * away as in `setDown(true)`, but each open machine socket first gets a
+   * close frame, code 1001 with the reason `server shutting down`.
+   */
+  shutdown(): void;
+  /**
+   * How many websocket upgrades the machine has been asked for, refused ones
+   * included: a reconnect attempt shows here even while the machine is away.
+   */
+  upgrades(): number;
   /** Answer `api/collaboration/rooms` with this status and no body (a machine without the list); undefined restores it. */
   setRoomsStatus(status: number | undefined): void;
   /** The machine's own last answer to `api/collaboration/rooms`, before `rooms` replaced it. */
@@ -83,9 +94,12 @@ export function routeAllowed(rest: string): 'ok' | 'malformed' | 'not-allowed' {
 export async function startMountProxy(o: Options): Promise<MountProxy> {
   const prefix = `/machines/${o.machineId}/`;
   let down = false;
+  let upgrades = 0;
   let roomsStatus = o.roomsStatus;
   let machineRooms: { status: number; body: unknown } | undefined;
   const sockets = new Set<Socket>();
+  /** The page's side of the machine's sockets, which a close frame goes down. */
+  const clients = new Set<Socket>();
 
   /** The path on the machine, or undefined for a path that isn't the mount's. */
   const mounted = (url: string): string | undefined =>
@@ -156,6 +170,7 @@ export async function startMountProxy(o: Options): Promise<MountProxy> {
 
   server.on('upgrade', (req: IncomingMessage, client: Socket, head: Buffer) => {
     const path = mounted(req.url ?? '');
+    if (path !== undefined) upgrades += 1;
     if (path !== undefined && (down || routeAllowed(path.slice(1)) !== 'ok')) {
       client.destroy();
       return;
@@ -166,6 +181,7 @@ export async function startMountProxy(o: Options): Promise<MountProxy> {
     if (path !== undefined) {
       sockets.add(client);
       sockets.add(upstream);
+      clients.add(client);
     }
     const headers = path === undefined ? req.headers : machineHeaders(req);
     upstream.on('connect', () => {
@@ -180,6 +196,7 @@ export async function startMountProxy(o: Options): Promise<MountProxy> {
       s.on('error', () => s.destroy());
       s.on('close', () => {
         sockets.delete(s);
+        clients.delete(s);
         client.destroy();
         upstream.destroy();
       });
@@ -195,6 +212,16 @@ export async function startMountProxy(o: Options): Promise<MountProxy> {
         for (const s of sockets) s.destroy();
       }
     },
+    shutdown() {
+      down = true;
+      // An unmasked close frame: FIN + opcode 0x8, a payload of the code
+      // (1001 = 0x03e9) and the reason.
+      const reason = Buffer.from('server shutting down');
+      const frame = Buffer.concat([Buffer.from([0x88, 2 + reason.length, 0x03, 0xe9]), reason]);
+      for (const s of clients) s.end(frame);
+      for (const s of sockets) if (!clients.has(s)) s.destroy();
+    },
+    upgrades: () => upgrades,
     setRoomsStatus(value) {
       roomsStatus = value;
     },

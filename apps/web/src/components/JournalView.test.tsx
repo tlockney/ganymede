@@ -369,6 +369,50 @@ describe('JournalView', () => {
     expect(field).toBeEnabled();
   });
 
+  describe('when the server is stopped (#1383)', () => {
+    function downRoom(serverStopped: boolean) {
+      let notify: (live: boolean) => void = () => {};
+      const room = {
+        live: true,
+        watchLive: (cb: (live: boolean) => void) => {
+          notify = cb;
+          return () => {};
+        },
+        serverStopped,
+        onServerStopped: () => () => {},
+        reconnect: vi.fn(),
+      };
+      return { room, down: () => act(() => notify(false)), up: () => act(() => notify(true)) };
+    }
+
+    it('says so at once on a shutdown close, and Retry reconnects', () => {
+      const { room, down, up } = downRoom(true);
+      show(journal(), room);
+      down();
+      expect(screen.getByText(/The server isn't running\./)).toBeInTheDocument();
+      expect(screen.getByText(/read-only until it's back/)).toBeInTheDocument();
+      expect(screen.queryByText(/Reconnecting…/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(room.reconnect).toHaveBeenCalledTimes(1);
+      up();
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    });
+
+    it('reads Reconnecting… first, then stopped after 30 s', () => {
+      vi.useFakeTimers();
+      try {
+        const { room, down } = downRoom(false);
+        show(journal(), room);
+        down();
+        expect(screen.getByText(/Reconnecting…/)).toBeInTheDocument();
+        act(() => void vi.advanceTimersByTime(30_000));
+        expect(screen.getByText(/The server isn't running\./)).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('shows the read-only banner and disables the composer when another server owns the notebook (#839)', () => {
     show(journal(), undefined, { readOnly: true });
     expect(

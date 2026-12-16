@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { startMountProxy, type MountProxy } from './mount-proxy';
 import { FIXTURE, GANYMEDE_URL, KERNEL, ROOT_DIR, TOKEN } from './env';
-import { openNotebook, outputs, sidebarItem } from './helpers';
+import { openNotebook, outputs, sidebarItem, waitForIdle } from './helpers';
 
 const MACHINE_PORT = Number(process.env.E2E_MACHINE_PORT ?? 18889);
 const PROXY_PORT = Number(process.env.E2E_PROXY_PORT ?? 14274);
@@ -189,7 +189,9 @@ test('goes read-only with a banner while the machine is away, and editable when 
   await openNotebook(page, NOTEBOOK);
   const cells = page.locator('.jp-Cell');
   const before = await cells.count();
-  const banner = page.getByRole('status').filter({ hasText: 'went offline · Reconnecting…' });
+  // Not the text-filtered locator for the end: after 30 s the text turns to
+  // "isn't running" and a filter on the old text would match nothing (#1383).
+  const banner = page.locator('.machine-banner');
   await expect(banner).toHaveCount(0);
 
   proxy.setDown(true);
@@ -249,4 +251,109 @@ test('goes read-only with a banner while the machine is away, and editable when 
   await expect(cells).toHaveCount(before + 1);
   // Put the notebook back as it was, so the file stays as the fixture had it.
   writeFileSync(join(ROOT2, NOTEBOOK), readFileSync(join(ROOT2, JOURNAL)));
+});
+
+/**
+ * Retry is the button on top at its centre, not covered by a notice floating
+ * over the pane (the "connection lost" notice shows in this state, #1383).
+ */
+async function expectRetryOnTop(page: import('@playwright/test').Page, withNotice: boolean) {
+  const retry = page.locator('.machine-banner .banner-retry');
+  // The kernel's connection gives up after a while, which raises the notice.
+  if (withNotice) await expect(page.locator('.pane-notice')).toBeVisible({ timeout: 60_000 });
+  const onTop = await retry.evaluate(button => {
+    const r = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return hit !== null && button.contains(hit);
+  });
+  expect(onTop).toBe(true);
+}
+
+/** Retry while the machine is away reaches the machine: one more websocket upgrade. */
+async function clickRetryAndExpectAttempt(banner: import('@playwright/test').Locator) {
+  const before = proxy.upgrades();
+  await banner.getByRole('button', { name: 'Retry' }).click();
+  await expect.poll(() => proxy.upgrades(), { timeout: 2_000 }).toBeGreaterThan(before);
+}
+
+test("says the machine's server isn't running after 30 s away, and Retry reconnects (#1383)", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await openMachineWindow(page);
+  await openNotebook(page, NOTEBOOK);
+  const cells = page.locator('.jp-Cell');
+  const before = await cells.count();
+  const banner = page.locator('.machine-banner');
+  // A running kernel: when its connection gives up, the "connection lost"
+  // notice floats over the pane, where Retry is.
+  await page.locator('.jp-CodeCell').first().click();
+  await page.keyboard.press('Shift+Enter');
+  await waitForIdle(page);
+
+  proxy.setDown(true);
+  // A dropped connection sends no shutdown close, so it reads Reconnecting… first.
+  await expect(banner).toHaveText(`${NAME} went offline · Reconnecting…`);
+  await expect(banner).toHaveText(
+    `${NAME}'s server isn't running. The notebook is read-only until it's back.Retry`,
+    { timeout: 45_000 },
+  );
+  // Retry while the machine is still away: an attempt that fails leaves the
+  // banner as it was. Clicked before the machine is back, since the reconnect
+  // loop can win the race and take the banner (and its button) away first.
+  await expectRetryOnTop(page, true);
+  await clickRetryAndExpectAttempt(banner);
+  await expect(banner).toContainText("isn't running");
+
+  proxy.setDown(false);
+  await expect(banner).toHaveCount(0, { timeout: 30_000 });
+  await page.locator('.jp-Cell').nth(2).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('b');
+  await expect(cells).toHaveCount(before + 1);
+  writeFileSync(join(ROOT2, NOTEBOOK), readFileSync(join(ROOT2, JOURNAL)));
+});
+
+test("says the machine's server isn't running at once when it shuts down (#1383)", async ({
+  page,
+}) => {
+  await openMachineWindow(page);
+  await openNotebook(page, NOTEBOOK);
+  const banner = page.locator('.machine-banner');
+  await expect(banner).toHaveCount(0);
+
+  // The server's 1001 close, not a dropped connection: no 30 s wait.
+  proxy.shutdown();
+  await expect(banner).toHaveText(
+    `${NAME}'s server isn't running. The notebook is read-only until it's back.Retry`,
+    { timeout: 5_000 },
+  );
+  await expect(banner).not.toContainText('Reconnecting');
+
+  // As above: Retry while still away keeps the stopped banner, then it goes
+  // when the machine is back.
+  await expectRetryOnTop(page, false);
+  await clickRetryAndExpectAttempt(banner);
+  await expect(banner).toContainText("isn't running");
+
+  proxy.setDown(false);
+  await expect(banner).toHaveCount(0, { timeout: 30_000 });
+});
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('Retry is a full-size touch target (#1383)', async ({ page }) => {
+    await openMachineWindow(page);
+    await openNotebook(page, NOTEBOOK);
+    proxy.shutdown();
+    const retry = page.locator('.machine-banner .banner-retry');
+    await expect(retry).toBeVisible({ timeout: 5_000 });
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+    const box = await retry.boundingBox();
+    expect(box?.height).toBeGreaterThanOrEqual(32);
+
+    proxy.setDown(false);
+    await expect(page.locator('.machine-banner')).toHaveCount(0, { timeout: 30_000 });
+  });
 });

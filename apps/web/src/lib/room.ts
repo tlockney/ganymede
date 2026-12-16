@@ -165,6 +165,11 @@ export function awarenessUser(name: string | undefined) {
   };
 }
 
+/** The close the server sends on a clean shutdown (ganymede#1135). */
+export function isServerShutdown(event: { code: number; reason: string }): boolean {
+  return event.code === 1001 && event.reason === 'server shutting down';
+}
+
 export class NotebookRoom {
   readonly notebook: YNotebook;
   private readonly provider: WebsocketProvider;
@@ -179,6 +184,13 @@ export class NotebookRoom {
   /** Why the room closed for good, if it did. */
   private closedFor?: RoomClosed;
   private readonly closedListeners = new Set<(why: RoomClosed) => void>();
+  /**
+   * The server closed the socket to say it is shutting down (code 1001,
+   * reason `server shutting down`). Stays set through the failed retries
+   * that follow, until a connection is up again.
+   */
+  private stoppedByServer = false;
+  private readonly stoppedListeners = new Set<() => void>();
 
   private constructor(
     private readonly o: RoomOptions,
@@ -213,6 +225,10 @@ export class NotebookRoom {
         );
       }
       this.saves.clear();
+      if (event && isServerShutdown(event)) {
+        this.stoppedByServer = true;
+        for (const listener of this.stoppedListeners) listener();
+      }
       // The server restarted: its session id changed, and it asks clients
       // to reload. Its room was rebuilt from the file, and this document's
       // history can't merge into it (the same item ids, other content), so
@@ -221,6 +237,9 @@ export class NotebookRoom {
         this.provider.disconnect();
         this.close({ kind: 'restarted' });
       }
+    });
+    this.provider.on('status', ({ status }) => {
+      if (status === 'connected') this.stoppedByServer = false;
     });
     this.provider.on('closed', ({ code, reason }) => {
       this.close(code === 4404 ? { kind: 'deleted' } : { kind: 'refused', reason });
@@ -291,6 +310,32 @@ export class NotebookRoom {
       this.provider.off('sync', update);
       this.closedListeners.delete(update);
     };
+  }
+
+  /** Whether the room is closed for good (deleted, refused, restarted): no retry brings it back. */
+  get closed(): boolean {
+    return !!this.closedFor;
+  }
+
+  /** Whether the server said it is shutting down and hasn't come back since. */
+  get serverStopped(): boolean {
+    return this.stoppedByServer;
+  }
+
+  /** Calls `listener` when the server says it is shutting down. */
+  onServerStopped(listener: () => void): () => void {
+    this.stoppedListeners.add(listener);
+    return () => void this.stoppedListeners.delete(listener);
+  }
+
+  /**
+   * Try to connect now, instead of waiting for the backoff. The same
+   * provider and socket: a no-op while an attempt is already under way or
+   * the socket is up, and the scheduled retry finds the socket set and
+   * stands down.
+   */
+  reconnect(): void {
+    if (!this.disposed && !this.closedFor) this.provider.connect();
   }
 
   /**

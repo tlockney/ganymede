@@ -71,6 +71,7 @@ import {
   isRoomLive,
   watchRoomConnection,
 } from '../lib/room-offline';
+import { useServerStopped } from '../lib/room-stopped';
 import {
   READONLY_BANNER,
   roomStateReadOnly,
@@ -109,6 +110,7 @@ import {
 } from '../lib/state-reset';
 import { type RunStatus, attachRunStatus } from '../lib/run-status';
 import { ProblemNotice } from './ProblemNotice';
+import { TopBanners } from './TopBanners';
 import { RecoveryBanner } from './RecoveryBanner';
 import { RecoverySheet } from './RecoverySheet';
 import {
@@ -3036,6 +3038,10 @@ export function NotebookPane({
     };
   }, [open, services]);
 
+  const { stopped: serverStopped, retry: retryRoom } = useServerStopped(
+    open?.room,
+    roomOffline && !roomClosedState,
+  );
   const cantEdit = roomOffline || readOnly;
   const guardRef = useRef<ReturnType<typeof createReadOnlyGuard>>(undefined);
   useEffect(() => {
@@ -3169,15 +3175,25 @@ export function NotebookPane({
   }
   return (
     <>
-      {((roomOffline && (machineName || !journal)) ||
-        (readOnly && !journal) ||
-        bannerAttention) && (
-        <div className="pane-top-banners">
-          {roomOffline && (machineName || !journal) ? (
+      {((roomOffline && !journal) || (readOnly && !journal) || bannerAttention) && (
+        <TopBanners>
+          {roomOffline && !journal ? (
             <div className="machine-banner" role="status">
-              {machineName
-                ? `${machineName} went offline · Reconnecting…`
-                : 'Reconnecting… The notebook is read-only until the connection returns.'}
+              {serverStopped ? (
+                <>
+                  {machineName
+                    ? `${machineName}'s server isn't running.`
+                    : "The server isn't running."}{' '}
+                  The notebook is read-only until it's back.
+                  <button type="button" className="banner-retry" onClick={retryRoom}>
+                    Retry
+                  </button>
+                </>
+              ) : machineName ? (
+                `${machineName} went offline · Reconnecting…`
+              ) : (
+                'Reconnecting… The notebook is read-only until the connection returns.'
+              )}
             </div>
           ) : (
             readOnly &&
@@ -3235,7 +3251,7 @@ export function NotebookPane({
               }}
             />
           )}
-        </div>
+        </TopBanners>
       )}
       {/* The Apple apps draw no toolbar, so the page says what the notebook
        * is above its first cell, as the toolbar's eyebrow does (#867). */}
@@ -3251,6 +3267,7 @@ export function NotebookPane({
           rendermime={open.notebook.rendermime}
           trustedIds={() => trustedCellIds(open.model)}
           room={open.room}
+          machineName={machineName}
           readOnly={readOnly}
           name={basename(path)}
           path={path}

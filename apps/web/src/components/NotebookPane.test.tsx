@@ -13,7 +13,7 @@ import { entry, fakeBackend, fakeServices } from '../test/fakes';
 import type { NotebookController } from './NotebookPane';
 import { declareDevice } from '../lib/kernel-relay';
 import { attachDevice } from '../lib/device-remote';
-import { NotebookRoom } from '../lib/room';
+import { NotebookRoom, type RoomClosed } from '../lib/room';
 import { attachCellControls } from '../lib/cell-controls';
 import type { BackendConfig } from '../lib/backends';
 import type { KernelPlaces } from '../lib/kernel-place';
@@ -4579,6 +4579,7 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     shared.fromJSON(content as never);
     let live = true;
     const listeners = new Set<(v: boolean) => void>();
+    const stoppedListeners = new Set<() => void>();
     const room = {
       notebook: shared,
       get live() {
@@ -4593,13 +4594,24 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
         cb(live);
         return () => void listeners.delete(cb);
       },
+      closed: false,
+      serverStopped: false,
+      onServerStopped(cb: () => void) {
+        stoppedListeners.add(cb);
+        return () => void stoppedListeners.delete(cb);
+      },
+      reconnect: vi.fn(),
       dispose: vi.fn(),
     };
     const setLive = (next: boolean) => {
       live = next;
       listeners.forEach(cb => cb(next));
     };
-    vi.spyOn(NotebookRoom, 'join').mockResolvedValue(room as unknown as NotebookRoom);
+    let onClosed: ((why: RoomClosed) => void) | undefined;
+    vi.spyOn(NotebookRoom, 'join').mockImplementation(async (o: { onClosed?: typeof onClosed }) => {
+      onClosed = o.onClosed;
+      return room as unknown as NotebookRoom;
+    });
     serverSettings = ServerConnection.makeSettings({ baseUrl: 'http://127.0.0.1:1/' });
     const view = setup(
       vi.fn(async () => ({ path: 'moons/Io.ipynb', content })),
@@ -4608,7 +4620,16 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     );
     await waitFor(() => expect(view.latest()).toBeDefined());
     const model = (fakes.notebooks[0] as { model: NotebookModel }).model;
-    return { ...view, model, setLive };
+    const stop = () => {
+      room.serverStopped = true;
+      stoppedListeners.forEach(cb => cb());
+    };
+    const closeForGood = (why: RoomClosed) => {
+      room.closed = true;
+      setLive(false);
+      act(() => onClosed?.(why));
+    };
+    return { ...view, model, setLive, room, stop, closeForGood };
   }
 
   afterEach(() => vi.restoreAllMocks());
@@ -4677,6 +4698,83 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     // A room that stays away answers false after the limit.
     act(() => setLive(false));
     expect(await latest()!.untilEditable(20)).toBe(false);
+  });
+
+  it("says the machine's server isn't running, with Retry, after a shutdown close (#1383)", async () => {
+    const { model, setLive, room, stop } = await joinWithLive({
+      kind: 'ganymede',
+      url: '',
+      token: '',
+      machine: 'm1',
+      machineName: 'Studio',
+    });
+    act(() => setLive(false));
+    expect(await screen.findByRole('status')).toHaveTextContent('Studio went offline');
+    act(() => stop());
+    const banner = await screen.findByRole('status');
+    expect(banner).toHaveTextContent("Studio's server isn't running.");
+    expect(banner).toHaveTextContent("The notebook is read-only until it's back.");
+    expect(model.readOnly).toBe(true);
+    await userEvent.click(within(banner).getByRole('button', { name: 'Retry' }));
+    expect(room.reconnect).toHaveBeenCalledTimes(1);
+    // The reconnect loop's success unlocks it, as before.
+    act(() => setLive(true));
+    await waitFor(() => expect(document.querySelector('.machine-banner')).not.toBeInTheDocument());
+    expect(model.readOnly).toBe(false);
+  });
+
+  it('never says the server is stopped for a room closed for good, even after 30 s (#1383)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { closeForGood, stop } = await joinWithLive({
+        kind: 'ganymede',
+        url: '',
+        token: '',
+        machine: 'm1',
+        machineName: 'Studio',
+      });
+      closeForGood({ kind: 'deleted' });
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      act(() => stop());
+      expect(screen.queryByText(/server isn't running/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the machine in the journal view's one banner, with one Retry (#1383)", async () => {
+    const { latest, setLive, stop } = await joinWithLive({
+      kind: 'ganymede',
+      url: '',
+      token: '',
+      machine: 'm1',
+      machineName: 'Studio',
+    });
+    act(() => latest()!.toggleJournal());
+    act(() => setLive(false));
+    act(() => stop());
+    expect(await screen.findByText(/Studio's server isn't running\./)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(document.querySelector('.machine-banner')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('.journal-banner')).toHaveLength(1);
+  });
+
+  it('turns to stopped after 30 s unreachable, with no machine name', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { setLive } = await joinWithLive();
+      act(() => setLive(false));
+      expect(await screen.findByRole('status')).toHaveTextContent('Reconnecting…');
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      const banner = await screen.findByRole('status');
+      expect(banner).toHaveTextContent("The server isn't running.");
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+      act(() => setLive(true));
+      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the machine-specific banner wording for a connected machine', async () => {
