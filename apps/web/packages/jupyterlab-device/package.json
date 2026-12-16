@@ -40,5 +40,14 @@
   "jupyterlab": {
     "extension": true,
     "outputDir": "labextension"
+  },
+  "overrides": {
+    "@jupyterlab/apputils": {
+      "sanitize-html": "2.18.2"
+    },
+    "mermaid": "12.4.1",
+    "@jupyter/builder": {
+      "glob": "15.0.5"
+    }
   }
 }
