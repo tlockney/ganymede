@@ -758,6 +758,64 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         )
     }
 
+    /// #1199's panel toggles in a machine's window (#399, #248): ⌃` and the
+    /// toolbar's More menu each show and hide the bottom panel, and the
+    /// machine's shell survives each toggle.
+    func testMachineWindowPanelTogglesWithControlBacktickAndTheMoreMenu() throws {
+        try writeRemoteNotebook(relativePath: "sub/toggle.ipynb", cells: [codeCell("console.log('toggle');")])
+
+        launchApp(
+            remoteURL: remoteURLString,
+            remoteToken: remoteToken,
+            remoteName: "Lab Server",
+            windowSize: "1000x700"
+        )
+        waitFor(element("folder-sidebar"), timeout: 25)
+        openMachineWindow()
+        let folderRow = sidebarRow("sub")
+        waitFor(folderRow, timeout: 20)
+        folderRow.click()
+        let notebookRow = sidebarRow("toggle.ipynb")
+        waitFor(notebookRow, timeout: 10)
+        notebookRow.click()
+        waitForActiveNotebook("toggle")
+        waitForNotebookOpen(timeout: 25)
+
+        let panel = element("bottom-panel")
+        XCTAssertFalse(panel.exists, "The panel starts hidden")
+        let machineTab = NSPredicate(format: "label == 'Terminal on Lab Server'")
+
+        // ⌃` shows the panel with a shell on the machine. Typed into that
+        // shell, a second ⌃` still hides the panel.
+        app.typeKey("`", modifierFlags: .control)
+        waitFor(panel, timeout: 10)
+        waitFor(panel.buttons.matching(machineTab).firstMatch, timeout: 10)
+        runInTerminal("export GCHK=kept; echo set > toggle-set.txt", writes: "sub/toggle-set.txt")
+        app.typeKey("`", modifierFlags: .control)
+        waitForDisappear(panel, timeout: 5)
+
+        // The toolbar's More menu shows it again, with the same shell, and
+        // hides it.
+        let more = element("more-menu")
+        waitFor(more, timeout: 10)
+        more.click()
+        let show = app.menuItems["Show Terminal Panel"].firstMatch
+        waitFor(show, timeout: 5)
+        show.click()
+        waitFor(panel, timeout: 10)
+        XCTAssertEqual(
+            panel.buttons.matching(machineTab).count, 1,
+            "Showing the panel again should keep its one machine terminal, not start another"
+        )
+        let kept = runInTerminal("echo $GCHK > toggle-kept.txt", writes: "sub/toggle-kept.txt")
+        XCTAssertEqual(kept.trimmingCharacters(in: .whitespacesAndNewlines), "kept", "Toggling the panel should keep the same shell")
+        more.click()
+        let hide = app.menuItems["Hide Terminal Panel"].firstMatch
+        waitFor(hide, timeout: 5)
+        hide.click()
+        waitForDisappear(panel, timeout: 5)
+    }
+
     func testRemovedRemoteMachineTerminalPlusMenuDisablesNewTerminal() throws {
         launchApp(
             remoteURL: remoteURLString,
@@ -798,6 +856,14 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         }
         settingsWin.buttons[XCUIIdentifierCloseWindow].firstMatch.click()
         waitForDisappear(settingsWin, timeout: 5)
+
+        // File > New Terminal is dimmed in the machine's window (#1199).
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        fileMenu.click()
+        let fileNewTerminal = fileMenu.menuItems["New Terminal"].firstMatch
+        waitFor(fileNewTerminal, timeout: 5)
+        XCTAssertFalse(fileNewTerminal.isEnabled, "File > New Terminal should be dimmed once the machine's remote is removed")
+        app.typeKey(.escape, modifierFlags: [])
 
         // Open panel in machine window and click +: New Terminal should be disabled (#860).
         app.menuBars.menuBarItems["View"].menuItems["Show Terminal Panel"].click()

@@ -464,6 +464,24 @@ final class PlaceTests: XCTestCase {
             notebook: nil, fallbackFolder: "", remotes: [shell, Remote(serverURL: "http://other:8888")]))
     }
 
+    func testAMachineSavedAgainWithSSHOnlyHasNoTerminal() {
+        var mini = Remote(name: "mini", serverURL: "http://mini:8888")
+        let place = Place.machine(mini.id.uuidString)
+        XCTAssertEqual(
+            place.terminalTarget(notebook: nil, fallbackFolder: "notes", remotes: [mini]),
+            .server(mini.id, folder: "notes"))
+        // The same remote saved again with SSH only (#1199): no server and no
+        // tunnel, so its window's New Terminal is dimmed.
+        mini.serverURL = ""
+        mini.ssh = Remote.SSH(host: "mini")
+        XCTAssertNil(place.terminalTarget(notebook: nil, fallbackFolder: "notes", remotes: [mini]))
+        // Its SSH tunnel turned on gives it a server again.
+        mini.sshTunnel = Remote.SSHTunnel()
+        XCTAssertEqual(
+            place.terminalTarget(notebook: nil, fallbackFolder: "notes", remotes: [mini]),
+            .server(mini.id, folder: "notes"))
+    }
+
     // MARK: window targets
 
     func testAMachineTargetRoundTripsThroughSceneStorage() throws {
