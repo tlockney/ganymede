@@ -2113,13 +2113,15 @@ describe('NotebookPane', () => {
       const { latest, onLoadError } = setup(get);
       expect(onLoadError).toHaveBeenCalledWith(false);
       expect(await screen.findByText('Couldn’t open Io.ipynb')).toBeInTheDocument();
-      expect(onLoadError).toHaveBeenLastCalledWith(true);
+      // The pane reports the error from an effect, which can run after the
+      // notice is on the page: wait for it rather than assert at once.
+      await waitFor(() => expect(onLoadError).toHaveBeenLastCalledWith(true));
       expect(screen.getByRole('alert')).toHaveTextContent(
         'Couldn’t reach the server to open Io.ipynb.',
       );
       await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
       await waitFor(() => expect(latest()).toBeDefined());
-      expect(onLoadError).toHaveBeenLastCalledWith(false);
+      await waitFor(() => expect(onLoadError).toHaveBeenLastCalledWith(false));
       expect(get).toHaveBeenCalledTimes(2);
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
