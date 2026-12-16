@@ -232,6 +232,45 @@ class GanymedeUITestCase: XCTestCase {
         return false
     }
 
+    /// Asks `apple/scripts/run-uitests.sh`, outside the Simulator, to sample
+    /// the app's and WebKit's processes (#1230), and waits for it: what a
+    /// hang's main thread is doing, in the CI log and the results folder.
+    /// Does nothing when the tests run without that script.
+    func sampleProcesses(_ name: String, timeout: TimeInterval = 60) {
+        guard let dir = ProcessInfo.processInfo.environment["UITEST_SAMPLE_DIR"], !dir.isEmpty else { return }
+        let base = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name)
+        let done = base.appendingPathExtension("done")
+        try? FileManager.default.removeItem(at: done)
+        do {
+            try Data().write(to: base.appendingPathExtension("request"))
+        } catch {
+            print("Couldn't ask for samples '\(name)': \(error)")
+            return
+        }
+        if !waitUntil(timeout: timeout, condition: { FileManager.default.fileExists(atPath: done.path) }) {
+            print("Samples '\(name)' didn't finish in \(Int(timeout)) s")
+        }
+    }
+
+    /// Runs `action` (a tap, a query) and fails the test when it takes
+    /// `limit` seconds or more (#1230): XCUITest waits for the app to go idle
+    /// around each tap and answers each query on the app's main thread, so
+    /// a slow one means the app is slow for a person too. Samples the
+    /// processes first, so the failure says why.
+    func assertQuick(
+        _ what: String, within limit: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line,
+        _ action: () -> Void
+    ) {
+        let start = Date()
+        action()
+        let elapsed = Date().timeIntervalSince(start)
+        print("\(what) took \(String(format: "%.1f", elapsed)) s")
+        if elapsed >= limit {
+            sampleProcesses("slow-\(name.filter { $0.isLetter || $0.isNumber })-\(Int(start.timeIntervalSince1970))")
+        }
+        XCTAssertLessThan(elapsed, limit, "\(what) took \(Int(elapsed)) s", file: file, line: line)
+    }
+
     func waitForNotebookOpen(timeout: TimeInterval = 30) {
         waitForEnabled(element("run-button"), timeout: timeout)
     }

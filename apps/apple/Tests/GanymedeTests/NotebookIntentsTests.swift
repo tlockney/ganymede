@@ -1580,6 +1580,34 @@ final class NotebookIntentsTests: XCTestCase {
         #endif
     }
 
+    #if os(iOS)
+    /// The kernel web view is out of the accessibility tree (#1230): reading
+    /// the app's tree would otherwise wait on its web process, busy starting
+    /// or running kernels. `accessibilityElementsHidden` reads back false on
+    /// a `WKWebView` (#1227), so it has no children instead, and lending it
+    /// to a notebook page leaves that page's own children alone.
+    /// `IOSWorkspaceUITests.testSpinningCellInterruptKeepsAppResponsive`
+    /// checks the tree itself.
+    func testKernelWebViewIsHiddenFromAccessibility() throws {
+        let kernels = AppKernels()
+        kernels.foregroundWindowProvider = { nil }
+        let elements = try XCTUnwrap(kernels.webView.accessibilityElements, "the kernel web view sets its children")
+        XCTAssertTrue(elements.isEmpty)
+        XCTAssertEqual(kernels.webView.accessibilityElementCount(), 0)
+
+        let window = UIWindow()
+        window.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.addSubview(page)
+        kernels.lend(page)
+        XCTAssertTrue(kernels.webView.superview === page)
+        XCTAssertNil(page.accessibilityElements, "the page it is lent to keeps WebKit's own children")
+        XCTAssertEqual(kernels.webView.accessibilityElements?.isEmpty, true)
+        XCTAssertEqual(kernels.webView.accessibilityElementCount(), 0)
+        kernels.unlend(page)
+    }
+    #endif
+
     func testURLRunPermissionsPruneStaleAccessesGrantedLinkFolders() throws {
         let vault = root.appendingPathComponent("Vault", isDirectory: true)
         try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)

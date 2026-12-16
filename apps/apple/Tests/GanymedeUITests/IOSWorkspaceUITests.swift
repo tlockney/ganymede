@@ -209,6 +209,15 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         interrupt.tap()
         waitForDisappearOrDisabledInterrupt(interrupt)
 
+        // On the iPhone, Back to the folder list, after which the app once
+        // stopped going idle for minutes (#1230). A slow Back samples the
+        // app's processes before the test fails.
+        if !isPad && element("phone-bottom-bar").exists {
+            assertQuick("Tapping Back after Interrupt", within: 20) {
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+            }
+        }
+
         // Navigate to Settings > Remotes CRUD (#357).
         openSettings()
         let addBtn = app.buttons["Add Remote…"].firstMatch
@@ -262,6 +271,75 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         }
         waitForDisappear(renamed, timeout: 10)
         app.buttons["Done"].firstMatch.tap()
+    }
+
+    /// A cell that keeps a CPU busy (#1230). The in-app kernel runs cells in
+    /// a Worker of its hidden web view; a spinning Worker can't take an
+    /// interrupt in place, so Interrupt stops the Worker and a new one runs
+    /// the next cell. The app must answer quickly all along: while the cell
+    /// spins, at Interrupt, after it, and when the iPhone leaves the notebook,
+    /// where the app once stopped going idle for minutes.
+    func testSpinningCellInterruptKeepsAppResponsive() throws {
+        try writeNotebook(
+            relativePath: "spin.ipynb",
+            // The markers are split so the source doesn't contain them.
+            cells: [
+                codeCell(
+                    "console.log('spin-' + 'started');\nconst end = Date.now() + 300000;\nwhile (Date.now() < end) {}\nconsole.log('spin-done');"),
+                codeCell("console.log('after-' + 'interrupt');"),
+            ]
+        )
+
+        XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
+        launchApp(openPath: "spin.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Date.now", timeout: 25)
+
+        let run = element("run-button")
+        let interrupt = element("interrupt-button")
+        run.tap()
+        let busy = waitUntil(timeout: 45) { isEnabledNow(interrupt) }
+        if !busy { sampleProcesses("spin-not-busy") }
+        XCTAssertTrue(busy, "The kernel never went busy after Run")
+        expectText("spin-started", timeout: 45, sampling: "spin-no-output")
+
+        // The kernel web view, lent into this page, is out of the tree: its
+        // document (titled "Ganymede kernels") isn't there, while the page's
+        // own (titled with the notebook's name) still is.
+        let kernelPage = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Ganymede kernels")).firstMatch
+        let notebookPage = app.webViews.otherElements
+            .matching(NSPredicate(format: "label == %@", "spin")).firstMatch
+        let pageFound = waitUntil(timeout: 10) { notebookPage.exists }
+        let kernelFound = kernelPage.exists
+        if !pageFound || kernelFound {
+            print("=== #1230 accessibility tree\n\(app.debugDescription)\n=== #1230 end")
+        }
+        XCTAssertTrue(pageFound, "The notebook page is in the accessibility tree")
+        XCTAssertFalse(kernelFound, "The kernel page is in the accessibility tree")
+
+        // While the cell spins: a lookup and an accessibility read.
+        assertQuick("Reading Run while the cell spins") { _ = try? run.snapshot() }
+        assertQuick("Finding Interrupt while the cell spins") { XCTAssertTrue(interrupt.exists) }
+
+        assertQuick("Tapping Interrupt") { interrupt.tap() }
+        let stopped = waitUntil(timeout: 30) { !isEnabledNow(interrupt) }
+        if !stopped { sampleProcesses("spin-not-stopped") }
+        XCTAssertTrue(stopped, "Interrupt didn't stop the spinning cell")
+        assertQuick("Reading Run after Interrupt") { _ = try? run.snapshot() }
+
+        // Run advanced to the second cell; a new Worker runs it.
+        assertQuick("Tapping Run after Interrupt") { run.tap() }
+        expectText("after-interrupt", timeout: 45, sampling: "spin-no-second-output")
+        XCTAssertTrue(waitUntil(timeout: 30) { !isEnabledNow(interrupt) }, "The kernel didn't go idle after the second cell")
+
+        if !isPad {
+            // Back to the folder list, where the app once hung (#1230).
+            assertQuick("Tapping Back") { app.navigationBars.buttons.element(boundBy: 0).tap() }
+            assertQuick("Finding Settings after Back") {
+                XCTAssertTrue(element("settings-button").waitForExistence(timeout: 8))
+            }
+        }
     }
 
     func testLineNumberGutterAndDuckDBConsoleChurn() throws {
@@ -351,6 +429,28 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
             XCTAssertNotNil(visibleSettings, "Expected visible Settings menu item")
             visibleSettings?.tap()
         }
+    }
+
+    /// Waits for `text` anywhere in the app; when it doesn't come, attaches
+    /// a screenshot and samples the processes before failing, so the
+    /// failure shows whether the app, the page or the kernel was stuck.
+    private func expectText(
+        _ text: String, timeout: TimeInterval, sampling name: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+        let found = waitUntil(timeout: timeout) {
+            app.staticTexts.containing(predicate).firstMatch.exists
+                || app.textViews.matching(predicate).firstMatch.exists
+        }
+        if !found {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+            sampleProcesses(name)
+        }
+        XCTAssertTrue(found, "Timed out waiting for '\(text)'", file: file, line: line)
     }
 
     private func waitForDisappearOrDisabledInterrupt(

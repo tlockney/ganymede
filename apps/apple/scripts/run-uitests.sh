@@ -109,7 +109,12 @@ find_cli() {
 
 remote_tmp=""
 server_pid=""
+sampler_pid=""
 cleanup() {
+  if [ -n "$sampler_pid" ] && kill -0 "$sampler_pid" 2>/dev/null; then
+    kill "$sampler_pid" 2>/dev/null || true
+    wait "$sampler_pid" 2>/dev/null || true
+  fi
   if [ -n "$server_pid" ] && kill -0 "$server_pid" 2>/dev/null; then
     kill "$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
@@ -159,6 +164,62 @@ PY
   export TEST_RUNNER_UITEST_REMOTE_URL="$url"
   export TEST_RUNNER_UITEST_REMOTE_TOKEN="$token"
   export TEST_RUNNER_UITEST_REMOTE_ROOT="$remote_tmp/root"
+}
+
+# A test that sees the app stop answering asks for samples of its processes
+# (#1230): it writes NAME.request into TEST_RUNNER_UITEST_SAMPLE_DIR, and this
+# loop, outside the Simulator, samples the app and every Simulator WebKit
+# process for 3 s each, prints the app's main thread, and writes NAME.done.
+# The files land in the results folder, which CI keeps when a test fails.
+sample_app() {
+  local name=$1 pid out
+  for pid in $(pgrep -f '/Ganymede\.app/(Contents/MacOS/)?Ganymede$' || true); do
+    out="$sample_dir/$name-app-$pid.txt"
+    sudo -n sample "$pid" 3 -file "$out" >/dev/null 2>&1 \
+      || sample "$pid" 3 -file "$out" >/dev/null 2>&1 || true
+    if [ -s "$out" ]; then
+      echo "==> Sample '$name' of Ganymede ($pid), main thread:"
+      awk '/^Call graph:/{on=1} on && n++ < 80' "$out" || true
+    else
+      echo "==> Sample '$name' of Ganymede ($pid) failed"
+    fi
+  done
+  ps -axo pid,ppid,%cpu,stat,command | grep -E 'Ganymede\.app/(Contents/MacOS/)?Ganymede$|CoreSimulator.*WebKit' \
+    | grep -v grep >"$sample_dir/$name-ps.txt" || true
+  echo "==> Processes at sample '$name':"
+  cat "$sample_dir/$name-ps.txt"
+  for pid in $(pgrep -f 'CoreSimulator.*WebKit.*(WebContent|GPU|Networking)' || true); do
+    out="$sample_dir/$name-webkit-$pid.txt"
+    sudo -n sample "$pid" 3 -file "$out" >/dev/null 2>&1 \
+      || sample "$pid" 3 -file "$out" >/dev/null 2>&1 || true
+    if [ -s "$out" ]; then
+      echo "==> Sample '$name' of WebKit process $pid:"
+      awk '/^Call graph:/{on=1} on && n++ < 30' "$out" || true
+    fi
+  done
+}
+
+start_sampler() {
+  # Absolute: the test runs in the Simulator, from another directory, and CI
+  # passes a relative UITEST_RESULT_DIR.
+  sample_dir="$(cd "$result_dir" && pwd)/samples"
+  mkdir -p "$sample_dir"
+  export TEST_RUNNER_UITEST_SAMPLE_DIR="$sample_dir"
+  (
+    shopt -s nullglob
+    while :; do
+      for request in "$sample_dir"/*.request; do
+        name=$(basename "$request" .request)
+        rm -f "$request"
+        # Test names only: anything else in the folder isn't a request.
+        [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+        sample_app "$name"
+        : >"$sample_dir/$name.done"
+      done
+      sleep 1
+    done
+  ) &
+  sampler_pid=$!
 }
 
 run_macos() {
@@ -274,6 +335,7 @@ print_summary() {
 }
 
 start_remote_server
+start_sampler
 
 case "$platform" in
   macos)
