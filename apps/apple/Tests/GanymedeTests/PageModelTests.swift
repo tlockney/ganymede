@@ -153,7 +153,10 @@ final class PageModelTests: XCTestCase {
     func testAPageStopsListeningWhenItIsGone() {
         let sent = Sent()
         weak var weakPage: PageModel?
-        do {
+        // A pool of its own: Foundation and WebKit can hand back the page
+        // autoreleased (the weak page table, for one), which would keep it
+        // alive until the test's own pool drains after it returns (#1442).
+        autoreleasepool {
             let web = WKWebView()
             let page = PageModel()
             weakPage = page

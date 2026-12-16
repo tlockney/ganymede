@@ -8,7 +8,10 @@ final class WidgetRefreshTests: XCTestCase {
     /// Generous `ScriptRunner` time limit for non-timeout tests so cold
     /// JavaScriptCore startup under iOS Simulator CI CPU spikes does not
     /// trip the 10-second production `WidgetRefresher.timeLimit` (#1045).
-    private static let testTimeLimit: TimeInterval = 30
+    /// 30 s still tripped with several iOS jobs on one busy runner (#1423);
+    /// these tests check what a run publishes, not how fast it is, and the
+    /// timeout test sets its own limit.
+    private static let testTimeLimit: TimeInterval = 120
 
     private var folder: URL!
 

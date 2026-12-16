@@ -7241,6 +7241,10 @@ describe('API Reference in the browser (#1178)', () => {
     await start();
     expect(await window.ganymede!.command('new-duckdb-console', '')).toBe(true);
     const first = (await screen.findByTestId('duck-console')).dataset.mount;
+    // The console is in the DOM once React commits, before the effect that
+    // closes the reference on a new console has run; let it run, or it lands
+    // after show-reference and closes the reference just opened (#1459).
+    await act(async () => {});
     expect(await window.ganymede!.command('show-reference')).toBe(true);
     await waitFor(() => expect(frames()).toHaveLength(1));
     // Only the console changes: the path is none before and after.
