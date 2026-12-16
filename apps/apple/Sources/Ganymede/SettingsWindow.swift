@@ -541,6 +541,8 @@ private struct TailnetSettings: View {
     @State private var allowText = ""
     /// The login this Mac is signed in to Tailscale as, once known.
     @State private var ownLogin: String?
+    /// Asks one at a time about changes that end other devices' work (#1384).
+    @State private var tailnetGate = TailnetChangeGate()
 
     private var allow: [String] { AppTailnet.allowList(allowText) }
 
@@ -553,12 +555,11 @@ private struct TailnetSettings: View {
             }
             Toggle("Share on my tailnet", isOn: Binding(
                 get: { model.tailnetShare },
-                set: {
-                    model.setTailnet(share: $0, allow: allow)
+                set: { requestTailnet(share: $0, allow: allow, applied: {
                     if !UITestHarness.isActive {
                         ServiceControlCLI.postStatusChangedNotification()
                     }
-                }
+                }) }
             ))
             .disabled(model.backgroundOwnsTailnet || (!model.tailnetShare && allow.isEmpty))
             if !model.backgroundOwnsTailnet && !model.tailnetShare && allow.isEmpty {
@@ -611,13 +612,32 @@ private struct TailnetSettings: View {
 
     private func apply() {
         let list = allow
-        model.setTailnet(share: model.tailnetShare && !list.isEmpty, allow: list)
-        if model.tailnetConfigError == nil {
-            allowText = list.joined(separator: ", ")
-            if !UITestHarness.isActive {
-                ServiceControlCLI.postStatusChangedNotification()
+        requestTailnet(share: model.tailnetShare && !list.isEmpty, allow: list, applied: {
+            if model.tailnetConfigError == nil {
+                allowText = list.joined(separator: ", ")
+                if !UITestHarness.isActive {
+                    ServiceControlCLI.postStatusChangedNotification()
+                }
             }
-        }
+        })
+    }
+
+    /// `setTailnet`, after asking when it would restart the server and so
+    /// disconnect other devices: turning sharing off or changing the login
+    /// list (#1384). `applied` runs once it has been called. Cancelling
+    /// leaves sharing as it was, and the toggle shows it.
+    private func requestTailnet(share: Bool, allow: [String], applied: @escaping @MainActor () -> Void) {
+        let action = RemoteConnectionGuard.tailnetAction(
+            wasSharing: model.tailnetShare, share: share, allow: allow,
+            currentAllow: model.tailnetAllow, backgroundOwnsTailnet: model.backgroundOwnsTailnet)
+        tailnetGate.request(
+            action,
+            stillSharing: { model.tailnetShare },
+            confirm: { await RemoteConnectionGuard.confirm($0, endpoint: model.localServer) },
+            apply: {
+                model.setTailnet(share: share, allow: allow)
+                applied()
+            })
     }
 }
 

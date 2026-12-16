@@ -728,6 +728,7 @@ targets:
       - path: Sources/Ganymede/UITestHarness.swift
       # Places: connected machines (#701).
       - path: Sources/Ganymede/ServerEndpoint.swift
+      - path: Sources/Ganymede/RemoteConnectionGuard.swift
       - path: Sources/Ganymede/ThisMacTypes.swift
       - path: Sources/Ganymede/Place.swift
       - path: Sources/Ganymede/PlaceReachability.swift
