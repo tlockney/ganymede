@@ -375,18 +375,68 @@ the notebook sees them live.
 
 ### The app link
 
-On macOS, `notebook_open` puts one more line after its first line, when
-the server knows the notebook's path on disk:
+`notebook_open` puts one more line after its first line when it can name
+the notebook in a way the person's app can open. There are two forms.
+
+On macOS, when the agent runs on the server's own machine (a loopback
+caller that isn't proxied, whose `Host` is `localhost`, a `127.x` address,
+`[::1]` or absent) and the server knows the notebook's path on disk:
 
 ```text
 Open in the Ganymede app: ganymede://open?path=/Users/me/journal/2026-12-08-trips.ipynb
 ```
 
-The path is absolute and percent-encoded (a space is `%20`). The agent
-can give the link to the person, who opens it in the Mac app on the same
-machine to watch the notebook while the agent works (the journal skill
-does this once, after it creates or opens the journal). Other platforms
-add no line, since no app there opens the link.
+The path is absolute and percent-encoded (a space is `%20`). The person
+opens the link in the Mac app on that machine. Over an SSH tunnel the
+server can't tell the caller isn't local, so the agent's side gets a
+`path=` link to a file on the server's machine: a known limit.
+
+> [!NOTE]
+> **Unreleased.** In the latest release every macOS caller gets the
+> `path=` link; from a build of `main` (HEAD) only a caller on the
+> server's own machine does.
+
+When the agent reached the server over the network (a non-loopback
+address, including `ganymede mcp --server <URL>` with a URL that isn't
+`localhost`), on any OS:
+
+```text
+Open in the Ganymede app: ganymede://open?server=http%3A//mini.local%3A8888/&notebook=journal/2026-12-08-trips.ipynb
+```
+
+`server` is the address the caller used: its scheme, the `Host` it sent
+and the server's `base_url`. `notebook` is the notebook's path relative
+to the server root, as `/api/contents` takes it, not a path on disk. It
+is not called `path` on purpose: an app that predates the link reads
+`path` as a file in its own open folder, and without it that app refuses
+the link and opens nothing. Both values are percent-encoded.
+
+The server adds the link only for a `Host` that is a valid `host[:port]`
+naming no loopback address. A caller behind a reverse proxy on the same
+machine has a loopback peer, so the server believes it is proxied only
+when `trust_xheaders` is on, the request carries `X-Forwarded-Proto` or
+`X-Scheme`, and `Host` is such a name; the link then uses `Host`, with
+`https` when the proxy says so. A request that `tailscale serve`
+forwarded (loopback peer, a `Tailscale-User-Login` the server allows)
+gets an `https` link from its `Host` the same way. Without those, a
+loopback peer gets no server link, and a caller whose `Host` is refused
+gets no line at all, never a path on disk. The server never guesses a
+name for itself. The link goes only to the caller that named the server.
+
+> [!NOTE]
+> **Unreleased.** The `server=` link is available only from a build of
+> `main` (HEAD), not in the latest release.
+
+> [!NOTE]
+> **Unreleased in ganymede-ui.** Available only from a build of
+> ganymede-ui's `main`, not in its latest release: the app opening
+> `server=` links, in the window of the connected machine whose server
+> URL matches (ganymede-ui#1385). With no matching machine it says
+> which URL it needs and opens nothing: a link never adds a machine.
+
+On other platforms with a loopback caller, no line is added, since no app
+there opens a `path=` link. The journal skill gives the person the link
+once, after it creates or opens the journal.
 
 How live the app's view is depends on which server it uses. When the app
 and the agent share a server (the background server, which serves MCP

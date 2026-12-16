@@ -868,14 +868,16 @@ impl Notebooks {
     }
 
     #[tool(
-        description = "Open a notebook, creating it if it doesn't exist, and start or join its kernel. Later calls may leave out `path`. Paths are relative to the directory the reply names: the server's root, or your own folder when `ganymede mcp` forwards to a server rooted above it, where a leading / starts at the root. Returns a compact view of the notebook. On macOS, when the server knows the notebook's path on disk, the reply has an `Open in the Ganymede app:` line with a `ganymede://open` link, which you can give the person to watch the notebook in the Ganymede app on that Mac. A failed open leaves no notebook current."
+        description = "Open a notebook, creating it if it doesn't exist, and start or join its kernel. Later calls may leave out `path`. Paths are relative to the directory the reply names: the server's root, or your own folder when `ganymede mcp` forwards to a server rooted above it, where a leading / starts at the root. Returns a compact view of the notebook. When the server can name an address the person's Ganymede app can reach (you called it over the network, or `ganymede mcp --server` points at it), the reply has an `Open in the Ganymede app:` line with a `ganymede://open?server=...&notebook=...` link, which you can give the person to watch the notebook in an app connected to that server. On macOS, when you run on the same machine as the server and it knows the notebook's path on disk, the link is `ganymede://open?path=...` for the Mac app there. With neither, there is no line. A failed open leaves no notebook current."
     )]
     async fn notebook_open(
         &self,
         Parameters(a): Parameters<OpenArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let path = self.resolve(&a.path);
-        let opened = self.open_checked(&path, &a).await;
+        let caller = self.caller_url(&context);
+        let opened = self.open_checked(&path, &a, &caller).await;
         if opened.is_err() {
             // A failed open leaves no notebook current, not the one
             // before it: the agent's next path-less call would land there.
@@ -886,7 +888,12 @@ impl Notebooks {
 
     /// [`Self::notebook_open`] without clearing the current notebook on
     /// failure. Sets the current notebook only when it succeeds.
-    async fn open_checked(&self, path: &str, a: &OpenArgs) -> Result<CallToolResult, McpError> {
+    async fn open_checked(
+        &self,
+        path: &str,
+        a: &OpenArgs,
+        caller: &Reach,
+    ) -> Result<CallToolResult, McpError> {
         if !path.ends_with(".ipynb") {
             return Err(err("path must end in .ipynb"));
         }
@@ -1032,18 +1039,21 @@ impl Notebooks {
                 (None, None) => String::new(),
             }
         );
-        // The Mac app opens this link, so only a server built for macOS
-        // offers it (#1110).
-        if cfg!(target_os = "macos") {
-            if let Some(link) = self
+        // A caller that reached this server over the network gets a link
+        // naming the server; the Mac app on the server's own machine
+        // opens a path (#1110, #1111).
+        let link = match caller {
+            Reach::Server(server) => Some(server_link(server, &path)),
+            Reach::Local if cfg!(target_os = "macos") => self
                 .state
                 .collab
                 .disk_path(&path)
                 .as_deref()
-                .and_then(app_link)
-            {
-                out.push_str(&format!("Open in the Ganymede app: {link}\n"));
-            }
+                .and_then(app_link),
+            _ => None,
+        };
+        if let Some(link) = link {
+            out.push_str(&format!("Open in the Ganymede app: {link}\n"));
         }
         if let Some(note) = &self.opts.not_joined {
             out.push_str(note);
@@ -2522,6 +2532,41 @@ impl Notebooks {
     /// `path` from this connection, as an API path from the root.
     fn resolve(&self, path: &str) -> String {
         resolve_from(self.conn.dir.lock().expect("dir").as_deref(), path)
+    }
+
+    /// Where the person's app can reach this server from, for a call that
+    /// came over HTTP ([`reach`]); [`Reach::Local`] for calls that didn't.
+    fn caller_url(&self, context: &RequestContext<RoleServer>) -> Reach {
+        let Some(parts) = context.extensions.get::<axum::http::request::Parts>() else {
+            return Reach::Local;
+        };
+        let peer = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|axum::extract::ConnectInfo(p)| p.ip());
+        let host = parts
+            .headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok());
+        // `tailscale serve` is HTTPS from loopback with an identity the
+        // server accepts; a reverse proxy is believed only with
+        // `trust_xheaders` and the headers it already reads.
+        let tailnet = crate::tailscale::allowed_login(
+            &self.state.tailnet_allow,
+            &parts.headers,
+            &parts.extensions,
+        );
+        let proxied = self.state.trust_xheaders
+            && ["x-scheme", "x-forwarded-proto"]
+                .iter()
+                .any(|h| parts.headers.contains_key(*h));
+        reach(
+            peer,
+            host,
+            crate::auth::is_https(&self.state, &parts.headers) || tailnet,
+            proxied || tailnet,
+            &self.state.base_url,
+        )
     }
 
     /// API path `path` as this connection sees it.
@@ -4084,6 +4129,139 @@ fn app_link(disk: &Path) -> Option<String> {
     ))
 }
 
+/// How the person's app can reach the server a call came in on.
+#[derive(Debug, PartialEq, Eq)]
+enum Reach {
+    /// By this URL (`scheme://host[:port]/base_url`), as the caller used it.
+    Server(String),
+    /// The caller is on the server's own machine, so the Mac app there
+    /// opens a path on disk.
+    Local,
+    /// No address the app could use: no link.
+    Nowhere,
+}
+
+/// Where a caller reached the server: `https`, the `Host` it sent and the
+/// server's `base_url`, e.g. `http://mac-mini.local:8888/`.
+///
+/// - A non-loopback peer gets [`Reach::Server`] when `Host` is a valid,
+///   non-loopback `host[:port]`, else [`Reach::Nowhere`]: the app
+///   elsewhere can't use a loopback name, and a refused `Host` is never
+///   turned into a disk path on another machine.
+/// - A loopback peer that is `proxied` (a trusted reverse proxy or
+///   `tailscale serve`, where the real client is elsewhere) is treated
+///   alike, from `Host`.
+/// - Any other loopback or unknown peer is [`Reach::Local`] when `Host` is
+///   absent or loopback, else [`Reach::Nowhere`].
+///
+/// The link only goes back to the caller that sent the `Host`, so a forged
+/// one can't send it anywhere else; the syntax check just keeps userinfo,
+/// paths and the like out of the URL.
+fn reach(
+    peer: Option<std::net::IpAddr>,
+    host: Option<&str>,
+    https: bool,
+    proxied: bool,
+    base_url: &str,
+) -> Reach {
+    let loopback_peer = peer.is_none_or(|p| p.to_canonical().is_loopback());
+    if loopback_peer && !proxied {
+        return match host {
+            None => Reach::Local,
+            Some(h) if is_loopback_host(h) => Reach::Local,
+            Some(_) => Reach::Nowhere,
+        };
+    }
+    let Some(host) = host.and_then(reachable_host) else {
+        return Reach::Nowhere;
+    };
+    let scheme = if https { "https" } else { "http" };
+    let base = base_url.trim_start_matches('/');
+    Reach::Server(format!("{scheme}://{host}/{base}"))
+}
+
+/// Whether `host` (`host[:port]`) names this machine: `localhost` and
+/// its subdomains, `127.0.0.0/8`, `[::1]`.
+fn is_loopback_host(host: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        let Some((v6, _)) = rest.split_once(']') else {
+            return false;
+        };
+        return v6
+            .parse::<Ipv6Addr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback());
+    } else {
+        host.split_once(':').map_or(host, |(n, _)| n)
+    };
+    let bare = name.trim_end_matches('.').to_ascii_lowercase();
+    bare == "localhost"
+        || bare.ends_with(".localhost")
+        || bare.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `host` when it is `name`, `IPv4` or `[IPv6]`, optionally with `:port`,
+/// and names no loopback or unspecified address.
+fn reachable_host(host: &str) -> Option<&str> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let port = if let Some(rest) = host.strip_prefix('[') {
+        let (v6, rest) = rest.split_once(']')?;
+        let ip = v6.parse::<Ipv6Addr>().ok()?.to_canonical();
+        if ip.is_loopback() || ip.is_unspecified() {
+            return None;
+        }
+        let port = match rest {
+            "" => None,
+            _ => Some(rest.strip_prefix(':')?),
+        };
+        port
+    } else {
+        let (name, port) = match host.split_once(':') {
+            Some((n, p)) => (n, Some(p)),
+            None => (host, None),
+        };
+        let bare = name.trim_end_matches('.').to_ascii_lowercase();
+        let chars_ok = bare
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        if bare.is_empty() || !chars_ok || bare == "localhost" || bare.ends_with(".localhost") {
+            return None;
+        }
+        // Digits and dots must be a dotted quad: `127.1` is not spelled
+        // out, so it is not trusted to be what it looks like.
+        if bare.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            let ip: Ipv4Addr = bare.parse().ok()?;
+            if ip.is_loopback() || ip.is_unspecified() {
+                return None;
+            }
+        }
+        port
+    };
+    match port {
+        None => Some(host),
+        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            p.parse::<u16>().ok().filter(|n| *n != 0).map(|_| host)
+        }
+        Some(_) => None,
+    }
+}
+
+/// The `ganymede://open?server=<url>&notebook=<path>` link that opens the
+/// notebook at API `path` on the server at `server` in an app connected
+/// to it. The item is `notebook`, not `path`: apps released before this
+/// link read `path` as a file in their own open folder, and without it
+/// they refuse the link instead of opening a local file of that name.
+/// Both values are percent-encoded with [`LINK_PATH`], so
+/// `URLComponents.queryItems` (or any query parser) reads them back.
+fn server_link(server: &str, path: &str) -> String {
+    use percent_encoding::utf8_percent_encode as enc;
+    format!(
+        "ganymede://open?server={}&notebook={}",
+        enc(server, LINK_PATH),
+        enc(path.trim_start_matches('/'), LINK_PATH)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4117,6 +4295,193 @@ mod tests {
         assert_eq!(
             app_link(Path::new("/Users/a/Résumé ü.ipynb")).as_deref(),
             Some("ganymede://open?path=/Users/a/R%C3%A9sum%C3%A9%20%C3%BC.ipynb")
+        );
+    }
+
+    fn ip(s: &str) -> Option<std::net::IpAddr> {
+        Some(s.parse().unwrap())
+    }
+
+    #[test]
+    fn reach_case_table() {
+        let srv = |s: &str| Reach::Server(s.into());
+        // A non-loopback peer: the scheme, Host and base_url it used.
+        assert_eq!(
+            reach(
+                ip("192.168.1.9"),
+                Some("mini.local:8888"),
+                false,
+                false,
+                "/"
+            ),
+            srv("http://mini.local:8888/")
+        );
+        assert_eq!(
+            reach(
+                ip("100.64.0.2"),
+                Some("mini.tailnet.ts.net"),
+                true,
+                false,
+                "/"
+            ),
+            srv("https://mini.tailnet.ts.net/")
+        );
+        assert_eq!(
+            reach(ip("fd00::2"), Some("10.0.0.5:80"), false, false, "/"),
+            srv("http://10.0.0.5:80/")
+        );
+        // A base_url prefix is kept, once.
+        assert_eq!(
+            reach(ip("10.0.0.2"), Some("h:1"), false, false, "/jupyter/"),
+            srv("http://h:1/jupyter/")
+        );
+        // IPv6 literal Host, with brackets and a port.
+        assert_eq!(
+            reach(ip("10.0.0.2"), Some("[fd00::5]:8888"), false, false, "/"),
+            srv("http://[fd00::5]:8888/")
+        );
+        // A remote peer whose Host is refused gets no link at all, not a
+        // disk path of the server's machine.
+        for host in [None, Some("localhost:8888"), Some("127.0.0.1"), Some("a/b")] {
+            assert_eq!(
+                reach(ip("10.0.0.2"), host, false, false, "/"),
+                Reach::Nowhere,
+                "{host:?}"
+            );
+        }
+        // A loopback peer (v4, v6, v4-mapped) that is not proxied keeps the
+        // local link with an absent or loopback Host, and none otherwise.
+        for peer in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            for host in [
+                None,
+                Some("localhost:8888"),
+                Some("[::1]:1"),
+                Some("127.0.0.2"),
+            ] {
+                assert_eq!(reach(ip(peer), host, false, false, "/"), Reach::Local);
+            }
+            assert_eq!(
+                reach(ip(peer), Some("mini.local"), false, false, "/"),
+                Reach::Nowhere,
+                "{peer}"
+            );
+        }
+        // An unknown peer (no connection info) is local the same way.
+        assert_eq!(reach(None, None, false, false, "/"), Reach::Local);
+        assert_eq!(
+            reach(None, Some("mini.local"), false, false, "/"),
+            Reach::Nowhere
+        );
+        // A proxied loopback peer: the server link from Host, never local.
+        assert_eq!(
+            reach(ip("127.0.0.1"), Some("mini.local"), true, true, "/"),
+            srv("https://mini.local/")
+        );
+        assert_eq!(
+            reach(ip("::1"), Some("localhost:8888"), false, true, "/"),
+            Reach::Nowhere
+        );
+        assert_eq!(
+            reach(ip("127.0.0.1"), None, false, true, "/"),
+            Reach::Nowhere
+        );
+    }
+
+    #[test]
+    fn is_loopback_host_spellings() {
+        for h in [
+            "localhost",
+            "LOCALHOST:80",
+            "localhost.",
+            "a.localhost",
+            "127.0.0.1",
+            "127.9.9.9:1",
+            "[::1]",
+            "[::1]:8888",
+            "[::ffff:127.0.0.1]",
+        ] {
+            assert!(is_loopback_host(h), "{h}");
+        }
+        for h in ["mini.local", "10.0.0.1", "[fd00::1]", "[::1", "", "127.1"] {
+            assert!(!is_loopback_host(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn reachable_host_refuses_what_is_not_a_reachable_host_and_port() {
+        for ok in [
+            "mini.local",
+            "Mini.Local:8888",
+            "10.0.0.5",
+            "[fd00::1]",
+            "[fd00::1]:80",
+            "a_b-c.d:65535",
+            "mini.local.",
+        ] {
+            assert_eq!(reachable_host(ok), Some(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ":8888",
+            "mini.local:",
+            "mini.local:0",
+            "mini.local:65536",
+            "mini.local:80:80",
+            "mini.local:http",
+            "user@mini.local",
+            "user:pw@mini.local:80",
+            "mini.local/x",
+            "mini.local?x",
+            "mini.local#x",
+            "mini local",
+            "mini.local\\x",
+            "ex%61mple.com",
+            "[fd00::1",
+            "[fd00::1]x",
+            "[fd00::1]:",
+            "[nope]",
+            "fd00::1",
+            // Loopback and unspecified, by every spelling this accepts.
+            "localhost",
+            "LOCALHOST:8888",
+            "localhost.",
+            "app.localhost",
+            "127.0.0.1",
+            "127.1.2.3:80",
+            "0.0.0.0",
+            "[::1]",
+            "[::1]:8888",
+            "[::]",
+            "[::ffff:127.0.0.1]",
+            // Digits and dots that aren't a dotted quad.
+            "2130706433",
+            "127.1",
+            "1.2.3",
+        ] {
+            assert_eq!(reachable_host(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn server_link_round_trips_through_a_query_parser() {
+        let server = "http://mini.local:8888/a b/?x=1&y=2#f+%";
+        let path = "/dir/My Notes/a&b=c+d#e?f%g Résumé.ipynb";
+        let link = server_link(server, path);
+        assert!(link.starts_with("ganymede://open?server="), "{link}");
+        // One `&` between the two values and none inside them.
+        let query = link.strip_prefix("ganymede://open?").unwrap();
+        assert_eq!(query.matches('&').count(), 1, "{link}");
+        assert!(!query.contains(['#', '+', ' ']), "{link}");
+        let got: std::collections::HashMap<_, _> = form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        assert_eq!(got["server"], server);
+        // The API path is relative to the root: no leading slash.
+        assert_eq!(got["notebook"], path.trim_start_matches('/'));
+        assert!(!got.contains_key("path"), "{link}");
+        assert_eq!(
+            server_link("http://h:1/", "j.ipynb"),
+            "ganymede://open?server=http%3A//h%3A1/&notebook=j.ipynb"
         );
     }
 

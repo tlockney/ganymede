@@ -7173,6 +7173,277 @@ async fn publishing_replaces_the_mcp_token() {
     assert!(!page.contains(AGENT));
 }
 
+/// `notebook_open`'s reply to a caller at `peer` (none: no connection
+/// info) that sent `Host: host`, over `/mcp` on a server serving MCP.
+async fn open_reply_for(peer: Option<&str>, host: &str, path: &str) -> String {
+    open_reply_with(peer, host, &[], |_| {}, path).await
+}
+
+/// [`open_reply_for`] with extra request headers and a tweak of the state.
+async fn open_reply_with(
+    peer: Option<&str>,
+    host: &str,
+    extra: &[(&str, &str)],
+    tweak: impl FnOnce(&mut AppState),
+    path: &str,
+) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = state(dir.path());
+    st.allow_remote_access = true;
+    tweak(&mut st);
+    st.mcp = Some(Arc::new(ganymede_server::mcp::McpState::new(
+        ganymede_server::mcp::McpOptions {
+            read_only: false,
+            no_execute: false,
+            images: false,
+            outputs_dir: Some(dir.path().join("spill")),
+            not_joined: None,
+        },
+    )));
+    let app = build_router(st);
+    let call = |session: Option<String>, body: Value| {
+        let app = app.clone();
+        async move {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, host)
+                .header(header::AUTHORIZATION, format!("token {TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-06-18");
+            for (k, v) in extra {
+                req = req.header(*k, *v);
+            }
+            if let Some(s) = &session {
+                req = req.header("mcp-session-id", s);
+            }
+            let mut req = req.body(Body::from(body.to_string())).unwrap();
+            if let Some(peer) = peer {
+                req.extensions_mut().insert(axum::extract::ConnectInfo(
+                    peer.parse::<std::net::SocketAddr>().unwrap(),
+                ));
+            }
+            let resp = app.oneshot(req).await.unwrap();
+            assert!(resp.status().is_success(), "{}", resp.status());
+            let sid = resp
+                .headers()
+                .get("mcp-session-id")
+                .map(|v| v.to_str().unwrap().to_string());
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&bytes).to_string();
+            let v = body
+                .lines()
+                .rev()
+                .filter_map(|l| l.strip_prefix("data: "))
+                .find_map(|d| serde_json::from_str::<Value>(d).ok())
+                .unwrap_or(Value::Null);
+            (sid, v)
+        }
+    };
+    let (sid, _) = call(
+        None,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "test-agent", "version": "1"}}}),
+    )
+    .await;
+    call(
+        sid.clone(),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+    let (_, v) = call(
+        sid,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "notebook_open", "arguments": {"path": path}}}),
+    )
+    .await;
+    mcp_text(&v)
+}
+
+fn open_link(reply: &str) -> Option<&str> {
+    reply
+        .lines()
+        .find_map(|l| l.strip_prefix("Open in the Ganymede app: "))
+}
+
+#[tokio::test]
+async fn notebook_open_links_a_remote_caller_to_the_server_it_reached() {
+    // A peer on another machine: the link names the server by the Host it
+    // used, and the notebook by its API path, on any OS.
+    for (peer, host, server) in [
+        (
+            "192.168.1.9:50000",
+            "mini.local:8888",
+            "http://mini.local:8888/",
+        ),
+        (
+            "[fd00::9]:50000",
+            "[fd00::2]:8888",
+            "http://[fd00::2]:8888/",
+        ),
+    ] {
+        let out = open_reply_for(Some(peer), host, "notes/j 1.ipynb").await;
+        let link = open_link(&out).unwrap_or_else(|| panic!("no link: {out}"));
+        let query = link.strip_prefix("ganymede://open?").expect(link);
+        let got: std::collections::HashMap<_, _> = form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        assert_eq!(got["server"], server, "{link}");
+        assert_eq!(got["notebook"], "notes/j 1.ipynb", "{link}");
+        assert_eq!(got.len(), 2, "{link}");
+    }
+}
+
+/// The `server` and `notebook` items of an `open` link, which must have
+/// exactly these two (an older app reads `path`, and must not find it).
+fn server_link_items(link: &str) -> std::collections::HashMap<String, String> {
+    let query = link.strip_prefix("ganymede://open?").expect(link);
+    let got: std::collections::HashMap<_, _> = form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    let mut keys: Vec<_> = got.keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["notebook", "server"], "{link}");
+    got
+}
+
+#[tokio::test]
+async fn notebook_open_gives_no_link_for_a_refused_host_or_a_local_caller() {
+    // A remote peer whose Host is loopback or not a host:port: no link at
+    // all, in particular not a disk path of this machine, on any OS.
+    for host in ["localhost:8888", "127.0.0.1:8888", "[::1]:8888"] {
+        let out = open_reply_for(Some("192.168.1.9:50000"), host, "a.ipynb").await;
+        assert!(open_link(&out).is_none(), "{host}: {out}");
+    }
+    // A loopback peer that names a non-loopback Host, not proxied: none.
+    for peer in ["127.0.0.1:50000", "[::1]:50000"] {
+        let out = open_reply_for(Some(peer), "mini.local:8888", "a.ipynb").await;
+        assert!(open_link(&out).is_none(), "{peer}: {out}");
+    }
+    // Never a server link for a local or unknown peer with a loopback Host.
+    for peer in [Some("127.0.0.1:50000"), Some("[::1]:50000"), None] {
+        let out = open_reply_for(peer, "localhost:8888", "a.ipynb").await;
+        assert!(!out.contains("server="), "{peer:?}: {out}");
+    }
+    // No connection info and a non-loopback Host: not known to be remote.
+    let out = open_reply_for(None, "mini.local:8888", "a.ipynb").await;
+    assert!(open_link(&out).is_none(), "{out}");
+}
+
+#[tokio::test]
+async fn notebook_open_links_a_proxied_caller_to_the_server_behind_the_proxy() {
+    let proxied = |trust: bool| move |st: &mut AppState| st.trust_xheaders = trust;
+    // A reverse proxy on this machine, trusted, forwarding Host.
+    for header in ["x-forwarded-proto", "x-scheme"] {
+        let out = open_reply_with(
+            Some("127.0.0.1:50000"),
+            "nb.example.com",
+            &[(header, "https")],
+            proxied(true),
+            "a.ipynb",
+        )
+        .await;
+        let link = open_link(&out).unwrap_or_else(|| panic!("{header}: {out}"));
+        let got = server_link_items(link);
+        assert_eq!(got["server"], "https://nb.example.com/", "{link}");
+        assert_eq!(got["notebook"], "a.ipynb");
+    }
+    // A plain-HTTP proxy: the scheme stays http.
+    let out = open_reply_with(
+        Some("[::1]:50000"),
+        "nb.example.com:8080",
+        &[("x-forwarded-proto", "http")],
+        proxied(true),
+        "a.ipynb",
+    )
+    .await;
+    let got = server_link_items(open_link(&out).unwrap());
+    assert_eq!(got["server"], "http://nb.example.com:8080/");
+    // Not trusted: the header is not believed, so a loopback peer with a
+    // public Host gets no link, and certainly no server link.
+    let out = open_reply_with(
+        Some("127.0.0.1:50000"),
+        "nb.example.com",
+        &[("x-forwarded-proto", "https")],
+        proxied(false),
+        "a.ipynb",
+    )
+    .await;
+    assert!(open_link(&out).is_none(), "{out}");
+    // Trusted but a loopback Host behind the proxy: nothing to link to.
+    let out = open_reply_with(
+        Some("127.0.0.1:50000"),
+        "localhost:8888",
+        &[("x-forwarded-proto", "https")],
+        proxied(true),
+        "a.ipynb",
+    )
+    .await;
+    assert!(!out.contains("server="), "{out}");
+    assert!(
+        open_link(&out).is_none_or(|l| !l.contains("server=")),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn notebook_open_links_a_tailscale_serve_caller_over_https() {
+    let allow = |st: &mut AppState| st.tailnet_allow = Arc::from(["me@example.com".to_string()]);
+    let out = open_reply_with(
+        Some("127.0.0.1:50000"),
+        "mini.tailnet.ts.net",
+        &[("tailscale-user-login", "me@example.com")],
+        allow,
+        "a.ipynb",
+    )
+    .await;
+    let got = server_link_items(open_link(&out).unwrap_or_else(|| panic!("{out}")));
+    assert_eq!(got["server"], "https://mini.tailnet.ts.net/");
+    // A login that isn't allowed is no `tailscale serve` identity.
+    let out = open_reply_with(
+        Some("127.0.0.1:50000"),
+        "mini.tailnet.ts.net",
+        &[("tailscale-user-login", "other@example.com")],
+        allow,
+        "a.ipynb",
+    )
+    .await;
+    assert!(open_link(&out).is_none(), "{out}");
+}
+
+#[tokio::test]
+async fn notebook_open_link_follows_x_forwarded_proto_and_base_url() {
+    // A remote peer behind a trusted TLS proxy, on a non-root base_url.
+    let out = open_reply_with(
+        Some("192.168.1.9:50000"),
+        "mini.local",
+        &[("x-forwarded-proto", "https")],
+        |st| {
+            st.trust_xheaders = true;
+            st.base_url = "/jupyter/".into();
+        },
+        "a.ipynb",
+    )
+    .await;
+    let got = server_link_items(open_link(&out).unwrap_or_else(|| panic!("{out}")));
+    assert_eq!(got["server"], "https://mini.local/jupyter/");
+    // The header is ignored without trust_xheaders.
+    let out = open_reply_with(
+        Some("192.168.1.9:50000"),
+        "mini.local",
+        &[("x-forwarded-proto", "https")],
+        |st| st.base_url = "/jupyter/".into(),
+        "a.ipynb",
+    )
+    .await;
+    let got = server_link_items(open_link(&out).unwrap());
+    assert_eq!(got["server"], "http://mini.local/jupyter/");
+}
+
 #[tokio::test]
 async fn mcp_journals_into_a_notebook() {
     let dir = tempfile::tempdir().unwrap();

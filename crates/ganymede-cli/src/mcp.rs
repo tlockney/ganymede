@@ -1897,6 +1897,55 @@ fn note_version(session: &Mutex<Session>, v: &Value) {
 mod tests {
     use super::*;
 
+    /// `--server URL` forwards each message with the URL's own `Host` and
+    /// nothing that names a proxy or another client, so the server sees
+    /// the remote peer and the name it used (what `notebook_open` builds
+    /// its `ganymede://open?server=` link from).
+    #[test]
+    fn forwarding_keeps_the_urls_host_and_adds_no_proxy_headers() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut chunk).expect("read");
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                  Content-Length: 2\r\nConnection: close\r\n\r\n{}",
+            );
+            String::from_utf8_lossy(&buf).to_lowercase()
+        });
+        let ep = Endpoint {
+            url: format!("http://localhost:{port}/jupyter/mcp"),
+            token: Some("t".into()),
+            dir: None,
+        };
+        let _ = send_with(
+            &close_agent(),
+            &ep,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+            None,
+            None,
+        );
+        let head = seen.join().expect("server thread");
+        assert!(head.starts_with("post /jupyter/mcp "), "{head}");
+        assert!(
+            head.contains(&format!("\r\nhost: localhost:{port}\r\n")),
+            "{head}"
+        );
+        for h in ["forwarded", "x-forwarded-", "x-real-ip", "x-scheme"] {
+            assert!(!head.contains(&format!("\r\n{h}")), "{h}: {head}");
+        }
+    }
+
     /// `discover_response` shapes an `InitializeResult` as a `2026-07-28`
     /// `DiscoverResult` with `serverInfo` in `_meta`, capabilities,
     /// instructions and `supportedVersions` including `2026-07-28`.
