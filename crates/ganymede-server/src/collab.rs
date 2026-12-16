@@ -5960,9 +5960,11 @@ mod recovery_tests {
         let (wid, wtx, _w) = Pair::join(&p.waiter, &p.waiter_contents, 2).await;
         std::fs::rename(p.dir.path().join("a.ipynb"), p.dir.path().join("b.ipynb")).unwrap();
         p.owner.moved("a.ipynb", "b.ipynb").await;
+        // The owner's room has handled the move and holds the lock on the
+        // new path before the waiter's room tries for it. Moving both at
+        // once let the waiter's room take that lock first.
+        assert!(!Pair::read_only(&p.owner, &p.owner_contents, &oid).await);
         p.waiter.moved("a.ipynb", "b.ipynb").await;
-        // Both rooms have handled the move.
-        Pair::read_only(&p.owner, &p.owner_contents, &oid).await;
         assert!(Pair::read_only(&p.waiter, &p.waiter_contents, &wid).await);
         std::fs::write(p.dir.path().join("a.ipynb"), NB).unwrap();
         for m in p.marks() {
