@@ -7388,6 +7388,51 @@ async fn notebook_open_links_a_proxied_caller_to_the_server_behind_the_proxy() {
         open_link(&out).is_none_or(|l| !l.contains("server=")),
         "{out}"
     );
+    // A trusted proxy that sends `X-Forwarded-For` naming a client
+    // elsewhere but no scheme: the same caller the remote-connections
+    // count calls remote, so it is proxied here too (#1152).
+    let xff = [("x-forwarded-for", "203.0.113.5, 127.0.0.1")];
+    let out = open_reply_with(
+        Some("127.0.0.1:50000"),
+        "nb.example.com",
+        &xff,
+        proxied(true),
+        "a.ipynb",
+    )
+    .await;
+    let got = server_link_items(open_link(&out).unwrap_or_else(|| panic!("{out}")));
+    assert_eq!(got["server"], "http://nb.example.com/");
+    // ... and with a loopback Host passed through, no link at all: never
+    // the path on disk a local caller gets, on any OS.
+    let out = open_reply_with(
+        Some("127.0.0.1:50000"),
+        "localhost:8888",
+        &xff,
+        proxied(true),
+        "a.ipynb",
+    )
+    .await;
+    assert!(open_link(&out).is_none(), "{out}");
+    // Not trusted: the header is not believed, so no server link.
+    let out = open_reply_with(
+        Some("127.0.0.1:50000"),
+        "nb.example.com",
+        &xff,
+        proxied(false),
+        "a.ipynb",
+    )
+    .await;
+    assert!(open_link(&out).is_none(), "{out}");
+    // A loopback first hop is a local client: no server link.
+    let out = open_reply_with(
+        Some("127.0.0.1:50000"),
+        "nb.example.com",
+        &[("x-forwarded-for", "127.0.0.1")],
+        proxied(true),
+        "a.ipynb",
+    )
+    .await;
+    assert!(open_link(&out).is_none(), "{out}");
 }
 
 #[tokio::test]
@@ -7407,6 +7452,17 @@ async fn notebook_open_links_a_tailscale_serve_caller_over_https() {
     let out = open_reply_with(
         Some("127.0.0.1:50000"),
         "mini.tailnet.ts.net",
+        &[("tailscale-user-login", "other@example.com")],
+        allow,
+        "a.ipynb",
+    )
+    .await;
+    assert!(open_link(&out).is_none(), "{out}");
+    // Still a tailnet caller to the remote-connections count, so with a
+    // loopback Host it gets no link, not the local path on disk (#1152).
+    let out = open_reply_with(
+        Some("127.0.0.1:50000"),
+        "localhost:8888",
         &[("tailscale-user-login", "other@example.com")],
         allow,
         "a.ipynb",

@@ -203,7 +203,7 @@ fn is_loopback(ip: IpAddr) -> bool {
 /// Whether the first `X-Forwarded-For` hop (the original client) is not
 /// loopback. An absent or empty header says nothing; one that isn't an
 /// address, `unknown` for one, counts.
-fn forwarded_from_elsewhere(headers: &HeaderMap) -> bool {
+pub(crate) fn forwarded_from_elsewhere(headers: &HeaderMap) -> bool {
     let Some(first) = headers
         .get_all("x-forwarded-for")
         .iter()
