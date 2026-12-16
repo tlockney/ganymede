@@ -117,7 +117,8 @@
     "yjs": "13.6.33"
   },
   "workspaces": [
-    "packages/*"
+    "packages/agent",
+    "packages/device"
   ],
   "license": "MIT",
   "overrides": {

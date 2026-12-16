@@ -1,0 +1,44 @@
+{
+  "name": "@tlockney/jupyterlab-ganymede-device",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A JupyterLab extension that answers `device` calls from cdp-kernel cells with web APIs",
+  "keywords": [
+    "jupyter",
+    "jupyterlab",
+    "jupyterlab-extension"
+  ],
+  "license": "MIT",
+  "author": "Thomas Lockney <thomas@lockney.net>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tlockney/ganymede-ui.git",
+    "directory": "packages/jupyterlab-device"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node node_modules/@jupyter/builder/lib/build-labextension.js --core-package-file node_modules/@jupyterlab/core-meta/core.package.json .",
+    "check": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.ts",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@jupyterlab/application": "4.6.6",
+    "@jupyterlab/apputils": "4.7.6",
+    "@jupyterlab/notebook": "4.6.6",
+    "@lumino/widgets": "2.11.0"
+  },
+  "devDependencies": {
+    "@jupyter/builder": "1.4.0",
+    "@jupyterlab/core-meta": "4.6.6",
+    "@playwright/test": "1.65.2",
+    "@tlockney/ganymede-device": "file:../device",
+    "@types/node": "26.6.11",
+    "typescript": "6.0.3"
+  },
+  "jupyterlab": {
+    "extension": true,
+    "outputDir": "labextension"
+  }
+}

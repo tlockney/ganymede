@@ -642,8 +642,9 @@ Next:
    script runner and Widgets (`ganymede-ui#571`, `#437`, `#446`, `#476`,
    `#494`).
 3. Separate npm/SwiftPM publishing remains deferred (`ganymede-ui#567`).
-4. Phase R's leftovers, filed when `#568` closed: a JupyterLab
-   labextension for the browser fallback (`ganymede-ui#1221`), the
+4. Phase R's leftovers, filed when `#568` closed: the JupyterLab
+   labextension for the browser fallback is built
+   (`packages/jupyterlab-device`, `ganymede-ui#1221`); left are the
    per-host mute from "Dialogs from a remote host" (`ganymede-ui#1222`),
    and `preload` modules on cdp-kernel's Node and Deno targets so a
    server kernel gets a `device` global without importing

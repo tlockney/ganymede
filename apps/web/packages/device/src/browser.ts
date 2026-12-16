@@ -19,6 +19,8 @@ import type { DateMode } from "./device.ts";
 import type { Forward } from "./frontend.ts";
 import { SUPPORT, type SupportRow } from "./support.ts";
 
+export { askMessage, clampDate, dateInputBounds, dateInputType, formatDateInput, parseDateInput, PREVIEW_LENGTH, previewText } from "./prompt.ts";
+
 /** What the page is asked to show: a prompt with one button. */
 export interface ClickRequest {
   /** The device method that needs the click, such as "clipboard.writeText". */

@@ -22,6 +22,11 @@ export default tseslint.config(
       // Imported from tlockney/ganymede-device in its own style (#560);
       // checked by its own tsc and tests until it moves to this config.
       'packages/device',
+      // The JupyterLab extension's build output (#1221).
+      'packages/jupyterlab-device/lib',
+      'packages/jupyterlab-device/labextension',
+      'packages/jupyterlab-device/test-results',
+      'packages/jupyterlab-device/playwright-report',
     ],
   },
   js.configs.recommended,

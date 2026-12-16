@@ -1,10 +1,12 @@
 #!/bin/sh
 # Which expensive CI jobs a pull request needs (ci.yml, #344). Prints
 # `e2e=true|false`, `macos=true|false`, `device=true|false` and
-# `device_swift=true|false`, for $GITHUB_OUTPUT. `macos` gates both app
-# jobs, macos-app and ios-app (#543); `device` the device package's
-# tests and `device_swift` its Swift package tests (packages/device,
-# #560).
+# `device_swift=true|false` and `jupyterlab=true|false`, for
+# $GITHUB_OUTPUT. `macos` gates both app jobs, macos-app and ios-app
+# (#543); `device` the device package's tests and `device_swift` its
+# Swift package tests (packages/device, #560); `jupyterlab` the
+# JupyterLab extension's build and tests (packages/jupyterlab-device,
+# #1221), which bundles the device package's sources.
 # main-build.yml builds the Mac app on a push to main when `macos` is
 # true (#539).
 #
@@ -22,6 +24,7 @@ everything() {
   echo macos=true
   echo device=true
   echo device_swift=true
+  echo jupyterlab=true
   exit 0
 }
 
@@ -43,6 +46,7 @@ e2e=false
 macos=false
 device=false
 device_swift=false
+jupyterlab=false
 files=$(git diff --no-renames --name-only "$base" HEAD) || everything
 
 # package.json and package-lock.json count as release metadata when only
@@ -64,7 +68,10 @@ while IFS= read -r f; do
     packages/device/test/* | packages/device/scripts/reference.ts) device=true ;;
     packages/device/swift/Tests/*) device_swift=true ;;
     packages/device/Package.swift | packages/device/swift/*) device_swift=true; macos=true ;;
-    packages/device/*) device=true; e2e=true; macos=true ;;
+    packages/device/*) device=true; e2e=true; macos=true; jupyterlab=true ;;
+    # The JupyterLab extension (#1221): nothing else uses it.
+    packages/jupyterlab-device/*.md) ;;
+    packages/jupyterlab-device/*) jupyterlab=true ;;
     # The example notebooks' Markdown sources are code (#414).
     examples/src/*) e2e=true; macos=true ;;
     *.md | docs/* | screenshots/* | LICENSE | cliff.toml | .cliffignore | scripts/release.sh | scripts/release-pins.sh) ;;
@@ -79,11 +86,11 @@ while IFS= read -r f; do
     # Used only by release.yml; its unit tests run in every build job.
     scripts/testflight-notes.mjs | scripts/testflight-notes.test.mjs) ;;
     package.json | package-lock.json)
-      if ! version_only "$f"; then e2e=true; macos=true; device=true; fi ;;
+      if ! version_only "$f"; then e2e=true; macos=true; device=true; jupyterlab=true; fi ;;
     apple/*) macos=true ;;
     e2e/* | playwright.config.ts) e2e=true ;;
     # CI itself can break any job.
-    .github/* | scripts/ci-changes.sh) e2e=true; macos=true; device=true; device_swift=true ;;
+    .github/* | scripts/ci-changes.sh) e2e=true; macos=true; device=true; device_swift=true; jupyterlab=true ;;
     *) e2e=true; macos=true ;;
   esac
 done <<EOF2
@@ -94,3 +101,4 @@ echo "e2e=$e2e"
 echo "macos=$macos"
 echo "device=$device"
 echo "device_swift=$device_swift"
+echo "jupyterlab=$jupyterlab"

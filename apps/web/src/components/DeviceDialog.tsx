@@ -14,24 +14,11 @@ import {
   formatDateInput,
   parseDateInput,
 } from '../lib/device-remote';
+import { dateInputBounds, dateInputType } from '@tlockney/ganymede-device/browser';
 import { useModalFocus } from '../lib/modal-focus';
-
-function pickerInputType(mode: DateMode): 'date' | 'time' | 'datetime-local' {
-  if (mode === 'date') return 'date';
-  if (mode === 'time') return 'time';
-  return 'datetime-local';
-}
 
 function defaultPickerTitle(mode: DateMode): string {
   return mode === 'time' ? 'Choose a time' : 'Choose a date';
-}
-
-function sameLocalDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
 }
 
 /**
@@ -141,23 +128,12 @@ export function DeviceDialog({ dialog }: { dialog: DeviceDialogState }) {
     dialog.resolve(promptValue);
   };
 
-  const validBounds =
-    request.kind === 'pickDate' &&
-    !(request.min && request.max && request.min.getTime() > request.max.getTime());
-  const minAttr =
-    request.kind === 'pickDate' &&
-    validBounds &&
-    request.min &&
-    (request.mode !== 'time' || sameLocalDay(request.min, baseDate))
-      ? formatDateInput(request.min, request.mode)
-      : undefined;
-  const maxAttr =
-    request.kind === 'pickDate' &&
-    validBounds &&
-    request.max &&
-    (request.mode !== 'time' || sameLocalDay(request.max, baseDate))
-      ? formatDateInput(request.max, request.mode)
-      : undefined;
+  const bounds =
+    request.kind === 'pickDate'
+      ? dateInputBounds(request.mode, baseDate, request.min, request.max)
+      : {};
+  const minAttr = bounds.min;
+  const maxAttr = bounds.max;
   const parsedDate =
     request.kind === 'pickDate' ? parseDateInput(dateValue, request.mode, baseDate) : null;
 
@@ -317,7 +293,7 @@ export function DeviceDialog({ dialog }: { dialog: DeviceDialogState }) {
                 ref={setInitialRef}
                 id={inputId}
                 className="device-dialog-input"
-                type={pickerInputType(request.mode)}
+                type={dateInputType(request.mode)}
                 value={dateValue}
                 min={minAttr}
                 max={maxAttr}

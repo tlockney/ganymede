@@ -45,6 +45,7 @@ jobs:
       macos: ${{ steps.changes.outputs.macos }}
       device: ${{ steps.changes.outputs.device }}
       device_swift: ${{ steps.changes.outputs.device_swift }}
+      jupyterlab: ${{ steps.changes.outputs.jupyterlab }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,6 +214,70 @@ jobs:
           path: |
             test-results
             playwright-report
+          if-no-files-found: ignore
+
+  # The JupyterLab extension in packages/jupyterlab-device (#1221): its
+  # type check, unit tests and build, then its Playwright tests, in
+  # Chromium and WebKit, of JupyterLab served by `ganymede serve` with
+  # cdp-kernel's Node kernel, at the e2e job's pinned versions. Nothing
+  # else depends on it, so it runs for its own changes, the device
+  # package's sources it bundles, and CI's.
+  jupyterlab:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.jupyterlab != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/jupyterlab-device
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/jupyterlab-device/package-lock.json
+      - name: Install Ganymede, JupyterLab and cdp-kernel
+        run: |
+          # The e2e job's versions, kept there only.
+          GANYMEDE_VERSION=$(yq '.jobs.e2e.env.GANYMEDE_VERSION' ../../.github/workflows/ci.yml)
+          CDP_KERNEL_VERSION=$(yq '.jobs.e2e.env.CDP_KERNEL_VERSION' ../../.github/workflows/ci.yml)
+          curl -fsSL "https://raw.githubusercontent.com/tlockney/ganymede/v$GANYMEDE_VERSION/site/install.sh" \
+            | sh -s -- --version "$GANYMEDE_VERSION" --no-kernel --bin-dir "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ganymede" lab install
+          npm install -g "@tlockney/cdp-kernel@$CDP_KERNEL_VERSION"
+          cdp-kernel install --runtime node
+      # The root install builds packages/device, which the extension bundles.
+      - run: npm ci
+        working-directory: .
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      # Chromium and WebKit, keyed on this package's Playwright version.
+      - id: playwright
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium-webkit
+      # Best effort for the system libraries, as in the e2e job (#499).
+      - run: |
+          npx playwright install chromium webkit
+          timeout 5m npx playwright install-deps chromium webkit || { sudo pkill -x apt-get || true; echo "::warning::apt failed; using the runner image's libraries"; }
+      - run: npm run e2e
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jupyterlab-test-results
+          path: |
+            packages/jupyterlab-device/test-results
+            packages/jupyterlab-device/playwright-report
           if-no-files-found: ignore
 
   # The macOS app in apple/: gets ganymede-ffi's XCFramework from a

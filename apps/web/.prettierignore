@@ -4,6 +4,9 @@ dist-quicklook
 dist-runner
 dev-dist
 packages/*/dist
+# The JupyterLab extension's build output (#1221).
+packages/jupyterlab-device/lib
+packages/jupyterlab-device/labextension
 coverage
 playwright-report
 test-results

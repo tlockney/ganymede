@@ -44,7 +44,8 @@ Other kernels in the app can ask for part of it. In practice that means:
 
 - **A server kernel, in a browser.** The notebook page answers the same
   calls with the browser's own APIs, behind a click; see
-  [In a browser](#in-a-browser).
+  [In a browser](#in-a-browser). JupyterLab does too, with an
+  extension; see [In JupyterLab](#in-jupyterlab).
 
 Everywhere else, `device` is `undefined`, so check for it before using
 it. [`device.has()`](https://ganymede-server.com/docs/cell-api/device#device-has-method) says whether this app answers a method:
@@ -90,12 +91,10 @@ package, which isn't out yet
   can show its paste prompt). Connect only to servers you trust. Only a
   connected machine's window asks first
   ([below](#from-a-connected-machine)).
-- In JupyterLab nothing answers, and `connectDevice` gives a `device`
-  whose calls fail `unavailable` after five seconds (a labextension
-  that answers is planned:
-  [#1221](https://github.com/tlockney/ganymede-ui/issues/1221)).
-  Another client on the same kernel never answers for the one that ran
-  the cell.
+- In JupyterLab nothing answers unless the
+  [JupyterLab extension](#in-jupyterlab) is installed: `connectDevice`
+  gives a `device` whose calls fail `unavailable`. Another client on
+  the same kernel never answers for the one that ran the cell.
 - An interrupt doesn't end a call by itself; pass the cell's signal:
   [`device.ui.prompt('Name?', { signal: jupyter.signal })`](https://ganymede-server.com/docs/cell-api/device#device-ui-prompt-message-options).
 - If the app goes away (the iPad suspends it, the window closes), calls
@@ -146,6 +145,43 @@ The `ui` dialogs (`alert`, `confirm`, `prompt`, `actionSheet`,
 and taking turns in the same one-at-a-time queue as click prompts. Escape
 or Cancel dismisses a dialog (`false` for `confirm`, `null` for the rest)
 and interrupting the cell closes it with `cancelled`.
+
+### In JupyterLab
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+JupyterLab answers the same browser methods once the extension in
+[`packages/jupyterlab-device`](https://github.com/tlockney/ganymede-ui/tree/main/packages/jupyterlab-device)
+is installed (JupyterLab 4.6 or later). Calls that need a click show a
+JupyterLab dialog with the call's button, such as "Copy to clipboard",
+and Dismiss; the `ui` dialogs are JupyterLab dialogs too. Each names the
+notebook that asks, and each comes down when the call is cancelled.
+
+Each open notebook answers only a cell it ran, so another JupyterLab
+tab on the same kernel doesn't answer for it. The link is the kernel's,
+as in the app: once a notebook answers, later cells on that kernel use
+it, whoever runs them. Consoles don't answer.
+
+It isn't published yet. Build it from a checkout, with Node and no
+Python, and copy it into Ganymede's `labextensions` folder, which
+`ganymede info` prints and `ganymede serve` always searches:
+
+```sh
+npm ci                                   # builds packages/device, which it bundles
+cd packages/jupyterlab-device
+npm ci && npm run build                  # writes labextension/
+dir="$HOME/.local/share/ganymede/labextensions/@tlockney"   # on Linux
+mkdir -p "$dir" && cp -R labextension "$dir/jupyterlab-ganymede-device"
+```
+
+For Jupyter Server, copy it to
+`$(jupyter --data-dir)/labextensions/@tlockney/jupyterlab-ganymede-device`
+instead. Reload JupyterLab, and the Extension Manager lists it; delete
+the folder to remove it. Its
+[README](https://github.com/tlockney/ganymede-ui/tree/main/packages/jupyterlab-device#readme)
+has the details.
 
 ## Methods
 

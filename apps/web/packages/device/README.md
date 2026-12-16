@@ -56,7 +56,9 @@ gets the remote subset (the methods that need no permission) with
 connected-machine windows in ganymede-ui#880). A notebook page in a
 browser can answer the same calls with web APIs and modal dialogs
 (`/browser`), as ganymede-ui's does outside the app (ganymede-ui#384,
-`#568`). Publishing the package separately is deferred (ganymede-ui#567).
+`#568`), and so can JupyterLab with the extension in
+`packages/jupyterlab-device` ([In JupyterLab](#in-jupyterlab)).
+Publishing the package separately is deferred (ganymede-ui#567).
 
 ## Layout
 
@@ -75,6 +77,9 @@ browser can answer the same calls with web APIs and modal dialogs
   browser fallback: answers those calls with web APIs, running each that
   needs user activation, or would save a file, from a click on a prompt
   the page shows, and rendering `ui.*` dialogs through `dialog`.
+- `src/prompt.ts` (exported from `/browser`): the text and date-input
+  helpers for a page that draws those prompts and dialogs, shared by
+  ganymede-ui's page and the JupyterLab extension.
 - `src/support.ts`: which methods work on-device, remotely and in a
   browser, today and planned; the source for docs and tests.
   `npm run support-table` prints it as the Markdown that the repository's
@@ -124,6 +129,29 @@ Every export resolves to built JavaScript in `dist/` with a `.d.ts`
 beside it, so consumers need no TypeScript loader. `npm run build`
 builds the same files locally.
 
+## In JupyterLab
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`packages/jupyterlab-device` in this repository is a JupyterLab 4.6
+extension that answers `connectDevice(jupyter.comm)` with
+`answerDevice` and `browserForward`, drawing the prompts and `ui.*`
+dialogs with JupyterLab's own dialogs (ganymede-ui#1221). It isn't
+published; build it and copy it into a `labextensions` folder:
+
+```sh
+npm ci                                   # at the root: builds this package
+cd packages/jupyterlab-device
+npm ci && npm run build                  # writes labextension/
+dir="$HOME/.local/share/ganymede/labextensions/@tlockney"   # Ganymede on Linux; `ganymede info` prints it
+mkdir -p "$dir" && cp -R labextension "$dir/jupyterlab-ganymede-device"
+```
+
+For Jupyter Server, copy it to `$(jupyter --data-dir)/labextensions/`
+instead. Its README has the details and its tests.
+
 ## Using it in an app
 
 The apps take `Package.swift` here as a local Swift package
@@ -157,7 +185,8 @@ runs the type check, unit tests, build and browser test, and
 `scripts/ci-changes.sh` runs them only for changes they can affect;
 docs need neither (except the generated `docs/reference.md`, which the
 `device` job checks). A change to `src/` also runs the app jobs, since
-the apps bundle it.
+the apps bundle it, and the `jupyterlab` job, since the JupyterLab
+extension bundles it.
 
 ## Next
 

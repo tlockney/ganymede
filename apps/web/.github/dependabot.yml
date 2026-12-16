@@ -46,3 +46,21 @@ updates:
       # bump (as in cdp-kernel, #458 there). 6.x still comes.
       - dependency-name: typescript
         versions: ['>=7']
+  # The JupyterLab extension (packages/jupyterlab-device) has its own
+  # lockfile. Its @jupyterlab/* and @lumino/* versions must match the
+  # JupyterLab it builds against (@jupyterlab/core-meta), so they move
+  # together in one pull request, majors included.
+  - package-ecosystem: npm
+    directory: /packages/jupyterlab-device
+    schedule:
+      interval: weekly
+    groups:
+      jupyterlab:
+        patterns: ['@jupyterlab/*', '@jupyter/*', '@lumino/*']
+      npm:
+        patterns: ['*']
+        update-types: [minor, patch]
+    ignore:
+      # As at the root: TypeScript 7 drops bin/tsc, which `npm run check` uses.
+      - dependency-name: typescript
+        versions: ['>=7']

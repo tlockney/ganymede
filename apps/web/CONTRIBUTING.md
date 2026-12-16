@@ -43,7 +43,10 @@ nightly on macOS, #918). Native XCUITest suites (`GanymedeUITests` and
 and light Fremont Bridge screenshot captures
 (`apple/scripts/capture-screenshots.sh`) run nightly in
 `.github/workflows/ui-tests.yml` (#919). CI runs build, check, unit tests,
-device tests, Chromium e2e and the macOS/iOS XCTest jobs.
+device tests, Chromium e2e and the macOS/iOS XCTest jobs, and the
+`jupyterlab` job builds and tests the JupyterLab extension in
+`packages/jupyterlab-device` (#1221; its README has the commands), a
+package of its own outside the npm workspaces that nothing else uses.
 On a pull request, and on a push to `main`, `scripts/ci-changes.sh`
 skips the e2e and macOS app jobs when the change can't affect them:
 docs, Markdown, a release's version bump, or only the other job's files
