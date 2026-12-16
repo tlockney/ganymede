@@ -592,6 +592,7 @@ async fn status(State(s): State<AppState>) -> Json<StatusModel> {
         ganymede_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         mcp_mode: Some(mcp_mode.to_string()),
         tailscale: Some(tailscale),
+        remote_connections: Some(s.conns.remote_count()),
     })
 }
 

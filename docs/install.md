@@ -162,7 +162,14 @@ new random string each start; opening the URL with it logs the browser in
 with a cookie, so the page keeps working after the token leaves the
 address bar. If you open `/lab` without it, the page asks for the token.
 The server listens on `127.0.0.1` only. Ctrl-C stops it: open requests
-get 3 seconds to finish, and a second Ctrl-C stops it at once.
+get 3 seconds to finish, and a second Ctrl-C stops it at once. It doesn't
+ask first: it prints one line to stderr, such as `Stopping: ending 3 client
+connections and 2 kernels.` (`Stopping.` when there are none), and tells each
+connected browser or app that the server is stopping.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
 
 ## 6. Your first notebook
 
