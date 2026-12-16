@@ -274,5 +274,9 @@ On Windows and Linux, a Ctrl+Alt key that types a character on your layout
 (AltGr, as `}` on a German layout) types it and doesn't run the shortcut. On
 a Cyrillic, Greek or other non-Latin layout, Ctrl+Alt on the shortcut's own
 letter or digit key (`Ctrl+Alt+S` on the S key, whatever letter it types)
-runs it. A shortcut on a punctuation key, or a key that types a combining
-mark, still follows the AltGr rule there.
+runs it. On Windows, left Ctrl+Alt counts as AltGr, so where the layout
+types a character on AltGr with that key, the character wins: on the Greek
+layout `Ctrl+Alt+0` types `°`. Rebind Toggle Inspector in the Shortcuts
+sheet (Customize… in the shortcuts list) or use Show Inspector in the
+command palette. A shortcut on a punctuation key, or a key that types a
+combining mark, still follows the AltGr rule there.

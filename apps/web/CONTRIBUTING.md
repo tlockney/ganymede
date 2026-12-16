@@ -52,6 +52,17 @@ skips the e2e and macOS app jobs when the change can't affect them:
 docs, Markdown, a release's version bump, or only the other job's files
 (`apple/` for e2e, `e2e/` for the app). A release runs build and e2e on
 the tag; its own macos and ios jobs build the app.
+`.github/workflows/windows-keyboard-layouts.yml` (#1390, a spike) checks
+Ctrl+Alt+S, Ctrl+Alt+0 and AltGr+0 under Russian, Greek and German keyboard
+layouts in real Chrome on `windows-latest`, with real OS key strokes. It runs
+weekly and from the Actions tab, never on a pull request. The check is
+`e2e/windows-keys.windows.ts` (not a `*.spec.ts`, so `npm run e2e` skips it),
+run by `playwright.windows.config.ts`; `scripts/win-input.ps1` switches the
+layout and sends the keys (`SendInput` with scan codes). On a Windows desktop
+with Chrome, `npm run build && npm run e2e:windows` runs it; it moves the
+window's input layout and keyboard, so leave the machine alone meanwhile. The
+run uploads screenshots and `key-events.json` (each key's `key`, `code` and
+AltGraph state) as the `windows-keyboard-layouts` artifact.
 `.github/workflows/e2e-cdp-kernel-main.yml` runs the same Linux e2e
 suite weekly, and by hand from the Actions tab, against cdp-kernel built
 from its `main` in place of the pinned release, so a kernel change that
