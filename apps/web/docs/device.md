@@ -192,7 +192,7 @@ has the details.
 A cell on a server kernel that keeps asking, such as one that calls
 `device.ui.alert` in a loop, can be stopped without closing the
 notebook. Every dialog a server kernel raises, and every click prompt in
-a browser, has "Mute <server> for this session". It mutes the server the
+a browser, has "Mute `<server>` for this session". It mutes the server the
 kernel runs on, not just the notebook: every notebook of that server at
 once. In the app that is every window; in a browser, every notebook in
 that page (another tab or a reloaded page has its own, unmuted).

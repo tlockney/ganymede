@@ -189,7 +189,7 @@ has no address to match.
 
 A link never adds a machine or changes one's credentials. When no
 connected machine uses the server, the app says "No connected machine
-uses <server>. Add it in Settings › Remotes to open this notebook."
+uses `<server>`. Add it in Settings › Remotes to open this notebook."
 and opens nothing. A `server` that isn't an `http` or `https` URL with a host (or
 that carries a user name or password), and a `notebook` that is empty,
 ends in `/`, climbs with `..` or has a `\`, are refused, and nothing
