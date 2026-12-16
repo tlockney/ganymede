@@ -232,7 +232,12 @@ fn header_value(s: String) -> HeaderValue {
 /// speaks plain HTTP, so that means through a TLS-terminating proxy, which
 /// is believed only with `trust_xheaders` (tornado's `xheaders`).
 pub(crate) fn is_https(state: &AppState, headers: &HeaderMap) -> bool {
-    if !state.trust_xheaders {
+    forwarded_https(state.trust_xheaders, headers)
+}
+
+/// [`is_https`] for a server whose `trust_xheaders` is `trust`.
+pub(crate) fn forwarded_https(trust: bool, headers: &HeaderMap) -> bool {
+    if !trust {
         return false;
     }
     let scheme = headers

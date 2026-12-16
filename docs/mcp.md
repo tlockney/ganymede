@@ -414,14 +414,17 @@ the link and opens nothing. Both values are percent-encoded.
 The server adds the link only for a `Host` that is a valid `host[:port]`
 naming no loopback address. A caller behind a reverse proxy on the same
 machine has a loopback peer, so the server believes it is proxied only
-when `trust_xheaders` is on, the request carries `X-Forwarded-Proto` or
-`X-Scheme`, and `Host` is such a name; the link then uses `Host`, with
-`https` when the proxy says so. A request that `tailscale serve`
+when `trust_xheaders` is on, the request carries `X-Forwarded-Proto`,
+`X-Scheme`, or an `X-Forwarded-For` whose first hop isn't loopback, and
+`Host` is such a name; the link then uses `Host`, with `https` when the
+proxy says so. A request that `tailscale serve`
 forwarded (loopback peer, a `Tailscale-User-Login` the server allows)
 gets an `https` link from its `Host` the same way. Without those, a
 loopback peer gets no server link, and a caller whose `Host` is refused
-gets no line at all, never a path on disk. The server never guesses a
-name for itself. The link goes only to the caller that named the server.
+gets no line at all, never a path on disk. Nor does any caller that
+counts as remote in the [`remote_connections`
+count](api.md#authenticate). The server never guesses a name for
+itself. The link goes only to the caller that named the server.
 
 > [!NOTE]
 > **Unreleased.** The `server=` link is available only from a build of

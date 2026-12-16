@@ -2540,31 +2540,10 @@ impl Notebooks {
         let Some(parts) = context.extensions.get::<axum::http::request::Parts>() else {
             return Reach::Local;
         };
-        let peer = parts
-            .extensions
-            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .map(|axum::extract::ConnectInfo(p)| p.ip());
-        let host = parts
-            .headers
-            .get(axum::http::header::HOST)
-            .and_then(|v| v.to_str().ok());
-        // `tailscale serve` is HTTPS from loopback with an identity the
-        // server accepts; a reverse proxy is believed only with
-        // `trust_xheaders` and the headers it already reads.
-        let tailnet = crate::tailscale::allowed_login(
+        caller_reach(
+            parts,
+            self.state.trust_xheaders,
             &self.state.tailnet_allow,
-            &parts.headers,
-            &parts.extensions,
-        );
-        let proxied = self.state.trust_xheaders
-            && ["x-scheme", "x-forwarded-proto"]
-                .iter()
-                .any(|h| parts.headers.contains_key(*h));
-        reach(
-            peer,
-            host,
-            crate::auth::is_https(&self.state, &parts.headers) || tailnet,
-            proxied || tailnet,
             &self.state.base_url,
         )
     }
@@ -4180,6 +4159,60 @@ fn reach(
     Reach::Server(format!("{scheme}://{host}/{base}"))
 }
 
+/// Where the app of the caller that sent the HTTP request `parts` can
+/// reach this server, for a server with these settings ([`reach`]).
+///
+/// A caller [`crate::connections::is_remote`] counts as remote, an
+/// unknown peer included, never gets [`Reach::Local`] (#1152).
+fn caller_reach(
+    parts: &axum::http::request::Parts,
+    trust: bool,
+    tailnet_allow: &[String],
+    base_url: &str,
+) -> Reach {
+    let peer = parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|axum::extract::ConnectInfo(p)| p.ip());
+    let host = parts
+        .headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok());
+    // `tailscale serve` is HTTPS from loopback with an identity the
+    // server accepts; a reverse proxy is believed only with
+    // `trust_xheaders`, by the scheme it forwards or by an
+    // `X-Forwarded-For` whose client is elsewhere: the rule the
+    // remote-connections count uses too.
+    let tailnet = crate::tailscale::allowed_login(tailnet_allow, &parts.headers, &parts.extensions);
+    let proxied = trust
+        && (["x-scheme", "x-forwarded-proto"]
+            .iter()
+            .any(|h| parts.headers.contains_key(*h))
+            || crate::connections::forwarded_from_elsewhere(&parts.headers));
+    let remote = crate::connections::request_is_remote(&parts.extensions, &parts.headers, trust);
+    local_only_when_not_remote(
+        reach(
+            peer,
+            host,
+            crate::auth::forwarded_https(trust, &parts.headers) || tailnet,
+            proxied || tailnet,
+            base_url,
+        ),
+        remote,
+    )
+}
+
+/// `reach` for a caller that [`crate::connections::is_remote`] counts as
+/// remote is never [`Reach::Local`]: the path link would name a file on
+/// this machine for an app on another one. Such a caller with no usable
+/// server address gets no link (#1152).
+fn local_only_when_not_remote(reach: Reach, remote: bool) -> Reach {
+    match reach {
+        Reach::Local if remote => Reach::Nowhere,
+        other => other,
+    }
+}
+
 /// Whether `host` (`host[:port]`) names this machine: `localhost` and
 /// its subdomains, `127.0.0.0/8`, `[::1]`.
 fn is_loopback_host(host: &str) -> bool {
@@ -4385,6 +4418,88 @@ mod tests {
             reach(ip("127.0.0.1"), None, false, true, "/"),
             Reach::Nowhere
         );
+    }
+
+    /// The request parts of an HTTP call from `peer` with `headers`.
+    fn parts(peer: &str, headers: &[(&str, &str)]) -> axum::http::request::Parts {
+        let mut req = axum::http::Request::builder().uri("/mcp");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let (mut parts, ()) = req.body(()).unwrap().into_parts();
+        let peer: std::net::SocketAddr = peer.parse().unwrap();
+        parts.extensions.insert(axum::extract::ConnectInfo(peer));
+        parts
+    }
+
+    #[test]
+    fn a_caller_the_connection_count_calls_remote_never_gets_the_local_link() {
+        let allow = ["me@example.com".to_string()];
+        let lo = "127.0.0.1:50000";
+        let xff = ("x-forwarded-for", "203.0.113.5");
+        // (trust_xheaders, headers, expected)
+        let cases = [
+            // Plain local caller: the local link.
+            (true, vec![("host", "localhost:8888")], Reach::Local),
+            // A loopback X-Forwarded-For first hop is still local.
+            (
+                true,
+                vec![("host", "localhost:8888"), ("x-forwarded-for", "127.0.0.1")],
+                Reach::Local,
+            ),
+            // A trusted proxy for a client elsewhere, loopback or no Host:
+            // no link, never the local path.
+            (true, vec![("host", "localhost:8888"), xff], Reach::Nowhere),
+            (true, vec![xff], Reach::Nowhere),
+            // Untrusted, the header is ignored: local.
+            (false, vec![("host", "localhost:8888"), xff], Reach::Local),
+            // A tailnet login the server doesn't allow, loopback Host.
+            (
+                true,
+                vec![
+                    ("host", "localhost:8888"),
+                    ("tailscale-user-login", "other@example.com"),
+                ],
+                Reach::Nowhere,
+            ),
+        ];
+        for (trust, headers, want) in cases {
+            assert_eq!(
+                caller_reach(&parts(lo, &headers), trust, &allow, "/"),
+                want,
+                "{trust} {headers:?}"
+            );
+        }
+        // A trusted X-Forwarded-For with a usable Host: the server link.
+        assert_eq!(
+            caller_reach(
+                &parts(lo, &[("host", "nb.example.com"), xff]),
+                true,
+                &allow,
+                "/"
+            ),
+            Reach::Server("http://nb.example.com/".into())
+        );
+    }
+
+    #[test]
+    fn a_remote_caller_never_gets_the_local_link() {
+        let srv = || Reach::Server("http://h/".into());
+        assert_eq!(
+            local_only_when_not_remote(Reach::Local, true),
+            Reach::Nowhere
+        );
+        assert_eq!(
+            local_only_when_not_remote(Reach::Local, false),
+            Reach::Local
+        );
+        for remote in [false, true] {
+            assert_eq!(local_only_when_not_remote(srv(), remote), srv());
+            assert_eq!(
+                local_only_when_not_remote(Reach::Nowhere, remote),
+                Reach::Nowhere
+            );
+        }
     }
 
     #[test]
