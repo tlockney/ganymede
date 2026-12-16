@@ -223,7 +223,7 @@ notebook usually runs unchanged on all of them.
 | `cdp-node-deno`   | Node with a `Deno` namespace | Running a notebook written for Deno on Node.                                                                      |
 | `cdp-bun`         | Bun                          | Bun's globals and fast installs. A busy cell's interrupt restarts Bun and loses state.                            |
 | `cdp-workerd`     | workerd                      | Workers' `fetch`, `Request`, `caches`, timers and `crypto`. No file system. Interrupting a busy cell restarts it. |
-| `cdp-celld`       | celld                        | Workers and Durable Objects on celld. Behaves as workerd.                                                         |
+| `cdp-celld`       | celld                        | Deprecated (celld is archived): use `cdp-workerd`. Behaves as workerd.                                            |
 | the in-app kernel | a browser Worker             | No server needed. See below.                                                                                      |
 
 Node and Deno run cells as a module: top-level `const` stays constant,
