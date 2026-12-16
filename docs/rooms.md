@@ -84,9 +84,9 @@ doesn't make them trusted.
 ## Saving and recovery
 
 A room with no clients is saved and closed a minute after the last one
-leaves (about a second when another server's room waits for the file; see
-[Two servers on one notebook](#two-servers-on-one-notebook)). It never closes holding edits the file doesn't have unless a
-recovery copy of them is on disk, except in the cases below.
+leaves; [Two servers on one notebook](#two-servers-on-one-notebook) says
+when that is sooner. It never closes holding edits the file doesn't have
+unless a recovery copy of them is on disk, except in the cases below.
 
 **Save state.** The room's `state` map, which clients can read and watch
 next to `dirty` and `hash`, says whether the edits reached the file:
@@ -592,8 +592,9 @@ second and saves its own edits from then on.
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release.
 
-The waiting room marks the file as wanted on each retry, by touching a
-`.want` file beside the lock. An owner's room with no clients, nothing
+A waiting room someone has open marks the file as wanted on each retry, by
+touching a `.want` file beside the lock. A read-only room with no clients
+marks nothing. An owner's room with no clients, nothing
 unsaved and no cells running then closes about a second after the last
 client leaves, not a minute, so closing a notebook in one server frees it
 for the other almost at once. With nobody waiting the minute stays, and a

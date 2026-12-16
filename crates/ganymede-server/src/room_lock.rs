@@ -12,8 +12,8 @@
 //! The lock files are empty and are never deleted: removing one while
 //! another server is about to lock it would let two servers own the file.
 //!
-//! A read-only room retries the lock every second and, on each try, marks
-//! the file as wanted: it touches `<hash>.want` beside the `.lock` file
+//! A read-only room someone has open retries the lock every second and, on
+//! each try, marks the file as wanted: it touches `<hash>.want` beside the `.lock` file
 //! ([`Locks::want`]). The owner's room, once it has no clients, keeps the
 //! lock for a minute in case a client reconnects; when the mark is fresh
 //! ([`Locks::wanted`]) it retires after about a second instead, so the

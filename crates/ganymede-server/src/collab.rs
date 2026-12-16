@@ -39,13 +39,13 @@
 //! in the runtime dir (see `room_lock.rs`). A room opened on a file
 //! another server's room owns is read-only: it reloads the owner's saves,
 //! refuses edits, never saves, and the contents API reports the file as
-//! not `writable`. It marks the file as wanted on each retry, and takes the
-//! lock, and becomes writable, once the owner closes its room or exits. The
-//! owner's room with no clients, idle and saved, closes after about a
+//! not `writable`. While a client has it open it marks the file as wanted
+//! on each retry, and it takes the lock, and becomes writable, once the
+//! owner closes its room or exits. The owner's room with no clients, idle and saved, closes after about a
 //! second instead of a minute while that mark is fresh (#1150); a server
 //! that predates the mark never writes one, so the owner keeps the
-//! minute. Across machines (a synced folder) there is no
-//! lock, and rooms merge through the file as above.
+//! minute. Across machines (a synced folder) there is no lock, and rooms
+//! merge through the file as above.
 //!
 //! File ids come from [`FileIds`]: kept in a database when the server has
 //! one, so they survive restarts, and moved by renames through the
@@ -2802,10 +2802,6 @@ async fn run_room(
     let mut lock_retry = false;
     if let Some(p) = &path {
         lock_retry = take_lock(&collab, &room_id, p, &mut room, &mut lock);
-        // Tell the owner now, not on the first retry.
-        if room.is_read_only() {
-            collab.want(p);
-        }
     }
     let mut last_lock_try = Instant::now();
     tracing::info!(room = %room_id, path = ?path, watched = watch.is_some(), read_only = room.is_read_only(), "room opened");
@@ -2846,6 +2842,13 @@ async fn run_room(
                             Listing::Unlisted => { unlisted.insert(conn); }
                         }
                         empty_since = None;
+                        // Someone has this read-only room open: tell the
+                        // owner now, not on the first retry (#1150).
+                        if room.is_read_only() {
+                            if let Some(p) = &path {
+                                collab.want(p);
+                            }
+                        }
                         let fx = match &user {
                             Some(name) => room.connect_as(conn, name),
                             None => room.connect(conn),
@@ -3042,7 +3045,10 @@ async fn run_room(
                 }
                 if lock_retry && last_lock_try.elapsed() >= POLL_INTERVAL {
                     last_lock_try = Instant::now();
-                    if room.is_read_only() {
+                    // Only a room someone has open waits in earnest: one
+                    // lingering with no clients mustn't shorten the owner's
+                    // grace.
+                    if room.is_read_only() && !clients.is_empty() {
                         collab.want(&d.path);
                     }
                     // A room writable without the lock may find another
@@ -3084,13 +3090,15 @@ async fn run_room(
                     after_save(status, &mut last_edit, &mut save_failures);
                 }
                 // Another server's room waiting for the file shortens the
-                // grace, for a room that holds the lock. The mark is only
-                // read once the short delay has passed: not on every tick.
+                // grace, for a room that holds the lock. The mark is read on
+                // each tick after the first second while the room stays
+                // empty, not on every tick of every room. A cleanup delay
+                // under that second has already passed by then, so the
+                // short delay never stretches it.
                 let delay = match empty_since {
                     Some(t)
                         if lock.is_some()
                             && t.elapsed() >= WANTED_CLEANUP_DELAY
-                            && collab.cleanup_delay > WANTED_CLEANUP_DELAY
                             && collab.wanted(&d.path, WANT_FRESH) =>
                     {
                         WANTED_CLEANUP_DELAY
@@ -5757,6 +5765,9 @@ mod recovery_tests {
             )
             .await
             .unwrap();
+            // The room handles commands in order: once it answers a query
+            // it has handled the Join, and so taken or tried its lock.
+            Self::read_only(collab, contents, &id).await;
             (id, tx, rx)
         }
 
@@ -5766,6 +5777,29 @@ mod recovery_tests {
             })
             .await
             .unwrap()
+        }
+
+        /// Whether the waiter's room turns writable within `secs` seconds.
+        async fn writable_within(&self, id: &str, secs: u32) -> bool {
+            for _ in 0..secs * 4 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if !Self::read_only(&self.waiter, &self.waiter_contents, id).await {
+                    return true;
+                }
+            }
+            false
+        }
+
+        /// Set the mark's modified time to `age` ago.
+        fn backdate_mark(&self, age: Duration) {
+            let marks = self.marks();
+            assert_eq!(marks.len(), 1);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&marks[0])
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
         }
 
         /// The `.want` marks in the lock dir.
@@ -5791,15 +5825,10 @@ mod recovery_tests {
         assert_eq!(p.marks().len(), 1, "the waiter marked the file at once");
 
         owner_tx.send(Cmd::Leave(1)).unwrap();
-        let mut writable = false;
-        for _ in 0..8 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            if !Pair::read_only(&p.waiter, &p.waiter_contents, &wid).await {
-                writable = true;
-                break;
-            }
-        }
-        assert!(writable, "the waiter's room never turned writable");
+        assert!(
+            p.writable_within(&wid, 2).await,
+            "the waiter's room never turned writable"
+        );
         assert_eq!(p.owner.open_rooms(), 0, "the owner's room retired early");
         assert!(p.marks().is_empty(), "the mark outlived the wait");
     }
@@ -5824,14 +5853,7 @@ mod recovery_tests {
         let p = Pair::new();
         let (_, owner_tx, _o) = Pair::join(&p.owner, &p.owner_contents, 1).await;
         p.waiter.want("a.ipynb");
-        let marks = p.marks();
-        assert_eq!(marks.len(), 1);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&marks[0])
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - WANT_FRESH * 4)
-            .unwrap();
+        p.backdate_mark(WANT_FRESH * 4);
         owner_tx.send(Cmd::Leave(1)).unwrap();
         tokio::time::sleep(WANTED_CLEANUP_DELAY * 4).await;
         assert_eq!(p.owner.open_rooms(), 1);
@@ -5869,6 +5891,104 @@ mod recovery_tests {
         tokio::time::sleep(Duration::from_secs(20)).await;
         assert_eq!(p.owner.open_rooms(), 1);
         assert!(Pair::read_only(&p.waiter, &p.waiter_contents, &wid).await);
+    }
+
+    /// The waiter renews its mark on each retry while a client has the
+    /// room open: a mark gone stale is fresh again by the time the owner's
+    /// last client leaves, and the owner's room retires early.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_room_renews_its_mark_on_each_retry() {
+        let p = Pair::new();
+        let (_, owner_tx, _o) = Pair::join(&p.owner, &p.owner_contents, 1).await;
+        let (wid, _wtx, _w) = Pair::join(&p.waiter, &p.waiter_contents, 2).await;
+        p.backdate_mark(WANT_FRESH * 4);
+        tokio::time::sleep(POLL_INTERVAL * 3).await;
+        owner_tx.send(Cmd::Leave(1)).unwrap();
+        assert!(
+            p.writable_within(&wid, 2).await,
+            "the stale mark was never renewed"
+        );
+    }
+
+    /// A waiting room whose own clients left, with the owner still there,
+    /// doesn't shorten its own grace: it holds no lock, so the mark says
+    /// nothing about it. The mark is touched directly, as a waiter with
+    /// clients would, so only the lock check can keep the room.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_room_with_no_clients_keeps_its_own_grace() {
+        let p = Pair::new();
+        let (_, _otx, _o) = Pair::join(&p.owner, &p.owner_contents, 1).await;
+        let (wid, wtx, _w) = Pair::join(&p.waiter, &p.waiter_contents, 2).await;
+        assert!(Pair::read_only(&p.waiter, &p.waiter_contents, &wid).await);
+        wtx.send(Cmd::Leave(2)).unwrap();
+        for _ in 0..4 {
+            p.waiter.want("a.ipynb");
+            tokio::time::sleep(WANTED_CLEANUP_DELAY).await;
+        }
+        assert_eq!(p.waiter.open_rooms(), 1, "the waiter's own mark closed it");
+        assert_eq!(p.owner.open_rooms(), 1);
+    }
+
+    /// A room with no clients that nobody has open doesn't count as
+    /// waiting: opening the file read-only, then closing it, leaves the
+    /// owner's grace alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_room_with_no_clients_marks_nothing() {
+        let p = Pair::new();
+        let (_, owner_tx, _o) = Pair::join(&p.owner, &p.owner_contents, 1).await;
+        let (_, wtx, _w) = Pair::join(&p.waiter, &p.waiter_contents, 2).await;
+        wtx.send(Cmd::Leave(2)).unwrap();
+        owner_tx.send(Cmd::Leave(1)).unwrap();
+        p.backdate_mark(WANT_FRESH * 4);
+        tokio::time::sleep(WANTED_CLEANUP_DELAY * 6).await;
+        assert_eq!(
+            p.owner.open_rooms(),
+            1,
+            "an empty waiter shortened the grace"
+        );
+    }
+
+    /// A cleanup delay shorter than the wanted one stays as it is.
+    #[tokio::test(start_paused = true)]
+    async fn a_short_cleanup_delay_is_not_stretched_by_a_mark() {
+        let mut p = Pair::new();
+        p.owner = Arc::new(
+            Collab::new(FileIds::in_memory(), p.dir.path().canonicalize().ok())
+                .with_room_locks(p.dir.path().join("locks"))
+                .with_cleanup_delay(Duration::from_millis(200)),
+        );
+        let (_, owner_tx, _o) = Pair::join(&p.owner, &p.owner_contents, 1).await;
+        p.waiter.want("a.ipynb");
+        owner_tx.send(Cmd::Leave(1)).unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(p.owner.open_rooms(), 0, "kept past its own delay");
+    }
+
+    /// An owner whose autosave is still pending when its last client
+    /// leaves saves before it closes, and the waiter then sees the edit.
+    #[tokio::test(start_paused = true)]
+    async fn a_dirty_room_saves_before_it_releases_its_lock() {
+        let p = Pair::new();
+        let (oid, owner_tx, _o) = Pair::join(&p.owner, &p.owner_contents, 1).await;
+        let (wid, _wtx, _w) = Pair::join(&p.waiter, &p.waiter_contents, 2).await;
+        with_notebook(&p.owner, &p.owner_contents, &oid, |room| {
+            let ((), fx) = room.edit(|txn, roots| {
+                assert!(crate::room_ops::set_source(txn, roots, "a", "typed", "me"));
+            });
+            ((), fx)
+        })
+        .await
+        .unwrap();
+        owner_tx.send(Cmd::Leave(1)).unwrap();
+        assert!(
+            p.writable_within(&wid, 4).await,
+            "the waiter's room never turned writable"
+        );
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(p.dir.path().join("a.ipynb")).unwrap())
+                .unwrap();
+        assert_eq!(source_of_a(&on_disk), "typed");
+        assert_eq!(p.owner.open_rooms(), 0);
     }
 
     /// The file is deleted under a room with unsaved edits.
