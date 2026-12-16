@@ -10,9 +10,8 @@ hello and a refused `notebooks.run`.
 
 The kernel under test is a `Fixture` in `KERNELS` (kernelspec plus the cell
 source per scenario); cdp-kernel is the first. A Python kernel that
-implements these features adds one entry. The checks follow the shapes in
-the code today; `docs/kernel-protocols.md` (#1136) is the spec they should
-be kept in step with. Bad paging requests are checked for shape (`request`
+implements these features adds one entry. The checks follow the spec in
+`docs/kernel-protocols.md` (#1136) and require no more than it does. Bad paging requests are checked for shape (`request`
 echoed, a non-empty `error`, no `rows`), not exact wording. The e2e job
 already runs `cargo test --workspace` with cdp-kernel installed, so it
 needed no workflow change.

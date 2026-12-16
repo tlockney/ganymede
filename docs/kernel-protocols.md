@@ -343,6 +343,6 @@ Which parts to do first:
    the app. They need subshells (JEP 91).
 
 [cdp-kernel](https://cdp-kernel.org) is the reference implementation of
-the first four. The device client is `@tlockney/ganymede-device/remote`
+the run contract, tables, paging and the host client. The device client is `@tlockney/ganymede-device/remote`
 in ganymede-ui. [Other kernels](kernels.md) lists what a kernel like
 ipykernel gets without them.
