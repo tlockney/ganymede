@@ -423,7 +423,8 @@ fn awareness_is_relayed_and_cleared_on_disconnect() {
         .receive(1, &Message::Awareness(update).encode_v1())
         .unwrap();
     assert_eq!(fx.send.len(), 1);
-    assert_eq!(fx.send[0].0, Target::Others(1));
+    // To everyone, the sender too (#1154).
+    assert_eq!(fx.send[0].0, Target::All);
     let fx = room.disconnect(1);
     assert_eq!(fx.send.len(), 1);
     let Message::Awareness(gone) = Message::decode_v1(&fx.send[0].1).unwrap() else {
@@ -434,6 +435,29 @@ fn awareness_is_relayed_and_cleared_on_disconnect() {
     // A transient room has no content to save.
     assert!(room.notebook().is_none());
     let _ = StateVector::default();
+}
+
+/// A lone client's awareness, and each renewal of it, comes back to it:
+/// y-websocket closes a socket that hears nothing for 30 s and counts on
+/// this echo to keep an idle client connected (#1154).
+#[test]
+fn a_lone_clients_awareness_and_its_renewals_are_echoed_to_it() {
+    let mut room = Room::transient();
+    let mut peer = Awareness::new(Doc::new());
+    room.connect(1);
+    for _ in 0..2 {
+        // The second pass is a renewal: the same state, a new clock.
+        peer.set_local_state_raw(r#"{"user":{"name":"a"}}"#);
+        let fx = room
+            .receive(1, &Message::Awareness(peer.update().unwrap()).encode_v1())
+            .unwrap();
+        assert_eq!(fx.send.len(), 1);
+        assert_eq!(fx.send[0].0, Target::All);
+        let Message::Awareness(back) = Message::decode_v1(&fx.send[0].1).unwrap() else {
+            panic!("an awareness frame")
+        };
+        assert!(back.clients.contains_key(&peer.client_id()));
+    }
 }
 
 /// Outputs written by the server reach a client with small updates: a

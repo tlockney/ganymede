@@ -13744,6 +13744,37 @@ async fn join_room_as(
     ws
 }
 
+/// A lone client in a room hears its own awareness back over the
+/// websocket, as y-websocket's reference server sends it: with no other
+/// traffic, that echo is what keeps a y-websocket client from closing its
+/// socket after 30 s (#1154).
+#[tokio::test]
+async fn a_lone_client_hears_its_own_awareness_back() {
+    use ganymede_documents::yrs::sync::Message as YMsg;
+    use ganymede_documents::yrs::updates::decoder::Decode;
+    use tokio_tungstenite::tungstenite::Message as TMsg;
+    let dir = tempfile::tempdir().unwrap();
+    let nb = json!({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5});
+    std::fs::write(dir.path().join("e.ipynb"), nb.to_string()).unwrap();
+    let app = build_router(state(dir.path()));
+    let awareness = json!({"user": {"name": "echo-me"}}).to_string();
+    let mut ws = join_room_as(&app, "e.ipynb", &awareness).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let msg = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .expect("own awareness echoed")
+            .unwrap()
+            .unwrap();
+        let TMsg::Binary(b) = msg else { continue };
+        if let Ok(YMsg::Awareness(update)) = YMsg::decode_v1(&b) {
+            if update.clients.values().any(|e| e.json.contains("echo-me")) {
+                break;
+            }
+        }
+    }
+}
+
 async fn list_rooms(app: &axum::Router) -> Value {
     let (s, v) = call(app, "GET", "/api/collaboration/rooms", None, Some(TOKEN)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
