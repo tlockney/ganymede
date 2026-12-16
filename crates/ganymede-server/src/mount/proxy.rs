@@ -54,7 +54,12 @@ async fn forward(State(state): State<AppState>, req: Request) -> Response {
     // `base_url` ends in `/`.
     let prefix = format!("{}machines/{id}", state.base_url);
     if is_websocket(req.headers()) {
-        return proxy_socket(machine, rest, query.as_deref(), req).await;
+        let guard = state.conns.open(crate::connections::request_is_remote(
+            req.extensions(),
+            req.headers(),
+            state.trust_xheaders,
+        ));
+        return proxy_socket(machine, rest, query.as_deref(), req, guard).await;
     }
     let (parts, body) = req.into_parts();
     if !matches!(
@@ -123,6 +128,7 @@ async fn proxy_socket(
     rest: &str,
     query: Option<&str>,
     req: Request,
+    guard: crate::connections::ConnGuard,
 ) -> Response {
     let protocols = offered(req.headers());
     let ws = match WebSocketUpgrade::from_request(req, &()).await {
@@ -140,7 +146,7 @@ async fn proxy_socket(
         .into_iter()
         .collect();
     ws.protocols(chosen)
-        .on_upgrade(move |socket| pump(socket, upstream))
+        .on_upgrade(move |socket| pump(socket, upstream, guard))
 }
 
 fn to_frame(msg: Message) -> Option<Frame> {
@@ -172,7 +178,7 @@ fn from_frame(frame: Frame) -> Message {
 /// Frames both ways until either side ends or the machine is removed; then
 /// both are closed. Each direction runs on its own, so one that is blocked
 /// sending (its peer not reading) never stops the other from being read.
-async fn pump(socket: WebSocket, upstream: Upstream) {
+async fn pump(socket: WebSocket, upstream: Upstream, mut guard: crate::connections::ConnGuard) {
     let (mut page_tx, mut page_rx) = socket.split();
     let (mut machine_tx, mut machine_rx, mut removed) = upstream.split();
     let to_machine = async {
@@ -193,22 +199,26 @@ async fn pump(socket: WebSocket, upstream: Upstream) {
         }
     };
     let gone = tokio::select! {
-        () = to_machine => false,
-        () = to_page => false,
-        () = removed.wait() => true,
+        () = to_machine => None,
+        () = to_page => None,
+        () = removed.wait() => Some("machine removed"),
+        () = guard.stopping() => Some(crate::connections::SHUTTING_DOWN),
     };
     // Best effort: either side may be gone already.
-    if gone {
-        let reason = "machine removed";
-        let _ = page_tx
-            .send(Message::Close(Some(CloseFrame {
+    if let Some(reason) = gone {
+        let wait = crate::connections::GO_AWAY_WAIT;
+        let to_page = tokio::time::timeout(
+            wait,
+            page_tx.send(Message::Close(Some(CloseFrame {
                 code: 1001,
                 reason: reason.into(),
-            })))
-            .await;
-        let _ = machine_tx
-            .send(Frame::Close(Some((1001, reason.into()))))
-            .await;
+            }))),
+        );
+        let to_machine = tokio::time::timeout(
+            wait,
+            machine_tx.send(Frame::Close(Some((1001, reason.into())))),
+        );
+        let _ = tokio::join!(to_page, to_machine);
     }
     machine_tx.close().await;
     let _ = page_tx.close().await;

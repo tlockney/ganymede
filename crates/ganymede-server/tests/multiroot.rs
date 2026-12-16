@@ -182,6 +182,7 @@ fn multi_state(specs: &[MountSpec], opts: MultiOptions) -> AppState {
         mounts: Default::default(),
         registered: None,
         update: Default::default(),
+        conns: Default::default(),
     }
 }
 

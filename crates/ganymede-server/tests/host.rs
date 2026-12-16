@@ -124,6 +124,7 @@ fn state_with(
         mounts: Default::default(),
         registered: None,
         update: Default::default(),
+        conns: Default::default(),
     }
 }
 

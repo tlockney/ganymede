@@ -128,6 +128,11 @@ pub struct StatusModel {
     /// `jupyter_server`'s model (#1059).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale: Option<TailscaleStatusModel>,
+    /// Open websockets whose peer is not loopback (#1135): other machines'
+    /// clients, not the app's own web view. Counts connections, not people.
+    /// Extra key beyond `jupyter_server`'s model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_connections: Option<usize>,
 }
 
 /// `POST /api/kernels` body.

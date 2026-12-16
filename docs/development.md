@@ -51,6 +51,16 @@ These variables make the end-to-end tests strict or add to them:
   are compared after normalizing timestamps and ids. Mismatches are kept
   under `$TMPDIR/ganymede-parity-*`. Also checks that `ganymede trust` and
   `jupyter trust` share one signature store.
+- `conformance.rs`: what a kernel must do for Ganymede (the checks follow the spec in
+  `docs/kernel-protocols.md`, #1136, and no more), driven over the Jupyter protocol: the
+  run contract through `ganymede execute` and `POST /api/notebooks/run`
+  (parameters in, a named `application/vnd.ganymede.result+json` out), a
+  table output as `application/vnd.dataresource+json` and paging it over
+  comm `ganymede.table.v1` (a page, and an error for a bad request), and
+  the `ganymede.host.v1` hello and a call refused without a grant. The
+  kernel is a parameter: add an entry to `KERNELS` with its kernelspec and
+  the cell source per scenario (cdp-kernel is the first). It runs with the
+  rest of `cargo test --workspace` in the e2e job.
 - `server.rs`: one REST and websocket scenario against `jupyter server`
   and `ganymede serve`, compared as transcripts, including which cells come
   back `trusted` after each kind of save and after `POST .../trust`.

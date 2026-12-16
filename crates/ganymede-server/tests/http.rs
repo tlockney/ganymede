@@ -134,6 +134,7 @@ fn state_specs(
         mounts: Default::default(),
         registered: None,
         update: Default::default(),
+        conns: Default::default(),
     }
 }
 
@@ -16068,6 +16069,316 @@ async fn api_status_reports_version_mcp_modes_and_tailscale_without_secrets() {
         assert!(!raw.contains(mcp_secret), "mcp_token leaked: {raw}");
         for login in *allow {
             assert!(!raw.contains(login), "tailscale login leaked: {raw}");
+        }
+    }
+}
+
+/// `remote_connections` counts open websockets whose peer isn't loopback,
+/// and every way a socket ends uncounts it (#1135).
+#[tokio::test]
+async fn status_counts_remote_websockets_and_uncounts_every_way_one_ends() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = build_router(state(dir.path()));
+    let addr = serve_with_fake_peers(app.clone()).await;
+    let connect = |remote: bool| {
+        let mut req = format!("ws://{addr}/api/events/subscribe")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert("Authorization", format!("token {TOKEN}").parse().unwrap());
+        if remote {
+            req.headers_mut()
+                .insert("x-test-remote", "1".parse().unwrap());
+        }
+        async move { tokio_tungstenite::connect_async(req).await.unwrap().0 }
+    };
+    let remote_connections = || {
+        let app = app.clone();
+        async move {
+            let (code, body) = call(&app, "GET", "/api/status", None, Some(TOKEN)).await;
+            assert_eq!(code, StatusCode::OK);
+            body["remote_connections"].clone()
+        }
+    };
+    // Present, and zero, before any socket.
+    assert_eq!(remote_connections().await, json!(0));
+
+    let local = connect(false).await;
+    assert_eq!(
+        remote_connections().await,
+        json!(0),
+        "loopback isn't counted"
+    );
+    let mut closes = connect(true).await;
+    let abrupt = connect(true).await;
+    let dropped = connect(true).await;
+    let wait_for = |want: u64| async move {
+        for _ in 0..200 {
+            if remote_connections().await == json!(want) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!(
+            "remote_connections never became {want}: {}",
+            remote_connections().await
+        );
+    };
+    wait_for(3).await;
+
+    // A clean close.
+    closes.close(None).await.unwrap();
+    wait_for(2).await;
+    // The client's socket dropped with no close frame: the TCP stream ends.
+    drop(abrupt);
+    wait_for(1).await;
+    drop(dropped);
+    wait_for(0).await;
+    drop(local);
+}
+
+/// Serves `app` on loopback and returns its address. A request with the
+/// header `x-test-remote` acts as if from 10.0.0.5.
+async fn serve_with_fake_peers(app: axum::Router) -> std::net::SocketAddr {
+    let remote_peer: std::net::SocketAddr = "10.0.0.5:4000".parse().unwrap();
+    let marked = app.layer(axum::middleware::from_fn(
+        move |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+            if req.headers().contains_key("x-test-remote") {
+                req.extensions_mut()
+                    .insert(axum::extract::ConnectInfo(remote_peer));
+            }
+            next.run(req).await
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            marked.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    addr
+}
+
+/// The next close frame on `ws`, as code and reason, within five seconds.
+async fn next_close<S>(ws: &mut S) -> Option<(u16, String)>
+where
+    S: futures::Stream<
+            Item = Result<
+                tokio_tungstenite::tungstenite::Message,
+                tokio_tungstenite::tungstenite::Error,
+            >,
+        > + Unpin,
+{
+    use tokio_tungstenite::tungstenite::Message as TMsg;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(TMsg::Close(Some(f)))) => {
+                    return Some((u16::from(f.code), f.reason.to_string()))
+                }
+                Some(Ok(_)) => {}
+                _ => return None,
+            }
+        }
+    })
+    .await
+    .unwrap_or(None)
+}
+
+/// Every websocket route counts a remote peer in `remote_connections` and
+/// not a loopback one, and closes with 1001 `server shutting down` when
+/// the server begins to stop: one failing route says which (#1135).
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn every_websocket_route_counts_remote_peers_and_says_goodbye() {
+    use ganymede_lsp::{LanguageServerSpec, LspConfig, LspManager};
+    use ganymede_terminals::{TerminalConfig, TerminalManager};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.ipynb"),
+        r#"{ "cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5 }"#,
+    )
+    .unwrap();
+    let mut st = state(dir.path());
+    st.terminals = Some(Arc::new(TerminalManager::new(TerminalConfig {
+        shell: vec!["/bin/sh".into()],
+        root_dir: dir.path().into(),
+        ..Default::default()
+    })));
+    let spec: LanguageServerSpec = serde_json::from_value(json!({
+        "argv": ["cat"],
+        "languages": ["python"],
+        "mime_types": ["text/x-python"],
+    }))
+    .unwrap();
+    st.lsp = Some(Arc::new(LspManager::new(LspConfig {
+        servers: [("echo".to_string(), spec)].into(),
+        root_dir: dir.path().into(),
+    })));
+    // A second server, which the first mounts as machine `m`.
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = serve_with_fake_peers(build_router(state(other_dir.path()))).await;
+    st.machines
+        .add("m", &format!("http://{other}/"), Some(TOKEN))
+        .unwrap();
+    let conns = st.conns.clone();
+    let kernel = st.kernels.start(Some("fake"), None).await.unwrap();
+    let app = build_router(st);
+    let addr = serve_with_fake_peers(app.clone()).await;
+
+    let (_, term) = call(&app, "POST", "/api/terminals", None, Some(TOKEN)).await;
+    let term = term["name"].as_str().unwrap().to_string();
+    let (code, session) = call(
+        &app,
+        "PUT",
+        "/api/collaboration/session/a.ipynb",
+        Some(json!({"format": "json", "type": "notebook"})),
+        Some(TOKEN),
+    )
+    .await;
+    assert!(code.is_success(), "{session}");
+
+    // (route, path, the header that makes a loopback connection remote)
+    let direct = ("x-test-remote", "1");
+    let routes: Vec<(&str, String, (&'static str, &'static str))> = vec![
+        (
+            "channels",
+            format!("/api/kernels/{}/channels", kernel.id),
+            direct,
+        ),
+        (
+            "room",
+            format!(
+                "/api/collaboration/room/json:notebook:{}?sessionId={}",
+                session["fileId"].as_str().unwrap(),
+                session["sessionId"].as_str().unwrap()
+            ),
+            direct,
+        ),
+        ("events", "/api/events/subscribe".into(), direct),
+        ("terminal", format!("/terminals/websocket/{term}"), direct),
+        ("lsp", "/lsp/ws/echo".into(), direct),
+        // The mount takes only loopback peers: a proxied request from the
+        // tailnet is loopback with the identity header.
+        (
+            "machines relay",
+            "/machines/m/api/events/subscribe".into(),
+            ("tailscale-user-login", "someone@example.com"),
+        ),
+    ];
+    let connect = |path: &str, header: Option<(&'static str, &'static str)>| {
+        let mut req = format!("ws://{addr}{path}").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("Authorization", format!("token {TOKEN}").parse().unwrap());
+        if let Some((k, v)) = header {
+            req.headers_mut().insert(k, v.parse().unwrap());
+        }
+        async move {
+            tokio_tungstenite::connect_async(req)
+                .await
+                .map(|(ws, _)| ws)
+        }
+    };
+    let remote_connections = || async {
+        let (_, body) = call(&app, "GET", "/api/status", None, Some(TOKEN)).await;
+        body["remote_connections"].as_u64().unwrap() as usize
+    };
+    let wait_open = |want: usize| {
+        let conns = conns.clone();
+        async move {
+            for _ in 0..200 {
+                if conns.open_count() == want {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("open_count never became {want}: {}", conns.open_count());
+        }
+    };
+
+    let mut sockets = Vec::new();
+    for (i, (name, path, header)) in routes.iter().enumerate() {
+        let remote = connect(path, Some(*header))
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        wait_open(2 * i + 1).await;
+        assert_eq!(
+            remote_connections().await,
+            i + 1,
+            "{name}: a remote peer counts"
+        );
+        let local = connect(path, None)
+            .await
+            .unwrap_or_else(|e| panic!("{name} (loopback): {e}"));
+        wait_open(2 * i + 2).await;
+        assert_eq!(
+            remote_connections().await,
+            i + 1,
+            "{name}: a loopback peer doesn't"
+        );
+        sockets.push((*name, remote));
+        sockets.push((*name, local));
+    }
+
+    conns.begin_shutdown();
+    let want = (1001, "server shutting down".to_string());
+    for (name, ws) in &mut sockets {
+        assert_eq!(next_close(ws).await, Some(want.clone()), "{name}");
+    }
+    // The sockets end and are uncounted.
+    drop(sockets);
+    wait_open(0).await;
+    assert_eq!(remote_connections().await, 0);
+}
+
+/// A loopback request counts as remote when it carries what a proxy adds:
+/// `Tailscale-User-Login`, or, with `trust_xheaders`, an `X-Forwarded-For`
+/// that isn't loopback (#1135).
+#[tokio::test]
+async fn proxied_loopback_requests_count_as_remote() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    for trust in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = state(dir.path());
+        st.trust_xheaders = trust;
+        let conns = st.conns.clone();
+        let app = build_router(st);
+        let addr = serve_with_fake_peers(app.clone()).await;
+        let cases: &[(&[(&str, &str)], bool)] = &[
+            (&[], false),
+            (&[("Tailscale-User-Login", "x@example.com")], true),
+            (&[("X-Forwarded-For", "203.0.113.7")], trust),
+            (&[("X-Forwarded-For", "127.0.0.1")], false),
+        ];
+        let mut kept = Vec::new();
+        let mut expected = 0;
+        for (headers, remote) in cases {
+            let mut req = format!("ws://{addr}/api/events/subscribe")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut()
+                .insert("Authorization", format!("token {TOKEN}").parse().unwrap());
+            for (k, v) in *headers {
+                req.headers_mut().insert(*k, v.parse().unwrap());
+            }
+            kept.push(tokio_tungstenite::connect_async(req).await.unwrap().0);
+            expected += usize::from(*remote);
+            while conns.open_count() < kept.len() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                conns.remote_count(),
+                expected,
+                "trust_xheaders={trust} {headers:?}"
+            );
         }
     }
 }

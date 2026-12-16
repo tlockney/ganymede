@@ -33,6 +33,9 @@ not something the server needs ([Other kernels](kernels.md)).
   outputs they saved.
 - [CLI and configuration](reference.md): every command, flag, config key
   and environment variable.
+- [Kernel protocols](kernel-protocols.md): what a kernel implements to
+  take part: parameters and named results, table output and paging, the
+  host and device APIs.
 - [Architecture](architecture.md): how Ganymede compares to the Jupyter
   stack it replaces, and how its crates fit together.
 - [Roadmap](roadmap.md): what is done and what comes next.
