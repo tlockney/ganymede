@@ -9,6 +9,7 @@ import * as Y from 'yjs';
 import {
   awarenessUser,
   isRoomUnsupported,
+  KEEPALIVE_AFTER_MS,
   NotebookRoom,
   pageUserName,
   RoomSaver,
@@ -18,6 +19,14 @@ import {
   watchRemoteOutputs,
 } from './room';
 import { SAVE_TIMEOUT_MS, SaveUnconfirmed } from './saver';
+
+// lib0 binds `getUnixTime` to `Date.now` when it loads, before a test fakes
+// the clock: read it at each call, so y-websocket's 30-second quiet check
+// and the room's keep-alive run on the fake timers' clock (#1374).
+vi.mock('lib0/time', async importOriginal => ({
+  ...(await importOriginal<typeof import('lib0/time')>()),
+  getUnixTime: () => Date.now(),
+}));
 
 function settingsAnswering(status: number, body: unknown) {
   const fetch = vi.fn(
@@ -616,6 +625,65 @@ describe('NotebookRoom connection', () => {
     room.dispose();
   });
 
+  it('keeps a quiet connection open past y-websocket’s 30-second check (#1374)', async () => {
+    // Ganymede sends a client's awareness to the others only, so a lone
+    // client in a quiet room hears nothing: y-websocket dropped it every
+    // 30 s, and the notebook went read-only for a moment each time.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { join } = joining();
+      const ws = await socket();
+      // The server answers an awareness query with the room's awareness,
+      // as Ganymede does; it says nothing else.
+      const send = ws.send.bind(ws);
+      ws.send = data => {
+        send(data);
+        if (isAwarenessQuery(data)) answerAwareness(ws);
+      };
+      ws.open();
+      ws.sync();
+      const room = (await join)!;
+      const seen: boolean[] = [];
+      room.watchLive(live => seen.push(live));
+      expect(ws.sent.some(isAwarenessQuery)).toBe(false);
+      await vi.advanceTimersByTimeAsync(95_000);
+      expect(FakeSocket.all).toHaveLength(1);
+      expect(room.live).toBe(true);
+      expect(seen).not.toContain(false);
+      // About one query per quiet stretch, not one per check.
+      const queries = ws.sent.filter(isAwarenessQuery).length;
+      expect(queries).toBeGreaterThanOrEqual(95_000 / 30_000);
+      expect(queries).toBeLessThanOrEqual(Math.ceil(95_000 / KEEPALIVE_AFTER_MS));
+      room.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks nothing while the server is talking, nor once disposed (#1374)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { join } = joining();
+      const ws = await socket();
+      ws.open();
+      ws.sync();
+      const room = (await join)!;
+      // Another client's edits and awareness keep the socket busy.
+      for (let t = 0; t < 40_000; t += KEEPALIVE_AFTER_MS / 2) {
+        answerAwareness(ws);
+        await vi.advanceTimersByTimeAsync(KEEPALIVE_AFTER_MS / 2);
+      }
+      expect(ws.sent.some(isAwarenessQuery)).toBe(false);
+      expect(FakeSocket.all).toHaveLength(1);
+      room.dispose();
+      const sent = ws.sent.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ws.sent).toHaveLength(sent);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('holds a save while the connection is down, and sends it once synced again', async () => {
     const { join } = joining();
     const ws = await socket();
@@ -637,6 +705,19 @@ describe('NotebookRoom connection', () => {
     room.dispose();
   });
 });
+
+/** Whether `data` is y-websocket's awareness query. */
+function isAwarenessQuery(data: Uint8Array) {
+  return data.length === 1 && data[0] === 3;
+}
+
+/** The server's awareness message, with no states in it. */
+function answerAwareness(ws: FakeSocket) {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, 1); // awareness
+  encoding.writeVarUint8Array(enc, new Uint8Array([0])); // no clients
+  ws.onmessage?.({ data: encoding.toUint8Array(enc).buffer as ArrayBuffer });
+}
 
 /** Whether `data` is the raw `save` message. */
 function isSave(data: Uint8Array) {

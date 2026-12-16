@@ -18,6 +18,7 @@ import type * as nbformat from '@jupyterlab/nbformat';
 import { type Contents, ServerConnection } from '@jupyterlab/services';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
+import * as time from 'lib0/time';
 import type { INotebookModel } from '@jupyterlab/notebook';
 import { WebsocketProvider } from 'y-websocket';
 import {
@@ -31,6 +32,27 @@ import { sameOutputs } from './trust';
 
 /** `jupyter-collaboration`'s raw message type: a JSON string. */
 const MSG_RAW = 2;
+
+/** y-websocket's awareness query: Ganymede answers with the room's awareness. */
+const MSG_QUERY_AWARENESS = 3;
+
+/**
+ * How long a room's socket may go without a message before the room asks
+ * the server for one (#1374). y-websocket closes a socket that has heard
+ * nothing for 30 s (`messageReconnectTimeout`), counting on the server to
+ * echo the client's own awareness, which it renews every 15 s. Ganymede
+ * sends awareness to the other clients only, and its pings are websocket
+ * frames a page never sees, so a lone client in a quiet notebook was
+ * dropped and reconnected every 30 s: a moment offline and read-only each
+ * time, which could swallow a tap or keystroke. Ganymede answers an
+ * awareness query with the room's awareness. `jupyter-collaboration`
+ * (pycrdt-websocket) ignores the query but echoes the client's own
+ * awareness back to it, so its sockets never went quiet.
+ */
+export const KEEPALIVE_AFTER_MS = 10_000;
+
+/** How often the room checks whether its socket has gone quiet. */
+const KEEPALIVE_CHECK_MS = 5_000;
 
 /** How long the first sync may take before the pane gives up on the room. */
 export const SYNC_TIMEOUT_MS = 15_000;
@@ -179,6 +201,7 @@ export class NotebookRoom {
     { resolve: (status: SaveStatus) => void; reject: (e: Error) => void }
   >();
   private disposed = false;
+  private readonly keepAlive: ReturnType<typeof setInterval>;
   /** Set once the join returned: closes from then on go to `onClosed`. */
   private joined = false;
   /** Why the room closed for good, if it did. */
@@ -244,6 +267,24 @@ export class NotebookRoom {
     this.provider.on('closed', ({ code, reason }) => {
       this.close(code === 4404 ? { kind: 'deleted' } : { kind: 'refused', reason });
     });
+    this.keepAlive = setInterval(() => this.keepQuietSocketOpen(), KEEPALIVE_CHECK_MS);
+  }
+
+  /**
+   * Ask the server for its awareness when the socket has been quiet for
+   * {@link KEEPALIVE_AFTER_MS}, so y-websocket's 30-second check hears
+   * something and keeps the connection (#1374).
+   */
+  private keepQuietSocketOpen() {
+    const ws = this.provider.ws;
+    if (this.disposed || !this.provider.wsconnected || !ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    // y-websocket's own clock, which its last-message time is on.
+    if (time.getUnixTime() - this.provider.wsLastMessageReceived < KEEPALIVE_AFTER_MS) return;
+    const enc = encoding.createEncoder();
+    encoding.writeVarUint(enc, MSG_QUERY_AWARENESS);
+    ws.send(encoding.toUint8Array(enc));
   }
 
   private close(why: RoomClosed) {
@@ -396,6 +437,7 @@ export class NotebookRoom {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    clearInterval(this.keepAlive);
     for (const { resolve } of this.saves.values()) resolve('skipped');
     this.saves.clear();
     this.provider.destroy();

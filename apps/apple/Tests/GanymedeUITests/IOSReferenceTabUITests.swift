@@ -193,7 +193,8 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
 
     /// A notebook tab the iPad put to sleep comes back connected (#1211):
     /// woken by its tab, its notebook opens editable and stays so past
-    /// y-websocket's 30-second quiet-connection check, and a new cell lands.
+    /// y-websocket's 30-second quiet-connection check with no Reconnecting
+    /// banner (#1374), and a new cell lands.
     func testIPadWokenNotebookReconnectsAndTakesEdits() throws {
         try XCTSkipUnless(isPad, "iPad-only sleeping-tab test")
 
@@ -226,22 +227,52 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         waitForNotebookOpen(timeout: 45)
         waitForTextInWebView("alpha-ready", timeout: 30)
 
-        // Past one quiet-connection check, the notebook is live: no
-        // Reconnecting banner, and Add Code Cell adds a cell.
-        RunLoop.current.run(until: Date().addingTimeInterval(40))
+        // Past one quiet-connection check, the notebook stayed live: no
+        // Reconnecting banner at any point. y-websocket drops a socket that
+        // hears nothing for 30 s, and the server doesn't echo a client's own
+        // awareness, so a lone client was dropped and went read-only for a
+        // moment every 30 s (#1374) until the room asked for awareness when
+        // quiet. Polled, so a short drop can slip between two looks; the
+        // e2e test `keeps a quiet notebook's room connected` counts sockets.
         let banner = app.webViews.staticTexts
             .containing(NSPredicate(format: "label CONTAINS 'Reconnecting'"))
             .firstMatch
+        let quietUntil = Date().addingTimeInterval(40)
+        var bannerSeen = false
+        while Date() < quietUntil {
+            if banner.exists {
+                bannerSeen = true
+                add(screenshot("ipad-woken-notebook-reconnecting.png"))
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        XCTAssertFalse(bannerSeen, "the woken notebook stayed connected past 30 seconds")
         XCTAssertTrue(waitUntil(timeout: 15) { !banner.exists }, "the woken notebook is connected")
         let web = selectedWebView(timeout: 10)
         XCTAssertEqual(web.textViews.count, 1, "alpha has one code cell")
         let addCode = web.buttons.matching(NSPredicate(format: "label == 'Add Code Cell'")).firstMatch
         waitFor(addCode, timeout: 10)
         if !isHittableNow(addCode) { web.swipeUp() }
-        addCode.tap()
+        // Tap only once the add-cell bar is hittable and no banner shows: an
+        // offline room makes the notebook read-only and hides the bar.
         XCTAssertTrue(
-            waitUntil(timeout: 15) { web.textViews.count == 2 },
-            "the woken notebook took a new cell, \(web.textViews.count) code cells")
+            waitUntil(timeout: 15) { !banner.exists && self.isHittableNow(addCode) },
+            "Add Code Cell is hittable with no Reconnecting banner")
+        addCode.tap()
+        let added = waitUntil(timeout: 15) { web.textViews.count == 2 }
+        if !added {
+            // Say what the page showed: the banner, or the read-only state
+            // (no add-cell bar), or neither.
+            add(screenshot("ipad-woken-notebook-no-new-cell.png"))
+            let bannerState = banner.exists ? "showing" : "hidden"
+            let barState = !addCode.exists
+                ? "gone (read-only)"
+                : isHittableNow(addCode) ? "hittable" : "not hittable"
+            XCTFail(
+                "the woken notebook took no new cell, \(web.textViews.count) code cells; "
+                    + "Reconnecting banner \(bannerState), Add Code Cell \(barState)")
+        }
         add(screenshot("ipad-woken-notebook-editable.png"))
     }
 

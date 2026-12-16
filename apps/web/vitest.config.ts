@@ -43,9 +43,17 @@ export default defineConfig({
     // refuses to load. @jupyterlite/pyodide-kernel imports extensionless
     // `./_pypi` (handled by pyodideAssets()) and `coincident` needs the
     // `Atomics.waitAsync` patch (handled by coincidentPatch()). Inlined, Vite
-    // transforms all three.
+    // transforms all three. y-websocket is inlined so a test can mock the
+    // `lib0/time` clock it reads (room.test.ts, #1374).
     server: {
-      deps: { inline: ['@jupyter/web-components', '@jupyterlite/pyodide-kernel', 'coincident'] },
+      deps: {
+        inline: [
+          '@jupyter/web-components',
+          '@jupyterlite/pyodide-kernel',
+          'coincident',
+          'y-websocket',
+        ],
+      },
     },
     // JupyterLab's theme variables are imported with `?inline`; process
     // them so the theme test sees the real stylesheets.

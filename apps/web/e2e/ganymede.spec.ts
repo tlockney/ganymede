@@ -176,6 +176,29 @@ test('shows an edit made through the server as it happens (#183)', async ({ page
   await expect(page.getByRole('alert')).toBeHidden();
 });
 
+test('keeps a quiet notebook’s room connected past 30 seconds (#1374)', async ({ page }) => {
+  // y-websocket drops a socket that hears nothing for 30 s; the server
+  // sends a client's awareness to the others only, so a lone client in a
+  // quiet notebook was dropped and reconnected every 30 s, read-only for a
+  // moment each time. The room asks for awareness when it goes quiet.
+  const rooms: { closed: boolean }[] = [];
+  page.on('websocket', ws => {
+    if (!ws.url().includes('/api/collaboration/room/json:notebook:')) return;
+    const room = { closed: false };
+    rooms.push(room);
+    ws.on('close', () => (room.closed = true));
+  });
+  await openWithToken(page);
+  await openNotebook(page, FIXTURE);
+  await expect(page.locator('.jp-CodeCell .cm-content').first()).toBeVisible();
+  await expect.poll(() => rooms.length).toBe(1);
+
+  // Past y-websocket's check (every 3 s) after 30 quiet seconds.
+  await page.waitForTimeout(40_000);
+  expect(rooms).toEqual([{ closed: false }]);
+  await expect(page.getByText(/^Reconnecting/)).toBeHidden();
+});
+
 test('asks before the tab closes with unsaved edits', async ({ page }) => {
   await openWithToken(page);
   await openNotebook(page, FIXTURE);
