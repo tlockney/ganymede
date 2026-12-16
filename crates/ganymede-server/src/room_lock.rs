@@ -11,12 +11,29 @@
 //!
 //! The lock files are empty and are never deleted: removing one while
 //! another server is about to lock it would let two servers own the file.
+//!
+//! A read-only room retries the lock every second and, on each try, marks
+//! the file as wanted: it touches `<hash>.want` beside the `.lock` file
+//! ([`Locks::want`]). The owner's room, once it has no clients, keeps the
+//! lock for a minute in case a client reconnects; when the mark is fresh
+//! ([`Locks::wanted`]) it retires after about a second instead, so the
+//! waiting room turns writable on its next retry (#1150). A server that
+//! predates the mark never writes one, so its waiting rooms still wait out
+//! the owner's minute. A room that takes the lock removes the mark.
+//!
+//! The mark is only a hint. A forged or stale `.want` file can at most
+//! shorten an empty room's grace from a minute to about a second: the owner
+//! still keeps a room that has clients, unsaved edits or running cells, and
+//! never releases the lock because of the mark alone. Unlike the lock
+//! files, `.want` files are removed freely, since losing one costs a
+//! waiter at most a second before the next retry writes it again.
 
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 /// What [`Locks::acquire`] found.
 pub(crate) enum Acquire {
@@ -99,6 +116,9 @@ impl Locks {
         };
         match lock_file.try_lock() {
             Ok(()) => {
+                // The waiter got it: its mark is spent. Best effort, as
+                // the mark is only a hint.
+                let _ = std::fs::remove_file(dir.join(format!("{}.want", name_for(&canonical))));
                 held.insert(canonical.clone());
                 Acquire::Held(RoomLock {
                     file: Some(lock_file),
@@ -112,6 +132,49 @@ impl Locks {
                 Acquire::Unavailable
             }
         }
+    }
+
+    /// Mark `file` as wanted by a room of this server that can't take its
+    /// lock, so the owner can release it promptly (#1150). A hint only:
+    /// errors are logged and ignored.
+    pub(crate) fn want(&self, file: &Path) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let Ok(canonical) = file.canonicalize() else {
+            return;
+        };
+        let result = crate::server_info::create_private_dir(dir).and_then(|()| {
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join(format!("{}.want", name_for(&canonical))))?
+                .set_modified(SystemTime::now())
+        });
+        if let Err(e) = result {
+            tracing::debug!("cannot mark {} as wanted: {e}", file.display());
+        }
+    }
+
+    /// Whether a room elsewhere marked `file` as wanted within `within`.
+    /// A mark dated in the future counts as fresh, so a clock step
+    /// doesn't hide a waiter for long.
+    pub(crate) fn wanted(&self, file: &Path, within: Duration) -> bool {
+        let Some(dir) = &self.dir else {
+            return false;
+        };
+        let Ok(canonical) = file.canonicalize() else {
+            return false;
+        };
+        let Ok(modified) = std::fs::metadata(dir.join(format!("{}.want", name_for(&canonical))))
+            .and_then(|m| m.modified())
+        else {
+            return false;
+        };
+        SystemTime::now()
+            .duration_since(modified)
+            .map_or(true, |age| age <= within)
     }
 
     /// Whether another process owns `file`, for the contents API's
@@ -142,12 +205,17 @@ impl Locks {
 
 fn open(dir: &Path, canonical: &Path) -> std::io::Result<File> {
     crate::server_info::create_private_dir(dir)?;
-    let name = hex::encode(Sha256::digest(canonical.as_os_str().as_encoded_bytes()));
     OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join(format!("{name}.lock")))
+        .open(dir.join(format!("{}.lock", name_for(canonical))))
+}
+
+/// The file name stem, in the lock dir, for a notebook's canonical path:
+/// `<stem>.lock` is its lock and `<stem>.want` its mark.
+fn name_for(canonical: &Path) -> String {
+    hex::encode(Sha256::digest(canonical.as_os_str().as_encoded_bytes()))
 }
 
 #[cfg(test)]
@@ -234,5 +302,60 @@ mod tests {
             locks.acquire(&dir.path().join("missing.ipynb")),
             Acquire::Unavailable
         ));
+    }
+
+    #[test]
+    fn a_want_mark_is_fresh_until_it_ages() {
+        let dir = tempfile::tempdir().unwrap();
+        let nb = dir.path().join("a.ipynb");
+        std::fs::write(&nb, "{}").unwrap();
+        let locks_dir = dir.path().join("locks");
+        let locks = Locks::new(Some(locks_dir.clone()));
+        let within = Duration::from_secs(5);
+        assert!(!locks.wanted(&nb, within), "no mark yet");
+        locks.want(&nb);
+        assert!(locks.wanted(&nb, within));
+        let mark = locks_dir.join(format!("{}.want", name_for(&nb.canonicalize().unwrap())));
+        let set = |t: SystemTime| {
+            OpenOptions::new()
+                .write(true)
+                .open(&mark)
+                .unwrap()
+                .set_modified(t)
+                .unwrap()
+        };
+        set(SystemTime::now() - Duration::from_secs(10));
+        assert!(!locks.wanted(&nb, within), "an old mark is stale");
+        set(SystemTime::now() + Duration::from_secs(3600));
+        assert!(locks.wanted(&nb, within), "a future mark counts as fresh");
+        locks.want(&nb);
+        assert!(locks.wanted(&nb, within), "wanting again refreshes it");
+    }
+
+    #[test]
+    fn taking_the_lock_removes_the_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let nb = dir.path().join("a.ipynb");
+        std::fs::write(&nb, "{}").unwrap();
+        let locks = Locks::new(Some(dir.path().join("locks")));
+        locks.want(&nb);
+        assert!(locks.wanted(&nb, Duration::from_secs(5)));
+        let Acquire::Held(_held) = locks.acquire(&nb) else {
+            panic!("free to take")
+        };
+        assert!(!locks.wanted(&nb, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_mark_needs_a_dir_and_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let nb = dir.path().join("a.ipynb");
+        std::fs::write(&nb, "{}").unwrap();
+        let none = Locks::new(None);
+        none.want(&nb);
+        assert!(!none.wanted(&nb, Duration::from_secs(5)));
+        let locks = Locks::new(Some(dir.path().join("locks")));
+        locks.want(&dir.path().join("missing.ipynb"));
+        assert!(!dir.path().join("locks").exists(), "nothing to mark");
     }
 }

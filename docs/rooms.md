@@ -84,7 +84,8 @@ doesn't make them trusted.
 ## Saving and recovery
 
 A room with no clients is saved and closed a minute after the last one
-leaves. It never closes holding edits the file doesn't have unless a
+leaves (about a second when another server's room waits for the file; see
+[Two servers on one notebook](#two-servers-on-one-notebook)). It never closes holding edits the file doesn't have unless a
 recovery copy of them is on disk, except in the cases below.
 
 **Save state.** The room's `state` map, which clients can read and watch
@@ -586,6 +587,19 @@ run tools return an error), since their outputs would never be saved.
 Once the owner's
 room closes or its server exits, the other room takes the lock within a
 second and saves its own edits from then on.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+The waiting room marks the file as wanted on each retry, by touching a
+`.want` file beside the lock. An owner's room with no clients, nothing
+unsaved and no cells running then closes about a second after the last
+client leaves, not a minute, so closing a notebook in one server frees it
+for the other almost at once. With nobody waiting the minute stays, and a
+server that predates the mark never writes one, so its waiting rooms still
+wait out the minute. A room with clients, unsaved edits or running cells
+keeps its lock whatever the mark says.
 
 ![Two servers on one notebook on the same machine. Server A opened a room on the file first, so it holds a lock in the runtime dir's ganymede-rooms folder, named for the file's path, while the room is open; its JupyterLab clients edit, and it saves and runs cells. Server B's room on the same file is read-only: it takes in A's saves through its watcher, never saves, undoes edits its clients send, refuses to run cells with 400, and its contents API reports the notebook as not writable. B checks the lock each second and takes it once A's room closes or A exits. Across machines, as with a synced folder, there is no lock and rooms merge through the file. Every server locks, an embedding app's included; only iOS, which has no runtime dir, takes no lock.](images/rooms/two-servers.svg)
 
