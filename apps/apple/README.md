@@ -214,6 +214,18 @@ apple/scripts/run-uitests.sh all
 apple/scripts/capture-screenshots.sh apple/build/screenshots
 ```
 
+To run some tests on CI, for example a flaky one, dispatch UI Tests on a
+branch with `platform`, `only_testing` (test classes or `Class/method`) and
+`iterations` (1-99), with `capture_screenshots` off:
+
+```sh
+gh workflow run ui-tests.yml --ref my-branch -f platform=ipad \
+  -f only_testing=IOSZenUITests -f iterations=5 -f capture_screenshots=false
+```
+
+Locally, `UITEST_ONLY=IOSZenUITests UITEST_ITERATIONS=5
+apple/scripts/run-uitests.sh ipad` does the same.
+
 On macOS, headless XCUITest runs (`GanymedeUITests`) require Automation Mode
 without per-run authentication prompts (`sudo DevToolsSecurity -enable` and
 `sudo automationmodetool enable-automationmode-without-authentication`).

@@ -28,6 +28,11 @@ on:
         required: false
         default: ''
         type: string
+      iterations:
+        description: Run the chosen tests this many times, 1-99 (flake checks)
+        required: false
+        default: '1'
+        type: string
 
 env:
   CDP_KERNEL_VERSION: '0.18.0'
@@ -130,12 +135,24 @@ jobs:
           UITEST_RESULT_DIR: apple/build/uitest-results
           UITEST_GAN_CLI: ${{ github.workspace }}/apple/build/cli/ganymede
           UITEST_ONLY: ${{ inputs.only_testing || '' }}
+          UITEST_ITERATIONS: ${{ inputs.iterations || '1' }}
         run: apple/scripts/run-uitests.sh "${{ inputs.platform || 'all' }}"
 
       # After an update replaces the bundle on disk, the menu bar helper must not
       # keep faulting CoreUI (#1181). Needs the build the XCUITests just made.
+      # Only a run that built the Mac app has the helper: not an iPad or iPhone
+      # dispatch, nor a macOS one whose only_testing names no Mac tests (#1443).
       - name: Check the menu bar helper survives a bundle swap
-        run: apple/scripts/check-menubar-bundle-swap.sh apple/build/DerivedData/Build/Products/Debug/Ganymede.app/Contents/Helpers/GanymedeMenuBar.app
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' || inputs.platform == null }}
+        env:
+          HELPER: apple/build/DerivedData/Build/Products/Debug/Ganymede.app/Contents/Helpers/GanymedeMenuBar.app
+          UITEST_ONLY: ${{ inputs.only_testing || '' }}
+        run: |
+          if [ -n "$UITEST_ONLY" ] && [ ! -d "${HELPER%/Contents/*}" ]; then
+            echo "Skipped: this run's only_testing built no Mac app."
+            exit 0
+          fi
+          apple/scripts/check-menubar-bundle-swap.sh "$HELPER"
 
       - name: Capture Fremont Bridge screenshots
         if: ${{ inputs.capture_screenshots != false }}

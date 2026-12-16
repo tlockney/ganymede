@@ -28,6 +28,8 @@ Environment:
                      "MacWorkspaceUITests MacFilesSidebarUITests/testX".
                      Names that aren't in a platform's target are skipped
                      there; if none are, that platform is skipped.
+  UITEST_ITERATIONS  Run the tests this many times, 1-99 (default: 1); a run
+                     fails if any iteration fails.
 EOF
 }
 
@@ -36,6 +38,17 @@ case "$platform" in
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
+
+iterations=${UITEST_ITERATIONS:-1}
+# Comes from a workflow_dispatch input: accept only a small number.
+if ! [[ "$iterations" =~ ^[1-9][0-9]?$ ]]; then
+  echo "error: UITEST_ITERATIONS must be 1-99: $iterations" >&2
+  exit 2
+fi
+repeat=()
+if [ "$iterations" -gt 1 ]; then
+  repeat=(-test-iterations "$iterations")
+fi
 
 mkdir -p "$derived" "$result_dir"
 
@@ -166,6 +179,7 @@ run_macos() {
     -destination platform=macOS \
     -resultBundlePath "$bundle" \
     ${only[@]+"${only[@]}"} \
+    ${repeat[@]+"${repeat[@]}"} \
     "${cli_env[@]}"
 }
 
@@ -201,6 +215,7 @@ run_sim() {
     -destination-timeout 180 \
     -resultBundlePath "$bundle" \
     ${only[@]+"${only[@]}"} \
+    ${repeat[@]+"${repeat[@]}"} \
     ARCHS=arm64 || status=$?
   # Shut down simulators we booted so back-to-back iPad -> iPhone runs do not
   # exhaust CI memory or stall CoreSimulatorService enumeration (#920).
