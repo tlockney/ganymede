@@ -81,6 +81,8 @@ while IFS= read -r f; do
     .github/workflows/e2e-cdp-kernel-main.yml) ;;
     # Its own nightly/manual workflow, not run on pull requests (#918).
     .github/workflows/e2e-webkit.yml) ;;
+    # Its own manual workflow, not run on pull requests (#1431).
+    .github/workflows/e2e-repeat.yml) ;;
     # Its own nightly/manual workflow, not run on pull requests (#919).
     .github/workflows/ui-tests.yml) ;;
     # Used only by release.yml; its unit tests run in every build job.

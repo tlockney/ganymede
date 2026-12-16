@@ -38,7 +38,12 @@ specs fail, not skip, on a plain `npm run build`.
 It also writes light and dark screenshots to `test-results/screenshots/`,
 the source of the images in `screenshots/`. `npm run e2e:webkit` runs the
 WebKit desktop, iPad and iPhone viewport projects (`e2e-webkit.yml` runs it
-nightly on macOS, #918). Native XCUITest suites (`GanymedeUITests` and
+nightly on macOS, #918). To prove a flake fix, dispatch `e2e-repeat.yml` by
+hand on the branch with a spec, a test title for `grep` and a repeat count
+(default 20); pass `grep`, as a whole spec times 20 may overrun the global
+timeout (30 min). It runs in Chromium and is not part of PR CI (#1431). GitHub
+dispatches only a workflow that exists on the default branch, so this works on
+branches once it is on `main`. Native XCUITest suites (`GanymedeUITests` and
 `GanymedeUITests-iOS`, `apple/scripts/run-uitests.sh`) and automated dark
 and light Fremont Bridge screenshot captures
 (`apple/scripts/capture-screenshots.sh`) run nightly in
