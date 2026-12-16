@@ -75,7 +75,7 @@ final class ShortcutsWebCoordinator: NSObject, WKNavigationDelegate {
         #if os(macOS)
         configuration.userContentController.add(ShortcutsAppCommandHandler(self), name: "appCommand")
         #else
-        if UIDevice.current.userInterfaceIdiom != .phone {
+        if UIDevice.current.userInterfaceIdiom != .phone || UITestHarness.phoneAppCommands {
             configuration.userContentController.add(ShortcutsAppCommandHandler(self), name: "appCommand")
         }
         #endif

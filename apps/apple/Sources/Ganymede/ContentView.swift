@@ -786,7 +786,11 @@ struct ContentView: View {
             }
             // Keeps the page in the window while the list shows.
             .background(ParkedPage(store: phonePage).frame(width: 1, height: 1))
-            .onAppear { phonePage.park() }
+            .onAppear {
+                phonePage.park()
+                // The iPhone sends no app commands; the test asks what it would (#1350).
+                if UITestHarness.phoneAppCommands { UITestHarness.recordAppCommands(iPadAppCommandsJSON) }
+            }
             .navigationDestination(for: PhoneScreen.self) { screen in
                 switch screen {
                 case .notebook:
@@ -2992,11 +2996,19 @@ struct ContentView: View {
 
     /// Sends the active page the app's commands (#1166), for its palette.
     private func sendAppCommands() {
-        currentPageModel.run("app-commands", arg: AppCommandList.json(
+        let json = iPadAppCommandsJSON
+        UITestHarness.recordAppCommands(json)
+        currentPageModel.run("app-commands", arg: json)
+    }
+
+    /// What `sendAppCommands` sends; the iPhone's has no Keyboard Shortcuts
+    /// item (#1345), which the iPhone UI test checks (#1350).
+    private var iPadAppCommandsJSON: String {
+        AppCommandList.json(
             IPadMenuCommands.sentItems(
                 app: iPadAppCommandState, menu: iPadMenuState, userKeys: UserMenuKeyStore.shared.keys,
                 phone: isPhone,
-                sidebarTabs: isIPadTabbed ? NavigatorTab.tabs(for: currentPlace) : [])))
+                sidebarTabs: isIPadTabbed ? NavigatorTab.tabs(for: currentPlace) : []))
     }
 
     /// What the iPad menu's commands in the page's palette depend on (#1167).

@@ -401,6 +401,9 @@ enum UITestHarness {
     static func takeInitialOpenRelativePath() -> String? { nil }
     static func takeInitialWindowSize() -> CGSize? { nil }
     @MainActor static func applyAppearance() {}
+    static let hardwareKeyboard = false
+    static let phoneAppCommands = false
+    static func recordAppCommands(_ json: String) {}
     #endif
 }
 
@@ -456,6 +459,30 @@ final class FileSecretStore: SecretStore, @unchecked Sendable {
 
 #if DEBUG
 extension UITestHarness {
+    /// `--uitest-hardware-keyboard`: Settings lists Keyboard Shortcuts as if a
+    /// hardware keyboard were connected, which the simulator doesn't report
+    /// to `GCKeyboard` (#1350).
+    static var hardwareKeyboard: Bool {
+        isActive && ProcessInfo.processInfo.arguments.contains("--uitest-hardware-keyboard")
+    }
+
+    /// `--uitest-phone-app-commands` (#1350): the iPhone has no menu, so it
+    /// sends the page no app commands and Settings › Shortcuts asks for none
+    /// (the `phone:` flag of `IPadMenuCommands` never has to leave Keyboard
+    /// Shortcuts out). This runs both, so a test can see that it does.
+    static var phoneAppCommands: Bool {
+        isActive && ProcessInfo.processInfo.arguments.contains("--uitest-phone-app-commands")
+    }
+
+    /// Writes the app commands the notebook's page was sent (or, on the
+    /// iPhone under `--uitest-phone-app-commands`, would be) to
+    /// `sent-app-commands.json` in the test's root.
+    static func recordAppCommands(_ json: String) {
+        guard let root = active?.root else { return }
+        try? Data(json.utf8).write(
+            to: root.appendingPathComponent("sent-app-commands.json", isDirectory: false), options: .atomic)
+    }
+
     /// The page's own storage key for its shortcut overrides
     /// (`KEY` in `src/lib/shortcuts.ts`).
     static let pageShortcutsStorageKey = "ganymede-ui:shortcuts"

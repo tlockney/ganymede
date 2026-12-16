@@ -16,7 +16,7 @@ struct SettingsScreen: View {
     /// the iPhone's pushed screen.
     let openReference: () -> Void
     @Environment(AppModel.self) private var model
-    @State private var hardwareKeyboard = GCKeyboard.coalesced != nil
+    @State private var hardwareKeyboard = GCKeyboard.coalesced != nil || UITestHarness.hardwareKeyboard
     /// General's "Show Developer Settings" (#698).
     @AppStorage(SettingsTab.developerKey, store: UITestHarness.defaults) private var developer = false
 
@@ -61,6 +61,7 @@ struct SettingsScreen: View {
                     NavigationLink(value: SettingsTab.shortcuts) {
                         Label("Keyboard Shortcuts", systemImage: "keyboard")
                     }
+                    .accessibilityIdentifier("settings-keyboard-shortcuts")
                 } footer: {
                     Text("Lists the notebook's shortcuts, and changes them.")
                 }
