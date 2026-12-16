@@ -17,9 +17,11 @@ Notes:
   room's grace to a second; the rest of the cleanup block (unsaved edits,
   failing saves, running cells) is unchanged and still keeps the room.
 - The owner reads the mark only once the room has been empty for the short
-  delay, so a room doesn't stat a file on every tick. A cleanup delay under
-  that second needs no `min` with the short delay: it has passed before the
-  mark is read (a test covers it; deleting the `min` guard changed nothing).
+  delay, then on each tick while it stays empty. A cleanup delay under that
+  second needs no guard against being stretched to it: it has passed before
+  the mark is read. An earlier draft had such a guard; it was dropped, and
+  a test covers the short delay.
+- A client joining marks the room's current path, which a rename moves.
 - Freshness uses the file's modified time (`File::set_modified`); a time in
   the future counts as fresh.
 - Tests: `room_lock.rs` unit tests for the mark, and `collab.rs` tests with

@@ -236,7 +236,9 @@ client can show which notebooks someone is in and when one last changed:
   change, and a run's outputs don't count. It isn't kept across the
   room closing.
 - A room with no clients stays listed, with `clients` empty, until it
-  closes (a minute after its last client leaves, as above). Rooms that
+  closes (a minute after its last client leaves, or about a second when
+  another server's room waits for the file; see
+  [Two servers on one notebook](#two-servers-on-one-notebook)). Rooms that
   carry awareness only, such as JupyterLab's global awareness room,
   aren't listed. Rooms come ordered by `path`.
 
@@ -559,7 +561,9 @@ With `wait`, the reply lists the cells that ran, with the room's ids. A
 notebook saved as nbformat 4.4 or older has no cell ids on disk, so a
 client learns its ids from that reply (or `"all"`). They are the room's,
 are never saved, and last only while the room is open (a minute after the
-last client leaves, if nothing is running).
+last client leaves, if nothing is running, or about a second when another
+server's room waits for the file; see
+[Two servers on one notebook](#two-servers-on-one-notebook)).
 
 An unknown id is `400`:
 

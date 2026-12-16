@@ -2844,9 +2844,10 @@ async fn run_room(
                         empty_since = None;
                         // Someone has this read-only room open: tell the
                         // owner now, not on the first retry (#1150).
+                        // Its current path: a rename moves `disk`, not `path`.
                         if room.is_read_only() {
-                            if let Some(p) = &path {
-                                collab.want(p);
+                            if let Some(d) = &disk {
+                                collab.want(&d.path);
                             }
                         }
                         let fx = match &user {
@@ -3047,7 +3048,9 @@ async fn run_room(
                     last_lock_try = Instant::now();
                     // Only a room someone has open waits in earnest: one
                     // lingering with no clients mustn't shorten the owner's
-                    // grace.
+                    // grace. A writable room retrying (`HeldHere`: two file
+                    // ids for one file in this server) waits for no other
+                    // server, so it marks nothing either.
                     if room.is_read_only() && !clients.is_empty() {
                         collab.want(&d.path);
                     }
@@ -5945,6 +5948,37 @@ mod recovery_tests {
             p.owner.open_rooms(),
             1,
             "an empty waiter shortened the grace"
+        );
+    }
+
+    /// A client joining a read-only room after a rename marks the file's
+    /// new path, not a notebook since created at the old one.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_joining_after_a_rename_marks_the_new_path() {
+        let p = Pair::new();
+        let (oid, _owner_tx, _o) = Pair::join(&p.owner, &p.owner_contents, 1).await;
+        let (wid, wtx, _w) = Pair::join(&p.waiter, &p.waiter_contents, 2).await;
+        std::fs::rename(p.dir.path().join("a.ipynb"), p.dir.path().join("b.ipynb")).unwrap();
+        p.owner.moved("a.ipynb", "b.ipynb").await;
+        p.waiter.moved("a.ipynb", "b.ipynb").await;
+        // Both rooms have handled the move.
+        Pair::read_only(&p.owner, &p.owner_contents, &oid).await;
+        assert!(Pair::read_only(&p.waiter, &p.waiter_contents, &wid).await);
+        std::fs::write(p.dir.path().join("a.ipynb"), NB).unwrap();
+        for m in p.marks() {
+            std::fs::remove_file(m).unwrap();
+        }
+        let (out, _rx3, _) = ClientTx::new(usize::MAX);
+        wtx.send(Cmd::Join(3, out, Some("me".into()), Listing::Person))
+            .unwrap();
+        Pair::read_only(&p.waiter, &p.waiter_contents, &wid).await;
+        assert!(
+            !p.waiter.wanted("a.ipynb", WANT_FRESH),
+            "marked the unrelated notebook"
+        );
+        assert!(
+            p.waiter.wanted("b.ipynb", WANT_FRESH),
+            "didn't mark the renamed file"
         );
     }
 
