@@ -222,6 +222,15 @@ Settings > Remotes.
   add becomes the menu item's key. The system's own items (Show/Hide Sidebar,
   Settings…) keep theirs. See [Keyboard shortcuts](shortcuts.md).
 
+  The palette also lists the sidebar's tabs, one row each, such as **Show
+  Journals in the Sidebar** with its key (`⌥⌘6`), which stays as it is: the tab rows are not
+  rebindable. A row shows that tab, and
+  shows the sidebar first when it is hidden.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in
   a tab beside your notebooks, completely offline and synced with your chosen

@@ -173,4 +173,62 @@ final class AppCommandsTests: XCTestCase {
     func testEmptyJSONIsAnEmptyArgument() {
         XCTAssertEqual(AppCommandList.json([]), "[]")
     }
+
+    // MARK: Navigator tabs (#1193)
+
+    func testMacListsOneRowPerTabWithItsOptionCommandKey() {
+        let tabs = NavigatorTab.tabs(for: .thisDevice)
+        let items = NavigatorTabCommands.items(tabs: tabs, platform: .mac)
+        XCTAssertEqual(
+            items.map(\.id),
+            ["sidebar-tab:files", "sidebar-tab:find", "sidebar-tab:running", "sidebar-tab:recents",
+             "sidebar-tab:journals", "sidebar-tab:reference"])
+        XCTAssertEqual(
+            items.map(\.label),
+            ["Show Files in the Sidebar", "Show Find in the Sidebar", "Show Running in the Sidebar",
+             "Show Recents in the Sidebar", "Show Journals in the Sidebar",
+             "Show Reference in the Sidebar"])
+        XCTAssertEqual(items.map(\.keys), ["⌥⌘1", "⌥⌘2", "⌥⌘3", "⌥⌘5", "⌥⌘6", "⌥⌘7"])
+        XCTAssertTrue(items.allSatisfy { $0.group == "View" && $0.enabled })
+    }
+
+    func testIPadKeysAreCommandDigits() {
+        let items = NavigatorTabCommands.items(tabs: [.files, .journals], platform: .iPad)
+        XCTAssertEqual(items.map(\.keys), ["⌘1", "⌘6"])
+    }
+
+    /// The conflict check reads the `key:sidebar-*` rows (#1169): these rows
+    /// send no keystroke, so Settings doesn't list the same key twice, and
+    /// none is a `key:` row, which the palette leaves out.
+    func testRowsSendNoKeystrokeAndAreNotKeyRows() {
+        let items = NavigatorTabCommands.items(tabs: NavigatorTab.tabs(for: .thisDevice), platform: .mac)
+        XCTAssertTrue(items.allSatisfy { $0.keystroke.isEmpty && !$0.rebindable })
+        XCTAssertTrue(items.allSatisfy { !$0.id.hasPrefix(FixedMenuKeys.idPrefix) })
+    }
+
+    func testAMachineHasNoRecentsRow() {
+        let machine = Place.machine("m1")
+        let ids = NavigatorTabCommands.items(tabs: NavigatorTab.tabs(for: machine), platform: .mac).map(\.id)
+        XCTAssertFalse(ids.contains("sidebar-tab:recents"))
+        XCTAssertTrue(ids.contains("sidebar-tab:journals"))
+    }
+
+    func testTabForIDOnlyNamesTabsTheWindowShows() {
+        let tabs = NavigatorTab.tabs(for: .thisDevice)
+        XCTAssertEqual(NavigatorTabCommands.tab(for: "sidebar-tab:running", in: tabs), .running)
+        XCTAssertEqual(NavigatorTabCommands.tab(for: NavigatorTabCommands.id(.reference), in: tabs), .reference)
+        // Search and Outline are stored values the Find tab replaced.
+        XCTAssertNil(NavigatorTabCommands.tab(for: "sidebar-tab:search", in: tabs))
+        XCTAssertNil(NavigatorTabCommands.tab(for: "sidebar-tab:recents", in: NavigatorTab.tabs(for: .machine("m1"))))
+        XCTAssertNil(NavigatorTabCommands.tab(for: "sidebar-tab:nope", in: tabs))
+        XCTAssertNil(NavigatorTabCommands.tab(for: "toggle-sidebar", in: tabs))
+        XCTAssertNil(NavigatorTabCommands.tab(for: "key:sidebar-files", in: tabs))
+    }
+
+    func testRoundTripOfEveryRow() {
+        let tabs = NavigatorTab.tabs(for: .thisDevice)
+        for item in NavigatorTabCommands.items(tabs: tabs, platform: .mac) {
+            XCTAssertNotNil(NavigatorTabCommands.tab(for: item.id, in: tabs), item.id)
+        }
+    }
 }

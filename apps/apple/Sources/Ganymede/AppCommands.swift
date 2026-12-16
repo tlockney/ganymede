@@ -113,6 +113,46 @@ enum AppCommandList {
     }
 }
 
+/// The sidebar's navigator tabs as palette commands (#1193): one row per tab
+/// the window's sidebar shows, with the key the tab's button has, each
+/// showing that tab (and the sidebar first, when it is hidden). The keys are
+/// `FixedMenuKeys`' `key:sidebar-*` rows already, which the conflict check
+/// reads, so these rows send no `keystroke`: Settings lists no second row for
+/// the same key.
+enum NavigatorTabCommands {
+    /// The ids' prefix, `sidebar-tab:files`. Not `key:`, which the page's
+    /// palette leaves out.
+    static let idPrefix = "sidebar-tab:"
+
+    static func id(_ tab: NavigatorTab) -> String { idPrefix + tab.rawValue }
+
+    /// What the row says: the tab's name, as `FixedMenuKeys` says it.
+    static func label(_ tab: NavigatorTab) -> String { "Show \(tab.title) in the Sidebar" }
+
+    /// The rows for `tabs` (`NavigatorTab.tabs(for:)`), in the sidebar's order.
+    static func items(
+        tabs: [NavigatorTab], platform: NavigatorTab.SidebarPlatform = NavigatorTab.platform
+    ) -> [AppCommandItem] {
+        tabs.map { tab in
+            AppCommandItem(
+                id: id(tab), label: label(tab), group: "View",
+                keys: MenuShortcut(
+                    key: tab.shortcut, modifiers: NavigatorTab.shortcutModifiers(for: platform)
+                ).glyphs,
+                enabled: true)
+        }
+    }
+
+    /// The tab a palette id names, if the window shows it: any page can post
+    /// an id, so a tab the sidebar doesn't have (Recents on a machine) does
+    /// nothing.
+    static func tab(for id: String, in tabs: [NavigatorTab]) -> NavigatorTab? {
+        guard id.hasPrefix(idPrefix) else { return nil }
+        let name = String(id.dropFirst(idPrefix.count))
+        return tabs.first { $0.rawValue == name }
+    }
+}
+
 /// What showing the sidebar from the palette does (#1166), from whether it
 /// shows and whether a filled area folds it away.
 enum SidebarToggleAction: Equatable {
@@ -493,11 +533,12 @@ extension IPadMenuCommands {
         }
     }
 
-    /// The whole list the iPad sends: the window's View commands, then the
-    /// menu's.
+    /// The whole list the iPad sends: the window's View commands, the sidebar's
+    /// tabs (`sidebarTabs`, which the caller leaves empty where the sidebar
+    /// isn't tabbed, #1193), then the menu's.
     static func sentItems(
         app: AppCommandState, menu: IPadMenuState, userKeys: [String: String] = [:],
-        phone: Bool = false
+        phone: Bool = false, sidebarTabs: [NavigatorTab] = []
     ) -> [AppCommandItem] {
         AppCommandList.items(
             sidebarShown: app.sidebarShown,
@@ -507,7 +548,9 @@ extension IPadMenuCommands {
             zen: app.zen,
             toolbarShown: app.toolbarShown,
             userKeys: userKeys
-        ) + items(menu, userKeys: userKeys)
+        ) + (app.sidebarAvailable && !phone
+                ? NavigatorTabCommands.items(tabs: sidebarTabs, platform: .iPad) : [])
+            + items(menu, userKeys: userKeys)
             + (phone ? [] : [keyboardShortcutsItem(userKeys: userKeys)])
             + FixedMenuKeys.items(FixedMenuKeys.iPad)
     }

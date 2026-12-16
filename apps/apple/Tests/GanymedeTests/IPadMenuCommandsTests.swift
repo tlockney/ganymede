@@ -189,6 +189,28 @@ final class IPadMenuCommandsTests: XCTestCase {
         XCTAssertEqual(Array(ids.dropFirst(5 + menu.count)), FixedMenuKeys.iPad.map(\.id))
     }
 
+    /// The sidebar's tabs sit after the View commands (#1193), and only where
+    /// the iPad has a sidebar to show them in.
+    func testSentListHasSidebarTabsWhereTheSidebarIs() {
+        func appState(sidebarAvailable: Bool) -> AppCommandState {
+            AppCommandState(
+                page: nil, ready: true, sidebarShown: true, sidebarAvailable: sidebarAvailable,
+                filled: nil, inspectorShown: false, inspectorAvailable: true, zen: false,
+                toolbarShown: true)
+        }
+        let tabs: [NavigatorTab] = [.files, .find]
+        let ids = IPadMenuCommands.sentItems(
+            app: appState(sidebarAvailable: true), menu: state(), sidebarTabs: tabs).map(\.id)
+        XCTAssertEqual(
+            Array(ids.dropFirst(4).prefix(2)), ["sidebar-tab:files", "sidebar-tab:find"])
+        let compact = IPadMenuCommands.sentItems(
+            app: appState(sidebarAvailable: false), menu: state(), sidebarTabs: tabs).map(\.id)
+        XCTAssertFalse(compact.contains("sidebar-tab:files"))
+        let phone = IPadMenuCommands.sentItems(
+            app: appState(sidebarAvailable: true), menu: state(), phone: true, sidebarTabs: tabs).map(\.id)
+        XCTAssertFalse(phone.contains("sidebar-tab:files"))
+    }
+
     /// Help › Keyboard Shortcuts (#1345): the iPad's menu owns ⌥⌘/, and the
     /// page learns that from this item.
     func testKeyboardShortcutsItemNamesTheMenusKey() {

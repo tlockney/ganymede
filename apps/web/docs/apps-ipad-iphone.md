@@ -134,6 +134,15 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   now, is dimmed when the item is (and Close Tab's row on the blank start
   tab, where it does nothing), and does what the item does.
 
+  On the iPad (not the iPhone), the palette also lists the sidebar's tabs,
+  one row each, such as **Show Journals in the Sidebar** with its key
+  (`⌘6`). A row shows that tab, and shows the sidebar column first when it
+  is hidden.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
 - Text files open as sibling tabs alongside notebooks (showing **Save** in
   the toolbar and prompting to save if closed with unsaved edits).
 - Terminals open in a bottom panel under the notebook, as tabs: drag its

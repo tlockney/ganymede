@@ -25,6 +25,11 @@ struct NavigatorSidebar: View {
     /// Shows the window's sidebar column (#879): its keys bring it back
     /// when the window has it hidden, or an area fills over it.
     var showSidebar: () -> Void = {}
+    /// The palette's request to show a tab (#1193), which the window sets
+    /// after showing the column and this clears once taken, so mounting the
+    /// sidebar never replays it.
+    var tabRequest: IPadSidebarAction? = nil
+    var onConsumeTabRequest: () -> Void = {}
     /// Opens a notebook/data server path when no `.page` tab is currently active
     /// (for example on a `.terminal` or `.editor` tab) (#904).
     var onOpenNotebook: (String) -> Void = { _ in }
@@ -154,6 +159,12 @@ struct NavigatorSidebar: View {
             .opacity(0)
             .accessibilityHidden(true)
             .frame(width: 0, height: 0)
+        }
+        .onChange(of: tabRequest, initial: true) { _, request in
+            guard let request else { return }
+            onConsumeTabRequest()
+            findFocus.clear()
+            tab = request.tab
         }
     }
 
