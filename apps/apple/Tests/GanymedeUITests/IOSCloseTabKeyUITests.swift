@@ -63,6 +63,35 @@ final class IOSCloseTabKeyUITests: GanymedeUITestCase {
         XCTAssertTrue(app.windows.firstMatch.exists)
     }
 
+    /// With Close Tab moved to ⌥⌘W in Settings › Shortcuts, ⌘W closes
+    /// nothing and keeps the app (#1242): no command has it, so the system's
+    /// Close Window would take it. ⌥⌘W closes the tab.
+    func testIPadCommandWKeepsTheWindowWhenCloseTabHasAnotherKey() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab key test")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(extraArguments: ["--uitest-menu-keys", #"{"menu:close-tab":"Accel Alt W"}"#])
+        let tabs = elements("ipad-tab")
+        // ⌘T working first means the app has its key commands (#1218), so a
+        // ⌘W that does nothing below is the app's doing, not a lost press.
+        try openSecondTab(tabs)
+
+        app.typeKey("w", modifierFlags: .command)
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        XCTAssertEqual(app.state, .runningForeground, "⌘W keeps the app")
+        XCTAssertTrue(app.windows.firstMatch.exists)
+        XCTAssertEqual(tabs.count, 2, "⌘W is no longer Close Tab's key")
+
+        app.typeKey("w", modifierFlags: [.command, .option])
+        XCTAssertTrue(waitUntil(timeout: 10) { tabs.count == 0 }, "⌥⌘W closes the new tab")
+
+        // On the lone blank start tab too.
+        app.typeKey("w", modifierFlags: .command)
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        XCTAssertEqual(app.state, .runningForeground, "⌘W on the start tab keeps the app")
+        XCTAssertTrue(app.windows.firstMatch.exists)
+    }
+
     /// Whether the notebook's cell shows in the selected tab.
     /// CodeMirror splits the source into spans; its text view holds it whole.
     private var notebookShown: Bool {

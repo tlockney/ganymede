@@ -2024,7 +2024,11 @@ struct IPadCommands: Commands {
             IPadPageButton("Expand All Code", "expand-all-code") { $0.editsCells }
             IPadPageButton("Go to Definition", "go-to-definition")
             IPadPageButton("Rename Symbol…", "rename-symbol") { $0.editsCells }
-            IPadPageButton("Find…", "find", key: AppMenuShortcut.find.key, modifiers: AppMenuShortcut.find.modifiers)
+            // In a text editor tab there's no page: ⌘F goes on to the
+            // editor's own find bar, as it did while the item was disabled.
+            IPadPageButton(
+                "Find…", "find", key: AppMenuShortcut.find.key, modifiers: AppMenuShortcut.find.modifiers,
+                withoutPage: IPadPageButton.findInFirstResponder)
         }
         CommandMenu("Kernel") {
             IPadPageButton(
@@ -2065,7 +2069,7 @@ private struct IPadKeyboardShortcutsButton: View {
 
     private var button: some View {
         Button(IPadMenuTitle.keyboardShortcuts) {
-            guard let page = page ?? PageModel.keyWindowPage, page.ready else { return }
+            guard let page = KeyScene.page(focused: page), page.ready else { return }
             // With focus in the sidebar, a terminal or a field that took the
             // keyboard from the web view, the overlay's filter would take DOM
             // focus while the web view isn't first responder: typing and Esc
@@ -2197,8 +2201,12 @@ private struct IPadJournalButton: View {
     @FocusedValue(\.pageModel) private var page
 
     var body: some View {
-        Button(page?.state.journalToggleTitle ?? "View as Journal") { page?.run("toggle-journal") }
-            .disabled(page?.state.hasNotebook != true)
+        // As `IPadPageButton` (#1348): never disabled, and the key window's
+        // page when the focused one is nil.
+        Button(page?.state.journalToggleTitle ?? "View as Journal") {
+            guard let page = KeyScene.page(focused: page), page.ready, page.state.hasNotebook else { return }
+            page.run("toggle-journal")
+        }
     }
 }
 
@@ -2228,9 +2236,15 @@ private struct IPadSaveButton: View {
                 .keyboardShortcut(AppMenuShortcut.save)
                 .disabled(!editor.dirty)
         } else {
-            Button("Save") { page?.run("save") }
-                .keyboardShortcut(AppMenuShortcut.save)
-                .disabled(!(page.map { $0.state.hasNotebook && $0.state.readOnly != true } ?? false))
+            // As `IPadPageButton` (#1348): never disabled, and the key
+            // window's page when the focused one is nil.
+            Button("Save") {
+                guard let page = KeyScene.page(focused: page), page.ready,
+                    page.state.hasNotebook, page.state.readOnly != true
+                else { return }
+                page.run("save")
+            }
+            .keyboardShortcut(AppMenuShortcut.save)
         }
     }
 }
@@ -2247,15 +2261,16 @@ private struct IPadNewNotebook: View {
     var body: some View {
         let local = place?.isThisDevice ?? true
         let defaultFolder = serverFolder ?? (local ? MountedFolders.appFolderName : "")
+        // Never disabled, and the key window's page when the focused values
+        // are nil (#1348).
         Button("New Notebook") {
             if let tabs {
                 tabs.newNotebook()
             } else {
-                page?.run("new-notebook", arg: defaultFolder)
+                KeyScene.page(focused: page)?.run("new-notebook", arg: defaultFolder)
             }
         }
         .keyboardShortcut(AppMenuShortcut.newNotebook)
-        .disabled(tabs == nil && page == nil)
 
         if let tabs {
             Button(IPadMenuTitle.newTab) { tabs.newTab() }
@@ -2267,14 +2282,17 @@ private struct IPadNewNotebook: View {
             if let tabs {
                 tabs.newConsole()
             } else {
-                page?.run("new-duckdb-console", arg: defaultFolder)
+                KeyScene.page(focused: page)?.run("new-duckdb-console", arg: defaultFolder)
             }
         }
-        .disabled((tabs == nil && page == nil) || (tabs != nil ? !(tabs?.canCreateConsole ?? false) : !local))
+        // Not for a nil page (#1348): the key window's page stands in.
+        .disabled(tabs != nil ? !(tabs?.canCreateConsole ?? false) : !local)
 
         // A copy of the example notebooks in a new folder (#414, #465).
-        Button("Open Example Notebooks") { page?.run("open-examples", arg: MountedFolders.appFolderName) }
-            .disabled(page == nil || !local)
+        Button("Open Example Notebooks") {
+            KeyScene.page(focused: page)?.run("open-examples", arg: MountedFolders.appFolderName)
+        }
+        .disabled(!local)
 
         if let tabs {
             Divider()
@@ -2298,22 +2316,52 @@ private struct IPadPageButton: View {
     var modifiers: EventModifiers = .command
     /// When it can run; by default, while a notebook is open.
     var enabled: (PageState) -> Bool
+    /// What the item does when the key scene has no page, as in a text
+    /// editor tab, where the item (never disabled) has taken its key from
+    /// the editor. By default, nothing.
+    var withoutPage: (@MainActor () -> Void)?
     @FocusedValue(\.pageModel) private var page
 
     init(
         _ title: String, _ id: String, key: KeyEquivalent? = nil, modifiers: EventModifiers = .command,
-        enabled: @escaping (PageState) -> Bool = { $0.hasNotebook }
+        enabled: @escaping (PageState) -> Bool = { $0.hasNotebook },
+        // After `enabled`, so a trailing closure still means `enabled`.
+        withoutPage: (@MainActor () -> Void)? = nil
     ) {
         self.title = title
         self.id = id
         self.key = key
         self.modifiers = modifiers
+        self.withoutPage = withoutPage
         self.enabled = enabled
     }
 
+    /// Sends Find to the first responder: a text editor tab's
+    /// `CodeTextView`, whose find interaction shows its find bar.
+    static func findInFirstResponder() {
+        let handled = UIApplication.shared.sendAction(
+            #selector(UIResponderStandardEditActions.find(_:)), to: nil, from: nil, for: nil)
+        UITestHarness.logMenuCommand("find sent to the first responder: handled=\(handled)")
+    }
+
     var body: some View {
-        let button = Button(title) { page?.run(id) }
-            .disabled(!(page.map { enabled($0.state) } ?? false))
+        // Never disabled, and the key window's page when the focused one
+        // hasn't reached the menus (#1348): after a first launch the focused
+        // value can stay nil, and SwiftUI doesn't rebuild the iPad menu on
+        // every focused-value or state change, so a disabled item stayed
+        // disabled. The action checks the page's state when pressed instead.
+        let button = Button(title) {
+            let found = KeyScene.page(focused: page)
+            UITestHarness.logMenuCommand(
+                "\(id) focused=\(page != nil) page=\(found != nil) ready=\(found?.ready == true) "
+                    + "enabled=\(found.map { enabled($0.state) } == true)")
+            guard let page = found else {
+                withoutPage?()
+                return
+            }
+            guard page.ready, enabled(page.state) else { return }
+            page.run(id)
+        }
         if let key {
             button.keyboardShortcut(key, modifiers: modifiers)
         } else {

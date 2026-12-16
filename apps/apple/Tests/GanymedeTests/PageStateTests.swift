@@ -1023,7 +1023,15 @@ final class PageStateTests: XCTestCase {
         XCTAssertTrue(ipadToolbarSource.contains("page.run(\"toggle-journal\")"))
         let ipadChromeSource = try read("IPadChrome.swift")
         XCTAssertTrue(ipadChromeSource.contains("page.run(\"toggle-journal\")"))
-        XCTAssertTrue(ipadChromeSource.contains("page?.run(\"toggle-journal\")"))
+        // The iPad View menu item is never disabled and falls back to the key
+        // window's page when the focused one is nil (#1348).
+        let journalButton = try XCTUnwrap(
+            ipadChromeSource.range(of: "private struct IPadJournalButton"),
+            "IPadChrome.swift must still define IPadJournalButton"
+        )
+        let journalBody = String(ipadChromeSource[journalButton.lowerBound...].prefix(700))
+        XCTAssertTrue(journalBody.contains("KeyScene.page(focused: page)"))
+        XCTAssertTrue(journalBody.contains("page.run(\"toggle-journal\")"))
 
         // iPhone header strip still renders the kernel chip for basic notebooks.
         let phoneHeaderSource = try read("Touch/PhoneHeader.swift")

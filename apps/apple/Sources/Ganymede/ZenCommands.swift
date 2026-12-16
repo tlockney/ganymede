@@ -1,6 +1,8 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
 #endif
 
 /// The front window's Zen mode and toolbar, for the View menu items (#1173):
@@ -29,9 +31,21 @@ struct ZenModeCommand: View {
     @FocusedValue(\.zenToggles) private var toggles
 
     var body: some View {
+        #if os(macOS)
         Button(ZenMenu.zenTitle(inZen: toggles?.zen == true)) { toggles?.toggleZen() }
             .userMenuKey(ZenMenu.zenID, fixed: AppMenuShortcut.zen)
             .disabled(toggles == nil)
+        #else
+        // Never disabled on the iPad, and the key scene's toggles when the
+        // focused value hasn't reached the menus (#1219): a menu built while
+        // it was nil kept the item disabled, so ⌃⌘Z did nothing after a
+        // fresh boot.
+        Button(ZenMenu.zenTitle(inZen: (toggles ?? KeyScene.zenToggles)?.zen == true)) {
+            (toggles ?? KeyScene.zenToggles)?.toggleZen()
+        }
+        .userMenuKey(ZenMenu.zenID, fixed: AppMenuShortcut.zen)
+        .disabled(ZenMenu.unavailable(toggles))
+        #endif
     }
 }
 
@@ -98,9 +112,27 @@ struct ToolbarToggleCommand: View {
         .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
         .disabled(toggles == nil && !keyWindow.hasToolbar)
         #else
-        Button(ZenMenu.toolbarTitle(shown: toggles?.toolbarShown ?? true)) { toggles?.toggleToolbar() }
-            .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
-            .disabled(toggles == nil)
+        // As Zen mode's item on the iPad (#1219): never disabled, and the key
+        // scene's toggles when the focused value is nil.
+        Button(ZenMenu.toolbarTitle(shown: (toggles ?? KeyScene.zenToggles)?.toolbarShown ?? true)) {
+            (toggles ?? KeyScene.zenToggles)?.toggleToolbar()
+        }
+        .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
+        .disabled(ZenMenu.unavailable(toggles))
         #endif
     }
 }
+
+#if os(iOS)
+extension ZenMenu {
+    /// Whether the View menu's Zen mode and toolbar items are disabled on
+    /// iOS: on the iPhone, which has neither, while no scene offers them,
+    /// so the items don't take ⌃⌘Z and ⌥⌘T from a hardware keyboard to do
+    /// nothing. Never on the iPad, where a menu built before the scene's
+    /// toggles arrived would keep the items disabled (#1219).
+    @MainActor
+    static func unavailable(_ toggles: ZenToggles?) -> Bool {
+        UIDevice.current.userInterfaceIdiom != .pad && toggles == nil && KeyScene.zenToggles == nil
+    }
+}
+#endif

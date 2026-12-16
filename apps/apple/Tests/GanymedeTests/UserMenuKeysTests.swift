@@ -258,4 +258,21 @@ final class UserMenuKeysTests: XCTestCase {
         let iPad = IPadMenuCommands.settingsItems(userKeys: [:]).map(\.id)
         XCTAssertTrue(FixedMenuKeys.iPad.allSatisfy { iPad.contains($0.id) })
     }
+
+    /// ⌘W gets the iPad's guard only when no command has it (#1242).
+    func testTheCloseKeyIsFreeOnlyWhenNoCommandHasIt() {
+        // Close Tab keeps its own ⌘W.
+        XCTAssertFalse(UserMenuKeys.closeKeyIsFree(user: [:]))
+        XCTAssertFalse(UserMenuKeys.closeKeyIsFree(user: ["menu:close-tab": "Accel W"]))
+        // A keystroke SwiftUI can't take leaves the fixed key.
+        XCTAssertFalse(UserMenuKeys.closeKeyIsFree(user: ["menu:close-tab": "F5"]))
+        // Moved off ⌘W, or taken away: free.
+        XCTAssertTrue(UserMenuKeys.closeKeyIsFree(user: ["menu:close-tab": "Accel Alt W"]))
+        XCTAssertTrue(UserMenuKeys.closeKeyIsFree(user: ["menu:close-tab": ""]))
+        // Unless another command has it.
+        XCTAssertFalse(
+            UserMenuKeys.closeKeyIsFree(user: ["menu:close-tab": "Accel Alt W", "toggle-zen": "Accel W"]))
+        XCTAssertTrue(
+            UserMenuKeys.closeKeyIsFree(user: ["menu:close-tab": "", "toggle-zen": "Accel Shift W"]))
+    }
 }

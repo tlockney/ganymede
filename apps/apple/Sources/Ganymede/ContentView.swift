@@ -908,12 +908,15 @@ struct ContentView: View {
     /// and leaving it when a scene opens in it (#1173).
     private var iPadZenRoot: some View {
         iPadRoot
-        .focusedSceneValue(\.zenToggles, ZenToggles(
-            zen: inZen,
-            toolbarShown: toolbarShown,
-            toggleZen: toggleZen,
-            toggleToolbar: { toolbarShown.toggle() }
-        ))
+        .focusedSceneValue(\.zenToggles, UITestHarness.withholdsFocusedMenuValues ? nil : zenToggles)
+        // The same toggles for the View menu while the focused value hasn't
+        // reached it (#1219).
+        .background {
+            KeySceneProbe(zen: zenToggles, page: scenePage)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         // After this update's other handlers: showing the inspector clears a
         // fill, so the fill goes back once they have run.
         .onChange(of: zenRefill) { _, area in
@@ -926,6 +929,21 @@ struct ContentView: View {
             didExitZenOnLaunch = true
             if inZen { exitZen(onLaunch: true) }
         }
+    }
+
+    /// The scene's active page, for the menus (#205, #1348).
+    private var scenePage: PageModel? {
+        isIPadTabbed ? iPadTabStore.activePageTab?.page : currentPageModel
+    }
+
+    /// This scene's Zen mode and toolbar, for the View menu (#1173).
+    private var zenToggles: ZenToggles {
+        ZenToggles(
+            zen: inZen,
+            toolbarShown: toolbarShown,
+            toggleZen: toggleZen,
+            toggleToolbar: { toolbarShown.toggle() }
+        )
     }
 
     /// The iPad's split view with its focused scene values, inspector sync,
@@ -942,12 +960,16 @@ struct ContentView: View {
                     .keyboardShortcut(AppMenuShortcut.findTabIPad)
                 Button("Find in Notebook") { triggerIPadSidebar(.find, focusFind: true) }
                     .keyboardShortcut(AppMenuShortcut.findInNotebook)
-                // ⌃⌘Z and ⌥⌘T here too, so they reach the scene whatever has
-                // focus, as ⌘4 does (#1073, #1173).
-                Button(ZenMenu.zenTitle(inZen: inZen)) { toggleZen() }
-                    .userMenuKey(ZenMenu.zenID, fixed: AppMenuShortcut.zen)
-                Button(ZenMenu.toolbarTitle(shown: toolbarShown)) { toolbarShown.toggle() }
-                    .userMenuKey(ZenMenu.toolbarID, fixed: AppMenuShortcut.toolbar)
+                // No ⌃⌘Z or ⌥⌘T here: a second button with a menu item's key
+                // takes the key from the item, and the View menu showed no
+                // key beside Enter Zen Mode and Hide Toolbar (#1219). The
+                // items run in any scene state through `KeyScene`.
+                // ⌘W when no command has it (#1242): the system's Close
+                // Window would take it, closing the scene and the app with it.
+                if UserMenuKeys.closeKeyIsFree(user: UserMenuKeyStore.shared.keys) {
+                    Button("Close Window Guard") {}
+                        .keyboardShortcut(IPadMenuShortcut.closeTab)
+                }
             }
             .buttonStyle(.plain)
             .opacity(0)
@@ -1094,7 +1116,9 @@ struct ContentView: View {
                     }
             }
         }
-        .focusedSceneValue(\.pageModel, isIPadTabbed ? iPadTabStore.activePageTab?.page : currentPageModel)
+        .focusedSceneValue(
+            \.pageModel,
+            UITestHarness.withholdsFocusedMenuValues ? nil : scenePage)
         .focusedSceneValue(\.iPadPlace, currentPlace)
         .focusedSceneValue(
             \.iPadServerFolder,

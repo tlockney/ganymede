@@ -82,6 +82,43 @@ final class IOSZenUITests: GanymedeUITestCase {
         XCTAssertTrue(isHittableNow(sidebar), "⌃⌘Z is no longer Zen mode's key")
     }
 
+    /// The View menu's own ⌃⌘Z and ⌥⌘T items work without the scene's
+    /// focused Zen toggles (#1219), as after a first launch, when they stay
+    /// nil in the menus: the items fall back to the key scene's toggles. No
+    /// hidden button in the scene has the keys any more, so only the menu
+    /// items can be what runs them.
+    func testIPadZenAndToolbarKeysWorkWithoutFocusedValues() throws {
+        try XCTSkipUnless(isPad, "iPad-only Zen mode test")
+
+        try writeNotebook(relativePath: "zen-nofocus.ipynb", cells: [codeCell("console.log('ipad-zen-nofocus');")])
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "zen-nofocus.ipynb", extraArguments: ["--uitest-no-focused-menu-values"])
+        waitForNotebookOpen(timeout: 35)
+        let sidebar = element("sidebar-tab-files")
+        let toolbarItem = element("more-menu")
+        waitFor(sidebar, timeout: 10)
+        waitFor(toolbarItem, timeout: 10)
+
+        XCTAssertTrue(typeShortcut("t", modifierFlags: [.command, .option]) {
+            !isHittableNow(toolbarItem)
+        }, "⌥⌘T didn't hide the toolbar")
+        XCTAssertTrue(isHittableNow(sidebar), "only the toolbar goes")
+        app.typeKey("t", modifierFlags: [.command, .option])
+        XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(toolbarItem) }, "⌥⌘T didn't show the toolbar")
+
+        // The first ⌃⌘Z can be lost after ⌥⌘T worked (#1218: one of five CI
+        // iterations, run 49663594490, with the press 1 s after the toolbar
+        // came back), so it is typed again while Zen mode hasn't started.
+        // Lost key presses are #1217's subject; that fix removes this retry
+        // (noted on #1217).
+        XCTAssertTrue(
+            typeShortcut("z", modifierFlags: [.control, .command], retries: 3, wait: 5) {
+                !isHittableNow(sidebar)
+            }, "⌃⌘Z didn't enter Zen mode")
+        app.typeKey("z", modifierFlags: [.control, .command])
+        XCTAssertTrue(waitUntil(timeout: 10) { isHittableNow(sidebar) }, "⌃⌘Z didn't leave Zen mode")
+    }
+
     /// ⌥⌘T hides and shows the toolbar alone: the sidebar stays (#1173).
     /// The palette path (⇧⌘P, "Enter Zen Mode") isn't covered here: no iOS UI
     /// test drives the page's palette, and the page's own test covers its rows.

@@ -94,6 +94,16 @@ enum UserMenuKeys {
         return parse(keystroke) ?? fixed
     }
 
+    /// Whether no iPad command has ⌘W (#1242): Close Tab has another key or
+    /// none, and the person gave ⌘W to no other command. The iPad then puts a
+    /// guard on ⌘W, which the system's Close Window would take otherwise,
+    /// closing the scene and the app with it.
+    static func closeKeyIsFree(user: [String: String]) -> Bool {
+        let key = IPadMenuShortcut.closeTab
+        if effective(id: "menu:close-tab", fixed: key, user: user) == key { return false }
+        return !user.keys.contains { id in effective(id: id, fixed: nil, user: user) == key }
+    }
+
     /// The glyphs the palette writes for the command's key now; `""` for none.
     static func glyphs(id: String, fixed: MenuShortcut?, user: [String: String]) -> String {
         effective(id: id, fixed: fixed, user: user)?.glyphs ?? ""

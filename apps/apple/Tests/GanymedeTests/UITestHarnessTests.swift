@@ -69,6 +69,14 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertNil(config?.maxLiveWebViews)
         XCTAssertNil(config?.muteThisDevice)
         XCTAssertEqual(config?.userMenuKeys, [:])
+        XCTAssertEqual(config?.withholdsFocusedMenuValues, false)
+    }
+
+    /// `--uitest-no-focused-menu-values` withholds the iPad's focused menu
+    /// values, as after a first launch (#1348).
+    func testParseWithholdsFocusedMenuValues() {
+        let config = UITestHarness.parse(arguments: ["-UITesting", "--uitest-no-focused-menu-values"])
+        XCTAssertEqual(config?.withholdsFocusedMenuValues, true)
     }
 
     /// `--uitest-menu-keys` seeds the keys of the app's commands (#1169).
