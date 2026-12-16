@@ -84,6 +84,53 @@ final class LinkOpenerTests: XCTestCase {
         XCTAssertFalse(LinkOpener.isShortcutsCallback(try XCTUnwrap(URL(string: "ganymede://run?path=/device-callback"))))
     }
 
+    // MARK: Machines (#1385)
+
+    @MainActor
+    func testServerLinkOpensOnTheMatchingMachine() throws {
+        let f = try fixture(granting: false)
+        let other = Remote(name: "Other", serverURL: "https://other.example.com")
+        let box = Remote(name: "Box", serverURL: "https://box.example.com/lab")
+        var opened: [(String, String)] = []
+        f.opener.handle(
+            try link("open", ["server": "https://BOX.example.com:443/lab/", "notebook": "/n/a b.ipynb"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            remotes: [other, box], openMachine: { opened.append(($0.name, $1)) }
+        ) { _ in XCTFail("opened on this device") }
+        XCTAssertEqual(opened.map(\.0), ["Box"])
+        XCTAssertEqual(opened.map(\.1), ["n/a b.ipynb"])
+        XCTAssertNil(f.opener.notice)
+        XCTAssertNil(f.opener.pending)
+    }
+
+    @MainActor
+    func testServerLinkWithNoMachineSaysSoAndOpensNothing() throws {
+        let f = try fixture(granting: false)
+        let box = Remote(name: "Box", serverURL: "https://box.example.com")
+        f.opener.handle(
+            try link("open", ["server": "http://box.example.com", "notebook": "a.ipynb"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            remotes: [box], openMachine: { _, _ in XCTFail("opened") }
+        ) { _ in XCTFail("opened on this device") }
+        XCTAssertEqual(
+            f.opener.notice?.message,
+            "No connected machine uses http://box.example.com. Add it in Settings › Remotes to open this notebook."
+        )
+        XCTAssertNil(f.opener.pending)
+    }
+
+    @MainActor
+    func testServerLinkWithBadPathOpensNothing() throws {
+        let f = try fixture(granting: false)
+        let box = Remote(name: "Box", serverURL: "https://box.example.com")
+        f.opener.handle(
+            try link("open", ["server": "https://box.example.com", "notebook": "../etc/x"]),
+            root: f.root, served: f.root, openFiles: { [] },
+            remotes: [box], openMachine: { _, _ in XCTFail("opened") }
+        ) { _ in XCTFail("opened on this device") }
+        XCTAssertNotNil(f.opener.notice)
+    }
+
     // MARK: Opening
 
     @MainActor
@@ -724,5 +771,20 @@ final class LinkOpenerTests: XCTestCase {
         XCTAssertEqual(tabs, [.device, nil])
         XCTAssertEqual(shown, [])
         XCTAssertNil(f.opener.notice)
+    }
+
+    /// `handle` defaults `remotes` to [] and `openMachine` to a no-op, so
+    /// a server link only reaches a machine if ContentView passes both
+    /// (#1385).
+    func testContentViewPassesRemotesAndOpenMachineToLinks() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // GanymedeTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // apple
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+        let source = try String(
+            contentsOf: sources.appendingPathComponent("ContentView.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("remotes: model.remotes,\n                    openMachine: showMachineNotebook,"))
+        XCTAssertTrue(source.contains("func showMachineNotebook("))
     }
 }

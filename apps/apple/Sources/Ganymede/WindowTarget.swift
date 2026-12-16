@@ -405,11 +405,23 @@ final class OpenRequests {
         fallbackOpenWindow = open
     }
 
+    /// Opens `target` as a file from the Finder is opened (a link, #1385):
+    /// queued while the app launches or no window can take it, with the
+    /// same launch handling as `add` (#268).
+    func open(_ target: WindowTarget) {
+        enqueue([target])
+    }
+
     /// Adds the file URLs among `urls`, each once.
     func add(_ urls: [URL]) {
+        enqueue(urls.filter(\.isFileURL).map(WindowTarget.init(opening:)))
+    }
+
+    /// Adds `targets` to `pending`, each once, and opens them at once when
+    /// the app has launched and a window can.
+    private func enqueue(_ targets: [WindowTarget]) {
         var added = pending
-        for target in urls.filter(\.isFileURL).map(WindowTarget.init(opening:))
-        where !added.contains(target) {
+        for target in targets where !added.contains(target) {
             added.append(target)
         }
         guard added != pending else { return }

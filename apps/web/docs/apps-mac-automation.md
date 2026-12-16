@@ -128,7 +128,7 @@ link, 3 cancelled) and `errorMessage`, and `x-cancel` is opened when
 you answer Cancel. In Shortcuts, the Open X-Callback URL action does
 this and gives the answer to the next action.
 
-The iPad and iPhone app opens `ganymede://open` links too, in two forms:
+The iPad and iPhone app opens `ganymede://open` links too, for files on the device in two forms:
 `ganymede://open?path=…` and
 `ganymede://open?folder=<name>&file=<path in that folder>`, where `name`
 is the folder's own name (for an Obsidian vault, the vault's folder) and
@@ -158,13 +158,54 @@ your other folders). `run` and `new` links work only on the Mac.
 The apps never open an `x-success`, `x-error` or `x-cancel` address, so a
 link to `x-callback-url/open` still opens the notebook and nothing is
 sent back; a link whose callback isn't a valid URL (a `file:` address,
-say) is refused, as on the Mac. The Mac takes `path` links only.
+say) is refused, as on the Mac. The Mac takes `path` links, not `folder` ones (and
+`server` links, below).
 
 A link opens in the window that is showing, and closes nothing: a link
 can come from any web page, and a terminal, an SSH session or an edit in
 Settings would be lost. Its question or error shows over Settings, a
 terminal or the editor, whichever is up. On the iPhone the notebook opens
 behind them, and is there when you close them.
+
+### Opening a notebook on a connected machine
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`ganymede://open?server=<server base URL>&notebook=<API path>` opens a
+notebook that lives on a connected machine, on the Mac, iPad and iPhone.
+`server` is the machine's server URL, as in Settings › Remotes, and
+`notebook` is the notebook's path on that server, relative to its root
+(`notes/a.ipynb`; one leading `/` is fine). Encode both as query values:
+`ganymede://open?server=https%3A%2F%2Fbox.example.com%3A8443&notebook=notes%2Fa.ipynb`.
+The link opens in the window or tab of the machine whose server URL is
+the same, compared after normalising: scheme and host ignore case, the
+default port (80 for `http`, 443 for `https`) may be left out, and a
+trailing `/` doesn't matter. The base path must match too, and `http` is
+not `https`. With several matches, the first in the order Settings
+lists the machines wins. A machine with an SSH tunnel and no server URL
+has no address to match.
+
+A link never adds a machine or changes one's credentials. When no
+connected machine uses the server, the app says "No connected machine
+uses <server>. Add it in Settings › Remotes to open this notebook."
+and opens nothing. A `server` that isn't an `http` or `https` URL with a host (or
+that carries a user name or password), and a `notebook` that is empty,
+ends in `/`, climbs with `..` or has a `\`, are refused, and nothing
+opens. The item is `notebook`, not `path`, on purpose: `path` names a
+file on this device, so a link with both `server` and `path` is refused
+("isn't a valid link"), never read as a disk path, and an older app that
+doesn't know `server` finds no `path` to open. `folder` and `file` are
+ignored with `server`. `open?path=` without `server` works as before.
+A link clicked inside a connected machine's notebook opens the same way
+(the system's app picks the machine), where a link there that names a
+file on this device is refused.
+
+The reply of an `x-callback-url/open` link tells the caller whether a
+machine uses that server, as it does for a file (`x-success` when one
+does, `x-error` when none does), so a web page could probe which servers
+you have connected. The Mac sends the reply; iPad and iPhone send none.
 
 ## The command line tool
 

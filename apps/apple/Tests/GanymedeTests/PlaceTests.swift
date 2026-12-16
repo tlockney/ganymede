@@ -276,6 +276,27 @@ final class PlaceTests: XCTestCase {
         XCTAssertEqual(machine.machineLink(try link("ganymede://open")), .refused)
     }
 
+    func testAMachineHandsAServerLinkToTheSystem() throws {
+        // `open?server=&notebook=` names a machine by address, not a file on
+        // this one (#1385): the system's handler picks the machine.
+        let machine = Place.machine(id)
+        let text = "ganymede://open?server=https%3A%2F%2Fbox.example.com&notebook=a.ipynb"
+        XCTAssertEqual(machine.machineLink(try link(text)), .openRemote)
+        XCTAssertEqual(machine.linkAction(for: try link(text), clicked: true), .openExternally)
+        XCTAssertEqual(machine.newWindowAction(for: try link(text)), .openExternally)
+        // Only a click follows it.
+        XCTAssertEqual(machine.linkAction(for: try link(text), clicked: false), .cancel)
+        // A bad one, `path` with `server`, and an x-callback reply stay refused.
+        for bad in [
+            "ganymede://open?server=https%3A%2F%2Fbox.example.com&path=a.ipynb",
+            "ganymede://open?server=ftp%3A%2F%2Fh&notebook=a.ipynb",
+            "ganymede://x-callback-url/open?server=http%3A%2F%2Fh&notebook=a.ipynb&x-success=shortcuts://x",
+            "ganymede://open?server=http%3A%2F%2Fh&notebook=a.ipynb&x-error=shortcuts://x",
+        ] {
+            XCTAssertEqual(machine.machineLink(try link(bad)), .refused, bad)
+        }
+    }
+
     func testAMachineRefusesAppLinksThatActOnThisDevice() throws {
         let machine = Place.machine(id)
         for text in [

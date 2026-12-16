@@ -822,6 +822,7 @@ targets:
       - path: Sources/Ganymede/CrashScrub.swift
       - path: Sources/Ganymede/NotebookActions.swift
       - path: Sources/Ganymede/AppURL.swift
+      - path: Sources/Ganymede/RemoteLink.swift
       - path: Sources/Ganymede/JournalNotifications.swift
       - path: Sources/Ganymede/LinkFolders.swift
       - path: Sources/Ganymede/LinkOpener.swift
@@ -1000,6 +1001,7 @@ targets:
       - path: Sources/Ganymede/CrashScrub.swift
       - path: Sources/Ganymede/NotebookActions.swift
       - path: Sources/Ganymede/AppURL.swift
+      - path: Sources/Ganymede/RemoteLink.swift
       - path: Sources/Ganymede/JournalNotifications.swift
       - path: Sources/Ganymede/LinkFolders.swift
       - path: Sources/Ganymede/LinkOpener.swift

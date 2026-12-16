@@ -96,6 +96,8 @@ final class LinkOpener {
         mounts: MountTable? = nil,
         openFiles: () -> [String],
         openSettings: (SettingsTab?) -> Void = { _ in },
+        remotes: [Remote] = [],
+        openMachine: (Remote, String) -> Void = { _, _ in },
         show: (String) -> Void
     ) {
         pending = nil
@@ -104,6 +106,16 @@ final class LinkOpener {
             request = try AppURL(url)
         } catch {
             fail(error)
+            return
+        }
+        // A notebook on a connected machine (#1385): nothing here is this
+        // device's folder, so no grant or folder switch is involved.
+        if case .openRemote(let link) = request.command {
+            if let remote = RemoteLink.match(link, in: remotes) {
+                openMachine(remote, link.path)
+            } else {
+                fail(AppURLError.noMachine(link.server))
+            }
             return
         }
         open(
@@ -201,6 +213,7 @@ final class LinkOpener {
         switch request.command {
         case .open(let path): target = .path(path)
         case .openInFolder(let folder, let file): target = .inFolder(folder: folder, file: file)
+        case .openRemote(let link): return fail(AppURLError.noMachine(link.server), title: failureTitle, deferred: deferNotices)
         case .new: return fail(AppURLError.macOnly("new"), title: failureTitle, deferred: deferNotices)
         case .run: return fail(AppURLError.macOnly("run"), title: failureTitle, deferred: deferNotices)
         case .settings: return

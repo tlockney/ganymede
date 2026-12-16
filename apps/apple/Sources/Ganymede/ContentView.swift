@@ -1206,6 +1206,8 @@ struct ContentView: View {
                     openSettings: { tab in
                         openSettingsSheet(tab: tab)
                     },
+                    remotes: model.remotes,
+                    openMachine: showMachineNotebook,
                     show: showNotebook
                 )
                 showThisDeviceForParkedLink()
@@ -3383,6 +3385,34 @@ struct ContentView: View {
                 pageModel.run("open", arg: path)
                 if isPhone {
                     // Behind a cover, if one is up: there when it closes.
+                    phonePath = [.notebook]
+                } else if drawsNativeChrome {
+                    openFiles.showNotebook()
+                    workspaceLayout.noteContentOpened()
+                    if portrait { columns = .hidden }
+                }
+            })
+        }
+    }
+
+    /// Opens the notebook at `apiPath` on the connected machine `remote`
+    /// (`ganymede://open?server=`, #1385): a tab of the machine's place on
+    /// iPad, the machine's page on iPhone.
+    private func showMachineNotebook(_ remote: Remote, apiPath path: String) {
+        guard let opening = MachineOpening.decide(remote, path: path, tabbed: isIPadTabbed) else { return }
+        let machine = opening.place
+        if opening.surface == .tab {
+            iPadTabStore.openNotebook(
+                path: opening.path, place: machine, machineName: model.machineName(opening.machineID)
+            )
+            workspaceLayout.noteContentOpened()
+            if portrait { columns = .hidden }
+            return
+        }
+        Task { @MainActor in
+            await switchPlace(machine, then: {
+                pageModel.run("open", arg: opening.path)
+                if isPhone {
                     phonePath = [.notebook]
                 } else if drawsNativeChrome {
                     openFiles.showNotebook()
