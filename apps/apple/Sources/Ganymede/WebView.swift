@@ -596,7 +596,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private func downgrade(_ view: WKWebView) {
         kernels.downgrade(
             to: view, place: place, settings: settings,
-            asker: place.asker { AppModel.shared.machineName($0) })
+            name: { AppModel.shared.machineName($0) }, deviceName: Places.deviceName)
         Self.installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
     }
 
@@ -703,7 +703,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // dialog naming the machine (#877).
         kernels.attach(
             to: view, place: place, settings: settings,
-            asker: place.asker { AppModel.shared.machineName($0) })
+            name: { AppModel.shared.machineName($0) }, deviceName: Places.deviceName)
         urlObservation = view.observe(\.url, options: [.new]) { [weak self] _, change in
             let url = change.newValue ?? nil
             Task { @MainActor in self?.onNavigate?(url) }

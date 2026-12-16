@@ -34,10 +34,23 @@ final class WindowWiringTests: XCTestCase {
         ])
     }
 
-    /// Remembers who asked, and answers nothing.
+    /// Remembers who asked and what each dialog offered to mute, and
+    /// answers only when a test does.
     @MainActor
     private final class AskerPresenter: DialogPresenter {
         var askers: [String?] = []
+        /// The server each dialog offered to mute (ganymede-ui#1222).
+        var mutes: [String?] = []
+        /// Each dialog's answer, for a test to give.
+        var answers: [(DialogResult) -> Void] = []
+        func present(
+            _ dialog: Dialog, asker: String?, mute: String?, on host: DialogHost?,
+            done: @escaping (DialogResult) -> Void
+        ) throws -> Close {
+            mutes.append(mute)
+            answers.append(done)
+            return try present(dialog, asker: asker, on: host, done: done)
+        }
         func present(
             _ dialog: Dialog, asker: String?, on host: DialogHost?,
             done: @escaping (DialogResult) -> Void
@@ -50,15 +63,23 @@ final class WindowWiringTests: XCTestCase {
     /// A page with the handlers a window of `place` registered on it, at
     /// `url`, loaded and ready.
     @MainActor
+    /// With `name`, the window's way (`attach(to:place:settings:name:deviceName:)`,
+    /// what `WebViewCoordinator` calls): the asker and the server its
+    /// dialogs mute both come from `place`.
     private func page(
-        _ host: KernelHost, place: Place, settings: PlaceSettings, asker: String? = nil, at url: URL
+        _ host: KernelHost, place: Place, settings: PlaceSettings, asker: String? = nil,
+        name: ((String) -> String?)? = nil, at url: URL
     ) async throws -> WKWebView {
         let config = WKWebViewConfiguration()
         // The page stays scheduled though it is in no window, as
         // `KernelHostTests`' pages do.
         config.preferences.inactiveSchedulingPolicy = .none
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 200), configuration: config)
-        host.attach(to: view, place: place, settings: settings, asker: asker)
+        if let name {
+            host.attach(to: view, place: place, settings: settings, name: name, deviceName: "This Mac")
+        } else {
+            host.attach(to: view, place: place, settings: settings, asker: asker)
+        }
         host.uiWillLoad(url)
         view.load(URLRequest(url: url))
         // The title, not just `readyState`: a web view starts on an
@@ -269,6 +290,89 @@ final class WindowWiringTests: XCTestCase {
             try await eventually("the dialog") { !presenter.askers.isEmpty }
             XCTAssertEqual(presenter.askers, [name ?? "another computer"])
         }
+    }
+
+    /// Posts a `ui.alert` from the page, as a cell's call reaches the
+    /// remote handler.
+    @MainActor
+    private func alert(_ view: WKWebView) async throws {
+        _ = try await view.evaluateJavaScript("""
+            webkit.messageHandlers.deviceRemote.postMessage(
+                { id: 1, owner: 1, method: 'ui.alert', params: { message: 'x' } });
+            true
+            """)
+    }
+
+    /// A window's dialogs mute its place's server (ganymede-ui#1222): the
+    /// window's remote options carry the place's mute key and the app's
+    /// name for the machine, so a mute from them keys every window of that
+    /// server and names it as the app does.
+    @MainActor
+    func testAMachinesWindowMutesItsPlacesServerByItsName() async throws {
+        let server = try server()
+        defer { server.stop() }
+        let place = Place.machine(id)
+        defer { KernelHost.mutes.unmute(place.deviceMuteKey) }
+        let presenter = AskerPresenter()
+        let host = KernelHost(device: DeviceBridge(presenter: presenter), kernels: AppKernels())
+        let view = try await page(
+            host, place: place, settings: PlaceSettings(sharesName: true, usesDevice: true),
+            name: { $0 == self.id ? "mini" : nil }, at: server.url)
+        try await alert(view)
+        try await eventually("the dialog") { !presenter.mutes.isEmpty }
+        XCTAssertEqual(presenter.askers, ["mini"])
+        XCTAssertEqual(presenter.mutes, ["mini"], "the dialog offers to mute the window's server")
+        presenter.answers.last?(.muted)
+        try await eventually("the mute") { KernelHost.mutes.isMuted(place.deviceMuteKey) }
+        XCTAssertEqual(KernelHost.mutes.host(place.deviceMuteKey), RemoteHost(key: "machine:\(id)", name: "mini"))
+    }
+
+    /// A this-Mac window downgraded to a machine's (#883) mutes the same
+    /// server, by the machine's key and name (ganymede-ui#1222).
+    @MainActor
+    func testADowngradedWindowMutesItsPlacesServer() async throws {
+        let server = try server()
+        defer { server.stop() }
+        let place = Place.machine(id)
+        defer { KernelHost.mutes.unmute(place.deviceMuteKey) }
+        let presenter = AskerPresenter()
+        let host = KernelHost(device: DeviceBridge(presenter: presenter), kernels: AppKernels())
+        let settings = PlaceSettings(sharesName: true, usesDevice: true)
+        let names: (String) -> String? = { $0 == self.id ? "mini" : nil }
+        let view = try await page(host, place: .thisMac(id), settings: settings, name: names, at: server.url)
+        host.downgrade(to: view, place: place, settings: settings, name: names, deviceName: "This Mac")
+        let remote = try await handler("deviceRemote", in: view)
+        XCTAssertEqual(remote, "object")
+        try await alert(view)
+        try await eventually("the dialog") { !presenter.mutes.isEmpty }
+        XCTAssertEqual(presenter.askers, ["mini"])
+        XCTAssertEqual(presenter.mutes, ["mini"])
+        presenter.answers.last?(.muted)
+        try await eventually("the mute") { KernelHost.mutes.isMuted(place.deviceMuteKey) }
+        XCTAssertEqual(KernelHost.mutes.host(place.deviceMuteKey), RemoteHost(key: "machine:\(id)", name: "mini"))
+    }
+
+    /// This device's own window mutes its own server, named as this
+    /// device's (ganymede-ui#1222).
+    @MainActor
+    func testThisDevicesWindowMutesItsOwnServer() async throws {
+        let server = try server()
+        defer { server.stop() }
+        defer { KernelHost.mutes.unmute(Place.thisDevice.deviceMuteKey) }
+        let presenter = AskerPresenter()
+        let host = KernelHost(device: DeviceBridge(presenter: presenter), kernels: AppKernels())
+        let view = try await page(
+            host, place: .thisDevice, settings: PlaceSettings(sharesName: true, usesDevice: false),
+            name: { _ in "mini" }, at: server.url)
+        try await alert(view)
+        try await eventually("the dialog") { !presenter.mutes.isEmpty }
+        XCTAssertEqual(presenter.askers, [nil])
+        XCTAssertEqual(presenter.mutes, ["This Mac's Server"])
+        presenter.answers.last?(.muted)
+        try await eventually("the mute") { KernelHost.mutes.isMuted(Place.thisDevice.deviceMuteKey) }
+        XCTAssertEqual(
+            KernelHost.mutes.host(Place.thisDevice.deviceMuteKey),
+            RemoteHost(key: "thisDevice", name: "This Mac's Server"))
     }
 }
 #endif

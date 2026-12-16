@@ -77,16 +77,31 @@ export interface AnswerOptions {
   /** Reaches the native host; `webkitForward()` by default. */
   forward?: Forward;
   /**
-   * Asked on each announce: false turns the kernel away, as when the
-   * person muted the server it runs on. Calls on a link already open
-   * still go through until it closes.
+   * Asked on each announce and each call: false turns the kernel away, as
+   * when the person muted the server it runs on (ganymede-ui#1222). An
+   * announce gets no answer, so `connectDevice` times out `unavailable`;
+   * a call on a link already open fails `unavailable` without reaching
+   * the host, and the link stays open, so calls go through again once
+   * `accept()` is true.
    */
   accept?: () => boolean;
+  /**
+   * The message a call turned away by `accept()` fails with, such as how
+   * to unmute; a generic one by default.
+   */
+  mutedMessage?: string;
 }
 
 export interface DeviceAnswerer {
   /** Calls forwarded and not yet answered. */
   readonly pending: number;
+  /**
+   * Answers every call forwarded and not yet answered with this error,
+   * and cancels it at the host, which closes any dialog or prompt it
+   * showed: what a mute does to the calls already waiting. The link stays
+   * open.
+   */
+  rejectPending(code: string, message: string): void;
   /** Stops answering: closes the calls comm, cancels what it forwarded, and releases its sounds. */
   dispose(): void;
 }
@@ -217,6 +232,10 @@ export function answerDevice(kernel: KernelConnectionLike, options: AnswerOption
       return;
     }
     const method = data.method;
+    if (options.accept && !options.accept()) {
+      send({ id: kernelId, error: { code: "unavailable", message: options.mutedMessage ?? MUTED_MESSAGE } });
+      return;
+    }
     if (typeof method !== "string" || !REMOTE_METHODS.has(method)) {
       send({ id: kernelId, error: { code: "unavailable", message: `${String(method)} isn't available over a remote kernel` } });
       return;
@@ -245,6 +264,15 @@ export function answerDevice(kernel: KernelConnectionLike, options: AnswerOption
     get pending() {
       return inFlight.size;
     },
+    rejectPending(code, message) {
+      const calls = comm;
+      const waiting = [...inFlight];
+      inFlight.clear();
+      for (const [kernelId, id] of waiting) {
+        if (calls && !calls.isDisposed) calls.send({ id: kernelId, error: { code, message } });
+        void post({ id, cancel: true });
+      }
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -255,6 +283,9 @@ export function answerDevice(kernel: KernelConnectionLike, options: AnswerOption
     },
   };
 }
+
+/** What a call gets while `accept()` is false, unless `mutedMessage` says otherwise. */
+const MUTED_MESSAGE = "this app turned the kernel's device calls away (its server is muted)";
 
 /**
  * How long the page waits for the calls comm's subshell: well under the

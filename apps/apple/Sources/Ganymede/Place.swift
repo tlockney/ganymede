@@ -263,6 +263,25 @@ enum Place: Hashable, Codable {
         return name(id) ?? "another computer"
     }
 
+    /// What a mute of this window's server is kept by (ganymede-ui#1222):
+    /// every window of one server shares it (a this-Mac window shares its
+    /// machine's), and no two servers do.
+    var deviceMuteKey: String {
+        switch self {
+        case .thisDevice: "thisDevice"
+        case .machine(let id), .thisMac(let id): "machine:\(id)"
+        }
+    }
+
+    /// What a mute of this window's server calls it (ganymede-ui#1222):
+    /// "This Mac's Server" for this device's own, whose kernels are its
+    /// server's, else the app's name for the machine, or "another computer"
+    /// when it has none.
+    func deviceMuteName(name: (String) -> String?, deviceName: String) -> String {
+        guard let id = machineID else { return "\(deviceName)'s Server" }
+        return name(id) ?? "another computer"
+    }
+
     /// Whether a link the page asked to open goes to the system: web links
     /// always, `ganymede://` and other app links only for this device.
     func opensExternally(_ url: URL) -> Bool {

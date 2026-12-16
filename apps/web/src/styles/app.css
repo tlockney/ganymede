@@ -1751,6 +1751,19 @@ button {
   overflow-wrap: anywhere;
 }
 
+/* Mute the asking kernel's server for the session (#1222): below the
+   dialog's own buttons, quieter than they are. */
+.device-dialog-mute {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.device-dialog-mute .link-button {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
 /* Modal dialog for browser device.ui.* calls (#568). */
 .device-dialog {
   width: min(400px, calc(100vw - 32px));

@@ -16,10 +16,15 @@ public struct RemoteOptions: Equatable, Sendable {
     /// a machine's window turns this on. This device's own windows leave it
     /// off, as its server kernels have always read without asking.
     public var confirmClipboardReads: Bool
+    /// The server the page's kernels run on, which the person can mute for
+    /// the session from any of its dialogs (ganymede-ui#1222), when the
+    /// bridge has `mutes`. Nil offers no mute.
+    public var host: RemoteHost?
 
-    public init(asker: String? = nil, confirmClipboardReads: Bool = false) {
+    public init(asker: String? = nil, confirmClipboardReads: Bool = false, host: RemoteHost? = nil) {
         self.asker = asker
         self.confirmClipboardReads = confirmClipboardReads
+        self.host = host
     }
 }
 
@@ -86,6 +91,14 @@ extension DeviceBridge {
             reply(handle(call))
             return
         }
+        // A muted host gets nothing, `hello` included, so its kernels'
+        // announces go unanswered until it is unmuted (ganymede-ui#1222).
+        let mutes = self.mutes
+        if let muted = options.host, let mutes, mutes.isMuted(muted.key) {
+            reply(Self.error("unavailable", RemoteMutes.message(muted)))
+            return
+        }
+        let mute = options.host.flatMap { remote in mutes.map { MuteOffer(host: remote, mutes: $0) } }
         guard let method = call["method"] as? String else {
             reply(Self.error("failed", "a device call needs a method"))
             return
@@ -106,28 +119,28 @@ extension DeviceBridge {
         // A machine's kernel may have the clipboard only with the person's
         // say-so each time (#877): what it reads goes to another computer.
         if options.confirmClipboardReads, method == "clipboard.readText" || method == "clipboard.readImage" {
-            confirmClipboardRead(method, call: call, asker: options.asker, from: host, reply: reply)
+            confirmClipboardRead(method, call: call, asker: options.asker, mute: mute, from: host, reply: reply)
             return
         }
-        respond(to: call, from: host, asker: options.asker, reply: reply)
+        respond(to: call, from: host, asker: options.asker, mute: mute, reply: reply)
     }
 
     /// Asks, every time, before a machine's kernel reads this device's
     /// clipboard (#877): Allow goes on with the call, anything else rejects
     /// it `denied`, the code this protocol uses for a person's refusal.
     private func confirmClipboardRead(
-        _ method: String, call: [String: Any], asker: String?, from host: DialogHost?,
+        _ method: String, call: [String: Any], asker: String?, mute: MuteOffer?, from host: DialogHost?,
         reply: @escaping ([String: Any]) -> Void
     ) {
         guard let id = Self.callID(call["id"]) else {
             reply(Self.error("failed", "\(method) needs a numeric id, so it can be cancelled"))
             return
         }
-        dialogs.show(.clipboardRead, asker: asker, id: id, on: host) { [weak self] outcome in
+        dialogs.show(.clipboardRead, asker: asker, mute: mute, id: id, on: host) { [weak self] outcome in
             guard let self else { return }
             switch outcome {
             case .answered(_, .confirmed):
-                self.respond(to: call, from: host, asker: asker, reply: reply)
+                self.respond(to: call, from: host, asker: asker, mute: mute, reply: reply)
             case .answered:
                 reply(Self.error("denied", "\(method): this device's clipboard wasn't read"))
             case .cancelled:

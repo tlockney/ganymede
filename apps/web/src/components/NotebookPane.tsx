@@ -144,9 +144,11 @@ import {
   attachDevice,
   type DeviceDialogState,
   type DevicePromptState,
+  muteAction,
   promptClick,
   promptDialog,
 } from '../lib/device-remote';
+import { deviceHost } from '../lib/device-mute';
 import { attachSqlFiles } from '../lib/sql-files';
 import { canAnswer } from '@tlockney/ganymede-device/frontend';
 import { declareDevice } from '../lib/kernel-relay';
@@ -1169,13 +1171,21 @@ export function NotebookPane({
       };
       // `device` for cells on server kernels (#568): the app's bridge,
       // or in a browser web APIs behind a click and modal `ui.*` dialogs.
+      // The server the kernels run on, which a prompt or dialog can mute
+      // for the session (#1222): every notebook of it at once.
+      // (A test's stand-in services may have no settings: no mute then.)
+      const baseUrl = (services.serverSettings as typeof services.serverSettings | undefined)
+        ?.baseUrl;
+      const host = baseUrl === undefined ? undefined : deviceHost(baseUrl);
+      const mute = host && muteAction(host);
       const device = attachDevice(session, {
         // A machine's kernels get no `device` of this device's (#701),
         // unless the machine's setting lets them and this window
         // registered the remote handler (#877).
         disabled: onMachine && !canAnswer(),
-        click: promptClick(setDevicePrompt, deviceAsker),
-        dialog: promptDialog(setDeviceDialog, deviceAsker),
+        host,
+        click: promptClick(setDevicePrompt, deviceAsker, mute),
+        dialog: promptDialog(setDeviceDialog, deviceAsker, mute),
       });
 
       current = {

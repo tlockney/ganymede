@@ -83,9 +83,35 @@ final class KernelHost: NSObject {
         prompter = AppLedgerPrompter(presenter: prompts, ledger: self.device.ledger, secrets: secrets, host: { nil })
         super.init()
         prompter.host = { [weak self] in self?.ui }
+        // Every window's bridge mutes from, and refuses by, one list
+        // (ganymede-ui#1222). A test's bridge that brought its own keeps it.
+        if self.device.mutes == nil {
+            self.device.mutes = Self.mutes
+        }
         if self.device.ledgerPrompter == nil {
             self.device.ledgerPrompter = prompter
         }
+    }
+
+    /// The remote hosts muted for this session (ganymede-ui#1222), one list
+    /// for the app: every window's bridge, the notebook toolbars' Unmute and
+    /// Settings › Device read it. Never saved, so a new launch has none.
+    /// Under `-UITesting`, `--uitest-mute-this-device <name>` starts with
+    /// this device's own server muted under that name, so a UI test can
+    /// find its Unmute buttons without a remote kernel's dialog.
+    static let mutes: RemoteMutes = {
+        let mutes = RemoteMutes()
+        if let name = UITestHarness.active?.muteThisDevice {
+            mutes.mute(RemoteHost(key: Place.thisDevice.deviceMuteKey, name: name))
+        }
+        return mutes
+    }()
+
+    /// The host a window of `place` mutes from its dialogs
+    /// (ganymede-ui#1222): kept by the place, so every window of one server
+    /// shares the mute, and named as the app names the machine.
+    static func remoteHost(_ place: Place, name: (String) -> String?, deviceName: String) -> RemoteHost {
+        RemoteHost(key: place.deviceMuteKey, name: place.deviceMuteName(name: name, deviceName: deviceName))
     }
 
     /// One scheduler for every window: the first one made becomes the
@@ -143,11 +169,13 @@ final class KernelHost: NSObject {
     /// Takes `ui`'s messages for the app, answers its remote `device`
     /// calls, and lends it to the app's kernels, whose web view must be in
     /// a window to keep running.
-    func attach(to ui: WKWebView) {
+    /// `host` is the server the page's kernels run on, which its dialogs
+    /// can mute for the session (ganymede-ui#1222).
+    func attach(to ui: WKWebView, host: RemoteHost? = nil) {
         self.ui = ui
         attachedToDevice = true
         ui.configuration.userContentController.add(WeakHandler(self), name: Self.relayHandler)
-        device.registerRemote(in: ui.configuration.userContentController) { [weak self, weak ui] message in
+        device.registerRemote(in: ui.configuration.userContentController, RemoteOptions(host: host)) { [weak self, weak ui] message in
             guard let self, let ui, message.webView === ui else { return false }
             return self.fromPage(message)
         }
@@ -162,10 +190,10 @@ final class KernelHost: NSObject {
     /// view lent to `AppKernels`, which a machine's window doesn't run its
     /// kernels in. Every dialog and clipboard prompt says `asker`, the
     /// machine's name, because what a call reads leaves this device.
-    func attachRemote(to ui: WKWebView, asker: String?) {
+    func attachRemote(to ui: WKWebView, asker: String?, host: RemoteHost? = nil) {
         self.ui = ui
         attachedToDevice = false
-        let options = RemoteOptions(asker: asker, confirmClipboardReads: true)
+        let options = RemoteOptions(asker: asker, confirmClipboardReads: true, host: host)
         device.registerRemote(in: ui.configuration.userContentController, options) { [weak self, weak ui] message in
             guard let self, let ui, message.webView === ui else { return false }
             return self.fromPage(message)
@@ -178,12 +206,39 @@ final class KernelHost: NSObject {
     /// (`attachRemote`), and neither with that setting off. The one
     /// decision a window's place makes about them, so `WindowWiringTests`
     /// builds a page and asks this.
-    func attach(to ui: WKWebView, place: Place, settings: PlaceSettings, asker: String?) {
+    /// `host` is what a mute from the window's dialogs keys and names
+    /// (`KernelHost.remoteHost`, ganymede-ui#1222).
+    func attach(to ui: WKWebView, place: Place, settings: PlaceSettings, asker: String?, host: RemoteHost? = nil) {
         if place.allows(.deviceLedger, settings) {
-            attach(to: ui)
+            attach(to: ui, host: host)
         } else if place.allows(.deviceRemote, settings) {
-            attachRemote(to: ui, asker: asker)
+            attachRemote(to: ui, asker: asker, host: host)
         }
+    }
+
+    /// As `attach(to:place:settings:asker:host:)`, for a window: its
+    /// dialogs' asker and the server they mute (ganymede-ui#1222) both
+    /// come from `place`, `name` being the app's name for a machine and
+    /// `deviceName` this device's. `WebViewCoordinator` calls this, so
+    /// `WindowWiringTests` asks it what a window's dialogs mute.
+    func attach(
+        to ui: WKWebView, place: Place, settings: PlaceSettings,
+        name: (String) -> String?, deviceName: String
+    ) {
+        attach(
+            to: ui, place: place, settings: settings, asker: place.asker(name: name),
+            host: Self.remoteHost(place, name: name, deviceName: deviceName))
+    }
+
+    /// As `downgrade(to:place:settings:asker:host:)`, with the asker and
+    /// host from `place`, as `attach(to:place:settings:name:deviceName:)`.
+    func downgrade(
+        to ui: WKWebView, place: Place, settings: PlaceSettings,
+        name: (String) -> String?, deviceName: String
+    ) {
+        downgrade(
+            to: ui, place: place, settings: settings, asker: place.asker(name: name),
+            host: Self.remoteHost(place, name: name, deviceName: deviceName))
     }
 
     /// This Mac's server is gone from this window (#883): the trust it
@@ -197,7 +252,7 @@ final class KernelHost: NSObject {
     /// device for a server the app no longer checked. The window's other
     /// handlers (`openFile`, `state`, `document`, `agentKeys`, `settings`)
     /// are a machine's too and stay.
-    func downgrade(to ui: WKWebView, place: Place, settings: PlaceSettings, asker: String?) {
+    func downgrade(to ui: WKWebView, place: Place, settings: PlaceSettings, asker: String?, host: RemoteHost? = nil) {
         // The page's calls that were in flight are the old bridge's.
         reset()
         if attachedToDevice {
@@ -212,7 +267,7 @@ final class KernelHost: NSObject {
         // one goes before the machine's comes.
         controller.removeScriptMessageHandler(forName: DeviceBridge.remoteHandlerName)
         if place.allows(.deviceRemote, settings) {
-            attachRemote(to: ui, asker: asker)
+            attachRemote(to: ui, asker: asker, host: host)
         }
     }
 

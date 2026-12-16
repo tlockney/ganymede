@@ -1814,6 +1814,9 @@ struct NotebookStatusMenu: View {
 /// Access are in its More menu.
 struct IPadNotebookToolbar: ToolbarContent {
     var page: PageModel
+    /// The window's place, for Unmute while its server is muted
+    /// (ganymede-ui#1222).
+    var place: Place = .thisDevice
     /// In the bottom toolbar, in thumb reach: the iPhone (#209).
     var bottom = false
     /// Asks for the notebook's new name (#209).
@@ -1845,6 +1848,9 @@ struct IPadNotebookToolbar: ToolbarContent {
     @ToolbarContentBuilder
     private var padItems: some ToolbarContent {
         ToolbarItemGroup(placement: .navigationBarTrailing) {
+            // Only while this window's server is muted for the session
+            // (ganymede-ui#1222).
+            UnmuteHostButton(key: place.deviceMuteKey)
             // Only while the notebook isn't trusted.
             if !page.state.trusted {
                 Button { page.run("trust") } label: { Label("Trust Notebook", systemImage: "checkmark.shield") }
@@ -1903,6 +1909,10 @@ struct IPadNotebookToolbar: ToolbarContent {
     /// The rest, in a fixed order.
     private var moreMenu: some View {
         Menu {
+            // The iPhone's Unmute, while its server is muted (ganymede-ui#1222).
+            if bottom {
+                UnmuteHostButton(key: place.deviceMuteKey)
+            }
             editItems
             Divider()
             Button { page.run("shutdown-others") } label: {

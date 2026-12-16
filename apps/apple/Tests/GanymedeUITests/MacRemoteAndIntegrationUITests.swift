@@ -264,9 +264,18 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
           console.log("CLIP_ERR:" + (err?.message || String(err)));
         }
         """
+        // A third alert, to mute Lab Server from (ganymede-ui#1222).
+        let muteNotebookSource = Self.remoteDeviceCellHelper + "\n" + """
+        try {
+          await invokeRemoteDevice("ui.alert", { message: "mute-me" });
+          console.log("MUTE_OK");
+        } catch (err) {
+          console.log("MUTE_ERR:" + (err?.message || String(err)));
+        }
+        """
         try writeRemoteNotebook(
             relativePath: "device-check.ipynb",
-            cells: [codeCell(alertNotebookSource), codeCell(clipboardNotebookSource)]
+            cells: [codeCell(alertNotebookSource), codeCell(clipboardNotebookSource), codeCell(muteNotebookSource)]
         )
 
         launchApp(
@@ -462,6 +471,25 @@ final class MacRemoteAndIntegrationUITests: GanymedeUITestCase {
         )
         (sheetDontAllow.exists ? sheetDontAllow : dialogDontAllow).click()
         waitForTextInWebView("CLIP_ERR:denied", timeout: 15)
+
+        // Run the third cell and mute Lab Server from its alert
+        // (ganymede-ui#1222): the call fails `unavailable`, and the
+        // toolbar's Unmute shows until it is clicked.
+        element("run-button").click()
+        let muteTitles = ["Mute Lab Server for This Session"]
+        let mutePredicate = NSPredicate(format: "title IN %@ OR label IN %@", muteTitles, muteTitles)
+        let sheetMute = app.sheets.buttons.matching(mutePredicate).firstMatch
+        let dialogMute = app.dialogs.buttons.matching(mutePredicate).firstMatch
+        XCTAssertTrue(
+            waitUntil(timeout: 20) { sheetMute.exists || dialogMute.exists },
+            "Timed out waiting for the alert's Mute Lab Server for This Session button"
+        )
+        (sheetMute.exists ? sheetMute : dialogMute).click()
+        waitForTextInWebView("MUTE_ERR:unavailable", timeout: 15)
+        let unmute = element("unmute-host-button")
+        waitFor(unmute, timeout: 10)
+        unmute.click()
+        waitForDisappear(unmute, timeout: 10)
     }
 
     /// #1199's machine-terminal checks (#399, #858): a machine window's

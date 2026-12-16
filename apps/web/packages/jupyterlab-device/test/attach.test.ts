@@ -52,6 +52,7 @@ function recorder() {
     log.push(`answer ${kernel.clientId}`);
     return {
       pending: 0,
+      rejectPending: () => {},
       dispose: () => log.push(`dispose ${kernel.clientId}`),
     };
   };

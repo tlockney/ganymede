@@ -137,7 +137,19 @@ JupyterLab closes a kernel-opened comm whose target it doesn't know
   hosts, and a remote host can never trigger a permission prompt.
 - **Dialogs from a remote host.** Code on the server can still open
   dialogs and pickers on the iPad. The app shows which host asked, allows
-  one at a time, and the person can mute a host for the session.
+  one at a time, and the person can mute a host for the session
+  (`ganymede-ui#1222`). Every remote dialog, and the browser fallback's
+  click prompts and dialogs, has "Mute <host> for this session". The
+  host is the server the kernel runs on: the window's place in the app
+  (this device's server or a connected machine), the server's base URL
+  in a browser. Muting it fails its waiting calls `unavailable` and
+  closes their dialogs, in every window of the app, or every notebook in
+  the page in a browser; after that its calls fail
+  `unavailable` at once and its kernels' announces go unanswered. The
+  app keeps one in-memory list (`RemoteMutes`, which the Swift remote
+  handler checks, `hello` included), unmuted from the notebook's toolbar
+  or Settings › Device; a browser page keeps its own, and reloading
+  clears it. Nothing is saved: a new launch or page starts unmuted.
 - **The link drops.** The iPad suspends the app and the websocket goes
   away while the kernel keeps running. Pending calls reject
   `disconnected`; streams end; native handles (sound players, BLE
@@ -644,8 +656,8 @@ Next:
 3. Separate npm/SwiftPM publishing remains deferred (`ganymede-ui#567`).
 4. Phase R's leftovers, filed when `#568` closed: the JupyterLab
    labextension for the browser fallback is built
-   (`packages/jupyterlab-device`, `ganymede-ui#1221`); left are the
-   per-host mute from "Dialogs from a remote host" (`ganymede-ui#1222`),
-   and `preload` modules on cdp-kernel's Node and Deno targets so a
+   (`packages/jupyterlab-device`, `ganymede-ui#1221`), and so is the
+   per-host mute from "Dialogs from a remote host" (`ganymede-ui#1222`);
+   left are `preload` modules on cdp-kernel's Node and Deno targets so a
    server kernel gets a `device` global without importing
    `connectDevice` (tlockney/cdp-kernel#569).

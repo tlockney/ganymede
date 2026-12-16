@@ -92,6 +92,17 @@ private final class FakePresenter: DialogPresenter {
     var slowClose = false
     private var closing: [() -> Void] = []
     private var answers: [(DialogResult) -> Void] = []
+    /// The host each dialog offered to mute, when it offered one
+    /// (ganymede-ui#1222).
+    var mutes: [String?] = []
+    func present(
+        _ dialog: Dialog, asker: String?, mute: String?, on host: DialogHost?,
+        done: @escaping (DialogResult) -> Void
+    ) throws -> Close {
+        let close = try present(dialog, asker: asker, on: host, done: done)
+        mutes.append(mute)
+        return close
+    }
     func present(_ dialog: Dialog, asker: String?, on host: DialogHost?, done: @escaping (DialogResult) -> Void) throws -> Close {
         if refuse { throw DialogUnavailable(description: "no window") }
         if fail { throw DialogFailed(description: "disk full") }
@@ -1066,6 +1077,164 @@ final class DeviceBridgeTests: XCTestCase {
         bridge.respondRemote(to: ["id": 4, "owner": 1, "method": "clipboard.readText", "params": [:]], reply: unasked.reply)
         XCTAssertEqual(unasked.last?["result"] as? String, "a secret")
         XCTAssertEqual(presenter.shown.count, 3)
+    }
+
+    // MARK: Muting a remote host (ganymede-ui#1222)
+
+    private let mini = RemoteHost(key: "machine:mini", name: "mini")
+    private let io = RemoteHost(key: "machine:io", name: "io")
+
+    private func remoteAlert(
+        _ bridge: DeviceBridge, _ id: Int, _ host: RemoteHost?, _ replies: Replies, asker: String? = nil
+    ) {
+        bridge.respondRemote(
+            to: ["id": id, "owner": 1, "method": "ui.alert", "params": ["message": "\(id)"]],
+            options: RemoteOptions(asker: asker, host: host), reply: replies.reply)
+    }
+
+    func testMutingFromARemoteDialogFailsTheHostsCallsAndRefusesItUntilUnmuted() {
+        let presenter = FakePresenter()
+        let bridge = DeviceBridge(clipboard: FakeClipboard(), presenter: presenter, appVersion: "")
+        let mutes = RemoteMutes()
+        bridge.mutes = mutes
+        let first = Replies(), second = Replies(), other = Replies(), kernelPage = Replies()
+        remoteAlert(bridge, 1, mini, first)
+        remoteAlert(bridge, 2, mini, second)
+        remoteAlert(bridge, 3, io, other)
+        bridge.respond(to: ["id": 1, "owner": 1, "method": "ui.alert", "params": ["message": "kernel"]], reply: kernelPage.reply)
+        XCTAssertEqual(presenter.shown.count, 1)
+        XCTAssertEqual(presenter.mutes, ["mini"], "the dialog offers to mute the host that asked")
+
+        presenter.answer(.muted)
+        XCTAssertEqual(errorCode(first.last ?? [:]), "unavailable")
+        XCTAssertEqual(errorCode(second.last ?? [:]), "unavailable", "the host's waiting dialog goes without showing")
+        XCTAssertEqual(first.all.count, 1, "answered once")
+        XCTAssertTrue(mutes.isMuted(mini.key))
+        XCTAssertEqual(mutes.hosts, [mini])
+        // Another host's dialog, and the kernel page's, show in turn.
+        XCTAssertEqual(presenter.shown.count, 2)
+        XCTAssertEqual(presenter.shown.last, .alert(title: nil, message: "3"))
+        XCTAssertEqual(presenter.mutes.last, "io")
+        presenter.answer(.ok)
+        XCTAssertTrue(other.last?["result"] is NSNull)
+        XCTAssertEqual(presenter.mutes.last, .some(nil), "the kernel page's own dialog offers no mute")
+        presenter.answer(.ok)
+        XCTAssertTrue(kernelPage.last?["result"] is NSNull)
+
+        // Muted: the next call and a re-announce's hello are refused, with
+        // no dialog. A cancel still goes through.
+        let later = Replies()
+        remoteAlert(bridge, 4, mini, later)
+        XCTAssertEqual(errorCode(later.last ?? [:]), "unavailable")
+        bridge.respondRemote(to: ["owner": 1, "method": "hello", "params": [:]], options: RemoteOptions(host: mini), reply: later.reply)
+        XCTAssertEqual(errorCode(later.last ?? [:]), "unavailable", "the announce gets no link")
+        bridge.respondRemote(to: ["id": 4, "cancel": true], options: RemoteOptions(host: mini), reply: later.reply)
+        XCTAssertNil(later.last?["error"])
+        XCTAssertEqual(presenter.shown.count, 3)
+        // Another host is answered as before.
+        bridge.respondRemote(to: ["owner": 1, "method": "hello", "params": [:]], options: RemoteOptions(host: io), reply: later.reply)
+        XCTAssertNotNil(later.last?["result"])
+
+        mutes.unmute(mini.key)
+        let again = Replies()
+        bridge.respondRemote(to: ["owner": 1, "method": "hello", "params": [:]], options: RemoteOptions(host: mini), reply: again.reply)
+        XCTAssertNotNil(again.last?["result"], "unmuted: answered again")
+        remoteAlert(bridge, 5, mini, again)
+        XCTAssertEqual(presenter.shown.count, 4)
+        presenter.answer(.ok)
+        XCTAssertTrue(again.last?["result"] is NSNull)
+    }
+
+    func testAMuteClosesTheHostsDialogInEveryWindow() {
+        let mutes = RemoteMutes()
+        let presenterA = FakePresenter(), presenterB = FakePresenter()
+        let windowA = DeviceBridge(clipboard: FakeClipboard(), presenter: presenterA, appVersion: "")
+        let windowB = DeviceBridge(clipboard: FakeClipboard(), presenter: presenterB, appVersion: "")
+        windowA.mutes = mutes
+        windowB.mutes = mutes
+        let a = Replies(), b = Replies(), bWaiting = Replies()
+        remoteAlert(windowA, 1, mini, a)
+        remoteAlert(windowB, 1, mini, b)
+        remoteAlert(windowB, 2, mini, bWaiting)
+        presenterA.answer(.muted)
+        XCTAssertEqual(errorCode(a.last ?? [:]), "unavailable")
+        XCTAssertEqual(errorCode(b.last ?? [:]), "unavailable", "the other window's showing dialog closes")
+        XCTAssertEqual(presenterB.closed, 1)
+        XCTAssertEqual(errorCode(bWaiting.last ?? [:]), "unavailable")
+        XCTAssertEqual(presenterB.shown.count, 1, "and its waiting one never shows")
+        // A late answer from the closed dialog is dropped.
+        presenterB.answer(.ok)
+        XCTAssertEqual(b.all.count, 1)
+    }
+
+    func testWithoutMutesOrAHostNoMuteIsOffered() {
+        let presenter = FakePresenter()
+        let bridge = DeviceBridge(clipboard: FakeClipboard(), presenter: presenter, appVersion: "")
+        let replies = Replies()
+        // A host, but no list: nothing to mute into.
+        remoteAlert(bridge, 1, mini, replies)
+        XCTAssertEqual(presenter.mutes, [nil])
+        // A presenter's mute with nothing offered is a dismissal.
+        presenter.answer(.muted)
+        XCTAssertTrue(replies.last?["result"] is NSNull)
+        // A list, but no host: this window names none.
+        bridge.mutes = RemoteMutes()
+        remoteAlert(bridge, 2, nil, replies)
+        XCTAssertEqual(presenter.mutes, [nil, nil])
+        presenter.answer(.ok)
+        XCTAssertTrue(bridge.mutes?.hosts.isEmpty == true)
+    }
+
+    func testAMachinesClipboardConfirmAndSheetConsentOfferTheMute() {
+        let clipboard = FakeClipboard()
+        clipboard.text = "a secret"
+        let presenter = FakePresenter()
+        let bridge = DeviceBridge(clipboard: clipboard, presenter: presenter, appVersion: "")
+        let mutes = RemoteMutes()
+        bridge.mutes = mutes
+        let options = RemoteOptions(asker: "mini", confirmClipboardReads: true, host: mini)
+        let read = Replies()
+        bridge.respondRemote(
+            to: ["id": 1, "owner": 1, "method": "clipboard.readText", "params": [:]],
+            options: options, reply: read.reply)
+        XCTAssertEqual(presenter.shown.last, .clipboardRead)
+        XCTAssertEqual(presenter.mutes.last, "mini")
+        presenter.answer(.muted)
+        XCTAssertEqual(errorCode(read.last ?? [:]), "unavailable")
+        XCTAssertNil(read.last?["result"], "nothing was read")
+
+        mutes.unmute(mini.key)
+        let pick = Replies()
+        bridge.respondRemote(
+            to: ["id": 2, "owner": 1, "method": "files.pick", "params": [:]],
+            options: options, reply: pick.reply)
+        XCTAssertEqual(presenter.mutes.last, "mini", "a machine's consent before a picker offers it too")
+        presenter.answer(.muted)
+        XCTAssertEqual(errorCode(pick.last ?? [:]), "unavailable")
+        XCTAssertEqual(presenter.shown.count, 2, "no picker after a mute")
+    }
+
+    func testRemoteMutesKeepsEachHostOnceAndForgetsGoneBridges() {
+        let mutes = RemoteMutes()
+        mutes.mute(mini)
+        mutes.mute(mini)
+        mutes.mute(io)
+        XCTAssertEqual(mutes.hosts, [mini, io])
+        XCTAssertEqual(mutes.host(io.key), io)
+        mutes.unmute(mini.key)
+        mutes.unmute(mini.key)
+        XCTAssertEqual(mutes.hosts, [io])
+        XCTAssertFalse(mutes.isMuted(mini.key))
+        // A bridge that went (its window closed) is held weakly: a mute
+        // after it has gone reaches only the bridges still there.
+        do {
+            let bridge = DeviceBridge(clipboard: FakeClipboard(), presenter: FakePresenter(), appVersion: "")
+            bridge.mutes = mutes
+        }
+        mutes.mute(mini)
+        XCTAssertTrue(mutes.isMuted(mini.key))
+        XCTAssertEqual(Dialog.muteTitle("mini"), "Mute mini for This Session")
+        XCTAssertTrue(RemoteMutes.message(mini).hasPrefix("mini is muted for this session"))
     }
 
     func testARemoteReleaseStopsOnlyItsOwnSounds() {

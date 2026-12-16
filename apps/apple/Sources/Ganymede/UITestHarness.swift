@@ -44,6 +44,10 @@ enum UITestHarness {
         /// Keys for the app's commands, as the page's `app-command-keys`
         /// message would have set them (#1169): command id to Lumino keystroke.
         let userMenuKeys: [String: String]
+        /// `--uitest-mute-this-device <name>`: this device's own server
+        /// starts muted under that name (`KernelHost.mutes`,
+        /// ganymede-ui#1222), so a test finds its Unmute buttons.
+        let muteThisDevice: String?
         let suiteName: String
 
         var configDirectory: URL {
@@ -108,6 +112,7 @@ enum UITestHarness {
             // `--uitest-menu-keys '{"toggle-zen":"Accel Alt Y"}'`: the keys the
             // person would have set in Settings › Shortcuts.
             userMenuKeys: UserMenuKeys.decode(value(after: "--uitest-menu-keys").map { Data($0.utf8) }),
+            muteThisDevice: value(after: "--uitest-mute-this-device"),
             suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"
         )
     }

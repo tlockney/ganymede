@@ -803,6 +803,13 @@ struct NotebookToolbar: ToolbarContent {
                 UpdateAvailableButton(available: update)
             }
         }
+        // Only while this window's server is muted for the session
+        // (ganymede-ui#1222): Unmute answers its kernels' device calls again.
+        if KernelHost.mutes.isMuted(place.deviceMuteKey) {
+            ToolbarItem(placement: .primaryAction) {
+                UnmuteHostButton(key: place.deviceMuteKey)
+            }
+        }
         // Only while the notebook isn't trusted.
         if !page.state.trusted {
             ToolbarItem(placement: .primaryAction) {

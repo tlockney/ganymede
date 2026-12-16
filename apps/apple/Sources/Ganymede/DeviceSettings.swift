@@ -83,6 +83,8 @@ struct DeviceSettings: View {
 
     var body: some View {
         Form {
+            // First, so a muted server is in view when the pane opens.
+            MutedHostsSection()
             Section {
                 Toggle("Run Scripts from Shortcuts", isOn: $shortcutRuns)
             } footer: {
@@ -192,6 +194,49 @@ struct DeviceSettings: View {
 
     private var footer: some View {
         Text("When a notebook first uses something that needs your permission, such as notifications or a secret, Ganymede asks whether to allow it once, always, or never. “Always” and “never” are kept here until you revoke them, as are the folders you picked for a notebook. A notebook that is changed outside Ganymede loses its answers, and asks again.")
+    }
+}
+
+/// Settings › Device › Muted Servers (ganymede-ui#1222): the servers whose
+/// kernels' device calls the person muted from a dialog this session, each
+/// with Unmute. Shown only while one is muted; the list goes when the app
+/// quits.
+struct MutedHostsSection: View {
+    var mutes: RemoteMutes = KernelHost.mutes
+
+    var body: some View {
+        if !mutes.hosts.isEmpty {
+            Section {
+                ForEach(mutes.hosts, id: \.key) { host in
+                    LabeledContent(host.name) {
+                        Button("Unmute") { mutes.unmute(host.key) }
+                            .accessibilityLabel("Unmute \(host.name)")
+                    }
+                }
+            } header: {
+                Text("Muted Servers")
+            } footer: {
+                Text("Device calls from these servers' kernels are turned away until you unmute them or quit Ganymede. A server is muted from any of its dialogs.")
+            }
+        }
+    }
+}
+
+/// "Unmute <server>" for a notebook's toolbar (ganymede-ui#1222): there only
+/// while the window's server is muted for the session.
+struct UnmuteHostButton: View {
+    /// The window's `Place.deviceMuteKey`.
+    var key: String
+    var mutes: RemoteMutes = KernelHost.mutes
+
+    var body: some View {
+        if let host = mutes.host(key) {
+            Button { mutes.unmute(host.key) } label: {
+                Label("Unmute \(host.name)", systemImage: "speaker.slash")
+            }
+            .help("Device calls from \(host.name) are muted for this session. Unmute to answer them again.")
+            .accessibilityIdentifier("unmute-host-button")
+        }
     }
 }
 

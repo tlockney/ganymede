@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ISessionContext } from '@jupyterlab/apputils';
 import { Signal } from '@lumino/signaling';
-import type { Forward } from '@tlockney/ganymede-device/frontend';
+import type { Forward, KernelComm, KernelCommMessage } from '@tlockney/ganymede-device/frontend';
+import { DeviceMutes, mutedMessage } from './device-mute';
 import {
   askMessage,
   attachDevice,
@@ -11,6 +12,9 @@ import {
   formatDateInput,
   parseDateInput,
   PREVIEW_LENGTH,
+  muteAction,
+  muteLabel,
+  type MuteOptions,
   previewText,
   promptClick,
   promptDialog,
@@ -48,7 +52,7 @@ describe('attachDevice', () => {
     const { session, setKernel } = fakeSession();
     const answered: { kernel: unknown; dispose: ReturnType<typeof vi.fn> }[] = [];
     const answer = (kernel: unknown) => {
-      const a = { kernel, dispose: vi.fn(), pending: 0 };
+      const a = { kernel, dispose: vi.fn(), pending: 0, rejectPending: vi.fn() };
       answered.push(a);
       return a;
     };
@@ -73,6 +77,7 @@ describe('attachDevice', () => {
     const answer = vi.fn((_kernel: unknown, _forward?: Forward) => ({
       dispose: vi.fn(),
       pending: 0,
+      rejectPending: vi.fn(),
     }));
     attachDevice(session, { available: () => false, answer });
     setKernel({ id: 1 });
@@ -87,6 +92,7 @@ describe('attachDevice', () => {
     const answerWithDialog = vi.fn((_kernel: unknown, _forward?: Forward) => ({
       dispose: vi.fn(),
       pending: 0,
+      rejectPending: vi.fn(),
     }));
     attachDevice(session, {
       available: () => false,
@@ -110,9 +116,216 @@ describe('attachDevice', () => {
     const inApp = vi.fn((_kernel: unknown, _forward?: Forward) => ({
       dispose: vi.fn(),
       pending: 0,
+      rejectPending: vi.fn(),
     }));
     attachDevice(session, { available: () => true, answer: inApp });
     expect(inApp.mock.calls[0][1]).toBeUndefined();
+  });
+});
+
+/**
+ * A kernel connection the real `answerDevice` answers: `announce()` is a
+ * cell's `connectDevice`, `call()` a call on the calls comm the page
+ * opened, and `sent` what the page sent back on it.
+ */
+function fakeKernel() {
+  const targets = new Map<string, (comm: KernelComm, msg: KernelCommMessage) => unknown>();
+  const comms: (KernelComm & { sent: Record<string, unknown>[]; opened: boolean })[] = [];
+  const kernel = {
+    clientId: 'page',
+    registerCommTarget: (t: string, cb: (comm: KernelComm, msg: KernelCommMessage) => unknown) =>
+      void targets.set(t, cb),
+    removeCommTarget: (t: string) => void targets.delete(t),
+    createComm() {
+      const comm = {
+        isDisposed: false,
+        opened: false,
+        sent: [] as Record<string, unknown>[],
+        onMsg: undefined as KernelComm['onMsg'],
+        onClose: undefined as KernelComm['onClose'],
+        open() {
+          comm.opened = true;
+        },
+        send(data: Record<string, unknown>) {
+          comm.sent.push(data);
+        },
+        close() {
+          comm.isDisposed = true;
+        },
+      };
+      comms.push(comm);
+      return comm;
+    },
+  };
+  const announce = () =>
+    targets.get('ganymede.device.v1')!({} as KernelComm, {
+      parent_header: { session: 'page' },
+      content: { data: {} },
+    });
+  const call = (id: number, method: string, params: Record<string, unknown>) =>
+    comms.at(-1)!.onMsg!({ content: { data: { id, method, params } } });
+  return { kernel, comms, announce, call };
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+describe('attachDevice with a host to mute (#1222)', () => {
+  const host = { key: 'http://mini.local:8888/', name: 'mini.local:8888' };
+
+  function attach(mutes: DeviceMutes, which = host) {
+    const { session, setKernel } = fakeSession();
+    const fake = fakeKernel();
+    let shown: DeviceDialogState | undefined;
+    const attached = attachDevice(session, {
+      available: () => false,
+      host: which,
+      mutes,
+      dialog: promptDialog(
+        update => {
+          shown = update(shown);
+        },
+        undefined,
+        muteAction(which, mutes),
+      ),
+    });
+    setKernel(fake.kernel);
+    return { ...fake, attached, shown: () => shown };
+  }
+
+  it('mutes from a dialog: the waiting calls fail unavailable, later ones get no dialog, and other hosts go on', async () => {
+    const mutes = new DeviceMutes();
+    const a = attach(mutes);
+    // A second notebook on the same server, and one on another.
+    const b = attach(mutes);
+    const other = attach(mutes, { key: 'http://io.local:8888/', name: 'io.local:8888' });
+    for (const k of [a, b, other]) {
+      k.announce();
+      await settle();
+      expect(k.comms.at(-1)!.opened).toBe(true);
+    }
+
+    a.call(1, 'ui.alert', { message: 'first' });
+    b.call(1, 'ui.alert', { message: 'from b' });
+    other.call(1, 'ui.alert', { message: 'elsewhere' });
+    await settle();
+    expect(a.shown()?.mute?.name).toBe('mini.local:8888');
+    expect(b.shown()?.request.kind).toBe('alert');
+
+    a.shown()!.mute!.mute();
+    await settle();
+    for (const k of [a, b]) {
+      expect(k.comms.at(-1)!.sent).toEqual([
+        { id: 1, error: { code: 'unavailable', message: expect.stringContaining('muted') } },
+      ]);
+      expect(k.shown()).toBeUndefined();
+    }
+    // Another server's dialog stays, and answers.
+    expect(other.shown()?.request.kind).toBe('alert');
+    other.shown()!.resolve(null);
+    await settle();
+    expect(other.comms.at(-1)!.sent).toEqual([{ id: 1, result: null }]);
+
+    // The second call fails at once, with no dialog.
+    a.call(2, 'ui.alert', { message: 'second' });
+    await settle();
+    expect(a.shown()).toBeUndefined();
+    expect(a.comms.at(-1)!.sent.at(-1)).toEqual({
+      id: 2,
+      error: { code: 'unavailable', message: expect.stringContaining('muted') },
+    });
+
+    // A re-announce is turned away: no calls comm opens.
+    const before = a.comms.length;
+    a.announce();
+    await settle();
+    expect(a.comms).toHaveLength(before);
+
+    // Unmuted: the kernel is answered again.
+    mutes.unmute(host.key);
+    a.announce();
+    await settle();
+    expect(a.comms).toHaveLength(before + 1);
+    a.call(3, 'ui.alert', { message: 'third' });
+    await settle();
+    expect(a.shown()?.request).toMatchObject({ kind: 'alert', message: 'third' });
+    for (const k of [a, b, other]) k.attached.dispose();
+  });
+
+  it('a host muted before the kernel announces is turned away', async () => {
+    const mutes = new DeviceMutes();
+    mutes.mute(host);
+    const a = attach(mutes);
+    a.announce();
+    await settle();
+    expect(a.comms).toHaveLength(0);
+    a.attached.dispose();
+  });
+
+  it('a call on a link already open fails with how to unmute, as a waiting call does', async () => {
+    const mutes = new DeviceMutes();
+    const a = attach(mutes);
+    a.announce();
+    await settle();
+    mutes.mute(host);
+    a.call(1, 'ui.alert', { message: 'after the mute' });
+    await settle();
+    expect(a.shown()).toBeUndefined();
+    expect(a.comms.at(-1)!.sent).toEqual([
+      { id: 1, error: { code: 'unavailable', message: mutedMessage(host) } },
+    ]);
+    expect(mutedMessage(host)).toContain('reload the page to unmute');
+    a.attached.dispose();
+  });
+
+  it("rejects the waiting calls on its host's mute only, not on an unmute or after dispose", () => {
+    const mutes = new DeviceMutes();
+    const { session, setKernel } = fakeSession();
+    const rejectPending = vi.fn();
+    const answer = vi.fn((_kernel: unknown, _forward?: Forward, _mute?: MuteOptions) => ({
+      dispose: vi.fn(),
+      pending: 0,
+      rejectPending,
+    }));
+    const attached = attachDevice(session, { available: () => true, host, mutes, answer });
+    setKernel({ id: 1 });
+    const mute = answer.mock.calls[0][2]!;
+    expect(mute.accept()).toBe(true);
+    expect(mute.mutedMessage).toBe(mutedMessage(host));
+
+    mutes.mute({ key: 'http://io.local:8888/', name: 'io.local:8888' });
+    expect(rejectPending).not.toHaveBeenCalled();
+    mutes.mute(host);
+    expect(mute.accept()).toBe(false);
+    expect(rejectPending).toHaveBeenCalledExactlyOnceWith('unavailable', mutedMessage(host));
+    mutes.unmute(host.key);
+    expect(mute.accept()).toBe(true);
+    expect(rejectPending).toHaveBeenCalledOnce();
+
+    attached.dispose();
+    mutes.mute(host);
+    expect(rejectPending).toHaveBeenCalledOnce();
+  });
+
+  it('without a host, a mute of anything changes nothing', async () => {
+    const mutes = new DeviceMutes();
+    mutes.mute(host);
+    const { session, setKernel } = fakeSession();
+    const fake = fakeKernel();
+    attachDevice(session, { available: () => false, mutes, dialog: async () => null });
+    setKernel(fake.kernel);
+    fake.announce();
+    await settle();
+    expect(fake.comms.at(-1)?.opened).toBe(true);
+  });
+});
+
+describe('muteAction', () => {
+  it('names the host and mutes it', () => {
+    const mutes = new DeviceMutes();
+    const action = muteAction({ key: 'k', name: 'mini' }, mutes);
+    expect(muteLabel(action.name)).toBe('Mute mini for this session');
+    action.mute();
+    expect(mutes.isMuted('k')).toBe(true);
   });
 });
 
@@ -308,6 +521,7 @@ describe('promptDialog', () => {
         forward = fwd!;
         return {
           pending: 1,
+          rejectPending() {},
           dispose() {
             if (cancelId) void forward({ id: cancelId, cancel: true });
           },

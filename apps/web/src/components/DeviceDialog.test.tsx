@@ -27,6 +27,27 @@ function makeDialog(
 const signal = () => new AbortController().signal;
 
 describe('DeviceDialog', () => {
+  describe('mute (#1222)', () => {
+    it('offers to mute the host when given, and mutes without answering', async () => {
+      const { dialog, resolve } = makeDialog({ kind: 'alert', message: 'Hi', signal: signal() });
+      const mute = vi.fn();
+      render(<DeviceDialog dialog={{ ...dialog, mute: { name: 'mini:8888', mute } }} />);
+      // OK keeps the focus: the mute is never the default.
+      expect(screen.getByRole('button', { name: 'OK' })).toHaveFocus();
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Mute mini:8888 for this session' }),
+      );
+      expect(mute).toHaveBeenCalledOnce();
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('has no mute button without one', () => {
+      const { dialog } = makeDialog({ kind: 'alert', message: 'Hi', signal: signal() });
+      render(<DeviceDialog dialog={dialog} />);
+      expect(screen.queryByRole('button', { name: /^Mute / })).toBeNull();
+    });
+  });
+
   describe('alert', () => {
     it('renders title, message, asker attribution, focuses OK, and resolves null on click/Escape/Enter', async () => {
       const { dialog, resolve } = makeDialog({

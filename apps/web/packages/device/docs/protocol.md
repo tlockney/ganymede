@@ -913,8 +913,17 @@ posts to `webkit.messageHandlers.deviceRemote`.
   `restarting`, `autorestarting` or `dead`) or the page calls
   `dispose()`, it cancels what it forwarded; `dispose()` also releases
   its owner.
-- `accept()`, when given, is asked on each announce; false turns the
-  kernel away, for a per-server mute.
+- `accept()`, when given, is asked on each announce and each call; false
+  turns the kernel away, for a per-server mute (`ganymede-ui#1222`). An
+  announce gets no answer, and a call on a link already open fails
+  `unavailable` without reaching the host; the link stays open, so calls
+  go through again once `accept()` is true.
+- `mutedMessage`, when given, is the message such a call fails with,
+  such as how to unmute (a browser page says to reload it); a generic
+  one otherwise.
+- `rejectPending(code, message)` answers every call forwarded and not
+  yet answered with that error, and cancels each at the host, which
+  closes its dialog or prompt: what a mute does to the calls waiting.
 
 The Swift side is `DeviceBridge.registerRemote(in:_:allow:)`, a second
 handler named `deviceRemote` on the notebook page's web view. That page
@@ -959,6 +968,18 @@ own, which changes nothing:
   the clipboard isn't read. A machine's window sets it, since what a
   read takes leaves this device; this device's own windows leave it
   off, as its server kernels have always read without asking.
+- `host` (`RemoteHost`: a `key` and a `name`), the server the page's
+  kernels run on, for a per-host mute (`ganymede-ui#1222`). With it, and
+  a `RemoteMutes` list set as the bridge's `mutes`, every dialog the
+  handler shows (the `ui.*` dialogs, the consent before a machine's
+  sheet, the clipboard confirm) has "Mute `<name>` for This Session";
+  the presenter answers it `.muted`. The call fails `unavailable`, the
+  host joins the list, and every bridge on the list closes the host's
+  other dialogs, showing or waiting, failing them `unavailable`. While
+  the host is muted, the handler answers each of its messages but a
+  cancel or release `unavailable` before anything else, `hello`
+  included, so a kernel's announce gets no link. `RemoteMutes.unmute`
+  answers it again. The app keeps one list for every window, in memory.
 
 ### In a browser
 

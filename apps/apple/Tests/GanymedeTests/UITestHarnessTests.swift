@@ -22,6 +22,7 @@ final class UITestHarnessTests: XCTestCase {
                 "--uitest-keep-state",
                 "--uitest-examples",
                 "--uitest-max-live-webviews", "1",
+                "--uitest-mute-this-device", "Lab",
             ],
             temporaryDirectory: tmp,
             processIdentifier: 42
@@ -40,6 +41,7 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(parsed?.keepState, true)
         XCTAssertEqual(parsed?.includeExamples, true)
         XCTAssertEqual(parsed?.maxLiveWebViews, 1)
+        XCTAssertEqual(parsed?.muteThisDevice, "Lab")
         XCTAssertTrue(parsed?.suiteName.hasPrefix("com.ganymede-server.Ganymede.uitesting.") ?? false)
         XCTAssertTrue(parsed?.stateDirectory.path.hasPrefix(tmp.path) ?? false)
     }
@@ -65,6 +67,7 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(config?.keepState, false)
         XCTAssertEqual(config?.includeExamples, false)
         XCTAssertNil(config?.maxLiveWebViews)
+        XCTAssertNil(config?.muteThisDevice)
         XCTAssertEqual(config?.userMenuKeys, [:])
     }
 

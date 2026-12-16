@@ -12,6 +12,7 @@ import {
   clampDate,
   type DeviceDialogState,
   formatDateInput,
+  muteLabel,
   parseDateInput,
 } from '../lib/device-remote';
 import { dateInputBounds, dateInputType } from '@tlockney/ganymede-device/browser';
@@ -25,6 +26,8 @@ function defaultPickerTitle(mode: DateMode): string {
  * Accessible modal dialog for `device.ui.*` calls in a browser (Phase R
  * browser fallback, #568): renders `alert`, `confirm`, `prompt`, `actionSheet`,
  * and `pickDate` over the notebook without `window.alert`/`confirm`/`prompt`.
+ * Under the buttons, "Mute <host> for this session" turns away every call
+ * from the kernel's server (#1222).
  */
 export function DeviceDialog({ dialog }: { dialog: DeviceDialogState }) {
   const { request } = dialog;
@@ -311,6 +314,18 @@ export function DeviceDialog({ dialog }: { dialog: DeviceDialogState }) {
               </button>
             </div>
           </form>
+        )}
+
+        {dialog.mute && (
+          <div className="device-dialog-mute">
+            <button
+              type="button"
+              className="link-button device-mute"
+              onClick={() => dialog.mute!.mute()}
+            >
+              {muteLabel(dialog.mute.name)}
+            </button>
+          </div>
         )}
       </div>
     </div>

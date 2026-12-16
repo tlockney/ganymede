@@ -14,6 +14,16 @@ private final class SilentPresenter: DialogPresenter {
     var hosts: [DialogHost?] = []
     /// Each dialog's answer, for a test to give.
     var answers: [(DialogResult) -> Void] = []
+    /// The host each dialog offered to mute, when it offered one
+    /// (ganymede-ui#1222).
+    var mutes: [String?] = []
+    func present(
+        _ dialog: Dialog, asker: String?, mute: String?, on host: DialogHost?,
+        done: @escaping (DialogResult) -> Void
+    ) throws -> Close {
+        mutes.append(mute)
+        return try present(dialog, asker: asker, on: host, done: done)
+    }
     func present(_ dialog: Dialog, asker: String?, on host: DialogHost?, done: @escaping (DialogResult) -> Void) throws -> Close {
         shown += 1
         askers.append(asker)
@@ -386,6 +396,69 @@ final class KernelHostTests: XCTestCase {
         host.reset()
         while presenter.closed == 0, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertEqual(presenter.closed, 1, "the page's reset closed it")
+    }
+
+    /// A mute from the page's dialog (ganymede-ui#1222): the call fails
+    /// `unavailable`, the window's host is in the app's one list, its next
+    /// `hello` (a kernel's announce) and calls are refused, and Unmute
+    /// answers them again.
+    @MainActor
+    func testAMuteFromThePagesDialogRefusesItsServerUntilUnmuted() async throws {
+        let server = try server()
+        defer { server.stop() }
+        let presenter = SilentPresenter()
+        let device = DeviceBridge(presenter: presenter)
+        let host = KernelHost(device: device, kernels: AppKernels())
+        XCTAssertTrue(device.mutes === KernelHost.mutes, "every window's bridge shares the app's list")
+        let mini = RemoteHost(key: "test-\(UUID().uuidString)", name: "mini")
+        defer { KernelHost.mutes.unmute(mini.key) }
+        let ui = uiView()
+        host.attach(to: ui, place: .machine("abc"), settings: PlaceSettings(usesDevice: true), asker: "mini", host: mini)
+        host.uiWillLoad(server.url)
+        ui.load(URLRequest(url: server.url))
+        try await waitFor(ui, "document.title === 'ui' && document.readyState === 'complete'")
+
+        _ = try await eval(ui, """
+            window.muted = null;
+            webkit.messageHandlers.deviceRemote.postMessage({ id: 1, owner: 1, method: 'ui.alert', params: { message: 'x' } })
+              .then(r => { window.muted = r.error ? r.error.code : 'answered'; });
+            true
+            """)
+        let deadline = Date().addingTimeInterval(20)
+        while presenter.shown == 0, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(presenter.mutes, ["mini"], "the dialog offers to mute the window's server")
+        presenter.answers.last?(.muted)
+        try await waitFor(ui, "window.muted !== null")
+        let code = try await eval(ui, "window.muted") as? String
+        XCTAssertEqual(code, "unavailable")
+        XCTAssertEqual(KernelHost.mutes.host(mini.key), mini)
+
+        let hello = "const r = await webkit.messageHandlers.deviceRemote.postMessage({ owner: 1, method: 'hello', params: {} });"
+            + " return r.error ? r.error.code : 'hello'"
+        let refused = try await ui.callAsyncJavaScript(hello, contentWorld: .page) as? String
+        XCTAssertEqual(refused, "unavailable", "a muted server's announce gets no link")
+        XCTAssertEqual(presenter.shown, 1)
+
+        KernelHost.mutes.unmute(mini.key)
+        let answered = try await ui.callAsyncJavaScript(hello, contentWorld: .page) as? String
+        XCTAssertEqual(answered, "hello")
+    }
+
+    /// The host a window's dialogs mute is kept by its place, so every
+    /// window of one server shares it (ganymede-ui#1222).
+    @MainActor
+    func testAWindowsMuteHostIsItsPlace() {
+        let names: (String) -> String? = { $0 == "abc" ? "mini" : nil }
+        XCTAssertEqual(
+            KernelHost.remoteHost(.machine("abc"), name: names, deviceName: "This Mac"),
+            RemoteHost(key: "machine:abc", name: "mini"))
+        XCTAssertEqual(
+            KernelHost.remoteHost(.thisDevice, name: names, deviceName: "This Mac"),
+            RemoteHost(key: "thisDevice", name: "This Mac's Server"))
+        XCTAssertEqual(
+            KernelHost.remoteHost(.machine("gone"), name: names, deviceName: "This Mac").name, "another computer")
+        XCTAssertNotEqual(Place.thisMac("abc").deviceMuteKey, Place.thisDevice.deviceMuteKey)
+        XCTAssertEqual(Place.thisMac("abc").deviceMuteKey, Place.machine("abc").deviceMuteKey)
     }
 
     /// A machine's window with its setting on (#877): the remote subset

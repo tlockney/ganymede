@@ -183,6 +183,41 @@ the folder to remove it. Its
 [README](https://github.com/tlockney/ganymede-ui/tree/main/packages/jupyterlab-device#readme)
 has the details.
 
+### Muting a server
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+A cell on a server kernel that keeps asking, such as one that calls
+`device.ui.alert` in a loop, can be stopped without closing the
+notebook. Every dialog a server kernel raises, and every click prompt in
+a browser, has "Mute <server> for this session". It mutes the server the
+kernel runs on, not just the notebook: every notebook of that server at
+once. In the app that is every window; in a browser, every notebook in
+that page (another tab or a reloaded page has its own, unmuted).
+
+- The call whose dialog you muted from, and every other call of that
+  server still waiting, fails `unavailable`; their dialogs and prompts
+  close.
+- Later calls from that server's kernels fail `unavailable` at once, with
+  no dialog, and a kernel that connects again gets no answer, so its
+  `connectDevice` gives a `device` whose calls fail `unavailable`.
+  Other servers, and the app's own kernels, are answered as before.
+- In the app, the notebook's toolbar shows Unmute while its server is
+  muted (on the iPhone, in the More menu), and Settings › Device lists
+  the muted servers, each with Unmute. Unmuted, the server's kernels are
+  answered again from their next call. Quitting the app unmutes them all.
+- In a browser, reloading the page unmutes. JupyterLab's dialogs (see
+  above) have no mute.
+- In the app, the mute button is on the app's own dialogs and on the
+  confirm a connected machine's picker, share sheet, saved file or
+  preview shows first. The system's pickers and share sheet themselves
+  have none.
+
+The app keys a server by the window's place: this device's own server,
+or a connected machine. A browser keys it by the server's base URL.
+
 ## Methods
 
 > [!NOTE]
@@ -636,6 +671,11 @@ A call that fails rejects with a `DeviceError` whose `code` says why:
 | `timeout`      | The call took too long.                                   |
 | `failed`       | Anything else; the message says what.                     |
 | `disconnected` | The other end went away mid-call.                         |
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release: a call from a server you muted also fails
+> `unavailable` ([Muting a server](#muting-a-server)).
 
 Every method takes an optional `{ signal }` (an `AbortSignal`) to cancel
 it. Interrupting the kernel cancels pending calls too.

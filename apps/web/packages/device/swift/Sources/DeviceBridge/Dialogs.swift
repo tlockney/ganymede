@@ -388,6 +388,10 @@ public enum DialogResult: Equatable, Sendable {
     /// The person answered, but the answer couldn't be handed over, such
     /// as picked files over the binary limit. The call fails `failed`.
     case failed(String)
+    /// "Mute <host> for This Session" (ganymede-ui#1222): the call fails
+    /// `unavailable`, and the host is muted. A dialog shown with no mute
+    /// treats it as `dismissed`.
+    case muted
 }
 
 /// A file a picker handed over: its name, MIME type (empty when unknown)
@@ -418,6 +422,23 @@ public protocol DialogPresenter {
     /// above the cell's own words, so a dialog never looks like this
     /// device's own.
     func present(_ dialog: Dialog, asker: String?, on host: DialogHost?, done: @escaping (DialogResult) -> Void) throws -> Close
+    /// As `present(_:asker:on:done:)`, with `mute`, when given, the name of
+    /// the host a "Mute <host> for This Session" button mutes
+    /// (ganymede-ui#1222): the button answers `.muted`. A presenter that
+    /// shows no such button needn't implement it.
+    func present(
+        _ dialog: Dialog, asker: String?, mute: String?, on host: DialogHost?,
+        done: @escaping (DialogResult) -> Void
+    ) throws -> Close
+}
+
+extension DialogPresenter {
+    public func present(
+        _ dialog: Dialog, asker: String?, mute: String?, on host: DialogHost?,
+        done: @escaping (DialogResult) -> Void
+    ) throws -> Close {
+        try present(dialog, asker: asker, on: host, done: done)
+    }
 }
 
 /// Closes a dialog, then calls its argument once the dialog has gone.
@@ -444,6 +465,9 @@ final class DialogQueue {
         /// before it shows (#877).
         var consented = false
         weak var host: DialogHost?
+        /// The remote host the dialog can mute, when a remote kernel asked
+        /// and the bridge has mutes (ganymede-ui#1222).
+        var mute: MuteOffer?
         let reply: (Outcome) -> Void
     }
 
@@ -451,6 +475,8 @@ final class DialogQueue {
     /// a late answer for one already closed is dropped.
     private final class Showing {
         let id: Int
+        /// The host the dialog's call came from, for a mute's drop.
+        var muteKey: String?
         let reply: (Outcome) -> Void
         var close: Close?
         /// Answered or cancelled; it may still be on screen.
@@ -472,8 +498,11 @@ final class DialogQueue {
         self.presenter = presenter
     }
 
-    func show(_ dialog: Dialog, asker: String? = nil, id: Int, on host: DialogHost?, reply: @escaping (Outcome) -> Void) {
-        waiting.append(Waiting(id: id, dialog: dialog, asker: asker, host: host, reply: reply))
+    func show(
+        _ dialog: Dialog, asker: String? = nil, mute: MuteOffer? = nil, id: Int, on host: DialogHost?,
+        reply: @escaping (Outcome) -> Void
+    ) {
+        waiting.append(Waiting(id: id, dialog: dialog, asker: asker, host: host, mute: mute, reply: reply))
         next()
     }
 
@@ -497,6 +526,20 @@ final class DialogQueue {
         }
     }
 
+    /// Closes the dialogs of `host`'s calls, showing or waiting, answering
+    /// each `unavailable`: the host was muted (ganymede-ui#1222).
+    func dropMuted(_ host: RemoteHost) {
+        let outcome = Outcome.failed("unavailable", RemoteMutes.message(host))
+        let dropped = waiting.filter { $0.mute?.host.key == host.key }
+        waiting.removeAll { $0.mute?.host.key == host.key }
+        if let current = showing, !current.ended, current.muteKey == host.key {
+            end(current, outcome)
+        }
+        for call in dropped {
+            call.reply(outcome)
+        }
+    }
+
     private func next() {
         guard showing == nil, !waiting.isEmpty else { return }
         let call = waiting.removeFirst()
@@ -505,15 +548,20 @@ final class DialogQueue {
         // person is asked first (#877).
         let consent = call.consented ? nil : call.dialog.consent(asker: call.asker)
         let current = Showing(id: call.id, reply: call.reply)
+        current.muteKey = call.mute?.host.key
         current.then = consent == nil ? nil : call
         showing = current
         do {
             // The confirm's words name the machine already; the panel that
             // follows carries the asker again, for its own message (#877).
             let asker = consent == nil ? call.asker : nil
-            let close = try presenter.present(consent ?? call.dialog, asker: asker, on: call.host) { [weak self] answer in
+            let close = try presenter.present(
+                consent ?? call.dialog, asker: asker, mute: call.mute?.host.name, on: call.host
+            ) { [weak self] answer in
                 guard let self else { return }
-                if case let .failed(message) = answer {
+                if answer == .muted, let mute = call.mute {
+                    self.muted(current, mute)
+                } else if case let .failed(message) = answer {
                     self.finish(current, .failed("failed", message))
                 } else if consent == nil {
                     self.finish(current, .answered(call.dialog.result(answer), answer))
@@ -530,6 +578,18 @@ final class DialogQueue {
         } catch {
             finish(current, .failed("unavailable", "\(error)"))
         }
+    }
+
+    /// The person muted the host from this dialog, which has gone: its call
+    /// answers `unavailable`, then the mute closes the host's other dialogs,
+    /// here and in other windows, before the next one may show.
+    private func muted(_ current: Showing, _ mute: MuteOffer) {
+        guard showing === current, !current.ended else { return }
+        current.ended = true
+        current.then = nil
+        current.reply(.failed("unavailable", RemoteMutes.message(mute.host)))
+        mute.mute()
+        gone(current)
     }
 
     /// The consent was given: the call's own dialog shows next, and the
@@ -549,9 +609,9 @@ final class DialogQueue {
 
     /// Cancels the dialog showing: the call answers now, and the next
     /// dialog waits until this one has gone.
-    private func end(_ current: Showing) {
+    private func end(_ current: Showing, _ outcome: Outcome = .cancelled) {
         current.ended = true
-        current.reply(.cancelled)
+        current.reply(outcome)
         // A cancelled consent takes the dialog it stood for with it.
         current.then = nil
         if let close = current.close {
@@ -624,6 +684,18 @@ public struct SystemDialogPresenter: DialogPresenter {
     }
 
     public func present(_ dialog: Dialog, asker: String?, on host: DialogHost?, done: @escaping (DialogResult) -> Void) throws -> Close {
+        try present(dialog, asker: asker, mute: nil, on: host, done: done)
+    }
+
+    /// An alert from a remote kernel with a host to mute gets a "Mute
+    /// <host> for This Session" button after its own (ganymede-ui#1222).
+    /// Panels, the share picker, the preview and the photo picker are the
+    /// system's and get none; a machine's are preceded by a confirm that
+    /// has it.
+    public func present(
+        _ dialog: Dialog, asker: String?, mute: String?, on host: DialogHost?,
+        done: @escaping (DialogResult) -> Void
+    ) throws -> Close {
         guard let window = Self.targetWindow(for: host) else {
             throw DialogUnavailable(description: "there is no window to show a dialog on")
         }
@@ -726,8 +798,17 @@ public struct SystemDialogPresenter: DialogPresenter {
                 return options.indices.contains(index) ? .optionText(index, field.stringValue) : .dismissed
             }
         }
-        alert.beginSheetModal(for: window) { response in
-            done(answer(response))
+        var respond = answer
+        if let mute {
+            // After the alert's own buttons, so their responses stay as
+            // they were; AppKit numbers a fourth button and on from the
+            // third's response up.
+            let index = alert.buttons.count
+            alert.addButton(withTitle: Dialog.muteTitle(mute))
+            respond = { $0.rawValue == first + index ? .muted : answer($0) }
+        }
+        alert.beginSheetModal(for: window) { [respond] response in
+            done(respond(response))
         }
         return { [weak window] gone in
             // AppKit queues a sheet begun while another ends, so the next
@@ -753,6 +834,18 @@ public struct SystemDialogPresenter: DialogPresenter {
     public init() {}
 
     public func present(_ dialog: Dialog, asker: String?, on host: DialogHost?, done: @escaping (DialogResult) -> Void) throws -> Close {
+        try present(dialog, asker: asker, mute: nil, on: host, done: done)
+    }
+
+    /// An alert, action sheet or date picker from a remote kernel with a
+    /// host to mute gets a "Mute <host> for This Session" button
+    /// (ganymede-ui#1222). Pickers, the share sheet and the preview are the
+    /// system's and get none; a machine's are preceded by a confirm that
+    /// has it.
+    public func present(
+        _ dialog: Dialog, asker: String?, mute: String?, on host: DialogHost?,
+        done: @escaping (DialogResult) -> Void
+    ) throws -> Close {
         let window = host?.window
         guard let top = Self.topViewController(in: window) else {
             throw DialogUnavailable(description: "there is no window to show a dialog on")
@@ -814,7 +907,7 @@ public struct SystemDialogPresenter: DialogPresenter {
                 title: title, message: nil, asker: asker, standIn: Dialog.pickerTitle(mode))
             let picker = DatePickerController(
                 title: words.title, message: words.message, mode: mode,
-                value: value, min: min, max: max, done: done)
+                value: value, min: min, max: max, mute: mute, done: done)
             let navigation = UINavigationController(rootViewController: picker)
             navigation.modalPresentationStyle = .formSheet
             navigation.presentationController?.delegate = picker
@@ -859,6 +952,11 @@ public struct SystemDialogPresenter: DialogPresenter {
             }
             alert.addAction(UIAlertAction(title: cancel ?? "Cancel", style: .cancel) { _ in done(.dismissed) })
             controller = alert
+        }
+        // Before the cancel action UIKit puts last, as a plain action. Not
+        // on a folder's consent flow, whose alert leads to more of its own.
+        if let mute, consentFlow == nil, let alert = controller as? UIAlertController {
+            alert.addAction(UIAlertAction(title: Dialog.muteTitle(mute), style: .default) { _ in done(.muted) })
         }
         let consent = consentFlow
         let state = Presentation()
@@ -920,11 +1018,18 @@ final class DatePickerController: UIViewController, UIAdaptivePresentationContro
     /// The line under the title, naming the asker when a machine's kernel
     /// asked (#877).
     private let message: String?
+    /// The host a "Mute <host> for This Session" button under the picker
+    /// mutes (ganymede-ui#1222).
+    private let mute: String?
     private let done: (DialogResult) -> Void
     private var answered = false
 
-    init(title: String?, message: String?, mode: DateMode, value: Date?, min: Date?, max: Date?, done: @escaping (DialogResult) -> Void) {
+    init(
+        title: String?, message: String?, mode: DateMode, value: Date?, min: Date?, max: Date?,
+        mute: String? = nil, done: @escaping (DialogResult) -> Void
+    ) {
         self.message = message
+        self.mute = mute
         self.done = done
         super.init(nibName: nil, bundle: nil)
         self.title = title
@@ -970,6 +1075,19 @@ final class DatePickerController: UIViewController, UIAdaptivePresentationContro
             picker.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             picker.topAnchor.constraint(equalTo: top, constant: 8),
         ])
+        if let mute {
+            var configuration = UIButton.Configuration.plain()
+            configuration.title = Dialog.muteTitle(mute)
+            let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
+                self?.finish(.muted)
+            })
+            button.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                button.topAnchor.constraint(equalTo: picker.bottomAnchor, constant: 8),
+            ])
+        }
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
             self?.finish(.dismissed)
         })

@@ -64,6 +64,13 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
     /// Shared named secrets (`addSecrets`), so a moved notebook's read times
     /// follow its rename.
     var sharedSecrets: SharedSecrets?
+    /// The app's muted remote hosts (ganymede-ui#1222), shared by every
+    /// window's bridge. With it, a remote call from a window whose
+    /// `RemoteOptions.host` is set can be muted from its dialog, and a
+    /// muted host's calls are refused. Nil, the default, offers no mute.
+    public var mutes: RemoteMutes? {
+        didSet { mutes?.listen(self) }
+    }
     /// Shared state for an in-flight "Enter it now" prompt save so concurrent
     /// waiters share one Keychain write and attempt `.always` recording once.
     @MainActor
@@ -319,6 +326,15 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
         to body: Any, from host: DialogHost? = nil, asker: String? = nil,
         reply: @escaping ([String: Any]) -> Void
     ) {
+        respond(to: body, from: host, asker: asker, mute: nil, reply: reply)
+    }
+
+    /// As `respond(to:from:asker:reply:)`; a `ui.*` dialog, sheet or picker
+    /// call's dialog offers `mute` (ganymede-ui#1222).
+    func respond(
+        to body: Any, from host: DialogHost?, asker: String?, mute: MuteOffer?,
+        reply: @escaping ([String: Any]) -> Void
+    ) {
         if let call = body as? [String: Any], call["method"] as? String == "stream.next" {
             streams.next(
                 call["params"] as? [String: Any] ?? [:], call: Self.callID(call["id"]),
@@ -346,9 +362,15 @@ public final class DeviceBridge: NSObject, WKScriptMessageHandlerWithReply {
             reply(Self.error("failed", "\(error)"))
             return
         }
-        dialogs.show(dialog, asker: asker, id: id, on: host) { outcome in
+        dialogs.show(dialog, asker: asker, mute: mute, id: id, on: host) { outcome in
             reply(Self.reply(outcome, method))
         }
+    }
+
+    /// `host` was muted (`RemoteMutes.mute`): its calls' dialogs, showing
+    /// or waiting, close, and each call answers `unavailable`.
+    func remoteMuted(_ host: RemoteHost) {
+        dialogs.dropMuted(host)
     }
 
     /// Closes every dialog shown or waiting and stops every sound, as when the kernel page

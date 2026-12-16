@@ -3181,7 +3181,7 @@ struct ContentView: View {
                                 page: pageModel, place: place, phone: false)
                         }
                     }
-                    IPadNotebookToolbar(page: pageModel, bottom: isPhone) {
+                    IPadNotebookToolbar(page: pageModel, place: place, bottom: isPhone) {
                         newName = title
                         renaming = true
                     }

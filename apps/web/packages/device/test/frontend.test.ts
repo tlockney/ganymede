@@ -251,6 +251,84 @@ test("a restart drops the link and cancels its calls; muting turns announces awa
   assert.equal(b2.comms.filter((c) => c.target === ANNOUNCE_TARGET).length, 1);
 });
 
+test("a mute: rejectPending answers waiting calls and cancels them on the host; accept() turns calls away until unmuted", async () => {
+  const b = bus();
+  const h = host({ hold: "ui.alert" });
+  let muted = false;
+  const answerer = answerDevice(b.frontend("app"), { forward: h.forward, accept: () => !muted });
+  const device = await connectDevice(b.api);
+  const calls = b.comms.find((c) => c.target === CALLS_TARGET)!;
+  const first = device.ui.alert("one");
+  const second = device.ui.alert("two");
+  await tick();
+  assert.equal(answerer.pending, 2);
+  const hostIds = h.sent.filter((m) => m.method === "ui.alert").map((m) => m.id);
+
+  muted = true;
+  answerer.rejectPending("unavailable", "muted");
+  for (const call of [first, second]) {
+    await assert.rejects(call, (err) => err instanceof DeviceError && err.code === "unavailable" && err.message === "muted");
+  }
+  assert.equal(answerer.pending, 0);
+  assert.deepEqual(
+    h.sent.filter((m) => m.cancel).map((m) => m.id),
+    hostIds,
+    "each waiting call is cancelled on the host, which closes its dialog",
+  );
+  // The host's late answers are dropped.
+  for (const id of hostIds) h.held.get(id as number)!({ result: null });
+  await tick();
+  assert.ok(!calls.fromFrontend.some((m) => "result" in m));
+
+  // Muted: a call on the open link fails at once, without reaching the host.
+  const sentBefore = h.sent.length;
+  await assert.rejects(device.ui.alert("three"), (err) => err instanceof DeviceError && err.code === "unavailable");
+  assert.equal(h.sent.length, sentBefore, "the host never saw the call");
+  assert.equal(calls.closed, false, "the link stays open");
+
+  // Unmuted: the same link answers again.
+  muted = false;
+  assert.equal(await device.clipboard.readText(), "from the iPad");
+});
+
+test("a call turned away by accept() fails with the caller's mutedMessage, or a generic one", async () => {
+  for (const [mutedMessage, expected] of [
+    ["mini is muted: reload the page to unmute", "mini is muted: reload the page to unmute"],
+    [undefined, "this app turned the kernel's device calls away (its server is muted)"],
+  ] as const) {
+    const b = bus();
+    const h = host();
+    let muted = false;
+    answerDevice(b.frontend("app"), {
+      forward: h.forward,
+      accept: () => !muted,
+      ...(mutedMessage && { mutedMessage }),
+    });
+    const device = await connectDevice(b.api);
+    muted = true;
+    await assert.rejects(
+      device.clipboard.readText(),
+      (err) => err instanceof DeviceError && err.code === "unavailable" && err.message === expected,
+    );
+  }
+});
+
+test("a muted server's announce is turned away, and answered again once unmuted", async () => {
+  const b = bus();
+  const h = host();
+  let muted = true;
+  answerDevice(b.frontend("app"), { forward: h.forward, accept: () => !muted });
+  await assert.rejects(
+    connectDevice(b.api, { timeoutMs: 20 }).then((d) => d.clipboard.readText()),
+    (err) => err instanceof DeviceError && err.code === "unavailable",
+  );
+  assert.equal(h.sent.length, 0, "not even a hello reached the host");
+  assert.equal(b.comms.filter((c) => c.target === CALLS_TARGET).length, 0);
+  muted = false;
+  const device = await connectDevice(b.api, { timeoutMs: 200 });
+  assert.equal(await device.clipboard.readText(), "from the iPad");
+});
+
 test("the announce handler returns nothing, so @jupyterlab/services doesn't hold later messages for it", () => {
   let target: ((comm: KernelComm, msg: KernelCommMessage) => unknown) | undefined;
   const kernel: KernelConnectionLike = {

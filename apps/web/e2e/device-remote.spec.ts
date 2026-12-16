@@ -186,3 +186,85 @@ test('a second page on the same kernel is not asked when the first page’s cell
   });
   expect(await sent(second)).toEqual([]);
 });
+
+// #1222: a server kernel that keeps asking can be muted from its dialog.
+// The page's other prompts for the server close, its later calls fail
+// `unavailable` with no dialog, and reloading the page unmutes it.
+test('muting the server from a dialog turns its later calls away', async ({ page }) => {
+  // Every device dialog that shows, by its words, even one that shows and
+  // goes at once.
+  await page.addInitScript(() => {
+    const shown: string[] = [];
+    (window as unknown as { dialogsShown: string[] }).dialogsShown = shown;
+    new MutationObserver(records => {
+      for (const r of records) {
+        for (const node of r.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          const dialogs = node.matches('.device-dialog')
+            ? [node]
+            : [...node.querySelectorAll('.device-dialog')];
+          for (const d of dialogs)
+            shown.push(d.querySelector('.device-dialog-message, h2')?.textContent ?? '');
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await newNotebook(page);
+  await run(
+    page,
+    cell(
+      'const codes = []; ' +
+        'for (const m of ["first", "second"]) { ' +
+        'try { await device.ui.alert(m); codes.push("ok"); } catch (e) { codes.push(e.code); } } ' +
+        '"codes: " + codes.join(" ")',
+    ),
+  );
+  const dialog = page.getByRole('dialog', { name: 'first' });
+  await expect(dialog).toBeVisible({ timeout: 60_000 });
+  await dialog.getByRole('button', { name: /^Mute .+ for this session$/ }).click();
+  await expect(outputs(page).filter({ hasText: 'codes: unavailable unavailable' })).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(page.locator('.device-dialog')).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as unknown as { dialogsShown: string[] }).dialogsShown),
+  ).toEqual(['first']);
+
+  // Reloading the page unmutes: a new notebook on the same server is
+  // answered again. (A new one: a kernel still linked to the page that
+  // went away fails its next call `disconnected`, mute or not.)
+  await newNotebook(page);
+  await run(page, cell('await device.ui.alert("again"); "answered"'));
+  const again = page.getByRole('dialog', { name: 'again' });
+  await expect(again).toBeVisible({ timeout: 60_000 });
+  await again.getByRole('button', { name: 'OK' }).click();
+  await expect(outputs(page).filter({ hasText: 'answered' })).toBeVisible({ timeout: 60_000 });
+});
+
+// #1222, through the pane's own wiring: a click-through prompt (the
+// clipboard's) offers the mute too. The waiting call and the next one on
+// the same link both fail `unavailable`, saying how to unmute.
+test('muting the server from a click-through prompt fails its calls', async ({ page }) => {
+  await newNotebook(page);
+  await run(
+    page,
+    cell(
+      'const out = []; ' +
+        'for (const t of ["a", "b"]) { ' +
+        'try { await device.clipboard.writeText(t); out.push("ok"); } ' +
+        'catch (e) { out.push(e.code + ": " + e.message); } } ' +
+        '"results: " + out.join(" | ")',
+    ),
+  );
+  const prompt = page.locator('.device-prompt');
+  await expect(prompt).toBeVisible({ timeout: 60_000 });
+  await prompt.getByRole('button', { name: /^Mute .+ for this session$/ }).click();
+  await expect(prompt).toHaveCount(0);
+  await expect(
+    outputs(page).filter({
+      hasText:
+        /results: unavailable: .*reload the page to unmute.* \| unavailable: .*reload the page to unmute/,
+    }),
+  ).toBeVisible({ timeout: 60_000 });
+  await expect(prompt).toHaveCount(0);
+});
