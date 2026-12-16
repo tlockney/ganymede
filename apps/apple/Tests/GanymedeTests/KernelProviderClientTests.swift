@@ -694,7 +694,7 @@ final class KernelProviderClientTests: XCTestCase {
                 DummyWatch()
             }
             func infoFileDates() -> [String: Date] { [:] }
-            func terminate(pid: Int32) {}
+            func staleBackgroundServer() async -> StaleBackgroundServer? { nil }
         }
         @MainActor final class DummyWatch: ThisMacWatch { func cancel() {} }
 

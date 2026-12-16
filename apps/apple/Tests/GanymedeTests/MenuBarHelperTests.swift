@@ -782,6 +782,83 @@ final class MenuBarHelperTests: XCTestCase {
         XCTAssertEqual(items.last, .action(title: "Quit Menu Bar", action: .quitMenuBar))
     }
 
+    func testMenuBuilderOffersARestartToUpdateForAStaleBackgroundServer() throws {
+        let home = URL(fileURLWithPath: "/Users/me", isDirectory: true)
+        let stale = StaleBackgroundServer(
+            pid: 1001, url: URL(string: "http://127.0.0.1:8888/")!, token: "bg-tok", root: home,
+            runningVersion: "0.20.0", bundledVersion: "0.21.0", reason: .versionChanged)
+        let primary = MenuBarDiscoveredServer(
+            pid: 1001, url: stale.url, token: "bg-tok",
+            root: home, version: "0.20.0", role: nil, kind: .primaryBackground,
+            isVerifiedBundled: false, isVersionMismatched: true, openHTMLURL: nil,
+            stale: stale
+        )
+        let kernel = MenuBarKernel(
+            id: "k1", name: "python3", notebook: "orbits",
+            sessionPath: "notes/orbits.ipynb", state: "idle", endpoint: primary.endpoint
+        )
+        func snapshot(updateReady: Bool, running: Bool = true) -> MenuBarSnapshot {
+            MenuBarSnapshot.make(
+                backgroundStatus: .enabled,
+                backgroundRunning: running,
+                embeddedRunning: false,
+                embeddedError: nil,
+                mcpMode: .full,
+                tailnetShare: false,
+                tailnetURL: nil,
+                tailnetError: nil,
+                kernels: [kernel],
+                isUpdateReady: updateReady
+            )
+        }
+
+        let items = MenuBarMenuBuilder.build(from: MenuBarPresentation(
+            snapshot: snapshot(updateReady: true), primaryServer: primary, homeDirectory: home))
+        XCTAssertTrue(items.contains(.header("Background Server · Update Ready")))
+        XCTAssertFalse(items.contains(.header("Background Server · Running")))
+        XCTAssertTrue(items.contains(.action(
+            title: "Restart to Update (v0.20.0 → v0.21.0)", action: .restartBackgroundServer)))
+        XCTAssertFalse(items.contains(.action(title: "Restart Server", action: .restartBackgroundServer)))
+        XCTAssertTrue(items.contains(.action(title: "Stop Server", action: .stopBackgroundServer)))
+        XCTAssertTrue(items.contains(.action(title: "View Server Log", action: .viewServerLog)))
+        // It is the header's first item, and the old server's kernels are listed.
+        let header = try XCTUnwrap(items.firstIndex(of: .header("Background Server · Update Ready")))
+        XCTAssertEqual(
+            items[header + 1],
+            .action(title: "Restart to Update (v0.20.0 → v0.21.0)", action: .restartBackgroundServer))
+        XCTAssertTrue(items.contains(.header("Running Kernels (1)")))
+
+        // A same-version rebuild has no versions to show.
+        var rebuilt = stale
+        rebuilt.reason = .helperReplaced
+        var rebuiltPrimary = primary
+        rebuiltPrimary.stale = rebuilt
+        let rebuiltItems = MenuBarMenuBuilder.build(from: MenuBarPresentation(
+            snapshot: snapshot(updateReady: true), primaryServer: rebuiltPrimary, homeDirectory: home))
+        XCTAssertTrue(rebuiltItems.contains(.action(title: "Restart to Update", action: .restartBackgroundServer)))
+
+        // Not stale: the plain header and item.
+        var current = primary
+        current.stale = nil
+        let plain = MenuBarMenuBuilder.build(from: MenuBarPresentation(
+            snapshot: snapshot(updateReady: false), primaryServer: current, homeDirectory: home))
+        XCTAssertTrue(plain.contains(.header("Background Server · Running")))
+        XCTAssertTrue(plain.contains(.action(title: "Restart Server", action: .restartBackgroundServer)))
+
+        // A transition still reads Updating….
+        let transitioning = MenuBarMenuBuilder.build(from: MenuBarPresentation(
+            snapshot: snapshot(updateReady: true), primaryServer: primary,
+            isServerTransitioning: true, homeDirectory: home))
+        XCTAssertTrue(transitioning.contains(.header("Background Server · Updating…")))
+
+        // The tooltip and VoiceOver value say an update is ready.
+        XCTAssertEqual(snapshot(updateReady: true).accessibilityValue, "Background server update ready · 1 kernel")
+        XCTAssertEqual(snapshot(updateReady: false).accessibilityValue, "Background server running · 1 kernel")
+        XCTAssertTrue(snapshot(updateReady: true).statusTooltip.contains("update ready"))
+        // Not running: nothing is ready.
+        XCTAssertFalse(snapshot(updateReady: true, running: false).isUpdateReady)
+    }
+
     func testMenuBuilderRunningWithKernelsExecutionsOtherServersAndMainApp() throws {
         let home = URL(fileURLWithPath: "/Users/me", isDirectory: true)
         let primary = MenuBarDiscoveredServer(
@@ -1298,6 +1375,72 @@ final class MenuBarHelperTests: XCTestCase {
             XCTAssertEqual(backend.ops, [], "status \(status)")
             XCTAssertEqual(finished, [], "status \(status)")
         }
+    }
+
+    // MARK: Restarting a stale background server (#1424)
+
+    @MainActor
+    func testRestartForUpdateRestartsAnEnabledServerOnceWhenStillNeeded() async {
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+        var asked = 0
+        var finished: [Bool] = []
+        let restarted = await controller.restartForUpdate(
+            stillNeeded: { asked += 1; return true },
+            finished: { finished.append($0) })
+        XCTAssertTrue(restarted)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(finished, [true])
+        XCTAssertEqual(backend.ops, [.unregister(.server), .register(.server)])
+        XCTAssertNil(controller.restartError)
+    }
+
+    @MainActor
+    func testRestartForUpdateDoesNothingWhenTheServerIsNotEnabled() async {
+        for status in [SMAppService.Status.notRegistered, .requiresApproval, .notFound] {
+            let backend = FakeBackend()
+            backend.setStatus(status, for: .server)
+            let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+            var asked = 0
+            let restarted = await controller.restartForUpdate(stillNeeded: { asked += 1; return true })
+            XCTAssertFalse(restarted, "status \(status)")
+            XCTAssertEqual(asked, 0, "status \(status)")
+            XCTAssertEqual(backend.ops, [], "status \(status)")
+        }
+    }
+
+    @MainActor
+    func testRestartForUpdateReturnsFalseWhenARestartIsAlreadyWaiting() async {
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+        // The MCP settings' restart is queued and has not started.
+        XCTAssertTrue(controller.restartBackgroundServer())
+        var asked = 0
+        let restarted = await controller.restartForUpdate(stillNeeded: { asked += 1; return true })
+        XCTAssertFalse(restarted)
+        XCTAssertEqual(asked, 0)
+        await controller.waitForRestarts()
+        // The waiting restart ran, and it covers this one.
+        XCTAssertEqual(backend.ops, [.unregister(.server), .register(.server)])
+    }
+
+    @MainActor
+    func testRestartForUpdateSkipsTheRestartWhenNoLongerNeeded() async {
+        let backend = FakeBackend()
+        backend.setStatus(.enabled, for: .server)
+        let controller = makeMCPController(recorded: true, store: FakeConfigStore([:]), backend: backend)
+        var finished: [Bool] = []
+        let restarted = await controller.restartForUpdate(
+            stillNeeded: { false }, finished: { finished.append($0) })
+        XCTAssertFalse(restarted)
+        XCTAssertEqual(finished, [])
+        XCTAssertEqual(backend.ops, [])
+        // The gate is free again: the next restart queues.
+        XCTAssertTrue(controller.restartBackgroundServer())
+        await controller.waitForRestarts()
+        XCTAssertEqual(backend.ops, [.unregister(.server), .register(.server)])
     }
 
     @MainActor

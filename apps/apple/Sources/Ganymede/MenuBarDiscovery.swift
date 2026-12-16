@@ -132,6 +132,9 @@ struct MenuBarDiscoveredServer: Equatable, Identifiable, Sendable {
     var isVersionMismatched: Bool
     /// Optional validated companion `jpserver-<pid>-open.html` for Open in Browser.
     var openHTMLURL: URL?
+    /// Set when this is the background server job's process and it predates
+    /// the installed app (#1424): the menu bar offers a restart.
+    var stale: StaleBackgroundServer?
 
     var id: String { "\(pid):\(url.absoluteString)" }
     var port: Int? { url.port }
@@ -231,15 +234,66 @@ struct MenuBarServerDiscovery: Sendable {
 
     let probe: any ThisMacProbe
     let fileSystem: any MenuBarFileSystem
+    /// Names the background server's launchd job process and the paths that
+    /// tell whether it predates the installed app (#1424).
+    let jobProbe: any BackgroundServerJobProbe
 
     init(
         probe: any ThisMacProbe = SystemThisMacProbe(
             bundledTool: SystemThisMacProbe.enclosingAppBundledTool()
         ),
-        fileSystem: any MenuBarFileSystem = SystemMenuBarFileSystem()
+        fileSystem: any MenuBarFileSystem = SystemMenuBarFileSystem(),
+        jobProbe: any BackgroundServerJobProbe = SystemBackgroundServerJobProbe()
     ) {
         self.probe = probe
         self.fileSystem = fileSystem
+        self.jobProbe = jobProbe
+    }
+
+    /// The background server's process when it predates the installed app
+    /// (#1424), from the job's own `jpserver-<pid>.json` rather than a scan:
+    /// the main app asks this off the main thread. The file gets the same
+    /// hygiene checks as a scan's, and the server must be running and
+    /// listening on a trusted loopback address, so its token goes nowhere
+    /// else. Nil when the job isn't running, its file doesn't pass, or the
+    /// server isn't stale.
+    func staleBackgroundServer(
+        in directory: URL = AppMCP.runtimeDirectory()
+    ) -> StaleBackgroundServer? {
+        guard let helperPath = staleHelperPath, let jobPID = jobProbe.jobPID() else { return nil }
+        let file = directory.appendingPathComponent("jpserver-\(jobPID).json")
+        guard case .success(let data) = fileSystem.readPrivateInfoFile(at: file),
+              case .success(let candidate) = parseCandidate(data: data, file: file),
+              validateLiveLoopback(candidate) == nil
+        else { return nil }
+        return evaluateStale(jobPID: jobPID, helperPath: helperPath, candidates: [candidate])
+    }
+
+    /// This app's own helper path when the app has a team identifier and
+    /// bundles one, else nil: an unsigned or ad-hoc build never acts, and
+    /// asks launchd nothing.
+    private var staleHelperPath: String? {
+        guard !(probe.teamIdentifier ?? "").isEmpty,
+              let path = probe.helperPath, !path.isEmpty
+        else { return nil }
+        return path
+    }
+
+    /// `BackgroundServerStaleness` for the job's process `jobPID`, only when
+    /// it is one of `candidates` (`helperPath` and the team identifier were
+    /// checked by the caller). Its paths are read only then.
+    private func evaluateStale(
+        jobPID: Int32, helperPath: String, candidates: [ParsedCandidate]
+    ) -> StaleBackgroundServer? {
+        guard candidates.contains(where: { $0.pid == jobPID }) else { return nil }
+        return BackgroundServerStaleness.evaluate(
+            jobPID: jobPID,
+            candidates: candidates.map(staleCandidate),
+            bundledVersion: probe.bundledVersion,
+            helperPath: helperPath,
+            hasTeam: true,
+            launchedPath: jobProbe.launchedPath(of: jobPID),
+            livePath: jobProbe.livePath(of: jobPID))
     }
 
     func scan(
@@ -300,14 +354,30 @@ struct MenuBarServerDiscovery: Sendable {
             preferredRoot: preferredRoot
         )
 
+        // With no verified primary, launchd names the background server: after
+        // an app update the old process fails the path and signature checks,
+        // and would otherwise sit in Other Servers (#1424). Asked once per
+        // scan, and only then.
+        var staleServer: StaleBackgroundServer?
+        var staleKey: ServerKey?
+        if primaryKey == nil, !liveValidated.isEmpty, let helperPath = staleHelperPath,
+           let jobPID = jobProbe.jobPID()
+        {
+            staleServer = evaluateStale(jobPID: jobPID, helperPath: helperPath, candidates: liveValidated)
+            if let staleServer, let match = liveValidated.first(where: { $0.pid == staleServer.pid }) {
+                staleKey = ServerKey(pid: match.pid, url: match.url)
+            }
+        }
+
         var primaryBackground: MenuBarDiscoveredServer?
         var otherServers: [MenuBarDiscoveredServer] = []
 
         for candidate in liveValidated {
             let key = ServerKey(pid: candidate.pid, url: candidate.url)
-            let isVerified = verifiedKeys.contains(key)
-            let isMismatched = mismatchedKeys.contains(key)
-            let isPrimary = key == primaryKey
+            let isStale = staleKey != nil && key == staleKey
+            let isVerified = !isStale && verifiedKeys.contains(key)
+            let isMismatched = isStale || mismatchedKeys.contains(key)
+            let isPrimary = key == primaryKey || isStale
             let openHTML = companionOpenHTML(for: candidate.file, pid: candidate.pid)
             let discovered = MenuBarDiscoveredServer(
                 pid: candidate.pid,
@@ -319,7 +389,8 @@ struct MenuBarServerDiscovery: Sendable {
                 kind: isPrimary ? .primaryBackground : .otherLocal,
                 isVerifiedBundled: isVerified,
                 isVersionMismatched: isMismatched,
-                openHTMLURL: openHTML
+                openHTMLURL: openHTML,
+                stale: isStale ? staleServer : nil
             )
             if isPrimary {
                 primaryBackground = discovered
@@ -367,6 +438,12 @@ struct MenuBarServerDiscovery: Sendable {
         var root: URL
         var version: String
         var role: String?
+    }
+
+    private func staleCandidate(_ candidate: ParsedCandidate) -> BackgroundServerStaleCandidate {
+        BackgroundServerStaleCandidate(
+            pid: candidate.pid, url: candidate.url, token: candidate.token,
+            root: candidate.root, version: candidate.version)
     }
 
     private func parseCandidate(data: Data, file: URL) -> Result<ParsedCandidate, MenuBarInfoFileRejection> {

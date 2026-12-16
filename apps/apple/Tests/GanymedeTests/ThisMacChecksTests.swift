@@ -43,8 +43,10 @@ final class ThisMacChecksTests: XCTestCase {
         var mismatched: [ThisMacServer] = []
         /// Whether the background server LaunchAgent is enabled (#912).
         var isBackgroundServerEnabled = false
-        /// Pids sent `SIGTERM` by the version check (#912).
-        var terminated: [Int32] = []
+        /// The background server's stale process, as launchd names it (#1424),
+        /// and how many times a check asked.
+        var stale: StaleBackgroundServer?
+        var staleAsked = 0
         /// Explicit scan result override for failure-notice tests (#887).
         var scanResult: ThisMacScanResult?
         /// The runtime directory's `jpserver-*.json` files and their dates.
@@ -76,8 +78,9 @@ final class ThisMacChecksTests: XCTestCase {
             return scanResult ?? ThisMacScanResult(verified: now, mismatched: mismatched)
         }
 
-        func terminate(pid: Int32) {
-            terminated.append(pid)
+        func staleBackgroundServer() async -> StaleBackgroundServer? {
+            staleAsked += 1
+            return stale
         }
 
         func watch(pid: Int32, exit: @escaping @MainActor @Sendable () -> Void) -> any ThisMacWatch {
@@ -447,6 +450,365 @@ final class ThisMacChecksTests: XCTestCase {
         XCTAssertNotNil(checks.servers.notice(for: .machine(hereID)))
         checks.stopTrust()
         XCTAssertNil(checks.servers.notice(for: .machine(hereID)))
+    }
+
+    // MARK: A stale background server (#1424)
+
+    private func staleServer(pid: Int32 = 5151) -> StaleBackgroundServer {
+        StaleBackgroundServer(
+            pid: pid, url: URL(string: "http://127.0.0.1:62026/")!, token: "old-token",
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true),
+            runningVersion: "0.20.0", bundledVersion: "0.21.0", reason: .versionChanged)
+    }
+
+    /// What the stale server's handling does: the kernel count it answers,
+    /// what the person answers, and what ran.
+    @MainActor
+    private final class StaleLog {
+        var kernels: Int?
+        var answer = false
+        var kernelAsks: [Int32] = []
+        var prompts: [(pid: Int32, count: Int?)] = []
+        var restarts = 0
+    }
+
+    @MainActor
+    private func staleChecks(_ world: FakeWorld, _ log: StaleLog) -> ThisMacChecks {
+        let checks = ThisMacChecks(world: world)
+        checks.kernelCount = { stale in
+            log.kernelAsks.append(stale.pid)
+            return log.kernels
+        }
+        checks.askToRestart = { stale, count in
+            log.prompts.append((stale.pid, count))
+            return log.answer
+        }
+        checks.restartBackgroundServer = { stillNeeded in
+            // Runs the restart's turn check as the real restart does.
+            guard await stillNeeded() else { return false }
+            log.restarts += 1
+            return true
+        }
+        return checks
+    }
+
+    @MainActor
+    func testStaleServerWithNoKernelsRestartsWithoutAsking() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertTrue(log.prompts.isEmpty)
+        // The restart is followed by a check for the new server.
+        XCTAssertGreaterThanOrEqual(world.asked, 2)
+    }
+
+    @MainActor
+    func testStaleServerWithKernelsAsksAndRestartsOnlyWhenTheAnswerIsYes() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let log = StaleLog()
+        log.kernels = 2
+        log.answer = false
+        let checks = staleChecks(world, log)
+
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.prompts.map { $0.pid }, [5151])
+        XCTAssertEqual(log.prompts.map { $0.count }, [2])
+        XCTAssertEqual(log.restarts, 0, "Later leaves it running")
+
+        // Another stale process, another question; this one is answered yes.
+        world.stale = staleServer(pid: 6262)
+        log.answer = true
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.prompts.map { $0.pid }, [5151, 6262])
+        XCTAssertEqual(log.restarts, 1)
+    }
+
+    @MainActor
+    func testStaleServerWhoseKernelsCantBeListedAsks() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let log = StaleLog()
+        log.kernels = nil
+        log.answer = true
+        let checks = staleChecks(world, log)
+
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.prompts.count, 1)
+        XCTAssertNil(log.prompts.first?.count)
+        XCTAssertEqual(log.restarts, 1)
+    }
+
+    @MainActor
+    func testTheSameStalePIDIsHandledOncePerRun() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let log = StaleLog()
+        log.kernels = 1
+        log.answer = false
+        let checks = staleChecks(world, log)
+
+        for _ in 0..<3 {
+            checks.refresh()
+            await checks.waitForChecks()
+        }
+        XCTAssertEqual(log.kernelAsks, [5151])
+        XCTAssertEqual(log.prompts.count, 1)
+        XCTAssertEqual(checks.handledStalePIDs, [5151])
+
+        // Once the process is gone it is forgotten, so a reused pid is new.
+        world.stale = nil
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertTrue(checks.handledStalePIDs.isEmpty)
+        world.stale = staleServer()
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.prompts.count, 2)
+    }
+
+    @MainActor
+    func testNothingHappensToAStaleServerWhenTheBackgroundServerIsOff() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = false
+        world.stale = staleServer()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(world.staleAsked, 0)
+        XCTAssertTrue(log.kernelAsks.isEmpty)
+        XCTAssertTrue(log.prompts.isEmpty)
+        XCTAssertEqual(log.restarts, 0)
+    }
+
+    @MainActor
+    func testAYesRestartsOnlyWhileTheSameProcessIsStillTheJobsStaleOne() async {
+        // While the question is open the job's server stops being stale (the
+        // person restarted it themselves), or another process runs the job.
+        for replacement in [nil, staleServer(pid: 7777)] {
+            let world = FakeWorld()
+            world.isBackgroundServerEnabled = true
+            world.stale = staleServer()
+            let log = StaleLog()
+            log.kernels = 2
+            let checks = staleChecks(world, log)
+            checks.askToRestart = { stale, count in
+                log.prompts.append((stale.pid, count))
+                // Yes to the first question only; a different stale process
+                // is a new question, answered Later here.
+                guard stale.pid == 5151 else { return false }
+                world.stale = replacement
+                return true
+            }
+
+            checks.refresh()
+            await checks.waitForChecks()
+            XCTAssertEqual(log.prompts.first?.pid, 5151)
+            XCTAssertEqual(log.restarts, 0, "replaced by \(String(describing: replacement?.pid))")
+        }
+    }
+
+    @MainActor
+    func testAYesAfterTheBackgroundServerWasTurnedOffDoesNotRestart() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let log = StaleLog()
+        log.kernels = 2
+        let checks = staleChecks(world, log)
+        checks.askToRestart = { stale, count in
+            log.prompts.append((stale.pid, count))
+            world.isBackgroundServerEnabled = false
+            return true
+        }
+
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.prompts.count, 1)
+        XCTAssertEqual(log.restarts, 0)
+    }
+
+    @MainActor
+    func testAYesRestartsWhenTheSameProcessIsStillStale() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let log = StaleLog()
+        log.kernels = 2
+        log.answer = true
+        let checks = staleChecks(world, log)
+
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.restarts, 1)
+        // Once for the check and once to confirm the answer.
+        XCTAssertGreaterThanOrEqual(world.staleAsked, 2)
+    }
+
+    @MainActor
+    func testHandledStalePIDsAreForgottenWhenTheBackgroundServerIsTurnedOff() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let log = StaleLog()
+        log.kernels = 1
+        let checks = staleChecks(world, log)
+
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(checks.handledStalePIDs, [5151])
+
+        world.isBackgroundServerEnabled = false
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertTrue(checks.handledStalePIDs.isEmpty)
+
+        // Turned on again, the same pid is asked about afresh.
+        world.isBackgroundServerEnabled = true
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.prompts.count, 2)
+    }
+
+    @MainActor
+    func testTheAppModelsHookupReplacesTheDefaults() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let checks = ThisMacChecks(world: world)
+        checks.kernelCount = { _ in 0 }
+        XCTAssertFalse(checks.isStaleServerHandlingConfigured)
+        // Unconfigured, nothing restarts and nobody is asked.
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertNil(checks.askToRestart)
+        XCTAssertNil(checks.restartBackgroundServer)
+
+        var restarts = 0
+        checks.configureStaleServerHandling { stillNeeded in
+            restarts += 1
+            return await stillNeeded()
+        }
+        XCTAssertTrue(checks.isStaleServerHandlingConfigured)
+        XCTAssertNotNil(checks.askToRestart)
+        let restart = checks.restartBackgroundServer
+        let restarted = await restart?({ true })
+        XCTAssertEqual(restarted, true)
+        XCTAssertEqual(restarts, 1)
+    }
+
+    @MainActor
+    func testTheRestartIsOnlyStillNeededWhileTheSameProcessIsStaleAndTheServerEnabled() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = staleServer()
+        let checks = ThisMacChecks(world: world)
+        checks.kernelCount = { _ in 0 }
+        var answers: [Bool] = []
+        checks.configureStaleServerHandling { stillNeeded in
+            // The restart's turn: the job's process changes, then the
+            // server is turned off, while the restart waited.
+            answers.append(await stillNeeded())
+            world.stale = self.staleServer(pid: 7777)
+            answers.append(await stillNeeded())
+            world.stale = nil
+            answers.append(await stillNeeded())
+            world.stale = self.staleServer()
+            world.isBackgroundServerEnabled = false
+            answers.append(await stillNeeded())
+            return false
+        }
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(answers, [true, false, false, false])
+    }
+
+    func testAppModelConfiguresTheStaleServerHandling() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent() // GanymedeTests
+                .deletingLastPathComponent() // Tests
+                .deletingLastPathComponent() // apple
+                .appendingPathComponent("Sources/Ganymede/AppModel.swift"),
+            encoding: .utf8)
+        XCTAssertTrue(source.contains("thisMacChecks.configureStaleServerHandling"))
+        XCTAssertTrue(source.contains("mcpSettings.restartForUpdate("))
+    }
+
+    func testRestartOrAskFollowsTheKernelCount() {
+        XCTAssertEqual(StaleServerAction.decide(kernelCount: 0), .restart)
+        XCTAssertEqual(StaleServerAction.decide(kernelCount: 1), .ask)
+        XCTAssertEqual(StaleServerAction.decide(kernelCount: 5), .ask)
+        XCTAssertEqual(StaleServerAction.decide(kernelCount: nil), .ask)
+    }
+
+    func testTheKernelCountReadsAJSONArrayFromA2xxOnly() {
+        func count(_ json: String, _ status: Int = 200) -> Int? {
+            StaleBackgroundServerKernels.kernelCount(from: Data(json.utf8), status: status)
+        }
+        XCTAssertEqual(count("[]"), 0)
+        XCTAssertEqual(count(#"[{"id":"a"},{"id":"b"}]"#), 2)
+        XCTAssertNil(count("[]", 401))
+        XCTAssertNil(count(#"{"message":"no"}"#))
+        XCTAssertNil(count("<html>"))
+    }
+
+    func testTheKernelCountAsksTheServerWithItsToken() async {
+        final class Seen: @unchecked Sendable {
+            var request: URLRequest?
+        }
+        let seen = Seen()
+        let count = await StaleBackgroundServerKernels.count(of: staleServer()) { request in
+            seen.request = request
+            return (Data("[{},{},{}]".utf8), 200)
+        }
+        XCTAssertEqual(count, 3)
+        XCTAssertEqual(seen.request?.url?.absoluteString, "http://127.0.0.1:62026/api/kernels")
+        XCTAssertEqual(seen.request?.value(forHTTPHeaderField: "Authorization"), "token old-token")
+        XCTAssertEqual(seen.request?.timeoutInterval, 3)
+
+        let failed = await StaleBackgroundServerKernels.count(of: staleServer()) { _ in
+            throw URLError(.timedOut)
+        }
+        XCTAssertNil(failed)
+    }
+
+    func testThePromptNamesTheOldVersionAndTheKernels() {
+        let stale = staleServer()
+        let prefix = "The background server is still running Ganymede 0.20.0 from before the update. "
+        XCTAssertEqual(
+            StaleServerPrompt.message(for: stale, kernelCount: 2),
+            prefix + "2 kernels are running on it; restarting stops them and clears their variables."
+                + " Saved notebooks are not affected.")
+        XCTAssertEqual(
+            StaleServerPrompt.message(for: stale, kernelCount: 1),
+            prefix + "1 kernel is running on it; restarting stops it and clears its variables."
+                + " Saved notebooks are not affected.")
+        XCTAssertEqual(
+            StaleServerPrompt.message(for: stale, kernelCount: nil),
+            prefix + "Kernels may be running on it; restarting stops them and clears their variables."
+                + " Saved notebooks are not affected.")
+        var rebuilt = stale
+        rebuilt.reason = .helperReplaced
+        XCTAssertTrue(
+            StaleServerPrompt.message(for: rebuilt, kernelCount: 1)
+                .hasPrefix("The background server is still running an earlier build from before the update."))
     }
 }
 #endif

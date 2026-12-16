@@ -529,6 +529,9 @@ struct MenuBarSnapshot: Equatable, Sendable {
     var executionsError: String?
     /// Other live local Ganymede servers discovered beside the primary server (#1091).
     var otherServers: [MenuBarServerInstance] = []
+    /// The running background server predates the installed app and a restart
+    /// brings it up to date (#1424).
+    var isUpdateReady = false
 
     /// Builds a snapshot from raw app and LaunchAgent states. When
     /// `backgroundRunning` is true and `liveServerStatus` includes live
@@ -549,7 +552,8 @@ struct MenuBarSnapshot: Equatable, Sendable {
         executions: [MenuBarExecution]? = nil,
         executionsError: String? = nil,
         otherServers: [MenuBarServerInstance] = [],
-        liveServerStatus: MenuBarLiveServerStatus? = nil
+        liveServerStatus: MenuBarLiveServerStatus? = nil,
+        isUpdateReady: Bool = false
     ) -> MenuBarSnapshot {
         let serverMode: ServerMode
         if backgroundStatus == .enabled {
@@ -601,7 +605,8 @@ struct MenuBarSnapshot: Equatable, Sendable {
             actionError: actionError,
             executions: executions,
             executionsError: executionsError,
-            otherServers: otherServers
+            otherServers: otherServers,
+            isUpdateReady: serverMode == .backgroundRunning && isUpdateReady
         )
     }
 
@@ -632,7 +637,7 @@ struct MenuBarSnapshot: Equatable, Sendable {
         switch serverMode {
         case .backgroundRunning:
             return Self.runningSummary(
-                prefix: "Background server running",
+                prefix: isUpdateReady ? "Background server update ready" : "Background server running",
                 kernelCount: kernels.count,
                 primaryBusyCount: primaryBusy,
                 otherServerCount: otherServers.count,
@@ -1288,7 +1293,8 @@ final class MenuBarController {
             executions: executions,
             executionsError: executionsError,
             otherServers: otherServers ?? self.otherServers,
-            liveServerStatus: primaryServerStatus
+            liveServerStatus: primaryServerStatus,
+            isUpdateReady: primaryServer?.stale != nil
         )
     }
 

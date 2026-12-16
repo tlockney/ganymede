@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import Darwin
 import Foundation
 import Observation
@@ -16,7 +17,7 @@ protocol ThisMacWatch: AnyObject {
 /// protocol so the tests answer with no info files, processes or folders: the
 /// verifier's scan (verified servers, failure reasons, and any verified
 /// bundled helper with a version mismatch), a pid's exit, the runtime
-/// directory's writes, and signaling a stale background server.
+/// directory's writes, and the background server job's stale process.
 @MainActor
 protocol ThisMacCheckWorld {
     /// The verifier's scan of the runtime directory, read off the main
@@ -38,37 +39,37 @@ protocol ThisMacCheckWorld {
     /// with it before a check.
     var debounce: Duration { get }
     /// Whether the background server LaunchAgent is enabled (#912): only
-    /// then does a version mismatch send `SIGTERM` so launchd restarts it.
+    /// then is a stale background server restarted or offered a restart.
     var isBackgroundServerEnabled: Bool { get }
-    /// Sends `SIGTERM` to a verified bundled helper pid whose version differs
-    /// from the app's (#912). Never called for an unverified pid.
-    func terminate(pid: Int32)
+    /// The background server's process when it predates the installed app
+    /// (#1424): launchd names the job's process, which is stale when its
+    /// version differs from the bundled tool's or the update replaced its
+    /// binary. Read off the main thread, since it runs
+    /// `launchctl` and the bundled tool.
+    func staleBackgroundServer() async -> StaleBackgroundServer?
 }
 
 /// The system's answers (#883, #912): `ThisMacVerifier` for the files and the
 /// processes behind them, a dispatch process source per verified pid, a file
-/// system source on the runtime directory, and `SMAppService` + `SIGTERM` for
-/// restarting an outdated background server.
+/// system source on the runtime directory, `SMAppService`, and launchd's own
+/// account of the background server's process (#1424).
 @MainActor
 final class SystemThisMacCheckWorld: ThisMacCheckWorld {
     private let verifier: ThisMacVerifier
     private let directory: URL
     private let service: any BackgroundServerService
-    private let signal: @Sendable (Int32) -> Void
+    private let discovery: MenuBarServerDiscovery
 
     init(
         verifier: ThisMacVerifier = ThisMacVerifier(),
         directory: URL = AppMCP.runtimeDirectory(),
         service: any BackgroundServerService = DisabledBackgroundServerService.defaultService(),
-        signal: @escaping @Sendable (Int32) -> Void = { pid in
-            NSLog("Ganymede: background server pid %d version mismatch; sending SIGTERM so launchd restarts it", pid)
-            _ = Darwin.kill(pid, SIGTERM)
-        }
+        discovery: MenuBarServerDiscovery = MenuBarServerDiscovery()
     ) {
         self.verifier = verifier
         self.directory = directory
         self.service = service
-        self.signal = signal
+        self.discovery = discovery
     }
 
     func scan() async -> ThisMacScanResult {
@@ -81,7 +82,13 @@ final class SystemThisMacCheckWorld: ThisMacCheckWorld {
 
     var isBackgroundServerEnabled: Bool { service.status == .enabled }
 
-    func terminate(pid: Int32) { signal(pid) }
+    func staleBackgroundServer() async -> StaleBackgroundServer? {
+        let discovery = discovery
+        let directory = directory
+        return await Task.detached(priority: .utility) {
+            discovery.staleBackgroundServer(in: directory)
+        }.value
+    }
 
     /// A pid's exit, as `kill(pid, 0)` can't see it: a source that fires
     /// when the process ends, however it ends.
@@ -192,9 +199,47 @@ final class ThisMacChecks {
     @ObservationIgnored private var infoFiles: [String: Date] = [:]
     /// The write in the runtime directory that is waiting for its fellows.
     @ObservationIgnored private var debouncing: Task<Void, Never>?
-    /// Verified mismatched pids already sent `SIGTERM`, so back-to-back scans
-    /// while the server is shutting down do not signal the same pid repeatedly.
-    @ObservationIgnored private var signaledMismatches: Set<Int32> = []
+    /// The check for a stale background server that is out, if one is: one
+    /// at a time, so a prompt that waits for an answer isn't asked again by
+    /// the next scan (#1424).
+    @ObservationIgnored private var staleCheck: Task<Void, Never>?
+    /// Stale background server pids already restarted or asked about, so a
+    /// process is handled once per app run (#1424). Cleared of a pid once
+    /// that process is no longer the stale one.
+    @ObservationIgnored private(set) var handledStalePIDs: Set<Int32> = []
+    /// How many kernels run on a stale background server, nil when they
+    /// can't be listed (#1424). The default's request runs off the main
+    /// thread.
+    @ObservationIgnored var kernelCount: @MainActor (StaleBackgroundServer) async -> Int? = { stale in
+        await StaleBackgroundServerKernels.count(of: stale)
+    }
+    /// Restarts the background server unless `stillNeeded` says no when the
+    /// restart's turn comes; whether it did (#1424). `AppModel` sets it to
+    /// the restart Settings and the MCP settings use, behind the same gate.
+    /// Nil until set: nothing restarts.
+    @ObservationIgnored var restartBackgroundServer:
+        (@MainActor (_ stillNeeded: @escaping @MainActor () async -> Bool) async -> Bool)?
+    /// Asks whether to restart a stale background server that has `count`
+    /// kernels running (nil: unknown) (#1424). `AppModel` shows the alert.
+    /// Nil until set: the answer is no.
+    @ObservationIgnored var askToRestart: (@MainActor (StaleBackgroundServer, Int?) async -> Bool)?
+
+    /// Whether `AppModel` has set what a stale background server needs: the
+    /// restart and the question.
+    var isStaleServerHandlingConfigured: Bool {
+        restartBackgroundServer != nil && askToRestart != nil
+    }
+
+    /// Sets what a stale background server needs (#1424): the alert, and
+    /// `restart` for the restart itself.
+    func configureStaleServerHandling(
+        restart: @escaping @MainActor (_ stillNeeded: @escaping @MainActor () async -> Bool) async -> Bool
+    ) {
+        askToRestart = { stale, kernelCount in
+            StaleServerPrompt.ask(stale, kernelCount: kernelCount)
+        }
+        restartBackgroundServer = restart
+    }
 
     /// `world` is the app's own unless a test passes a fake.
     init(world: (any ThisMacCheckWorld)? = nil) {
@@ -237,15 +282,19 @@ final class ThisMacChecks {
     /// Waits for the check that is out, and any it runs again: for the
     /// tests, since a check runs off the main thread.
     func waitForChecks() async {
-        while let running {
-            await running.value
+        while running != nil || staleCheck != nil {
+            if let running {
+                await running.value
+            } else if let staleCheck {
+                await staleCheck.value
+            }
         }
     }
 
     /// What a check found (#883, #912, #887), on the main actor: the remotes
     /// whose server it verified, the failure reason of any loopback remote
     /// that didn't, the processes whose exit ends a remote's trust, and any
-    /// verified version-mismatched background server to restart.
+    /// stale background server to restart or ask about (#1424).
     private func finished(_ found: ThisMacScanResult, generation: Int) {
         running = nil
         // A check that began before the trust was dropped names mounts that
@@ -257,14 +306,13 @@ final class ThisMacChecks {
         refresh()
     }
 
-    /// Applies what a check found: the runtime directory is watched, any
-    /// verified background server of another version is sent `SIGTERM` so
-    /// launchd restarts it from the updated binary (#912), and a new set of
-    /// verified servers is watched from scratch, so an old pid's exit can't
-    /// end a new server's trust.
+    /// Applies what a check found: the runtime directory is watched, a stale
+    /// background server is restarted or offered a restart (#1424), and a new
+    /// set of verified servers is watched from scratch, so an old pid's exit
+    /// can't end a new server's trust.
     private func apply(_ found: ThisMacScanResult) {
         watchRuntimeDirectory()
-        restartMismatched(found.mismatched)
+        checkStaleBackgroundServer()
         if lastScan != found {
             lastScan = found
         }
@@ -291,18 +339,48 @@ final class ThisMacChecks {
         }
     }
 
-    /// Signals verified bundled helpers whose version differs from the app's
-    /// (#912) when the LaunchAgent is enabled, so launchd restarts them from
-    /// the updated binary. Only pids that `ThisMacVerifier` matched to the
-    /// bundled helper's path, signature and loopback listener reach this list.
-    private func restartMismatched(_ mismatched: [ThisMacServer]) {
-        let current = Set(mismatched.map(\.pid))
-        signaledMismatches.formIntersection(current)
-        guard world.isBackgroundServerEnabled else { return }
-        for server in mismatched where server.pid > 0 && !signaledMismatches.contains(server.pid) {
-            signaledMismatches.insert(server.pid)
-            world.terminate(pid: server.pid)
+    /// Looks for a background server that predates the installed app (#1424),
+    /// when the LaunchAgent is enabled: launchd names the job's process, since
+    /// after an app update the old process fails the path and signature
+    /// checks and is never "mismatched". One check is out at a time.
+    private func checkStaleBackgroundServer() {
+        guard world.isBackgroundServerEnabled else {
+            handledStalePIDs.removeAll()
+            return
         }
+        guard staleCheck == nil else { return }
+        staleCheck = Task { [weak self, world] in
+            let stale = await world.staleBackgroundServer()
+            guard let self else { return }
+            await self.handle(stale: stale)
+            self.staleCheck = nil
+        }
+    }
+
+    /// Restarts `stale` at once when no kernel runs on it, else asks once:
+    /// `Later` leaves it running, and the menu bar keeps offering the restart.
+    /// A yes restarts only if the same process is still the job's stale one
+    /// and the background server is still enabled, checked again when the
+    /// restart's turn comes: the person may have taken minutes to answer, and
+    /// a restart may be ahead of it.
+    private func handle(stale: StaleBackgroundServer?) async {
+        handledStalePIDs.formIntersection(stale.map { [$0.pid] } ?? [])
+        guard let stale, world.isBackgroundServerEnabled,
+              handledStalePIDs.insert(stale.pid).inserted
+        else { return }
+        let count = await kernelCount(stale)
+        switch StaleServerAction.decide(kernelCount: count) {
+        case .restart:
+            break
+        case .ask:
+            guard let askToRestart, await askToRestart(stale, count) else { return }
+        }
+        guard world.isBackgroundServerEnabled, let restartBackgroundServer else { return }
+        let world = world
+        _ = await restartBackgroundServer {
+            await world.staleBackgroundServer()?.pid == stale.pid && world.isBackgroundServerEnabled
+        }
+        refresh()
     }
 
     // MARK: Trust
@@ -358,7 +436,6 @@ final class ThisMacChecks {
         generation += 1
         watchProcesses()
         stopRuntimeWatch()
-        signaledMismatches.removeAll()
         pending = false
         if hadVerified { onVerifiedServersChanged?([]) }
     }
@@ -415,6 +492,87 @@ final class ThisMacChecks {
         infoFiles = [:]
         debouncing?.cancel()
         debouncing = nil
+    }
+}
+
+/// What the app does about a stale background server (#1424), apart from
+/// `ThisMacChecks`: counting its kernels.
+enum StaleBackgroundServerKernels {
+    /// A request's answer: the body and the HTTP status.
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, Int)
+
+    /// How many kernels the server lists at `GET /api/kernels`, with the
+    /// token it wrote in its info file; nil on any error (no answer, not a
+    /// 2xx, not a JSON array). `stale.url` is a trusted loopback address:
+    /// `MenuBarServerDiscovery` checked it before naming the server.
+    nonisolated static func count(
+        of stale: StaleBackgroundServer,
+        transport: Transport = { request in
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            return (data, http.statusCode)
+        }
+    ) async -> Int? {
+        var request = ServerEndpoint(base: stale.url, token: stale.token).request("api/kernels")
+        request.timeoutInterval = 3
+        do {
+            let (data, status) = try await transport(request)
+            return kernelCount(from: data, status: status)
+        } catch {
+            return nil
+        }
+    }
+
+    /// The number of kernels in a `GET /api/kernels` answer, or nil when it
+    /// isn't a 2xx with a JSON array.
+    nonisolated static func kernelCount(from data: Data, status: Int) -> Int? {
+        guard (200..<300).contains(status),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [Any]
+        else { return nil }
+        return list.count
+    }
+}
+
+/// The alert that asks whether to restart a stale background server that may
+/// have kernels running (#1424).
+enum StaleServerPrompt {
+    static let title = "Restart the background server to finish updating?"
+    static let restartButton = "Restart Now"
+    static let laterButton = "Later"
+
+    /// The alert's text. `kernelCount` is nil when the kernels couldn't be
+    /// listed.
+    static func message(for stale: StaleBackgroundServer, kernelCount: Int?) -> String {
+        let running: String
+        switch stale.reason {
+        case .versionChanged: running = "Ganymede \(stale.runningVersion)"
+        case .helperReplaced: running = "an earlier build"
+        }
+        let kernels: String
+        switch kernelCount {
+        case nil:
+            kernels = "Kernels may be running on it; restarting stops them and clears their variables."
+        case 1?:
+            kernels = "1 kernel is running on it; restarting stops it and clears its variables."
+        case let count?:
+            kernels = "\(count) kernels are running on it; restarting stops them and clears their variables."
+        }
+        return "The background server is still running \(running) from before the update. "
+            + kernels + " Saved notebooks are not affected."
+    }
+
+    /// Shows the alert and answers whether to restart now. UI tests answer
+    /// `Later` without showing it.
+    @MainActor
+    static func ask(_ stale: StaleBackgroundServer, kernelCount: Int?) -> Bool {
+        if UITestHarness.isActive { return false }
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message(for: stale, kernelCount: kernelCount)
+        alert.addButton(withTitle: restartButton)
+        alert.addButton(withTitle: laterButton)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }
 #endif

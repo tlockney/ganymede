@@ -34,6 +34,16 @@ struct MenuBarPresentation: Equatable, Sendable {
         self.bundledVersion = bundledVersion
         self.serviceError = serviceError
     }
+
+    /// The primary server when it predates the installed app (#1424).
+    var staleServer: StaleBackgroundServer? { primaryServer?.stale }
+
+    /// Whether the menu says the background server has an update ready: it
+    /// is running, and either launchd's job process is stale or the snapshot
+    /// says so.
+    var isUpdateReady: Bool {
+        snapshot.serverMode == .backgroundRunning && (staleServer != nil || snapshot.isUpdateReady)
+    }
 }
 
 /// Every user-invocable action in the persistent menu bar menu (#1092).
@@ -88,7 +98,9 @@ enum MenuBarMenuBuilder {
             ))
         case .backgroundRunning, .backgroundEnabled:
             items.append(.action(
-                title: "Restart Server",
+                title: presentation.staleServer?.restartTitle ?? (
+                    presentation.isUpdateReady ? "Restart to Update" : "Restart Server"
+                ),
                 action: .restartBackgroundServer,
                 isEnabled: !presentation.isServerTransitioning
             ))
@@ -165,6 +177,10 @@ enum MenuBarMenuBuilder {
         }
         if presentation.serviceError != nil {
             return "Background Server · Error"
+        }
+        // A running server that predates the installed app (#1424).
+        if presentation.isUpdateReady {
+            return "Background Server · Update Ready"
         }
         switch presentation.snapshot.serverMode {
         case .backgroundRunning:

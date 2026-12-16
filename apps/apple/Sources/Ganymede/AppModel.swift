@@ -319,6 +319,11 @@ final class AppModel {
         thisMacChecks.onServersChanged = { [weak self] in
             self?.syncMachines(refreshTrust: false)
         }
+        // A background server left over from before an update is restarted
+        // when no kernel runs on it, else the person is asked (#1424).
+        thisMacChecks.configureStaleServerHandling { [weak self] stillNeeded in
+            await self?.restartBackgroundServerForUpdate(stillNeeded: stillNeeded) ?? false
+        }
         #else
         modelBox.model = self
         loadInitialMounts(appFolder: appFolder)
@@ -1517,6 +1522,21 @@ final class AppModel {
         // exit and its new info file, and the status notification refreshes the
         // menu bar helper and Settings.
         mcpSettings.restartBackgroundServer { [weak self] changed in
+            guard changed else { return }
+            if !UITestHarness.isActive { ServiceControlCLI.postStatusChangedNotification() }
+            self?.backgroundServerStatusChanged()
+        }
+    }
+
+    /// Restarts a background server left over from before an update, through
+    /// the same gate as the MCP settings' restart (#1424) unless
+    /// `stillNeeded` says no when its turn comes, and whether it did. False
+    /// when the server isn't enabled or a restart is already waiting, which
+    /// covers this one.
+    func restartBackgroundServerForUpdate(
+        stillNeeded: @escaping @MainActor () async -> Bool
+    ) async -> Bool {
+        await mcpSettings.restartForUpdate(stillNeeded: stillNeeded) { [weak self] changed in
             guard changed else { return }
             if !UITestHarness.isActive { ServiceControlCLI.postStatusChangedNotification() }
             self?.backgroundServerStatusChanged()

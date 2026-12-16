@@ -465,7 +465,7 @@ struct SystemThisMacProbe: ThisMacProbe {
 
     /// The executable path recorded by the kernel at `execve` time via
     /// `KERN_PROCARGS2`, standardized and symlink-resolved.
-    private static func launchedPath(_ pid: Int32) -> String? {
+    static func launchedPath(_ pid: Int32) -> String? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {

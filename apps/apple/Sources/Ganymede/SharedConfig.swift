@@ -565,13 +565,56 @@ final class MCPSettingsController {
     /// `finished` runs on the main actor with whether a restart ran or failed
     /// (so the status may have changed), before an error is set. A restart
     /// already waiting covers a later change (`BackgroundServerRestartGate`).
-    func restartBackgroundServer(finished: @escaping @MainActor (Bool) -> Void = { _ in }) {
-        guard gate.request(status: backgroundStatus()) else { return }
+    /// Returns whether a restart was queued: when not (the server isn't
+    /// enabled, or one is already waiting), `finished` never runs.
+    @discardableResult
+    func restartBackgroundServer(finished: @escaping @MainActor (Bool) -> Void = { _ in }) -> Bool {
+        queueRestart(stillNeeded: nil, finished: finished)
+    }
+
+    /// Restarts a background server left over from before an update (#1424)
+    /// through the same gate and queue as `restartBackgroundServer`, and
+    /// returns whether it restarted or failed to (so the status may have
+    /// changed). `stillNeeded` is asked when the queued restart's turn comes,
+    /// after any restart ahead of it finished: when it answers no, nothing
+    /// restarts and this returns false. `finished` runs as
+    /// `restartBackgroundServer`'s does. False, without asking or running
+    /// either, when the server isn't enabled or a restart is already waiting
+    /// (which covers this one).
+    func restartForUpdate(
+        stillNeeded: @escaping @MainActor () async -> Bool,
+        finished: @escaping @MainActor (Bool) -> Void = { _ in }
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let queued = queueRestart(
+                stillNeeded: stillNeeded,
+                finished: { changed in
+                    finished(changed)
+                    continuation.resume(returning: changed)
+                },
+                skipped: { continuation.resume(returning: false) })
+            if !queued { continuation.resume(returning: false) }
+        }
+    }
+
+    /// Queues one restart behind the ones asked for before. `skipped` runs
+    /// instead of `finished` when `stillNeeded` says no or the controller is
+    /// gone before the restart finishes.
+    private func queueRestart(
+        stillNeeded: (@MainActor () async -> Bool)?,
+        finished: @escaping @MainActor (Bool) -> Void,
+        skipped: @escaping @MainActor () -> Void = {}
+    ) -> Bool {
+        guard gate.request(status: backgroundStatus()) else { return false }
         let previous = restartTask
         let backend = self.backend
         restartTask = Task { [weak self] in
             await previous?.value
             self?.gate.started()
+            if let stillNeeded, !(await stillNeeded()) {
+                skipped()
+                return
+            }
             let result = await Task.detached(priority: .userInitiated) { () -> (restarted: Bool, error: String?) in
                 do {
                     return (try ServiceControlCLI.restartServerIfEnabled(backend: backend), nil)
@@ -579,12 +622,16 @@ final class MCPSettingsController {
                     return (false, error.localizedDescription)
                 }
             }.value
-            guard let self else { return }
+            guard let self else {
+                skipped()
+                return
+            }
             finished(result.restarted || result.error != nil)
             // After `finished`, whose status refresh clears the error when the
             // server is no longer enabled: a failed restart shows its error.
             self.restartError = result.error
         }
+        return true
     }
 
     /// Waits for the restarts asked for so far (tests).

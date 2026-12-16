@@ -167,7 +167,7 @@ final class BackgroundServerTests: XCTestCase {
         XCTAssertNotNil(controller.statusText)
     }
 
-    // MARK: Version check & SIGTERM tests
+    // MARK: Version check tests
 
     private struct FakeProbe: ThisMacProbe {
         var teamIdentifier: String? = "ABCDE12345"
@@ -199,24 +199,6 @@ final class BackgroundServerTests: XCTestCase {
         }
     }
 
-    /// Thread-safe recorder for `SIGTERM` calls from the fake world.
-    private final class SignalRecorder: @unchecked Sendable {
-        private let lock = NSLock()
-        private var recorded: [Int32] = []
-
-        func record(_ pid: Int32) {
-            lock.lock()
-            defer { lock.unlock() }
-            recorded.append(pid)
-        }
-
-        var pids: [Int32] {
-            lock.lock()
-            defer { lock.unlock() }
-            return recorded
-        }
-    }
-
     /// Test world wrapping `ThisMacVerifier` and `FakeService` with no-op OS
     /// watches so fake PIDs never register real `DispatchSource.makeProcessSource`
     /// monitors that fire `.exit` immediately and loop `waitForChecks()` (#983).
@@ -229,18 +211,15 @@ final class BackgroundServerTests: XCTestCase {
         private let verifier: ThisMacVerifier
         private let directory: URL
         private let service: FakeService
-        private let signal: @Sendable (Int32) -> Void
 
         init(
             verifier: ThisMacVerifier,
             directory: URL,
-            service: FakeService,
-            signal: @escaping @Sendable (Int32) -> Void
+            service: FakeService
         ) {
             self.verifier = verifier
             self.directory = directory
             self.service = service
-            self.signal = signal
         }
 
         func scan() async -> ThisMacScanResult {
@@ -255,7 +234,7 @@ final class BackgroundServerTests: XCTestCase {
         func infoFileDates() -> [String: Date] { AppMCP.infoFileDates(in: directory) }
         var debounce: Duration { .milliseconds(500) }
         var isBackgroundServerEnabled: Bool { service.status == .enabled }
-        func terminate(pid: Int32) { signal(pid) }
+        func staleBackgroundServer() async -> StaleBackgroundServer? { nil }
     }
 
     @discardableResult
@@ -280,7 +259,7 @@ final class BackgroundServerTests: XCTestCase {
     }
 
     @MainActor
-    func testMatchingVersionSendsNoSignal() async throws {
+    func testMatchingVersionMountsTheBackgroundServer() async throws {
         try writeInfo(pid: verifiedPid, version: "0.18.0")
         var probe = FakeProbe()
         probe.running = [verifiedPid]
@@ -290,12 +269,10 @@ final class BackgroundServerTests: XCTestCase {
 
         let service = FakeService()
         service.status = .enabled
-        let signals = SignalRecorder()
         let world = TestCheckWorld(
             verifier: ThisMacVerifier(probe: probe),
             directory: directory,
-            service: service,
-            signal: { signals.record($0) }
+            service: service
         )
         let checks = ThisMacChecks(world: world)
         let remote = Remote(name: "here", serverURL: "http://127.0.0.1:8888")
@@ -305,16 +282,17 @@ final class BackgroundServerTests: XCTestCase {
         checks.refresh()
         await checks.waitForChecks()
 
-        XCTAssertEqual(signals.pids, [])
         XCTAssertEqual(checks.servers.ids, [ThisMacServers.backgroundMountID, remote.id.uuidString])
         XCTAssertEqual(checks.backgroundServer?.pid, verifiedPid)
     }
 
     @MainActor
-    func testVersionMismatchSignalsVerifiedPidOnly() async throws {
+    func testVersionMismatchIsNotMounted() async throws {
         // One verified bundled helper running an old version, and one
         // unverified server (different path and signature) also on an old
-        // version: only the verified pid receives SIGTERM.
+        // version: neither is mounted, and the check no longer signals either
+        // (a stale background server is restarted or offered a restart by
+        // launchd's job pid, #1424).
         try writeInfo(pid: verifiedPid, port: 8888, version: "0.17.0")
         try writeInfo(pid: unverifiedPid, port: 8889, version: "0.17.0")
         var probe = FakeProbe()
@@ -334,30 +312,26 @@ final class BackgroundServerTests: XCTestCase {
 
         let service = FakeService()
         service.status = .enabled
-        let signals = SignalRecorder()
         let world = TestCheckWorld(
             verifier: ThisMacVerifier(probe: probe),
             directory: directory,
-            service: service,
-            signal: { signals.record($0) }
+            service: service
         )
         let checks = ThisMacChecks(world: world)
 
         checks.refresh()
         await checks.waitForChecks()
 
-        XCTAssertEqual(signals.pids, [verifiedPid])
         XCTAssertTrue(checks.servers.isEmpty)
 
-        // A second check while the old pid is still shutting down does not
-        // signal it again.
+        // A second check finds the same.
         checks.refresh()
         await checks.waitForChecks()
-        XCTAssertEqual(signals.pids, [verifiedPid])
+        XCTAssertTrue(checks.servers.isEmpty)
     }
 
     @MainActor
-    func testUnverifiedPidIsNeverSignaled() async throws {
+    func testUnverifiedServerIsNeverMounted() async throws {
         try writeInfo(pid: unverifiedPid, version: "0.17.0")
         let service = FakeService()
         service.status = .enabled
@@ -398,45 +372,16 @@ final class BackgroundServerTests: XCTestCase {
             ("debugBuild", debugBuild),
             ("noVersion", noVersion),
         ] {
-            let signals = SignalRecorder()
             let world = TestCheckWorld(
                 verifier: ThisMacVerifier(probe: probe),
                 directory: directory,
-                service: service,
-                signal: { signals.record($0) }
+                service: service
             )
             let checks = ThisMacChecks(world: world)
             checks.refresh()
             await checks.waitForChecks()
-            XCTAssertEqual(signals.pids, [], "unexpected signal for \(label)")
+            XCTAssertTrue(checks.servers.isEmpty, "unexpected server for \(label)")
         }
-    }
-
-    @MainActor
-    func testVersionMismatchDoesNotSignalWhenBackgroundServerIsDisabled() async throws {
-        try writeInfo(pid: verifiedPid, version: "0.17.0")
-        var probe = FakeProbe()
-        probe.running = [verifiedPid]
-        probe.paths = [verifiedPid: helperPath]
-        probe.signatures = [verifiedPid: (team, helper)]
-        probe.listeners = [verifiedPid: [("127.0.0.1", 8888)]]
-
-        let service = FakeService()
-        service.status = .notRegistered
-        let signals = SignalRecorder()
-        let world = TestCheckWorld(
-            verifier: ThisMacVerifier(probe: probe),
-            directory: directory,
-            service: service,
-            signal: { signals.record($0) }
-        )
-        let checks = ThisMacChecks(world: world)
-
-        checks.refresh()
-        await checks.waitForChecks()
-
-        XCTAssertEqual(signals.pids, [])
-        XCTAssertTrue(checks.servers.isEmpty)
     }
 
     // MARK: LaunchAgent plist

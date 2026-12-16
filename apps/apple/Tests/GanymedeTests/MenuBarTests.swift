@@ -1434,6 +1434,52 @@ final class MenuBarTests: XCTestCase {
     }
 
     @MainActor
+    func testControllerSnapshotSaysUpdateReadyForAStalePrimary() async throws {
+        let service = FakeService()
+        service.status = .enabled
+        let home = URL(fileURLWithPath: "/Users/me", isDirectory: true)
+        let stale = StaleBackgroundServer(
+            pid: 1001, url: URL(string: "http://127.0.0.1:8888/")!, token: "bg-tok", root: home,
+            runningVersion: "0.20.0", bundledVersion: "0.21.0", reason: .versionChanged)
+        let primary = MenuBarDiscoveredServer(
+            pid: 1001, url: stale.url, token: "bg-tok", root: home,
+            version: "0.20.0", role: nil, kind: .primaryBackground,
+            isVerifiedBundled: false, isVersionMismatched: true, openHTMLURL: nil,
+            stale: stale
+        )
+        var current = primary
+        current.stale = nil
+        let controller = MenuBarController(
+            service: service,
+            fetchKernels: { _ in [] },
+            fetchExecutions: { _ in .unsupported },
+            fetchStatus: { _ in nil },
+            performAction: { _ in }
+        )
+        func snapshot() -> MenuBarSnapshot {
+            controller.snapshot(
+                backgroundRunning: true,
+                embeddedRunning: false,
+                embeddedError: nil,
+                mcpMode: .off,
+                tailnetShare: false,
+                tailnetURL: nil,
+                tailnetError: nil
+            )
+        }
+
+        await controller.refresh(discovery: MenuBarDiscoveryResult(primaryBackground: primary, otherServers: []))
+        XCTAssertTrue(snapshot().isUpdateReady)
+        XCTAssertTrue(snapshot().statusTooltip.contains("update ready"))
+        XCTAssertTrue(snapshot().accessibilityValue.contains("update ready"))
+
+        // Once the server is current again, nothing is ready.
+        await controller.refresh(discovery: MenuBarDiscoveryResult(primaryBackground: current, otherServers: []))
+        XCTAssertFalse(snapshot().isUpdateReady)
+        XCTAssertFalse(snapshot().statusTooltip.contains("update ready"))
+    }
+
+    @MainActor
     func testPerformFallsBackToPrimaryServerEndpointAndFollowsRotatedPrimary() async throws {
         let service = FakeService()
         service.status = .enabled

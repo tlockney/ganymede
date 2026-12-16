@@ -358,7 +358,7 @@ final class BackgroundServerRoutingTests: XCTestCase {
             DummyWatch()
         }
         func infoFileDates() -> [String: Date] { [:] }
-        func terminate(pid: Int32) {}
+        func staleBackgroundServer() async -> StaleBackgroundServer? { nil }
     }
 
     @MainActor
