@@ -159,3 +159,21 @@ test('a failed download says why, and Try Again stays one line beside it', async
   expect(lines).toBe(1);
   expect(await cached(page)).toBe(0);
 });
+
+test('a fresh page opened offline runs a TypeScript cell and asks for no DuckDB', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const cdn = await offline(page);
+  await openApp(page, true);
+  await newNotebook(page);
+  const cell = page.locator('.jp-CodeCell:visible').first();
+  await cell.locator('.cm-content').click();
+  await page.keyboard.insertText('const moons: number = 6 * 7; moons');
+  await page.keyboard.press('Shift+Enter');
+  await expect(cell.locator('.jp-OutputArea-output').getByText('42')).toBeVisible({
+    timeout: 60_000,
+  });
+  expect(cdn).toEqual([]);
+  expect(await cached(page)).toBe(0);
+});

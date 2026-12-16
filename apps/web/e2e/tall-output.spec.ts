@@ -100,3 +100,77 @@ test('a framed output past the height cap scrolls to its last line', async ({ pa
   expect(lastBox.y).toBeGreaterThanOrEqual(0);
   expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(viewport.height);
 });
+
+test('an aspect-ratio box and a full-width image just past the cap scroll to their last line too', async ({
+  page,
+}) => {
+  const tallImage = encodeURIComponent(
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 3000'><rect width='100' height='3000' fill='teal'/></svg>",
+  );
+  writeFileSync(
+    join(ROOT_DIR, FILE),
+    JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {
+        kernelspec: {
+          display_name: 'TypeScript (cdp-kernel, node)',
+          language: 'typescript',
+          name: 'cdp-node',
+        },
+        language_info: { name: 'typescript' },
+      },
+      cells: [
+        code(
+          'ratio',
+          'await jupyter.display(jupyter.html`<div style="width:100%;aspect-ratio:1/40;background:#ccc">Box</div><p id="last">Last line</p>`);',
+        ),
+        code(
+          'image',
+          `await jupyter.display(jupyter.html\`<img style="width:100%;height:auto;display:block" src="data:image/svg+xml,${tallImage}"><p id="last">Last line</p>\`);`,
+        ),
+      ],
+    }),
+  );
+  await openWithToken(page);
+  await openNotebook(page, FILE);
+  await runAll(page);
+  await waitForIdle(page);
+
+  const frames = page.locator('[data-mime-type="text/html"] iframe');
+  for (const [index, name] of [
+    [0, 'the aspect-ratio box'],
+    [1, 'the image'],
+  ] as const) {
+    const frame = frames.nth(index);
+    await expect(frame.contentFrame().locator('#last'), name).toHaveText('Last line');
+    await expect
+      .poll(async () => (await frame.boundingBox())?.height ?? 0, { message: name })
+      .toBe(CAP);
+    await expect
+      .poll(async () => (await frameScroll(frame)).overflowY, { message: name })
+      .toBe('auto');
+    expect((await frameScroll(frame)).scrollable, name).toBeGreaterThan(500);
+    await frame.evaluate(el => el.scrollIntoView({ block: 'end' }));
+    const box = (await frame.boundingBox())!;
+    await page.mouse.move(
+      box.x + box.width / 2,
+      Math.min(box.y + box.height, page.viewportSize()!.height) - 40,
+    );
+    await expect
+      .poll(
+        async () => {
+          await page.mouse.wheel(0, 2_000);
+          const { scrollTop, scrollable } = await frameScroll(frame);
+          return scrollTop >= scrollable;
+        },
+        { message: name },
+      )
+      .toBe(true);
+    // The last line is inside the frame's own box, wherever the page scrolled to.
+    const lastBox = (await frame.contentFrame().locator('#last').boundingBox())!;
+    const frameBox = (await frame.boundingBox())!;
+    expect(lastBox.y, name).toBeGreaterThanOrEqual(frameBox.y);
+    expect(lastBox.y + lastBox.height, name).toBeLessThanOrEqual(frameBox.y + frameBox.height + 1);
+  }
+});

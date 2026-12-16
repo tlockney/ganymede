@@ -86,6 +86,71 @@ for (const mode of ['server', 'browser'] as const) {
   });
 }
 
+for (const mode of ['server', 'browser'] as const) {
+  test(`⌘-click goes to the definition, ⌘Z undoes a rename in one cell only, and F2 on a global shows a notice on ${mode} kernel (#399)`, async ({
+    page,
+  }) => {
+    if (mode === 'server') {
+      await openNewServerNotebook(page);
+    } else {
+      await openNewBrowserNotebook(page);
+    }
+    const cells = page.locator('.jp-Cell');
+    const code = (n: number) => page.locator('.jp-Cell .cm-content').nth(n);
+
+    await code(0).click();
+    await page.keyboard.insertText('const moon = "Io";');
+    await page.keyboard.press('Shift+Enter');
+    await waitForIdle(page);
+    // The language service answers once the kernel does: retry the first ask.
+    await code(1).click();
+    await page.keyboard.insertText('moon.length');
+    await page.keyboard.press('Escape');
+    await runPaletteCommand(page, 'Insert Code Cell');
+    await code(2).click();
+    await page.keyboard.insertText('process');
+    await expect(cells).toHaveCount(3);
+
+    // ⌘-click (Ctrl-click off the Mac) on `moon` in the later cell selects the
+    // definition in the first cell.
+    const usage = cells.nth(1).locator('.cm-line').first();
+    await expect(async () => {
+      await usage.click({ position: { x: 12, y: 8 }, modifiers: ['ControlOrMeta'] });
+      await expect(cells.first()).toHaveClass(/jp-mod-active/, { timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
+    await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe('moon');
+
+    // F2 renames in both cells; the cursor is on the declaration in cell 0.
+    await page.keyboard.press('F2');
+    const renameInput = page.locator('.rename-prompt input');
+    await expect(renameInput).toBeVisible();
+    await renameInput.fill('planet');
+    await renameInput.press('Enter');
+    await expect(code(0)).toContainText('const planet = "Io";');
+    await expect(code(1)).toContainText('planet.length');
+
+    // ⌘Z in the first cell undoes that cell only.
+    await code(0).click();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(code(0)).toContainText('const moon = "Io";');
+    await expect(code(1)).toContainText('planet.length');
+
+    // A global the kernel owns can't be renamed: a notice, and nothing changes.
+    await code(2).click();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('F2');
+    await expect(renameInput).toBeVisible();
+    await renameInput.fill('proc');
+    await renameInput.press('Enter');
+    await expect(page.getByText(/Can.t rename/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('.rename-prompt')).toHaveCount(0);
+    await expect(code(2)).toHaveText('process');
+    await expect(code(0)).toContainText('const moon = "Io";');
+    await expect(code(1)).toContainText('planet.length');
+  });
+}
+
 test('in-app browser kernel shows TS2322 diagnostics on hover and keeps TypeScript tools working offline after reload (#668)', async ({
   page,
   context,
