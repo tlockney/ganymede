@@ -155,6 +155,9 @@ struct WebView: UIViewRepresentable {
     /// server's `root_dir` in its window, the app server's root in every
     /// other. On iOS, where nothing verifies, always the app server's.
     var pageRoot: PageRoot
+    /// Takes the web view and its page out of the accessibility tree while
+    /// an iPad tab isn't selected (#1227); see `hidesFromAccessibility(_:)`.
+    var hidesFromAccessibility = false
 
     func makeCoordinator() -> WebViewCoordinator {
         tabStore?.coordinator
@@ -220,6 +223,7 @@ struct WebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        view.hidesFromAccessibility(hidesFromAccessibility)
         // Where a parked page returns to when the notebook screen comes back
         // from under a reference (#1185).
         if let superview = view.superview, superview !== store?.parking {

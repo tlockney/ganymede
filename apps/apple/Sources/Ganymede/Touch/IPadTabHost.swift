@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import WebKit
 
 /// Renders all hydrated iPad tab sessions inside a single `ZStack` so
 /// switching between open notebooks, DuckDB consoles, connected machines, and
@@ -71,7 +72,7 @@ struct IPadTabHost: View {
                 )
             }
         case .editor(let tab):
-            EditorWindow(document: tab.document, embeddedInTab: true)
+            EditorWindow(document: tab.document, embeddedInTab: true, hidesFromAccessibility: !isSelected)
         case .reference(let tab):
             // The bundled offline reference (#1160), the same viewer the Mac's
             // reference tab shows; `token` reloads it on every pick, and
@@ -87,7 +88,8 @@ struct IPadTabHost: View {
                 prepareInsert: tabStore.referenceExampleInsertion.prepareInsert,
                 onInserted: tabStore.referenceExampleInsertion.onInserted,
                 onLocationChange: { tab.recordLocation(page: $0, anchor: $1) },
-                locationValue: tab.locationDescription
+                locationValue: tab.locationDescription,
+                hidesFromAccessibility: !isSelected
             )
         }
     }
@@ -179,7 +181,8 @@ private struct IPadPageTabContentView: View {
                     place: place,
                     sharesName: model.sharesName(for: place),
                     usesDevice: model.usesDevice(for: place),
-                    pageRoot: model.pageRoot(for: place)
+                    pageRoot: model.pageRoot(for: place),
+                    hidesFromAccessibility: !isSelected
                 )
                 .id(place)
             } else if model.error != nil {
@@ -216,4 +219,5 @@ private struct IPadPageTabContentView: View {
         }
     }
 }
+
 #endif

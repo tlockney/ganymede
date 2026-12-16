@@ -822,6 +822,8 @@ private struct APIReferenceWebView: NSViewRepresentable {
     let prepareInsert: (() -> Void)?
     let onInserted: (() -> Void)?
     let onLocationChange: ((String?, String?) -> Void)?
+    /// Set by the iPad's tab host only (#1227); the Mac ignores it.
+    var hidesFromAccessibility = false
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -865,6 +867,8 @@ private struct APIReferenceWebView: UIViewRepresentable {
     let prepareInsert: (() -> Void)?
     let onInserted: (() -> Void)?
     let onLocationChange: ((String?, String?) -> Void)?
+    /// Hidden from VoiceOver and UI tests while the tab isn't shown (#1227).
+    var hidesFromAccessibility = false
 
     func makeCoordinator() -> APIReferenceWebCoordinator {
         APIReferenceWebCoordinator(root: root)
@@ -884,6 +888,7 @@ private struct APIReferenceWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        view.hidesFromAccessibility(hidesFromAccessibility)
         context.coordinator.configure(
             insertEnabled: insertEnabled,
             insertTarget: insertTarget,
@@ -927,6 +932,8 @@ struct APIReferenceView: View {
     /// so a UI test can tell which page and heading it shows (#1187). Nil
     /// leaves the value empty.
     var locationValue: String? = nil
+    /// True while the iPad's tab host keeps this tab off screen (#1227).
+    var hidesFromAccessibility = false
 
     var body: some View {
         // Resolving the target here is what makes Insert follow the window's
@@ -942,7 +949,8 @@ struct APIReferenceView: View {
                     insertTarget: insertTarget,
                     prepareInsert: prepareInsert,
                     onInserted: onInserted,
-                    onLocationChange: onLocationChange
+                    onLocationChange: onLocationChange,
+                    hidesFromAccessibility: hidesFromAccessibility
                 )
             } else {
                 ContentUnavailableView(

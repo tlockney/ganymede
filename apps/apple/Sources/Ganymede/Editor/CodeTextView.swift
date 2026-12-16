@@ -161,10 +161,13 @@ struct CodeTextView: UIViewRepresentable {
     /// it: a reload from disk with no edits changes nothing else, and the
     /// view must take the new text (#357).
     let generation: Int
+    /// True while its iPad tab isn't selected (#1227); see
+    /// `CodeTextContainer`.
+    var hidesFromAccessibility = false
 
     func makeCoordinator() -> CodeTextCoordinator { CodeTextCoordinator(document: document) }
 
-    func makeUIView(context: Context) -> CodeUITextView {
+    func makeUIView(context: Context) -> CodeTextContainer {
         // TextKit 1, which Neon highlights most reliably.
         let textView = CodeUITextView(usingTextLayoutManager: false)
         textView.accessibilityIdentifier = "editor-text-view"
@@ -184,11 +187,46 @@ struct CodeTextView: UIViewRepresentable {
         textView.textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 4)
         textView.delegate = context.coordinator
         context.coordinator.attach(textView)
-        return textView
+        return CodeTextContainer(textView)
     }
 
-    func updateUIView(_ textView: CodeUITextView, context: Context) {
+    func updateUIView(_ container: CodeTextContainer, context: Context) {
         context.coordinator.sync()
+        container.hidesFromAccessibility = hidesFromAccessibility
+    }
+}
+
+/// Holds the text view so a tab the iPad isn't showing can take it out of
+/// the accessibility tree (#1227). `IPadTabHost` keeps every hydrated tab in
+/// its `ZStack`, where `.accessibilityHidden` doesn't reach a representable's
+/// view: SwiftUI's node hands out the view itself. On CI the text view
+/// stayed in the tree, text and all, with its own `isHidden`,
+/// `isAccessibilityElement`, `accessibilityElementsHidden` or
+/// `accessibilityElements` set. An empty `accessibilityElements` on the view
+/// SwiftUI hands out does work, as on a tab's `WKWebView`, so that view is
+/// this container, and the text view its child.
+final class CodeTextContainer: UIView {
+    let textView: CodeUITextView
+
+    init(_ textView: CodeUITextView) {
+        self.textView = textView
+        super.init(frame: .zero)
+        textView.frame = bounds
+        textView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(textView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    /// Empty `accessibilityElements` while true; nil, UIKit's own, when not.
+    var hidesFromAccessibility = false {
+        didSet {
+            guard hidesFromAccessibility != oldValue else { return }
+            accessibilityElements = hidesFromAccessibility ? [] : nil
+        }
     }
 }
 

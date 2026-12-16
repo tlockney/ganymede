@@ -133,6 +133,175 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitForTextInWebView("Beta Notebook", timeout: 15)
     }
 
+    /// Tabs that aren't selected keep their web views alive but out of the
+    /// accessibility tree, so VoiceOver can't reach a page that isn't on
+    /// screen (#1227). The tree holds the selected tab's page only, the
+    /// reference tab's included, and the alive tab keeps its state.
+    func testIPadHiddenTabsWebViewsStayOutOfTheAccessibilityTree() throws {
+        try XCTSkipUnless(isPad, "iPad-only multi-WebView tab test")
+
+        try writeNotebook(
+            relativePath: "hide-alpha.ipynb",
+            cells: [codeCell("console.log('HIDE_ALPHA_LIVE_' + (40 + 2));"), markdownCell("# Hide Alpha")]
+        )
+        try writeNotebook(
+            relativePath: "hide-beta.ipynb",
+            cells: [markdownCell("# Hide Beta")]
+        )
+        try writeNotebook(
+            relativePath: "hide-gamma.ipynb",
+            cells: [markdownCell("# Hide Gamma")]
+        )
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "hide-alpha.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForPageText("Hide Alpha", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 10)
+        element("run-button").tap()
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 30)
+
+        for name in ["hide-beta", "hide-gamma"] {
+            let row = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@ OR title CONTAINS %@", name, name))
+                .firstMatch
+            waitFor(row, timeout: 15)
+            row.tap()
+            waitForPageText("Hide \(name.dropFirst(5).capitalized)", timeout: 25)
+        }
+
+        let tabs = elements("ipad-tab")
+        XCTAssertTrue(waitUntil(timeout: 10) { tabs.count >= 3 }, "three notebook tabs are open")
+
+        // Three live pages, one in the tree: the selected tab's.
+        let notebooks = ["hide-alpha", "hide-beta", "hide-gamma"]
+        assertReachablePages(["hide-gamma"], of: notebooks, "three tabs open, Gamma selected")
+
+        // Selecting another tab swaps which one it is.
+        let alphaTab = element("ipad-tab-strip").buttons.matching(NSPredicate(format: "label CONTAINS[c] 'alpha'")).firstMatch
+        waitFor(alphaTab, timeout: 10)
+        alphaTab.tap()
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 15)
+        assertReachablePages(["hide-alpha"], of: notebooks, "Alpha selected")
+
+        // The reference tab hides every notebook's page, and its own web view
+        // hides while a notebook shows.
+        waitFor(element("sidebar-tab-reference"), timeout: 15).tap()
+        let entry = app.buttons
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
+            .firstMatch
+        waitFor(entry, timeout: 20).tap()
+        waitFor(element("api-reference-view"), timeout: 25)
+        assertReachablePages([], of: notebooks, "reference selected")
+        // The heading of the entry it opened at, `jupyter.display(obj, options?)`.
+        let referenceText = app.webViews.staticTexts
+            .containing(NSPredicate(format: "label CONTAINS 'display(obj'")).firstMatch
+        XCTAssertTrue(waitUntil(timeout: 15) { referenceText.exists }, "the reference page is in the tree")
+        alphaTab.tap()
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 15)
+        assertReachablePages(["hide-alpha"], of: notebooks, "back on Alpha")
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { !referenceText.exists },
+            "the hidden reference page is out of the tree")
+    }
+
+    /// A text file tab the iPad isn't showing keeps its text view, but out
+    /// of the accessibility tree, as a hidden notebook's page is (#1227).
+    func testIPadHiddenEditorTabStaysOutOfTheAccessibilityTree() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab accessibility test")
+
+        try writeNotebook(
+            relativePath: "hide-host.ipynb",
+            cells: [markdownCell("# Hide Host")]
+        )
+        _ = try writeTextFile(relativePath: "hide-draft.txt", contents: "HIDDEN_DRAFT_TEXT\nline 2")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "hide-host.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForPageText("Hide Host", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 10)
+
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'hide-draft' OR title CONTAINS 'hide-draft'"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        row.tap()
+
+        let editor = app.textViews.matching(identifier: "editor-text-view")
+        func showsDraft() -> Bool {
+            editor.firstMatch.exists && (editor.firstMatch.value as? String ?? "").contains("HIDDEN_DRAFT_TEXT")
+        }
+        if !waitUntil(timeout: 30, condition: { showsDraft() }) {
+            dumpWebViewDiagnostics("text file selected")
+            XCTFail("the selected text file tab's text isn't in the tree")
+        }
+
+        // Back on the notebook: the file tab is still open, its text view out
+        // of the tree.
+        let tabStrip = element("ipad-tab-strip")
+        let hostTab = tabStrip.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'host'")).firstMatch
+        waitFor(hostTab, timeout: 10).tap()
+        waitForPageText("Hide Host", timeout: 15)
+        let fileTab = tabStrip.buttons.matching(NSPredicate(format: "label CONTAINS 'hide-draft'")).firstMatch
+        XCTAssertTrue(fileTab.exists, "the text file tab stays open")
+        if !waitUntil(timeout: 15, condition: { editor.count == 0 }) {
+            dumpWebViewDiagnostics("notebook selected, file tab hidden")
+            XCTFail("the hidden text file tab's text view is in the tree (\(editor.count) text views)")
+        }
+
+        // Selecting the file tab again puts its text back.
+        fileTab.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { showsDraft() },
+            "the reselected text file tab's text is back in the tree")
+    }
+
+    /// Waits for `text` anywhere in the tree, as `waitForTextInWebView` does,
+    /// and prints the tree when it times out.
+    private func waitForPageText(_ text: String, timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
+        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+        let found = waitUntil(timeout: timeout) {
+            self.app.staticTexts.containing(predicate).firstMatch.exists
+                || self.app.textViews.matching(predicate).firstMatch.exists
+        }
+        if !found {
+            dumpWebViewDiagnostics("waiting for \(text)")
+            XCTFail("Timed out waiting for text '\(text)' in web view", file: file, line: line)
+        }
+    }
+
+    /// Asserts that, of `notebooks`, only `expected` have their page in the
+    /// accessibility tree: a page's document is an element labeled with its
+    /// notebook's name. Counting `app.webViews` doesn't work: one page is
+    /// several nested web view elements, and the in-app kernel's web view
+    /// sits inside the page it is lent to (#1227).
+    private func assertReachablePages(
+        _ expected: [String], of notebooks: [String], _ step: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        func reachable() -> [String] {
+            notebooks.filter {
+                app.webViews.otherElements.matching(NSPredicate(format: "label == %@", $0)).firstMatch.exists
+            }
+        }
+        if !waitUntil(timeout: 15, condition: { reachable() == expected }) {
+            dumpWebViewDiagnostics(step)
+            XCTFail("\(step): pages in the tree \(reachable()), expected \(expected)", file: file, line: line)
+        }
+    }
+
+    /// Prints the accessibility tree to the log and attaches it, for a
+    /// failure in a run on CI (#1227).
+    private func dumpWebViewDiagnostics(_ step: String) {
+        let tree = app.debugDescription
+        print("=== #1227 \(step): tree\n\(tree)\n=== #1227 end")
+        let attachment = XCTAttachment(string: tree)
+        attachment.name = "\(step) tree"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {
         try XCTSkipIf(isPad, "iPhone-only NavigationStack & Outline sheet test")
 

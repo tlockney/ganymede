@@ -1013,6 +1013,8 @@ targets:
       - path: Sources/Ganymede/AppTailnet.swift
       - path: Sources/Ganymede/HelpLinks.swift
       - path: Sources/Ganymede/APIReference.swift
+      # Hides a hidden iPad tab's web view from accessibility (#1227).
+      - path: Sources/Ganymede/Touch/WebViewAccessibility.swift
       # The bundled reference's index (#1160).
       - path: Sources/Ganymede/ReferenceIndex.swift
       - path: Sources/Ganymede/Runner/ScriptRunner.swift

@@ -16,6 +16,9 @@ struct EditorWindow: View {
     /// True when hosted inside an iPad tab in `IPadTabHost`, where the tab
     /// strip and shared iPad toolbar own navigation title, Save, and Close.
     var embeddedInTab = false
+    /// True while the iPad tab holding it isn't selected: its text view is
+    /// then out of the accessibility tree (#1227).
+    var hidesFromAccessibility = false
     @State private var confirmingClose = false
     #endif
 
@@ -38,9 +41,13 @@ struct EditorWindow: View {
 
     /// A document that outlives this view: an iPad tab keeps it alive across
     /// tab switches.
-    init(document: EditorDocument, embeddedInTab: Bool = false, onClose: (() -> Void)? = nil) {
+    init(
+        document: EditorDocument, embeddedInTab: Bool = false, hidesFromAccessibility: Bool = false,
+        onClose: (() -> Void)? = nil
+    ) {
         _document = State(initialValue: document)
         self.embeddedInTab = embeddedInTab
+        self.hidesFromAccessibility = hidesFromAccessibility
         self.onClose = onClose
     }
     #endif
@@ -70,7 +77,13 @@ struct EditorWindow: View {
                 }
             }
             if document.loaded {
+                #if os(iOS)
+                CodeTextView(
+                    document: document, generation: document.generation,
+                    hidesFromAccessibility: hidesFromAccessibility)
+                #else
                 CodeTextView(document: document, generation: document.generation)
+                #endif
             } else if let problem = document.problem {
                 VStack(spacing: 12) {
                     Text(problem)

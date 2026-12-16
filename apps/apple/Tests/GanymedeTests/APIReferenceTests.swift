@@ -63,7 +63,7 @@ final class APIReferenceTests: XCTestCase {
         // coordinator (make and update, on macOS and iOS).
         XCTAssertTrue(macHost.contains("onLocationChange: { tab.recordLocation(page: $0, anchor: $1) }"))
         XCTAssertTrue(iPadHost.contains("onLocationChange: { tab.recordLocation(page: $0, anchor: $1) }"))
-        XCTAssertTrue(reference.contains("onLocationChange: onLocationChange\n"))
+        XCTAssertTrue(reference.contains("onLocationChange: onLocationChange,\n"))
         XCTAssertEqual(
             reference.components(separatedBy: "context.coordinator.onLocationChange = onLocationChange").count - 1,
             4
