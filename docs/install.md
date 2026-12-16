@@ -101,9 +101,11 @@ machine:
 }
 ```
 
-cdp-kernel also runs notebooks on Deno, Bun, workerd, and celld, one
+cdp-kernel also runs notebooks on Deno, Bun, and workerd, one
 kernelspec per runtime (`--runtime deno` and so on); its
 [install docs](https://cdp-kernel.org/docs/install) cover what each needs.
+Its celld runtime is deprecated, since celld has been archived: use
+workerd instead.
 Any other Jupyter kernel works the same way once its kernelspec is
 installed; [Other kernels](kernels.md) covers Python (ipykernel) and
 others.
@@ -401,7 +403,7 @@ Options go after `sh -s --`:
 | `--main` | Install the latest build of `main` instead of a release (see [Latest main build](#latest-main-build)). |
 | `--bin-dir DIR` | Install into `DIR` instead of `~/.local/bin`. |
 | `--no-kernel` | Skip cdp-kernel. |
-| `--runtime NAME` | cdp-kernel's target runtime: `node` (default), `deno`, `bun`, `workerd`, or `celld`. |
+| `--runtime NAME` | cdp-kernel's target runtime: `node` (default), `deno`, `bun`, `workerd`, or `celld` (deprecated: use `workerd`). |
 
 ```sh
 curl -fsSL https://ganymede-server.com/install.sh | sh -s -- --version 0.1.0 --no-kernel
