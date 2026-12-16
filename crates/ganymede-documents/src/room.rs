@@ -661,8 +661,13 @@ impl Room {
                         mine.remove(id);
                     }
                 }
+                // To everyone, the sender too, as y-websocket's reference
+                // server and jupyter-collaboration do: y-websocket closes a
+                // socket that hears nothing for 30 s and counts on this echo
+                // of its own 15 s awareness renewal to keep a lone, idle
+                // client connected (#1154).
                 if !ids.is_empty() {
-                    fx.send.push((Target::Others(conn), encoded));
+                    fx.send.push((Target::All, encoded));
                 }
             }
             Message::AwarenessQuery => {
