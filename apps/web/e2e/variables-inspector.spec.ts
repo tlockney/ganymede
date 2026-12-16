@@ -298,3 +298,29 @@ test('Expand all opens rows three levels down, and Collapse all closes them (#11
   await expect(collapseAll).toBeDisabled();
   await expect(expandAll).toBeEnabled();
 });
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`the Expand all and Collapse all buttons look dimmed when disabled and have tooltips (${colorScheme}) (#1195)`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme });
+    const { view, tree } = await openInspector(page);
+    await runInLastCell(page, 'const nest = { a: { b: { c: { d: 1 } } } };');
+    await expect(row(tree, 'nest')).toBeVisible({ timeout: 30_000 });
+    const expandAll = view.getByRole('button', { name: 'Expand all variables' });
+    const collapseAll = view.getByRole('button', { name: 'Collapse all variables' });
+    await expect(expandAll).toHaveAttribute('title', /^Expand all/);
+    await expect(collapseAll).toHaveAttribute('title', 'Collapse all');
+    const opacity = (button: typeof expandAll) =>
+      button.evaluate(el => Number(getComputedStyle(el).opacity));
+
+    // Collapse all has nothing to close yet: dimmed, while Expand all is normal.
+    await expect(collapseAll).toBeDisabled();
+    await expect(expandAll).toBeEnabled();
+    expect(await opacity(expandAll)).toBe(1);
+    expect(await opacity(collapseAll)).toBeLessThan(1);
+    await expandAll.click();
+    await expect(collapseAll).toBeEnabled();
+    expect(await opacity(collapseAll)).toBe(1);
+  });
+}

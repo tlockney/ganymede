@@ -127,3 +127,62 @@ test('in a browser the page answers with web APIs, after a click', async ({
   });
   await expect(prompt).toHaveCount(0);
 });
+
+test('in any browser a ui dialog is answered in the modal and a file pick can be dismissed', async ({
+  page,
+}) => {
+  // No clipboard permission is granted or needed, so this also runs on WebKit.
+  await newNotebook(page);
+  await run(
+    page,
+    cell(
+      '[await device.ui.confirm("Go ahead?", { title: "Check" }), ' +
+        '(await device.files.pick()).length].join(" ")',
+    ),
+  );
+  const dialog = page.getByRole('dialog', { name: 'Check' });
+  await expect(dialog).toBeVisible({ timeout: 60_000 });
+  await expect(dialog).toContainText('Go ahead?');
+  await dialog.getByRole('button', { name: 'OK' }).click();
+  await expect(dialog).toHaveCount(0);
+  const prompt = page.locator('.device-prompt');
+  await expect(prompt.getByRole('button', { name: 'Choose a file' })).toBeVisible();
+  await prompt.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(outputs(page).filter({ hasText: 'true 0' })).toBeVisible({ timeout: 60_000 });
+  await expect(prompt).toHaveCount(0);
+});
+
+test('a second page on the same kernel is not asked when the first page’s cell calls connectDevice', async ({
+  page,
+  context,
+}) => {
+  await page.addInitScript(fakeApp);
+  await newNotebook(page);
+  const added = [...notebooks()].filter(f => !before.has(f));
+  expect(added).toHaveLength(1);
+
+  // The second page opens the same notebook, so it joins the same kernel.
+  const second = await context.newPage();
+  await second.addInitScript(fakeApp);
+  await second.goto(`/?open=${encodeURIComponent(added[0])}`);
+  await expect(second.locator('.jp-Cell').first()).toBeVisible({ timeout: 60_000 });
+  await waitForReady(second);
+
+  await run(
+    page,
+    cell('device.has("clipboard.readText") + " " + (await device.clipboard.readText())'),
+  );
+  await expect(outputs(page).filter({ hasText: 'true from the app' })).toBeVisible({
+    timeout: 60_000,
+  });
+  const sent = (p: Page) =>
+    p.evaluate(() =>
+      (window as unknown as { deviceSent: { method?: string }[] }).deviceSent.map(m => m.method),
+    );
+  expect(await sent(page)).toEqual(['hello', 'clipboard.readText']);
+  // The other page saw the cell's output, and its app was never asked.
+  await expect(outputs(second).filter({ hasText: 'true from the app' })).toBeVisible({
+    timeout: 60_000,
+  });
+  expect(await sent(second)).toEqual([]);
+});

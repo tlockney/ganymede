@@ -120,3 +120,28 @@ test('serves the kernel page, not the app, under the service worker', async ({ p
     )
     .toContain('IO');
 });
+
+// kernel.html names its hashed chunks, so a browser that cached it kept an
+// old kernel after an update (#647): the server has it revalidated every
+// time, and lets the hashed files under /assets stay in the cache.
+test('kernel.html is revalidated each time, while hashed assets are cacheable', async ({
+  request,
+}) => {
+  const url = `${GANYMEDE_URL}/kernel.html?token=${TOKEN}`;
+  const first = await request.get(url);
+  expect(first.status()).toBe(200);
+  const control = first.headers()['cache-control'] ?? '';
+  expect(control).toMatch(/no-cache|no-store|max-age=0/);
+  expect(control).not.toMatch(/immutable|max-age=[1-9]/);
+  const validator = first.headers()['etag'] ?? first.headers()['last-modified'];
+  expect(validator).toBeTruthy();
+
+  // The page names hashed files under /assets; those are not marked uncacheable.
+  const html = await (await request.get(`${GANYMEDE_URL}/kernel.html?token=${TOKEN}`)).text();
+  const asset = /\/assets\/[\w.-]+\.(?:js|css)/.exec(html)?.[0];
+  expect(asset).toBeTruthy();
+  const hashed = await request.get(`${GANYMEDE_URL}${asset}?token=${TOKEN}`);
+  expect(hashed.status()).toBe(200);
+  expect(hashed.headers()['cache-control'] ?? '').not.toMatch(/no-cache|no-store|max-age=0/);
+  expect(hashed.headers()['etag'] ?? hashed.headers()['last-modified']).toBeTruthy();
+});
