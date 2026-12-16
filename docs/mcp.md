@@ -422,9 +422,9 @@ forwarded (loopback peer, a `Tailscale-User-Login` the server allows)
 gets an `https` link from its `Host` the same way. Without those, a
 loopback peer gets no server link, and a caller whose `Host` is refused
 gets no line at all, never a path on disk. Nor does any caller that
-counts as remote in the
-[`remote_connections` count](api.md#authenticate). The server never guesses a
-name for itself. The link goes only to the caller that named the server.
+counts as remote in the [`remote_connections`
+count](api.md#authenticate). The server never guesses a name for
+itself. The link goes only to the caller that named the server.
 
 > [!NOTE]
 > **Unreleased.** The `server=` link is available only from a build of

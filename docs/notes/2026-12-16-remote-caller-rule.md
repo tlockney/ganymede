@@ -18,9 +18,14 @@ Now:
   `Host`, it gets no link. A disallowed tailnet login still gets no server
   link.
 
-Tests: `a_remote_caller_never_gets_the_local_link` (mcp.rs) and new cases
-in `notebook_open_links_a_proxied_caller_to_the_server_behind_the_proxy`
-and `notebook_open_links_a_tailscale_serve_caller_over_https`. The
-`X-Forwarded-For` server-link case fails without the change on any OS;
-the "no local path" cases can only fail on macOS, where the path link
-exists. docs/mcp.md says which headers count.
+Tests: `a_caller_the_connection_count_calls_remote_never_gets_the_local_link`
+(mcp.rs, through `caller_reach`, the body of `caller_url` moved into a
+function of the request parts) fails without the guard on any OS, at the
+disallowed-login case; `a_remote_caller_never_gets_the_local_link`
+covers the guard itself. New cases in
+`notebook_open_links_a_proxied_caller_to_the_server_behind_the_proxy`
+(the `X-Forwarded-For` server link, which fails without the change) and
+`notebook_open_links_a_tailscale_serve_caller_over_https` (macOS only,
+where the path link exists). An HTTP request with no peer address now
+counts as remote, as in the connection count, so it gets no local link;
+the server always has the address. docs/mcp.md says which headers count.
