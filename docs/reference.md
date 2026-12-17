@@ -163,6 +163,7 @@ the [flags for every command](#flags-for-every-command) and the
 | `-p`, `--param <NAME=VALUE>` | A parameter for the run, `NAME=VALUE`. Repeatable. VALUE is read as JSON when it parses (`7`, `true`, `[1,2]`), else as a string. The kernel gets them as a JSON object in `GANYMEDE_PARAMS`. |
 | `--params-file <FILE>` | Parameters from a file holding a JSON object; `-p` wins. |
 | `--results` | Print each notebook's named results on stdout, as one JSON line: `{"path", "status", "results"}`. |
+| `--expect <FILE>` | Check the named results against the expected values in FILE (a JSON object with `results` and an optional `tolerance`; docs/reference.md). Implies `--results`: the line gains `checks`. Exits 1 when a check fails. Takes one notebook. |
 | `--grant <KEY=PATH>` | A host API grant for the notebooks' kernels (docs/host-api.md): `read=PATH` a path they may read, `run=PATH` a notebook they may run. Repeatable. A key given replaces the config file's `[host]` default; PATH is relative to the current directory, `""` is all of it. |
 
 ### `kernel`
@@ -872,6 +873,72 @@ with no `metadata.kernelspec.name`, or one this server doesn't have, is
 read `404`, before any kernel starts; after that, a failure is `200` with
 `"status": "error"`.
 
+#### Expected results
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`ganymede execute --expect FILE` checks a notebook's named results
+against values written down in advance, and `POST /api/notebooks/run`
+and the host API's `notebooks.run` take the same object as `expect`.
+
+```json
+{
+  "tolerance": { "rel": 1e-6, "abs": 1e-9 },
+  "results": {
+    "m": 1.9393939393939394,
+    "ci": { "value": [16.4625, 25.9665], "abs": 1e-3 },
+    "label": "linear"
+  }
+}
+```
+
+- `results` is required: an object of result name to expected value. Any
+  other top-level key besides `tolerance` is an error, so a typo such as
+  `"result"` is caught.
+- `tolerance` is optional: `rel` and `abs`, each a finite number that is
+  not negative. A number matches when `|actual - expected| <= max(abs,
+  rel * max(|actual|, |expected|))`, as Python's `math.isclose`. The
+  defaults are `rel = 1e-9` and `abs = 0`, so a value that should be `0`
+  needs an `abs`: `-9.9e-17` is not within `1e-9` of `0`.
+- An entry is a plain value, or a spec `{ "value": v, "abs"?: n, "rel"?: n
+  }` that overrides the tolerance for that result; `abs` and `rel`
+  override independently. An object is a spec exactly when it has a
+  `value` key and every other key is `abs` or `rel`. To expect a literal
+  object of that shape, wrap it: `{"value": {"value": 1, "abs": 2}}`.
+- Numbers compare within the tolerance, and `1` equals `1.0`. Arrays must
+  have the same length and match element by element, nested arrays
+  included. Objects must have the same keys and matching values. Strings,
+  booleans and `null` compare exactly. A different type never matches,
+  such as `1` and `"1"`.
+- A result listed but not produced fails (`"reason": "missing"`), though
+  a result that was produced as `null` is not missing. A result produced
+  but not listed passes and is named under `unlisted`.
+
+The results line gains `checks`:
+
+```json
+{"path": "nb.ipynb", "status": "ok", "results": {...},
+ "checks": {"passed": false,
+            "results": {"m": {"expected": 1.9, "actual": 1.90000001, "pass": true},
+                        "b": {"expected": 4.7, "actual": null, "pass": false, "reason": "missing"}},
+            "unlisted": ["extra"]}}
+```
+
+`reason` is `"missing"` or `"differs"`, and is absent on a pass. A run
+that failed is checked too, against the results it published, so the
+listed results it never reached show as missing.
+
+A file that can't be read, isn't JSON or isn't a valid expectation is a
+usage error (exit 2) before any notebook runs, as is `--expect` with more
+than one notebook. When a check fails, the command exits 1, although the
+line's `status` stays `"ok"` if the notebook ran: `status` says whether the
+run ended, `checks.passed` whether the results were right. Over HTTP the
+answer is `200` either way, with `checks` beside `results`; read
+`checks.passed`. A bad `expect` is `400` before a kernel starts, with the
+message prefixed `expect: `.
+
 #### Run copies
 
 `"save": "copy"` keeps the executed notebook. The copy goes under
@@ -920,6 +987,6 @@ start with `[kernel <first 8 of its id>]`.
 | Status | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | A cell failed, a kernel timed out or died, or a file or download failed (as `jupyter execute`) |
+| 1 | A cell failed, a kernel timed out or died, or a file or download failed (as `jupyter execute`); also a check from `execute --expect` that failed, though the run itself succeeded |
 | 2 | Usage error: an unknown flag, a missing argument, no code to run |
 | 128+N | Stopped by signal N: 130 for Ctrl-C, 143 for SIGTERM, 129 for SIGHUP |

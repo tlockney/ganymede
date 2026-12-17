@@ -491,6 +491,132 @@ fn execute_param_mistakes_are_reported_before_running() {
     }
 }
 
+/// A notebook whose cells publish `m` (1.9) and `z` (-9.9e-17), and then
+/// whatever `last` is, on the fake kernel.
+fn results_notebook(dir: &std::path::Path, last: &str) -> std::path::PathBuf {
+    let cell = |id: &str, source: &str| {
+        serde_json::json!({ "cell_type": "code", "id": id, "metadata": {},
+            "source": source, "outputs": [], "execution_count": null })
+    };
+    let nb = dir.join("r.ipynb");
+    std::fs::write(
+        &nb,
+        serde_json::json!({
+            "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+            "cells": [
+                cell("a", "result m 1.9"),
+                cell("b", "result z -9.9e-17"),
+                cell("c", last),
+            ],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    nb
+}
+
+#[test]
+fn execute_expect_checks_results_and_sets_the_exit_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb = results_notebook(dir.path(), "one");
+    let expect = dir.path().join("expect.json");
+    let line_of = |out: &std::process::Output| -> serde_json::Value {
+        serde_json::from_str(stdout(out).trim()).unwrap()
+    };
+
+    // Pass: within tolerance, float noise caught by the global abs; the
+    // checks come without --results, and a result not listed is reported.
+    std::fs::write(
+        &expect,
+        r#"{"tolerance": {"abs": 1e-12}, "results": {"m": {"value": 1.90000001, "rel": 1e-6}, "z": 0}}"#,
+    )
+    .unwrap();
+    let out = run_ok(
+        ganymede(&["execute", "-k", "fake", "--expect"])
+            .arg(&expect)
+            .arg(&nb),
+    );
+    let line = line_of(&out);
+    assert_eq!(line["status"], "ok");
+    assert_eq!(line["checks"]["passed"], true, "{line}");
+    assert_eq!(line["checks"]["results"]["m"]["pass"], true);
+    assert_eq!(line["checks"]["unlisted"], serde_json::json!([]));
+
+    // Fail: a value off, a key never produced. Exit 1, though the run
+    // itself succeeded.
+    std::fs::write(&expect, r#"{"results": {"m": 2.0, "z": 0, "gone": 1}}"#).unwrap();
+    let out = ganymede(&["execute", "-k", "fake", "--results", "--expect"])
+        .arg(&expect)
+        .arg(&nb)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let line = line_of(&out);
+    assert_eq!(line["status"], "ok");
+    assert_eq!(line["checks"]["passed"], false);
+    assert_eq!(line["checks"]["results"]["m"]["reason"], "differs");
+    assert_eq!(line["checks"]["results"]["z"]["reason"], "differs");
+    assert_eq!(line["checks"]["results"]["gone"]["reason"], "missing");
+
+    // A run that errors still checks what it produced.
+    let failing = results_notebook(dir.path(), "raise");
+    std::fs::write(&expect, r#"{"results": {"m": 1.9, "later": 1}}"#).unwrap();
+    let out = ganymede(&["execute", "-k", "fake", "--expect"])
+        .arg(&expect)
+        .arg(&failing)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let line = line_of(&out);
+    assert_eq!(line["status"], "error");
+    assert_eq!(line["checks"]["results"]["m"]["pass"], true);
+    assert_eq!(line["checks"]["results"]["later"]["reason"], "missing");
+}
+
+#[test]
+fn execute_expect_mistakes_are_usage_errors_before_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb = fake_notebook(dir.path());
+    let write = |name: &str, text: &str| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    };
+    let good = write("good.json", r#"{"results": {}}"#);
+    let bad_json = write("bad.json", "{");
+    let no_results = write("none.json", r#"{"tolerance": {"abs": 1}}"#);
+    let typo = write("typo.json", r#"{"result": {}}"#);
+    let missing = dir.path().join("missing.json");
+    let second = dir.path().join("second.ipynb");
+    std::fs::copy(&nb, &second).unwrap();
+    let cases: Vec<(&std::path::Path, Vec<&std::path::Path>, &str)> = vec![
+        (&missing, vec![&nb], "--expect"),
+        (&bad_json, vec![&nb], "not JSON"),
+        (&no_results, vec![&nb], "\"results\" is required"),
+        (&typo, vec![&nb], "unknown key"),
+        (&good, vec![&nb, &second], "--expect takes one notebook"),
+    ];
+    for (file, notebooks, says) in cases {
+        let out = ganymede(&["execute", "-k", "fake", "--expect"])
+            .arg(file)
+            .args(&notebooks)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{says}: {}", stderr(&out));
+        assert!(stderr(&out).contains(says), "{says}: {}", stderr(&out));
+        assert!(!stderr(&out).contains("executing"), "{}", stderr(&out));
+        assert_eq!(stdout(&out), "");
+    }
+    // --expect prints on stdout, so it can't share it with `-o -`.
+    let out = ganymede(&["execute", "-k", "fake", "-o", "-", "--expect"])
+        .arg(&good)
+        .arg(&nb)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("both write to stdout"));
+}
+
 #[test]
 fn run_with_empty_stdin_is_a_usage_error() {
     for input in ["", "  \n"] {

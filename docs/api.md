@@ -626,6 +626,16 @@ published before the failure and the error:
  "error": "cell 4 failed: TypeError: Cannot convert undefined or null to object"}
 ```
 
+Add `"expect": {"results": {...}, "tolerance"?: {...}}` and the answer
+also holds `"checks"`, each listed result's expected and actual value and
+whether it matched. A failed check is still `200` with `"status": "ok"`;
+read `checks.passed`. Unlisted keys, tolerances and errors are in
+[Expected results](reference.md#expected-results).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 A notebook that can't be read is `404` before any kernel starts:
 `{"message": "cannot read reports/missing.ipynb as a notebook", "reason": null}`.
 [Parameters and named results](reference.md#parameters-and-named-results)

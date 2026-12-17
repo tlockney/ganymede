@@ -463,6 +463,12 @@ struct ExecuteArgs {
     /// `{"path", "status", "results"}`.
     #[arg(long)]
     results: bool,
+    /// Check the named results against the expected values in FILE (a
+    /// JSON object with `results` and an optional `tolerance`;
+    /// docs/reference.md). Implies `--results`: the line gains `checks`.
+    /// Exits 1 when a check fails. Takes one notebook.
+    #[arg(long, value_name = "FILE")]
+    expect: Option<PathBuf>,
     /// A host API grant for the notebooks' kernels (docs/host-api.md):
     /// `read=PATH` a path they may read, `run=PATH` a notebook they may
     /// run. Repeatable. A key given replaces the config file's `[host]`
@@ -1232,8 +1238,24 @@ async fn execute(
         }
     }
     same_output(&args.dest, &args.notebooks)?;
-    if args.results && args.dest.output.as_deref() == Some("-") {
-        return Err(Usage("--results and --output - both write to stdout".into()).into());
+    let expect = match &args.expect {
+        Some(file) => {
+            if args.notebooks.len() > 1 {
+                return Err(Usage("--expect takes one notebook".into()).into());
+            }
+            Some(read_expect(file)?)
+        }
+        None => None,
+    };
+    // `--expect` prints the results line, with its checks.
+    let print = args.results || expect.is_some();
+    if print && args.dest.output.as_deref() == Some("-") {
+        let flag = if args.results {
+            "--results"
+        } else {
+            "--expect"
+        };
+        return Err(Usage(format!("{flag} and --output - both write to stdout")).into());
     }
     let params = run_params(&args.params, args.params_file.as_deref())?;
     // Always set, `{}` without parameters, so a kernel never inherits a
@@ -1269,7 +1291,7 @@ async fn execute(
             Ok(nb) => nb,
             Err(e) => {
                 eprintln!("ganymede: {}", error_chain(&e));
-                print_results(args.results, path, None, Some(&e));
+                print_results(print, expect.as_ref(), path, None, Some(&e));
                 status = ExitCode::FAILURE;
                 continue;
             }
@@ -1285,7 +1307,7 @@ async fn execute(
                         path.display()
                     );
                     eprintln!("ganymede: {e}");
-                    print_results(args.results, path, None, Some(&e));
+                    print_results(print, expect.as_ref(), path, None, Some(&e));
                     status = ExitCode::FAILURE;
                     continue;
                 }
@@ -1306,7 +1328,7 @@ async fn execute(
             Ok(k) => Arc::new(k),
             Err(e) => {
                 eprintln!("  {}", error_chain(&e));
-                print_results(args.results, path, None, Some(&e));
+                print_results(print, expect.as_ref(), path, None, Some(&e));
                 status = ExitCode::FAILURE;
                 continue;
             }
@@ -1335,12 +1357,12 @@ async fn execute(
             r = kernel.run_notebook_with(&mut nb, &opts, &mut on_event) => r,
             sig = stop.recv() => {
                 stop_kernel(&kernel, &target).await;
-                print_results(args.results, path, None, Some(&anyhow::anyhow!("stopped by a signal")));
+                print_results(print, expect.as_ref(), path, None, Some(&anyhow::anyhow!("stopped by a signal")));
                 return Ok(exit_on_signal(sig));
             }
         };
         if let Err(e) = close(&kernel, &target).await {
-            print_results(args.results, path, None, Some(&e));
+            print_results(print, expect.as_ref(), path, None, Some(&e));
             return Err(e);
         }
         // Like nbclient, a failed run is not saved: the notebook would
@@ -1354,11 +1376,15 @@ async fn execute(
                 );
                 if let Some(dest) = args.dest.resolve(path) {
                     if let Err(e) = write_notebook(&nb, dest.as_deref()) {
-                        print_results(args.results, path, Some((&nb, &ran)), Some(&e));
+                        print_results(print, expect.as_ref(), path, Some((&nb, &ran)), Some(&e));
                         return Err(e);
                     }
                 }
-                print_results(args.results, path, Some((&nb, &ran)), None);
+                // A failed check fails the run's exit status, not its line's
+                // `status`: the notebook itself ran.
+                if !print_results(print, expect.as_ref(), path, Some((&nb, &ran)), None) {
+                    status = ExitCode::FAILURE;
+                }
             }
             Err(e) => {
                 eprintln!("  {e}");
@@ -1375,7 +1401,8 @@ async fn execute(
                 }
                 // The results published before the failure still count.
                 print_results(
-                    args.results,
+                    print,
+                    expect.as_ref(),
                     path,
                     Some((&nb, &ran)),
                     Some(&anyhow::Error::from(e)),
@@ -1458,17 +1485,31 @@ fn params_env(params: &serde_json::Map<String, serde_json::Value>) -> Result<Str
     ganymede_engine::nbformat::params_env(params).map_err(anyhow::Error::msg)
 }
 
+/// Reads and parses the `--expect` file. Either failing is a usage error,
+/// before anything runs.
+fn read_expect(file: &Path) -> Result<ganymede_engine::nbformat::Expectation> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| Usage(format!("--expect {}: {e}", file.display())))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| Usage(format!("--expect {}: not JSON: {e}", file.display())))?;
+    ganymede_engine::nbformat::parse_expect(&value)
+        .map_err(|e| Usage(format!("--expect {}: {e}", file.display())).into())
+}
+
 /// `--results`: one JSON line per notebook, with the named results that
 /// the cells this run started published (#650), also when a later cell
-/// failed.
+/// failed. With `expect`, the line also holds `checks` (#1161), computed
+/// from the same results, so a run that errored still reports which
+/// listed results it did not produce. Returns false when a check failed.
 fn print_results(
     on: bool,
+    expect: Option<&ganymede_engine::nbformat::Expectation>,
     path: &Path,
     run: Option<(&Notebook, &std::collections::BTreeSet<usize>)>,
     error: Option<&anyhow::Error>,
-) {
+) -> bool {
     if !on {
-        return;
+        return true;
     }
     let results = run
         .map(|(nb, ran)| {
@@ -1480,6 +1521,7 @@ fn print_results(
             }))
         })
         .unwrap_or_default();
+    let checks = expect.map(|e| ganymede_engine::nbformat::check_results(&results, e));
     let mut line = serde_json::json!({
         "path": path.to_string_lossy(),
         "status": if error.is_some() { "error" } else { "ok" },
@@ -1488,7 +1530,12 @@ fn print_results(
     if let Some(e) = error {
         line["error"] = error_chain(e).into();
     }
+    let passed = checks.as_ref().is_none_or(|c| c.passed);
+    if let Some(c) = checks {
+        line["checks"] = c.json;
+    }
     println!("{line}");
+    passed
 }
 
 /// Writes `nb` to `dest`, or stdout. A file written is the program's own

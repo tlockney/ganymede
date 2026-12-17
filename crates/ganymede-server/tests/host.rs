@@ -536,6 +536,30 @@ async fn a_notebook_runs_another_under_its_run_grant() {
         ran,
         json!({"path": "reports/r.ipynb", "status": "ok", "results": {"total": 42}})
     );
+    // `expect` (#1161) adds `checks`; a failed check is not a run error.
+    let checked = api
+        .call(
+            &caller,
+            "notebooks.run",
+            json!({"path": "reports/r.ipynb",
+                   "expect": {"results": {"total": 42.0000000001, "gone": 1}}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(checked["status"], "ok");
+    assert_eq!(checked["checks"]["passed"], false);
+    assert_eq!(checked["checks"]["results"]["total"]["pass"], true);
+    assert_eq!(checked["checks"]["results"]["gone"]["reason"], "missing");
+    let err = api
+        .call(
+            &caller,
+            "notebooks.run",
+            json!({"path": "reports/r.ipynb", "expect": {"results": 1}}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "failed");
+    assert!(err.message.contains("expect"), "{}", err.message);
     let err = api
         .call(&caller, "notebooks.run", json!({"path": "journal/a.ipynb"}))
         .await

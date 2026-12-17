@@ -175,7 +175,7 @@ version has these:
 | `notebooks.read` | `{ path }` | `{ notebook, hashes }`: the notebook as nbformat 4 JSON, from its room when one is open, so it includes what isn't saved yet, and each cell's source hash by cell id | Yes, under `read` |
 | `notebooks.search` | `{ query, dir?, outputs?, cell_type?, limit? }` | `{ hits: [{ path, title, index, id, cell_type, in, excerpt }], total, truncated }`, the `notebooks_search` tool's matches as data | Yes, under `read` |
 | `notebooks.results` | `{ path }` | `{ name: value }`: the notebook's named results, from its outputs, read from its room when one is open, like `notebooks.read` | Yes, under `read` |
-| `notebooks.run` | `{ path, params?, save?, timeout? }` | `{ status, results, error?, path?, copy? }` | No |
+| `notebooks.run` | `{ path, params?, save?, timeout?, expect? }` | `{ status, results, error?, path?, copy?, checks? }` | No |
 | `self.add` | `{ cell_type, source, after? }` | `{ id }` of the new cell in the calling notebook | Yes |
 | `self.edit` | `{ id, source, source_hash }` | `{}`, or `failed` with `source_mismatch` when the cell changed since it was read | Yes |
 | `self.delete` | `{ id, source_hash }` | `{}`, with the same check | Yes |
@@ -228,6 +228,15 @@ HTTP endpoint, so it waits on that contract's first step.
   ([Run copies](reference.md#run-copies)), only when the calling
   notebook may read the notebook it runs as well as run it. Writing back into the
   notebook itself is not offered from a cell.
+- `expect` checks the named results against expected values, as
+  `ganymede execute --expect`, and the answer then holds `checks`; a bad
+  `expect` is `failed`, and a failed check is not an error: read
+  `checks.passed` ([Expected results](reference.md#expected-results)).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 - An abort (`{ signal: jupyter.signal }`, which an interrupt aborts)
   sends `cancel`, and the server shuts the run's kernel down.
 - **A run never widens its caller's grant.** The run's kernel gets the intersection
