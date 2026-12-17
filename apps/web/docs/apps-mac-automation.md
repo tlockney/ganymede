@@ -272,7 +272,9 @@ passes the path and signature checks. The process is out of date when it is
 binary (a rebuild with the same version). The app acts only on that job, and
 only in a signed build. It restarts an out-of-date server at once when no kernels run on it.
 When kernels run on it, or the app can't list them, it asks once per process
-per app run (it asks again after the app is relaunched), **Restart Now** or
+per app run (it asks again after the app is relaunched; a check that can't
+tell, such as `launchctl` timing out or an unreadable info file, doesn't make
+it a new process), **Restart Now** or
 **Later**; restarting stops the kernels and clears their
 variables, and saved notebooks are not affected. **Later** leaves the server
 running. The menu bar shows an out-of-date server as **Background Server ·

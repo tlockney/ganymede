@@ -45,7 +45,7 @@ final class ThisMacChecksTests: XCTestCase {
         var isBackgroundServerEnabled = false
         /// The background server's stale process, as launchd names it (#1424),
         /// and how many times a check asked.
-        var stale: StaleBackgroundServer?
+        var stale: StaleBackgroundServerCheck = .notStale(jobPID: nil)
         var staleAsked = 0
         /// Explicit scan result override for failure-notice tests (#887).
         var scanResult: ThisMacScanResult?
@@ -78,7 +78,7 @@ final class ThisMacChecksTests: XCTestCase {
             return scanResult ?? ThisMacScanResult(verified: now, mismatched: mismatched)
         }
 
-        func staleBackgroundServer() async -> StaleBackgroundServer? {
+        func staleBackgroundServer() async -> StaleBackgroundServerCheck {
             staleAsked += 1
             return stale
         }
@@ -496,7 +496,7 @@ final class ThisMacChecksTests: XCTestCase {
     func testStaleServerWithNoKernelsRestartsWithoutAsking() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = true
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let log = StaleLog()
         log.kernels = 0
         let checks = staleChecks(world, log)
@@ -513,7 +513,7 @@ final class ThisMacChecksTests: XCTestCase {
     func testStaleServerWithKernelsAsksAndRestartsOnlyWhenTheAnswerIsYes() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = true
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let log = StaleLog()
         log.kernels = 2
         log.answer = false
@@ -526,7 +526,7 @@ final class ThisMacChecksTests: XCTestCase {
         XCTAssertEqual(log.restarts, 0, "Later leaves it running")
 
         // Another stale process, another question; this one is answered yes.
-        world.stale = staleServer(pid: 6262)
+        world.stale = .stale(staleServer(pid: 6262))
         log.answer = true
         checks.refresh()
         await checks.waitForChecks()
@@ -538,7 +538,7 @@ final class ThisMacChecksTests: XCTestCase {
     func testStaleServerWhoseKernelsCantBeListedAsks() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = true
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let log = StaleLog()
         log.kernels = nil
         log.answer = true
@@ -555,7 +555,7 @@ final class ThisMacChecksTests: XCTestCase {
     func testTheSameStalePIDIsHandledOncePerRun() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = true
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let log = StaleLog()
         log.kernels = 1
         log.answer = false
@@ -570,21 +570,93 @@ final class ThisMacChecksTests: XCTestCase {
         XCTAssertEqual(checks.handledStalePIDs, [5151])
 
         // Once the process is gone it is forgotten, so a reused pid is new.
-        world.stale = nil
+        world.stale = .notStale(jobPID: nil)
         checks.refresh()
         await checks.waitForChecks()
         XCTAssertTrue(checks.handledStalePIDs.isEmpty)
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         checks.refresh()
         await checks.waitForChecks()
         XCTAssertEqual(log.prompts.count, 2)
     }
 
     @MainActor
+    func testACheckThatCouldntTellDoesNotMakeAHandledProcessNew() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = .stale(staleServer(pid: 5001))
+        let log = StaleLog()
+        log.kernels = 2
+        log.answer = false // Later
+        let checks = staleChecks(world, log)
+
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.prompts.map { $0.pid }, [5001])
+
+        // A launchctl timeout or an unreadable info file, then a normal check.
+        world.stale = .unknown
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(checks.handledStalePIDs, [5001])
+        world.stale = .stale(staleServer(pid: 5001))
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.prompts.map { $0.pid }, [5001], "asked once per process")
+    }
+
+    @MainActor
+    func testACompletedCheckThatNamesTheSameJobPIDKeepsItHandled() async {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = .stale(staleServer(pid: 5001))
+        let log = StaleLog()
+        log.kernels = 2
+        let checks = staleChecks(world, log)
+
+        checks.refresh()
+        await checks.waitForChecks()
+        // The process is current for one check (say, the file was briefly
+        // newer), but launchd still names it.
+        world.stale = .notStale(jobPID: 5001)
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(checks.handledStalePIDs, [5001])
+        world.stale = .stale(staleServer(pid: 5001))
+        checks.refresh()
+        await checks.waitForChecks()
+        XCTAssertEqual(log.prompts.map { $0.pid }, [5001])
+    }
+
+    @MainActor
+    func testACompletedCheckThatNamesNoJobOrAnotherOneForgetsTheProcess() async {
+        let completed: [StaleBackgroundServerCheck] = [.notStale(jobPID: nil), .notStale(jobPID: 6002)]
+        for check in completed {
+            let world = FakeWorld()
+            world.isBackgroundServerEnabled = true
+            world.stale = .stale(staleServer(pid: 5001))
+            let log = StaleLog()
+            log.kernels = 2
+            let checks = staleChecks(world, log)
+
+            checks.refresh()
+            await checks.waitForChecks()
+            world.stale = check
+            checks.refresh()
+            await checks.waitForChecks()
+            XCTAssertEqual(checks.handledStalePIDs, Set<Int32>(), "\(check)")
+            world.stale = .stale(staleServer(pid: 5001))
+            checks.refresh()
+            await checks.waitForChecks()
+            XCTAssertEqual(log.prompts.map { $0.pid }, [5001, 5001], "\(check)")
+        }
+    }
+
+    @MainActor
     func testNothingHappensToAStaleServerWhenTheBackgroundServerIsOff() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = false
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let log = StaleLog()
         log.kernels = 0
         let checks = staleChecks(world, log)
@@ -601,10 +673,11 @@ final class ThisMacChecksTests: XCTestCase {
     func testAYesRestartsOnlyWhileTheSameProcessIsStillTheJobsStaleOne() async {
         // While the question is open the job's server stops being stale (the
         // person restarted it themselves), or another process runs the job.
-        for replacement in [nil, staleServer(pid: 7777)] {
+        let replacements: [StaleBackgroundServerCheck] = [.notStale(jobPID: nil), .stale(staleServer(pid: 7777))]
+        for replacement in replacements {
             let world = FakeWorld()
             world.isBackgroundServerEnabled = true
-            world.stale = staleServer()
+            world.stale = .stale(staleServer())
             let log = StaleLog()
             log.kernels = 2
             let checks = staleChecks(world, log)
@@ -620,7 +693,7 @@ final class ThisMacChecksTests: XCTestCase {
             checks.refresh()
             await checks.waitForChecks()
             XCTAssertEqual(log.prompts.first?.pid, 5151)
-            XCTAssertEqual(log.restarts, 0, "replaced by \(String(describing: replacement?.pid))")
+            XCTAssertEqual(log.restarts, 0, "replaced by \(String(describing: replacement))")
         }
     }
 
@@ -628,7 +701,7 @@ final class ThisMacChecksTests: XCTestCase {
     func testAYesAfterTheBackgroundServerWasTurnedOffDoesNotRestart() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = true
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let log = StaleLog()
         log.kernels = 2
         let checks = staleChecks(world, log)
@@ -648,7 +721,7 @@ final class ThisMacChecksTests: XCTestCase {
     func testAYesRestartsWhenTheSameProcessIsStillStale() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = true
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let log = StaleLog()
         log.kernels = 2
         log.answer = true
@@ -665,7 +738,7 @@ final class ThisMacChecksTests: XCTestCase {
     func testHandledStalePIDsAreForgottenWhenTheBackgroundServerIsTurnedOff() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = true
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let log = StaleLog()
         log.kernels = 1
         let checks = staleChecks(world, log)
@@ -690,7 +763,7 @@ final class ThisMacChecksTests: XCTestCase {
     func testTheAppModelsHookupReplacesTheDefaults() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = true
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let checks = ThisMacChecks(world: world)
         checks.kernelCount = { _ in 0 }
         XCTAssertFalse(checks.isStaleServerHandlingConfigured)
@@ -717,7 +790,7 @@ final class ThisMacChecksTests: XCTestCase {
     func testTheRestartIsOnlyStillNeededWhileTheSameProcessIsStaleAndTheServerEnabled() async {
         let world = FakeWorld()
         world.isBackgroundServerEnabled = true
-        world.stale = staleServer()
+        world.stale = .stale(staleServer())
         let checks = ThisMacChecks(world: world)
         checks.kernelCount = { _ in 0 }
         var answers: [Bool] = []
@@ -725,11 +798,11 @@ final class ThisMacChecksTests: XCTestCase {
             // The restart's turn: the job's process changes, then the
             // server is turned off, while the restart waited.
             answers.append(await stillNeeded())
-            world.stale = self.staleServer(pid: 7777)
+            world.stale = .stale(self.staleServer(pid: 7777))
             answers.append(await stillNeeded())
-            world.stale = nil
+            world.stale = .notStale(jobPID: nil)
             answers.append(await stillNeeded())
-            world.stale = self.staleServer()
+            world.stale = .stale(self.staleServer())
             world.isBackgroundServerEnabled = false
             answers.append(await stillNeeded())
             return false
@@ -747,8 +820,17 @@ final class ThisMacChecksTests: XCTestCase {
                 .deletingLastPathComponent() // apple
                 .appendingPathComponent("Sources/Ganymede/AppModel.swift"),
             encoding: .utf8)
-        XCTAssertTrue(source.contains("thisMacChecks.configureStaleServerHandling"))
-        XCTAssertTrue(source.contains("mcpSettings.restartForUpdate("))
+        // Comments don't count: a commented-out call must fail this, whether
+        // by `//` lines or a `/* ... */` span.
+        let uncommented = source.replacingOccurrences(
+            of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+        let lines = uncommented.split(whereSeparator: \.isNewline).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        let code = lines.filter { !$0.hasPrefix("//") }
+        XCTAssertTrue(code.contains { $0.hasPrefix("thisMacChecks.configureStaleServerHandling") })
+        XCTAssertTrue(code.contains { $0.contains("mcpSettings.restartForUpdate(") })
+        XCTAssertTrue(code.contains { $0.hasPrefix("assert(thisMacChecks.isStaleServerHandlingConfigured") })
     }
 
     func testRestartOrAskFollowsTheKernelCount() {

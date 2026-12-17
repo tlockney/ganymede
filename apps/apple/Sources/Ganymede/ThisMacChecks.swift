@@ -44,9 +44,11 @@ protocol ThisMacCheckWorld {
     /// The background server's process when it predates the installed app
     /// (#1424): launchd names the job's process, which is stale when its
     /// version differs from the bundled tool's or the update replaced its
-    /// binary. Read off the main thread, since it runs
-    /// `launchctl` and the bundled tool.
-    func staleBackgroundServer() async -> StaleBackgroundServer?
+    /// binary. `.notStale` is a completed check, `.unknown` one that couldn't
+    /// tell (`launchctl` timed out, the job's info file was unreadable): the
+    /// caller must not take it for "not stale" (#1441). Read off the main
+    /// thread, since it runs `launchctl` and the bundled tool.
+    func staleBackgroundServer() async -> StaleBackgroundServerCheck
 }
 
 /// The system's answers (#883, #912): `ThisMacVerifier` for the files and the
@@ -82,7 +84,7 @@ final class SystemThisMacCheckWorld: ThisMacCheckWorld {
 
     var isBackgroundServerEnabled: Bool { service.status == .enabled }
 
-    func staleBackgroundServer() async -> StaleBackgroundServer? {
+    func staleBackgroundServer() async -> StaleBackgroundServerCheck {
         let discovery = discovery
         let directory = directory
         return await Task.detached(priority: .utility) {
@@ -204,8 +206,10 @@ final class ThisMacChecks {
     /// the next scan (#1424).
     @ObservationIgnored private var staleCheck: Task<Void, Never>?
     /// Stale background server pids already restarted or asked about, so a
-    /// process is handled once per app run (#1424). Cleared of a pid once
-    /// that process is no longer the stale one.
+    /// process is handled once per app run (#1424). A pid is forgotten only
+    /// by a completed check that doesn't find it stale (launchd names another
+    /// job pid, or none, or the process is current); a check that couldn't
+    /// tell leaves the set alone (#1441).
     @ObservationIgnored private(set) var handledStalePIDs: Set<Int32> = []
     /// How many kernels run on a stale background server, nil when they
     /// can't be listed (#1424). The default's request runs off the main
@@ -350,9 +354,9 @@ final class ThisMacChecks {
         }
         guard staleCheck == nil else { return }
         staleCheck = Task { [weak self, world] in
-            let stale = await world.staleBackgroundServer()
+            let check = await world.staleBackgroundServer()
             guard let self else { return }
-            await self.handle(stale: stale)
+            await self.handle(check)
             self.staleCheck = nil
         }
     }
@@ -363,9 +367,19 @@ final class ThisMacChecks {
     /// and the background server is still enabled, checked again when the
     /// restart's turn comes: the person may have taken minutes to answer, and
     /// a restart may be ahead of it.
-    private func handle(stale: StaleBackgroundServer?) async {
-        handledStalePIDs.formIntersection(stale.map { [$0.pid] } ?? [])
-        guard let stale, world.isBackgroundServerEnabled,
+    private func handle(_ check: StaleBackgroundServerCheck) async {
+        let stale: StaleBackgroundServer
+        switch check {
+        case .unknown:
+            return
+        case .notStale(let jobPID):
+            handledStalePIDs.formIntersection(jobPID.map { [$0] } ?? [])
+            return
+        case .stale(let server):
+            stale = server
+            handledStalePIDs.formIntersection([server.pid])
+        }
+        guard world.isBackgroundServerEnabled,
               handledStalePIDs.insert(stale.pid).inserted
         else { return }
         let count = await kernelCount(stale)
@@ -378,7 +392,7 @@ final class ThisMacChecks {
         guard world.isBackgroundServerEnabled, let restartBackgroundServer else { return }
         let world = world
         _ = await restartBackgroundServer {
-            await world.staleBackgroundServer()?.pid == stale.pid && world.isBackgroundServerEnabled
+            await world.staleBackgroundServer().stale?.pid == stale.pid && world.isBackgroundServerEnabled
         }
         refresh()
     }

@@ -172,5 +172,80 @@ final class BackgroundServerJobTests: XCTestCase {
     func testAVersionChangeWinsOverAReplacedFile() {
         XCTAssertEqual(evaluate(live: nil)?.reason, .versionChanged)
     }
+
+    // MARK: Exit status
+
+    func testExitStatusZeroReadsTheOutput() {
+        XCTAssertEqual(
+            BackgroundServerJobState(exitStatus: 0, reason: .exit, output: "\tpid = 42\n"),
+            .running(pid: 42))
+        XCTAssertEqual(
+            BackgroundServerJobState(exitStatus: 0, reason: .exit, output: "\tstate = waiting\n"),
+            .notRunning)
+    }
+
+    func testExitStatus113IsNotRunningWhateverTheOutput() {
+        XCTAssertEqual(BackgroundServerJobState(exitStatus: 113, reason: .exit, output: ""), .notRunning)
+        XCTAssertEqual(
+            BackgroundServerJobState(exitStatus: 113, reason: .exit, output: "\tpid = 42\n"),
+            .notRunning)
+    }
+
+    func testOtherStatusesAndSignalsAreUnknown() {
+        for status: Int32 in [1, 3, 64, 112, 114, 255] {
+            XCTAssertEqual(
+                BackgroundServerJobState(exitStatus: status, reason: .exit, output: "\tpid = 42\n"),
+                .unknown, "status \(status)")
+        }
+        // A signal's number is not an exit status: even 0 or 113 mean nothing.
+        for status: Int32 in [0, 9, 15, 113] {
+            XCTAssertEqual(
+                BackgroundServerJobState(exitStatus: status, reason: .uncaughtSignal, output: "\tpid = 42\n"),
+                .unknown, "signal \(status)")
+        }
+    }
+
+    // MARK: The system probe, with a stand-in for launchctl
+
+    private func probe(
+        _ executable: String, _ arguments: [String], timeout: TimeInterval = 5
+    ) -> SystemBackgroundServerJobProbe {
+        SystemBackgroundServerJobProbe(
+            timeout: timeout, executable: URL(fileURLWithPath: executable), arguments: arguments)
+    }
+
+    private func sh(_ script: String, timeout: TimeInterval = 5) -> BackgroundServerJobState {
+        probe("/bin/sh", ["-c", script], timeout: timeout).jobState()
+    }
+
+    func testAProbeThatOutlastsItsTimeoutIsUnknownAndStopsWaiting() {
+        let start = Date()
+        let state = probe("/bin/sleep", ["5"], timeout: 0.2).jobState()
+        XCTAssertEqual(state, .unknown)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+    }
+
+    func testAMissingExecutableIsUnknown() {
+        XCTAssertEqual(probe("/nonexistent/launchctl", []).jobState(), .unknown)
+    }
+
+    func testAProbeReadsThePIDFromItsOutput() {
+        XCTAssertEqual(sh("printf '\\tpid = 42\\n'"), .running(pid: 42))
+        XCTAssertEqual(sh("printf '\\tstate = waiting\\n'"), .notRunning)
+    }
+
+    func testAProbeReadsLargeOutputWhileTheChildRuns() {
+        // 200 KB exceeds a pipe's buffer: unread, the child would block until
+        // the timeout and the answer would be `.unknown`.
+        let state = sh("head -c 200000 /dev/zero | tr '\\0' x; printf '\\n\\tpid = 7\\n'")
+        XCTAssertEqual(state, .running(pid: 7))
+    }
+
+    func testAProbeMapsItsExitStatus() {
+        XCTAssertEqual(sh("exit 3"), .unknown)
+        XCTAssertEqual(sh("exit 113"), .notRunning)
+        XCTAssertEqual(sh("printf '\\tpid = 42\\n'; exit 1"), .unknown)
+        XCTAssertEqual(sh("kill -9 $$"), .unknown)
+    }
 }
 #endif

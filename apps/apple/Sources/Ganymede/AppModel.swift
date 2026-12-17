@@ -324,6 +324,7 @@ final class AppModel {
         thisMacChecks.configureStaleServerHandling { [weak self] stillNeeded in
             await self?.restartBackgroundServerForUpdate(stillNeeded: stillNeeded) ?? false
         }
+        assert(thisMacChecks.isStaleServerHandlingConfigured, "stale background server handling not configured (#1441)")
         #else
         modelBox.model = self
         loadInitialMounts(appFolder: appFolder)

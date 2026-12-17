@@ -255,18 +255,30 @@ struct MenuBarServerDiscovery: Sendable {
     /// the main app asks this off the main thread. The file gets the same
     /// hygiene checks as a scan's, and the server must be running and
     /// listening on a trusted loopback address, so its token goes nowhere
-    /// else. Nil when the job isn't running, its file doesn't pass, or the
-    /// server isn't stale.
+    /// else. `.notStale` when the check completed: the job isn't running (or
+    /// this build never acts), or its process isn't stale (with the job's pid
+    /// when launchd named one). `.unknown` when it couldn't tell: `launchctl`
+    /// failed or timed out, or the job's file or live server didn't pass
+    /// (#1441).
     func staleBackgroundServer(
         in directory: URL = AppMCP.runtimeDirectory()
-    ) -> StaleBackgroundServer? {
-        guard let helperPath = staleHelperPath, let jobPID = jobProbe.jobPID() else { return nil }
+    ) -> StaleBackgroundServerCheck {
+        guard let helperPath = staleHelperPath else { return .notStale(jobPID: nil) }
+        let jobPID: Int32
+        switch jobProbe.jobState() {
+        case .unknown: return .unknown
+        case .notRunning: return .notStale(jobPID: nil)
+        case .running(let pid): jobPID = pid
+        }
         let file = directory.appendingPathComponent("jpserver-\(jobPID).json")
         guard case .success(let data) = fileSystem.readPrivateInfoFile(at: file),
               case .success(let candidate) = parseCandidate(data: data, file: file),
               validateLiveLoopback(candidate) == nil
-        else { return nil }
-        return evaluateStale(jobPID: jobPID, helperPath: helperPath, candidates: [candidate])
+        else { return .unknown }
+        if let stale = evaluateStale(jobPID: jobPID, helperPath: helperPath, candidates: [candidate]) {
+            return .stale(stale)
+        }
+        return .notStale(jobPID: jobPID)
     }
 
     /// This app's own helper path when the app has a team identifier and
@@ -361,7 +373,7 @@ struct MenuBarServerDiscovery: Sendable {
         var staleServer: StaleBackgroundServer?
         var staleKey: ServerKey?
         if primaryKey == nil, !liveValidated.isEmpty, let helperPath = staleHelperPath,
-           let jobPID = jobProbe.jobPID()
+           case .running(let jobPID) = jobProbe.jobState()
         {
             staleServer = evaluateStale(jobPID: jobPID, helperPath: helperPath, candidates: liveValidated)
             if let staleServer, let match = liveValidated.first(where: { $0.pid == staleServer.pid }) {

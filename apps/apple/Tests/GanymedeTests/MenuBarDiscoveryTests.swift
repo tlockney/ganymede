@@ -612,39 +612,39 @@ final class MenuBarDiscoveryTests: XCTestCase {
 
     // MARK: A background server left over from before an update (#1424)
 
-    /// Answers a job (none by default) and the paths its process runs, and
+    /// Answers a job state (not running by default) and the paths its process runs, and
     /// counts how often it was asked, so the tests that must not run
     /// `launchctl` don't, and say when the job was asked for. By default the
     /// process was launched from this app's helper and still runs it.
     private final class FakeJobProbe: BackgroundServerJobProbe, @unchecked Sendable {
         private let lock = NSLock()
         private var asked = 0
-        let pid: Int32?
+        let state: BackgroundServerJobState
         let launched: String?
         let live: String?
 
         init(
-            pid: Int32? = nil,
+            state: BackgroundServerJobState = .notRunning,
             launched: String? = "/Applications/Ganymede.app/Contents/Helpers/ganymede",
             live: String? = "/Applications/Ganymede.app/Contents/Helpers/ganymede"
         ) {
-            self.pid = pid
+            self.state = state
             self.launched = launched
             self.live = live
         }
 
-        /// How many times `jobPID()` was called.
+        /// How many times `jobState()` was called.
         var jobCalls: Int {
             lock.lock()
             defer { lock.unlock() }
             return asked
         }
 
-        func jobPID() -> Int32? {
+        func jobState() -> BackgroundServerJobState {
             lock.lock()
             asked += 1
             lock.unlock()
-            return pid
+            return state
         }
         func launchedPath(of pid: Int32) -> String? { launched }
         func livePath(of pid: Int32) -> String? { live }
@@ -662,7 +662,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
         probe.paths = [5001: "/Users/me/.Trash/Ganymede.app/Contents/Helpers/ganymede", 5002: "/opt/homebrew/bin/ganymede"]
         probe.listeners = [5001: [("127.0.0.1", 62026)], 5002: [("127.0.0.1", 8891)]]
         probe.parentPIDs = [5001: 1, 5002: 500]
-        return (probe, FakeJobProbe(pid: jobPID))
+        return (probe, FakeJobProbe(state: jobPID.map { .running(pid: $0) } ?? .notRunning))
     }
 
     func testTheJobsStaleServerIsThePrimaryBackgroundServerNotAnOtherServer() throws {
@@ -688,24 +688,26 @@ final class MenuBarDiscoveryTests: XCTestCase {
     func testAJobLaunchedFromAnotherPathOrAnUnsignedAppStaysInOtherServers() throws {
         let (probe, _) = try staleSetup(jobPID: nil)
         // The job was launched from a Homebrew build, not this app's helper.
-        let elsewhere = FakeJobProbe(pid: 5001, launched: "/opt/homebrew/bin/ganymede")
+        let elsewhere = FakeJobProbe(state: .running(pid: 5001), launched: "/opt/homebrew/bin/ganymede")
         let other = MenuBarServerDiscovery(probe: probe, jobProbe: elsewhere)
             .scan(in: directory, homeDirectory: home)
         XCTAssertNil(other.primaryBackground)
         XCTAssertEqual(Set(other.otherServers.map(\.pid)), [5001, 5002])
-        XCTAssertNil(MenuBarServerDiscovery(probe: probe, jobProbe: elsewhere)
-            .staleBackgroundServer(in: directory))
+        XCTAssertEqual(
+            MenuBarServerDiscovery(probe: probe, jobProbe: elsewhere).staleBackgroundServer(in: directory),
+            .notStale(jobPID: 5001))
 
         // An unsigned or ad-hoc build of the app never acts.
         var unsigned = probe
         unsigned.teamIdentifier = nil
-        let job = FakeJobProbe(pid: 5001, live: nil)
+        let job = FakeJobProbe(state: .running(pid: 5001), live: nil)
         let none = MenuBarServerDiscovery(probe: unsigned, jobProbe: job)
             .scan(in: directory, homeDirectory: home)
         XCTAssertNil(none.primaryBackground)
         XCTAssertEqual(Set(none.otherServers.map(\.pid)), [5001, 5002])
-        XCTAssertNil(MenuBarServerDiscovery(probe: unsigned, jobProbe: job)
-            .staleBackgroundServer(in: directory))
+        XCTAssertEqual(
+            MenuBarServerDiscovery(probe: unsigned, jobProbe: job).staleBackgroundServer(in: directory),
+            .notStale(jobPID: nil))
         // And never runs `launchctl`.
         XCTAssertEqual(job.jobCalls, 0)
     }
@@ -713,13 +715,13 @@ final class MenuBarDiscoveryTests: XCTestCase {
     func testAServerThatIsNotTheJobsStaysInOtherServers() throws {
         let (probe, _) = try staleSetup(jobPID: nil)
         // The job runs a process with no info file here.
-        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(pid: 9999))
+        let result = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(state: .running(pid: 9999)))
             .scan(in: directory, homeDirectory: home)
         XCTAssertNil(result.primaryBackground)
         XCTAssertEqual(Set(result.otherServers.map(\.pid)), [5001, 5002])
 
         // No job at all.
-        let none = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(pid: nil))
+        let none = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(state: .notRunning))
             .scan(in: directory, homeDirectory: home)
         XCTAssertNil(none.primaryBackground)
         XCTAssertEqual(none.otherServers.count, 2)
@@ -736,15 +738,14 @@ final class MenuBarDiscoveryTests: XCTestCase {
     func testASameVersionRebuildIsStaleWhenTheProcessNoLongerRunsTheHelpersFile() throws {
         let (probe, _) = try staleSetup(jobPID: 5001, jobVersion: "0.21.0")
         // The update moved the old binary aside.
-        let job = FakeJobProbe(
-            pid: 5001, live: "/private/var/folders/x/T/Ganymede.app/Contents/Helpers/ganymede")
+        let job = FakeJobProbe(state: .running(pid: 5001), live: "/private/var/folders/x/T/Ganymede.app/Contents/Helpers/ganymede")
         let result = MenuBarServerDiscovery(probe: probe, jobProbe: job)
             .scan(in: directory, homeDirectory: home)
         XCTAssertEqual(result.primaryBackground?.pid, 5001)
         XCTAssertEqual(result.primaryBackground?.stale?.reason, .helperReplaced)
 
         // Still running the file at the helper's path: current.
-        let current = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(pid: 5001))
+        let current = MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(state: .running(pid: 5001)))
             .scan(in: directory, homeDirectory: home)
         XCTAssertNil(current.primaryBackground)
     }
@@ -760,7 +761,7 @@ final class MenuBarDiscoveryTests: XCTestCase {
         probe.listeners = [5003: [("127.0.0.1", 8888)]]
         probe.parentPIDs = [5003: 1]
         // A live path that would make it `.helperReplaced` if the job were asked.
-        let job = FakeJobProbe(pid: 5003, live: nil)
+        let job = FakeJobProbe(state: .running(pid: 5003), live: nil)
         let result = MenuBarServerDiscovery(probe: probe, jobProbe: job)
             .scan(in: directory, homeDirectory: home)
         XCTAssertEqual(job.jobCalls, 0)
@@ -771,22 +772,67 @@ final class MenuBarDiscoveryTests: XCTestCase {
 
     func testTheMainAppsLookupReadsOnlyTheJobsInfoFile() throws {
         let (probe, job) = try staleSetup(jobPID: 5001)
-        let found = MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory)
-        XCTAssertEqual(found?.pid, 5001)
-        XCTAssertEqual(found?.token, "old")
-        XCTAssertEqual(found?.url.absoluteString, "http://127.0.0.1:62026/")
+        let check = MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory)
+        let found = try XCTUnwrap(check.stale)
+        XCTAssertEqual(found.pid, 5001)
+        XCTAssertEqual(found.token, "old")
+        XCTAssertEqual(found.url.absoluteString, "http://127.0.0.1:62026/")
 
-        // A job whose server isn't listening on a loopback address gets nothing.
+        // A job whose server isn't listening on a loopback address: couldn't tell.
         var notListening = probe
         notListening.listeners = [:]
-        XCTAssertNil(MenuBarServerDiscovery(probe: notListening, jobProbe: job).staleBackgroundServer(in: directory))
-        // A job that isn't running gets nothing.
-        XCTAssertNil(MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(pid: nil)).staleBackgroundServer(in: directory))
-        // A job whose info file is group-readable gets nothing.
+        XCTAssertEqual(
+            MenuBarServerDiscovery(probe: notListening, jobProbe: job).staleBackgroundServer(in: directory),
+            .unknown)
+        // A job that isn't running: a completed check, nothing to forget but everything.
+        XCTAssertEqual(
+            MenuBarServerDiscovery(probe: probe, jobProbe: FakeJobProbe(state: .notRunning))
+                .staleBackgroundServer(in: directory),
+            .notStale(jobPID: nil))
+        // A job whose info file is group-readable: couldn't tell.
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o644],
             ofItemAtPath: directory.appendingPathComponent("jpserver-5001.json").path)
-        XCTAssertNil(MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory))
+        XCTAssertEqual(
+            MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory),
+            .unknown)
+    }
+
+    func testALookupThatCouldntAskLaunchdIsUnknownNotNotStale() throws {
+        let (probe, _) = try staleSetup(jobPID: 5001)
+        let job = FakeJobProbe(state: .unknown)
+        XCTAssertEqual(
+            MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory),
+            .unknown)
+        XCTAssertEqual(job.jobCalls, 1)
+    }
+
+    func testALookupWithNoInfoFileForTheJobsPIDIsUnknown() throws {
+        let (probe, _) = try staleSetup(jobPID: 5001)
+        let job = FakeJobProbe(state: .running(pid: 7000))
+        XCTAssertEqual(
+            MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory),
+            .unknown)
+    }
+
+    func testALookupOfAJobThatIsCurrentNamesItsPID() throws {
+        let (probe, job) = try staleSetup(jobPID: 5001, jobVersion: "0.21.0")
+        XCTAssertEqual(
+            MenuBarServerDiscovery(probe: probe, jobProbe: job).staleBackgroundServer(in: directory),
+            .notStale(jobPID: 5001))
+    }
+
+    func testLaunchctlOutputMapsToAJobState() {
+        XCTAssertEqual(
+            BackgroundServerJobState(launchctlOutput: "gui/501/x = {\n\tstate = running\n\tpid = 4242\n}"),
+            .running(pid: 4242))
+        XCTAssertEqual(
+            BackgroundServerJobState(launchctlOutput: "gui/501/x = {\n\tstate = not running\n}"),
+            .notRunning)
+        XCTAssertEqual(
+            BackgroundServerJobState(launchctlOutput: "Could not find service \"x\" in domain for user gui: 501"),
+            .notRunning)
+        XCTAssertEqual(BackgroundServerJobState(launchctlOutput: ""), .notRunning)
     }
 }
 #endif
