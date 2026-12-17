@@ -55,7 +55,10 @@ struct FolderSidebar: View {
     var body: some View {
         List(selection: $selection) {
             if !reachable {
-                Text(machineName.map { "“\($0)” is offline. Reconnecting…" } ?? "The machine is offline. Reconnecting…")
+                Text(MachineOfflineCaption.text(
+                    machineName: machineName,
+                    serverStopped: PlaceReachability.shared.isServerStopped(place)
+                ))
                     .foregroundStyle(SidebarCaption()).font(.caption)
             }
             if let notice {

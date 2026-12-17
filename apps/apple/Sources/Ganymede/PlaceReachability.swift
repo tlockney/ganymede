@@ -11,6 +11,15 @@ final class PlaceReachability {
 
     /// The last answer per machine id; absent until the first check.
     private(set) var reachable: [String: Bool] = [:]
+    /// Machines that have been unreachable for
+    /// `ReachabilitySchedule.serverStoppedAfterSeconds` straight (#1427): the
+    /// sidebar says their server isn't running, not that it is reconnecting.
+    private(set) var serverStopped: Set<String> = []
+    /// When each unreachable machine first failed in the current outage.
+    @ObservationIgnored private var downSince: [String: Date] = [:]
+    /// When each unreachable machine's latest failed poll was recorded, to
+    /// tell a gap in polling from an outage that goes on.
+    @ObservationIgnored private var lastFailure: [String: Date] = [:]
     /// What to do when a machine that wasn't answering answers again: the
     /// app checks its server again, since a mount that came back may be
     /// another server's, and whether it is this Mac's own (#883).
@@ -51,6 +60,13 @@ final class PlaceReachability {
         return reachable[id] ?? true
     }
 
+    /// Whether the machine's server looks stopped rather than reconnecting:
+    /// unreachable for 30 s. False for this device and for an unknown machine.
+    func isServerStopped(_ place: Place) -> Bool {
+        guard let id = place.machineID else { return false }
+        return serverStopped.contains(id)
+    }
+
     /// Watches exactly `places`' machines on `server`; stops the rest.
     func watch(_ places: [Place], on server: URL?) {
         let ids = Set(places.compactMap(\.machineID))
@@ -58,11 +74,22 @@ final class PlaceReachability {
             tasks.values.forEach { $0.cancel() }
             tasks = [:]
             self.server = server
+            // Another server's outage clocks aren't this one's.
+            downSince = [:]
+            lastFailure = [:]
+            if !serverStopped.isEmpty { serverStopped = [] }
         }
-        for (id, task) in tasks where !ids.contains(id) {
-            task.cancel()
+        // Every id with any state, not only those with a task: a machine
+        // that has a clock or a flag but no poll task is cleared too.
+        let known = Set(tasks.keys).union(reachable.keys).union(downSince.keys)
+            .union(lastFailure.keys).union(serverStopped)
+        for id in known where !ids.contains(id) {
+            tasks[id]?.cancel()
             tasks[id] = nil
-            reachable[id] = nil
+            if reachable[id] != nil { reachable[id] = nil }
+            downSince[id] = nil
+            lastFailure[id] = nil
+            if serverStopped.contains(id) { serverStopped.remove(id) }
         }
         guard let server else { return }
         for id in ids where tasks[id] == nil {
@@ -97,9 +124,38 @@ final class PlaceReachability {
     /// answering, has the app check its server again (#883): the mount that
     /// came back may be another server's, and whether it is this Mac's own
     /// is the check's to say.
-    func recorded(_ ok: Bool, for id: String) {
+    ///
+    /// The first failure starts the outage's clock; a failure at or after
+    /// `serverStoppedAfterSeconds` marks the server stopped (#1427), as the
+    /// page does after 30 s of a server that is shutting down or gone. Failed
+    /// polls back off (1, 2, 4, 8, 16, 30 s), so the caption turns at the
+    /// first failed check 30 s or more into the outage (failed checks can
+    /// take up to the 5 s timeout, so often 35–40 s). An answer ends the
+    /// outage, and so does a gap of more than
+    /// `ReachabilitySchedule.maxPollGapSeconds` since the last failure:
+    /// polling had stopped, and that time isn't counted. The page's other
+    /// rule, a 1001 `server shutting down` close, isn't mirrored; follow-up
+    /// #1464.
+    func recorded(_ ok: Bool, for id: String, at now: Date = Date()) {
         let again = ok && reachable[id] == false
         if reachable[id] != ok { reachable[id] = ok }
+        if ok {
+            downSince[id] = nil
+            lastFailure[id] = nil
+            if serverStopped.contains(id) { serverStopped.remove(id) }
+        } else {
+            if downSince[id] == nil
+                || now.timeIntervalSince(lastFailure[id] ?? now) > ReachabilitySchedule.maxPollGapSeconds {
+                downSince[id] = now
+                if serverStopped.contains(id) { serverStopped.remove(id) }
+            }
+            lastFailure[id] = now
+            let since = downSince[id] ?? now
+            if now.timeIntervalSince(since) >= ReachabilitySchedule.serverStoppedAfterSeconds,
+               !serverStopped.contains(id) {
+                serverStopped.insert(id)
+            }
+        }
         if again { onReachable?(id) }
     }
 
@@ -130,12 +186,24 @@ final class PlaceReachability {
     nonisolated static func check(_ id: String, server: URL, session: URLSession) async -> Bool {
         guard let url = statusURL(id, server: server) else { return false }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 5
+        request.timeoutInterval = ReachabilitySchedule.probeTimeoutSeconds
         do {
             let (_, response) = try await session.data(for: request)
             return (response as? HTTPURLResponse)?.statusCode == 200
         } catch {
             return false
         }
+    }
+}
+
+/// The Files caption under an unreachable machine's sidebar (#753, #1427).
+enum MachineOfflineCaption {
+    /// "Reconnecting…" while the machine is down, and the page banner's words
+    /// ("_machine_'s server isn't running.") once it has been for 30 s.
+    static func text(machineName: String?, serverStopped: Bool) -> String {
+        if serverStopped {
+            return machineName.map { "“\($0)”’s server isn't running." } ?? "The server isn't running."
+        }
+        return machineName.map { "“\($0)” is offline. Reconnecting…" } ?? "The machine is offline. Reconnecting…"
     }
 }

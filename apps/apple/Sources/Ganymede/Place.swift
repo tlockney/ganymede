@@ -834,6 +834,19 @@ enum ReachabilitySchedule {
     static let pollSeconds = 15.0
     static let firstRetrySeconds = 1.0
     static let maxBackoffSeconds = 30.0
+    /// How long a machine stays unreachable before the sidebar says its server
+    /// isn't running. Must match `SERVER_STOPPED_AFTER_MS` in
+    /// `src/lib/room-stopped.ts` (#1383), the page's banner rule; a test reads
+    /// that file and checks it.
+    static let serverStoppedAfterSeconds = 30.0
+    /// How long one status request may take (`check`'s `timeoutInterval`).
+    static let probeTimeoutSeconds = 5.0
+    /// The longest gap between two failed polls that still belong to one
+    /// outage (#1427): the longest backoff wait, one probe that runs to its
+    /// timeout, and 5 s of slack. A longer gap means polling stopped (Mac
+    /// asleep, iOS suspended, no server), so the next failure starts a new
+    /// outage instead of counting the gap.
+    static let maxPollGapSeconds = maxBackoffSeconds + probeTimeoutSeconds + 5
 
     /// The wait before the next check after `failures` in a row failed.
     static func delay(afterFailures failures: Int) -> Double {
