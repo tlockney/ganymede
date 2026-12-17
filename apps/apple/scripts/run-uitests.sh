@@ -3,7 +3,9 @@
 #
 # Starts an isolated `ganymede serve` instance outside the test runner's
 # sandbox for connected-machine tests (`TEST_RUNNER_UITEST_REMOTE_*`) on macOS
-# and iOS Simulators.
+# and iOS Simulators, and stops and starts it again when a test asks
+# (`TEST_RUNNER_UITEST_SERVER_CONTROL_URL`, #1199): the runner's sandbox
+# can't run a server of its own.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -110,7 +112,20 @@ find_cli() {
 remote_tmp=""
 server_pid=""
 sampler_pid=""
+control_pid=""
+listener_pid=""
+control_dir=""
 cleanup() {
+  for pid in "$listener_pid" "$control_pid"; do
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
+  # A server the control loop started again isn't this shell's child.
+  if [ -n "$control_dir" ] && [ -f "$control_dir/server.pid" ]; then
+    server_pid=$(cat "$control_dir/server.pid")
+  fi
   if [ -n "$sampler_pid" ] && kill -0 "$sampler_pid" 2>/dev/null; then
     kill "$sampler_pid" 2>/dev/null || true
     wait "$sampler_pid" 2>/dev/null || true
@@ -126,23 +141,32 @@ cleanup() {
 trap cleanup EXIT
 
 start_remote_server() {
-  local cli
-  cli=$(find_cli)
+  server_cli=$(find_cli)
   remote_tmp=$(mktemp -d "${TMPDIR:-/tmp}/ganymede-ios-uitest-server.XXXXXX")
   mkdir -p "$remote_tmp/root" "$remote_tmp/runtime" "$remote_tmp/data" "$remote_tmp/config"
-  local token="ios-uitest-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+  server_token="ios-uitest-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 
+  serve_on 0
+  export TEST_RUNNER_UITEST_REMOTE_URL="$server_url"
+  export TEST_RUNNER_UITEST_REMOTE_TOKEN="$server_token"
+  export TEST_RUNNER_UITEST_REMOTE_ROOT="$remote_tmp/root"
+}
+
+# Starts the test server on `port` (0 for any) and waits for its info file.
+# Sets server_pid and server_url; returns non-zero if it didn't start. It
+# serves MCP so a test can write as an agent and make a journal (#1199).
+serve_on() {
+  local port=$1
   JUPYTER_RUNTIME_DIR="$remote_tmp/runtime" \
   JUPYTER_DATA_DIR="$remote_tmp/data" \
   JUPYTER_PATH="${JUPYTER_PATH:+$JUPYTER_PATH:}$HOME/Library/Jupyter" \
   GANYMEDE_DATA_DIR="$remote_tmp/data" \
   GANYMEDE_CONFIG_DIR="$remote_tmp/config" \
-    "$cli" serve --ip 127.0.0.1 --port 0 --root-dir "$remote_tmp/root" \
-    --token "$token" --notary-dir "$remote_tmp/data/notary" --quiet &
+    "$server_cli" serve --ip 127.0.0.1 --port "$port" --root-dir "$remote_tmp/root" \
+    --token "$server_token" --notary-dir "$remote_tmp/data/notary" --mcp --quiet &
   server_pid=$!
 
-  local url
-  url=$(python3 - "$remote_tmp/runtime/jpserver-${server_pid}.json" "$server_pid" <<'PY'
+  server_url=$(python3 - "$remote_tmp/runtime/jpserver-${server_pid}.json" "$server_pid" <<'PY'
 import json, os, sys, time
 info_path, pid = sys.argv[1], int(sys.argv[2])
 deadline = time.time() + 15
@@ -161,9 +185,98 @@ while time.time() < deadline:
 sys.exit("timed out waiting for ganymede serve info file")
 PY
   )
-  export TEST_RUNNER_UITEST_REMOTE_URL="$url"
-  export TEST_RUNNER_UITEST_REMOTE_TOKEN="$token"
-  export TEST_RUNNER_UITEST_REMOTE_ROOT="$remote_tmp/root"
+}
+
+# A machine test stops and starts its server (#1199). The runner's sandbox
+# can't write a file out here, so it POSTs /stop or /start, with the token,
+# to a listener on TEST_RUNNER_UITEST_SERVER_CONTROL_URL. The listener
+# writes NAME.stop or NAME.start into the control folder and answers once
+# this loop has stopped the test server, or started it again on the same
+# port with the same token and folders, and written NAME.done. The pid
+# changes with each start, so the loop keeps it in a file cleanup reads.
+start_server_control() {
+  control_dir="$(cd "$result_dir" && pwd)/server-control"
+  rm -rf "$control_dir"
+  mkdir -p "$control_dir"
+  local port=${TEST_RUNNER_UITEST_REMOTE_URL##*:}
+  local control_token
+  control_token=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+  python3 - "$control_dir" "$control_token" <<'PY' &
+import http.server, os, sys, time, uuid
+folder, token = sys.argv[1], sys.argv[2]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        action = self.path.strip("/")
+        if self.headers.get("Authorization") != f"token {token}":
+            self.send_response(403)
+        elif action not in ("stop", "start"):
+            self.send_response(404)
+        else:
+            name = f"{action}-{uuid.uuid4().hex[:8]}"
+            open(os.path.join(folder, f"{name}.{action}"), "w").close()
+            done = os.path.join(folder, f"{name}.done")
+            deadline = time.time() + 40
+            while time.time() < deadline and not os.path.exists(done):
+                time.sleep(0.1)
+            self.send_response(200 if os.path.exists(done) else 504)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+with open(os.path.join(folder, "port.tmp"), "w") as f:
+    f.write(str(server.server_address[1]))
+os.rename(os.path.join(folder, "port.tmp"), os.path.join(folder, "port"))
+server.serve_forever()
+PY
+  listener_pid=$!
+  local waited=0
+  while [ ! -f "$control_dir/port" ] && [ "$waited" -lt 50 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if [ -f "$control_dir/port" ]; then
+    export TEST_RUNNER_UITEST_SERVER_CONTROL_URL="http://127.0.0.1:$(cat "$control_dir/port")"
+    export TEST_RUNNER_UITEST_SERVER_CONTROL_TOKEN="$control_token"
+  else
+    echo "==> The server control listener didn't start; tests that stop the server skip"
+  fi
+  echo "$server_pid" >"$control_dir/server.pid"
+  (
+    shopt -s nullglob
+    while :; do
+      for request in "$control_dir"/*.stop "$control_dir"/*.start; do
+        name=$(basename "$request")
+        action=${name##*.}
+        name=${name%.*}
+        rm -f "$request"
+        # Test names only: anything else in the folder isn't a request.
+        [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+        pid=$(cat "$control_dir/server.pid" 2>/dev/null || true)
+        if [ "$action" = stop ]; then
+          if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+            while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+          fi
+          echo "==> Stopped the test server for '$name'"
+        elif [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+          rm -f "$remote_tmp/runtime"/jpserver-*.json
+          if serve_on "$port"; then
+            echo "$server_pid" >"$control_dir/server.pid"
+            echo "==> Started the test server again for '$name'"
+          else
+            echo "==> Couldn't start the test server again for '$name'"
+          fi
+        fi
+        : >"$control_dir/$name.done"
+      done
+      sleep 0.3
+    done
+  ) &
+  control_pid=$!
 }
 
 # A test that sees the app stop answering asks for samples of its processes
@@ -336,6 +449,7 @@ print_summary() {
 
 start_remote_server
 start_sampler
+start_server_control
 
 case "$platform" in
   macos)
