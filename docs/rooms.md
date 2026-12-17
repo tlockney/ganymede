@@ -604,11 +604,11 @@ server that predates the mark never writes one, so its waiting rooms still
 wait out the minute. A room with clients, unsaved edits or running cells
 keeps its lock whatever the mark says.
 
-So while another server's room waits, a client whose connection drops for
-more than about a second can come back to a read-only room: its server's
-room closed early and the other server took the file. Without the mark
-(nobody waiting, or a release before this change) the client gets its own
-room back within the minute.
+So while another server's room waits, a client whose connection closes
+for more than about a second can come back to a read-only room: its
+server's room closed early and the other server took the file. Without
+the mark (nobody waiting, or either server predates it) the client gets
+its own room back within the minute.
 
 ![Two servers on one notebook on the same machine. Server A opened a room on the file first, so it holds a lock in the runtime dir's ganymede-rooms folder, named for the file's path, while the room is open; its JupyterLab clients edit, and it saves and runs cells. Server B's room on the same file is read-only: it takes in A's saves through its watcher, never saves, undoes edits its clients send, refuses to run cells with 400, and its contents API reports the notebook as not writable. B checks the lock each second and takes it once A's room closes or A exits. Across machines, as with a synced folder, there is no lock and rooms merge through the file. Every server locks, an embedding app's included; only iOS, which has no runtime dir, takes no lock.](images/rooms/two-servers.svg)
 
