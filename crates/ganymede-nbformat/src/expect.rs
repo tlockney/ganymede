@@ -60,8 +60,8 @@ fn tolerance_number(v: &Value, what: &str) -> Result<f64, String> {
     }
 }
 
-/// `{ "rel"?, "abs"? }` over `base`; `keys` says which keys are allowed and
-/// `what` prefixes errors.
+/// `{ "rel"?, "abs"? }` over `base`; `what` prefixes errors. Other keys are
+/// the caller's to check.
 fn tolerance_of(
     obj: &Map<String, Value>,
     base: Tolerance,
@@ -77,14 +77,12 @@ fn tolerance_of(
     Ok(tol)
 }
 
-/// A spec object is one with a `"value"` key whose other keys are all `abs`
-/// or `rel`. A literal object of that shape has to be wrapped:
-/// `{"value": {"value": ...}}`.
+/// Whether `obj` is a spec: it has a `"value"` key. Any other key must be
+/// `abs` or `rel` (`parse_expect` rejects the rest, so a typo such as
+/// `abss` is not taken for a literal object). A literal object that has a
+/// `value` key is written `{"value": <object>}`.
 fn is_spec(obj: &Map<String, Value>) -> bool {
     obj.contains_key("value")
-        && obj
-            .keys()
-            .all(|k| matches!(k.as_str(), "value" | "abs" | "rel"))
 }
 
 /// Reads an expectation from JSON. Errors say what is wrong, for the person
@@ -125,10 +123,21 @@ pub fn parse_expect(v: &Value) -> Result<Expectation, String> {
     let mut out = Vec::with_capacity(results.len());
     for (name, spec) in results {
         let expected = match spec {
-            Value::Object(o) if is_spec(o) => Expected {
-                value: o["value"].clone(),
-                tol: tolerance_of(o, base, &format!("results.{name}"))?,
-            },
+            Value::Object(o) if is_spec(o) => {
+                if let Some(k) = o
+                    .keys()
+                    .find(|k| !matches!(k.as_str(), "value" | "abs" | "rel"))
+                {
+                    return Err(format!(
+                        "results.{name}: unknown key {k:?}: expected `abs` or `rel` beside `value` \
+                         (to expect a literal object, write {{\"value\": <object>}})"
+                    ));
+                }
+                Expected {
+                    value: o["value"].clone(),
+                    tol: tolerance_of(o, base, &format!("results.{name}"))?,
+                }
+            }
             other => Expected {
                 value: other.clone(),
                 tol: base,
@@ -365,10 +374,6 @@ mod tests {
         assert_eq!(c.json["results"]["x"]["expected"], json!([1.0, 2.0]));
         // A bare {"value": v} is a spec too.
         assert!(run(json!({"results": {"x": {"value": 3}}}), json!({"x": 3})).passed);
-        // Another key makes it a literal object.
-        let e = json!({"results": {"x": {"value": 1, "unit": "m"}}});
-        assert!(run(e.clone(), json!({"x": {"value": 1, "unit": "m"}})).passed);
-        assert!(!run(e, json!({"x": 1})).passed);
         // No "value": a literal object, even with abs.
         let e = json!({"results": {"x": {"abs": 1}}});
         assert!(run(e, json!({"x": {"abs": 1}})).passed);
@@ -380,6 +385,44 @@ mod tests {
             c.json["results"]["x"]["expected"],
             json!({"value": 1, "abs": 2})
         );
+    }
+
+    #[test]
+    fn spec_with_an_unknown_key_is_an_error() {
+        // A typo beside `value` must not become a literal object.
+        for spec in [
+            json!({"value": 1, "abss": 0.1}),
+            json!({"value": 1, "unit": "m"}),
+            json!({"value": 1, "abs": 0.1, "tol": 1}),
+        ] {
+            let e = parse_expect(&json!({"results": {"x": spec}})).unwrap_err();
+            assert!(e.contains("results.x"), "{e}");
+            assert!(e.contains("expected `abs` or `rel` beside `value`"), "{e}");
+        }
+    }
+
+    #[test]
+    fn tolerance_formula_uses_the_larger_magnitude_and_the_larger_bound() {
+        // rel scales with max(|a|, |e|), not |e|: |2 - 1| = 1 <= 0.5 * 2.
+        let e = json!({"tolerance": {"rel": 0.5, "abs": 0.0}, "results": {"x": 1.0}});
+        assert!(run(e.clone(), json!({"x": 2.0})).passed);
+        // Symmetric: expected 2, actual 1 passes too.
+        let e2 = json!({"tolerance": {"rel": 0.5, "abs": 0.0}, "results": {"x": 2.0}});
+        assert!(run(e2, json!({"x": 1.0})).passed);
+        // Just outside: |3 - 1| = 2 > 0.5 * 3.
+        assert!(!run(e, json!({"x": 3.0})).passed);
+
+        // abs and rel take the max, not the sum: abs 0.5, rel 0.1 gives a
+        // bound of max(0.5, 0.1 * 11.4) = 1.14 < 1.4 (the sum is 1.64).
+        let e = json!({"tolerance": {"abs": 0.5, "rel": 0.1}, "results": {"x": 10.0}});
+        assert!(!run(e.clone(), json!({"x": 11.4})).passed);
+        // rel wins here: bound 1.1 for 11.0.
+        assert!(run(e.clone(), json!({"x": 11.0})).passed);
+        // abs wins when it is larger than rel * magnitude: near 0 the
+        // bound is 0.5 + nothing.
+        let e = json!({"tolerance": {"abs": 0.5, "rel": 0.1}, "results": {"x": 0.0}});
+        assert!(run(e.clone(), json!({"x": 0.5})).passed);
+        assert!(!run(e, json!({"x": 0.6})).passed);
     }
 
     #[test]

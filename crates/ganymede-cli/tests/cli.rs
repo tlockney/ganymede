@@ -574,6 +574,40 @@ fn execute_expect_checks_results_and_sets_the_exit_status() {
 }
 
 #[test]
+fn execute_expect_reports_every_key_missing_when_the_run_never_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let expect = dir.path().join("expect.json");
+    std::fs::write(&expect, r#"{"results": {"m": 1.9, "z": 0}}"#).unwrap();
+    let nb = results_notebook(dir.path(), "one");
+    let gone = dir.path().join("gone.ipynb");
+    let cases: Vec<(&str, Vec<&std::ffi::OsStr>)> = vec![
+        // The notebook can't be read.
+        ("fake", vec![gone.as_os_str()]),
+        // The kernel is unknown.
+        ("no-such-kernel", vec![nb.as_os_str()]),
+    ];
+    for (kernel, notebooks) in cases {
+        let out = ganymede(&["execute", "-k", kernel, "--expect"])
+            .arg(&expect)
+            .args(&notebooks)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{kernel}: {}", stderr(&out));
+        let line: serde_json::Value = serde_json::from_str(stdout(&out).trim())
+            .unwrap_or_else(|e| panic!("{kernel}: no results line ({e}): {}", stdout(&out)));
+        assert_eq!(line["status"], "error", "{kernel}: {line}");
+        assert_eq!(line["checks"]["passed"], false, "{kernel}: {line}");
+        for key in ["m", "z"] {
+            assert_eq!(
+                line["checks"]["results"][key]["reason"], "missing",
+                "{kernel}: {key}: {line}"
+            );
+            assert_eq!(line["checks"]["results"][key]["pass"], false);
+        }
+    }
+}
+
+#[test]
 fn execute_expect_mistakes_are_usage_errors_before_running() {
     let dir = tempfile::tempdir().unwrap();
     let nb = fake_notebook(dir.path());

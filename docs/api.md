@@ -630,7 +630,10 @@ Add `"expect": {"results": {...}, "tolerance"?: {...}}` and the answer
 also holds `"checks"`, each listed result's expected and actual value and
 whether it matched. A failed check is still `200` with `"status": "ok"`;
 read `checks.passed`. Unlisted keys, tolerances and errors are in
-[Expected results](reference.md#expected-results).
+[Expected results](reference.md#expected-results). Through a machine's
+mount, the machine's own server must support `expect`: an older one
+ignores it and answers without `checks`, so treat a missing `checks` as
+a failure.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

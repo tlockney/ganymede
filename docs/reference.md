@@ -163,7 +163,7 @@ the [flags for every command](#flags-for-every-command) and the
 | `-p`, `--param <NAME=VALUE>` | A parameter for the run, `NAME=VALUE`. Repeatable. VALUE is read as JSON when it parses (`7`, `true`, `[1,2]`), else as a string. The kernel gets them as a JSON object in `GANYMEDE_PARAMS`. |
 | `--params-file <FILE>` | Parameters from a file holding a JSON object; `-p` wins. |
 | `--results` | Print each notebook's named results on stdout, as one JSON line: `{"path", "status", "results"}`. |
-| `--expect <FILE>` | Check the named results against the expected values in FILE (a JSON object with `results` and an optional `tolerance`; docs/reference.md). Implies `--results`: the line gains `checks`. Exits 1 when a check fails. Takes one notebook. |
+| `--expect <FILE>` | Check the named results against the expected values in FILE (a JSON object with `results` and an optional `tolerance`; the file format is under Expected results). Implies `--results`: the line gains `checks`. Exits 1 when a check fails. Takes one notebook. |
 | `--grant <KEY=PATH>` | A host API grant for the notebooks' kernels (docs/host-api.md): `read=PATH` a path they may read, `run=PATH` a notebook they may run. Repeatable. A key given replaces the config file's `[host]` default; PATH is relative to the current directory, `""` is all of it. |
 
 ### `kernel`
@@ -904,9 +904,11 @@ and the host API's `notebooks.run` take the same object as `expect`.
   needs an `abs`: `-9.9e-17` is not within `1e-9` of `0`.
 - An entry is a plain value, or a spec `{ "value": v, "abs"?: n, "rel"?: n
   }` that overrides the tolerance for that result; `abs` and `rel`
-  override independently. An object is a spec exactly when it has a
-  `value` key and every other key is `abs` or `rel`. To expect a literal
-  object of that shape, wrap it: `{"value": {"value": 1, "abs": 2}}`.
+  override independently. An object with a `value` key is a spec, and
+  every other key beside it must be `abs` or `rel`: `{"value": 1,
+  "abss": 0.1}` is an error ("expected `abs` or `rel` beside `value`"),
+  not a literal object. To expect a literal object that has a `value`
+  key, wrap it: `{"value": {"value": 1, "abs": 2}}`.
 - Numbers compare within the tolerance, and `1` equals `1.0`. Arrays must
   have the same length and match element by element, nested arrays
   included. Objects must have the same keys and matching values. Strings,
@@ -921,12 +923,16 @@ The results line gains `checks`:
 ```json
 {"path": "nb.ipynb", "status": "ok", "results": {...},
  "checks": {"passed": false,
-            "results": {"m": {"expected": 1.9, "actual": 1.90000001, "pass": true},
+            "results": {"m": {"expected": 1.9393939393939394, "actual": 1.9393939393939397, "pass": true},
+                        "label": {"expected": "linear", "actual": "quadratic", "pass": false, "reason": "differs"},
                         "b": {"expected": 4.7, "actual": null, "pass": false, "reason": "missing"}},
             "unlisted": ["extra"]}}
 ```
 
-`reason` is `"missing"` or `"differs"`, and is absent on a pass. A run
+`reason` is `"missing"` or `"differs"`, and is absent on a pass. Through
+a machine's mount (`/machines/{id}/`), that machine's own server has to
+support `expect`: an older one ignores it and answers without `checks`,
+so a caller should treat a missing `checks` as a failure. A run
 that failed is checked too, against the results it published, so the
 listed results it never reached show as missing.
 

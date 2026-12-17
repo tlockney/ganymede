@@ -464,8 +464,8 @@ struct ExecuteArgs {
     #[arg(long)]
     results: bool,
     /// Check the named results against the expected values in FILE (a
-    /// JSON object with `results` and an optional `tolerance`;
-    /// docs/reference.md). Implies `--results`: the line gains `checks`.
+    /// JSON object with `results` and an optional `tolerance`; the file
+    /// format is under Expected results). Implies `--results`: the line gains `checks`.
     /// Exits 1 when a check fails. Takes one notebook.
     #[arg(long, value_name = "FILE")]
     expect: Option<PathBuf>,

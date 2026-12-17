@@ -228,15 +228,6 @@ HTTP endpoint, so it waits on that contract's first step.
   ([Run copies](reference.md#run-copies)), only when the calling
   notebook may read the notebook it runs as well as run it. Writing back into the
   notebook itself is not offered from a cell.
-- `expect` checks the named results against expected values, as
-  `ganymede execute --expect`, and the answer then holds `checks`; a bad
-  `expect` is `failed`, and a failed check is not an error: read
-  `checks.passed` ([Expected results](reference.md#expected-results)).
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 - An abort (`{ signal: jupyter.signal }`, which an interrupt aborts)
   sends `cancel`, and the server shuts the run's kernel down.
 - **A run never widens its caller's grant.** The run's kernel gets the intersection
@@ -250,6 +241,14 @@ HTTP endpoint, so it waits on that contract's first step.
   per calling kernel, not per notebook, so a notebook that runs itself
   can't wait on a slot its own caller holds: every run in a chain has
   its own kernel and its own two slots.
+- `expect` checks the named results against expected values, as
+  `ganymede execute --expect`, and the answer then holds `checks`; a bad
+  `expect` is `failed`, and a failed check is not an error: read
+  `checks.passed` ([Expected results](reference.md#expected-results)).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
 
 #### Errors and trust
 
