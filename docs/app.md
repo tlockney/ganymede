@@ -61,7 +61,7 @@ folder and isn't in the App Store:
   [`apple/` README](https://github.com/tlockney/ganymede-ui/tree/main/apple#build)
   has the steps.
 
-![The Ganymede Mac app in light mode: a warm cream sidebar with Files, Find, Running, Recents, and Journals tabs, a toolbar with the notebook title, TypeScript kernel button, Notebook and Journal switch, and orange Run capsule, a custom tab strip, a bottom status bar, and the Fremont Bridge bike-commute journal open.](images/apps/mac-light.png)
+![The Ganymede Mac app in light mode: a warm cream sidebar with Files, Find, Running, Recents, Journals, and Reference tabs, a toolbar with the notebook title, TypeScript kernel button, Notebook and Journal switch, and orange Run capsule, a custom tab strip, a bottom status bar, and the Fremont Bridge bike-commute journal open.](images/apps/mac-light.png)
 
 On the Mac, File › Open Folder… (⇧⌘O) picks the notebook folder, and
 kernels are the kernelspecs installed on the Mac, as with `ganymede
