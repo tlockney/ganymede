@@ -1598,11 +1598,14 @@ async fn mcp_post(
     if let Some(s) = session {
         req = req.header("mcp-session-id", s);
     }
-    let resp = app
-        .clone()
-        .oneshot(req.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    // From a loopback peer, as `ganymede mcp` on the same machine
+    // connects: a request with no peer counts as remote and gets no app
+    // link (#1152).
+    let mut req = req.body(Body::from(body.to_string())).unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.1:50000".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let sid = resp
         .headers()

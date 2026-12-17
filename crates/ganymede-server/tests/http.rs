@@ -6908,9 +6908,30 @@ async fn mcp_call(
     mcp_call_as(app, TOKEN, session, body).await
 }
 
+/// [`mcp_call`] from a loopback peer, as the Mac app on this machine
+/// connects: the one caller `notebook_open` links to the path on disk
+/// (#1110). A request with no peer counts as remote (#1152).
+async fn mcp_call_local(
+    app: &axum::Router,
+    session: Option<&str>,
+    body: Value,
+) -> (StatusCode, Option<String>, Value) {
+    mcp_call_from(app, TOKEN, Some("127.0.0.1:50000"), session, body).await
+}
+
 async fn mcp_call_as(
     app: &axum::Router,
     token: &str,
+    session: Option<&str>,
+    body: Value,
+) -> (StatusCode, Option<String>, Value) {
+    mcp_call_from(app, token, None, session, body).await
+}
+
+async fn mcp_call_from(
+    app: &axum::Router,
+    token: &str,
+    peer: Option<&str>,
     session: Option<&str>,
     body: Value,
 ) -> (StatusCode, Option<String>, Value) {
@@ -6925,11 +6946,13 @@ async fn mcp_call_as(
     if let Some(s) = session {
         req = req.header("mcp-session-id", s);
     }
-    let resp = app
-        .clone()
-        .oneshot(req.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let mut req = req.body(Body::from(body.to_string())).unwrap();
+    if let Some(peer) = peer {
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>().unwrap(),
+        ));
+    }
+    let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let sid = resp
         .headers()
@@ -7516,7 +7539,7 @@ async fn mcp_journals_into_a_notebook() {
         .unwrap(),
     );
     let app_off = build_router(st.clone());
-    let (s, _, _) = mcp_call(&app_off, None, json!({})).await;
+    let (s, _, _) = mcp_call_local(&app_off, None, json!({})).await;
     assert_eq!(s, StatusCode::NOT_FOUND, "/mcp is off by default");
     st.mcp = Some(Arc::new(ganymede_server::mcp::McpState::new(
         ganymede_server::mcp::McpOptions {
@@ -7544,7 +7567,7 @@ async fn mcp_journals_into_a_notebook() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-    let (s, sid, v) = mcp_call(
+    let (s, sid, v) = mcp_call_local(
         &app,
         None,
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -7555,7 +7578,7 @@ async fn mcp_journals_into_a_notebook() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let sid = sid.expect("session id");
     assert!(v["result"]["capabilities"]["tools"].is_object(), "{v}");
-    let (s, _, _) = mcp_call(
+    let (s, _, _) = mcp_call_local(
         &app,
         Some(&sid),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
@@ -7568,7 +7591,7 @@ async fn mcp_journals_into_a_notebook() {
         n += 1;
         let (app, sid) = (app.clone(), sid.clone());
         async move {
-            let (s, _, v) = mcp_call(
+            let (s, _, v) = mcp_call_local(
                 &app,
                 Some(&sid),
                 json!({"jsonrpc": "2.0", "id": n, "method": "tools/call",
@@ -7579,7 +7602,7 @@ async fn mcp_journals_into_a_notebook() {
             v
         }
     };
-    let (_, _, v) = mcp_call(
+    let (_, _, v) = mcp_call_local(
         &app,
         Some(&sid),
         json!({"jsonrpc": "2.0", "id": 100, "method": "tools/list"}),
