@@ -236,11 +236,10 @@ client can show which notebooks someone is in and when one last changed:
   change, and a run's outputs don't count. It isn't kept across the
   room closing.
 - A room with no clients stays listed, with `clients` empty, until it
-  closes (a minute after its last client leaves, or about a second when
-  another server's room waits for the file; see
-  [Two servers on one notebook](#two-servers-on-one-notebook)). Rooms that
-  carry awareness only, such as JupyterLab's global awareness room,
-  aren't listed. Rooms come ordered by `path`.
+  closes, a minute after its last client leaves. ([Two servers on one
+  notebook](#two-servers-on-one-notebook) says when it closes sooner.)
+  Rooms that carry awareness only, such as JupyterLab's global awareness
+  room, aren't listed. Rooms come ordered by `path`.
 
 The route takes the same credentials as the other `/api/collaboration`
 routes (the token, its login cookie, or an allowed tailnet login) and
@@ -561,9 +560,8 @@ With `wait`, the reply lists the cells that ran, with the room's ids. A
 notebook saved as nbformat 4.4 or older has no cell ids on disk, so a
 client learns its ids from that reply (or `"all"`). They are the room's,
 are never saved, and last only while the room is open (a minute after the
-last client leaves, if nothing is running, or about a second when another
-server's room waits for the file; see
-[Two servers on one notebook](#two-servers-on-one-notebook)).
+last client leaves, if nothing is running; [Two servers on one
+notebook](#two-servers-on-one-notebook) says when it closes sooner).
 
 An unknown id is `400`:
 
@@ -605,6 +603,12 @@ for the other almost at once. With nobody waiting the minute stays, and a
 server that predates the mark never writes one, so its waiting rooms still
 wait out the minute. A room with clients, unsaved edits or running cells
 keeps its lock whatever the mark says.
+
+So while another server's room waits, a client whose connection closes
+for more than about a second can come back to a read-only room: its
+server's room closed early and the other server took the file. Without
+the mark (nobody waiting, or either server predates it) the client gets
+its own room back within the minute.
 
 ![Two servers on one notebook on the same machine. Server A opened a room on the file first, so it holds a lock in the runtime dir's ganymede-rooms folder, named for the file's path, while the room is open; its JupyterLab clients edit, and it saves and runs cells. Server B's room on the same file is read-only: it takes in A's saves through its watcher, never saves, undoes edits its clients send, refuses to run cells with 400, and its contents API reports the notebook as not writable. B checks the lock each second and takes it once A's room closes or A exits. Across machines, as with a synced folder, there is no lock and rooms merge through the file. Every server locks, an embedding app's included; only iOS, which has no runtime dir, takes no lock.](images/rooms/two-servers.svg)
 
