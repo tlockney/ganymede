@@ -34,7 +34,7 @@ notebooks are in [Examples](docs/examples.md), and
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/apps/mac-dark.png">
-  <img src="docs/images/apps/mac-light.png" width="820" alt="The Ganymede Mac app: a glass sidebar with Files, Find, Running, Recents, and Journals tabs, a toolbar with the notebook title, TypeScript kernel button, Notebook/Journal switch, and orange Run capsule, a custom tab strip, a bottom status bar, and the Fremont Bridge bike-commute journal open.">
+  <img src="docs/images/apps/mac-light.png" width="820" alt="The Ganymede Mac app: a glass sidebar with Files, Find, Running, Recents, Journals, and Reference tabs, a toolbar with the notebook title, TypeScript kernel button, Notebook/Journal switch, and orange Run capsule, a custom tab strip, a bottom status bar, and the Fremont Bridge bike-commute journal open.">
 </picture>
 
 ## Features
