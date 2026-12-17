@@ -79,6 +79,10 @@ try {
   await page.keyboard.press('Shift+Enter');
   const reply = cells.nth(1).locator('.jp-OutputArea-output');
   await reply.waitFor({ timeout: 60000 });
+  // The output node can attach before its text renders, so wait for the
+  // text rather than read it at once (an empty read failed #1166's run).
+  await page.waitForFunction(
+    el => el.textContent.trim() !== '', await reply.elementHandle(), { timeout: 10000 });
   result.kernelCount = (await reply.textContent()).trim();
   if (process.env.RELOAD) {
     await page.keyboard.press('ControlOrMeta+s');
