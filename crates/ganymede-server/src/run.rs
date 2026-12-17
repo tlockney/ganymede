@@ -15,6 +15,13 @@
 //! {"path": "...", "status": "ok" | "error", "results": {name: value}, "error"?: "..."}
 //! ```
 //!
+//! With `"expect": {"tolerance"?, "results": {name: expected}}` (the file
+//! `ganymede execute --expect` reads, #1161) the answer also holds
+//! `"checks"`: each listed result's expected and actual value and whether it
+//! matched, and `"passed"`. A failed check does not change `status`, which
+//! says whether the run ended; callers read `checks.passed`. A bad `expect`
+//! is a `400`, before a kernel starts.
+//!
 //! The notebook is read from its room when one is open, so unsaved edits
 //! run, and neither the notebook nor its room is written. `"save":
 //! "copy"` (#658) keeps the executed notebook under [`RUNS_DIR`] and adds
@@ -33,7 +40,9 @@ use axum::Json;
 use ganymede_api::KernelManager;
 use ganymede_contents::{ContentType, GetOptions};
 use ganymede_exec::{Event, Options};
-use ganymede_nbformat::{named_results_of, params_env, Cell, PARAMS_ENV};
+use ganymede_nbformat::{
+    check_results, named_results_of, params_env, parse_expect, Cell, Expectation, PARAMS_ENV,
+};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -56,6 +65,10 @@ pub struct RunBody {
     /// `false` (the default) writes nothing; `"copy"` writes the executed
     /// notebook under [`RUNS_DIR`] and answers its path as `copy`.
     save: Option<Value>,
+    /// Expected results to check the run's results against (#1161):
+    /// `{ "tolerance"?, "results" }`, as `ganymede execute --expect`.
+    /// `null` is none.
+    expect: Option<Value>,
 }
 
 fn bad(msg: impl Into<String>) -> HttpError {
@@ -104,10 +117,12 @@ pub struct RunRequest {
     pub limit: Duration,
     /// Write the executed notebook as a copy (`save: "copy"`).
     pub save_copy: bool,
+    /// Expected results (`expect`); the answer then holds `checks`.
+    pub expect: Option<Expectation>,
 }
 
 impl RunRequest {
-    /// `{ path, params?, timeout?, save? }`, with the HTTP body's checks.
+    /// `{ path, params?, timeout?, save?, expect? }`, with the HTTP body's checks.
     pub fn parse(body: RunBody) -> Result<RunRequest, String> {
         let path = body
             .path
@@ -136,11 +151,16 @@ impl RunRequest {
             Some(Value::String(s)) if s == "copy" => true,
             Some(other) => return Err(format!("save must be false or \"copy\", got {other}")),
         };
+        let expect = match body.expect {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(parse_expect(&v).map_err(|e| format!("expect: {e}"))?),
+        };
         Ok(RunRequest {
             path,
             params,
             limit,
             save_copy,
+            expect,
         })
     }
 
@@ -374,6 +394,11 @@ async fn run_notebook_as(
     if let Err(e) = outcome {
         answer["error"] = e.into();
     }
+    // Checked against what the run produced, also when it failed: a listed
+    // result that never came is a failed check.
+    if let Some(expect) = &request.expect {
+        answer["checks"] = check_results(&results, expect).json;
+    }
     // A failed run is kept too: its copy shows where it stopped. Cells
     // the run never started lose what an older run saved in them —
     // outputs, count, and `ran_source_hash` — so the copy holds only
@@ -530,6 +555,28 @@ async fn save_copy(
 #[cfg(test)]
 mod tests {
     use super::{copy_path, copy_path_in_mount};
+
+    #[test]
+    fn expect_is_checked_when_the_request_is_parsed() {
+        use super::RunRequest;
+        use serde_json::json;
+        let parse = |expect: serde_json::Value| {
+            RunRequest::from_value(json!({"path": "a.ipynb", "expect": expect}))
+        };
+        assert!(parse(json!(null)).unwrap().expect.is_none());
+        assert!(parse(json!({"results": {"m": 1}}))
+            .unwrap()
+            .expect
+            .is_some());
+        let e = parse(json!({"results": 1})).err().unwrap();
+        assert!(e.starts_with("expect: "), "{e}");
+        assert!(parse(json!({"result": {}})).is_err());
+        // Absent, as before.
+        assert!(RunRequest::from_value(json!({"path": "a.ipynb"}))
+            .unwrap()
+            .expect
+            .is_none());
+    }
 
     #[test]
     fn copies_are_named_for_the_notebook_and_the_start() {

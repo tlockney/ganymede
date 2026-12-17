@@ -24,6 +24,7 @@
 
 mod ansi;
 mod atomic;
+mod expect;
 mod export;
 mod hash;
 mod highlight;
@@ -38,6 +39,7 @@ mod writer;
 
 pub use ansi::strip_ansi;
 pub use atomic::{atomic_write, atomic_write_with};
+pub use expect::{check_results, parse_expect, Checks, Expectation, DEFAULT_ABS, DEFAULT_REL};
 pub use export::{
     fenced, overwrite_returns, replace_attachment_refs, to_markdown, to_script, url_path, Export,
     Resource, ResourceData, BASE64_LENIENT, FORMATS,

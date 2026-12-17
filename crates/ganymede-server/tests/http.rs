@@ -13616,6 +13616,96 @@ async fn notebooks_run_saves_a_copy_under_runs() {
     );
 }
 
+/// `POST /api/notebooks/run` with `expect` (#1161): the answer holds
+/// `checks`, a failed check leaves the run's `status` alone, a run that
+/// errored still checks what it produced, and a bad `expect` is a 400
+/// before any kernel starts.
+#[tokio::test]
+async fn notebooks_run_checks_expected_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let code = |id: &str, src: &str| json!({"cell_type": "code", "execution_count": null, "id": id, "metadata": {}, "outputs": [], "source": src});
+    let write = |name: &str, cells: Vec<Value>| {
+        let nb = json!({"cells": cells, "nbformat": 4, "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": "fake", "display_name": "Fake"}}});
+        std::fs::write(dir.path().join(name), nb.to_string()).unwrap();
+    };
+    write(
+        "ok.ipynb",
+        vec![
+            code("a", "result m 1.9"),
+            code("b", "result z -9.9e-17"),
+            code("c", "result extra 1"),
+        ],
+    );
+    write(
+        "fails.ipynb",
+        vec![code("a", "result first 1"), code("b", "raise")],
+    );
+    let provisioner = Arc::new(EnvProvisioner::default());
+    let app = build_router(state_with(
+        dir.path(),
+        provisioner.clone(),
+        Arc::new(FakeTransports),
+    ));
+    let run = |body: Value| call(&app, "POST", "/api/notebooks/run", Some(body), Some(TOKEN));
+
+    // Passing: within tolerance, with a per-key override and float noise
+    // under the global abs; `extra` is reported, not failed.
+    let (s, v) = run(json!({"path": "ok.ipynb", "expect": {
+        "tolerance": {"abs": 1e-12},
+        "results": {"m": {"value": 1.90000001, "rel": 1e-6}, "z": 0},
+    }}))
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v:#}");
+    assert_eq!(v["status"], "ok");
+    assert_eq!(v["checks"]["passed"], true, "{v:#}");
+    assert_eq!(v["checks"]["results"]["z"]["pass"], true);
+    assert_eq!(v["checks"]["unlisted"], json!(["extra"]));
+
+    // Failing: still 200 and status ok; `checks.passed` says it.
+    let (s, v) = run(json!({"path": "ok.ipynb", "expect": {"results": {"m": 2, "gone": 1}}})).await;
+    assert_eq!(s, StatusCode::OK, "{v:#}");
+    assert_eq!(v["status"], "ok");
+    assert_eq!(v["checks"]["passed"], false);
+    assert_eq!(v["checks"]["results"]["m"]["reason"], "differs");
+    assert_eq!(v["checks"]["results"]["gone"]["reason"], "missing");
+
+    // A run that errored checks what it published before the failure.
+    let (s, v) =
+        run(json!({"path": "fails.ipynb", "expect": {"results": {"first": 1, "never": 2}}})).await;
+    assert_eq!(s, StatusCode::OK, "{v:#}");
+    assert_eq!(v["status"], "error");
+    assert_eq!(v["checks"]["results"]["first"]["pass"], true);
+    assert_eq!(v["checks"]["results"]["never"]["reason"], "missing");
+
+    // No `expect` (or null): no `checks`.
+    for body in [
+        json!({"path": "ok.ipynb"}),
+        json!({"path": "ok.ipynb", "expect": null}),
+    ] {
+        let (_, v) = run(body).await;
+        assert!(v.get("checks").is_none(), "{v:#}");
+    }
+
+    // A bad `expect` is a 400 before a kernel starts.
+    let started = provisioner.0.lock().unwrap().len();
+    for expect in [
+        json!({}),
+        json!([1]),
+        json!({"results": {}, "tolerance": {"rel": -1}}),
+        json!({"result": {}}),
+        json!("x"),
+    ] {
+        let (s, v) = run(json!({"path": "ok.ipynb", "expect": expect})).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{expect}: {v:#}");
+        assert!(
+            v["message"].as_str().is_some_and(|m| m.contains("expect")),
+            "{v:#}"
+        );
+    }
+    assert_eq!(provisioner.0.lock().unwrap().len(), started, "no kernel");
+}
+
 /// `POST /api/notebooks/run` (#652): the run contract over HTTP. A fresh
 /// kernel with the parameters, named results back, nothing written, and
 /// the kernel gone afterwards.

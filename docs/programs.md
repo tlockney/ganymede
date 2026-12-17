@@ -57,6 +57,40 @@ test suite or a scheduled report. The workflow in
 notebook in a folder on each push; add `-p` for a scheduled run with
 today's date, and `--results` to hand the numbers to the next step.
 
+### Check the results
+
+When the correct answers are known in advance (a textbook, a worked
+solution, a run on another kernel), `--expect` turns a notebook into a
+test: it compares the named results with a file of expected values and
+exits `1` when any differs.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+```json
+{
+  "tolerance": { "rel": 1e-6, "abs": 1e-9 },
+  "results": {
+    "closed_form_m": 1.9393939393939394,
+    "closed_form_b": 4.7333333333333325,
+    "prediction_interval": { "value": [16.4625, 25.9665], "abs": 1e-3 }
+  }
+}
+```
+
+```yaml
+# .github/workflows/notebooks.yml, a step
+- name: Check the regression notebook
+  run: ganymede execute notebooks/05-linear-regression.ipynb -p seed=7 --expect expected/05.json
+```
+
+`--expect` implies `--results`, so the step's log holds the line with
+each result's expected and actual value under `checks`, and a non-zero
+exit fails the job. It takes one notebook per command. The
+[file format](reference.md#expected-results) has the tolerance, the
+per-result overrides and the comparison rules.
+
 ## Over HTTP
 
 A running server takes the same run as a request, with its token:
@@ -67,6 +101,13 @@ POST /api/notebooks/run
 ```
 
 The answer is the `--results` line: `{ path, status, results, error? }`.
+Add an `expect` object (the [expect file](reference.md#expected-results))
+and the answer also holds `checks`; a failed check is still `200`.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 The notebook is read from its open document when someone has it open,
 so unsaved edits run, and nothing is written. Pass `"save": "copy"` to
 keep the executed notebook under `runs/` (and get its path back as
