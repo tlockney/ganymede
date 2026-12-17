@@ -210,6 +210,16 @@ export type NotebookController = {
   saving?: boolean;
   /** Offline/disconnected with unsaved or local-recovery edits not yet synced (#808). */
   offlineEdits?: boolean;
+  /**
+   * What the open room says of its machine's server, for the native
+   * sidebar's caption (#1464): `true` while the room is down and the
+   * server looks stopped, as the page's banner says (#1383); `false` only
+   * while a room is open and live; `undefined` otherwise (no notebook or
+   * room, the room down but not yet stopped, a room closed for good), so
+   * closing, reloading or switching rooms never reads as "back". The
+   * journal view shares the notebook's room, so this covers it too.
+   */
+  serverStopped?: boolean;
   /** A save attempt timed out or dropped before confirmation, until a later save succeeds (#808). */
   saveUnconfirmed?: boolean;
   /** Open the recovery copies review sheet when server recovery copies exist (#831). */
@@ -2208,6 +2218,20 @@ export function NotebookPane({
     ? roomOffline && !roomClosedState
     : backend.config.kind === 'ganymede' && browserOffline;
   const offlineEdits = Boolean(open && isOffline && (dirty || visibleLocalCopy));
+  // Declared here, before the controller effect that reports it (#1464).
+  const { stopped: serverStopped, retry: retryRoom } = useServerStopped(
+    open?.room,
+    roomOffline && !roomClosedState,
+  );
+  // Tri-state for the native sidebar (#1464): see the controller's field.
+  const reportedServerStopped: boolean | undefined =
+    !open?.room || roomClosedState
+      ? undefined
+      : serverStopped
+        ? true
+        : roomOffline
+          ? undefined
+          : false;
   const hasServerRecoveryCopies = Boolean(
     open?.room &&
     roomServerSettings &&
@@ -2632,6 +2656,7 @@ export function NotebookPane({
       saveAttentionDetail,
       saving,
       offlineEdits,
+      serverStopped: reportedServerStopped,
       saveUnconfirmed,
       reviewRecovery: canReviewRecovery ? openRecovery : undefined,
       save: async () => {
@@ -2944,6 +2969,7 @@ export function NotebookPane({
     saveAttentionDetail,
     saving,
     offlineEdits,
+    reportedServerStopped,
     saveUnconfirmed,
     canReviewRecovery,
     openRecovery,
@@ -3038,10 +3064,6 @@ export function NotebookPane({
     };
   }, [open, services]);
 
-  const { stopped: serverStopped, retry: retryRoom } = useServerStopped(
-    open?.room,
-    roomOffline && !roomClosedState,
-  );
   const cantEdit = roomOffline || readOnly;
   const guardRef = useRef<ReturnType<typeof createReadOnlyGuard>>(undefined);
   useEffect(() => {

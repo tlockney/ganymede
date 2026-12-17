@@ -447,6 +447,13 @@ struct PageState: Decodable, Equatable {
     /// Offline/disconnected with unsaved or local-recovery edits not yet
     /// synced (#808, #1030); absent from a page older than #1004.
     var offlineEdits: Bool?
+    /// What the open notebook's or journal's room says of its machine's
+    /// server (#1383, #1464): `true` = stopped, as the page's banner says
+    /// (shut down, or unreachable for 30 s); `false` = the room is live;
+    /// absent = no news (no room, down but not yet stopped, a closed room, or
+    /// a page older than #1464). `PageModel` acts on changes of the last
+    /// non-nil value.
+    var serverStopped: Bool?
     /// A save attempt timed out or dropped before confirmation, until a later
     /// save succeeds (#808, #1030); absent from a page older than #1004.
     var saveUnconfirmed: Bool?

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { StrictMode } from 'react';
 import {
   act,
+  cleanup,
   createEvent,
   fireEvent,
   render,
@@ -761,6 +762,33 @@ describe('App', () => {
     );
   });
 
+  it('posts the room’s server-stopped value as it is, and leaves it out when there is none (#1464)', async () => {
+    for (const reported of [false, undefined]) {
+      cleanup();
+      const states: Record<string, unknown>[] = [];
+      vi.stubGlobal('webkit', {
+        messageHandlers: {
+          state: { postMessage: (m: Record<string, unknown>) => states.push(m) },
+        },
+      });
+      mocks.controller = {
+        kernelName: 'python3',
+        serverStopped: reported,
+        dirty: false,
+        save: vi.fn(async () => true),
+      };
+      const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+      mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+      history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+      render(<App />);
+      await waitFor(() =>
+        expect(states.at(-1)).toMatchObject({ path: 'Io.ipynb', kernel: 'python3' }),
+      );
+      // `false` (the room is live) is not "no news": it reaches the app.
+      expect(states.at(-1)!.serverStopped).toBe(reported);
+    }
+  });
+
   it('falls back to the notebook’s own language when no kernelspec names one (#867)', async () => {
     const states: Record<string, unknown>[] = [];
     vi.stubGlobal('webkit', {
@@ -837,6 +865,7 @@ describe('App', () => {
       saveAttention: true,
       saving: true,
       offlineEdits: true,
+      serverStopped: true,
       saveUnconfirmed: true,
       reviewRecovery: vi.fn(),
     };
@@ -877,6 +906,8 @@ describe('App', () => {
         saveAttention: true,
         saving: true,
         offlineEdits: true,
+        // The room's machine server is stopped, for the sidebar caption (#1464).
+        serverStopped: true,
         saveUnconfirmed: true,
         kernels: [
           { name: 'python3', displayName: 'Python 3', device: false },

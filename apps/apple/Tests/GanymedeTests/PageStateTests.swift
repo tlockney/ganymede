@@ -892,6 +892,7 @@ final class PageStateTests: XCTestCase {
         let omitted = try XCTUnwrap(PageState(body: body))
         XCTAssertNil(omitted.saving)
         XCTAssertNil(omitted.offlineEdits)
+        XCTAssertNil(omitted.serverStopped)
         XCTAssertNil(omitted.saveUnconfirmed)
 
         // Explicit nulls also decode cleanly as nil.
@@ -914,10 +915,12 @@ final class PageStateTests: XCTestCase {
 
         body["saving"] = true
         body["offlineEdits"] = true
+        body["serverStopped"] = true
         body["saveUnconfirmed"] = true
         let allTrue = try XCTUnwrap(PageState(body: body))
         XCTAssertEqual(allTrue.saving, true)
         XCTAssertEqual(allTrue.offlineEdits, true)
+        XCTAssertEqual(allTrue.serverStopped, true)
         XCTAssertEqual(allTrue.saveUnconfirmed, true)
     }
 

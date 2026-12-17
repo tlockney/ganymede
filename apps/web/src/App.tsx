@@ -2009,6 +2009,7 @@ export function App() {
       saveAttention: shown?.saveAttention ?? false,
       saving: shown?.saving ?? false,
       offlineEdits: shown?.offlineEdits ?? false,
+      serverStopped: shown?.serverStopped,
       saveUnconfirmed: shown?.saveUnconfirmed ?? false,
       trusted: shown?.trusted ?? true,
       hostGrants,

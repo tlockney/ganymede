@@ -134,8 +134,8 @@ final class PlaceReachability {
     /// outage, and so does a gap of more than
     /// `ReachabilitySchedule.maxPollGapSeconds` since the last failure:
     /// polling had stopped, and that time isn't counted. The page's other
-    /// rule, a 1001 `server shutting down` close, isn't mirrored; follow-up
-    /// #1464.
+    /// rule, a 1001 `server shutting down` close, reaches here as
+    /// `pageReported(serverStopped:for:)` (#1464).
     func recorded(_ ok: Bool, for id: String, at now: Date = Date()) {
         let again = ok && reachable[id] == false
         if reachable[id] != ok { reachable[id] = ok }
@@ -157,6 +157,42 @@ final class PlaceReachability {
             }
         }
         if again { onReachable?(id) }
+    }
+
+    /// The open page's room says its machine's server is stopped, or back
+    /// (#1464): the page's banner turns at once on a 1001 `server shutting
+    /// down` close, which the sidebar's `api/status` polls can't tell from a
+    /// gone machine, so the caption follows the page instead of waiting out
+    /// its own 30 s.
+    ///
+    /// Only a machine that is watched (it has a poll task) is marked, so
+    /// `watch` stays the authority on which machines have state; this device
+    /// and an unwatched id are ignored.
+    ///
+    /// - `true` marks the machine stopped and unreachable at once, and starts
+    ///   the outage's clock if it has none.
+    /// - `false` means the room is live, so the server answers: it clears
+    ///   the flag and the outage's clock and last failure, so a stale clock
+    ///   can't mark it again at the next failed poll. `reachable` is left for
+    ///   the next poll to answer. It only reaches here from a page whose room
+    ///   reconnected after it reported stopped (`PageModel` filters the
+    ///   rest).
+    ///
+    /// A successful poll still clears the flag. With several pages of one
+    /// machine open, any page's `true` marks it, and a page's change to
+    /// `false` clears it (the next failed polls mark it again after 30 s if
+    /// it is still down).
+    func pageReported(serverStopped stopped: Bool, for id: String, at now: Date = Date()) {
+        guard tasks[id] != nil else { return }
+        if stopped {
+            if reachable[id] != false { reachable[id] = false }
+            if downSince[id] == nil { downSince[id] = now }
+            if !serverStopped.contains(id) { serverStopped.insert(id) }
+        } else {
+            if serverStopped.contains(id) { serverStopped.remove(id) }
+            downSince[id] = nil
+            lastFailure[id] = nil
+        }
     }
 
     /// The URL of `api/status` through the mount, on the app's server (its

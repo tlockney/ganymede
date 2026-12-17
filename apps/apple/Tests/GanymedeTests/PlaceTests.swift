@@ -841,6 +841,86 @@ final class PlaceTests: XCTestCase {
         reachability.watch([], on: nil)
     }
 
+    // MARK: the page's server-stopped state (#1464)
+
+    /// A reachability that watches `id` with a probe that never answers, so
+    /// the poll's own records don't race the test.
+    @MainActor
+    private func watchingReachability() -> PlaceReachability {
+        let reachability = PlaceReachability(
+            probe: { _, _ in
+                try? await Task.sleep(nanoseconds: 100_000_000_000)
+                return false
+            },
+            sleep: { _ in }
+        )
+        reachability.watch([.machine(id)], on: server)
+        return reachability
+    }
+
+    @MainActor
+    func testThePageReportingItsServerStoppedMarksAWatchedMachineAtOnce() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.pageReported(serverStopped: true, for: id, at: t0)
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        XCTAssertFalse(reachability.isReachable(.machine(id)))
+        // A poll that answers clears it, as before.
+        reachability.recorded(true, for: id, at: t0.addingTimeInterval(1))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        XCTAssertTrue(reachability.isReachable(.machine(id)))
+    }
+
+    @MainActor
+    func testThePageReportingItsServerBackClearsItAndTheClock() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.pageReported(serverStopped: true, for: id, at: t0)
+        reachability.pageReported(serverStopped: false, for: id, at: t0.addingTimeInterval(5))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        // The stale clock (started at t0) is gone: a failed poll at t0+20
+        // starts a new outage instead of marking it stopped, and that outage
+        // counts its own 30 s (t0+50).
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(20))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(49))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(50))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+    }
+
+    /// Failed polls after the page said stopped keep the mark: the outage's
+    /// clock the page started isn't restarted by them.
+    @MainActor
+    func testAFailedPollWhileThePageSaysStoppedKeepsTheClock() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        reachability.pageReported(serverStopped: true, for: id, at: t0)
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(5))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: t0.addingTimeInterval(20))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+    }
+
+    @MainActor
+    func testThePageReportingIgnoresUnwatchedMachinesAndThisDevice() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let other = "7A1D9E02-BBBB-4CCC-8DDD-0123456789AB"
+        reachability.pageReported(serverStopped: true, for: other)
+        XCTAssertFalse(reachability.isServerStopped(.machine(other)))
+        XCTAssertNil(reachability.reachable[other])
+        XCTAssertFalse(reachability.isServerStopped(.thisDevice))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        // Nothing watched at all, as before the app's server is up.
+        let idle = PlaceReachability()
+        idle.pageReported(serverStopped: true, for: id)
+        XCTAssertFalse(idle.isServerStopped(.machine(id)))
+    }
+
     /// Polling that stopped (asleep, suspended, no server) isn't outage time:
     /// a failure after a longer gap starts a new outage.
     @MainActor

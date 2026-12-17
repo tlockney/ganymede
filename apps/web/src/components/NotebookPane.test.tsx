@@ -4725,10 +4725,30 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
     expect(model.readOnly).toBe(false);
   });
 
+  it('reports the server-stopped state for the native sidebar: undefined, true, false (#1464)', async () => {
+    const { latest, setLive, stop } = await joinWithLive({
+      kind: 'ganymede',
+      url: '',
+      token: '',
+      machine: 'm1',
+      machineName: 'Studio',
+    });
+    // A live room: back.
+    expect(latest()?.serverStopped).toBe(false);
+    // Down but not yet stopped: no news, which is not "back".
+    act(() => setLive(false));
+    await screen.findByRole('status');
+    expect(latest()?.serverStopped).toBeUndefined();
+    act(() => stop());
+    await waitFor(() => expect(latest()?.serverStopped).toBe(true));
+    act(() => setLive(true));
+    await waitFor(() => expect(latest()?.serverStopped).toBe(false));
+  });
+
   it('never says the server is stopped for a room closed for good, even after 30 s (#1383)', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const { closeForGood, stop } = await joinWithLive({
+      const { closeForGood, stop, latest } = await joinWithLive({
         kind: 'ganymede',
         url: '',
         token: '',
@@ -4740,6 +4760,8 @@ describe('NotebookPane room reconnecting read-only (#702)', () => {
       act(() => stop());
       expect(screen.queryByText(/server isn't running/)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+      // Closed for good is no news for the native sidebar either (#1464).
+      expect(latest()?.serverStopped).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

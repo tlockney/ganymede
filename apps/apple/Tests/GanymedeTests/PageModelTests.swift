@@ -23,6 +23,99 @@ final class PageModelTests: XCTestCase {
         XCTAssertTrue(page.ready)
     }
 
+    // MARK: Server stopped (#1464)
+
+    private func stoppedState(_ stopped: Bool?) -> PageState {
+        var state = connected
+        state.serverStopped = stopped
+        return state
+    }
+
+    /// A page of a machine the reachability watches, with a probe that never
+    /// answers so only the test's own records show.
+    private func machinePage(
+        _ place: Place?, id: String
+    ) -> (page: PageModel, reachability: PlaceReachability) {
+        let reachability = PlaceReachability(
+            probe: { _, _ in
+                try? await Task.sleep(nanoseconds: 100_000_000_000)
+                return false
+            },
+            sleep: { _ in }
+        )
+        reachability.watch([.machine(id)], on: URL(string: "http://127.0.0.1:8123/?token=abc")!)
+        let page = PageModel()
+        page.place = place
+        page.reachability = reachability
+        return (page, reachability)
+    }
+
+    func testAPageTellsTheSharedReachabilityByDefault() {
+        XCTAssertTrue(PageModel().reachability === PlaceReachability.shared)
+    }
+
+    func testAPageReportingItsServerStoppedMarksItsMachineOnChangeOnly() {
+        let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let (page, reachability) = machinePage(.machine(id), id: id)
+        defer { reachability.watch([], on: nil) }
+        page.update(stoppedState(nil))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        page.update(stoppedState(true))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        // A poll answers; the page posting the same state again isn't a change.
+        reachability.recorded(true, for: id)
+        page.update(stoppedState(true))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+    }
+
+    func testAPageThatReportedStoppedThenLiveClearsItWithoutAPoll() {
+        let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let (page, reachability) = machinePage(.machine(id), id: id)
+        defer { reachability.watch([], on: nil) }
+        page.update(stoppedState(true))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        page.update(stoppedState(false))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+    }
+
+    func testAStateWithoutServerStoppedIsNoNewsNotBack() {
+        let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let (page, reachability) = machinePage(.machine(id), id: id)
+        defer { reachability.watch([], on: nil) }
+        page.update(stoppedState(true))
+        // A reloaded page's first state, or a closed notebook: nothing.
+        page.update(stoppedState(nil))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        page.update(stoppedState(false))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+    }
+
+    func testANewPageNeverReportedStoppedSoItsLiveRoomClearsNothing() {
+        let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let (page, reachability) = machinePage(.machine(id), id: id)
+        defer { reachability.watch([], on: nil) }
+        page.update(stoppedState(true))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        // Another place's page loads into the same model.
+        page.forgetPage()
+        let load = NSObject()
+        page.loadStarted(load, start: 1)
+        page.committed(load)
+        page.update(stoppedState(false))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)), "its false isn't \"back\"")
+    }
+
+    func testAPageWithoutAMachinePlaceMarksNothing() {
+        let id = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+        let places: [Place?] = [nil, .thisDevice]
+        for place in places {
+            let (page, reachability) = machinePage(place, id: id)
+            page.update(stoppedState(true))
+            XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+            reachability.watch([], on: nil)
+        }
+    }
+
     // MARK: Window activity (#1391)
 
     private func off() -> String { PageCommand.script("window-active", arg: "off") }
