@@ -912,7 +912,7 @@ struct ContentView: View {
         // The same toggles for the View menu while the focused value hasn't
         // reached it (#1219).
         .background {
-            KeySceneProbe(zen: zenToggles, page: scenePage)
+            KeySceneProbe(zen: zenToggles, tabs: iPadTabCommandsValue, page: scenePage)
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -991,7 +991,9 @@ struct ContentView: View {
             \.iPadFill,
             IPadFillToggle(filled: workspaceLayout.filled, toggle: toggleIPadFill)
         )
-        .focusedSceneValue(\.iPadTabCommands, iPadTabCommandsValue)
+        // Withheld under the test hook too, so the menus run their fallback to
+        // `KeyScene.tabCommands` (#1456).
+        .focusedSceneValue(\.iPadTabCommands, iPadFocusedTabCommands)
         .focusedSceneValue(\.iPadEditorDocument, iPadTabStore.activeEditorTab?.document)
         .modifier(IPadInspectorSync(
             inspector: inspector,
@@ -2710,6 +2712,14 @@ struct ContentView: View {
     /// Encoded restorable tab set for `@SceneStorage("ipad.tabs")`.
     private var iPadRestorableSnapshot: String {
         isIPadTabbed ? iPadTabStore.restorableTabSet.encoded() : ""
+    }
+
+    /// The tab commands `iPadRoot` publishes as its focused value: nil under
+    /// `--uitest-no-focused-menu-values` (#1456). A property of its own, as
+    /// a ternary inside `iPadRoot`'s modifier chain was more than the
+    /// compiler could type-check in reasonable time.
+    private var iPadFocusedTabCommands: IPadTabCommands? {
+        UITestHarness.withholdsFocusedMenuValues ? nil : iPadTabCommandsValue
     }
 
     /// Focused scene tab commands for `IPadCommands` (`⌘T`, `⌘W`, `⌃Tab`, etc.).

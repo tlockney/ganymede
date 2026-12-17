@@ -32,6 +32,29 @@ enum KeyScene {
         return PageModel.keyWindowPage
     }
 
+    /// The tab commands a tab menu command runs: the focused ones, else the
+    /// key scene's (nil with no iPad scene to ask, the iPhone, which has no
+    /// tabs). New Tab, Close Tab and tab cycling use this when pressed
+    /// (#1456), so Close Tab stays in the menu and holds ⌘W while the focused
+    /// value is nil.
+    ///
+    /// Unlike `keyProbe` (Zen and page commands), this never stands in the
+    /// lone probe for a key window that has none: an iPad Terminal or Editor
+    /// `WindowGroup` scene has no probe, and ⌘T, ⌘W or ⌃Tab there must not
+    /// act on the main scene's tabs (#1456 review). The scene whose window is
+    /// key answers; the only live probe answers only when no window of the
+    /// app is key at all.
+    static func tabCommands(focused: IPadTabCommands?) -> IPadTabCommands? {
+        if let focused { return focused }
+        let live = probes.allObjects.filter { $0.window != nil }
+        if let key = live.first(where: { $0.window?.isKeyWindow == true }) { return key.tabs }
+        let anyWindowKey = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .contains { $0.windows.contains { $0.isKeyWindow } }
+        if !anyWindowKey, live.count == 1 { return live.first?.tabs }
+        return nil
+    }
+
     private static var keyProbe: KeySceneProbeView? {
         let live = probes.allObjects.filter { $0.window != nil }
         return live.first { $0.window?.isKeyWindow == true } ?? (live.count == 1 ? live.first : nil)
@@ -42,6 +65,7 @@ enum KeyScene {
 /// is in, and holds the scene's values for it.
 final class KeySceneProbeView: UIView {
     var zen: ZenToggles?
+    var tabs: IPadTabCommands?
     weak var page: PageModel?
 
     override init(frame: CGRect) {
@@ -69,6 +93,10 @@ final class KeySceneProbeView: UIView {
 /// Puts a `KeySceneProbeView` in the scene, with the scene's current values.
 struct KeySceneProbe: UIViewRepresentable {
     var zen: ZenToggles
+    /// The scene's tab commands, which it publishes as its focused value
+    /// (#1456). Their closures read live state; `canClose` and `canCycle`
+    /// are as of the scene's last update.
+    var tabs: IPadTabCommands?
     /// The scene's active page, which it publishes as its focused page.
     var page: PageModel?
 
@@ -78,6 +106,7 @@ struct KeySceneProbe: UIViewRepresentable {
 
     func updateUIView(_ view: KeySceneProbeView, context: Context) {
         view.zen = zen
+        view.tabs = tabs
         view.page = page
     }
 }

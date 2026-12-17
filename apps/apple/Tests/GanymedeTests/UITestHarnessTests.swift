@@ -73,7 +73,8 @@ final class UITestHarnessTests: XCTestCase {
     }
 
     /// `--uitest-no-focused-menu-values` withholds the iPad's focused menu
-    /// values, as after a first launch (#1348).
+    /// values (page, Zen toggles, tab commands), as after a first launch
+    /// (#1348, #1456).
     func testParseWithholdsFocusedMenuValues() {
         let config = UITestHarness.parse(arguments: ["-UITesting", "--uitest-no-focused-menu-values"])
         XCTAssertEqual(config?.withholdsFocusedMenuValues, true)

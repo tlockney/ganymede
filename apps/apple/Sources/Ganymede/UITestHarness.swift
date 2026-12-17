@@ -49,8 +49,9 @@ enum UITestHarness {
         /// ganymede-ui#1222), so a test finds its Unmute buttons.
         let muteThisDevice: String?
         /// `--uitest-no-focused-menu-values`: the iPad scene publishes no
-        /// focused page or Zen toggles to the menus, as after a first launch
-        /// (#1348), so a test runs the menu's fallbacks every time.
+        /// focused page, Zen toggles or tab commands to the menus, as after a
+        /// first launch (#1348, #1456), so a test runs the menu's fallbacks
+        /// every time.
         var withholdsFocusedMenuValues = false
         let suiteName: String
 

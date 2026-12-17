@@ -69,6 +69,20 @@ final class IOSMenuUITests: GanymedeUITestCase {
         XCTAssertTrue(toolbar.label.hasSuffix(", t"), "Hide Toolbar shows no ⌥⌘T: \(toolbar.label)")
     }
 
+    /// File › Close Tab shows with ⌘W right after a launch with the focused
+    /// tab commands withheld (#1456): it was left out of the menu while they
+    /// were nil, and nothing held ⌘W.
+    func testIPadFileMenuShowsCloseTabRightAfterLaunch() throws {
+        try XCTSkipUnless(isPad, "iPad-only menu test")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(extraArguments: ["--uitest-no-focused-menu-values"])
+
+        // SpringBoard writes the key after the title: "Close Tab, , w".
+        let closeTab = try menuBarItem("Close Tab", in: "File")
+        XCTAssertTrue(closeTab.label.hasSuffix(", w"), "Close Tab shows no ⌘W: \(closeTab.label)")
+    }
+
     /// Cell › Find… (⌘F) in a text editor tab shows the editor's find bar
     /// (#1348): the item is never disabled, so it takes ⌘F there too, and
     /// with no page to find in it passes Find on to the editor's text view,

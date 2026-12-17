@@ -137,7 +137,9 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   Show or Hide Terminal Panel, Fill Screen, Bigger Code Font and API
   Reference, each with its menu key, if it has one. A row says what its menu item says
   now, is dimmed when the item is (and Close Tab's row on the blank start
-  tab, where it does nothing), and does what the item does.
+  tab, where it does nothing; the iPad's Select Next/Previous Tab menu
+  items are never dimmed, but their rows dim with one tab, where they do
+  nothing), and does what the item does.
 
   On the iPad (not the iPhone), the palette also lists the sidebar's tabs,
   one row each, such as **Show Journals in the Sidebar** with its key

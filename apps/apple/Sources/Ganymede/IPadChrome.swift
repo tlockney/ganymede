@@ -2218,12 +2218,23 @@ private struct IPadTabNavigationButtons: View {
     @FocusedValue(\.iPadTabCommands) private var tabs
 
     var body: some View {
-        Button(IPadMenuTitle.previousTab) { tabs?.previousTab() }
-            .userMenuKey("menu:previous-tab", fixed: IPadMenuShortcut.previousTab)
-            .disabled(tabs?.canCycle != true)
-        Button(IPadMenuTitle.nextTab) { tabs?.nextTab() }
-            .userMenuKey("menu:next-tab", fixed: IPadMenuShortcut.nextTab)
-            .disabled(tabs?.canCycle != true)
+        // On the iPad never disabled (#1456): the menu isn't rebuilt on every
+        // focused-value change, so an item built while `tabs` was nil could
+        // stay disabled (#1444). The action asks the key scene's tab commands
+        // when pressed; `IPadTabStore.selectNext`/`selectPrevious` cycle only
+        // with another tab to go to. The iPhone has no tabs: its items stay
+        // disabled.
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        Button(IPadMenuTitle.previousTab) {
+            KeyScene.tabCommands(focused: tabs)?.previousTab()
+        }
+        .userMenuKey("menu:previous-tab", fixed: IPadMenuShortcut.previousTab)
+        .disabled(!isPad && tabs?.canCycle != true)
+        Button(IPadMenuTitle.nextTab) {
+            KeyScene.tabCommands(focused: tabs)?.nextTab()
+        }
+        .userMenuKey("menu:next-tab", fixed: IPadMenuShortcut.nextTab)
+        .disabled(!isPad && tabs?.canCycle != true)
     }
 }
 
@@ -2264,26 +2275,29 @@ private struct IPadNewNotebook: View {
     var body: some View {
         let local = place?.isThisDevice ?? true
         let defaultFolder = serverFolder ?? (local ? MountedFolders.appFolderName : "")
+        let showsTabItems = IPadTabMenu.shown(
+            focused: tabs, isPad: UIDevice.current.userInterfaceIdiom == .pad)
         // Never disabled, and the key window's page when the focused values
-        // are nil (#1348).
+        // are nil (#1348). The key scene's tab commands stand in for a nil
+        // focused value when pressed (#1456).
         Button("New Notebook") {
-            if let tabs {
-                tabs.newNotebook()
+            if let resolved = KeyScene.tabCommands(focused: tabs) {
+                resolved.newNotebook()
             } else {
                 KeyScene.page(focused: page)?.run("new-notebook", arg: defaultFolder)
             }
         }
         .keyboardShortcut(AppMenuShortcut.newNotebook)
 
-        if let tabs {
-            Button(IPadMenuTitle.newTab) { tabs.newTab() }
+        if showsTabItems {
+            Button(IPadMenuTitle.newTab) { KeyScene.tabCommands(focused: tabs)?.newTab() }
                 .userMenuKey("menu:new-tab", fixed: IPadMenuShortcut.newTab)
         }
 
         // A DuckDB prompt in the page, for the notebook folder (#679).
         Button("New DuckDB Console") {
-            if let tabs {
-                tabs.newConsole()
+            if let resolved = KeyScene.tabCommands(focused: tabs) {
+                if resolved.canCreateConsole { resolved.newConsole() }
             } else {
                 KeyScene.page(focused: page)?.run("new-duckdb-console", arg: defaultFolder)
             }
@@ -2297,15 +2311,19 @@ private struct IPadNewNotebook: View {
         }
         .disabled(!local)
 
-        if let tabs {
+        if showsTabItems {
             Divider()
             // Never disabled (#1241): a disabled Close Tab lets ⌘W through
             // to the system's Close Window, which closes the scene and so the
             // app. On the lone blank start tab `closeTab()` does nothing
             // (`requestCloseIPadTab` checks `canClose`). The menu also isn't
             // rebuilt each time `canClose` changes, so a disabled item could
-            // stay disabled after a second tab opens.
-            Button(IPadMenuTitle.closeTab) { tabs.closeTab() }
+            // stay disabled after a second tab opens. Always in the menu on
+            // the iPad (#1456): left out while the focused tab commands were
+            // nil, nothing held ⌘W (the hidden guard in `iPadRoot` exists
+            // only when Close Tab has another key). Pressed, it asks the key
+            // scene's tab commands, and with none does nothing.
+            Button(IPadMenuTitle.closeTab) { KeyScene.tabCommands(focused: tabs)?.closeTab() }
                 .userMenuKey("menu:close-tab", fixed: IPadMenuShortcut.closeTab)
         }
     }
