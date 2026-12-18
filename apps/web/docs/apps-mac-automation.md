@@ -169,10 +169,6 @@ behind them, and is there when you close them.
 
 ### Opening a notebook on a connected machine
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 `ganymede://open?server=<server base URL>&notebook=<API path>` opens a
 notebook that lives on a connected machine, on the Mac, iPad and iPhone.
 `server` is the machine's server URL, as in Settings › Remotes, and
@@ -283,12 +279,6 @@ Update Ready**, with **Restart to Update (v0.20.0 → v0.21.0)** (or just
 asks for the usual confirmation when kernels are running. It no longer appears
 under **Other Servers**.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release sends `SIGTERM` to a verified
-> background server of another version without asking, and misses one that
-> fails the verification after an update.
-
 When a verified background
 server advertises `kernel_providers_socket` in its `jpserver-<pid>.json`
 (`[kernel_providers] enabled = true` in `ganymede.toml`), the Mac app
@@ -339,13 +329,6 @@ green dot when the background server is running idle, an accent dot when any
 kernel is busy, an amber triangle when approval is needed or an error occurred,
 a hollow ring when the background server is stopped while other local Ganymede
 servers are active, and a plain outline icon when all servers are stopped.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The latest release shows **Restart Server** for a
-> background server left over from before an update, and lists that old
-> server under **Other Servers**. **Background Server · Update Ready** and
-> **Restart to Update** below are not in it.
 
 - **Open Ganymede** brings an open Ganymede window to the front, opens a new
   window when none is visible, or launches `Ganymede.app`.
@@ -521,12 +504,6 @@ connected the app first asks, with **Turn Off** and **Cancel** (Return and
 Escape both cancel). Changing the login list while sharing stays on restarts
 sharing too, and asks the same way with **Restart**. It doesn't ask when
 nobody else is connected, or when the server doesn't report connections.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. It needs a Ganymede server that reports connected
-> devices (ganymede#1135, newer than v0.21.0); until the app bundles one it
-> doesn't ask.
 
 ## Remotes on your tailnet
 

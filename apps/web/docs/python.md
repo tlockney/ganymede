@@ -188,11 +188,6 @@ the kernel restarts.
   data from a URL fetches it only when the notebook is trusted. Altair isn't
   in the in-app Python's packages yet, so use it on a server kernel.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, which shows the output's text fallback (such as
-  > `alt.Chart(...)`) in place of the chart.
-
 - **Widgets:** `ipywidgets` controls render, and changes flow both ways
   between the control and Python.
 - **Input:** `input()` and `getpass()` show a prompt under the cell.
