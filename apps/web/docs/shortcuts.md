@@ -13,13 +13,6 @@ tapped. An iPad keyboard has no `Esc` key: `⌘.` is `Esc` there, as in
 other iPad apps, so it leaves a cell's editor and closes the list. The
 iPhone has no Help menu item, so its page keeps the key.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. In the latest release the iPad's command-mode keys,
-> `H` and `?` among them, don't reach the notebook
-> ([#1347](https://github.com/tlockney/ganymede-ui/issues/1347)): use
-> `⌥⌘/` or Help › Keyboard Shortcuts there.
-
 That opens a read-only list of every shortcut with the keys you have now,
 grouped as the sheet is (Notebook, Command mode, Edit mode, App, and the
 palette's File, Cell, Kernel, View, Agent and Help commands that have a
@@ -83,15 +76,6 @@ inspector on that tab, as `⌃⌥0` does, never hiding a pane you can't see;
 the palette rows then read Show Variables and Show Agent. The toolbar's ⋯
 (More) menu items, Show/Hide Variables and Show/Hide Agent, do the same.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
-> [!NOTE]
-> **Unreleased.** On an iPhone, `⌃⌥S` and `⌃⌥0` come only from a build of
-> `main` (HEAD). The latest release writes `Ctrl+Alt+S` and `Ctrl+Alt+0`
-> there.
-
 The Mac and iPad apps' View menus also have Enter Zen Mode and Exit Zen Mode
 (`⌃⌘Z`), which hide the sidebar, inspector, panel and toolbar and bring them
 back, and Show Toolbar and Hide Toolbar (`⌥⌘T`). The palette lists them
@@ -112,10 +96,6 @@ advance, Shift+Enter by default), esc, tab, the four arrows, and the
 symbols code needs most. tab, esc and the arrows do what the keys do: tab
 completes or indents, esc leaves edit mode. Swipe the bar sideways for
 more symbols.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 After tab, the bar has modifier keys: ⌃ ⌥ ⌘ on an iPhone or iPad, ctrl
 and alt elsewhere. Tap one to latch it (it shows pressed) and tap it again

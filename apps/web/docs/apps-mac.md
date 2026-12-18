@@ -72,12 +72,6 @@ links, the command line tool and the background server.
   else connected, or against a Ganymede server that doesn't report
   connections, it quits without asking.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release. It needs a Ganymede server that reports connected
-  > devices (ganymede#1135, newer than v0.21.0); until the app bundles one,
-  > Quit doesn't ask.
-
 ## Sidebar
 
 At the sidebar's top are the app's mark and its name, and under them the
@@ -227,10 +221,6 @@ Settings > Remotes.
   rebindable. A row shows that tab, and
   shows the sidebar first when it is hidden.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release.
-
 - Help > API Reference opens the bundled cell API reference (for `device`, and
   for `jupyter` and widgets once their packages include the generated docs) in
   a tab beside your notebooks, completely offline and synced with your chosen
@@ -249,13 +239,6 @@ Settings > Remotes.
   doesn't come back within ten seconds, or it changed to the journal view
   just then), the reference stays in front and the button reads "Couldn't
   insert". Insert is disabled while no TypeScript notebook is open.
-
-  > [!NOTE]
-  > **Unreleased.** Insert from the reference's own window, and "Couldn't
-  > insert" when the notebook can't take the cell, are available only from
-  > a build of `main` (HEAD); in the latest release Insert is disabled in
-  > the reference's own window and a refused insert still switches to the
-  > notebook.
 
 ## Kernels
 
@@ -392,10 +375,6 @@ Two buttons at the end of the inspector's Variables controls bar, **Expand All**
 watch: Expand All loads each container's page, down three levels below the
 shown rows and at most 100 containers per press (press again to continue),
 and Collapse All closes them all. Neither touches the expression result.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 An **Agent** tab joins **Variables** in the Mac and iPad
 inspectors. When the optional built-in agent is turned on in

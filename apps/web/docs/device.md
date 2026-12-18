@@ -148,10 +148,6 @@ and interrupting the cell closes it with `cancelled`.
 
 ### In JupyterLab
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 JupyterLab answers the same browser methods once the extension in
 [`packages/jupyterlab-device`](https://github.com/tlockney/ganymede-ui/tree/main/packages/jupyterlab-device)
 is installed (JupyterLab 4.6 or later). Calls that need a click show a
@@ -184,10 +180,6 @@ the folder to remove it. Its
 has the details.
 
 ### Muting a server
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 A cell on a server kernel that keeps asking, such as one that calls
 [`device.ui.alert`](https://ganymede-server.com/docs/cell-api/device#device-ui-alert-message-options)
@@ -361,11 +353,6 @@ then fails
 `unavailable`: catch that error rather than testing `has`.
 
 Turning the switch off also clears everything notebooks published.
-
-> [!NOTE]
-> **Unreleased.** Clearing on switch-off comes only from a build of `main`
-> (HEAD); the latest release keeps what was published. The rest of this
-> section is in the latest release.
 
 `writeImage` takes PNG, JPEG, GIF, HEIC or TIFF bytes (a `Uint8Array`,
 `ArrayBuffer` or `Blob`). Haptics are there only on an iPhone: iPads and
@@ -674,11 +661,6 @@ A call that fails rejects with a `DeviceError` whose `code` says why:
 | `timeout`      | The call took too long.                                   |
 | `failed`       | Anything else; the message says what.                     |
 | `disconnected` | The other end went away mid-call.                         |
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release: a call from a server you muted also fails
-> `unavailable` ([Muting a server](#muting-a-server)).
 
 Every method takes an optional `{ signal }` (an `AbortSignal`) to cancel
 it. Interrupting the kernel cancels pending calls too.

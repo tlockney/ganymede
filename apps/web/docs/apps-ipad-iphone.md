@@ -127,11 +127,6 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   nothing. Give Close Tab another key in Settings › Shortcuts and ⌘W
   does nothing, unless you give it to another command.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, where ⌘W is the system's Close Window again once
-  > Close Tab has another key.
-
 - On the iPad, the Command Palette also lists the iPad menu's commands that
   it doesn't list itself, such as New Tab, Close Tab, Select Next Tab,
   Show or Hide Terminal Panel, Fill Screen, Bigger Code Font and API
@@ -145,10 +140,6 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   one row each, such as **Show Journals in the Sidebar** with its key
   (`⌘6`). A row shows that tab, and shows the sidebar column first when it
   is hidden.
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release.
 
 - Text files open as sibling tabs alongside notebooks (showing **Save** in
   the toolbar and prompting to save if closed with unsaved edits).
@@ -200,10 +191,6 @@ buttons, which open or close every row the list shows and each pinned
 watch. Expand All loads each container's page, down three levels below the
 shown rows and at most 100 containers per press (press again to continue);
 neither button touches the expression result.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 ### Zen mode
 
@@ -350,13 +337,6 @@ Terminals and text files cover the screen.
   under Settings > Help and the iPad Help menu open ganymede-server.com, its
   docs and the apps guide in Safari.
 
-  > [!NOTE]
-  > **Unreleased.** Insert on the iPhone, into a notebook tab the iPad has
-  > put to sleep, and "Couldn't insert" when the notebook can't take the
-  > cell, are available only from a build of `main` (HEAD); in the latest
-  > release Insert is disabled on the iPhone, skips sleeping iPad tabs and
-  > switches to the notebook whatever happened.
-
   Help > Keyboard Shortcuts (⌥⌘/) in the iPad's menu bar opens the read-only
   list of every key (see [Keyboard shortcuts](shortcuts.md)), and the same
   key closes it. It is a menu key, so it works from a cell's editor too;
@@ -364,11 +344,6 @@ Terminals and text files cover the screen.
   menu's key. In command mode `H` and `?` open the list as well, and the
   notebook's other command-mode keys work with a hardware keyboard, also
   right after a notebook opens, with nothing tapped.
-
-  > [!NOTE]
-  > **Unreleased.** Command-mode keys on the iPad are available only from a
-  > build of `main` (HEAD), not in the latest release, where a hardware key
-  > reaches the notebook only while a cell is being edited.
 
 - **Terminals**: the terminal button opens a shell on a remote, over SSH
   or on its server's terminals. SSH signs in with an ed25519 key the app
@@ -460,11 +435,6 @@ Terminals and text files cover the screen.
   `device.has('widget.update')` stays true while the switch is off, a notebook
   that must know whether widgets work should catch the `unavailable`
   error from `device.widget.update` rather than test `device.has`.
-
-  > [!NOTE]
-  > **Unreleased.** Clearing what notebooks published when the switch
-  > turns off, and starting empty when it turns on, come only from a build
-  > of `main` (HEAD); the latest release keeps what was published.
 
 - **Notebook Access…** (Kernel menu on the Mac, the ⋯ menu on the iPad
   and iPhone, and the Command Palette) sets what a notebook's cells may

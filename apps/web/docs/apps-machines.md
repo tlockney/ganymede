@@ -35,10 +35,6 @@ token:
   isn't running." with **Retry** (the notebook stays read-only until it is
   back).
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, which keeps reading `Reconnecting…`.
-
 - **Mac, iPad and iPhone.** The Mac app uses `/usr/bin/ssh` in ControlMaster
   mode (so `~/.ssh/config`, the SSH agent, `ProxyJump`, and `known_hosts`
   apply). The iPad and iPhone app reuses its in-process `swift-nio-ssh`
@@ -101,10 +97,6 @@ password:
   it answered and for which path. A Hub that signs in through Google can't
   sign in inside the app, because Google refuses web views: paste an API
   token from the Hub's **Token** page instead.
-
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, which shows Google's refusal page.
 
   When the sheet's page would go to Google's sign-in
   (`accounts.google.com`), the sheet stops it before it loads and says:
@@ -244,13 +236,6 @@ password:
   refused) never shows it. Edits were already saved through the room, so the
   banner doesn't warn about them. The Journal view shows the same.
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release. The latest release always reads "Reconnecting…".
-  > The message appears at once only with a Ganymede server that has
-  > ganymede#1135, which v0.21.0 doesn't; otherwise it appears after 30
-  > seconds.
-
 - **Kernels a machine runs elsewhere.** A machine's server can itself run
   kernels on a remote. Those kernels carry that remote's name ("Python 3 ·
   workmbp"), and while it isn't answering the line names the machine whose
@@ -303,10 +288,6 @@ waiting out the 30 seconds, and it clears when the notebook's room
 reconnects; closing the notebook leaves it as it is. When it doesn't answer,
 a failed file operation says "_machine_ didn't answer" (or "_machine_ isn't
 connected to this Mac" when it isn't connected).
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, whose caption always reads "Reconnecting…".
 
 Delete removes a machine's file for good (its server keeps no Trash), so
 it always asks first. The title is the notebook or folder, with the kernel's

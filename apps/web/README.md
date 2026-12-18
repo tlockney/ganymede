@@ -235,10 +235,6 @@ shown rows and at most 100 containers per press (press again to continue), and
 Collapse all closes them. Neither touches the expression result.
 
 > [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
-> [!NOTE]
 > Memory needs a Ganymede with the metrics endpoint
 > (tlockney/ganymede#361), which is 0.6.0 or later.
 

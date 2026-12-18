@@ -75,11 +75,6 @@ place by cell, and the ways above still work.
   (on a connected machine; a server opened directly says "The server isn't
   running.").
 
-  > [!NOTE]
-  > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release. The shutdown message needs a Ganymede server with
-  > ganymede#1135, which v0.21.0 doesn't have.
-
 ## Where it opens, and following live
 
 A journal opens where you would want it, the first of these that applies:
@@ -134,10 +129,6 @@ agent sends no acknowledgement yet. Once the agent answers, the chip is
 isn't in the notebook.
 
 ## Notifications
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 A journal can tell you when it needs you, so you don't have to watch it.
 

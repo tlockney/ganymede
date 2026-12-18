@@ -1,7 +1,7 @@
 {
-  "ganymede_ref": "c3ba895865b2d1b891977408e7b89759dd568433",
+  "ganymede_ref": "v0.22.0",
   "files": {
-    "SKILL.md": "abd98ddf66e9aca346fcd508b2693799eabd6f957ddcfa891145716e770ada46",
+    "SKILL.md": "243cecce9e3b1e5b24658c03776e181e716738334bf6a346fca4542f663c7e8a",
     "typescript.md": "ed9c9b76c513671130519ee51aff2098f6b223d4c63e4a5bc8c3bac8833ebf6f",
     "python.md": "3da585d5bc85520e466412ea940ac43e36c279cb639936128296dfe4af6c65ab"
   }
