@@ -421,12 +421,10 @@ counts as remote in the [`remote_connections`
 count](api.md#authenticate). The server never guesses a name for
 itself. The link goes only to the caller that named the server.
 
-> [!NOTE]
-> **Unreleased in ganymede-ui.** Available only from a build of
-> ganymede-ui's `main`, not in its latest release: the app opening
-> `server=` links, in the window of the connected machine whose server
-> URL matches (ganymede-ui#1385). With no matching machine it says
-> which URL it needs and opens nothing: a link never adds a machine.
+The app opens a `server=` link on the connected machine whose server URL
+matches: in its window on the Mac, in a tab or page on iPad and iPhone
+(ganymede-ui#1385). With no matching machine it
+says which URL it needs and opens nothing: a link never adds a machine.
 
 On other platforms with a loopback caller, no line is added, since no app
 there opens a `path=` link. The journal skill gives the person the link
