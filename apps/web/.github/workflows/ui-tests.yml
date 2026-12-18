@@ -164,6 +164,22 @@ jobs:
           fi
           apple/scripts/check-menubar-bundle-swap.sh "$HELPER"
 
+      # The bundled CLI's agent side over MCP (#1204): ganymede mcp with no
+      # app server, notebook_open in a project folder, the journal prompt,
+      # the kernel provider socket, and the bundled copy refusing update.
+      # Needs the Mac app this run built, so the same skip as above.
+      - name: Check the bundled ganymede CLI's MCP side
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' || inputs.platform == null }}
+        env:
+          APP: apple/build/DerivedData/Build/Products/Debug/Ganymede.app
+          UITEST_ONLY: ${{ inputs.only_testing || '' }}
+        run: |
+          if [ -n "$UITEST_ONLY" ] && [ ! -d "$APP" ]; then
+            echo "Skipped: this run's only_testing built no Mac app."
+            exit 0
+          fi
+          python3 apple/scripts/check-mcp-cli.py --cli apple/build/cli/ganymede --app "$APP"
+
       - name: Capture Fremont Bridge screenshots
         if: ${{ inputs.capture_screenshots != false }}
         env:
