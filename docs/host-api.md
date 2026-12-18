@@ -246,10 +246,6 @@ HTTP endpoint, so it waits on that contract's first step.
   `expect` is `failed`, and a failed check is not an error: read
   `checks.passed` ([Expected results](reference.md#expected-results)).
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 #### Errors and trust
 
 - A call that isn't granted fails `denied` and names the grant it needs,

@@ -30,10 +30,6 @@ or `"full"`), and `tailscale`
 `token`, `mcp_token`, nor individual `[tailscale] allow` entries are
 included.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 `GET /api/status` also returns `remote_connections`: the number of open
 websockets that come from another machine. It counts connections, not people,
 and covers every websocket the server serves: kernel channels, document rooms,
@@ -634,10 +630,6 @@ read `checks.passed`. Unlisted keys, tolerances and errors are in
 mount, the machine's own server must support `expect`: an older one
 ignores it and answers without `checks`, so treat a missing `checks` as
 a failure.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 A notebook that can't be read is `404` before any kernel starts:
 `{"message": "cannot read reports/missing.ipynb as a notebook", "reason": null}`.

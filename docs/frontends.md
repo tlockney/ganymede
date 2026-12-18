@@ -39,10 +39,6 @@ ganymede lab clean                      # leftovers of interrupted installs; ski
 ganymede lab uninstall                  # every version and extension
 ```
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, which installs JupyterLab 4.6.7 by default.
-
 `ganymede lab` prints the URL of `/lab` and opens it (`open` on macOS,
 `xdg-open` on Linux). If port 8888 is taken it tries the next, up to 50
 more, as `jupyter lab` does. It fails, naming `ganymede lab install`, when

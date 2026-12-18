@@ -64,10 +64,6 @@ solution, a run on another kernel), `--expect` turns a notebook into a
 test: it compares the named results with a file of expected values and
 exits `1` when any differs.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 ```json
 {
   "tolerance": { "rel": 1e-6, "abs": 1e-9 },
@@ -103,10 +99,6 @@ POST /api/notebooks/run
 The answer is the `--results` line: `{ path, status, results, error? }`.
 Add an `expect` object (the [expect file](reference.md#expected-results))
 and the answer also holds `checks`; a failed check is still `200`.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 The notebook is read from its open document when someone has it open,
 so unsaved edits run, and nothing is written. Pass `"save": "copy"` to

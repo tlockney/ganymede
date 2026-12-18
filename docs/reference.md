@@ -275,7 +275,7 @@ And the [server flags](#server-flags).
 
 | Flag | Effect |
 | --- | --- |
-| `--version <VERSION>` | ganymede-ui version, exactly. Default `0.20.0`. |
+| `--version <VERSION>` | ganymede-ui version, exactly. Default `0.21.0`. |
 | `--force` | Reinstall if this version is already installed. |
 
 ### `ui list`
@@ -712,7 +712,7 @@ given them.
 ```json
 {
   "base_url": "/",
-  "ganymede_version": "0.21.0",
+  "ganymede_version": "0.22.0",
   "hostname": "127.0.0.1",
   "password": false,
   "pid": 41237,
@@ -874,10 +874,6 @@ read `404`, before any kernel starts; after that, a failure is `200` with
 `"status": "error"`.
 
 #### Expected results
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 `ganymede execute --expect FILE` checks a notebook's named results
 against values written down in advance, and `POST /api/notebooks/run`

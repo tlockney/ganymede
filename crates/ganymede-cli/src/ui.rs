@@ -18,8 +18,8 @@ use std::process::ExitCode;
 
 /// The version `ganymede ui install` installs by default, and its zip's
 /// SHA-256 from the release's `SHA256SUMS`. A mismatch fails the install.
-pub const DEFAULT_VERSION: &str = "0.20.0";
-const DEFAULT_SHA256: &str = "1a5687a0e4ac40c89bf4f1afb9c98c397c3aee3c09eea4ea2f08a6b1b7a443cd";
+pub const DEFAULT_VERSION: &str = "0.21.0";
+const DEFAULT_SHA256: &str = "a37dec25119a66fe72009997927dc1149f9cf588ba1a1d576dff68d330ab2ee9";
 
 /// Where releases are downloaded from, unless `GANYMEDE_UI_URL` names a
 /// mirror laid out the same way (`<url>/v<version>/<file>`).

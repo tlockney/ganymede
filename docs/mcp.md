@@ -391,11 +391,6 @@ opens the link in the Mac app on that machine. Over an SSH tunnel the
 server can't tell the caller isn't local, so the agent's side gets a
 `path=` link to a file on the server's machine: a known limit.
 
-> [!NOTE]
-> **Unreleased.** In the latest release every macOS caller gets the
-> `path=` link; from a build of `main` (HEAD) only a caller on the
-> server's own machine does.
-
 When the agent reached the server over the network (a non-loopback
 address, including `ganymede mcp --server <URL>` with a URL that isn't
 `localhost`), on any OS:
@@ -425,10 +420,6 @@ gets no line at all, never a path on disk. Nor does any caller that
 counts as remote in the [`remote_connections`
 count](api.md#authenticate). The server never guesses a name for
 itself. The link goes only to the caller that named the server.
-
-> [!NOTE]
-> **Unreleased.** The `server=` link is available only from a build of
-> `main` (HEAD), not in the latest release.
 
 > [!NOTE]
 > **Unreleased in ganymede-ui.** Available only from a build of
