@@ -129,6 +129,16 @@ jobs:
           cdp-kernel install --runtime node
           apple/build/cli/ganymede kernelspec list
 
+      # A stock `jupyter server` for MacStockJupyterMachineUITests (#1199),
+      # which run-uitests.sh starts when `jupyter` is on PATH; test-only,
+      # in its own venv.
+      - name: Install jupyter_server for the stock Jupyter machine tests
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/stock-jupyter"
+          "$RUNNER_TEMP/stock-jupyter/bin/pip" install --quiet 'jupyter_server==2.21.2'
+          echo "$RUNNER_TEMP/stock-jupyter/bin" >> "$GITHUB_PATH"
+
       - name: Run XCUITests
         env:
           DERIVED_DATA: apple/build/DerivedData

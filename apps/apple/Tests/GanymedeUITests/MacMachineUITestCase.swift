@@ -44,16 +44,39 @@ class MacMachineUITestCase: GanymedeUITestCase {
     /// `path` inside this test's folder.
     func inFolder(_ path: String) -> String { "\(folder)/\(path)" }
 
+    /// Another server `run-uitests.sh` started for #1199: a second machine
+    /// whose kernels run on a remote that doesn't answer (`gateway`), or a
+    /// stock `jupyter server` (`stock`).
+    struct OtherServer {
+        var url: String
+        var token: String
+    }
+
+    /// The server under `TEST_RUNNER_UITEST_<prefix>_URL` and `_TOKEN`;
+    /// the test skips without it.
+    func otherServer(_ prefix: String) throws -> OtherServer {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["UITEST_\(prefix)_URL"], !url.isEmpty,
+              let token = env["UITEST_\(prefix)_TOKEN"], !token.isEmpty
+        else {
+            throw XCTSkip("run-uitests.sh didn't start the \(prefix) server")
+        }
+        return OtherServer(url: url, token: token)
+    }
+
+    /// A contents API request to the machine, or to `server`.
     @discardableResult
     func request(
-        _ method: String, _ path: String, body: [String: Any]? = nil, query: String = ""
+        _ method: String, _ path: String, body: [String: Any]? = nil, query: String = "",
+        server: OtherServer? = nil
     ) throws -> (status: Int, json: Any?) {
         let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-        let url = try XCTUnwrap(URL(string: "\(base)/api/contents/\(encoded)\(query)"))
+        let root = server.map { $0.url.hasSuffix("/") ? String($0.url.dropLast()) : $0.url } ?? base
+        let url = try XCTUnwrap(URL(string: "\(root)/api/contents/\(encoded)\(query)"))
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 10
-        request.setValue("token \(remote.token)", forHTTPHeaderField: "Authorization")
+        request.setValue("token \(server?.token ?? remote.token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -73,8 +96,25 @@ class MacMachineUITestCase: GanymedeUITestCase {
         return (status, json)
     }
 
-    func put(_ path: String, _ body: [String: Any]) throws {
-        let answer = try request("PUT", path, body: body)
+    /// GET `path` (from the server's base, such as `api/host/grants/x`) on
+    /// the machine: its JSON, or nil.
+    func apiJSON(_ path: String) -> [String: Any]? {
+        guard let url = URL(string: "\(base)/\(path)") else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue("token \(remote.token)", forHTTPHeaderField: "Authorization")
+        let sem = DispatchSemaphore(value: 0)
+        var json: [String: Any]?
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 12)
+        return json
+    }
+
+    func put(_ path: String, _ body: [String: Any], server: OtherServer? = nil) throws {
+        let answer = try request("PUT", path, body: body, server: server)
         guard (200..<300).contains(answer.status) else {
             throw NSError(domain: "MacMachineUITestCase", code: answer.status, userInfo: [
                 NSLocalizedDescriptionKey: "PUT \(path) answered \(answer.status)",
@@ -140,17 +180,39 @@ class MacMachineUITestCase: GanymedeUITestCase {
     /// named `agent`, through the server's MCP endpoint, so the notebook is
     /// that agent's journal (`run-uitests.sh` serves MCP).
     func writeAsAgent(_ path: String, agent: String, note: String) throws {
+        let session = try agentSession(agent)
+        let answer = try agentTool(session, "cell_add", ["path": path, "source": note, "cell_type": "markdown"])
+        XCTAssertTrue(answer.contains("\"isError\":false"), "The agent's edit failed: \(answer)")
+    }
+
+    /// An MCP session on the machine as an agent named `agent`.
+    func agentSession(_ agent: String) throws -> String {
         let session = try mcp(nil, ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": [
             "protocolVersion": "2025-06-18", "capabilities": [String: Any](),
             "clientInfo": ["name": agent, "version": "1"],
         ]]).session
         let id = try XCTUnwrap(session, "The MCP endpoint gave no session")
         _ = try mcp(id, ["jsonrpc": "2.0", "method": "notifications/initialized"])
-        let answer = try mcp(id, ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": [
-            "name": "cell_add",
-            "arguments": ["path": path, "source": note, "cell_type": "markdown"],
+        return id
+    }
+
+    /// Calls the MCP tool `name` in `session`; the answer as it came.
+    func agentTool(_ session: String, _ name: String, _ arguments: [String: Any]) throws -> String {
+        try mcp(session, ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": [
+            "name": name, "arguments": arguments,
         ]]).body
-        XCTAssertTrue(answer.contains("\"isError\":false"), "The agent's edit failed: \(answer)")
+    }
+
+    /// The text of a tool's answer, its `content` items' `text` joined,
+    /// from the JSON or the event stream's `data:` line.
+    func toolText(_ answer: String) -> String {
+        let json = answer.split(separator: "\n").first { $0.hasPrefix("data: {") }
+            .map { String($0.dropFirst(6)) } ?? answer
+        guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let result = object["result"] as? [String: Any],
+              let content = result["content"] as? [[String: Any]]
+        else { return answer }
+        return content.compactMap { $0["text"] as? String }.joined(separator: "\n")
     }
 
     private func mcp(_ session: String?, _ message: [String: Any]) throws -> (session: String?, body: String) {
@@ -215,13 +277,16 @@ class MacMachineUITestCase: GanymedeUITestCase {
 
     @discardableResult
     func launchWithMachine(
-        openPath: String? = nil, keepState: Bool = false, extraArguments: [String] = []
+        openPath: String? = nil, keepState: Bool = false, allowDevice: Bool = false,
+        root: URL? = nil, extraArguments: [String] = []
     ) -> XCUIApplication {
         let application = launchApp(
+            root: root,
             openPath: openPath,
             remoteURL: remote.url,
             remoteToken: remote.token,
             remoteName: Self.machineName,
+            remoteAllowDevice: allowDevice,
             windowSize: "1000x700",
             keepState: keepState,
             extraArguments: extraArguments
@@ -243,11 +308,12 @@ class MacMachineUITestCase: GanymedeUITestCase {
     var placeMenu: XCUIElement { element("place-menu") }
 
     /// The place menu's text: its accessibility label ("Place: <name>, …,
-    /// reachable"). macOS 27 reports the label as the menu button's title
-    /// too; macOS 26 leaves the title empty, so read the label first.
+    /// reachable"). macOS 27 reports it as the menu button's title, and its
+    /// label is the chevron's ("go down"); macOS 26 leaves the title empty
+    /// and gives the label, so read the title first.
     var placeText: String {
         let menu = placeMenu
-        return menu.label.isEmpty ? menu.title : menu.label
+        return menu.title.isEmpty ? menu.label : menu.title
     }
 
     /// The place menu's items' titles, read with the menu open, then closed.
@@ -282,6 +348,15 @@ class MacMachineUITestCase: GanymedeUITestCase {
             waitUntil(timeout: timeout) { self.placeText.contains(Self.machineName) },
             "The window should be on \(Self.machineName); its place menu reads \(placeText)",
             file: file, line: line)
+    }
+
+    /// This test's folder on the machine as a folder on this Mac, for This
+    /// Mac's own server to serve: the runner's own folder may be one the
+    /// app can't read, and the runner can't write outside it, so a test
+    /// puts This Mac's notebooks there through the contents API.
+    func folderOnThisMac() throws -> URL {
+        let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
+        return root.appendingPathComponent(folder, isDirectory: true)
     }
 
     /// This test's folder's row in the Files tab.
@@ -335,6 +410,30 @@ class MacMachineUITestCase: GanymedeUITestCase {
     func closeMenus() {
         app.typeKey(.escape, modifierFlags: [])
         app.typeKey(.escape, modifierFlags: [])
+    }
+
+    /// Adds a remote in Settings › Remotes, open in `settings`: its name,
+    /// server URL and token, as a person types them.
+    func addRemote(in settings: XCUIElement, name: String, url: String, token: String) {
+        settings.buttons["Add Remote…"].click()
+        // The editor's fields go by their placeholders: Name, then URL.
+        let sheet = settings.sheets.firstMatch
+        let nameField = sheet.textFields.element(boundBy: 0)
+        waitFor(nameField, timeout: 10)
+        nameField.click()
+        nameField.typeText(name)
+        let address = sheet.textFields.element(boundBy: 1)
+        address.click()
+        address.typeText(url)
+        let secret = sheet.secureTextFields.firstMatch
+        if secret.exists {
+            secret.click()
+            secret.typeText(token)
+        }
+        let add = sheet.buttons["Add"].firstMatch
+        waitForEnabled(add, timeout: 5)
+        add.click()
+        waitForDisappear(nameField, timeout: 15)
     }
 
     /// The Settings window, opened with ⌘, on `pane`.

@@ -112,11 +112,13 @@ find_cli() {
 remote_tmp=""
 server_pid=""
 sampler_pid=""
+gateway_machine_pid=""
+stock_pid=""
 control_pid=""
 listener_pid=""
 control_dir=""
 cleanup() {
-  for pid in "$listener_pid" "$control_pid"; do
+  for pid in "$listener_pid" "$control_pid" "$gateway_machine_pid" "$stock_pid"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
@@ -185,6 +187,75 @@ while time.time() < deadline:
 sys.exit("timed out waiting for ganymede serve info file")
 PY
   )
+}
+
+# A second machine for #1199, whose kernels run on a remote that doesn't
+# answer: a `ganymede serve` with `--gateway-url` at a port nothing listens
+# on (`TEST_RUNNER_UITEST_GATEWAY_MACHINE_*`).
+start_gateway_machine() {
+  local dir="$remote_tmp/gateway-machine"
+  mkdir -p "$dir/root" "$dir/runtime" "$dir/data" "$dir/config"
+  local nowhere
+  nowhere=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+  local token="gateway-uitest-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+  JUPYTER_RUNTIME_DIR="$dir/runtime" \
+  JUPYTER_DATA_DIR="$dir/data" \
+  GANYMEDE_DATA_DIR="$dir/data" \
+  GANYMEDE_CONFIG_DIR="$dir/config" \
+    "$server_cli" serve --ip 127.0.0.1 --port 0 --root-dir "$dir/root" \
+    --token "$token" --notary-dir "$dir/data/notary" \
+    --gateway-url "http://127.0.0.1:$nowhere" --quiet >"$dir/server.log" 2>&1 &
+  gateway_machine_pid=$!
+  local url
+  url=$(python3 - "$dir/runtime/jpserver-${gateway_machine_pid}.json" <<'PY'
+import json, os, sys, time
+deadline = time.time() + 15
+while time.time() < deadline:
+    try:
+        with open(sys.argv[1]) as f:
+            info = json.load(f)
+        print(f"http://127.0.0.1:{info['port']}")
+        sys.exit(0)
+    except (OSError, ValueError, KeyError):
+        time.sleep(0.1)
+sys.exit(1)
+PY
+  ) || { echo "==> The gateway test machine didn't start; its tests skip"; return 0; }
+  export TEST_RUNNER_UITEST_GATEWAY_MACHINE_URL="$url"
+  export TEST_RUNNER_UITEST_GATEWAY_MACHINE_TOKEN="$token"
+  export TEST_RUNNER_UITEST_GATEWAY_MACHINE_GATEWAY="http://127.0.0.1:$nowhere"
+}
+
+# A stock `jupyter server` for #1199's checks of a machine that isn't
+# Ganymede (`TEST_RUNNER_UITEST_STOCK_JUPYTER_*`), when `jupyter server` is
+# installed; its tests skip otherwise.
+start_stock_jupyter() {
+  command -v jupyter >/dev/null 2>&1 || return 0
+  jupyter server --version >/dev/null 2>&1 || return 0
+  local dir="$remote_tmp/stock-jupyter"
+  mkdir -p "$dir/root" "$dir/runtime" "$dir/config" "$dir/data"
+  local port
+  port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+  local token="stock-uitest-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+  JUPYTER_CONFIG_DIR="$dir/config" \
+  JUPYTER_RUNTIME_DIR="$dir/runtime" \
+  JUPYTER_DATA_DIR="$dir/data" \
+  JUPYTER_PATH="${JUPYTER_PATH:+$JUPYTER_PATH:}$HOME/Library/Jupyter" \
+    jupyter server --no-browser --ServerApp.ip=127.0.0.1 --ServerApp.port="$port" \
+    --ServerApp.port_retries=0 --IdentityProvider.token="$token" \
+    --ServerApp.root_dir="$dir/root" >"$dir/server.log" 2>&1 &
+  stock_pid=$!
+  local waited=0
+  until curl -fsS -H "Authorization: token $token" "http://127.0.0.1:$port/api/status" >/dev/null 2>&1; do
+    if [ "$waited" -ge 300 ] || ! kill -0 "$stock_pid" 2>/dev/null; then
+      echo "==> The stock jupyter server didn't start; its tests skip"
+      return 0
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  export TEST_RUNNER_UITEST_STOCK_JUPYTER_URL="http://127.0.0.1:$port"
+  export TEST_RUNNER_UITEST_STOCK_JUPYTER_TOKEN="$token"
 }
 
 # A machine test stops and starts its server (#1199). The runner's sandbox
@@ -450,6 +521,8 @@ print_summary() {
 start_remote_server
 start_sampler
 start_server_control
+start_gateway_machine
+start_stock_jupyter
 
 case "$platform" in
   macos)
