@@ -590,10 +590,6 @@ Once the owner's
 room closes or its server exits, the other room takes the lock within a
 second and saves its own edits from then on.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 A waiting room someone has open marks the file as wanted on each retry, by
 touching a `.want` file beside the lock. A read-only room with no clients
 marks nothing. An owner's room with no clients, nothing

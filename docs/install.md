@@ -97,7 +97,7 @@ machine:
   "display_name": "TypeScript (cdp-kernel, node)",
   "language": "typescript",
   "interrupt_mode": "message",
-  "metadata": { "runtime": "node", "denoCompat": false, "version": "0.19.0", "debugger": true }
+  "metadata": { "runtime": "node", "denoCompat": false, "version": "0.20.0", "debugger": true }
 }
 ```
 
@@ -144,10 +144,6 @@ and `--force` reinstalls. It also installs the frontend halves of
 from PyPI. [JupyterLab and VS Code](frontends.md#extensions) has the
 details.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, which installs JupyterLab 4.6.7 by default.
-
 The default extensions are pinned too: each Ganymede release installs set
 versions and checks their wheels' SHA-256, as it does for JupyterLab.
 `--latest-extensions` takes the newest releases on PyPI instead.
@@ -172,10 +168,6 @@ get 3 seconds to finish, and a second Ctrl-C stops it at once. It doesn't
 ask first: it prints one line to stderr, such as `Stopping: ending 3 client
 connections and 2 kernels.` (`Stopping.` when there are none), and tells each
 connected browser or app that the server is stopping.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 ## 6. Your first notebook
 

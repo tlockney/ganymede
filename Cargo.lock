@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-api"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-cli"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1153,7 +1153,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-contents"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-documents"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "ganymede-nbformat",
  "serde_json",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-engine"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "async-trait",
  "ganymede-exec",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-exec"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1220,7 +1220,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-ffi"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-gateway"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-host"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "async-trait",
  "ganymede-kernel-host",
@@ -1274,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-kernel-host"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1296,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-lsp"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "ganymede-kernel-host",
  "jiff",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-nbformat"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "base64 0.23.1",
  "pulldown-cmark",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-protocol"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-server"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "ganymede-terminals"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "jiff",
  "portable-pty",
