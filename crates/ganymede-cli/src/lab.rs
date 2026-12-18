@@ -22,8 +22,8 @@ use std::process::ExitCode;
 /// The version `ganymede lab install` installs by default, and its wheel's
 /// SHA-256 as PyPI published it. A mismatch for this version fails the
 /// install even if PyPI's metadata agrees with the download.
-pub const DEFAULT_VERSION: &str = "4.6.7";
-const DEFAULT_SHA256: &str = "82e0cf5e5b6e84783712a72248439089f8405f3d78ccae02f3a4e38d63584af3";
+pub const DEFAULT_VERSION: &str = "4.7.0";
+const DEFAULT_SHA256: &str = "90370f33a822029fb5729f40a392883088b416cad3ad4611f44893b87cd20f39";
 
 /// The parts of JupyterLab's application directory the server reads.
 const APP_DIRS: &[&str] = &["static", "schemas", "themes"];
