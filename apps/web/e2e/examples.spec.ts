@@ -91,7 +91,8 @@ async function openExample(page: Page, name: string) {
 // The saved React, Preact and Lit output load their framework from esm.sh. Only
 // react is in node_modules (no preact or lit), so the CDN cannot be vendored
 // and the test runs only where E2E_NETWORK=1: the nightly WebKit run
-// (e2e-webkit.yml) sets it; the required CI job stays offline.
+// (e2e-webkit.yml) sets it on a step of its own for this test (#1432); the
+// rest of that run and the required CI job stay offline.
 test('07 UI Frameworks: the React table sorts, the Preact counter counts, the Lit moon moves', async ({
   page,
 }) => {

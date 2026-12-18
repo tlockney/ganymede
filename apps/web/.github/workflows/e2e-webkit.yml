@@ -18,7 +18,7 @@ concurrency:
 jobs:
   e2e-webkit:
     runs-on: macos-latest
-    timeout-minutes: 70
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,17 +54,33 @@ jobs:
       # 30 min with tests left (#1437). Projected from those runs' logs, a
       # whole run takes 34-44 min; the slow end is the Pyodide interrupt
       # specs. 60 min leaves ~16 min over the slowest projection for growth
-      # and retries; the job limit stays 10 min above it for setup.
-      - run: npm run e2e:webkit -- --global-timeout=3600000
+      # and retries. The job limit is 15 min above it: setup (~1.5 min
+      # measured) plus the network step below (its own server start and
+      # 07's 180 s timeout, twice with the CI retry: up to ~6.5 min), with
+      # ~7 min to spare (#1432).
+      # The suite runs offline: only the next step sets E2E_NETWORK, so an
+      # esm.sh outage shows on that step alone and the suite's results and
+      # artifacts are kept (#1432).
+      - id: suite
+        run: npm run e2e:webkit -- --global-timeout=3600000 --grep-invert "07 UI Frameworks"
+      # 07 UI Frameworks loads React, Preact and Lit from esm.sh, so it needs
+      # the network. It runs even when the suite failed, with its own output
+      # folder and the list reporter so the suite's failure artifacts and
+      # HTML report are kept. On a dispatched run (a PR's WebKit proof of
+      # its own specs) a 07 failure doesn't fail the run; the nightly keeps
+      # it as a failure.
+      - id: network
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        if: ${{ !cancelled() && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
+        run: npm run e2e:webkit -- --global-timeout=600000 -g "07 UI Frameworks" --output=test-results-network --reporter=list
         env:
-          # Runs the examples that load from public CDNs (07 UI Frameworks,
-          # esm.sh); this job isn't required for a merge.
           E2E_NETWORK: '1'
-      - if: failure()
+      - if: ${{ failure() || steps.network.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-webkit-test-results
           path: |
             test-results
+            test-results-network
             playwright-report
           retention-days: 14

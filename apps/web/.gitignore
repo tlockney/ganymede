@@ -5,6 +5,7 @@ dev-dist/
 *.tsbuildinfo
 test-results/
 playwright-report/
+test-results-network/
 coverage/
 dist-runner/
 .ffi-cache/
