@@ -215,6 +215,113 @@ final class MacDeviceInAppUITests: MacMachineUITestCase {
         }
     }
 
+    // MARK: Phase 1 exit check
+
+    /// The general pasteboard's items, copied so a test can put them back.
+    private func savePasteboard() -> [[NSPasteboard.PasteboardType: Data]] {
+        (NSPasteboard.general.pasteboardItems ?? []).map { item in
+            Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
+        }
+    }
+
+    private func restorePasteboard(_ saved: [[NSPasteboard.PasteboardType: Data]]) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        let items = saved.map { entry -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (type, data) in entry { item.setData(data, forType: type) }
+            return item
+        }
+        if !items.isEmpty { board.writeObjects(items) }
+    }
+
+    /// #1205 (#399, #566): `device.info()` says the platform is macOS with
+    /// the app's and the system's versions and its methods (`capabilities`), `device.has("haptics.impact")` is false
+    /// on the Mac, and text written to the clipboard reads back. The
+    /// pasteboard the test found is put back after.
+    func testInfoAndAClipboardRoundTrip() throws {
+        let saved = savePasteboard()
+        defer { restorePasteboard(saved) }
+        let mark = "gx-\(UUID().uuidString.prefix(8))"
+        try putInApp("info.ipynb", cells: [codeCell("""
+        const problems: string[] = [];
+        const info = await device.info();
+        if (info.platform !== 'macos') problems.push(`platform ${info.platform}`);
+        if (!info.appVersion || !info.osVersion) problems.push(`versions ${info.appVersion} ${info.osVersion}`);
+        const methods: string[] = Array.isArray(info.capabilities) ? info.capabilities : [];
+        if (methods.length === 0) problems.push(`no capabilities in ${Object.keys(info).join(',')}`);
+        for (const m of ['clipboard.readText', 'clipboard.writeText', 'ui.confirm', 'openURL']) {
+          if (!methods.includes(m)) problems.push(`no ${m}`);
+        }
+        if (device.has('haptics.impact')) problems.push('haptics on a Mac');
+        await device.clipboard.writeText('\(mark)');
+        const back = await device.clipboard.readText();
+        if (back !== '\(mark)') problems.push(`clipboard read ${back}`);
+        \(verdict("info"))
+        """)])
+        try openOnThisMac("info.ipynb")
+        runMenu("Run All")
+        expectGood("info")
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), mark, "The Mac's pasteboard has the text")
+    }
+
+    /// #1205 (#399, #566): `device.ui.confirm` and `device.ui.prompt` put
+    /// a sheet over the notebook, and cancelling it answers `false` and
+    /// `null`.
+    func testCancelledDialogsAnswerFalseAndNull() throws {
+        try putInApp("dialogs.ipynb", cells: [
+            codeCell("const sure = await device.ui.confirm('Sure?'); console.log(['confirm', String(sure)].join(' '));"),
+            codeCell("const name = await device.ui.prompt('Name?'); console.log(['prompt', String(name)].join(' '));"),
+        ])
+        try openOnThisMac("dialogs.ipynb")
+        let run = element("run-button")
+        waitForEnabled(run, timeout: 20)
+        for (tag, question, answer) in [("confirm", "Sure?", "false"), ("prompt", "Name?", "null")] {
+            run.click()
+            let sheet = app.sheets.firstMatch
+            waitFor(sheet, timeout: 20)
+            XCTAssertTrue(hasText(question, in: sheet), "The \(tag) sheet asks \(question)")
+            let cancel = sheet.buttons["Cancel"].firstMatch
+            if !cancel.exists {
+                let tree = XCTAttachment(string: sheet.debugDescription)
+                tree.name = "\(tag) sheet"
+                tree.lifetime = .keepAlways
+                add(tree)
+            }
+            waitFor(cancel, timeout: 5).click()
+            waitForDisappear(sheet, timeout: 10)
+            XCTAssertTrue(waitUntil(timeout: 15) { self.pageShows("\(tag) \(answer)") },
+                          "Cancelled, \(tag) answers \(answer): \(lines(startingWith: tag + " "))")
+        }
+    }
+
+    /// #1205 (#399, #566): interrupting a cell waiting on
+    /// `device.ui.confirm` closes its sheet, and the cell ends as
+    /// interrupted, with no answer.
+    func testAnInterruptClosesTheConfirmSheet() throws {
+        try putInApp("interrupt.ipynb", cells: [
+            codeCell("const ok = await device.ui.confirm('Interrupt me'); console.log(['answered', String(ok)].join(' '));"),
+        ])
+        try openOnThisMac("interrupt.ipynb")
+        let run = element("run-button")
+        waitForEnabled(run, timeout: 20)
+        run.click()
+        let sheet = app.sheets.firstMatch
+        waitFor(sheet, timeout: 20)
+        XCTAssertTrue(hasText("Interrupt me", in: sheet), "The sheet asks")
+        // The sheet has the keyboard: the menu bar's Interrupt, which ⌘.
+        // runs, is the same command.
+        let kernelMenu = app.menuBars.menuBarItems["Kernel"]
+        kernelMenu.click()
+        let interrupt = kernelMenu.menuItems["Interrupt"].firstMatch
+        waitForEnabled(interrupt, timeout: 5)
+        interrupt.click()
+        waitForDisappear(sheet, timeout: 10)
+        XCTAssertTrue(waitUntil(timeout: 15) { self.pageShows("cancelled") || self.pageShows("interrupted") },
+                      "The cell ends cancelled")
+        XCTAssertFalse(pageShows("answered "), "The call doesn't answer")
+    }
+
     // MARK: Shortcuts
 
     /// #1201 (#399): `device.shortcuts.run("A")` asks about Shortcut “A” by
