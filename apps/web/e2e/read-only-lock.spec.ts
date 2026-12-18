@@ -1,12 +1,13 @@
 // A notebook another Ganymede server on this machine has open (#839, #399):
 // the second server's page shows it read-only, and takes it back when the
-// first server lets go. A second `ganymede serve` runs on the same folder.
+// first server lets go: when it stops, or when its page closes the notebook.
+// A second `ganymede serve` runs on the same folder.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { FIXTURE, GANYMEDE_BIN, GANYMEDE_PORT, KERNEL, ROOT_DIR } from './env';
 import {
   openNotebook,
@@ -28,6 +29,15 @@ const FILE = `${NAME}.ipynb`;
 const BANNER = 'Read-only · Another Ganymede server on this machine has this notebook open.';
 
 let second: ChildProcess | undefined;
+/** Each test's browser contexts, closed after it so no page holds a room into the next. */
+let contexts: BrowserContext[] = [];
+
+/** A page in a new browser context of its own. */
+async function newPage(browser: Browser): Promise<Page> {
+  const context = await browser.newContext();
+  contexts.push(context);
+  return context.newPage();
+}
 
 /** Starts the second `ganymede serve` on the test folder. */
 async function startSecond() {
@@ -96,9 +106,14 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
-  await stopSecond();
-  rmSync(CONFIG_DIR, { recursive: true, force: true });
-  await removeFromServer(FILE);
+  try {
+    await Promise.all(contexts.map(c => c.close()));
+  } finally {
+    contexts = [];
+    await stopSecond();
+    rmSync(CONFIG_DIR, { recursive: true, force: true });
+    await removeFromServer(FILE);
+  }
 });
 
 const banner = (page: Page) => page.getByRole('status').filter({ hasText: BANNER });
@@ -114,8 +129,8 @@ test('a notebook the first server has open is read-only on the second: banner, n
   browser,
 }) => {
   test.setTimeout(180_000);
-  const a = await (await browser.newContext()).newPage();
-  const b = await (await browser.newContext()).newPage();
+  const a = await newPage(browser);
+  const b = await newPage(browser);
   await openWithToken(a);
   await openNotebook(a, FILE);
   await openOnSecond(b);
@@ -180,8 +195,8 @@ test('when the server that owns the notebook stops, the other becomes editable a
   browser,
 }) => {
   test.setTimeout(180_000);
-  const owner = await (await browser.newContext()).newPage();
-  const reader = await (await browser.newContext()).newPage();
+  const owner = await newPage(browser);
+  const reader = await newPage(browser);
   await openOnSecond(owner);
   await openWithToken(reader);
   await openNotebook(reader, FILE);
@@ -202,12 +217,41 @@ test('when the server that owns the notebook stops, the other becomes editable a
   await expect(reader.locator('.jp-OutputArea-output').first()).toBeVisible();
 });
 
+test('when the page that owns the notebook closes it, the other becomes editable within seconds, the server still running', async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const owner = await newPage(browser);
+  const reader = await newPage(browser);
+  await openOnSecond(owner);
+  await openWithToken(reader);
+  await openNotebook(reader, FILE);
+  await expect(banner(reader)).toBeVisible();
+  await expect(banner(owner)).toHaveCount(0);
+
+  // The owner closes the notebook; its server keeps running (#1419).
+  await toolbarMenu(owner, 'More', 'Command Palette…');
+  const palette = owner.getByRole('dialog', { name: 'Command palette' });
+  await palette.getByRole('combobox', { name: 'Command' }).fill('Close Notebook');
+  await palette.getByRole('option', { name: /^Close Notebook\b/ }).click();
+  await expect(owner.locator('.jp-Notebook')).toHaveCount(0);
+
+  await expect(banner(reader)).toHaveCount(0, { timeout: 10_000 });
+  // Released by the close, not by the server going away.
+  expect((await fetch(`${URL2}/api/status?token=${TOKEN}`)).ok).toBe(true);
+  await expect(reader.getByRole('button', { name: 'Run Cell', exact: true })).toBeEnabled();
+  await firstCode(reader).click();
+  await reader.keyboard.press('ControlOrMeta+End');
+  await reader.keyboard.type('\n"editable after close"');
+  await expect(firstCode(reader)).toContainText('editable after close');
+});
+
 test('the order reversed: opened on the second server first, the first server shows it read-only', async ({
   browser,
 }) => {
   test.setTimeout(180_000);
-  const a = await (await browser.newContext()).newPage();
-  const b = await (await browser.newContext()).newPage();
+  const a = await newPage(browser);
+  const b = await newPage(browser);
   await openOnSecond(b);
   await expect(banner(b)).toHaveCount(0);
   await openWithToken(a);
