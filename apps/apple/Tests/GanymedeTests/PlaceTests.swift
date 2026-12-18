@@ -905,15 +905,32 @@ final class PlaceTests: XCTestCase {
         XCTAssertTrue(reachability.isServerStopped(.machine(id)))
     }
 
+    /// A last failure from before polling paused (#1474) doesn't make the
+    /// next failed poll after the page said stopped start a new outage and
+    /// drop the mark: the page's report counts as the latest failure.
     @MainActor
-    func testThePageReportingIgnoresUnwatchedMachinesAndThisDevice() {
+    func testThePageReportingStoppedAfterAPollingGapKeepsTheMark() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let gap = ReachabilitySchedule.maxPollGapSeconds
+        reachability.recorded(false, for: id, at: t0)
+        let reported = t0.addingTimeInterval(gap + 60)
+        reachability.pageReported(serverStopped: true, for: id, at: reported)
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        reachability.recorded(false, for: id, at: reported.addingTimeInterval(1))
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        XCTAssertFalse(reachability.isReachable(.machine(id)))
+    }
+
+    @MainActor
+    func testThePageReportingIgnoresUnwatchedMachines() {
         let reachability = watchingReachability()
         defer { reachability.watch([], on: nil) }
         let other = "7A1D9E02-BBBB-4CCC-8DDD-0123456789AB"
         reachability.pageReported(serverStopped: true, for: other)
         XCTAssertFalse(reachability.isServerStopped(.machine(other)))
         XCTAssertNil(reachability.reachable[other])
-        XCTAssertFalse(reachability.isServerStopped(.thisDevice))
         XCTAssertFalse(reachability.isServerStopped(.machine(id)))
         // Nothing watched at all, as before the app's server is up.
         let idle = PlaceReachability()

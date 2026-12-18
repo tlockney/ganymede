@@ -169,8 +169,13 @@ final class PlaceReachability {
     /// `watch` stays the authority on which machines have state; this device
     /// and an unwatched id are ignored.
     ///
-    /// - `true` marks the machine stopped and unreachable at once, and starts
-    ///   the outage's clock if it has none.
+    /// - `true` marks the machine stopped and unreachable at once, starts
+    ///   the outage's clock if it has none, and counts as the outage's latest
+    ///   failure. Without that, a last failure older than
+    ///   `ReachabilitySchedule.maxPollGapSeconds` (polling paused during an
+    ///   earlier outage: Mac asleep, iPad in the background) would make the
+    ///   next failed poll start a new outage and drop the page's mark
+    ///   (#1474).
     /// - `false` means the room is live, so the server answers: it clears
     ///   the flag and the outage's clock and last failure, so a stale clock
     ///   can't mark it again at the next failed poll. `reachable` is left for
@@ -187,6 +192,7 @@ final class PlaceReachability {
         if stopped {
             if reachable[id] != false { reachable[id] = false }
             if downSince[id] == nil { downSince[id] = now }
+            lastFailure[id] = now
             if !serverStopped.contains(id) { serverStopped.insert(id) }
         } else {
             if serverStopped.contains(id) { serverStopped.remove(id) }
