@@ -38,11 +38,6 @@ well:
   `application/vnd.vega.v5+json` and `.v6+json` as charts, in the
   notebook and the journal.
 
-  > [!NOTE]
-  > **Unreleased in ganymede-ui.** Available only from a build of
-  > ganymede-ui's `main`, not in its latest release, where the apps show
-  > these outputs as their text fallback.
-
 The pieces exist: `display.mjs` already recognises Vega specs and
 Polars-style DataFrames and writes a text summary of a chart (#321).
 What's missing is one way in, and outputs every reader can show.
@@ -212,11 +207,6 @@ The spec is not kept by default: it holds the data, which would double
 the output. `{ spec: true }` adds the Vega-Lite spec as well, for a
 frontend that draws it. The apps do: they draw the spec, and show the
 SVG when the spec's data URL can't load.
-
-> [!NOTE]
-> **Unreleased in ganymede-ui.** Available only from a build of
-> ganymede-ui's `main`, not in its latest release, where the apps show
-> the SVG and ignore the spec.
 
 ### On each runtime
 
