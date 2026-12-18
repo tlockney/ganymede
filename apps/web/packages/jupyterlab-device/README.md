@@ -99,7 +99,8 @@ and config dirs, and need:
 
 - `npm run build` first;
 - `ganymede` on `PATH` (or `GANYMEDE_BIN`) with JupyterLab installed
-  (`ganymede lab install`);
+  (`ganymede lab install`); the newest installed one is used, or set
+  `E2E_LAB_STATIC_DIR` to a JupyterLab's `static` dir;
 - cdp-kernel's `cdp-node` kernelspec (`npm install -g
 @tlockney/cdp-kernel && cdp-kernel install --runtime node`);
 - the browsers (`npx playwright install chromium webkit`).
