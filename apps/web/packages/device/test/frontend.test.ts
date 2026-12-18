@@ -372,6 +372,37 @@ test("the calls comm opens only once its subshell is up", async () => {
   assert.equal(await device.clipboard.readText(), "from the iPad");
 });
 
+test("a comm the frontend keeps off subshells gets one of its own (JupyterLab 4.7)", async () => {
+  const b = bus();
+  let started = false;
+  // As @jupyterlab/services with commsOverSubshells "disabled": no subshell
+  // until the comm's setting turns one on.
+  const kernel = b.frontend("app", () => new Promise<void>(() => {}));
+  const create = kernel.createComm.bind(kernel);
+  kernel.createComm = (target) => {
+    const comm = create(target);
+    let mode = "disabled";
+    let resolve!: () => void;
+    Object.defineProperty(comm, "subshellStarted", { value: new Promise<void>((r) => (resolve = r)) });
+    Object.defineProperty(comm, "commsOverSubshells", {
+      get: () => mode,
+      set: (value: string) => {
+        mode = value;
+        if (value !== "disabled") {
+          started = true;
+          resolve();
+        }
+      },
+    });
+    return comm;
+  };
+  answerDevice(kernel, { forward: host().forward });
+  const device = await connectDevice(b.api);
+  assert.equal(started, true, "the calls comm asked for a subshell");
+  assert.deepEqual(b.opened, [CALLS_TARGET]);
+  assert.equal(await device.clipboard.readText(), "from the iPad");
+});
+
 test("with no subshell in time the page gives up, and answers the next announce", async () => {
   const b = bus();
   let subshell: () => Promise<void> = () => new Promise<void>(() => {});

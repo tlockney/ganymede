@@ -43,6 +43,12 @@ export interface KernelComm {
    * Never resolves when the kernel has none.
    */
   readonly subshellStarted?: Promise<void>;
+  /**
+   * Whether this comm's messages go on a subshell: `"disabled"`,
+   * `"perComm"` or `"perCommTarget"`. Setting it from `"disabled"` starts
+   * the subshell. JupyterLab 4.7 makes `"disabled"` the default.
+   */
+  commsOverSubshells?: string;
   onMsg: CommCallback | undefined;
   onClose: CommCallback | undefined;
   open(data?: JsonObject): unknown;
@@ -181,6 +187,12 @@ export function answerDevice(kernel: KernelConnectionLike, options: AnswerOption
       const hello = reply.result;
       const capabilities = Array.isArray(hello.capabilities) ? hello.capabilities : [];
       const calls = kernel.createComm(CALLS_TARGET);
+      // JupyterLab 4.7 sends comms on the main shell unless the person
+      // turns subshells on, and this comm can't wait there behind the cell
+      // that announced: give this comm a subshell of its own target.
+      if (kernel.supportsSubshells && calls.commsOverSubshells === "disabled") {
+        calls.commsOverSubshells = "perCommTarget";
+      }
       // The kernel announces only when it has no link, so an old one is
       // gone on its side (it restarted, or dropped the link): what it had
       // in flight is moot.

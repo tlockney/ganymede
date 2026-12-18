@@ -16,8 +16,12 @@ const REMOTE = pathToFileURL(
 ).href;
 
 const DIALOG = '.jp-GanymedeDevice-dialog';
-/** The notebook on show: other tabs' panels stay in the page, hidden. */
-const PANEL = '.jp-NotebookPanel:not(.lm-mod-hidden)';
+/**
+ * The notebook on show: other tabs' panels stay in the page, hidden with
+ * `lm-mod-hidden` up to JupyterLab 4.6 and with `content-visibility: hidden`
+ * from 4.7, whose dock panel hides that way by default.
+ */
+const PANEL = '.jp-NotebookPanel:not(.lm-mod-hidden):not([style*="content-visibility: hidden"])';
 
 /** Records each clipboard write, and whether the page had user activation then. */
 function recordCopies() {
