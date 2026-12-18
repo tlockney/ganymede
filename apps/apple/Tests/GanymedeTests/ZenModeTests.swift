@@ -112,6 +112,34 @@ final class ZenModeTests: XCTestCase {
         XCTAssertEqual(ZenMenu.toolbarTitle(shown: false), "Show Toolbar")
     }
 
+    /// iOS View menu items (#1458): the iPad never disables them; the
+    /// iPhone does only while no scene offers toggles.
+    func testMenuItemsAreUnavailableOnlyOnAPhoneWithoutToggles() {
+        XCTAssertFalse(ZenMenu.unavailable(isPad: true, hasToggles: false))
+        XCTAssertFalse(ZenMenu.unavailable(isPad: true, hasToggles: true))
+        XCTAssertFalse(ZenMenu.unavailable(isPad: false, hasToggles: true))
+        XCTAssertTrue(ZenMenu.unavailable(isPad: false, hasToggles: false))
+    }
+
+    /// The helper above only matters if the menus use it: both iOS items
+    /// are disabled through it, and it is fed the idiom and both sources of
+    /// toggles (#1458).
+    func testIOSMenuItemsAreDisabledThroughTheHelper() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Sources/Ganymede/ZenCommands.swift"),
+            encoding: .utf8
+        )
+        XCTAssertEqual(
+            source.components(separatedBy: ".disabled(ZenMenu.unavailable(toggles))").count - 1, 2,
+            "Enter Zen Mode and Show/Hide Toolbar both disable through ZenMenu.unavailable")
+        XCTAssertTrue(source.contains("isPad: UIDevice.current.userInterfaceIdiom == .pad"))
+        XCTAssertTrue(source.contains("hasToggles: toggles != nil || KeyScene.zenToggles != nil"))
+    }
+
     // MARK: Plans
 
     func testEnteringStoresTheLayoutAndHidesEverything() throws {

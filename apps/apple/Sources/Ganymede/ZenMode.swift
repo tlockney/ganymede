@@ -140,4 +140,15 @@ enum ZenMenu {
     static func toolbarTitle(shown: Bool) -> String {
         shown ? hideToolbarTitle : showToolbarTitle
     }
+
+    /// Whether the View menu's Zen mode and toolbar items are disabled on
+    /// iOS: on the iPhone, which has neither, while no scene offers them
+    /// (`hasToggles`: the focused value or the key scene's), so the items
+    /// don't take ⌃⌘Z and ⌥⌘T from a hardware keyboard to do nothing. Never
+    /// on the iPad, where a menu built before the scene's toggles arrived
+    /// would keep the items disabled (#1219). Pure, so it is unit-tested
+    /// (#1458); `ZenCommands.swift` passes the idiom and the toggles.
+    static func unavailable(isPad: Bool, hasToggles: Bool) -> Bool {
+        !isPad && !hasToggles
+    }
 }

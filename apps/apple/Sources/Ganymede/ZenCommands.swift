@@ -125,14 +125,13 @@ struct ToolbarToggleCommand: View {
 
 #if os(iOS)
 extension ZenMenu {
-    /// Whether the View menu's Zen mode and toolbar items are disabled on
-    /// iOS: on the iPhone, which has neither, while no scene offers them,
-    /// so the items don't take ⌃⌘Z and ⌥⌘T from a hardware keyboard to do
-    /// nothing. Never on the iPad, where a menu built before the scene's
-    /// toggles arrived would keep the items disabled (#1219).
+    /// `unavailable(isPad:hasToggles:)` for this device, with the focused
+    /// value or else the key scene's toggles.
     @MainActor
     static func unavailable(_ toggles: ZenToggles?) -> Bool {
-        UIDevice.current.userInterfaceIdiom != .pad && toggles == nil && KeyScene.zenToggles == nil
+        unavailable(
+            isPad: UIDevice.current.userInterfaceIdiom == .pad,
+            hasToggles: toggles != nil || KeyScene.zenToggles != nil)
     }
 }
 #endif
