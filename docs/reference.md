@@ -164,6 +164,8 @@ the [flags for every command](#flags-for-every-command) and the
 | `--params-file <FILE>` | Parameters from a file holding a JSON object; `-p` wins. |
 | `--results` | Print each notebook's named results on stdout, as one JSON line: `{"path", "status", "results"}`. |
 | `--expect <FILE>` | Check the named results against the expected values in FILE (a JSON object with `results` and an optional `tolerance`; the file format is under Expected results). Implies `--results`: the line gains `checks`. Exits 1 when a check fails. Takes one notebook. |
+| `--expect-from <SOURCE>` | Take the expected values from SOURCE instead of an `--expect` file. A `.ipynb` is run first (same parameters, grants, kernel and timeout, and never saved) and its named results are the expected values; if that run fails, the target does not run and the exit status is 1. Any other SOURCE is a saved `--results` line (one line, `status` ok, with `results`). Every result the reference has is checked; the target's other results are ignored. Same rules as `--expect`: implies `--results`, takes one notebook, exits 1 when a check fails. |
+| `--tolerance <rel=X,abs=Y>` | The tolerance for every result checked by `--expect-from`: `rel=X`, `abs=Y` or `rel=X,abs=Y` (finite, not negative). Without it the defaults of `--expect` apply (`rel` 1e-9, `abs` 0). |
 | `--grant <KEY=PATH>` | A host API grant for the notebooks' kernels (docs/host-api.md): `read=PATH` a path they may read, `run=PATH` a notebook they may run. Repeatable. A key given replaces the config file's `[host]` default; PATH is relative to the current directory, `""` is all of it. |
 
 ### `kernel`
@@ -941,6 +943,43 @@ answer is `200` either way, with `checks` beside `results`; read
 `checks.passed`. A bad `expect` is `400` before a kernel starts, with the
 message prefixed `expect: `.
 
+#### Expected results from another run
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`ganymede execute --expect-from SOURCE` takes the expected values from a
+reference instead of an expect file, to compare one notebook with
+another, such as an ipykernel notebook with its cdp-kernel version.
+`--expect` and `--expect-from` exclude each other; `--expect-from`
+implies `--results`, takes one notebook, and exits 1 when a check fails,
+as `--expect` does.
+
+- A `SOURCE` ending in `.ipynb` is run first, with the target's
+  parameters (`-p`, `--params-file`), `--kernel`, `--timeout`, `--grant`
+  and cell options. It is never saved, whatever `--output` or `--inplace`
+  say for the target. Its named results are the expected values.
+- Any other `SOURCE` is a saved `--results` line: one JSON object on one
+  line (blank lines are ignored), with `status` `"ok"` (or no `status`)
+  and a non-empty `results` object.
+- Every result the reference has is checked, and a result the target has
+  beyond them is ignored and listed under `unlisted`, as with `--expect`.
+- `--tolerance rel=X,abs=Y` sets the tolerance for every result: either
+  key or both, each a finite number that is not negative, each given at
+  most once. It is valid only with `--expect-from`. Without it the
+  defaults of an expect file apply (`rel` 1e-9, `abs` 0). Per-result
+  tolerances need an `--expect` file.
+
+If the reference run fails (a cell errors, the kernel dies or times out,
+or no named results are published), the target does not run: the command
+names the reference on stderr, prints a results line with `"status":
+"error"` for the target, and exits 1, as any failed run does. A saved
+line that is several lines, isn't JSON, has no `results` object or an
+empty one, or has a `status` other than `"ok"`, is a usage error (exit 2)
+that names the file, as is `--tolerance` without `--expect-from` or a
+malformed `--tolerance`.
+
 #### Run copies
 
 `"save": "copy"` keeps the executed notebook. The copy goes under
@@ -989,6 +1028,6 @@ start with `[kernel <first 8 of its id>]`.
 | Status | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | A cell failed, a kernel timed out or died, or a file or download failed (as `jupyter execute`); also a check from `execute --expect` that failed, though the run itself succeeded |
+| 1 | A cell failed, a kernel timed out or died, or a file or download failed (as `jupyter execute`); also a check from `execute --expect` (or `--expect-from`) that failed, though the run itself succeeded |
 | 2 | Usage error: an unknown flag, a missing argument, no code to run |
 | 128+N | Stopped by signal N: 130 for Ctrl-C, 143 for SIGTERM, 129 for SIGHUP |

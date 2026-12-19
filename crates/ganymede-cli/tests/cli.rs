@@ -651,6 +651,297 @@ fn execute_expect_mistakes_are_usage_errors_before_running() {
     assert!(stderr(&out).contains("both write to stdout"));
 }
 
+/// A notebook on the fake kernel whose cells run each of `sources`.
+fn cells_notebook(dir: &std::path::Path, name: &str, sources: &[&str]) -> std::path::PathBuf {
+    let cells: Vec<_> = sources
+        .iter()
+        .enumerate()
+        .map(|(i, source)| {
+            serde_json::json!({ "cell_type": "code", "id": format!("c{i}"), "metadata": {},
+                "source": source, "outputs": [], "execution_count": null })
+        })
+        .collect();
+    let nb = dir.join(name);
+    std::fs::write(
+        &nb,
+        serde_json::json!({
+            "nbformat": 4, "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"name": "fake", "display_name": "Fake", "language": "fake"}},
+            "cells": cells,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    nb
+}
+
+fn json_line(out: &std::process::Output) -> serde_json::Value {
+    serde_json::from_str(stdout(out).trim())
+        .unwrap_or_else(|e| panic!("no results line ({e}): {}", stdout(out)))
+}
+
+#[test]
+fn execute_expect_from_a_notebook_runs_it_and_compares_without_saving_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = cells_notebook(dir.path(), "ref.ipynb", &["result m 1.9", "result z 0.5"]);
+    let before = std::fs::read(&reference).unwrap();
+    let same = cells_notebook(
+        dir.path(),
+        "same.ipynb",
+        &["result m 1.9", "result z 0.5", "result extra 7"],
+    );
+    let near = cells_notebook(
+        dir.path(),
+        "near.ipynb",
+        &["result m 1.9000001", "result z 0.5"],
+    );
+    let off = cells_notebook(dir.path(), "off.ipynb", &["result m 2.5", "result z 0.5"]);
+    let lacking = cells_notebook(dir.path(), "lacking.ipynb", &["result m 1.9"]);
+    let run = |nb: &std::path::Path, extra: &[&str]| {
+        ganymede(&["execute", "-k", "fake", "--expect-from"])
+            .arg(&reference)
+            .args(extra)
+            .arg(nb)
+            .output()
+            .unwrap()
+    };
+
+    // Pass: implies --results, the line gains checks, results the target
+    // has beyond the reference are ignored. --inplace saves the target
+    // only.
+    let out = run(&same, &["--inplace"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let line = json_line(&out);
+    assert_eq!(line["checks"]["passed"], true, "{line}");
+    assert_eq!(line["checks"]["results"]["m"]["expected"], 1.9);
+    assert_eq!(line["checks"]["unlisted"], serde_json::json!(["extra"]));
+    assert!(std::fs::read_to_string(&same)
+        .unwrap()
+        .contains("execution_count\": 1"));
+    assert_eq!(std::fs::read(&reference).unwrap(), before);
+
+    // Fail: exit 1, the run itself is still ok.
+    let out = run(&off, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let line = json_line(&out);
+    assert_eq!(line["status"], "ok");
+    assert_eq!(line["checks"]["results"]["m"]["reason"], "differs");
+    assert_eq!(line["checks"]["results"]["z"]["pass"], true);
+
+    // A result the reference has and the target lacks fails.
+    let out = run(&lacking, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        json_line(&out)["checks"]["results"]["z"]["reason"],
+        "missing"
+    );
+
+    // A near value fails exactly and passes within the tolerance.
+    let out = run(&near, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    for tol in ["rel=1e-6", "abs=1e-3", "abs=1e-9,rel=1e-6"] {
+        let out = run(&near, &["--tolerance", tol]);
+        assert_eq!(out.status.code(), Some(0), "{tol}: {}", stderr(&out));
+    }
+    let out = run(&near, &["--tolerance", "rel=1e-12"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(std::fs::read(&reference).unwrap(), before);
+}
+
+#[test]
+fn execute_expect_from_a_failing_reference_does_not_run_the_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = cells_notebook(dir.path(), "target.ipynb", &["result m 1.9"]);
+    let target_before = std::fs::read(&target).unwrap();
+    let cases = [
+        (
+            "errors",
+            cells_notebook(dir.path(), "err.ipynb", &["result m 1.9", "raise"]),
+        ),
+        (
+            "no results",
+            cells_notebook(dir.path(), "none.ipynb", &["one"]),
+        ),
+        ("unreadable", dir.path().join("gone.ipynb")),
+    ];
+    for (what, reference) in cases {
+        let out = ganymede(&["execute", "-k", "fake", "--inplace", "--expect-from"])
+            .arg(&reference)
+            .arg(&target)
+            .output()
+            .unwrap();
+        // The existing status of a failed run.
+        assert_eq!(out.status.code(), Some(1), "{what}: {}", stderr(&out));
+        let err = stderr(&out);
+        assert!(
+            err.contains("reference") && err.contains(&reference.display().to_string()),
+            "{what}: {err}"
+        );
+        assert!(
+            !err.contains(&format!("executing {}", target.display())),
+            "{what} ran the target: {err}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), target_before, "{what}");
+        let line = json_line(&out);
+        assert_eq!(line["status"], "error", "{what}: {line}");
+        assert!(line.get("checks").is_none(), "{what}: {line}");
+    }
+}
+
+#[test]
+fn execute_expect_from_a_saved_results_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = cells_notebook(dir.path(), "ref.ipynb", &["result m 1.9", "result z 0.5"]);
+    let saved = dir.path().join("saved.jsonl");
+    let out = run_ok(ganymede(&["execute", "-k", "fake", "--results"]).arg(&reference));
+    std::fs::write(&saved, stdout(&out)).unwrap();
+    let same = cells_notebook(dir.path(), "same.ipynb", &["result m 1.9", "result z 0.5"]);
+    let near = cells_notebook(
+        dir.path(),
+        "near.ipynb",
+        &["result m 1.9000001", "result z 0.5"],
+    );
+    let run = |nb: &std::path::Path, extra: &[&str]| {
+        ganymede(&["execute", "-k", "fake", "--expect-from"])
+            .arg(&saved)
+            .args(extra)
+            .arg(nb)
+            .output()
+            .unwrap()
+    };
+    let out = run(&same, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json_line(&out)["checks"]["passed"], true);
+    let out = run(&near, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let out = run(&near, &["--tolerance", "rel=1e-6"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+#[test]
+fn execute_expect_from_mistakes_are_usage_errors_before_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb = cells_notebook(dir.path(), "nb.ipynb", &["result m 1.9"]);
+    let second = cells_notebook(dir.path(), "second.ipynb", &["result m 1.9"]);
+    let write = |name: &str, text: &str| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    };
+    let line = r#"{"path":"a","status":"ok","results":{"m":1.9}}"#;
+    let good = write("good.jsonl", &format!("{line}\n\n"));
+    let several = write("several.jsonl", &format!("{line}\n{line}\n"));
+    let no_results = write("noresults.jsonl", r#"{"status":"ok"}"#);
+    let not_object = write("notobject.jsonl", r#"{"status":"ok","results":[1]}"#);
+    let failed = write("failed.jsonl", r#"{"status":"error","results":{"m":1.9}}"#);
+    let not_json = write("notjson.jsonl", "m=1.9");
+    let missing = dir.path().join("missing.jsonl");
+    let exp = write("exp.json", r#"{"results": {"m": 1.9}}"#);
+    let os = |p: &std::path::Path| p.as_os_str().to_owned();
+    let cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (vec!["--expect-from".into(), os(&several)], "several lines"),
+        (
+            vec!["--expect-from".into(), os(&no_results)],
+            "must be an object",
+        ),
+        (
+            vec!["--expect-from".into(), os(&not_object)],
+            "must be an object",
+        ),
+        (vec!["--expect-from".into(), os(&failed)], "not \"ok\""),
+        (vec!["--expect-from".into(), os(&not_json)], "not JSON"),
+        (vec!["--expect-from".into(), os(&missing)], "--expect-from"),
+        (
+            vec!["--expect-from".into(), os(&good), os(&second)],
+            "--expect-from takes one notebook",
+        ),
+        (
+            vec![
+                "--expect-from".into(),
+                os(&good),
+                "--expect".into(),
+                os(&exp),
+            ],
+            "cannot be used with",
+        ),
+        (
+            vec!["--tolerance".into(), "rel=1e-6".into()],
+            "--expect-from",
+        ),
+        (
+            vec![
+                "--expect-from".into(),
+                os(&good),
+                "--tolerance".into(),
+                "rel=-1".into(),
+            ],
+            "not negative",
+        ),
+        (
+            vec![
+                "--expect-from".into(),
+                os(&good),
+                "--tolerance".into(),
+                "abs=NaN".into(),
+            ],
+            "finite",
+        ),
+        (
+            vec![
+                "--expect-from".into(),
+                os(&good),
+                "--tolerance".into(),
+                "rel=".into(),
+            ],
+            "expected rel=X",
+        ),
+        (
+            vec![
+                "--expect-from".into(),
+                os(&good),
+                "--tolerance".into(),
+                "x=1".into(),
+            ],
+            "unknown key",
+        ),
+        (
+            vec![
+                "--expect-from".into(),
+                os(&good),
+                "--tolerance".into(),
+                "rel=1,rel=2".into(),
+            ],
+            "given twice",
+        ),
+        (
+            vec!["--expect-from".into(), os(&good), "-o".into(), "-".into()],
+            "both write to stdout",
+        ),
+    ];
+    for (args, says) in cases {
+        let out = ganymede(&["execute", "-k", "fake"])
+            .args(&args)
+            .arg(&nb)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains(says), "{args:?}: {}", stderr(&out));
+        assert!(
+            !stderr(&out).contains("executing"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+        assert_eq!(stdout(&out), "");
+    }
+    // The file's name is in the message.
+    let out = ganymede(&["execute", "-k", "fake", "--expect-from"])
+        .arg(&several)
+        .arg(&nb)
+        .output()
+        .unwrap();
+    assert!(stderr(&out).contains("several.jsonl"), "{}", stderr(&out));
+}
+
 #[test]
 fn run_with_empty_stdin_is_a_usage_error() {
     for input in ["", "  \n"] {

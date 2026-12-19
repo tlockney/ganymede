@@ -87,6 +87,27 @@ exit fails the job. It takes one notebook per command. The
 [file format](reference.md#expected-results) has the tolerance, the
 per-result overrides and the comparison rules.
 
+### Check against another run
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+When the reference is another notebook, `--expect-from` runs it with the
+same parameters and compares its named results, so there is no expected
+file to keep in step. It takes a notebook, or a `--results` line you saved
+earlier:
+
+```sh
+ganymede execute ts/05.ipynb -p seed=7 --expect-from python/05.ipynb --tolerance rel=1e-6
+ganymede execute ts/05.ipynb --expect-from saved/05.jsonl
+```
+
+The reference notebook is never saved. If it fails, the target does not run
+and the command exits `1`. `--tolerance` applies to every result; for
+per-result tolerances, write an `--expect` file. The
+[rules](reference.md#expected-results-from-another-run) have the details.
+
 ## Over HTTP
 
 A running server takes the same run as a request, with its token:
