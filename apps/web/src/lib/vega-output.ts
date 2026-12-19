@@ -57,7 +57,7 @@ export const THEME_CONFIG = {
 };
 
 /** The spec from a mime bundle's value: an object, or the JSON text of one. */
-function parseSpec(value: unknown): Record<string, unknown> {
+export function parseSpec(value: unknown): Record<string, unknown> {
   const spec = typeof value === 'string' ? JSON.parse(value) : value;
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new Error('The chart spec is not a JSON object.');

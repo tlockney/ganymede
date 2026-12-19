@@ -37,7 +37,9 @@ const rendermime = {
     return w;
   },
   preferredMimeType: (data: Record<string, unknown>) =>
-    Object.keys(data).includes('text/plain') ? 'text/plain' : undefined,
+    Object.keys(data).includes('text/plain')
+      ? 'text/plain'
+      : Object.keys(data).find(mime => /vega|dataresource/.test(mime)),
 } as never;
 
 const agent = (mode: string, extra: Record<string, unknown> = {}) => ({
@@ -1378,6 +1380,71 @@ describe('opening, input and position keeping (#816, review)', () => {
     expect(await screen.findByRole('dialog', { name: 'Table, 18 rows' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('Expand chart in the journal (#1399)', () => {
+  it('offers one Expand chart bar on a chart output and opens it', async () => {
+    const nb = new YNotebook();
+    nb.addCell({
+      cell_type: 'code',
+      id: 'chart-code',
+      source: 'chart',
+      execution_count: 2,
+      metadata: agent('executed'),
+      outputs: [
+        {
+          output_type: 'display_data',
+          data: {
+            'application/vnd.vegalite.v5+json': {
+              title: 'Moons',
+              mark: 'bar',
+              data: { values: [{ a: 1 }] },
+            },
+          },
+          metadata: {},
+        },
+        { output_type: 'display_data', data: { 'text/plain': 'x' }, metadata: {} },
+      ],
+    });
+    show(nb);
+    expect(screen.queryByRole('button', { name: 'Expand table' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Expand chart' }));
+    expect(await screen.findByRole('dialog', { name: 'Chart · Moons' })).toHaveAttribute(
+      'data-kind',
+      'chart',
+    );
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('Expand chart follows the renderer (#1399)', () => {
+  it('offers no Expand chart for a short table bundled with a chart spec', () => {
+    const nb = new YNotebook();
+    nb.addCell({
+      cell_type: 'code',
+      id: 'both-code',
+      source: 'both',
+      execution_count: 2,
+      metadata: agent('executed'),
+      outputs: [
+        {
+          output_type: 'display_data',
+          data: {
+            'application/vnd.dataresource+json': {
+              schema: { fields: [{ name: 'a', type: 'number' }] },
+              data: [{ a: 1 }],
+            },
+            'application/vnd.vegalite.v5+json': { mark: 'bar', data: { values: [{ a: 1 }] } },
+          },
+          metadata: {},
+        },
+      ],
+    });
+    show(nb);
+    expect(screen.queryByRole('button', { name: 'Expand chart' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Expand table' })).toBeNull();
   });
 });
 

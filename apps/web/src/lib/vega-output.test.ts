@@ -96,6 +96,11 @@ describe('Vega-Lite and Vega output', () => {
     expect(svg).not.toContain('fill="white"');
   });
 
+  it('draws an SVG with a viewBox, so CSS can scale it (#1399)', async () => {
+    const { vegaToSVG } = await import('./vega-output');
+    expect(await vegaToSVG(V5, altair, true)).toMatch(/^<svg[^>]* viewBox="0 0 [\d.]+ [\d.]+"/);
+  });
+
   it('says why a spec cannot be drawn', async () => {
     const node = await render(V5, { mark: 'nope' });
     expect(node.querySelector('.jp-RenderedVega-error')!.textContent).toContain('Cannot draw');

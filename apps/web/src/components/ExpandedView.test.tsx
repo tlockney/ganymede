@@ -339,4 +339,51 @@ describe('ExpandedView (#822)', () => {
     expect(container.querySelector('img')?.getAttribute('onerror')).toBeNull();
     expect(TABLE_MIME).toBeTruthy();
   });
+
+  it('draws a chart target as an image of its SVG in the chart host (#1399)', async () => {
+    const rendermime = createRendermime('test.ipynb', {
+      driveName: () => '',
+      getDownloadUrl: async (p: string) => p,
+    } as unknown as Contents.IManager);
+    const { container, rerender } = render(
+      <ExpandedView
+        target={{
+          kind: 'chart',
+          title: 'Chart · Moons',
+          mimeType: 'application/vnd.vegalite.v5+json',
+          data: {
+            'application/vnd.vegalite.v5+json': {
+              mark: 'bar',
+              data: { values: [{ a: 'x', b: 1 }] },
+              encoding: {
+                x: { field: 'a', type: 'nominal' },
+                y: { field: 'b', type: 'quantitative' },
+              },
+            },
+          },
+          trusted: true,
+          rendermime,
+        }}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByRole('dialog', { name: 'Chart · Moons' })).toHaveAttribute(
+      'data-kind',
+      'chart',
+    );
+    expect(screen.queryByRole('button', { name: 'Wrap Code' })).toBeNull();
+    const host = container.querySelector('.expanded-chart-host')!;
+    await vi.waitFor(() => {
+      expect(host.querySelector('img')).not.toBeNull();
+    });
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+    // Changing the target disposes the old renderer.
+    rerender(
+      <ExpandedView
+        target={{ kind: 'source', title: 'In [1]', source: 'x', readOnly: true }}
+        onClose={() => {}}
+      />,
+    );
+    expect(container.querySelector('.expanded-chart-host')).toBeNull();
+  });
 });

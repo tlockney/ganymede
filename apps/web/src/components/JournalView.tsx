@@ -72,7 +72,12 @@ import type { NotebookRoom } from '../lib/room';
 import { READONLY_BANNER } from '../lib/room-readonly';
 import { useServerStopped } from '../lib/room-stopped';
 import { useNarrow } from '../lib/useNarrow';
-import { type ExpandedTarget, tableTargetFromOutput } from '../lib/expanded-view';
+import {
+  drawnChartMime,
+  chartTargetFromOutput,
+  type ExpandedTarget,
+  tableTargetFromOutput,
+} from '../lib/expanded-view';
 import { ExpandedView } from './ExpandedView';
 
 type Props = {
@@ -479,6 +484,23 @@ function JournalOutputRow({
           </button>
         </div>
       )}
+      {!tableInfo.show &&
+        drawnChartMime((output as nbformat.IDisplayData).data, rendermime, trusted) !==
+          undefined && (
+          <div className="gn-output-bar" data-kind="chart">
+            <span className="gn-output-label">Chart</span>
+            <button
+              type="button"
+              className="gn-output-toggle"
+              onClick={() => {
+                const target = chartTargetFromOutput({ output, trusted, rendermime });
+                if (target) onExpand(target);
+              }}
+            >
+              Expand chart
+            </button>
+          </div>
+        )}
       <Output
         output={output as Record<string, unknown>}
         rendermime={rendermime}

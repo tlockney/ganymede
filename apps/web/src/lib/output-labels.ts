@@ -29,6 +29,7 @@ import type { Notebook } from '@jupyterlab/notebook';
 import type { PartialJSONValue } from '@lumino/coreutils';
 import type { IDisposable } from '@lumino/disposable';
 import { guardCellControl } from './cell-control-guard';
+import { drawnChartMime } from './expanded-view';
 import type { RunStatus } from './run-status';
 import { type RenderedTable, TABLE_MIME, type TableResource, tableWidgetFor } from './table-output';
 
@@ -54,7 +55,9 @@ export const WIDE_SLACK = 8;
 const BAR = 'gn-output-bar';
 const META = 'gn-output-meta';
 
-export type ExpandedTableTarget = {
+/** What a click on an output bar's expand button asks to open (#822, #1399). */
+export type ExpandOutputRequest = {
+  kind: 'table' | 'chart';
   cell: CodeCell;
   outputIndex: number;
   output: nbformat.IOutput;
@@ -68,8 +71,11 @@ type Options = {
    * cell has run here says if its outputs are only what the file held.
    */
   runs: RunStatus;
-  /** Opens a full-window view of a table output when "Expand table" is clicked (#822). */
-  onExpandTable?: (target: ExpandedTableTarget) => void;
+  /**
+   * Opens a full-window view of a table or chart output when "Expand table"
+   * or "Expand chart" is clicked (#822, #1399).
+   */
+  onExpandOutput?: (request: ExpandOutputRequest) => void;
 };
 
 export type OutputLabels = IDisposable & {
@@ -265,7 +271,7 @@ export function outputTableExpandInfo(
 
 export function attachOutputLabels(
   notebook: Notebook,
-  { runs, onExpandTable }: Options,
+  { runs, onExpandOutput }: Options,
 ): OutputLabels {
   let disposed = false;
   let scheduled = false;
@@ -393,15 +399,25 @@ export function attachOutputLabels(
         json,
         json.output_type === 'stream' ? countedLines(item, json) : undefined,
       );
-      const tableInfo = !info && onExpandTable ? outputTableExpandInfo(json, out) : undefined;
+      const tableInfo = !info && onExpandOutput ? outputTableExpandInfo(json, out) : undefined;
       const open = opened.get(cell.model)?.has(i) ?? false;
       const long = (info?.lines ?? 0) > LOG_LINES;
       const expandTable = Boolean(tableInfo?.show);
-      const showBar = Boolean((info && (info.label || long)) || expandTable);
-      const barKind = info ? info.kind : 'table';
-      const barLabel = info?.label ?? (expandTable ? tableInfo!.label : '');
+      // A chart gets its bar only when nothing else gives the output one.
+      const expandChart =
+        !info &&
+        !expandTable &&
+        Boolean(onExpandOutput) &&
+        drawnChartMime(
+          (json as nbformat.IDisplayData).data,
+          notebook.rendermime,
+          Boolean(cell.model.trusted),
+        ) !== undefined;
+      const showBar = Boolean((info && (info.label || long)) || expandTable || expandChart);
+      const barKind = info ? info.kind : expandChart ? 'chart' : 'table';
+      const barLabel = info?.label ?? (expandTable ? tableInfo!.label : expandChart ? 'Chart' : '');
       const key = showBar
-        ? [barKind, barLabel, info?.summary ?? '', long, open, expandTable].join('|')
+        ? [barKind, barLabel, info?.summary ?? '', long, open, expandTable, expandChart].join('|')
         : '';
       let bar = out.querySelector<HTMLElement>(`:scope > .${BAR}`);
       if (!showBar) {
@@ -444,6 +460,13 @@ export function attachOutputLabels(
           toggle.className = 'gn-output-toggle';
           toggle.dataset.gnOutput = 'table';
           toggle.textContent = 'Expand table';
+          bar.append(toggle);
+        } else if (expandChart) {
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'gn-output-toggle';
+          toggle.dataset.gnOutput = 'chart';
+          toggle.textContent = 'Expand chart';
           bar.append(toggle);
         }
         out.prepend(bar);
@@ -552,11 +575,25 @@ export function attachOutputLabels(
       const out = target.closest<HTMLElement>('.jp-OutputArea-output');
       const tableNode = out?.matches('.gm-table') ? out : out?.querySelector('.gm-table');
       const widget = tableWidgetFor(tableNode);
-      onExpandTable?.({
+      onExpandOutput?.({
+        kind: 'table',
         cell,
         outputIndex: index,
         output: item.toJSON(),
         widget,
+        opener: target,
+      });
+      return;
+    }
+    if (target.dataset.gnOutput === 'chart') {
+      if (!(cell instanceof CodeCell)) return;
+      const item = cell.model.outputs.get(index);
+      if (!item) return;
+      onExpandOutput?.({
+        kind: 'chart',
+        cell,
+        outputIndex: index,
+        output: item.toJSON(),
         opener: target,
       });
       return;

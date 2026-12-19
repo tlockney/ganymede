@@ -31,6 +31,7 @@ export function ExpandedView({ target, onClose }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const editorHostRef = useRef<HTMLDivElement>(null);
   const tableHostRef = useRef<HTMLDivElement>(null);
+  const chartHostRef = useRef<HTMLDivElement>(null);
 
   const [wrapped, setWrapped] = useState(wrapCodeEnabled);
   const [lineCount, setLineCount] = useState(() =>
@@ -151,6 +152,21 @@ export function ExpandedView({ target, onClose }: Props) {
     };
   }, [target]);
 
+  // The chart's renderer is a Lumino widget: detach it before React removes the host.
+  useLayoutEffect(() => {
+    if (target.kind !== 'chart') return;
+    const host = chartHostRef.current;
+    if (!host) return;
+    host.textContent = '';
+    const renderer = target.rendermime.createRenderer(target.mimeType);
+    void renderer.renderModel(new MimeModel({ data: target.data, trusted: target.trusted }));
+    Widget.attach(renderer, host);
+    return () => {
+      renderer.dispose();
+      host.textContent = '';
+    };
+  }, [target]);
+
   useModalFocus(rootRef, () => {
     if (target.kind === 'source') {
       return editorHostRef.current?.querySelector<HTMLElement>('.cm-content') ?? closeRef.current;
@@ -212,6 +228,8 @@ export function ExpandedView({ target, onClose }: Props) {
       <div className="expanded-body">
         {target.kind === 'source' ? (
           <div ref={editorHostRef} className="expanded-editor" />
+        ) : target.kind === 'chart' ? (
+          <div ref={chartHostRef} className="expanded-chart-host" />
         ) : (
           <div
             ref={tableHostRef}

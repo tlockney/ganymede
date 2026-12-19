@@ -26,10 +26,7 @@ import { attachCellControls, selectOnly } from '../lib/cell-controls';
 import { attachCellGutter, type CellGutter } from '../lib/cell-gutter';
 import { attachCellProposals, type CellProposals } from '../lib/cell-proposals';
 import { attachCodeCollapse } from '../lib/code-collapse';
-import {
-  type ExpandedTableTarget as OutputExpandTarget,
-  attachOutputLabels,
-} from '../lib/output-labels';
+import { type ExpandOutputRequest, attachOutputLabels } from '../lib/output-labels';
 import { attachSourceExpand } from '../lib/source-expand';
 import { createAgentLanguageService } from '../lib/agent-language';
 import { E2E_HOOKS, exposeForE2E } from '../lib/e2e-hooks';
@@ -38,7 +35,11 @@ import { attachTypeErrors, type TypeErrorsHandle } from '../lib/type-errors';
 import { attachLanguageFeatures, type LanguageFeatures } from '../lib/language-editor';
 import { installTableOutput } from '../lib/table-output';
 import { CellMenu } from './CellMenu';
-import { type ExpandedTarget, tableTargetFromOutput } from '../lib/expanded-view';
+import {
+  chartTargetFromOutput,
+  type ExpandedTarget,
+  tableTargetFromOutput,
+} from '../lib/expanded-view';
 import { ExpandedView } from './ExpandedView';
 import { KeyboardBar } from './KeyboardBar';
 import { JournalView } from './JournalView';
@@ -825,12 +826,12 @@ export function NotebookPane({
         cell: Cell;
         outputIndex: number;
         opener?: HTMLElement;
-        target: ExpandedTarget & { kind: 'table' };
+        target: ExpandedTarget & { kind: 'table' | 'chart' };
       };
   /** Full-window view of a long code cell or table output (#822). */
   const [expanded, setExpanded] = useState<ExpandedEntry>();
   const openExpandedSourceRef = useRef<(cell: Cell, opener?: HTMLElement) => void>(() => {});
-  const openExpandedTableRef = useRef<(target: OutputExpandTarget) => void>(() => {});
+  const openExpandedOutputRef = useRef<(target: ExpandOutputRequest) => void>(() => {});
 
   /** Dismissed the quiet non-live editing note for this open notebook (#706). */
   const [nonLiveDismissed, setNonLiveDismissed] = useState(false);
@@ -1135,7 +1136,7 @@ export function NotebookPane({
       );
       const outputLabels = attachOutputLabels(notebook, {
         runs: runStatus,
-        onExpandTable: target => openExpandedTableRef.current(target),
+        onExpandOutput: request => openExpandedOutputRef.current(request),
       });
       // A kernel coming or going changes what the outputs are: live, or what
       // the file held.
@@ -3106,15 +3107,22 @@ export function NotebookPane({
     });
   };
 
-  openExpandedTableRef.current = ({ cell, outputIndex, output, widget, opener }) => {
+  openExpandedOutputRef.current = ({ kind, cell, outputIndex, output, widget, opener }) => {
     if (!open || cell.isDisposed) return;
-    const target = tableTargetFromOutput({
-      output,
-      widget,
-      trusted: widget?.trusted ?? Boolean(cell.model.trusted),
-      rendermime: open.notebook.rendermime,
-      kernel: widget?.kernel ?? (() => open.session.session?.kernel),
-    });
+    const target =
+      kind === 'chart'
+        ? chartTargetFromOutput({
+            output,
+            trusted: Boolean(cell.model.trusted),
+            rendermime: open.notebook.rendermime,
+          })
+        : tableTargetFromOutput({
+            output,
+            widget,
+            trusted: widget?.trusted ?? Boolean(cell.model.trusted),
+            rendermime: open.notebook.rendermime,
+            kernel: widget?.kernel ?? (() => open.session.session?.kernel),
+          });
     if (!target) return;
     setExpanded({
       cell,
@@ -3154,7 +3162,7 @@ export function NotebookPane({
     open.model.cells.changed.connect(onCells);
     expanded.cell.disposed?.connect?.(close);
     const outputs =
-      expanded.target.kind === 'table'
+      expanded.target.kind !== 'source'
         ? (expanded.cell.model as ICodeCellModel).outputs
         : undefined;
     outputs?.changed.connect(close);

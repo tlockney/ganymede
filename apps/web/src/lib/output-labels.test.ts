@@ -482,7 +482,7 @@ describe('table expansion bar (#822)', () => {
     ).toEqual({ show: true, label: 'Table' });
   });
 
-  it('adds an Expand table button when onExpandTable is passed and fires it with output details', async () => {
+  it('adds an Expand table button when onExpandOutput is passed and fires it with output details', async () => {
     const longRows = Array.from({ length: TABLE_EXPAND_ROWS + 1 }, (_, i) => [`m${i}`]);
     const bigTable = table(['moon'], longRows);
     const smallTable = table(['moon'], [['Io']]);
@@ -493,7 +493,7 @@ describe('table expansion bar (#822)', () => {
     const expanded: Array<{ outputIndex: number; widget?: unknown; opener: HTMLElement }> = [];
     labels = attachOutputLabels(notebook, {
       runs: runs!,
-      onExpandTable: target => expanded.push(target),
+      onExpandOutput: target => expanded.push(target),
     });
     await settle();
 
@@ -511,5 +511,79 @@ describe('table expansion bar (#822)', () => {
     expect(expanded[0]!.outputIndex).toBe(1);
     expect(expanded[0]!.widget).toBeDefined();
     expect(expanded[0]!.opener).toBe(button);
+  });
+});
+
+describe('chart expansion bar (#1399)', () => {
+  const chartOutput = (extra: Record<string, unknown> = {}): nbformat.IDisplayData => ({
+    output_type: 'display_data',
+    data: {
+      'application/vnd.vegalite.v5+json': { mark: 'bar', data: { values: [{ a: 1 }] } },
+      ...extra,
+    },
+    metadata: {},
+  });
+
+  const attach = async (outputs: nbformat.IOutput[]) => {
+    open([cellWith('c', outputs)]);
+    labels!.dispose();
+    const requests: Array<{ kind: string; outputIndex: number; opener: HTMLElement }> = [];
+    labels = attachOutputLabels(notebook, {
+      runs: runs!,
+      onExpandOutput: request => requests.push(request),
+    });
+    await settle();
+    return requests;
+  };
+
+  it('gives a chart one Expand chart bar, and a click opens it with its index', async () => {
+    const requests = await attach([stream('stdout', 'hi\n'), chartOutput()]);
+    const chartBars = bars().filter(b => b.dataset.kind === 'chart');
+    expect(chartBars).toHaveLength(1);
+    expect(chartBars[0]!.dataset.index).toBe('1');
+    expect(chartBars[0]!.querySelector('.gn-output-label')!.textContent).toBe('Chart');
+    const button = chartBars[0]!.querySelector<HTMLButtonElement>('[data-gn-output="chart"]')!;
+    expect(button.textContent).toBe('Expand chart');
+    button.click();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ kind: 'chart', outputIndex: 1, opener: button });
+    // Looking again doesn't add a second bar.
+    labels!.refresh();
+    await settle();
+    expect(bars().filter(b => b.dataset.kind === 'chart')).toHaveLength(1);
+  });
+
+  it('adds no chart bar without an expand handler', async () => {
+    open([cellWith('c', [chartOutput()])]);
+    await settle();
+    expect(bars()).toHaveLength(0);
+  });
+
+  it('adds no chart bar to an output that is not a chart', async () => {
+    await attach([{ output_type: 'display_data', data: { 'text/plain': 'x' }, metadata: {} }]);
+    expect(bars()).toHaveLength(0);
+  });
+
+  it('adds no chart bar when the table renderer draws the bundle', async () => {
+    const rows = [{ m: 'Io' }, { m: 'Europa' }];
+    await attach([
+      chartOutput({
+        'application/vnd.dataresource+json': { schema: { fields: [{ name: 'm' }] }, data: rows },
+      }),
+    ]);
+    expect(bars()).toHaveLength(0);
+  });
+
+  it('keeps Expand table on a long table, with no second bar for a chart bundle', async () => {
+    const rows = Array.from({ length: TABLE_EXPAND_ROWS + 1 }, (_, i) => ({ m: `m${i}` }));
+    const requests = await attach([
+      chartOutput({
+        'application/vnd.dataresource+json': { schema: { fields: [{ name: 'm' }] }, data: rows },
+      }),
+    ]);
+    expect(bars()).toHaveLength(1);
+    expect(bars()[0]!.dataset.kind).toBe('table');
+    bars()[0]!.querySelector<HTMLButtonElement>('button')!.click();
+    expect(requests.map(r => r.kind)).toEqual(['table']);
   });
 });

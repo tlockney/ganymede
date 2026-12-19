@@ -12,6 +12,7 @@ import {
   type TableResource,
   type TableViewState,
 } from './table-output';
+import { parseSpec, VEGA_LITE_MIMES, VEGA_MIMES } from './vega-output';
 
 export type ExpandedSourceTarget = {
   kind: 'source';
@@ -44,7 +45,94 @@ export type ExpandedTableTarget =
       rendermime: IRenderMimeRegistry;
     };
 
-export type ExpandedTarget = ExpandedSourceTarget | ExpandedTableTarget;
+export type ExpandedChartTarget = {
+  kind: 'chart';
+  /** `Chart`, or `Chart · <the spec's title>`. */
+  title: string;
+  /** The Vega or Vega-Lite MIME type the chart is drawn from. */
+  mimeType: string;
+  /** The output's whole bundle, so the kernel's `image/svg+xml` fallback stays. */
+  data: nbformat.IMimeBundle;
+  trusted: boolean;
+  rendermime: IRenderMimeRegistry;
+};
+
+export type ExpandedTarget = ExpandedSourceTarget | ExpandedTableTarget | ExpandedChartTarget;
+
+/** The Vega and Vega-Lite MIME types, in the order the renderer ranks them. */
+const CHART_MIMES = [...VEGA_LITE_MIMES, ...VEGA_MIMES];
+
+/** The first Vega or Vega-Lite MIME type a bundle has, or undefined. */
+export function chartMimeOf(data: nbformat.IMimeBundle | undefined): string | undefined {
+  return data ? CHART_MIMES.find(mime => data[mime] !== undefined) : undefined;
+}
+
+/**
+ * The Vega or Vega-Lite MIME type the renderer draws a bundle from, or
+ * undefined when it draws something else. The table and Vega renderers share
+ * a rank and the table is registered first, so a bundle with both a
+ * dataresource table and a spec draws the table: no chart to expand.
+ */
+export function drawnChartMime(
+  data: nbformat.IMimeBundle | undefined,
+  rendermime: IRenderMimeRegistry,
+  trusted: boolean,
+): string | undefined {
+  if (!data || chartMimeOf(data) === undefined) return undefined;
+  const preferred = rendermime.preferredMimeType(data as never, trusted ? 'any' : 'ensure');
+  return preferred && CHART_MIMES.includes(preferred) ? preferred : undefined;
+}
+
+/**
+ * A spec's title: `title` as a string, a list of lines (joined with a space),
+ * or `title.text` as either; trimmed, empty ignored.
+ */
+function specTitle(value: unknown): string | undefined {
+  let spec: Record<string, unknown>;
+  try {
+    spec = parseSpec(value);
+  } catch {
+    return undefined; // the renderer says why the spec can't be drawn
+  }
+  const title = spec.title;
+  const text =
+    title && typeof title === 'object' && !Array.isArray(title)
+      ? (title as { text?: unknown }).text
+      : title;
+  const joined = Array.isArray(text)
+    ? text.every(line => typeof line === 'string')
+      ? text
+          .map(line => line.trim())
+          .filter(Boolean)
+          .join(' ')
+      : undefined
+    : text;
+  return typeof joined === 'string' && joined.trim() ? joined.trim() : undefined;
+}
+
+/** Builds an `ExpandedChartTarget` from a notebook output with a Vega or Vega-Lite spec. */
+export function chartTargetFromOutput({
+  output,
+  trusted,
+  rendermime,
+}: {
+  output: nbformat.IOutput;
+  trusted: boolean;
+  rendermime: IRenderMimeRegistry;
+}): ExpandedChartTarget | undefined {
+  const data = (output as nbformat.IDisplayData | undefined)?.data;
+  const mimeType = drawnChartMime(data, rendermime, trusted);
+  if (!data || !mimeType) return undefined;
+  const heading = specTitle(data[mimeType]);
+  return {
+    kind: 'chart',
+    title: heading ? `Chart · ${heading}` : 'Chart',
+    mimeType,
+    data,
+    trusted,
+    rendermime,
+  };
+}
 
 /** Builds an `ExpandedTableTarget` from a `TableResource` and optional live `RenderedTable` widget. */
 export function dataTableTarget({
