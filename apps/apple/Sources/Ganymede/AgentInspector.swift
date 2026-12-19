@@ -662,7 +662,13 @@ struct AgentInspectorView: View {
     private func transcript(_ snapshot: AgentSnapshot) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                // A plain VStack, not a LazyVStack (#1515): rows grow on every
+                // streamed snapshot, and a lazy stack's size invalidation
+                // during the window's layout pass asks AppKit for yet another
+                // Update Constraints pass, which throws once the passes
+                // outnumber the window's views. The cost is laying out every
+                // row on each snapshot, which a long session pays for.
+                VStack(alignment: .leading, spacing: 10) {
                     if snapshot.messages.isEmpty {
                         Text("Ask the agent to read, edit, or run cells in this notebook.")
                             .font(.caption)
