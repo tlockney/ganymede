@@ -105,7 +105,10 @@ ganymede execute ts/05.ipynb --expect-from saved/05.jsonl
 ```
 
 The reference notebook is never saved. If it fails, the target does not run
-and the command exits `1`. `--tolerance` applies to every result; for
+and the command exits `1`; `--allow-errors` and `--allow-error-name` apply to
+the target only, so a reference cell that raises always fails it. Without
+`--tolerance`, results match to a relative 1e-9 (absolute 0), which absorbs
+float noise between kernels. `--tolerance` applies to every result; for
 per-result tolerances, write an `--expect` file. The
 [rules](reference.md#expected-results-from-another-run) have the details.
 

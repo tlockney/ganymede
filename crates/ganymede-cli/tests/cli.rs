@@ -785,6 +785,44 @@ fn execute_expect_from_a_failing_reference_does_not_run_the_target() {
         let line = json_line(&out);
         assert_eq!(line["status"], "error", "{what}: {line}");
         assert!(line.get("checks").is_none(), "{what}: {line}");
+        if what == "errors" {
+            // The failed cell's traceback is shown, as for a failing target.
+            assert!(
+                err.lines().any(|l| l == "FakeError: raised"),
+                "{what}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn execute_expect_from_the_allow_error_flags_do_not_apply_to_the_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    // The reference's failed cell never computed `m`; with the target's
+    // `--allow-errors` that must not make the check pass.
+    let reference = cells_notebook(dir.path(), "ref.ipynb", &["raise", "result z 1"]);
+    let target = cells_notebook(dir.path(), "target.ipynb", &["result m 999", "result z 1"]);
+    let target_before = std::fs::read(&target).unwrap();
+    for flags in [
+        &["--allow-errors"][..],
+        &["--allow-error-name", "ValueError"],
+    ] {
+        let out = ganymede(&["execute", "-k", "fake", "--inplace"])
+            .args(flags)
+            .arg("--expect-from")
+            .arg(&reference)
+            .arg(&target)
+            .output()
+            .unwrap();
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {err}");
+        assert!(err.contains("reference"), "{flags:?}: {err}");
+        assert!(
+            !err.contains(&format!("executing {}", target.display())),
+            "{flags:?} ran the target: {err}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), target_before, "{flags:?}");
+        assert_eq!(json_line(&out)["status"], "error", "{flags:?}");
     }
 }
 
@@ -1076,7 +1114,7 @@ fn execute_expect_from_mistakes_are_usage_errors_before_running() {
         ),
         (
             vec!["--expect-from".into(), os(&good), "-o".into(), "-".into()],
-            "both write to stdout",
+            "--expect-from and --output - both write to stdout",
         ),
     ];
     for (args, says) in cases {

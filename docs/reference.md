@@ -961,9 +961,12 @@ as `--expect` does.
   options. It runs on the kernel its own `metadata.kernelspec.name`
   names: `--kernel` applies only to the target, and a reference without a
   kernelspec fails. It is never saved, whatever `--output` or `--inplace`
-  say for the target. Its named results are the expected values. With
-  `-v` its cells and its "cells executed" line are reported too, marked
-  `reference`. A stop signal during the reference run stops the command
+  say for the target. Its named results are the expected values. The
+  `reference: N cells executed, M errored` line is always printed; `-v`
+  adds a line per reference cell. The allow-error flags
+  (`--allow-errors`, `--allow-error-name`) apply to the target only: a
+  reference cell that raises always fails the reference run, so a result
+  it never computed is not left out of what is expected. A stop signal during the reference run stops the command
   as it would a run of the target, with a results line of status `error`.
 - Any other `SOURCE` is a saved `--results` line: one JSON object on one
   line (blank lines are ignored), with `status` `"ok"` (or no `status`)
@@ -976,9 +979,10 @@ as `--expect` does.
   defaults of an expect file apply (`rel` 1e-9, `abs` 0). Per-result
   tolerances need an `--expect` file.
 
-If the reference run fails (a cell errors, the kernel dies or times out,
+If the reference run fails (a cell errors, whatever the allow-error flags
+say, the kernel dies or times out,
 or no named results are published), the target does not run: the command
-names the reference on stderr, prints a results line with `"status":
+names the reference on stderr (with the failed cell's traceback), prints a results line with `"status":
 "error"` for the target, and exits 1, as any failed run does. A saved
 line that is several lines, isn't JSON, has no `results` object or an
 empty one, or has a `status` other than `"ok"`, is a usage error (exit 2)

@@ -1452,17 +1452,7 @@ async fn execute(
             }
             Err(e) => {
                 eprintln!("  {e}");
-                if let ganymede_engine::exec::Error::CellFailed { index, .. } = &e {
-                    if let Some(Cell::Code(c)) = nb.cells.get(*index) {
-                        for o in &c.outputs {
-                            if let ganymede_engine::nbformat::Output::Error(err) = o {
-                                for line in &err.traceback {
-                                    eprintln!("{}", ganymede_engine::nbformat::strip_ansi(line));
-                                }
-                            }
-                        }
-                    }
-                }
+                print_cell_traceback(&nb, &e);
                 // The results published before the failure still count.
                 print_results(
                     print,
@@ -1476,6 +1466,24 @@ async fn execute(
         }
     }
     Ok(status)
+}
+
+/// The failed cell's traceback, ANSI-stripped, on stderr.
+fn print_cell_traceback(
+    nb: &ganymede_engine::nbformat::Notebook,
+    e: &ganymede_engine::exec::Error,
+) {
+    if let ganymede_engine::exec::Error::CellFailed { index, .. } = e {
+        if let Some(Cell::Code(c)) = nb.cells.get(*index) {
+            for o in &c.outputs {
+                if let ganymede_engine::nbformat::Output::Error(err) = o {
+                    for line in &err.traceback {
+                        eprintln!("{}", ganymede_engine::nbformat::strip_ansi(line));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// How `--expect-from NOTEBOOK`'s reference run ended.
@@ -1545,8 +1553,16 @@ async fn run_reference(
             );
         }
     };
+    // The allow-error flags are the target's: any erroring reference cell
+    // fails the reference run, so a result it never computed is not
+    // silently left out of what is expected.
+    let opts = ganymede_engine::NotebookOptions {
+        allow_errors: false,
+        allow_error_names: Vec::new(),
+        ..opts.clone()
+    };
     let result = tokio::select! {
-        r = kernel.run_notebook_with(&mut nb, opts, &mut on_event) => r,
+        r = kernel.run_notebook_with(&mut nb, &opts, &mut on_event) => r,
         sig = stop.recv() => {
             stop_kernel(&kernel, &target).await;
             return Reference::Signal(sig);
@@ -1561,7 +1577,11 @@ async fn run_reference(
             report.executed,
             report.errored.len()
         ),
-        Err(e) => return Reference::Failed(anyhow::Error::from(e)),
+        Err(e) => {
+            eprintln!("  {e}");
+            print_cell_traceback(&nb, &e);
+            return Reference::Failed(anyhow::Error::from(e));
+        }
     }
     let results =
         ganymede_engine::nbformat::named_results_of(ran.iter().flat_map(
