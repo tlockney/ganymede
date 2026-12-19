@@ -470,8 +470,8 @@ struct ExecuteArgs {
     #[arg(long, value_name = "FILE", conflicts_with = "expect_from")]
     expect: Option<PathBuf>,
     /// Take the expected values from SOURCE instead of an `--expect` file.
-    /// A `.ipynb` is run first (same parameters, grants, kernel and
-    /// timeout, and never saved) and its named results are the expected
+    /// A `.ipynb` is run first (same parameters, grants and
+    /// timeout, on its own kernelspec, not `--kernel`, and never saved) and its named results are the expected
     /// values; if that run fails, the target does not run and the exit
     /// status is 1. Any other SOURCE is a saved `--results` line (one
     /// line, `status` ok, with `results`). Every result the reference has
@@ -1322,23 +1322,21 @@ async fn execute(
     let mut status = ExitCode::SUCCESS;
     if let Some(reference) = reference_nb {
         let target = &args.notebooks[0];
-        let run = run_reference(
-            engine,
-            reference,
-            &args,
-            &opts,
-            &env,
-            params.as_ref(),
-            verbose,
-            host,
-            &mut stop,
-        )
-        .await;
+        let run = run_reference(engine, reference, &opts, &env, verbose, host, &mut stop).await;
         match run {
             Reference::Results(results) => {
                 expect = Some(expectation_from(&results, args.tolerance)?);
             }
-            Reference::Signal(sig) => return Ok(exit_on_signal(sig)),
+            Reference::Signal(sig) => {
+                print_results(
+                    print,
+                    None,
+                    target,
+                    None,
+                    Some(&anyhow::anyhow!("stopped by a signal")),
+                );
+                return Ok(exit_on_signal(sig));
+            }
             Reference::Failed(e) => {
                 // Reported as any failed run is; the target never runs.
                 let e = e.context(format!("reference {}", reference.display()));
@@ -1491,16 +1489,14 @@ enum Reference {
 }
 
 /// Runs the `--expect-from` notebook as the target would run (same
-/// parameters, kernel option, timeout and grants), without saving it: the
+/// parameters, timeout and grants; its own kernelspec, not `--kernel`), without saving it: the
 /// file is never written, whatever `--output` or `--inplace` say.
 #[allow(clippy::too_many_arguments)]
 async fn run_reference(
     engine: &Engine,
     path: &Path,
-    args: &ExecuteArgs,
     opts: &ganymede_engine::NotebookOptions,
     env: &[(String, String)],
-    params: Option<&serde_json::Map<String, serde_json::Value>>,
     verbose: bool,
     host: Option<&ganymede_server::serve::LocalHost>,
     stop: &mut StopSignals,
@@ -1511,18 +1507,12 @@ async fn run_reference(
         Ok(nb) => nb,
         Err(e) => return Reference::Failed(e),
     };
-    ganymede_engine::nbformat::record_params(&mut nb, params);
-    let name = match &args.kernel {
-        Some(k) => k.clone(),
-        None => match ganymede_engine::notebook_kernel_name(&nb) {
-            Some(n) => n,
-            None => {
-                return Reference::Failed(anyhow::anyhow!(
-                    "{} has no metadata.kernelspec.name; pass --kernel",
-                    path.display()
-                ))
-            }
-        },
+    // `--kernel` is the target's; the reference runs on its own kernel.
+    let Some(name) = ganymede_engine::notebook_kernel_name(&nb) else {
+        return Reference::Failed(anyhow::anyhow!(
+            "{} has no metadata.kernelspec.name (--kernel applies only to the notebook being run)",
+            path.display()
+        ));
     };
     let cwd = path
         .parent()
@@ -1546,6 +1536,14 @@ async fn run_reference(
         if let ganymede_engine::exec::Event::CellStarted { index, .. } = e {
             ran.insert(index);
         }
+        if let (true, ganymede_engine::exec::Event::CellFinished { index, cell, ok }) = (verbose, e)
+        {
+            eprintln!(
+                "  reference cell {index} [{}] {}",
+                cell.execution_count.unwrap_or_default(),
+                if ok { "ok" } else { "error" }
+            );
+        }
     };
     let result = tokio::select! {
         r = kernel.run_notebook_with(&mut nb, opts, &mut on_event) => r,
@@ -1557,8 +1555,13 @@ async fn run_reference(
     if let Err(e) = close(&kernel, &target).await {
         return Reference::Failed(e);
     }
-    if let Err(e) = result {
-        return Reference::Failed(anyhow::Error::from(e));
+    match result {
+        Ok(report) => eprintln!(
+            "  reference: {} cells executed, {} errored",
+            report.executed,
+            report.errored.len()
+        ),
+        Err(e) => return Reference::Failed(anyhow::Error::from(e)),
     }
     let results =
         ganymede_engine::nbformat::named_results_of(ran.iter().flat_map(

@@ -94,7 +94,8 @@ per-result overrides and the comparison rules.
 > the latest release.
 
 When the reference is another notebook, `--expect-from` runs it with the
-same parameters and compares its named results, so there is no expected
+same parameters, on its own kernelspec (`--kernel` is for the target
+only), and compares its named results, so there is no expected
 file to keep in step. It takes a notebook, or a `--results` line you saved
 earlier:
 

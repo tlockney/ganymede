@@ -1095,6 +1095,46 @@ fn malformed_stdin_and_garbage_payloads_are_tolerated() {
     }
 }
 
+/// `--expect-from` runs the reference with the target's parameters, on the
+/// reference's own kernelspec (ipykernel) while the target runs cdp-kernel.
+#[test]
+fn execute_expect_from_runs_the_reference_with_the_parameters() {
+    let (Some(py), Some(node)) = (
+        LANGS.iter().find(|l| l.kernel == "python3"),
+        LANGS.iter().find(|l| l.kernel == "cdp-node"),
+    ) else {
+        return;
+    };
+    if !have_kernel(py.kernel) || !have_kernel(node.kernel) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let notebook = |name: &str, l: &Lang| {
+        let nb = dir.path().join(name);
+        let doc = json!({
+            "nbformat": 4, "nbformat_minor": 5,
+            "metadata": { "kernelspec": { "name": l.kernel, "display_name": l.kernel, "language": l.language } },
+            "cells": [{ "cell_type": "code", "id": "a", "metadata": {}, "source": l.params_result, "outputs": [], "execution_count": null }],
+        });
+        std::fs::write(&nb, doc.to_string()).unwrap();
+        nb
+    };
+    let reference = notebook("ref.ipynb", py);
+    let target = notebook("target.ipynb", node);
+    let out = run_ok(
+        ganymede(&["execute", "-q", "-p", "x=1", "--expect-from"])
+            .arg(&reference)
+            .arg(&target),
+    );
+    let line: Value = serde_json::from_str(stdout(&out).trim()).unwrap();
+    assert_eq!(line["checks"]["passed"], true, "{line}");
+    assert_eq!(
+        line["checks"]["results"]["got"]["expected"],
+        json!({"x": 1}),
+        "{line}"
+    );
+}
+
 /// `ganymede execute` answers its kernels' host calls (docs/host-api.md)
 /// under the config's `[host]` grants, with `--grant` in place of a key.
 /// cdp-kernel only: ipykernel has no host client.
@@ -1190,6 +1230,35 @@ console.log("HOST " + JSON.stringify(out));"#,
     .unwrap();
     assert_eq!(report(&[])["secret"], "denied");
     std::fs::remove_file(toml_dir.join("ganymede.toml")).unwrap();
+    // `--expect-from` runs its reference under the same grants, and the
+    // reference's host calls are answered: it publishes what its read of
+    // secret.ipynb came to, which is `denied` only under `--grant`.
+    let probe = r#"const h = await jupyter.host();
+const secret = await h!.call("notebooks.read", { path: "secret.ipynb" }).then(() => "ok", (e) => e.code);
+await jupyter.display({ "application/vnd.ganymede.result+json": { name: "secret", value: secret } }, { raw: true });"#;
+    std::fs::write(root.join("ref.ipynb"), notebook(probe)).unwrap();
+    std::fs::write(root.join("target.ipynb"), notebook(probe)).unwrap();
+    let mut cmd = ganymede(&[
+        "execute",
+        "-q",
+        "--grant",
+        "read=docs",
+        "--expect-from",
+        "ref.ipynb",
+        "target.ipynb",
+    ]);
+    cmd.current_dir(root)
+        .env("JUPYTER_CONFIG_DIR", &config)
+        .env("GANYMEDE_CONFIG_DIR", &toml_dir)
+        .env("JUPYTER_DATA_DIR", &data);
+    let out = run_ok(cmd);
+    let line: Value = serde_json::from_str(stdout(&out).trim()).unwrap();
+    assert_eq!(line["checks"]["passed"], true, "{line}");
+    assert_eq!(
+        line["checks"]["results"]["secret"]["expected"],
+        json!("denied"),
+        "{line}"
+    );
     // A notebook's own grant, from `ganymede grant`, applies as on a
     // server, and still gives no self.* calls.
     let mut grant = ganymede(&["grant", "main.ipynb", "read=docs", "edit_self=true"]);

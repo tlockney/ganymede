@@ -28,3 +28,24 @@ error naming the reference, a results line with status `error` for the
 target, and exits 1, as any failed run does. The CLI has no separate exit
 code for a failed run: 1 is also a failed check, and 2 is a usage error,
 which a bad saved line or `--tolerance` is.
+
+### Review round: kernel, signal, verbosity
+
+`-k/--kernel` applies only to the target. The reference always runs on its
+own `metadata.kernelspec.name`; with none, the reference run fails with an
+error naming the reference and saying it has no kernelspec, and the target
+does not run. The point of the command is to compare two kernels, so one
+flag that picked both would defeat it.
+
+A stop signal during the reference run now prints a results line (status
+`error`, "stopped by a signal") before exiting with the signal's code, as a
+signal during the target does. It printed nothing before. `-v` also reports
+the reference's cells and its "cells executed" line, labelled `reference`.
+
+The reference's `record_params` call was dropped: the reference is never
+saved, and a kernel sees parameters only through `GANYMEDE_PARAMS`, so the
+notebook metadata it wrote was unobservable. The reference's wiring is now
+tested: a real-kernel test (ipykernel reference, cdp-kernel target, `-p
+x=1`) pins its env, a fake-kernel test pins that a skipped cell's stale
+saved result is not expected, and a cdp-kernel test pins that `--grant`
+applies to its host calls (the fake kernel in the CLI has no host client).

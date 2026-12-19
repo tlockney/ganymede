@@ -164,7 +164,7 @@ the [flags for every command](#flags-for-every-command) and the
 | `--params-file <FILE>` | Parameters from a file holding a JSON object; `-p` wins. |
 | `--results` | Print each notebook's named results on stdout, as one JSON line: `{"path", "status", "results"}`. |
 | `--expect <FILE>` | Check the named results against the expected values in FILE (a JSON object with `results` and an optional `tolerance`; the file format is under Expected results). Implies `--results`: the line gains `checks`. Exits 1 when a check fails. Takes one notebook. |
-| `--expect-from <SOURCE>` | Take the expected values from SOURCE instead of an `--expect` file. A `.ipynb` is run first (same parameters, grants, kernel and timeout, and never saved) and its named results are the expected values; if that run fails, the target does not run and the exit status is 1. Any other SOURCE is a saved `--results` line (one line, `status` ok, with `results`). Every result the reference has is checked; the target's other results are ignored. Same rules as `--expect`: implies `--results`, takes one notebook, exits 1 when a check fails. |
+| `--expect-from <SOURCE>` | Take the expected values from SOURCE instead of an `--expect` file. A `.ipynb` is run first (same parameters, grants and timeout, on its own kernelspec, not `--kernel`, and never saved) and its named results are the expected values; if that run fails, the target does not run and the exit status is 1. Any other SOURCE is a saved `--results` line (one line, `status` ok, with `results`). Every result the reference has is checked; the target's other results are ignored. Same rules as `--expect`: implies `--results`, takes one notebook, exits 1 when a check fails. |
 | `--tolerance <rel=X,abs=Y>` | The tolerance for every result checked by `--expect-from`: `rel=X`, `abs=Y` or `rel=X,abs=Y` (finite, not negative). Without it the defaults of `--expect` apply (`rel` 1e-9, `abs` 0). |
 | `--grant <KEY=PATH>` | A host API grant for the notebooks' kernels (docs/host-api.md): `read=PATH` a path they may read, `run=PATH` a notebook they may run. Repeatable. A key given replaces the config file's `[host]` default; PATH is relative to the current directory, `""` is all of it. |
 
@@ -957,9 +957,14 @@ implies `--results`, takes one notebook, and exits 1 when a check fails,
 as `--expect` does.
 
 - A `SOURCE` ending in `.ipynb` is run first, with the target's
-  parameters (`-p`, `--params-file`), `--kernel`, `--timeout`, `--grant`
-  and cell options. It is never saved, whatever `--output` or `--inplace`
-  say for the target. Its named results are the expected values.
+  parameters (`-p`, `--params-file`), `--timeout`, `--grant` and cell
+  options. It runs on the kernel its own `metadata.kernelspec.name`
+  names: `--kernel` applies only to the target, and a reference without a
+  kernelspec fails. It is never saved, whatever `--output` or `--inplace`
+  say for the target. Its named results are the expected values. With
+  `-v` its cells and its "cells executed" line are reported too, marked
+  `reference`. A stop signal during the reference run stops the command
+  as it would a run of the target, with a results line of status `error`.
 - Any other `SOURCE` is a saved `--results` line: one JSON object on one
   line (blank lines are ignored), with `status` `"ok"` (or no `status`)
   and a non-empty `results` object.

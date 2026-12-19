@@ -788,6 +788,167 @@ fn execute_expect_from_a_failing_reference_does_not_run_the_target() {
     }
 }
 
+/// A notebook with each cell's source, tags and saved outputs as given.
+fn custom_notebook(
+    dir: &std::path::Path,
+    name: &str,
+    kernelspec: Option<&str>,
+    cells: serde_json::Value,
+) -> std::path::PathBuf {
+    let mut metadata = serde_json::json!({});
+    if let Some(k) = kernelspec {
+        metadata["kernelspec"] =
+            serde_json::json!({"name": k, "display_name": k, "language": "fake"});
+    }
+    let nb = dir.join(name);
+    std::fs::write(
+        &nb,
+        serde_json::json!({"nbformat": 4, "nbformat_minor": 5, "metadata": metadata, "cells": cells})
+            .to_string(),
+    )
+    .unwrap();
+    nb
+}
+
+#[test]
+fn execute_expect_from_ignores_stale_outputs_of_cells_the_reference_did_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    // The second cell is skipped by tag but still holds a `result` an
+    // earlier run saved: it is not this run's, so not an expected value.
+    let stale = serde_json::json!([{
+        "output_type": "display_data", "metadata": {},
+        "data": {"application/vnd.ganymede.result+json": {"name": "z", "value": 999}}
+    }]);
+    let reference = custom_notebook(
+        dir.path(),
+        "ref.ipynb",
+        Some("fake"),
+        serde_json::json!([
+            {"cell_type": "code", "id": "a", "metadata": {}, "source": "result m 1.9",
+             "outputs": [], "execution_count": null},
+            {"cell_type": "code", "id": "b", "metadata": {"tags": ["skip-me"]}, "source": "result z 5",
+             "outputs": stale, "execution_count": 3},
+        ]),
+    );
+    let target = cells_notebook(dir.path(), "target.ipynb", &["result m 1.9"]);
+    let out = ganymede(&[
+        "execute",
+        "-k",
+        "fake",
+        "--skip-tag",
+        "skip-me",
+        "--expect-from",
+    ])
+    .arg(&reference)
+    .arg(&target)
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let line = json_line(&out);
+    assert_eq!(line["checks"]["passed"], true, "{line}");
+    assert!(
+        line["checks"]["results"].get("z").is_none(),
+        "stale result expected: {line}"
+    );
+}
+
+#[test]
+fn execute_expect_from_the_reference_runs_on_its_own_kernelspec_not_kernel() {
+    let dir = tempfile::tempdir().unwrap();
+    let cell = serde_json::json!([{"cell_type": "code", "id": "a", "metadata": {},
+        "source": "result m 1", "outputs": [], "execution_count": null}]);
+    let target = cells_notebook(dir.path(), "target.ipynb", &["result m 1"]);
+    // `-k fake` is the target's: a reference naming another kernel starts
+    // that one (and fails here, there is none), it does not borrow `-k`.
+    let other = custom_notebook(
+        dir.path(),
+        "other.ipynb",
+        Some("no-such-kernel"),
+        cell.clone(),
+    );
+    let out = ganymede(&["execute", "-k", "fake", "--expect-from"])
+        .arg(&other)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("reference") && err.contains("no-such-kernel"),
+        "{err}"
+    );
+    assert!(
+        !err.contains(&format!("executing {}", target.display())),
+        "{err}"
+    );
+    assert_eq!(json_line(&out)["status"], "error");
+
+    // A reference without a kernelspec fails even with `-k`.
+    let bare = custom_notebook(dir.path(), "bare.ipynb", None, cell);
+    let out = ganymede(&["execute", "-k", "fake", "--expect-from"])
+        .arg(&bare)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("reference")
+            && err.contains("bare.ipynb")
+            && err.contains("no metadata.kernelspec.name"),
+        "{err}"
+    );
+    assert_eq!(json_line(&out)["status"], "error");
+}
+
+#[test]
+fn execute_expect_from_verbose_labels_the_reference_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = cells_notebook(dir.path(), "ref.ipynb", &["result m 1"]);
+    let target = cells_notebook(dir.path(), "target.ipynb", &["result m 1"]);
+    let out = ganymede(&["execute", "-v", "-k", "fake", "--expect-from"])
+        .arg(&reference)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("reference cell 0 ["), "{err}");
+    assert!(
+        err.contains("reference: 1 cells executed, 0 errored"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn execute_expect_from_a_signal_during_the_reference_still_prints_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = cells_notebook(dir.path(), "ref.ipynb", &["sleep 30000"]);
+    let target = cells_notebook(dir.path(), "target.ipynb", &["result m 1"]);
+    let child = ganymede(&["execute", "-k", "fake", "--expect-from"])
+        .arg(&reference)
+        .arg(&target)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    unsafe {
+        kill(child.id() as i32, 15);
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(143), "{}", stderr(&out));
+    assert_eq!(stdout(&out).lines().count(), 1, "{}", stdout(&out));
+    let line = json_line(&out);
+    assert_eq!(line["status"], "error", "{line}");
+    assert!(
+        !stderr(&out).contains(&format!("executing {}", target.display())),
+        "{}",
+        stderr(&out)
+    );
+}
+
 #[test]
 fn execute_expect_from_a_saved_results_line() {
     let dir = tempfile::tempdir().unwrap();
