@@ -873,6 +873,18 @@ with no `metadata.kernelspec.name`, or one this server doesn't have, is
 read `404`, before any kernel starts; after that, a failure is `200` with
 `"status": "error"`.
 
+`"id"` names the run, so a client can stop it: `DELETE
+/api/notebooks/run/{id}` shuts the run's kernel down and the run answers
+`"status": "error"`, `"error": "the run was stopped"`. The `DELETE` is
+`204`, or `404` when no run by that id is going. An id is 1 to 64
+letters, digits, `-` or `_` (a UUID fits), and one already in use by a
+run that is going is `409`. A browser's Stop can't count on the server
+seeing the request go: the connection can stay open (seen in WebKit).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 #### Expected results
 
 `ganymede execute --expect FILE` checks a notebook's named results

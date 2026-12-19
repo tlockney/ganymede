@@ -92,6 +92,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kernels/{id}/execute", post(crate::execute::execute))
         .route("/api/notebooks/run", post(crate::run::run))
         .route(
+            "/api/notebooks/run/{id}",
+            axum::routing::delete(crate::run::stop),
+        )
+        .route(
             "/api/host/grants/{*path}",
             get(crate::host::get_grant)
                 .put(crate::host::put_grant)
