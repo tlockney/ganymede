@@ -246,4 +246,46 @@ final class AgentKeysTests: XCTestCase {
         XCTAssertEqual(boolIgnored.approvalMode, "full")
         XCTAssertEqual(boolIgnored.maxAutoRuns, AgentPanel.defaultMaxAutoRuns)
     }
+
+    /// #1490: a focused Model ID field writes its text back as it loses the
+    /// focus; the view holds those writes once the app takes Custom… away.
+    func testFieldWriteIsAcceptedOnlyWhenNotHeldAndChanged() {
+        XCTAssertFalse(AgentModelChoice.acceptsFieldWrite("gpt-5", model: "gpt-4", held: true))
+        XCTAssertFalse(AgentModelChoice.acceptsFieldWrite("gpt-4", model: "gpt-4", held: true))
+        XCTAssertFalse(AgentModelChoice.acceptsFieldWrite("gpt-4", model: "gpt-4", held: false))
+        XCTAssertTrue(AgentModelChoice.acceptsFieldWrite("gpt-5", model: "gpt-4", held: false))
+    }
+
+    /// #1490: the text binding asks `acceptsFieldWrite`, and every place that
+    /// turns Custom… off also holds the field's writes.
+    func testSettingsScreenHoldsFieldWritesWhenCustomIsTakenAway() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/Ganymede/SettingsScreen.swift")
+            .standardizedFileURL
+        let lines = try String(contentsOf: file, encoding: .utf8)
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        XCTAssertTrue(lines.contains { $0.contains("AgentModelChoice.acceptsFieldWrite(") },
+                      "The Model ID text binding must call acceptsFieldWrite")
+        let offs = lines.indices.filter { lines[$0] == "customModel = false" }
+        XCTAssertGreaterThanOrEqual(offs.count, 3, "customModel = false sites not found")
+        for index in offs {
+            let block = lines[(index + 1)...].prefix(3)
+            XCTAssertTrue(block.contains("modelFieldWritesHeld = true"),
+                          "line \(index + 1): customModel = false must be followed by modelFieldWritesHeld = true")
+        }
+        // The field's focus lifts the hold, so a custom ID can be typed.
+        let focusClear = lines.indices.contains { index in
+            lines[index].hasPrefix(".onChange(of: customModelFocused")
+                && lines[(index + 1)...].prefix(2).contains("if focused { modelFieldWritesHeld = false }")
+        }
+        XCTAssertTrue(focusClear, "An onChange of customModelFocused must set modelFieldWritesHeld = false")
+        // Picking Custom… lifts it too.
+        let customCase = lines.indices.contains { index in
+            lines[index] == "case .custom:"
+                && lines[(index + 1)...].prefix(2).contains("modelFieldWritesHeld = false")
+        }
+        XCTAssertTrue(customCase, "The picker's .custom branch must set modelFieldWritesHeld = false")
+    }
 }

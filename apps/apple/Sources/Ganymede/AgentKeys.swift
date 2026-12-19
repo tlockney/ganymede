@@ -96,6 +96,17 @@ enum AgentModelChoice: Hashable {
     ) -> Bool {
         wasCustomSelected || (!models.isEmpty && !models.contains(model))
     }
+
+    /// Whether a write from the Model ID field changes the model. A focused
+    /// text field writes its text back as it loses the focus. When the person
+    /// picks a listed model while the field has the focus, that late write
+    /// arrives after the pick and would turn Custom… back on. So the view
+    /// holds the field's writes from the moment the app takes Custom… away
+    /// until the person is back in the field, and a write that repeats the
+    /// current model changes nothing (#1490).
+    static func acceptsFieldWrite(_ text: String, model: String, held: Bool) -> Bool {
+        !held && text != model
+    }
 }
 
 /// How the built-in agent approves notebook edits, code/cell runs, file writes,

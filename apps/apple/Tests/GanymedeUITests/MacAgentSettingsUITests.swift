@@ -98,10 +98,11 @@ final class MacAgentSettingsUITests: GanymedeUITestCase {
         }
 
         let model = try XCTUnwrap(popUp("Model", in: settings), "The Model menu")
-        // The text field on the row just below the menu.
-        func modelID() -> XCUIElement? {
-            settings.textFields.allElementsBoundByIndex.first {
-                $0.frame.minY > model.frame.maxY - 2 && $0.frame.minY < model.frame.maxY + 40
+        // The text field on the row just below `menu`.
+        func modelID(below menu: XCUIElement? = nil, in window: XCUIElement? = nil) -> XCUIElement? {
+            let menu = menu ?? model
+            return (window ?? settings).textFields.allElementsBoundByIndex.first {
+                $0.frame.minY > menu.frame.maxY - 2 && $0.frame.minY < menu.frame.maxY + 40
             }
         }
         XCTAssertNil(modelID(), "No Model ID field with a listed model")
@@ -114,14 +115,37 @@ final class MacAgentSettingsUITests: GanymedeUITestCase {
         let listed = model.menuItems.allElementsBoundByIndex.first { $0.title != "Custom…" && !$0.title.isEmpty && $0.isEnabled }
         let first = try XCTUnwrap(listed, "A listed model")
         first.click()
-        // On the m4mini (macOS 27) the menu stays on Custom… with the picked
-        // model in Model ID: the focused field writes its text back as it
-        // loses the focus, and its setter turns Custom… on again
-        // (`customModelTextBinding`). Expected to fail until that's fixed.
-        XCTExpectFailure("#1490: picking a listed model while Model ID has the focus leaves Custom… on") {
-            XCTAssertTrue(waitUntil(timeout: 5) { modelID() == nil }, "A listed model hides Model ID")
-            XCTAssertNotEqual(model.value as? String, "Custom…", "The menu leaves Custom…")
-        }
+        XCTAssertTrue(waitUntil(timeout: 5) { modelID() == nil }, "A listed model hides Model ID")
+        XCTAssertNotEqual(model.value as? String, "Custom…", "The menu leaves Custom…")
+
+        // #1490: after a listed model (the writes are held), Custom… again
+        // lifts the hold, so a custom ID typed now is kept.
+        let custom = "my-custom-model-1490"
+        pick("Custom…", in: model)
+        XCTAssertTrue(waitUntil(timeout: 5) { modelID() != nil }, "Custom… shows Model ID again")
+        XCTAssertTrue(waitUntil(timeout: 5) { (modelID()?.value(forKey: "hasKeyboardFocus") as? Bool) == true },
+                      "Model ID has the focus again")
+        let field = try XCTUnwrap(modelID())
+        field.click()
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText(custom)
+        XCTAssertTrue(waitUntil(timeout: 5) { (modelID()?.value as? String) == custom },
+                      "Model ID shows \(custom): \(modelID()?.value ?? "nil")")
+        // The page saves the settings as they change.
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+
+        // Close Settings and open it again: the ID and Custom… are kept.
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(waitUntil(timeout: 10) { !settings.exists }, "Settings closes")
+        let reopened = openAgentSettings()
+        var foundModel: XCUIElement?
+        XCTAssertTrue(waitUntil(timeout: 20) { foundModel = self.popUp("Model", in: reopened); return foundModel != nil },
+                      "The Model menu again")
+        let modelAgain = try XCTUnwrap(foundModel)
+        XCTAssertTrue(waitUntil(timeout: 10) { (modelAgain.value as? String) == "Custom…" },
+                      "The menu is on Custom…: \(modelAgain.value ?? "nil")")
+        XCTAssertTrue(waitUntil(timeout: 10) { (modelID(below: modelAgain, in: reopened)?.value as? String) == custom },
+                      "Model ID still shows \(custom)")
     }
 
     // MARK: Approvals

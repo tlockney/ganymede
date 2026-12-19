@@ -209,6 +209,10 @@ struct AgentSettingsView: View {
     @State private var key = ""
     @State private var models: [String] = []
     @State private var customModel = false
+    /// True from when the app (not the person) takes Custom… away until the
+    /// person is back in the Model ID field; its writes are ignored meanwhile
+    /// (#1490).
+    @State private var modelFieldWritesHeld = false
     @FocusState private var customModelFocused: Bool
     @State private var testing = false
     @State private var result: (ok: Bool, message: String)?
@@ -378,6 +382,9 @@ struct AgentSettingsView: View {
                     )
                     .plainTextInput()
                     .focused($customModelFocused)
+                    .onChange(of: customModelFocused, initial: true) { _, focused in
+                        if focused { modelFieldWritesHeld = false }
+                    }
                 }
             }
             if panel.current?.needsBaseUrl ?? false {
@@ -400,9 +407,12 @@ struct AgentSettingsView: View {
     private func customModelTextBinding() -> Binding<String> {
         Binding(
             get: { panel?.model ?? "" },
-            set: {
+            set: { text in
+                guard AgentModelChoice.acceptsFieldWrite(
+                    text, model: panel?.model ?? "", held: modelFieldWritesHeld
+                ) else { return }
                 customModel = true
-                panel?.model = $0
+                panel?.model = text
                 changed = true
                 stopTest()
             }
@@ -423,12 +433,14 @@ struct AgentSettingsView: View {
                 case .known(let id):
                     customModel = false
                     customModelFocused = false
+                    modelFieldWritesHeld = true
                     if panel?.model != id {
                         panel?.model = id
                         changed = true
                         stopTest()
                     }
                 case .custom:
+                    modelFieldWritesHeld = false
                     customModel = true
                     Task { @MainActor in customModelFocused = true }
                 }
@@ -474,6 +486,7 @@ struct AgentSettingsView: View {
                         models = []
                         customModel = false
                         customModelFocused = false
+                        modelFieldWritesHeld = true
                     }
                 }
             }
@@ -504,6 +517,7 @@ struct AgentSettingsView: View {
         models = []
         customModel = false
         customModelFocused = false
+        modelFieldWritesHeld = true
         changed = true
         key = secrets.get(AgentKeys.account(provider)) ?? ""
         stopTest()
