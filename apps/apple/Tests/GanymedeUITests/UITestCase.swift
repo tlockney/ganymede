@@ -29,9 +29,22 @@ class GanymedeUITestCase: XCTestCase {
     override func tearDownWithError() throws {
         app?.terminate()
         if let rootDir {
+            if let run = testRun, run.failureCount + run.unexpectedExceptionCount > 0 {
+                printKeyLog(rootDir)
+            }
             try? FileManager.default.removeItem(at: rootDir)
         }
         try super.tearDownWithError()
+    }
+
+    /// The app's key log, when the test launched it with `--uitest-key-log`
+    /// (KeyTrace.swift, iOS): where each hardware press went, printed when a
+    /// test fails, so a failed key test shows whether its press reached the
+    /// app at all.
+    private func printKeyLog(_ rootDir: URL) {
+        let file = rootDir.appendingPathComponent("key-log.txt")
+        guard let log = try? String(contentsOf: file, encoding: .utf8) else { return }
+        print("==== KEY LOG BEGIN\n\(log)==== KEY LOG END")
     }
 
     // MARK: - Launch

@@ -10,7 +10,7 @@ final class IOSZenUITests: GanymedeUITestCase {
 
         try writeNotebook(relativePath: "zen.ipynb", cells: [codeCell("console.log('ipad-zen');")])
         XCUIDevice.shared.orientation = .landscapeLeft
-        launchApp(openPath: "zen.ipynb")
+        launchApp(openPath: "zen.ipynb", extraArguments: ["--uitest-key-log"])
         waitForNotebookOpen(timeout: 35)
         let sidebar = element("sidebar-tab-files")
         let toolbarItem = element("more-menu")
@@ -65,7 +65,7 @@ final class IOSZenUITests: GanymedeUITestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         launchApp(
             openPath: "zen-key.ipynb",
-            extraArguments: ["--uitest-menu-keys", #"{"toggle-zen":"Accel Alt Y"}"#])
+            extraArguments: ["--uitest-menu-keys", #"{"toggle-zen":"Accel Alt Y"}"#, "--uitest-key-log"])
         waitForNotebookOpen(timeout: 35)
         let sidebar = element("sidebar-tab-files")
         waitFor(sidebar, timeout: 10)
@@ -92,7 +92,9 @@ final class IOSZenUITests: GanymedeUITestCase {
 
         try writeNotebook(relativePath: "zen-nofocus.ipynb", cells: [codeCell("console.log('ipad-zen-nofocus');")])
         XCUIDevice.shared.orientation = .landscapeLeft
-        launchApp(openPath: "zen-nofocus.ipynb", extraArguments: ["--uitest-no-focused-menu-values"])
+        launchApp(
+            openPath: "zen-nofocus.ipynb",
+            extraArguments: ["--uitest-no-focused-menu-values", "--uitest-key-log"])
         waitForNotebookOpen(timeout: 35)
         let sidebar = element("sidebar-tab-files")
         let toolbarItem = element("more-menu")
@@ -127,7 +129,7 @@ final class IOSZenUITests: GanymedeUITestCase {
 
         try writeNotebook(relativePath: "bar.ipynb", cells: [codeCell("console.log('ipad-bar');")])
         XCUIDevice.shared.orientation = .landscapeLeft
-        launchApp(openPath: "bar.ipynb")
+        launchApp(openPath: "bar.ipynb", extraArguments: ["--uitest-key-log"])
         waitForNotebookOpen(timeout: 35)
         let sidebar = element("sidebar-tab-files")
         let toolbarItem = element("more-menu")

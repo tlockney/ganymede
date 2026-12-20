@@ -12,19 +12,6 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
         selectedWebView(timeout: 2).textViews.count
     }
 
-    /// The app's key log (`--uitest-key-log`, KeyTrace.swift): where each
-    /// press went, printed when a test fails.
-    private func printKeyLog() {
-        let file = rootDir.appendingPathComponent("key-log.txt")
-        let log = (try? String(contentsOf: file, encoding: .utf8)) ?? "<no key log>"
-        print("==== KEY LOG BEGIN\n\(log)==== KEY LOG END")
-    }
-
-    override func tearDownWithError() throws {
-        if let run = testRun, run.failureCount + run.unexpectedExceptionCount > 0 { printKeyLog() }
-        try super.tearDownWithError()
-    }
-
     private func openNotebook(_ name: String, prose: String, code: String) throws {
         try writeNotebook(relativePath: name, cells: [markdownCell(prose), codeCell(code)])
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -95,9 +82,10 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
         try XCTSkipUnless(isPad, "iPad-only keyboard test")
         try openNotebook("tab-keys.ipynb", prose: "Tab keys prose", code: "console.log('tab-keys');")
         waitFor(webText("Tab keys prose"), timeout: 10).tap()
-        // Every tab's web view stays in the tree, so this counts the
-        // notebook's editors whichever tab is selected.
-        let editors = { self.app.webViews.textViews.count }
+        // A hidden tab's web view has no children in the accessibility tree
+        // (#1227), so the notebook's editors can be counted only while its
+        // tab is the selected one.
+        let editors = { self.editorCount }
         let before = editors()
         XCTAssertEqual(before, 1, "one code cell's editor")
         app.typeKey("b", modifierFlags: [])
@@ -111,7 +99,6 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
         app.typeKey("b", modifierFlags: [])
         app.typeKey("b", modifierFlags: [])
         RunLoop.current.run(until: Date().addingTimeInterval(4))
-        XCTAssertEqual(editors(), before + 1, "B on the new tab reached the notebook whose tab was left")
 
         let named = tabs.matching(NSPredicate(format: "label CONTAINS %@", "tab-keys")).firstMatch
         (named.exists ? named : tabs.element(boundBy: 0)).tap()
@@ -121,10 +108,17 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
                 self.selectedWebView(timeout: 1).descendants(matching: .any).matching(prose).firstMatch.exists
             },
             "the notebook's tab is back")
+        // Counted once its tab is back and its editors have settled: the two
+        // B presses on the other tab would show here as two more cells.
+        XCTAssertTrue(waitUntil(timeout: 5) { editors() >= before + 1 }, "the notebook's editors are back")
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        XCTAssertEqual(editors(), before + 1, "B on the new tab reached the notebook whose tab was left")
         app.typeKey("b", modifierFlags: [])
         XCTAssertTrue(
-            waitUntil(timeout: 10) { editors() == before + 2 },
+            waitUntil(timeout: 10) { editors() >= before + 2 },
             "B didn't reach the notebook when its tab came back: \(editors()) editors")
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        XCTAssertEqual(editors(), before + 2, "one B, one cell")
     }
 
     /// #1347: in command mode after a tap on a cell, the notebook's own keys

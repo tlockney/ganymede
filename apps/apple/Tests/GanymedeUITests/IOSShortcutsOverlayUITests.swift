@@ -15,7 +15,7 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
             cells: [markdownCell("Overlay prose"), codeCell("console.log('ipad-overlay');")]
         )
         XCUIDevice.shared.orientation = .landscapeLeft
-        launchApp(openPath: "overlay.ipynb")
+        launchApp(openPath: "overlay.ipynb", extraArguments: ["--uitest-key-log"])
         waitForNotebookOpen(timeout: 35)
         waitForTextInWebView("Overlay prose", timeout: 25)
         let overlay = shortcutsOverlay
@@ -75,7 +75,7 @@ final class IOSShortcutsOverlayUITests: GanymedeUITestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         launchApp(
             openPath: "overlay-key.ipynb",
-            extraArguments: ["--uitest-menu-keys", #"{"menu:keyboard-shortcuts":"Accel Alt K"}"#])
+            extraArguments: ["--uitest-menu-keys", #"{"menu:keyboard-shortcuts":"Accel Alt K"}"#, "--uitest-key-log"])
         waitForNotebookOpen(timeout: 35)
         waitForTextInWebView("Overlay key prose", timeout: 25)
         let overlay = shortcutsOverlay
