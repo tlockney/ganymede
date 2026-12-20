@@ -467,8 +467,29 @@ struct ExecuteArgs {
     /// JSON object with `results` and an optional `tolerance`; the file
     /// format is under Expected results). Implies `--results`: the line gains `checks`.
     /// Exits 1 when a check fails. Takes one notebook.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "expect_from")]
     expect: Option<PathBuf>,
+    /// Take the expected values from SOURCE instead of an `--expect` file.
+    /// A `.ipynb` is run first (same parameters, grants and
+    /// timeout, on its own kernelspec, not `--kernel`, and never saved) and its named results are the expected
+    /// values; if that run fails, the target does not run and the exit
+    /// status is 1. Any other SOURCE is a saved `--results` line (one
+    /// line, `status` ok, with `results`). Every result the reference has
+    /// is checked; the target's other results are ignored. Same rules as
+    /// `--expect`: implies `--results`, takes one notebook, exits 1 when a
+    /// check fails.
+    #[arg(long, value_name = "SOURCE")]
+    expect_from: Option<PathBuf>,
+    /// The tolerance for every result checked by `--expect-from`:
+    /// `rel=X`, `abs=Y` or `rel=X,abs=Y` (finite, not negative). Without
+    /// it the defaults of `--expect` apply (`rel` 1e-9, `abs` 0).
+    #[arg(
+        long,
+        value_name = "rel=X,abs=Y",
+        requires = "expect_from",
+        value_parser = parse_tolerance
+    )]
+    tolerance: Option<Tolerance>,
     /// A host API grant for the notebooks' kernels (docs/host-api.md):
     /// `read=PATH` a path they may read, `run=PATH` a notebook they may
     /// run. Repeatable. A key given replaces the config file's `[host]`
@@ -1238,7 +1259,7 @@ async fn execute(
         }
     }
     same_output(&args.dest, &args.notebooks)?;
-    let expect = match &args.expect {
+    let mut expect = match &args.expect {
         Some(file) => {
             if args.notebooks.len() > 1 {
                 return Err(Usage("--expect takes one notebook".into()).into());
@@ -1247,11 +1268,28 @@ async fn execute(
         }
         None => None,
     };
-    // `--expect` prints the results line, with its checks.
-    let print = args.results || expect.is_some();
+    // A reference notebook is run below, once the options are built; a
+    // saved line is read now, so a mistake in it is found before anything
+    // runs.
+    let mut reference_nb = None;
+    if let Some(source) = &args.expect_from {
+        if args.notebooks.len() > 1 {
+            return Err(Usage("--expect-from takes one notebook".into()).into());
+        }
+        if is_notebook_file(source) {
+            reference_nb = Some(source);
+        } else {
+            let results = read_saved_results(source)?;
+            expect = Some(expectation_from(&results, args.tolerance)?);
+        }
+    }
+    // `--expect` and `--expect-from` print the results line, with its checks.
+    let print = args.results || expect.is_some() || args.expect_from.is_some();
     if print && args.dest.output.as_deref() == Some("-") {
         let flag = if args.results {
             "--results"
+        } else if args.expect_from.is_some() {
+            "--expect-from"
         } else {
             "--expect"
         };
@@ -1282,6 +1320,32 @@ async fn execute(
     };
     let mut stop = StopSignals::new()?;
     let mut status = ExitCode::SUCCESS;
+    if let Some(reference) = reference_nb {
+        let target = &args.notebooks[0];
+        let run = run_reference(engine, reference, &opts, &env, verbose, host, &mut stop).await;
+        match run {
+            Reference::Results(results) => {
+                expect = Some(expectation_from(&results, args.tolerance)?);
+            }
+            Reference::Signal(sig) => {
+                print_results(
+                    print,
+                    None,
+                    target,
+                    None,
+                    Some(&anyhow::anyhow!("stopped by a signal")),
+                );
+                return Ok(exit_on_signal(sig));
+            }
+            Reference::Failed(e) => {
+                // Reported as any failed run is; the target never runs.
+                let e = e.context(format!("reference {}", reference.display()));
+                eprintln!("ganymede: {}", error_chain(&e));
+                print_results(print, None, target, None, Some(&e));
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+    }
     // Like a failing notebook, one that can't be read or started is
     // reported and the rest still run; the exit status says so.
     for path in &args.notebooks {
@@ -1388,17 +1452,7 @@ async fn execute(
             }
             Err(e) => {
                 eprintln!("  {e}");
-                if let ganymede_engine::exec::Error::CellFailed { index, .. } = &e {
-                    if let Some(Cell::Code(c)) = nb.cells.get(*index) {
-                        for o in &c.outputs {
-                            if let ganymede_engine::nbformat::Output::Error(err) = o {
-                                for line in &err.traceback {
-                                    eprintln!("{}", ganymede_engine::nbformat::strip_ansi(line));
-                                }
-                            }
-                        }
-                    }
-                }
+                print_cell_traceback(&nb, &e);
                 // The results published before the failure still count.
                 print_results(
                     print,
@@ -1412,6 +1466,137 @@ async fn execute(
         }
     }
     Ok(status)
+}
+
+/// The failed cell's traceback, ANSI-stripped, on stderr.
+fn print_cell_traceback(
+    nb: &ganymede_engine::nbformat::Notebook,
+    e: &ganymede_engine::exec::Error,
+) {
+    if let ganymede_engine::exec::Error::CellFailed { index, .. } = e {
+        if let Some(Cell::Code(c)) = nb.cells.get(*index) {
+            for o in &c.outputs {
+                if let ganymede_engine::nbformat::Output::Error(err) = o {
+                    for line in &err.traceback {
+                        eprintln!("{}", ganymede_engine::nbformat::strip_ansi(line));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How `--expect-from NOTEBOOK`'s reference run ended.
+enum Reference {
+    /// The named results the run published.
+    Results(serde_json::Map<String, serde_json::Value>),
+    /// The run failed, or published no results.
+    Failed(anyhow::Error),
+    /// A stop signal arrived; the kernel is stopped.
+    Signal(i32),
+}
+
+/// Runs the `--expect-from` notebook as the target would run (same
+/// parameters, timeout and grants; its own kernelspec, not `--kernel`), without saving it: the
+/// file is never written, whatever `--output` or `--inplace` say.
+#[allow(clippy::too_many_arguments)]
+async fn run_reference(
+    engine: &Engine,
+    path: &Path,
+    opts: &ganymede_engine::NotebookOptions,
+    env: &[(String, String)],
+    verbose: bool,
+    host: Option<&ganymede_server::serve::LocalHost>,
+    stop: &mut StopSignals,
+) -> Reference {
+    let mut nb = match ganymede_engine::nbformat::read_file(path)
+        .with_context(|| format!("reading {}", path.display()))
+    {
+        Ok(nb) => nb,
+        Err(e) => return Reference::Failed(e),
+    };
+    // `--kernel` is the target's; the reference runs on its own kernel.
+    let Some(name) = ganymede_engine::notebook_kernel_name(&nb) else {
+        return Reference::Failed(anyhow::anyhow!(
+            "{} has no metadata.kernelspec.name (--kernel applies only to the notebook being run)",
+            path.display()
+        ));
+    };
+    let cwd = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    let target = Target {
+        kernel: Some(name),
+        existing: None,
+        cwd,
+        env: env.to_vec(),
+    };
+    eprintln!("executing reference {}", path.display());
+    let kernel = match open(engine, &target, verbose).await {
+        Ok(k) => Arc::new(k),
+        Err(e) => return Reference::Failed(e),
+    };
+    let _guard = interrupt_on_ctrl_c(&kernel, stop);
+    let _host = host.map(|h| h.attach(&kernel.session(), api_path_of(path)));
+    let mut ran = std::collections::BTreeSet::new();
+    let mut on_event = |e: ganymede_engine::exec::Event<'_>| {
+        if let ganymede_engine::exec::Event::CellStarted { index, .. } = e {
+            ran.insert(index);
+        }
+        if let (true, ganymede_engine::exec::Event::CellFinished { index, cell, ok }) = (verbose, e)
+        {
+            eprintln!(
+                "  reference cell {index} [{}] {}",
+                cell.execution_count.unwrap_or_default(),
+                if ok { "ok" } else { "error" }
+            );
+        }
+    };
+    // The allow-error flags are the target's: any erroring reference cell
+    // fails the reference run, so a result it never computed is not
+    // silently left out of what is expected.
+    let opts = ganymede_engine::NotebookOptions {
+        allow_errors: false,
+        allow_error_names: Vec::new(),
+        ..opts.clone()
+    };
+    let result = tokio::select! {
+        r = kernel.run_notebook_with(&mut nb, &opts, &mut on_event) => r,
+        sig = stop.recv() => {
+            stop_kernel(&kernel, &target).await;
+            return Reference::Signal(sig);
+        }
+    };
+    if let Err(e) = close(&kernel, &target).await {
+        return Reference::Failed(e);
+    }
+    match result {
+        Ok(report) => eprintln!(
+            "  reference: {} cells executed, {} errored",
+            report.executed,
+            report.errored.len()
+        ),
+        Err(e) => {
+            eprintln!("  {e}");
+            print_cell_traceback(&nb, &e);
+            return Reference::Failed(anyhow::Error::from(e));
+        }
+    }
+    let results =
+        ganymede_engine::nbformat::named_results_of(ran.iter().flat_map(
+            |&i| match nb.cells.get(i) {
+                Some(Cell::Code(c)) => c.outputs.as_slice(),
+                _ => &[],
+            },
+        ));
+    if results.is_empty() {
+        return Reference::Failed(anyhow::anyhow!(
+            "{} published no named results",
+            path.display()
+        ));
+    }
+    Reference::Results(results)
 }
 
 async fn standalone_kernel(engine: &Engine, name: &str, cwd: Option<PathBuf>) -> Result<ExitCode> {
@@ -1494,6 +1679,107 @@ fn read_expect(file: &Path) -> Result<ganymede_engine::nbformat::Expectation> {
         .map_err(|e| Usage(format!("--expect {}: not JSON: {e}", file.display())))?;
     ganymede_engine::nbformat::parse_expect(&value)
         .map_err(|e| Usage(format!("--expect {}: {e}", file.display())).into())
+}
+
+/// A `--tolerance`: either key may be absent, which leaves the default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Tolerance {
+    rel: Option<f64>,
+    abs: Option<f64>,
+}
+
+/// Parses `--tolerance rel=X,abs=Y`: each key at most once, each value a
+/// finite, non-negative number.
+fn parse_tolerance(text: &str) -> std::result::Result<Tolerance, String> {
+    let mut tol = Tolerance {
+        rel: None,
+        abs: None,
+    };
+    for part in text.split(',') {
+        let (key, value) = part
+            .split_once('=')
+            .filter(|(_, v)| !v.is_empty())
+            .ok_or_else(|| format!("{part:?}: expected rel=X or abs=Y"))?;
+        let slot = match key {
+            "rel" => &mut tol.rel,
+            "abs" => &mut tol.abs,
+            _ => return Err(format!("unknown key {key:?}: use rel and abs")),
+        };
+        if slot.is_some() {
+            return Err(format!("{key} is given twice"));
+        }
+        let n: f64 = value
+            .parse()
+            .map_err(|_| format!("{key}={value}: not a number"))?;
+        if !n.is_finite() || n < 0.0 {
+            return Err(format!("{key}={value}: must be finite and not negative"));
+        }
+        *slot = Some(n);
+    }
+    Ok(tol)
+}
+
+/// Whether `--expect-from SOURCE` names a notebook to run.
+fn is_notebook_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ipynb"))
+}
+
+/// The `results` of a saved `--results` line, read from `file`: one
+/// non-empty line, a JSON object with `status` ok (or none) and a
+/// non-empty `results` object. Any other is a usage error.
+fn read_saved_results(file: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| Usage(format!("--expect-from {}: {e}", file.display())))?;
+    saved_results(&text).map_err(|e| Usage(format!("--expect-from {}: {e}", file.display())).into())
+}
+
+fn saved_results(
+    text: &str,
+) -> std::result::Result<serde_json::Map<String, serde_json::Value>, String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let line = lines.next().ok_or("no results line")?;
+    if lines.next().is_some() {
+        return Err("holds several lines; expected one `--results` line".into());
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("not JSON: {e}"))?;
+    let obj = value.as_object().ok_or("the line is not a JSON object")?;
+    match obj.get("status") {
+        None => {}
+        Some(serde_json::Value::String(s)) if s == "ok" => {}
+        Some(s) => return Err(format!("the saved run's status is {s}, not \"ok\"")),
+    }
+    match obj.get("results") {
+        Some(serde_json::Value::Object(r)) if !r.is_empty() => Ok(r.clone()),
+        Some(serde_json::Value::Object(_)) => Err("\"results\" is empty".into()),
+        _ => Err("\"results\" must be an object".into()),
+    }
+}
+
+/// An expectation for every one of `results`, each within `tolerance`,
+/// built as an `--expect` file would be and read by the same parser. Each
+/// value is wrapped as `{"value": ..}`, so a result that is itself an
+/// object is not read as a spec.
+fn expectation_from(
+    results: &serde_json::Map<String, serde_json::Value>,
+    tolerance: Option<Tolerance>,
+) -> Result<ganymede_engine::nbformat::Expectation> {
+    let mut tol = serde_json::Map::new();
+    if let Some(t) = tolerance {
+        if let Some(rel) = t.rel {
+            tol.insert("rel".into(), rel.into());
+        }
+        if let Some(abs) = t.abs {
+            tol.insert("abs".into(), abs.into());
+        }
+    }
+    let wrapped: serde_json::Map<_, _> = results
+        .iter()
+        .map(|(k, v)| (k.clone(), serde_json::json!({ "value": v })))
+        .collect();
+    let doc = serde_json::json!({ "tolerance": tol, "results": wrapped });
+    ganymede_engine::nbformat::parse_expect(&doc).map_err(|e| anyhow::anyhow!("--expect-from: {e}"))
 }
 
 /// `--results`: one JSON line per notebook, with the named results that
@@ -1758,6 +2044,121 @@ fn kernelspec(engine: &Engine, extra_roots: &[PathBuf], cmd: KernelspecCmd) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tolerance_flag_parses_either_or_both_keys() {
+        let t = |s| parse_tolerance(s);
+        assert_eq!(
+            t("rel=1e-6").unwrap(),
+            Tolerance {
+                rel: Some(1e-6),
+                abs: None
+            }
+        );
+        assert_eq!(
+            t("abs=0").unwrap(),
+            Tolerance {
+                rel: None,
+                abs: Some(0.0)
+            }
+        );
+        assert_eq!(
+            t("abs=1e-9,rel=0.5").unwrap(),
+            Tolerance {
+                rel: Some(0.5),
+                abs: Some(1e-9)
+            }
+        );
+    }
+
+    #[test]
+    fn tolerance_flag_rejects_mistakes() {
+        for (bad, says) in [
+            ("", "expected rel=X"),
+            ("rel", "expected rel=X"),
+            ("rel=", "expected rel=X"),
+            ("rel=1,", "expected rel=X"),
+            ("rel=-1", "not negative"),
+            ("abs=NaN", "finite"),
+            ("abs=inf", "finite"),
+            ("rel=x", "not a number"),
+            ("tol=1", "unknown key"),
+            ("rel=1,rel=2", "given twice"),
+        ] {
+            let e = parse_tolerance(bad).unwrap_err();
+            assert!(e.contains(says), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn saved_line_gives_its_results() {
+        let line = r#"{"path":"a.ipynb","status":"ok","results":{"m":1.9}}"#;
+        for text in [
+            line.to_string(),
+            format!("{line}\n"),
+            format!("\n{line}\n\n  \n"),
+        ] {
+            assert_eq!(
+                saved_results(&text).unwrap()["m"],
+                serde_json::json!(1.9),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn saved_line_mistakes_are_refused() {
+        for (bad, says) in [
+            ("", "no results line"),
+            ("\n\n", "no results line"),
+            (
+                "{\"status\":\"ok\",\"results\":{\"a\":1}}\n{\"status\":\"ok\",\"results\":{\"a\":1}}",
+                "several lines",
+            ),
+            ("{\"status\":\"ok\"}", "must be an object"),
+            ("{\"status\":\"ok\",\"results\":[1]}", "must be an object"),
+            ("{\"status\":\"ok\",\"results\":{}}", "empty"),
+            (
+                "{\"status\":\"error\",\"results\":{\"a\":1}}",
+                "not \"ok\"",
+            ),
+            ("[1]", "not a JSON object"),
+            ("{", "not JSON"),
+        ] {
+            let e = saved_results(bad).unwrap_err();
+            assert!(e.contains(says), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn reference_expectation_checks_every_value_with_the_tolerance() {
+        use ganymede_engine::nbformat::check_results;
+        let reference = serde_json::json!({"m": 1.0, "o": {"value": 5.0, "abs": 9}})
+            .as_object()
+            .unwrap()
+            .clone();
+        let run = |actual: serde_json::Value, tol: Option<Tolerance>| {
+            let e = expectation_from(&reference, tol).unwrap();
+            check_results(actual.as_object().unwrap(), &e).passed
+        };
+        let same = serde_json::json!({"m": 1.0, "o": {"value": 5.0, "abs": 9}, "extra": 1});
+        // No tolerance: the defaults of --expect; extra results are ignored.
+        assert!(run(same.clone(), None));
+        let near = serde_json::json!({"m": 1.0001, "o": {"value": 5.0, "abs": 9}});
+        assert!(!run(near.clone(), None));
+        let rel = Some(Tolerance {
+            rel: Some(1e-3),
+            abs: None,
+        });
+        assert!(run(near.clone(), rel));
+        let abs = Some(Tolerance {
+            rel: None,
+            abs: Some(1e-3),
+        });
+        assert!(run(near, abs));
+        // Every reference name is checked.
+        assert!(!run(serde_json::json!({"m": 1.0}), None));
+    }
 
     #[test]
     fn execute_grants_replace_the_keys_they_name() {
