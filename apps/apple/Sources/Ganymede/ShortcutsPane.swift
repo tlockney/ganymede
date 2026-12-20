@@ -72,6 +72,8 @@ final class ShortcutsWebCoordinator: NSObject, WKNavigationDelegate {
         // The page lists the app's own commands here too, and sends the keys
         // the person gives them (#1169). The iPhone has no menu of its own.
         let configuration = WKWebViewConfiguration()
+        // The page loads the app's own server: the tests' store (#1499).
+        configuration.websiteDataStore = UITestHarness.pageDataStore()
         #if os(macOS)
         configuration.userContentController.add(ShortcutsAppCommandHandler(self), name: "appCommand")
         #else

@@ -702,6 +702,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     /// (the iPhone's page while its list shows, #209).
     func makeWebView(keepRunning: Bool = false) -> WKWebView {
         let config = WKWebViewConfiguration()
+        // The tests' own store, so they leave no cache in the app's (#1499).
+        config.websiteDataStore = UITestHarness.pageDataStore()
         if keepRunning {
             config.preferences.inactiveSchedulingPolicy = .none
         }

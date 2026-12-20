@@ -157,6 +157,90 @@ enum UITestHarness {
         return CGSize(width: width, height: height)
     }
 
+    // MARK: Page data store (#1499)
+
+    /// The keys, in the test's isolated defaults, of the page data store's
+    /// and the kernel data store's identifiers.
+    static let pageDataStoreKey = "uitest.pageDataStore"
+    static let kernelDataStoreKey = "uitest.kernelDataStore"
+
+    /// The first 4 bytes (8 hex digits, "GNYU" in ASCII) of every identifier
+    /// of a test's data store. It tells those stores apart from any other
+    /// the app has (the installed app's `AppKernels.kernelStore`, and
+    /// whatever is added later), so the cleanup below never removes one of
+    /// those.
+    static let pageStoreMarker = "474E5955"
+
+    /// A random UUID whose first 4 bytes are `pageStoreMarker`.
+    static func makePageStoreIdentifier() -> UUID {
+        let rest = UUID().uuidString.dropFirst(pageStoreMarker.count)
+        return UUID(uuidString: pageStoreMarker + rest) ?? UUID()
+    }
+
+    /// Whether `id` was made by `makePageStoreIdentifier`.
+    static func isPageStoreIdentifier(_ id: UUID) -> Bool {
+        id.uuidString.hasPrefix(pageStoreMarker)
+    }
+
+    /// The identifier one of this launch's stores gets. A fresh launch
+    /// (`keepState` false) always makes a new one, as the saved one went
+    /// with the cleared defaults; a `--uitest-keep-state` relaunch reuses the
+    /// saved one so the page keeps its storage, cookies and service worker.
+    /// A saved value that isn't a marked identifier is not reused (the
+    /// cleanup would never remove it). `save` says to write `id` back.
+    static func pageStoreIdentifier(
+        saved: String?,
+        keepState: Bool,
+        make: () -> UUID = makePageStoreIdentifier
+    ) -> (id: UUID, save: Bool) {
+        if keepState, let saved, let id = UUID(uuidString: saved), isPageStoreIdentifier(id) {
+            return (id, false)
+        }
+        return (make(), true)
+    }
+
+    /// Decides the page store's and the kernel store's identifiers together,
+    /// saves each one that is new under its own key in `defaults`, and then
+    /// calls `cleanup` once with both, so the cleanup keeps both whichever
+    /// store a launch asks for first (#1499).
+    static func launchStoreIdentifiers(
+        defaults: UserDefaults,
+        keepState: Bool,
+        make: () -> UUID = makePageStoreIdentifier,
+        cleanup: (Set<UUID>) -> Void
+    ) -> (page: UUID, kernel: UUID) {
+        let page = pageStoreIdentifier(
+            saved: defaults.string(forKey: pageDataStoreKey), keepState: keepState, make: make)
+        let kernel = pageStoreIdentifier(
+            saved: defaults.string(forKey: kernelDataStoreKey), keepState: keepState, make: make)
+        if page.save { defaults.set(page.id.uuidString, forKey: pageDataStoreKey) }
+        if kernel.save { defaults.set(kernel.id.uuidString, forKey: kernelDataStoreKey) }
+        cleanup([page.id, kernel.id])
+        return (page.id, kernel.id)
+    }
+
+    /// The test stores in `all` other than those in `keeping`: what the
+    /// cleanup removes. Never the installed app's kernel store or any
+    /// unmarked identifier.
+    static func staleIdentifiers(all: [UUID], keeping: Set<UUID>) -> [UUID] {
+        all.filter { !keeping.contains($0) && isPageStoreIdentifier($0) }
+    }
+
+    /// Removes the earlier launches' test stores: those `fetchAll` lists
+    /// that `staleIdentifiers` picks. A cleanup, so a failed `remove` is
+    /// skipped and the next launch tries again. WebKit only checks the
+    /// stores in the calling process, so two `-UITesting` runs at once on one
+    /// Mac can remove each other's store; UI Tests runs one at a time.
+    static func removeStaleStores(
+        keeping: Set<UUID>,
+        fetchAll: () async -> [UUID],
+        remove: (UUID) async throws -> Void
+    ) async {
+        for id in staleIdentifiers(all: await fetchAll(), keeping: keeping) {
+            try? await remove(id)
+        }
+    }
+
     #if DEBUG
     private final class RuntimeState {
         let config: Config
@@ -219,6 +303,76 @@ enum UITestHarness {
 
     static var active: Config? { runtime?.config }
     static var isActive: Bool { runtime != nil }
+
+    /// This launch's two store identifiers, decided once, the first time
+    /// either store is asked for.
+    @MainActor private static var launchIdentifiers: (page: UUID, kernel: UUID)?
+    @MainActor private static var cachedPageStore: WKWebsiteDataStore?
+    @MainActor private static var cachedKernelStore: WKWebsiteDataStore?
+
+    @MainActor
+    private static func storeIdentifiers(_ runtime: RuntimeState) -> (page: UUID, kernel: UUID) {
+        if let launchIdentifiers { return launchIdentifiers }
+        // The cleanup runs on every launch, not only a fresh one: both
+        // current stores are kept, so a keep-state launch removes nothing it
+        // needs, and one after a crashed run still cleans up what that run
+        // left.
+        let ids = launchStoreIdentifiers(
+            defaults: runtime.defaults,
+            keepState: runtime.config.keepState,
+            cleanup: { keeping in
+                Task { @MainActor in
+                    await removeStaleStores(
+                        keeping: keeping,
+                        // WebKit gives these completion handlers only (no
+                        // async import of the fetch on the CI SDK).
+                        fetchAll: {
+                            await withCheckedContinuation { done in
+                                WKWebsiteDataStore.fetchAllDataStoreIdentifiers { done.resume(returning: $0) }
+                            }
+                        },
+                        remove: { id in
+                            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                                WKWebsiteDataStore.remove(forIdentifier: id) { error in
+                                    if let error { done.resume(throwing: error) } else { done.resume() }
+                                }
+                            }
+                        })
+                }
+            })
+        launchIdentifiers = ids
+        return ids
+    }
+
+    /// The data store for a page that loads the app's own server (#1499).
+    /// `.default()` outside `-UITesting`. Under it, a persistent store of the
+    /// test's own, made once and shared by every page of the launch (they
+    /// share the server's login cookie and storage, as they do through
+    /// `.default()`), so the tests leave nothing in the installed app's
+    /// website data: each fresh launch's new server port is a new origin,
+    /// and its service worker caches the app again.
+    @MainActor
+    static func pageDataStore() -> WKWebsiteDataStore {
+        guard let runtime else { return .default() }
+        if let store = cachedPageStore { return store }
+        let store = WKWebsiteDataStore(forIdentifier: storeIdentifiers(runtime).page)
+        cachedPageStore = store
+        return store
+    }
+
+    /// The kernel page's data store (#557, #1499): `AppKernels.kernelStore`
+    /// outside `-UITesting`. Under it, a store of the test's own, like
+    /// `pageDataStore()` but a different one, so the kernel page still has no
+    /// login cookie, and the installed app's kernel store doesn't collect
+    /// the kernel page's files under each launch's new port.
+    @MainActor
+    static func kernelDataStore() -> WKWebsiteDataStore {
+        guard let runtime else { return WKWebsiteDataStore(forIdentifier: AppKernels.kernelStore) }
+        if let store = cachedKernelStore { return store }
+        let store = WKWebsiteDataStore(forIdentifier: storeIdentifiers(runtime).kernel)
+        cachedKernelStore = store
+        return store
+    }
     static var defaults: UserDefaults { runtime?.defaults ?? .standard }
     static var preferredColorScheme: ColorScheme? { runtime?.config.appearance?.colorScheme }
     static var shouldSkipTabRestore: Bool {
@@ -415,6 +569,11 @@ enum UITestHarness {
     static let defaults: UserDefaults = .standard
     static let preferredColorScheme: ColorScheme? = nil
     static let shouldSkipTabRestore = false
+
+    @MainActor static func pageDataStore() -> WKWebsiteDataStore { .default() }
+    @MainActor static func kernelDataStore() -> WKWebsiteDataStore {
+        WKWebsiteDataStore(forIdentifier: AppKernels.kernelStore)
+    }
 
     static func secretStore(fallback: @autoclosure () -> any SecretStore) -> any SecretStore {
         fallback()

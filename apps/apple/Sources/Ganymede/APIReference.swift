@@ -493,6 +493,10 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
 
     func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
+        // Not the server's origin, but the page keeps `localStorage`: under
+        // `-UITesting` it goes in the tests' store too, not the installed
+        // app's (#1499).
+        config.websiteDataStore = UITestHarness.pageDataStore()
         config.setURLSchemeHandler(APIReferenceSchemeHandler(root: root), forURLScheme: APIReferenceResources.scheme)
         let controller = config.userContentController
         controller.removeScriptMessageHandler(forName: Self.exampleHandlerName)

@@ -228,8 +228,9 @@ final class AppKernels: NSObject {
         // `/api/contents/<folder>` requests with `Authorization: token …` and
         // `credentials: 'omit'` so WebKit never stores a login cookie in this
         // store. Persistent, so modules cells import stay in its disk cache
-        // across launches and offline.
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.kernelStore)
+        // across launches and offline. `kernelStore`, except under
+        // `-UITesting`, which has a store of its own (#1499).
+        config.websiteDataStore = UITestHarness.kernelDataStore()
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         let folders = folders ?? FolderGrants()
         let secrets = secrets ?? AppGroup.sharedSecrets()
