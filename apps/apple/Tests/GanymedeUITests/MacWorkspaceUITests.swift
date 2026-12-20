@@ -121,7 +121,10 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         runButton.click()
         waitForEnabled(interruptButton, timeout: 15)
         // Interrupt enables on any busy status, which can come from a request
-        // ahead of the cell (a comm, say); an interrupt then is dropped. Wait
+        // ahead of the cell (a comm, say). Since cdp-kernel 0.20.0 an
+        // interrupt that finds no cell running aborts the queued cells (before,
+        // it left them to run), so a tap
+        // before the cell starts would abort it instead of stopping it. Wait
         // for the cell's own output before the popover and the tap (#1360).
         waitForTextInWebView("mac-started", timeout: 30)
         XCTAssertLessThan(abs(runButton.frame.minX - runXBefore), 1.5)

@@ -34,9 +34,6 @@ on:
         default: '1'
         type: string
 
-env:
-  CDP_KERNEL_VERSION: '0.18.0'
-
 concurrency:
   group: ui-tests-${{ github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: true
@@ -134,6 +131,8 @@ jobs:
 
       - name: Install cdp-node kernelspec
         run: |
+          # One pin: ci.yml's e2e job, which release-pins.sh bumps.
+          CDP_KERNEL_VERSION=$(awk '/^[[:space:]]*CDP_KERNEL_VERSION:/{print $2; exit}' .github/workflows/ci.yml)
           npm install -g "@tlockney/cdp-kernel@$CDP_KERNEL_VERSION"
           cdp-kernel install --runtime node
           apple/build/cli/ganymede kernelspec list

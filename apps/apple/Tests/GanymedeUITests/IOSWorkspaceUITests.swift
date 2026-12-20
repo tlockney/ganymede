@@ -200,11 +200,11 @@ final class IOSWorkspaceUITests: GanymedeUITestCase {
         waitForEnabled(interrupt, timeout: 45)
         // Interrupt enables on any busy status, which can come from a
         // request ahead of the cell on the kernel's queue (a comm, say).
-        // cdp-kernel stops only what runs at that moment: it drops an
-        // interrupt with nothing running, and leaves queued cells to run
-        // (until cdp-kernel#578 ships), so
-        // the cell would then run its full 300 s. Wait for the cell's own
-        // output before tapping.
+        // Since cdp-kernel 0.20.0 an interrupt that finds no cell running
+        // aborts the cells queued behind it (before, it left them to run),
+        // so a tap before the cell starts would abort it instead of
+        // stopping it. Wait for the cell's own output
+        // so the tap stops a running cell.
         waitForTextInWebView("ios-started", timeout: 45)
         interrupt.tap()
         waitForDisappearOrDisabledInterrupt(interrupt)
