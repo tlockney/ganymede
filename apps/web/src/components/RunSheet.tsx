@@ -18,8 +18,8 @@ type Props = {
  * Run with Parameters (#582): the notebook runs top to bottom in a kernel
  * of its own on the server, with the parameters as `jupyter.params`, and
  * its named results come back here. The open notebook doesn't change.
- * Cancel stops the run: the server shuts its kernel down when the request
- * goes away.
+ * Cancel stops the run: aborting `run`'s request also stops the run on the
+ * server by its id, which shuts its kernel down.
  */
 export function RunSheet({ name, initialParams, run, onClose }: Props) {
   const [text, setText] = useState(initialParams);

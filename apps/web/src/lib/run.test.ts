@@ -1,7 +1,7 @@
 import { ServerConnection } from '@jupyterlab/services';
 import { describe, expect, it, vi } from 'vitest';
 import type { Backend } from './backends';
-import { initialParams, parseParams, runAvailable, runWithParams } from './run';
+import { initialParams, newRunId, parseParams, runAvailable, runWithParams } from './run';
 
 const settings = (fetch: typeof globalThis.fetch) =>
   ServerConnection.makeSettings({ baseUrl: 'http://h/', fetch });
@@ -41,6 +41,7 @@ describe('run with parameters', () => {
       path: 'r/Io.ipynb',
       params: { day: 'mon' },
       save: 'copy',
+      id: expect.stringMatching(/^[\w-]{1,64}$/),
     });
     expect(answer).toEqual({ status: 'ok', results: { total: 3 }, copy: 'runs/r/Io/x.ipynb' });
 
@@ -49,8 +50,50 @@ describe('run with parameters', () => {
     expect(await (fetch.mock.calls[1]![0] as Request).json()).toEqual({
       path: 'Io.ipynb',
       params: {},
+      id: expect.any(String),
     });
     expect(failed).toEqual({ status: 'error', results: {}, error: 'NameError: x' });
+  });
+
+  it('stops the run by its id when the request is aborted, and not after it ends', async () => {
+    const fetch = vi.fn(async (r: RequestInfo | URL, _i?: RequestInit) => {
+      const request = r as Request;
+      if (request.method === 'DELETE') return new Response(null, { status: 204 });
+      return new Promise<Response>((_resolve, reject) => {
+        const aborted = () => reject(new DOMException('aborted', 'AbortError'));
+        request.signal.addEventListener('abort', aborted);
+      });
+    });
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const running = runWithParams(settings(fetch), 'Io.ipynb', {}, { save: false, signal });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const { id } = (await (fetch.mock.calls[0]![0] as Request).clone().json()) as { id: string };
+    controller.abort();
+    await expect(running).rejects.toThrow();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    const stop = fetch.mock.calls[1]![0] as Request;
+    expect(stop.method).toBe('DELETE');
+    // ServerConnection adds a cache-busting query to the URL.
+    expect(new URL(stop.url).pathname).toBe(`/api/notebooks/run/${id}`);
+
+    // A run that has answered has nothing to stop.
+    fetch.mockResolvedValueOnce(json({ status: 'ok', results: {} }));
+    const later = new AbortController();
+    await runWithParams(settings(fetch), 'Io.ipynb', {}, { save: false, signal: later.signal });
+    later.abort();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('names each run apart, also without randomUUID', () => {
+    expect(newRunId()).not.toBe(newRunId());
+    const uuid = vi.spyOn(globalThis.crypto, 'randomUUID');
+    uuid.mockReturnValue(undefined as never);
+    try {
+      expect(newRunId()).toMatch(/^[0-9a-f]{32}$/);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('says what went wrong before the run, and when the server has no run', async () => {

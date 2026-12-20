@@ -52,14 +52,53 @@ export function initialParams(ganymedeMetadata: unknown): string {
   return '{}';
 }
 
-/** Runs `path` on the server and answers when the run ends. */
+/**
+ * A run's id, which ganymede's `DELETE /api/notebooks/run/{id}` stops it
+ * by: a UUID, or 32 random hex digits where `randomUUID` is missing (a
+ * page not served from a secure origin).
+ */
+export function newRunId(): string {
+  const id = globalThis.crypto?.randomUUID?.();
+  if (id) return id;
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Runs `path` on the server and answers when the run ends. Aborting
+ * `signal` stops the run: the request goes, and the run is stopped by its
+ * id too, since the server sees a dropped request only once the
+ * connection closes, and under WebKit it can stay open. A server without
+ * the stop route ignores the id and answers the stop 404.
+ */
 export async function runWithParams(
   settings: ServerConnection.ISettings,
   path: string,
   params: Record<string, unknown>,
   opts: { save: boolean; signal?: AbortSignal },
 ): Promise<RunAnswer> {
-  const body: Record<string, unknown> = { path, params };
+  const id = newRunId();
+  const stop = () => {
+    const url = URLExt.join(settings.baseUrl, 'api/notebooks/run', encodeURIComponent(id));
+    // The run's own request is aborted either way, so a failed stop is let go.
+    void ServerConnection.makeRequest(url, { method: 'DELETE' }, settings).catch(() => undefined);
+  };
+  opts.signal?.addEventListener('abort', stop, { once: true });
+  try {
+    return await postRun(settings, path, params, opts, id);
+  } finally {
+    opts.signal?.removeEventListener('abort', stop);
+  }
+}
+
+async function postRun(
+  settings: ServerConnection.ISettings,
+  path: string,
+  params: Record<string, unknown>,
+  opts: { save: boolean; signal?: AbortSignal },
+  id: string,
+): Promise<RunAnswer> {
+  const body: Record<string, unknown> = { path, params, id };
   if (opts.save) body.save = 'copy';
   const res = await ServerConnection.makeRequest(
     URLExt.join(settings.baseUrl, 'api/notebooks/run'),
