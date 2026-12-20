@@ -169,7 +169,7 @@ jobs:
         run: |
           bin="target/$TARGET/release/ganymede"
           if [[ "$TARGET" == *apple* ]]; then strip -x "$bin"; else strip "$bin"; fi
-      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-about
       - name: Third-party notices for this target's dependency tree
@@ -250,7 +250,7 @@ jobs:
           key: xcframework
       - name: Build
         run: scripts/build-xcframework.sh
-      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-about
       # The zip redistributes ganymede-ffi's dependencies, so their
