@@ -46,8 +46,10 @@ use ganymede_nbformat::{
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// The longest run, and the run's limit when the request names none.
 const MAX_RUN: Duration = Duration::from_secs(3600);
@@ -69,6 +71,9 @@ pub struct RunBody {
     /// `{ "tolerance"?, "results" }`, as `ganymede execute --expect`.
     /// `null` is none.
     expect: Option<Value>,
+    /// The caller's name for this run, so `DELETE /api/notebooks/run/{id}`
+    /// can stop it. `null` is none.
+    id: Option<String>,
 }
 
 fn bad(msg: impl Into<String>) -> HttpError {
@@ -119,6 +124,9 @@ pub struct RunRequest {
     pub save_copy: bool,
     /// Expected results (`expect`); the answer then holds `checks`.
     pub expect: Option<Expectation>,
+    /// The caller's name for the run (`id`), which
+    /// `DELETE /api/notebooks/run/{id}` stops it by.
+    pub id: Option<String>,
 }
 
 impl RunRequest {
@@ -155,12 +163,22 @@ impl RunRequest {
             None | Some(Value::Null) => None,
             Some(v) => Some(parse_expect(&v).map_err(|e| format!("expect: {e}"))?),
         };
+        let id = match body.id {
+            None => None,
+            Some(id) if valid_run_id(&id) => Some(id),
+            Some(id) => {
+                return Err(format!(
+                    "id must be 1 to {MAX_RUN_ID} letters, digits, '-' or '_', got {id:?}"
+                ))
+            }
+        };
         Ok(RunRequest {
             path,
             params,
             limit,
             save_copy,
             expect,
+            id,
         })
     }
 
@@ -169,6 +187,68 @@ impl RunRequest {
         let body: RunBody =
             serde_json::from_value(v).map_err(|e| format!("bad notebooks.run params: {e}"))?;
         Self::parse(body)
+    }
+}
+
+/// The longest run `id`: a UUID fits.
+const MAX_RUN_ID: usize = 64;
+
+fn valid_run_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_RUN_ID
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Runs going that named an `id`, each with what stops it. Stop in a
+/// browser aborts the request, but the connection can stay open (seen in
+/// WebKit), so the server never sees the client go and the run's kernel
+/// stays. Shared by every server in the process: ids are the callers'
+/// random names, and a second run with an id in use is refused.
+static RUNNING: LazyLock<Mutex<HashMap<String, Arc<Notify>>>> = LazyLock::new(Default::default);
+
+/// A run's place in [`RUNNING`], left when the run ends or is dropped.
+struct Running(String);
+
+impl Running {
+    fn enter(id: &str) -> Option<(Running, Arc<Notify>)> {
+        let mut map = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if map.contains_key(id) {
+            return None;
+        }
+        let stop = Arc::new(Notify::new());
+        map.insert(id.to_string(), stop.clone());
+        Some((Running(id.to_string()), stop))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// `DELETE /api/notebooks/run/{id}`: stop the run whose request
+/// named `id`. Its kernel is shut down and its request answered
+/// `status: "error"`, "the run was stopped". `204`; `404` when no run by
+/// that id is going.
+pub async fn stop(axum::extract::Path(id): axum::extract::Path<String>) -> axum::http::StatusCode {
+    let stop = RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .cloned();
+    match stop {
+        // A permit: a stop before the run waits for one still counts.
+        Some(stop) => {
+            stop.notify_one();
+            axum::http::StatusCode::NO_CONTENT
+        }
+        None => axum::http::StatusCode::NOT_FOUND,
     }
 }
 
@@ -204,6 +284,18 @@ async fn run_notebook_as(
     run_by: Option<String>,
 ) -> Result<Value, RunError> {
     let path = &request.path;
+    let (_running, stop) = match &request.id {
+        Some(id) => match Running::enter(id) {
+            Some((running, stop)) => (Some(running), Some(stop)),
+            None => {
+                return Err(RunError {
+                    status: 409,
+                    message: format!("a run named {id:?} is already going"),
+                })
+            }
+        },
+        None => (None, None),
+    };
     let _run_guard = state
         .collab
         .mount_of(path)
@@ -305,7 +397,7 @@ async fn run_notebook_as(
     // Cells this run started: only their outputs are its results. A cell
     // after a failure keeps what an earlier run saved.
     let mut ran = BTreeSet::new();
-    let outcome = tokio::time::timeout(limit, async {
+    let run = tokio::time::timeout(limit, async {
         let kernel = state.kernels.wait_started(&model.id).await;
         if let Err(e) = kernel {
             // `e` says which kernel and, when its boot failed, why.
@@ -367,14 +459,22 @@ async fn run_notebook_as(
             }
         }
         res
-    })
-    .await
-    .unwrap_or_else(|_| {
-        Err(format!(
-            "the run didn't finish in {} seconds",
-            limit.as_secs_f64()
-        ))
     });
+    let stopped = async {
+        match &stop {
+            Some(stop) => stop.notified().await,
+            None => std::future::pending().await,
+        }
+    };
+    let outcome = tokio::select! {
+        done = run => done.unwrap_or_else(|_| {
+            Err(format!(
+                "the run didn't finish in {} seconds",
+                limit.as_secs_f64()
+            ))
+        }),
+        () = stopped => Err("the run was stopped".to_string()),
+    };
 
     // Shut the kernel down before answering, so a caller that counts
     // kernels, or waits for a slot, sees it gone. The guard covers a call

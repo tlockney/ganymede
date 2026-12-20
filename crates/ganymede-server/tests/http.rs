@@ -13866,6 +13866,121 @@ async fn notebooks_run_answers_with_named_results() {
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
 
+/// `DELETE /api/notebooks/run/{id}`: a run whose request named an `id`
+/// stops when asked, its kernel goes, and its request is answered. A
+/// browser's Stop aborts the request, but the connection can stay open
+/// (seen in WebKit), so the server can't count on seeing the client go.
+#[tokio::test]
+async fn notebooks_run_stops_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb = json!({"cells": [
+            {"cell_type": "code", "execution_count": null, "id": "a", "metadata": {},
+             "outputs": [], "source": "result early true"},
+            {"cell_type": "code", "execution_count": null, "id": "b", "metadata": {},
+             "outputs": [], "source": "sleep 30000"}],
+        "nbformat": 4, "nbformat_minor": 5,
+        "metadata": {"kernelspec": {"name": "fake", "display_name": "Fake"}}});
+    std::fs::write(dir.path().join("slow.ipynb"), nb.to_string()).unwrap();
+    let app = build_router(state(dir.path()));
+    let kernels = || call(&app, "GET", "/api/kernels", None, Some(TOKEN));
+
+    // Nothing by that name is going.
+    let (s, _) = call(
+        &app,
+        "DELETE",
+        "/api/notebooks/run/stops-by-id",
+        None,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let running = {
+        let app = app.clone();
+        tokio::spawn(async move {
+            call(
+                &app,
+                "POST",
+                "/api/notebooks/run",
+                Some(json!({"path": "slow.ipynb", "id": "stops-by-id"})),
+                Some(TOKEN),
+            )
+            .await
+        })
+    };
+    let mut listed = Value::Null;
+    for _ in 0..100 {
+        listed = kernels().await.1;
+        if listed.as_array().is_some_and(|k| !k.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed:#}");
+
+    // A second run by the same id is refused while the first goes.
+    let (s, v) = call(
+        &app,
+        "POST",
+        "/api/notebooks/run",
+        Some(json!({"path": "slow.ipynb", "id": "stops-by-id"})),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v:#}");
+
+    // Behind the token like the rest of the API.
+    let (s, _) = call(&app, "DELETE", "/api/notebooks/run/stops-by-id", None, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    let (s, _) = call(
+        &app,
+        "DELETE",
+        "/api/notebooks/run/stops-by-id",
+        None,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, v) = tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .expect("the stopped run is answered")
+        .unwrap();
+    assert_eq!(s, StatusCode::OK, "{v:#}");
+    assert_eq!(v["status"], "error", "{v:#}");
+    assert_eq!(v["error"], "the run was stopped", "{v:#}");
+    assert_eq!(kernels().await.1, json!([]), "the run's kernel is gone");
+
+    // The id is free again once its run ends.
+    let (s, _) = call(
+        &app,
+        "DELETE",
+        "/api/notebooks/run/stops-by-id",
+        None,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // An id that can't be one is refused before a kernel starts.
+    for id in [
+        json!(""),
+        json!("has space"),
+        json!("x".repeat(65)),
+        json!(7),
+    ] {
+        let (s, v) = call(
+            &app,
+            "POST",
+            "/api/notebooks/run",
+            Some(json!({"path": "slow.ipynb", "id": id})),
+            Some(TOKEN),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{id} -> {v:#}");
+    }
+}
+
 // ----- listing open rooms (#893) ---------------------------------------------
 
 /// Open the notebook room for `path` over a websocket, announce `awareness`
