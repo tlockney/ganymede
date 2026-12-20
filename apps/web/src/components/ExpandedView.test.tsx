@@ -6,6 +6,8 @@ import { EditorView } from '@codemirror/view';
 import { NotebookModel } from '@jupyterlab/notebook';
 import type { Contents } from '@jupyterlab/services';
 import { ExpandedView } from './ExpandedView';
+import type { IRenderMime } from '@jupyterlab/rendermime-interfaces';
+import type { ExpandedChartTarget } from '../lib/expanded-view';
 import { createRendermime } from '../lib/jupyterlab';
 import { TABLE_MIME, type TableViewState } from '../lib/table-output';
 import { resetWrapCodeForTests, wrapCodeEnabled } from '../lib/wrap-code';
@@ -340,11 +342,37 @@ describe('ExpandedView (#822)', () => {
     expect(TABLE_MIME).toBeTruthy();
   });
 
-  it('draws a chart target as an image of its SVG in the chart host (#1399)', async () => {
+  const spyRendermime = () => {
     const rendermime = createRendermime('test.ipynb', {
       driveName: () => '',
       getDownloadUrl: async (p: string) => p,
     } as unknown as Contents.IManager);
+    const created: IRenderMime.IRenderer[] = [];
+    const createRenderer = rendermime.createRenderer.bind(rendermime);
+    rendermime.createRenderer = mime => {
+      const renderer = createRenderer(mime);
+      created.push(renderer);
+      return renderer;
+    };
+    return { rendermime, created };
+  };
+  const chartTarget = (rendermime: ReturnType<typeof createRendermime>): ExpandedChartTarget => ({
+    kind: 'chart',
+    title: 'Chart · Moons',
+    mimeType: 'application/vnd.vegalite.v5+json',
+    data: {
+      'application/vnd.vegalite.v5+json': {
+        mark: 'bar',
+        data: { values: [{ a: 'x', b: 1 }] },
+        encoding: { x: { field: 'a', type: 'nominal' }, y: { field: 'b', type: 'quantitative' } },
+      },
+    },
+    trusted: true,
+    rendermime,
+  });
+
+  it('draws a chart target as an image of its SVG in the chart host (#1399)', async () => {
+    const { rendermime, created } = spyRendermime();
     const { container, rerender } = render(
       <ExpandedView
         target={{
@@ -378,6 +406,8 @@ describe('ExpandedView (#822)', () => {
     });
     expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
     // Changing the target disposes the old renderer.
+    expect(created).toHaveLength(1);
+    expect(created[0]!.isDisposed).toBe(false);
     rerender(
       <ExpandedView
         target={{ kind: 'source', title: 'In [1]', source: 'x', readOnly: true }}
@@ -385,5 +415,17 @@ describe('ExpandedView (#822)', () => {
       />,
     );
     expect(container.querySelector('.expanded-chart-host')).toBeNull();
+    expect(created[0]!.isDisposed).toBe(true);
+  });
+
+  it('disposes the chart renderer on unmount (#1514)', async () => {
+    const { rendermime, created } = spyRendermime();
+    const { unmount } = render(
+      <ExpandedView target={chartTarget(rendermime)} onClose={() => {}} />,
+    );
+    expect(created).toHaveLength(1);
+    expect(created[0]!.isDisposed).toBe(false);
+    unmount();
+    expect(created[0]!.isDisposed).toBe(true);
   });
 });
