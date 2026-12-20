@@ -277,7 +277,7 @@ And the [server flags](#server-flags).
 
 | Flag | Effect |
 | --- | --- |
-| `--version <VERSION>` | ganymede-ui version, exactly. Default `0.21.0`. |
+| `--version <VERSION>` | ganymede-ui version, exactly. Default `0.22.0`. |
 | `--force` | Reinstall if this version is already installed. |
 
 ### `ui list`
@@ -714,7 +714,7 @@ given them.
 ```json
 {
   "base_url": "/",
-  "ganymede_version": "0.22.0",
+  "ganymede_version": "0.23.0",
   "hostname": "127.0.0.1",
   "password": false,
   "pid": 41237,
@@ -883,10 +883,6 @@ letters, digits, `-` or `_` (a UUID fits), and one already in use by a
 run that is going is `409`. A browser's Stop can't count on the server
 seeing the request go: the connection can stay open (seen in WebKit).
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 #### Expected results
 
 `ganymede execute --expect FILE` checks a notebook's named results
@@ -956,10 +952,6 @@ answer is `200` either way, with `checks` beside `results`; read
 message prefixed `expect: `.
 
 #### Expected results from another run
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
 
 `ganymede execute --expect-from SOURCE` takes the expected values from a
 reference instead of an expect file, to compare one notebook with
