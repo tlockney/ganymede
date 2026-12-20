@@ -316,8 +316,10 @@ manual clicks, simulator rotation, Screen Recording permission, or system
 dark-mode switch are required. On a headless Mac, enable Automation Mode
 without per-run authentication prompts first (`sudo DevToolsSecurity -enable`
 and `sudo automationmodetool enable-automationmode-without-authentication`).
-`ganymede-ui`'s nightly/manual `UI Tests` workflow (`ui-tests.yml`) runs
-the same script and uploads `app-screenshots` as a build artifact.
+`ganymede-ui`'s `UI Tests` workflow (`ui-tests.yml`) runs the same script
+when dispatched with `capture_screenshots` (the nightly run skips it) and
+uploads the PNGs as one `app-screenshots-<platform>` artifact per platform
+job (`macos`, `ipad`, `iphone`).
 
 `docs/scripts/app-screenshots.sh` keeps its scratch `DerivedData` (and any
 commit-SHA `ganymede` checkout) in `docs/scripts/work/` (git-ignored).
