@@ -42,9 +42,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # One job per platform (#1519): the whole suite in one job outgrew a
+  # single timeout, and the platforms run in parallel this way. `all` (and
+  # the nightly schedule) runs macOS, iPad and iPhone; `ios` runs iPad and
+  # iPhone. Each job has its own timeout and reports on its own.
   ui-tests:
+    name: ui-tests (${{ matrix.platform }})
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.platform == 'macos' && 120 || 90 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON((inputs.platform || 'all') == 'all' && '["macos","ipad","iphone"]' || inputs.platform == 'ios' && '["ipad","iphone"]' || format('["{0}"]', inputs.platform)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -118,7 +127,7 @@ jobs:
           apple/build/cli/ganymede --version
 
       - name: Enable macOS UI automation mode
-        if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' }}
+        if: ${{ matrix.platform == 'macos' }}
         run: |
           sudo DevToolsSecurity -enable
           sudo automationmodetool enable-automationmode-without-authentication
@@ -133,7 +142,7 @@ jobs:
       # which run-uitests.sh starts when `jupyter` is on PATH; test-only,
       # in its own venv.
       - name: Install jupyter_server for the stock Jupyter machine tests
-        if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' }}
+        if: ${{ matrix.platform == 'macos' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/stock-jupyter"
           "$RUNNER_TEMP/stock-jupyter/bin/pip" install --quiet 'jupyter_server==2.21.2'
@@ -146,14 +155,14 @@ jobs:
           UITEST_GAN_CLI: ${{ github.workspace }}/apple/build/cli/ganymede
           UITEST_ONLY: ${{ inputs.only_testing || '' }}
           UITEST_ITERATIONS: ${{ inputs.iterations || '1' }}
-        run: apple/scripts/run-uitests.sh "${{ inputs.platform || 'all' }}"
+        run: apple/scripts/run-uitests.sh "${{ matrix.platform }}"
 
       # After an update replaces the bundle on disk, the menu bar helper must not
       # keep faulting CoreUI (#1181). Needs the build the XCUITests just made.
       # Only a run that built the Mac app has the helper: not an iPad or iPhone
       # dispatch, nor a macOS one whose only_testing names no Mac tests (#1443).
       - name: Check the menu bar helper survives a bundle swap
-        if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' || inputs.platform == null }}
+        if: ${{ matrix.platform == 'macos' }}
         env:
           HELPER: apple/build/DerivedData/Build/Products/Debug/Ganymede.app/Contents/Helpers/GanymedeMenuBar.app
           UITEST_ONLY: ${{ inputs.only_testing || '' }}
@@ -169,7 +178,7 @@ jobs:
       # the kernel provider socket, and the bundled copy refusing update.
       # Needs the Mac app this run built, so the same skip as above.
       - name: Check the bundled ganymede CLI's MCP side
-        if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' || inputs.platform == null }}
+        if: ${{ matrix.platform == 'macos' }}
         env:
           APP: apple/build/DerivedData/Build/Products/Debug/Ganymede.app
           UITEST_ONLY: ${{ inputs.only_testing || '' }}
@@ -184,14 +193,14 @@ jobs:
         if: ${{ inputs.capture_screenshots != false }}
         env:
           DERIVED_DATA: apple/build/DerivedData
-          SCREENSHOT_PLATFORM: ${{ inputs.platform || 'all' }}
+          SCREENSHOT_PLATFORM: ${{ matrix.platform }}
         run: apple/scripts/capture-screenshots.sh apple/build/screenshots
 
       - name: Upload screenshots
         if: ${{ !cancelled() && inputs.capture_screenshots != false }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-screenshots
+          name: app-screenshots-${{ matrix.platform }}
           path: apple/build/screenshots
           if-no-files-found: ignore
 
@@ -214,6 +223,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ui-test-results
+          name: ui-test-results-${{ matrix.platform }}
           path: apple/build/uitest-results
           if-no-files-found: ignore
