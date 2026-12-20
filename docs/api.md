@@ -635,10 +635,6 @@ To stop a run from the client, name it with `"id"` and send `DELETE
 /api/notebooks/run/{id}`; the run answers `"status": "error"` and its
 kernel goes.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 A notebook that can't be read is `404` before any kernel starts:
 `{"message": "cannot read reports/missing.ipynb as a notebook", "reason": null}`.
 [Parameters and named results](reference.md#parameters-and-named-results)

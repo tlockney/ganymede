@@ -89,10 +89,6 @@ per-result overrides and the comparison rules.
 
 ### Check against another run
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 When the reference is another notebook, `--expect-from` runs it with the
 same parameters, on its own kernelspec (`--kernel` is for the target
 only), and compares its named results, so there is no expected
