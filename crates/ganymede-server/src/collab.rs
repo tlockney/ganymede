@@ -5783,6 +5783,10 @@ mod recovery_tests {
         }
 
         /// Whether the waiter's room turns writable within `secs` seconds.
+        /// Pass at least 4 s where the owner's last client has just left:
+        /// the owner's room retires on its tick a second later and the
+        /// waiter takes the lock on its next once-a-second retry, which can
+        /// land on the same virtual instant as the test's last look at 2 s.
         async fn writable_within(&self, id: &str, secs: u32) -> bool {
             for _ in 0..secs * 4 {
                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -5829,7 +5833,7 @@ mod recovery_tests {
 
         owner_tx.send(Cmd::Leave(1)).unwrap();
         assert!(
-            p.writable_within(&wid, 2).await,
+            p.writable_within(&wid, 4).await,
             "the waiter's room never turned writable"
         );
         assert_eq!(p.owner.open_rooms(), 0, "the owner's room retired early");
@@ -5908,7 +5912,7 @@ mod recovery_tests {
         tokio::time::sleep(POLL_INTERVAL * 3).await;
         owner_tx.send(Cmd::Leave(1)).unwrap();
         assert!(
-            p.writable_within(&wid, 2).await,
+            p.writable_within(&wid, 4).await,
             "the stale mark was never renewed"
         );
     }
