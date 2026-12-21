@@ -55,7 +55,7 @@ Jupyter server that speaks the same REST and websocket API.
 | Shell                            | [`src/App.tsx`](../src/App.tsx), [`src/components/`](../src/components/), [`src/styles/`](../src/styles/)                                                                                                              |
 | Build and PWA                    | [`vite.config.ts`](../vite.config.ts)                                                                                                                                                                                  |
 | Agent (optional, off by default) | [`packages/agent/`](../packages/agent/), [`src/components/SettingsSheet.tsx`](../src/components/SettingsSheet.tsx)                                                                                                     |
-| Mac and iPad app                 | [`apple/`](../apple/README.md)                                                                                                                                                                                         |
+| Mac and iPad app                 | [`apple/`](../../apple/README.md)                                                                                                                                                                                      |
 
 ## Backends
 
@@ -531,7 +531,7 @@ settings button, or a `ganymede:show-settings` window event).
 
 ## Mac and iPad app
 
-[`apple/`](../apple/README.md) is a SwiftUI app for macOS and iPadOS (and
+[`apple/`](../../apple/README.md) is a SwiftUI app for macOS and iPadOS (and
 iOS) built from one set of sources. XcodeGen generates the Xcode project
 from `apple/project.yml`. It runs Ganymede in its
 own process and shows this web app in a `WKWebView`:
@@ -644,11 +644,11 @@ own process and shows this web app in a `WKWebView`:
   page alone with `view=shortcuts` from the app's server, the notebook
   windows' origin, so a rebinding reaches them through local storage.
 
-- `apple/scripts/bootstrap.sh` downloads the XCFramework from a ganymede
-  release (or builds it from a ganymede checkout) and builds this repo's
-  `dist/` into `apple/build/`, then generates the Xcode project. CI
-  builds and tests both targets on macOS runners against the ganymede tag
-  or commit pinned in `GANYMEDE_REF` (`.github/workflows/ci.yml`).
+- `apps/apple/scripts/bootstrap.sh` builds the XCFramework from this
+  repository's `crates/` (or from another checkout, or a release's
+  download) and builds `apps/web/`'s `dist/` into `apps/apple/build/`,
+  then generates the Xcode project. CI builds and tests both targets on
+  macOS runners against this tree (`.github/workflows/apps.yml`).
 
 Where kernels run:
 
@@ -828,4 +828,4 @@ desktop WebKit plus iPad and iPhone viewports
 Simulators) plus automated dark/light Fremont Bridge screenshot capture
 live in `apple/Tests/GanymedeUITests/` (`.github/workflows/ui-tests.yml`,
 #919). See [CONTRIBUTING.md](../CONTRIBUTING.md) and
-[apple/README.md](../apple/README.md#build) for the commands.
+[apple/README.md](../../apple/README.md#build) for the commands.

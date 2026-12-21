@@ -4,7 +4,7 @@ Ganymede for Mac, iPad and iPhone runs the Ganymede server inside the app
 and shows the notebook in a window of its own, with a native sidebar,
 toolbar and menus. Notebooks stay on your device. This page starts the
 user guide, which goes on in the pages listed below;
-[apple/README.md](../apple/README.md) covers how the app is built.
+[apple/README.md](../../apple/README.md) covers how the app is built.
 
 ## Install
 

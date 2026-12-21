@@ -61,10 +61,10 @@ Both are signed and notarized apps that run the Ganymede server in their
 own process and can be the default app for `.ipynb` files. The app
 checks for new releases and installs them over itself, asking first
 ([Updates](docs/apps-mac.md#updates)); a main build has the same bundle ID,
-so it replaces an installed release ([apple/README.md](apple/README.md#download)).
+so it replaces an installed release ([apple/README.md](../apple/README.md#download)).
 The iPad and iPhone app is on TestFlight for internal testers.
 [docs/apps.md](docs/apps.md) is the apps' user guide;
-[apple/README.md](apple/README.md) has how to build them.
+[apple/README.md](../apple/README.md) has how to build them.
 
 A notebook's window shows its title in the toolbar, with the kernel's
 button beside it: "Python · This Mac · Idle" — the notebook's language,
@@ -105,7 +105,7 @@ To use the app for real, have Ganymede serve the built app
 and connect it to a server with `--allow-origin`.
 [docs/deploying.md](docs/deploying.md) has both setups step by step.
 
-[`apple/`](apple/README.md) builds a Mac and an iPad/iPhone app that run
+[`apple/`](../apple/README.md) builds a Mac and an iPad/iPhone app that run
 Ganymede in their own process and show this app in a web view. On the
 iPad and iPhone, TypeScript cells get a `device` global for native
 features such as the clipboard; [docs/device.md](docs/device.md) lists them.

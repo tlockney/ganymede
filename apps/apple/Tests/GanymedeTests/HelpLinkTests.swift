@@ -15,7 +15,8 @@ final class HelpLinkTests: XCTestCase {
             .deletingLastPathComponent() // GanymedeTests
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // apple
-            .deletingLastPathComponent()
+            .deletingLastPathComponent() // apps
+            .appending(path: "web")
         let page = repo.appending(path: "docs/\(HelpLink.apps.url.lastPathComponent).md")
         XCTAssertTrue(FileManager.default.fileExists(atPath: page.path), page.path)
     }

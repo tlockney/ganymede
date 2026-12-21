@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const root = process.cwd();
-const swift = readFileSync(join(root, 'apple/Sources/Ganymede/AgentCodeHighlight.swift'), 'utf8');
+const swift = readFileSync(
+  join(root, '../apple/Sources/Ganymede/AgentCodeHighlight.swift'),
+  'utf8',
+);
 const jupyterCSS = readFileSync(join(root, 'src/styles/jupyter.css'), 'utf8');
 
 /** The palette fields and the CSS variable each one copies. */

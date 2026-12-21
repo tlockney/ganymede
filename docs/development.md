@@ -155,6 +155,17 @@ prompt on known diffs and scores what it catches (on each change to
   manual runs run the whole CI. A failed weekly run opens a "Weekly CI run
   failed" issue, or comments on the open one. Add a path to the script's list only if
   no job can be affected by it.
+- **The apps.** `apps/` (the web app in `apps/web/`, the Apple apps in
+  `apps/apple/`) builds and tests in its own workflow, `apps.yml`, not
+  in `ci.yml`: `scripts/ci-changes.sh` counts `apps/` as not Rust, and
+  `scripts/apps-ci-changes.sh` picks the `apps.yml` jobs (`web-*`,
+  `apple-*`, named by platform folder). The apps link the XCFramework and
+  bundle and test against the `ganymede` CLI built from this tree, never a
+  release, so a change to the crates ganymede-ffi builds, `Cargo.lock` or
+  the journal skill runs the Apple and e2e jobs too. The XCFramework and
+  CLI are cached by a hash of those inputs. Both scripts' outputs are
+  checked by `scripts/test-ci-changes.sh`; a new platform folder adds its
+  jobs and filter cases beside these.
 - **The XCFramework.** `ffi (macos-latest)` builds it only when the change
   can affect ganymede-ffi (the script's `ffi` output: anything but
   `ganymede-cli`, `ganymede-engine`, the test and tooling directories,

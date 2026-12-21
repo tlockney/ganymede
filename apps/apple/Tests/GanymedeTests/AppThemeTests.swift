@@ -13,7 +13,7 @@ import UIKit
 enum ThemeTestSupport {
     static let themesDirectory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
-        .appendingPathComponent("../../../public/themes")
+        .appendingPathComponent("../../../web/public/themes")
         .standardizedFileURL
 
     static func loadCatalogData() throws -> Data {

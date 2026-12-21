@@ -191,27 +191,12 @@ describe('skill tool names', () => {
   });
 });
 
-// What `GANYMEDE_REF` in ci.yml holds, and so what `--update` writes: a
-// commit between releases, a release tag after `scripts/release-pins.sh`.
-const GANYMEDE_REF = /^(?:[0-9a-f]{40}|v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
-
-describe('GANYMEDE_REF pattern', () => {
-  it('accepts a commit and a release tag, and nothing else', () => {
-    expect('c876760b0661f402d2f61583304666d14e46997f').toMatch(GANYMEDE_REF);
-    expect('v0.19.1').toMatch(GANYMEDE_REF);
-    expect('v1.0.0-rc.1').toMatch(GANYMEDE_REF);
-    expect('main').not.toMatch(GANYMEDE_REF);
-    expect('c876760').not.toMatch(GANYMEDE_REF);
-  });
-});
-
 describe('journal UPSTREAM.json', () => {
-  it('records the Ganymede ref and a sha256 for each of the three plugin files', () => {
+  it('records a sha256 for each of the three plugin files', () => {
     const upstream = JSON.parse(
       readFileSync(new URL('../skills/journal/UPSTREAM.json', import.meta.url), 'utf8'),
-    ) as { ganymede_ref?: unknown; files?: Record<string, unknown> };
+    ) as { files?: Record<string, unknown> };
 
-    expect(upstream.ganymede_ref).toMatch(GANYMEDE_REF);
     expect(Object.keys(upstream.files ?? {}).sort()).toEqual([
       'SKILL.md',
       'python.md',

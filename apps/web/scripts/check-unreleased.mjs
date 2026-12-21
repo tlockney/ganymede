@@ -13,7 +13,7 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 const root = new URL('../', import.meta.url);
 const files = [
   'README.md',
-  'apple/README.md',
+  '../apple/README.md',
   ...readdirSync(new URL('docs/', root))
     .filter(f => f.endsWith('.md') && f !== 'releasing.md')
     .map(f => `docs/${f}`),

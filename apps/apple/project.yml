@@ -78,7 +78,7 @@ packages:
     exactVersion: 2.10.1
   # The `device` bridge for notebook cells, on the kernel web view only (#99).
   GanymedeDevice:
-    path: ../packages/device
+    path: ../web/packages/device
 settings:
   base:
     SWIFT_VERSION: '5.0'
