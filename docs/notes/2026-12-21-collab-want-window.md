@@ -1,4 +1,4 @@
-## 2026-12-21, the waiter's window in the room-lock tests (#1151)
+## 2026-12-21, the waiter's window in the room-lock tests (#1204)
 
 `a_waiting_room_renews_its_mark_on_each_retry` failed once on main's
 macOS e2e job (435341f, 2026-12-21), "the stale mark was never renewed";
