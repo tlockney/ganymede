@@ -1,9 +1,9 @@
 /* The landing page's palette and fonts (site/style.css), so the docs read as
    the same site. Keep the two in step. */
 :root {
-  --vp-c-brand-1: #9c5700;
-  --vp-c-brand-2: #8f5100;
-  --vp-c-brand-3: #9c5700;
+  --vp-c-brand-1: #8f5100;
+  --vp-c-brand-2: #7f4800;
+  --vp-c-brand-3: #8f5100;
   --vp-c-brand-soft: rgba(249, 160, 63, 0.16);
 
   --vp-c-bg: #fbf9f5;
