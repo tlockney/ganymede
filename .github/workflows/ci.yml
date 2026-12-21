@@ -514,7 +514,7 @@ jobs:
         with:
           persist-credentials: false
       - if: needs.changes.outputs.code != 'false'
-        run: shellcheck -s sh site/install.sh scripts/test-install.sh scripts/test-workstation.sh validation/nb-cli.sh scripts/ci-changes.sh scripts/test-ci-changes.sh
+        run: shellcheck -s sh site/install.sh scripts/test-install.sh scripts/test-workstation.sh validation/nb-cli.sh scripts/ci-changes.sh scripts/test-ci-changes.sh scripts/apps-ci-changes.sh
       - if: needs.changes.outputs.code != 'false'
         run: scripts/test-ci-changes.sh
       - if: needs.changes.outputs.code != 'false'

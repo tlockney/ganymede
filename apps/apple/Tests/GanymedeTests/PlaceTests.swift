@@ -1024,7 +1024,7 @@ final class PlaceTests: XCTestCase {
     func testTheServerStoppedWaitMatchesThePages() throws {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
-            .appendingPathComponent("../../../src/lib/room-stopped.ts")
+            .appendingPathComponent("../../../web/src/lib/room-stopped.ts")
             .standardizedFileURL
         let source = try String(contentsOf: file, encoding: .utf8)
         let line = try XCTUnwrap(

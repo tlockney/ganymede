@@ -1,7 +1,7 @@
 # Ganymede for macOS and iPadOS
 
 A SwiftUI app that runs the Ganymede server in its own process and shows
-ganymede-ui in a web view. [docs/apps.md](../docs/apps.md) starts the
+ganymede-ui in a web view. [docs/apps.md](../web/docs/apps.md) starts the
 user guide: install, then a page each on the Mac app, the iPad and iPhone
 apps, connected machines and more. This page covers how the app works and how to build
 it. The iPad and iPhone app is built from the same sources as the Mac's
@@ -28,7 +28,7 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
 - The window's sidebar, toolbar, custom tab strip, status bar, menus,
   terminals, text editor and inspector are SwiftUI and AppKit (UIKit on
   iPadOS); the page shows just the notebook.
-  [docs/architecture.md](../docs/architecture.md) has the split between the
+  [docs/architecture.md](../web/docs/architecture.md) has the split between the
   shell and the page.
 - On the Mac, settings shared with `ganymede serve` (MCP, Tailnet allow
   list, and host read defaults) are stored in `ganymede.toml` through
@@ -47,7 +47,7 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
   terminations are capped so a crashing kernel stops cleanly rather than
   looping, and `device` permission prompts route to the window showing the
   calling kernel's notebook. TypeScript cells get the `device` API (see
-  [docs/device.md](../docs/device.md)); Pyodide gets cross-origin isolation
+  [docs/device.md](../web/docs/device.md)); Pyodide gets cross-origin isolation
   (`static_headers` on `/kernel.html` and `/assets/*`) for in-place
   `SharedArrayBuffer` interrupts and direct `ContentsManager` DriveFS
   access (`credentials: 'omit'`, keeping `kernel.html` free of login
@@ -62,7 +62,7 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
 
 ## Crash reports
 
-Off until the user says yes ([docs/apps.md](../docs/apps.md#crash-reports)
+Off until the user says yes ([docs/apps.md](../web/docs/apps.md#crash-reports)
 has what is sent). Crashes in the app and panics in its embedded server
 (ganymede-ffi) go to Ganymede's Sentry; scrubbing happens in the app,
 before anything is sent.
@@ -110,7 +110,7 @@ package installs stay within 2.5.2 for the App Store submission:
 Each ganymede-ui release uploads the iPad and iPhone app to TestFlight for
 internal testers, and a `testflight_only` run of the Release workflow
 uploads the current `main` between releases (`release.yml`'s `ios` job, set up as
-[docs/releasing.md](../docs/releasing.md#the-ipad-and-iphone-app-testflight)
+[docs/releasing.md](../web/docs/releasing.md#the-ipad-and-iphone-app-testflight)
 says). Members of the team's internal testing group install it with the
 TestFlight app. TestFlight builds expire after 90 days; the next upload
 replaces them.
@@ -120,56 +120,63 @@ replaces them.
 Needs an Apple silicon Mac with macOS 26 or later, Xcode 26 or later
 (the apps target macOS 26 and iOS 26), Node 24, and
 [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
-The app links ganymede-ffi as `GanymedeFFI.xcframework`, which
-`bootstrap.sh` gets one of two ways:
+The app links ganymede-ffi as `GanymedeFFI.xcframework`. `bootstrap.sh`
+(`apps/apple/scripts/bootstrap.sh`, run from the repository root or
+anywhere) builds it from this repository's `crates/` with
+`scripts/build-xcframework.sh`, unless one of these says otherwise:
 
+- `GANYMEDE_XCFRAMEWORK=<dir>` copies an XCFramework built earlier. CI
+  uses it for its cached build, keyed on a hash of what ganymede-ffi
+  compiles.
+- `GANYMEDE_DIR=<checkout>` builds it from another checkout of
+  tlockney/ganymede instead of this tree.
 - `GANYMEDE_REF=vX.Y.Z` downloads it from that
   [tlockney/ganymede](https://github.com/tlockney/ganymede) release
   (`GanymedeFFI.xcframework.zip`) and checks it against the release's
-  `.sha256`; a mismatch or a missing asset fails. Releases from
-  ganymede v0.8.0 on carry it.
-- `GANYMEDE_DIR=<checkout>` builds it from a checkout of
-  tlockney/ganymede with its `scripts/build-xcframework.sh`, for a commit
-  that isn't a release or a local change to ganymede. This needs Rust
-  (rustup), and Xcode as the active developer directory
-  (`xcode-select -p`) with the iOS platform installed
-  (`xcodebuild -downloadPlatform iOS`); `bootstrap.sh` checks both
-  before it builds. `GANYMEDE_DIR` wins when both are set.
-- `GANYMEDE_XCFRAMEWORK=<dir>` copies an XCFramework built earlier. CI
-  uses it for its cached build of a pinned commit; it wins over both.
+  `.sha256`; a mismatch or a missing asset fails. For linking an older
+  release by hand; CI never downloads one.
+
+Building it needs Rust (rustup), and Xcode as the active developer
+directory (`xcode-select -p`) with the iOS platform installed
+(`xcodebuild -downloadPlatform iOS`); `bootstrap.sh` checks both before it
+builds.
 
 The Mac app can also bundle the `ganymede` command line tool, which
 Settings links into `~/.local/bin` (#686). `bootstrap.sh` puts it at
-`apple/build/cli/ganymede` from the first of these that applies, and the
-`Ganymede` target's build phase copies it into
+`apps/apple/build/cli/ganymede` from the first of these that applies, and
+the `Ganymede` target's build phase copies it into
 `Contents/Helpers/ganymede` and signs it:
 
-- `GANYMEDE_CLI=<binary>` copies a `ganymede` built earlier.
-- `GANYMEDE_DIR` builds it in that checkout
-  (`cargo build --release -p ganymede-cli --target aarch64-apple-darwin`).
+- `GANYMEDE_CLI=none` bundles none (the iOS jobs).
+- `GANYMEDE_CLI=<binary>` copies a `ganymede` built earlier, such as CI's
+  cached build of this tree.
+- `GANYMEDE_DIR` builds it in that checkout, and with none of these set
+  it builds it in this tree: `cargo build --release --locked -p
+ganymede-cli --features crash-reporting --target aarch64-apple-darwin`
+  (`GANYMEDE_CLI_FEATURES` changes the features; `crash-reporting` is what
+  `release.yml` builds with).
 - `GANYMEDE_REF=vX.Y.Z` downloads the release's
   `ganymede-<version>-aarch64-apple-darwin.tar.gz` and checks its
   `.sha256`, for a release later than v0.13.0. Up to v0.13.0, `ganymede
 update` replaces the binary where it runs, which would break the app's
   signature ([ganymede#883](https://github.com/tlockney/ganymede/issues/883)),
-  so `bootstrap.sh` skips the tool with a message, as it does for
-  `GANYMEDE_XCFRAMEWORK` alone. A build without it works; Settings hides
-  the section.
+  so `bootstrap.sh` skips the tool with a message. A build without it
+  works; Settings hides the section.
 
 ```sh
-GANYMEDE_REF=vX.Y.Z apple/scripts/bootstrap.sh
-# or
-GANYMEDE_DIR=~/src/ganymede apple/scripts/bootstrap.sh
-open apple/Ganymede.xcodeproj
+apps/apple/scripts/bootstrap.sh
+open apps/apple/Ganymede.xcodeproj
 ```
 
-CI and release builds use `GANYMEDE_REF` from the top of ci.yml:
-a release tag downloads, a commit SHA checks out and builds. The build
-for a commit is cached under its SHA, so only the first run after the
-pin moves builds it; later runs and pull requests restore it.
+CI builds the XCFramework and the CLI from the tree in the same checkout
+as the apps (`.github/workflows/apps.yml`, `.github/actions/apple-setup`).
+Both are cached under a hash of `Cargo.lock`, `Cargo.toml`, `crates/` and
+the journal skill (the XCFramework's also includes
+`scripts/build-xcframework.sh`), so only a change to those builds them;
+later runs and pull requests restore them.
 
-`bootstrap.sh` puts the XCFramework and this repo's `dist/` into
-`apple/build/` and generates the Xcode project from `project.yml`. Pick
+`bootstrap.sh` puts the XCFramework and `apps/web/`'s `dist/` into
+`apps/apple/build/` and generates the Xcode project from `project.yml`. Pick
 your team under Signing & Capabilities, then Run: the `Ganymede` scheme
 for the Mac, `Ganymede-iOS` for an iPad, iPhone or simulator. With the
 `Ganymede` scheme selected, Run opens the Mac app even when a phone is
@@ -248,7 +255,7 @@ attaches `Ganymede-macOS-<version>.zip`: an Apple silicon app signed with a
 Developer ID, notarized, and stapled. Unzip it, move `Ganymede.app` to
 Applications, and open it; Gatekeeper opens it without a warning.
 `release.yml` builds it with `scripts/release-app.sh`
-([docs/releasing.md](../docs/releasing.md)).
+([docs/releasing.md](../web/docs/releasing.md)).
 
 The latest build of `main` is always at
 [`main-build`](https://github.com/tlockney/ganymede-ui/releases/tag/main-build):
@@ -259,7 +266,7 @@ signed `appcast.xml` on each push to `main` that changes the app (#539,
 and data, so it replaces an installed release when moved to Applications. By
 default it waits for the next release; setting **Release channel** to
 **Bleeding edge** in Settings › General › Updates tracks newer main builds
-automatically ([docs/releasing.md](../docs/releasing.md#main-builds)).
+automatically ([docs/releasing.md](../web/docs/releasing.md#main-builds)).
 
 To sign and notarize a build yourself, run `scripts/release-app.sh` after
 `bootstrap.sh`, with the variables its header lists; with

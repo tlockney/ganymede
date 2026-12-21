@@ -1,0 +1,78 @@
+name: Build the ganymede CLI
+description: >
+  The `ganymede` command line tool built from this tree (#1187), for the
+  e2e server and the Mac app's bundled copy. With caches, the binary is
+  cached under a hash of what it compiles (the workspace's Cargo files,
+  crates/ and the journal skill the server embeds), so only a change to
+  those builds it. Runs after the repo's own checkout. Outputs the
+  binary's absolute path.
+
+inputs:
+  target:
+    description: >
+      The Rust target, such as aarch64-apple-darwin. Empty builds for the
+      runner.
+    default: ''
+  features:
+    description: >
+      Cargo features. release.yml builds with crash-reporting, so the
+      bundled Mac copy does too; the e2e server needs none.
+    default: ''
+  caches:
+    description: >
+      Restore and save the binary's cache and Rust's. CI only: a signed
+      build passes 'false', so no cache a pull request could have written
+      reaches an app that ships.
+    default: 'false'
+
+outputs:
+  path:
+    description: The built binary.
+    value: ${{ steps.out.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: out
+      shell: bash
+      run: echo "path=$GITHUB_WORKSPACE/.cli-cache/ganymede" >> "$GITHUB_OUTPUT"
+    - id: cli
+      if: ${{ inputs.caches == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cli-cache/ganymede
+        key: ganymede-cli-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ inputs.features }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', 'plugins/ganymede-journal/skills/**') }}
+    - if: ${{ steps.cli.outputs.cache-hit != 'true' }}
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: stable
+        targets: ${{ inputs.target }}
+    - if: ${{ inputs.caches == 'true' && steps.cli.outputs.cache-hit != 'true' }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: cli-${{ inputs.target }}
+    - if: ${{ steps.cli.outputs.cache-hit != 'true' }}
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        FEATURES: ${{ inputs.features }}
+        FAST: ${{ inputs.caches }}
+      run: |
+        # What ci.yml's ffi job does on pull requests: a CI build is only
+        # tested, never shipped, so a quick one will do.
+        if [[ "$FAST" == true ]]; then
+          export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+        fi
+        args=(--release --locked -p ganymede-cli)
+        [[ -z "$FEATURES" ]] || args+=(--features "$FEATURES")
+        [[ -z "$TARGET" ]] || args+=(--target "$TARGET")
+        cargo build "${args[@]}"
+        built=target/release/ganymede
+        [[ -z "$TARGET" ]] || built=target/$TARGET/release/ganymede
+        mkdir -p .cli-cache
+        cp "$built" .cli-cache/ganymede
+    - shell: bash
+      run: |
+        # Fails here, not in a later step, when the binary is missing or
+        # the wrong kind for the runner.
+        "$GITHUB_WORKSPACE/.cli-cache/ganymede" --version

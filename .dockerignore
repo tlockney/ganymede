@@ -8,3 +8,5 @@ docs/.vitepress/dist
 docs/.vitepress/cache
 validation/out
 e2e/wasm-smoke/target
+# The web and Apple apps (apps.yml); the image builds only the Rust crates.
+apps/

@@ -105,5 +105,6 @@ and config dirs, and need:
 @tlockney/cdp-kernel && cdp-kernel install --runtime node`);
 - the browsers (`npx playwright install chromium webkit`).
 
-CI's `jupyterlab` job runs all of them when this package, the device
-package's sources or CI change (`scripts/ci-changes.sh`).
+CI's `web-jupyterlab` job (`.github/workflows/apps.yml`) runs all of them
+when this package, the device package's sources or CI change
+(`scripts/apps-ci-changes.sh`).

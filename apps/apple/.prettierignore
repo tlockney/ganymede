@@ -1,0 +1,4 @@
+# Prettier ignore for apps/apple, checked by apps/web's `npm run format:check`.
+build
+# Fremont Bridge fixture copied from ganymede examples (#919).
+Tests/GanymedeUITests/Fixtures

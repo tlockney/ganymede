@@ -1,0 +1,102 @@
+name: Apple app setup
+description: >
+  Everything before xcodebuild for the apps in apps/apple/: ganymede-ffi's
+  XCFramework built from this tree (#1187), the bundled ganymede CLI
+  (.github/actions/ganymede-cli), npm ci in apps/web, xcodegen and
+  apps/apple/scripts/bootstrap.sh. Used by apps.yml (apple-macos,
+  apple-ios) and, once they move here, release.yml and main-build.yml
+  (#547). Runs after the repo's own checkout.
+
+inputs:
+  caches:
+    description: >
+      Restore and save caches: the XCFramework and CLI built from this
+      tree (#486), Rust, npm and Swift packages. CI only: a signed build
+      (release.yml, main-build.yml) passes 'false', so no cache a pull
+      request could have written reaches an app that ships.
+    default: 'false'
+  sentry-sourcemaps:
+    description: >
+      'true' for signed builds: bootstrap.sh builds the web UI with source
+      maps and uploads them to Sentry (SENTRY_SOURCEMAPS=1), with
+      sentry-auth-token.
+    default: 'false'
+  sentry-auth-token:
+    description: The Sentry token for sentry-sourcemaps.
+    default: ''
+  cli:
+    description: >
+      'false' for the iOS jobs, which bundle no command line tool:
+      bootstrap.sh gets GANYMEDE_CLI=none and skips building one (#686).
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    # The XCFramework is built from this checkout's crates. With caches,
+    # it is cached under a hash of everything ganymede-ffi compiles: the
+    # workspace's Cargo files, crates/, the journal skill the server
+    # embeds, and the build script. So only a change to those builds it
+    # (#486). Pull requests restore main's cache but can't write one main
+    # reads.
+    - id: ffi
+      if: ${{ inputs.caches == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ffi-cache/GanymedeFFI.xcframework
+        key: ganymede-xcframework-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', 'plugins/ganymede-journal/skills/**', 'scripts/build-xcframework.sh') }}
+    - if: ${{ steps.ffi.outputs.cache-hit != 'true' }}
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: stable
+        targets: aarch64-apple-darwin, aarch64-apple-ios, aarch64-apple-ios-sim
+    - if: ${{ inputs.caches == 'true' && steps.ffi.outputs.cache-hit != 'true' }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: xcframework
+    # The CLI the Mac app bundles (#686), built from this tree with the
+    # features release.yml uses. The iOS app bundles none.
+    - id: cli
+      if: ${{ inputs.cli != 'false' }}
+      uses: ./.github/actions/ganymede-cli
+      with:
+        target: aarch64-apple-darwin
+        features: crash-reporting
+        caches: ${{ inputs.caches }}
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+        cache: ${{ inputs.caches == 'true' && 'npm' || '' }}
+        cache-dependency-path: apps/web/package-lock.json
+    - shell: bash
+      run: npm ci
+      working-directory: apps/web
+    # Swift package checkouts, by Package.resolved: resolving them takes
+    # about 2.5 minutes, which each app job would pay (#543).
+    - if: ${{ inputs.caches == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: apps/apple/build/DerivedData/SourcePackages
+        key: swift-packages-${{ runner.os }}-${{ hashFiles('apps/apple/Package.resolved') }}
+    - shell: bash
+      run: brew install xcodegen
+    # A CI build is only tested, never shipped, so a quick one will do (as
+    # in ci.yml's ffi job); a signed build keeps Cargo.toml's profile.
+    - if: ${{ inputs.caches == 'true' }}
+      shell: bash
+      run: echo "CARGO_PROFILE_RELEASE_LTO=off" >> "$GITHUB_ENV" && echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+    # On a cache miss bootstrap.sh builds the XCFramework in this checkout
+    # (scripts/build-xcframework.sh); on a hit it copies the cached one.
+    - shell: bash
+      run: apps/apple/scripts/bootstrap.sh
+      env:
+        GANYMEDE_XCFRAMEWORK: ${{ steps.ffi.outputs.cache-hit == 'true' && format('{0}/.ffi-cache/GanymedeFFI.xcframework', github.workspace) || '' }}
+        GANYMEDE_CLI: ${{ inputs.cli == 'false' && 'none' || steps.cli.outputs.path }}
+        SENTRY_SOURCEMAPS: ${{ inputs.sentry-sourcemaps == 'true' && '1' || '' }}
+        SENTRY_AUTH_TOKEN: ${{ inputs.sentry-auth-token }}
+    # What the ffi cache step saves when the job ends.
+    - if: ${{ inputs.caches == 'true' && steps.ffi.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        mkdir -p .ffi-cache
+        cp -R apps/apple/build/GanymedeFFI.xcframework .ffi-cache/

@@ -1,29 +1,20 @@
-name: CI
+name: Apps
+
+# Builds and tests apps/ on pull requests and pushes to main (#1187): the
+# web app, its packages and the Apple apps. Jobs are named by platform
+# folder (web-*, apple-*), so another platform under apps/ adds its own
+# siblings without renaming these. What the apps link and bundle is built
+# from this tree, never downloaded from a release: the XCFramework from
+# crates/, the ganymede CLI from crates/ganymede-cli.
 
 on:
   push:
     branches: [main]
   pull_request:
-  # release.yml runs these checks on the tag alongside its app builds,
-  # and on manual branch runs before them, without macos-app and ios-app:
-  # the last app change passed them on main, and release.yml's own macos
-  # and ios jobs build the apps (#361, #491).
-  workflow_call:
-    inputs:
-      skip_macos:
-        description: Skip the macos-app and ios-app jobs
-        type: boolean
-        default: false
+  workflow_dispatch:
 
 permissions:
   contents: read
-
-# The tlockney/ganymede tag or commit whose ganymede-ffi the apps link, for
-# macos-app and ios-app here and for release.yml and main-build.yml, which
-# read it from this file.
-env:
-  # A tag downloads the release's XCFramework; a commit builds it.
-  GANYMEDE_REF: v0.23.0
 
 # A new push to a pull request cancels its older run; runs on main finish.
 concurrency:
@@ -31,18 +22,20 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Which of the slow jobs below a pull request needs: scripts/ci-changes.sh
-  # skips e2e, macos-app and ios-app when the PR can't affect them (docs, a release
-  # PR's version bump, or only the other job's files) (#344). A job skipped
-  # by its `if` reports success, so the required checks pass. If this job
-  # fails, its outputs are empty and every job runs. A push to main is
-  # checked the same way (#360); any other event runs everything.
+  # Which of the jobs below a pull request needs: scripts/apps-ci-changes.sh
+  # skips the ones it can't affect (docs, a change to another platform, or
+  # only the other job's files) (#344, #1187). A job skipped by its `if`
+  # reports success, so the required checks pass. If this job fails, its
+  # outputs are empty and every job runs. A push to main is checked the same
+  # way; any other event runs everything.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      web: ${{ steps.changes.outputs.web }}
       e2e: ${{ steps.changes.outputs.e2e }}
       macos: ${{ steps.changes.outputs.macos }}
+      macos_cli: ${{ steps.changes.outputs.macos_cli }}
       device: ${{ steps.changes.outputs.device }}
       device_swift: ${{ steps.changes.outputs.device_swift }}
       jupyterlab: ${{ steps.changes.outputs.jupyterlab }}
@@ -53,14 +46,19 @@ jobs:
           # The merge commit and its first parent, the base.
           fetch-depth: 2
       - id: changes
-        run: scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+        run: scripts/apps-ci-changes.sh | tee -a "$GITHUB_OUTPUT"
         env:
           # A push's base: main before the push (the script fetches it).
           BASE_SHA: ${{ github.event.before }}
 
-  build:
+  web-build:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,10 +67,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: apps/web/package-lock.json
       - run: npm ci
       - run: npm run check
-      # Fetches the journal plugin skill at GANYMEDE_REF and compares its
-      # hashes with packages/agent/skills/journal/UPSTREAM.json (#1149).
+      # Compares the journal plugin skill in this tree with the in-app
+      # copy's hashes in packages/agent/skills/journal/UPSTREAM.json (#1149).
       - run: node scripts/check-agent-skills.mjs
       - run: npm test
       - run: npm run build
@@ -81,17 +80,20 @@ jobs:
       # The bundled API reference stays out of the page's start-up chunks (#1158).
       - run: npm run check:agent-reference
 
-  # The `device` package in packages/device (#560): its type check, unit
-  # tests and build, then its preload in a real Worker under cdp-kernel's
-  # browser target in headless Chromium. cdp-kernel is a checkout pinned to
-  # the release the package targets (its preload and host options,
-  # tlockney/cdp-kernel#384); bump it with the package. The browser test
-  # fails, not skips, when CDPK_DIR is set but unusable.
-  device:
+  # The `device` package in apps/web/packages/device (#560): its type check,
+  # unit tests and build, then its preload in a real Worker under
+  # cdp-kernel's browser target in headless Chromium. cdp-kernel is a
+  # checkout pinned to the release the package targets (its preload and host
+  # options, tlockney/cdp-kernel#384); bump it with the package. The browser
+  # test fails, not skips, when CDPK_DIR is set but unusable.
+  web-device:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.device != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,15 +109,15 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: |
-            package-lock.json
+            apps/web/package-lock.json
             cdp-kernel/package-lock.json
       - run: npm ci
       - run: npm run check
-        working-directory: packages/device
+        working-directory: apps/web/packages/device
       - run: npm test
-        working-directory: packages/device
+        working-directory: apps/web/packages/device
       - run: npm run build
-        working-directory: packages/device
+        working-directory: apps/web/packages/device
       - run: npm ci
         working-directory: cdp-kernel
       # Chromium, keyed on the installed Playwright version.
@@ -129,20 +131,20 @@ jobs:
           npx playwright install chromium
           timeout 5m npx playwright install-deps chromium || { sudo pkill -x apt-get || true; echo "::warning::apt failed; using the runner image's libraries"; }
       - run: node --test test/browser.test.ts
-        working-directory: packages/device
+        working-directory: apps/web/packages/device
         env:
           CDPK_DIR: ${{ github.workspace }}/cdp-kernel
 
   # The device package's Swift DeviceBridge (#560): its unit tests on macOS
-  # and a build for iOS. The apps build it too, in macos-app and ios-app.
-  device-swift:
+  # and a build for iOS. The apps build it too, in apple-macos and apple-ios.
+  apple-device-swift:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.device_swift != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: packages/device
+        working-directory: apps/web/packages/device
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,18 +154,20 @@ jobs:
       - run: xcodebuild -list
       - run: xcodebuild build -scheme GanymedeDevice -destination 'generic/platform=iOS' -quiet
 
-  # The built app against a real `ganymede serve` (a pinned release binary,
-  # no Python) running cdp-kernel's TypeScript kernel, and against the
-  # in-browser kernel, driven by Playwright (e2e/, `npm run e2e`).
-  e2e:
+  # The built app against a real `ganymede serve`, built from this tree (no
+  # Python), running cdp-kernel's TypeScript kernel, and against the
+  # in-browser kernel, driven by Playwright (apps/web/e2e/, `npm run e2e`).
+  web-e2e:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # What this job installs, in one place.
-      GANYMEDE_VERSION: 0.23.0
       CDP_KERNEL_VERSION: 0.20.0
+    defaults:
+      run:
+        working-directory: apps/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,11 +176,19 @@ jobs:
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      # The server is this tree's ganymede CLI, cached by a hash of the
+      # crates it compiles.
+      - id: cli
+        uses: ./.github/actions/ganymede-cli
+        with:
+          caches: 'true'
       - name: Install Ganymede and cdp-kernel
+        env:
+          CLI: ${{ steps.cli.outputs.path }}
         run: |
-          # The install script from the same tag as the binary.
-          curl -fsSL "https://raw.githubusercontent.com/tlockney/ganymede/v$GANYMEDE_VERSION/site/install.sh" \
-            | sh -s -- --version "$GANYMEDE_VERSION" --no-kernel --bin-dir "$HOME/.local/bin"
+          mkdir -p "$HOME/.local/bin"
+          cp "$CLI" "$HOME/.local/bin/ganymede"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           npm install -g "@tlockney/cdp-kernel@$CDP_KERNEL_VERSION"
           cdp-kernel install --runtime node
@@ -204,32 +216,32 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: screenshots
-          path: test-results/screenshots
+          name: web-e2e-screenshots
+          path: apps/web/test-results/screenshots
           if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-test-results
+          name: web-e2e-test-results
           path: |
-            test-results
-            playwright-report
+            apps/web/test-results
+            apps/web/playwright-report
           if-no-files-found: ignore
 
-  # The JupyterLab extension in packages/jupyterlab-device (#1221): its
-  # type check, unit tests and build, then its Playwright tests, in
-  # Chromium and WebKit, of JupyterLab served by `ganymede serve` with
-  # cdp-kernel's Node kernel, at the e2e job's pinned versions. Nothing
-  # else depends on it, so it runs for its own changes, the device
-  # package's sources it bundles, and CI's.
-  jupyterlab:
+  # The JupyterLab extension in apps/web/packages/jupyterlab-device (#1221):
+  # its type check, unit tests and build, then its Playwright tests, in
+  # Chromium and WebKit, of JupyterLab served by `ganymede serve` (built
+  # from this tree) with cdp-kernel's Node kernel, at the web-e2e job's
+  # pinned cdp-kernel. Nothing else depends on it, so it runs for its own
+  # changes, the device package's sources it bundles, and CI's.
+  web-jupyterlab:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.jupyterlab != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
-        working-directory: packages/jupyterlab-device
+        working-directory: apps/web/packages/jupyterlab-device
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -239,22 +251,27 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: |
-            package-lock.json
-            packages/jupyterlab-device/package-lock.json
+            apps/web/package-lock.json
+            apps/web/packages/jupyterlab-device/package-lock.json
+      - id: cli
+        uses: ./.github/actions/ganymede-cli
+        with:
+          caches: 'true'
       - name: Install Ganymede, JupyterLab and cdp-kernel
+        env:
+          CLI: ${{ steps.cli.outputs.path }}
         run: |
-          # The e2e job's versions, kept there only.
-          GANYMEDE_VERSION=$(yq '.jobs.e2e.env.GANYMEDE_VERSION' ../../.github/workflows/ci.yml)
-          CDP_KERNEL_VERSION=$(yq '.jobs.e2e.env.CDP_KERNEL_VERSION' ../../.github/workflows/ci.yml)
-          curl -fsSL "https://raw.githubusercontent.com/tlockney/ganymede/v$GANYMEDE_VERSION/site/install.sh" \
-            | sh -s -- --version "$GANYMEDE_VERSION" --no-kernel --bin-dir "$HOME/.local/bin"
+          # The web-e2e job's version, kept there only.
+          CDP_KERNEL_VERSION=$(yq '.jobs["web-e2e"].env.CDP_KERNEL_VERSION' "$GITHUB_WORKSPACE/.github/workflows/apps.yml")
+          mkdir -p "$HOME/.local/bin"
+          cp "$CLI" "$HOME/.local/bin/ganymede"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/ganymede" lab install
           npm install -g "@tlockney/cdp-kernel@$CDP_KERNEL_VERSION"
           cdp-kernel install --runtime node
       # The root install builds packages/device, which the extension bundles.
       - run: npm ci
-        working-directory: .
+        working-directory: apps/web
       - run: npm ci
       - run: npm run check
       - run: npm test
@@ -266,7 +283,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium-webkit
-      # Best effort for the system libraries, as in the e2e job (#499).
+      # Best effort for the system libraries, as in the web-e2e job (#499).
       - run: |
           npx playwright install chromium webkit
           timeout 5m npx playwright install-deps chromium webkit || { sudo pkill -x apt-get || true; echo "::warning::apt failed; using the runner image's libraries"; }
@@ -274,52 +291,55 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: jupyterlab-test-results
+          name: web-jupyterlab-test-results
           path: |
-            packages/jupyterlab-device/test-results
-            packages/jupyterlab-device/playwright-report
+            apps/web/packages/jupyterlab-device/test-results
+            apps/web/packages/jupyterlab-device/playwright-report
           if-no-files-found: ignore
 
-  # The macOS app in apple/: gets ganymede-ffi's XCFramework from a
-  # tlockney/ganymede release (or builds it), bundles this repo's build, and runs the XCTest
-  # suite (the server started, serving the page, stopped).
-  macos-app:
+  # The macOS app in apps/apple/: links ganymede-ffi's XCFramework built
+  # from this tree's crates, bundles the CLI built from them and apps/web's
+  # build, and runs the XCTest suite (the server started, serving the page,
+  # stopped).
+  apple-macos:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' && !inputs.skip_macos }}
+    # Also for a ganymede-cli or ganymede-engine change (macos_cli): the
+    # tests and check-app-bundle.sh run the CLI built from the tree.
+    if: ${{ !cancelled() && (needs.changes.outputs.macos != 'false' || needs.changes.outputs.macos_cli != 'false') }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # GanymedeFFI.xcframework for GANYMEDE_REF, npm ci, xcodegen and
-      # bootstrap.sh, with caches (.github/actions/apple-setup, #547).
+      # GanymedeFFI.xcframework and the CLI from this tree, npm ci, xcodegen
+      # and bootstrap.sh, with caches (.github/actions/apple-setup, #547).
       - uses: ./.github/actions/apple-setup
         with:
           caches: 'true'
       - name: Build and test
         run: >
-          xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede
-          -destination platform=macOS -derivedDataPath apple/build/DerivedData
+          xcodebuild test -project apps/apple/Ganymede.xcodeproj -scheme Ganymede
+          -destination platform=macOS -derivedDataPath apps/apple/build/DerivedData
           -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
       # The Debug build the tests ran. release-app.sh runs the same check
       # on the Release build main-build.yml and release.yml sign (#549).
       - name: Check the app bundle
-        run: apple/scripts/check-app-bundle.sh apple/build/DerivedData/Build/Products/Debug/Ganymede.app
+        run: apps/apple/scripts/check-app-bundle.sh apps/apple/build/DerivedData/Build/Products/Debug/Ganymede.app
 
   # The iPad and iPhone app's tests on an iPad simulator, on its own runner
-  # alongside macos-app (#543). Same setup; both jobs use the ffi cache, so
-  # when a new commit pin misses it, each builds the XCFramework once.
-  ios-app:
+  # alongside apple-macos (#543). Same setup; both jobs use the ffi cache,
+  # so when a change misses it, each builds the XCFramework once.
+  apple-ios:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' && !inputs.skip_macos }}
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # GanymedeFFI.xcframework for GANYMEDE_REF, npm ci, xcodegen and
+      # GanymedeFFI.xcframework from this tree, npm ci, xcodegen and
       # bootstrap.sh, with caches (.github/actions/apple-setup, #547).
       - uses: ./.github/actions/apple-setup
         with:
@@ -332,8 +352,8 @@ jobs:
           udid=$(xcrun simctl list devices available -j | jq -r '
             [.devices | to_entries[] | select(.key | contains("iOS")) | .value[]
              | select(.name | startswith("iPad"))][0].udid')
-          xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
-            -destination "id=$udid" -derivedDataPath apple/build/DerivedData \
+          xcodebuild test -project apps/apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
+            -destination "id=$udid" -derivedDataPath apps/apple/build/DerivedData \
             -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
       - name: Check the iOS app bundle
-        run: apple/scripts/check-app-bundle.sh apple/build/DerivedData/Build/Products/Debug-iphonesimulator/Ganymede.app
+        run: apps/apple/scripts/check-app-bundle.sh apps/apple/build/DerivedData/Build/Products/Debug-iphonesimulator/Ganymede.app

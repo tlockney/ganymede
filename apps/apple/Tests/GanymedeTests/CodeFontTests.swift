@@ -7,7 +7,7 @@ final class CodeFontTests: XCTestCase {
     /// `public/fonts/` in the checkout: the test bundle has no web build.
     private static let fonts = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
-        .appendingPathComponent("../../../public/fonts")
+        .appendingPathComponent("../../../web/public/fonts")
         .standardizedFileURL
 
     private func catalog() throws -> [CatalogFont] {

@@ -71,7 +71,7 @@ ihdr[8] = 8; // bit depth
 ihdr[9] = 2; // RGB, no alpha
 await writeFile(
   new URL(
-    '../apple/Resources/iOS/Assets.xcassets/AppIcon.appiconset/icon-1024.png',
+    '../../apple/Resources/iOS/Assets.xcassets/AppIcon.appiconset/icon-1024.png',
     import.meta.url,
   ),
   Buffer.concat([

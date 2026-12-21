@@ -78,7 +78,7 @@ packages:
     exactVersion: 2.10.1
   # The `device` bridge for notebook cells, on the kernel web view only (#99).
   GanymedeDevice:
-    path: ../packages/device
+    path: ../web/packages/device
 settings:
   base:
     SWIFT_VERSION: '5.0'
@@ -274,7 +274,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.ganymede-server.Ganymede
         ENABLE_HARDENED_RUNTIME: YES
         # Connected machines (#701): the XCFramework has the mount's C
-        # functions from Ganymede v0.14.0 (GANYMEDE_REF in ci.yml);
+        # functions from Ganymede v0.14.0 (GANYMEDE_REF, the pin for release builds);
         # ganymede_server_add_machine_password (#706) needs Ganymede 9b64951
         # or later.
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GANYMEDE_FFI_MACHINES
@@ -686,7 +686,7 @@ targets:
         PRODUCT_NAME: Ganymede
         TARGETED_DEVICE_FAMILY: '1,2'
         # Connected machines (#701): the XCFramework has the mount's C
-        # functions from Ganymede v0.14.0 (GANYMEDE_REF in ci.yml);
+        # functions from Ganymede v0.14.0 (GANYMEDE_REF, the pin for release builds);
         # ganymede_server_add_machine_password (#706) needs Ganymede 9b64951
         # or later.
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GANYMEDE_FFI_MACHINES

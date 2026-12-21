@@ -14,7 +14,7 @@ skills/
     SKILL.md                the skill itself
     typescript.md           a file it links to
     python.md               a file it links to
-    UPSTREAM.json           the Ganymede ref and hashes it follows
+    UPSTREAM.json           the hashes of the plugin files it follows
   typescript-notebooks/
     SKILL.md
   notebook-programs/
@@ -70,21 +70,21 @@ The built-in agent's own tools are `notebook_read`, `notebook_edit`,
 `code_check`, `code_inspect`, `code_complete`, `code_definition`,
 `data_query`, `skill_read` and `reference_read`.
 
-`UPSTREAM.json` records the Ganymede ref (`GANYMEDE_REF`: a commit, or a release tag after a release moves the pin) the copy follows and the
-sha256 of each upstream file at that commit. CI runs:
+`UPSTREAM.json` records the sha256 of each file of the plugin skill the
+copy follows, `plugins/ganymede-journal/skills/journal/` in this
+repository. CI runs:
 
 ```sh
 node scripts/check-agent-skills.mjs
 ```
 
-It fetches the three files at `GANYMEDE_REF` from
-`.github/workflows/ci.yml`, hashes them, and fails when a hash differs,
+It hashes the three files in the tree and fails when a hash differs,
 naming the file. Bring the copy up to date, then run:
 
 ```sh
 node scripts/check-agent-skills.mjs --update
 ```
 
-which writes `UPSTREAM.json` with `GANYMEDE_REF` and the current hashes.
+which writes `UPSTREAM.json` with the current hashes.
 The hash is of the plugin's file, not the adapted copy, so editing the
 in-app copy alone never changes it.

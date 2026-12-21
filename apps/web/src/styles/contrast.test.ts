@@ -660,7 +660,7 @@ describe('secondary metadata text and native palettes (#814, #856)', () => {
   };
   function colorset(name: string, scheme: Scheme, platform: 'macOS' | 'iOS' = 'macOS'): RGBA {
     const file = new URL(
-      `apple/Resources/${platform}/Assets.xcassets/${name}.colorset/Contents.json`,
+      `../apple/Resources/${platform}/Assets.xcassets/${name}.colorset/Contents.json`,
       // Vitest runs from the repository root, and `import.meta.url` is not
       // the file's place under its jsdom environment.
       `file://${process.cwd()}/`,

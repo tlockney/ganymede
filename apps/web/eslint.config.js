@@ -17,7 +17,6 @@ export default tseslint.config(
       'playwright-report',
       'test-results',
       'dev-dist',
-      'apple/build',
       '.ganymede',
       // Imported from tlockney/ganymede-device in its own style (#560);
       // checked by its own tsc and tests until it moves to this config.
@@ -48,7 +47,6 @@ export default tseslint.config(
     files: [
       'e2e/**/*.ts',
       'scripts/**/*.{js,mjs}',
-      'apple/scripts/**/*.mjs',
       '*.config.{js,ts}',
       'packages/*/*.config.ts',
       'packages/*/src/**/*.ts',

@@ -18,7 +18,7 @@
     "check:agent-reference": "node scripts/check-agent-reference.mjs",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "format:check": "prettier --check . && prettier --check --config .prettierrc.json --ignore-path ../apple/.prettierignore \"../apple/**/*.{md,json,yml,yaml,ts,mjs,js,html,css}\"",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "e2e": "playwright test",

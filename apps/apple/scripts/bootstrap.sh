@@ -1,47 +1,65 @@
 #!/usr/bin/env bash
-# Fills apple/build/ with what the Xcode project links and bundles, then
-# generates Ganymede.xcodeproj:
-#   GanymedeFFI.xcframework  from tlockney/ganymede, one of:
-#     GANYMEDE_DIR=<checkout>  builds it there (scripts/build-xcframework.sh);
-#                              needs Rust (rustup) and Xcode's iOS SDKs
+# Fills apps/apple/build/ with what the Xcode project links and bundles,
+# then generates Ganymede.xcodeproj. Run from anywhere; it finds this
+# repository's root from its own location (apps/apple/scripts/).
+#   GanymedeFFI.xcframework  ganymede-ffi from this tree, the first of:
+#     GANYMEDE_XCFRAMEWORK=<dir>  copies one built earlier, such as CI's
+#                              cache keyed on the sources it compiles
+#     GANYMEDE_DIR=<checkout>  builds it there (scripts/build-xcframework.sh)
 #     GANYMEDE_REF=<tag>       downloads that release's
 #                              GanymedeFFI.xcframework.zip and checks its
-#                              SHA-256 (#359); GANYMEDE_DIR wins if both
-#     GANYMEDE_XCFRAMEWORK=<dir>  copies one built earlier, such as CI's
-#                              cache for a pinned commit; wins over both
+#                              SHA-256 (#359). Only to link an older
+#                              release by hand: CI and the default use
+#                              the tree
+#     (none of them)           builds it in this repository's root
+#                              (needs Rust (rustup) and Xcode's iOS SDKs)
 #   cli/ganymede             the `ganymede` command line tool the Mac app
 #                            bundles in Contents/Helpers and links from
 #                            Settings (#686), from the first that applies:
 #                              GANYMEDE_CLI=none      bundles none (iOS-only jobs)
-#                              GANYMEDE_CLI=<binary>  copies it
-#                              GANYMEDE_DIR=<checkout>  `cargo build
-#                                --release -p ganymede-cli --target
-#                                aarch64-apple-darwin` there, if its
-#                                update.rs has the #883 guard
+#                              GANYMEDE_CLI=<binary>  copies it, such as one
+#                                CI built and cached for this tree
+#                              GANYMEDE_DIR=<checkout>  builds it there
 #                              GANYMEDE_REF=<tag>     downloads that
 #                                release's ganymede-<version>-aarch64-apple-darwin.tar.gz
 #                                and checks its SHA-256
-#                            Only a release after v0.13.0 is bundled. Up
-#                            to 0.13.0, `ganymede update` replaces the
-#                            binary where it is, which would break the
-#                            app's code signature (tlockney/ganymede#883),
-#                            so for an older tag, or with only
-#                            GANYMEDE_XCFRAMEWORK, this skips the CLI with
-#                            a message and the app builds without it.
-#   web/                     this repo's `npm run build`
+#                              (none of them)         builds it in this
+#                                repository's root
+#                            A build is `cargo build --release --locked -p
+#                            ganymede-cli --features $GANYMEDE_CLI_FEATURES
+#                            --target aarch64-apple-darwin` (the features
+#                            release.yml builds with, default
+#                            crash-reporting), if the tree's update.rs has
+#                            the #883 guard. Only a release after v0.13.0
+#                            is bundled: up to 0.13.0, `ganymede update`
+#                            replaces the binary where it is, which would
+#                            break the app's code signature
+#                            (tlockney/ganymede#883), so for an older tag,
+#                            or a tree without the guard, this skips the
+#                            CLI with a message and the app builds without it.
+#   web/                     apps/web's `npm run build`
 #   quicklook/               its `npm run build:quicklook` (#135)
 #   runner/                  its `npm run build:runner` (#69, a spike)
 # Needs macOS with Xcode, Node, and XcodeGen.
-#   GANYMEDE_DIR=~/src/ganymede apple/scripts/bootstrap.sh
-#   GANYMEDE_REF=v0.8.0 apple/scripts/bootstrap.sh
+#   apps/apple/scripts/bootstrap.sh
+#   GANYMEDE_XCFRAMEWORK=~/ffi/GanymedeFFI.xcframework GANYMEDE_CLI=~/ffi/ganymede apps/apple/scripts/bootstrap.sh
+#   GANYMEDE_REF=v0.8.0 apps/apple/scripts/bootstrap.sh
 set -euo pipefail
 apple=$(cd "$(dirname "$0")/.." && pwd)
-repo=$(cd "$apple/.." && pwd)
+# apps/apple's siblings are the other platforms and apps/web; the web app
+# is built here and bundled, and the Rust crates are in the root above apps/.
+web=$(cd "$apple/../web" && pwd)
+root=$(cd "$apple/../.." && pwd)
 ganymede=${GANYMEDE_DIR:-}
 ref=${GANYMEDE_REF:-}
 prebuilt=${GANYMEDE_XCFRAMEWORK:-}
+# Nothing chosen: this tree, which has the crates (#1187).
+tree=${ganymede:-$root}
 if [ -z "$ganymede" ] && [ -z "$ref" ] && [ -z "$prebuilt" ]; then
-  echo "error: set GANYMEDE_DIR to a checkout of tlockney/ganymede, or GANYMEDE_REF to its release tag" >&2
+  ganymede=$root
+fi
+if [ -n "$ganymede" ] && [ ! -f "$ganymede/scripts/build-xcframework.sh" ]; then
+  echo "error: $ganymede is not a checkout of tlockney/ganymede (no scripts/build-xcframework.sh)" >&2
   exit 1
 fi
 mkdir -p "$apple/build"
@@ -158,7 +176,7 @@ download_cli() {
 }
 
 skip_cli() {
-  echo "note: not bundling the ganymede command line tool. Bundle one with GANYMEDE_CLI=<binary>, a GANYMEDE_DIR checkout with the #883 guard in crates/ganymede-cli/src/update.rs, or a GANYMEDE_REF later than v0.13.0: releases up to 0.13.0 have a \`ganymede update\` that would overwrite the bundled copy and break the app's signature (tlockney/ganymede#883)." >&2
+  echo "note: not bundling the ganymede command line tool. Bundle one with GANYMEDE_CLI=<binary>, a tree with the #883 guard in crates/ganymede-cli/src/update.rs, or a GANYMEDE_REF later than v0.13.0: releases up to 0.13.0 have a \`ganymede update\` that would overwrite the bundled copy and break the app's signature (tlockney/ganymede#883)." >&2
 }
 
 if [ "${GANYMEDE_CLI:-}" = none ]; then
@@ -169,35 +187,36 @@ elif [ -n "${GANYMEDE_CLI:-}" ]; then
     exit 1
   }
   install_cli "$GANYMEDE_CLI"
-elif [ -n "$ganymede" ]; then
-  # A checkout from before ganymede#883 has an `update` that would
-  # replace the bundled copy.
-  if grep -q 'comes with the Ganymede app' "$ganymede/crates/ganymede-cli/src/update.rs" 2>/dev/null; then
+elif [ -n "$ganymede" ] || [ -z "$ref" ]; then
+  # GANYMEDE_DIR, or the tree this script is in when no ref asks for a
+  # release. A checkout from before ganymede#883 has an `update` that
+  # would replace the bundled copy.
+  if grep -q 'comes with the Ganymede app' "$tree/crates/ganymede-cli/src/update.rs" 2>/dev/null; then
     rustup target add aarch64-apple-darwin
-    (cd "$ganymede" && cargo build --release -p ganymede-cli --target aarch64-apple-darwin)
-    install_cli "$ganymede/target/aarch64-apple-darwin/release/ganymede"
+    (cd "$tree" && cargo build --release --locked -p ganymede-cli --features "${GANYMEDE_CLI_FEATURES:-crash-reporting}" --target aarch64-apple-darwin)
+    install_cli "$tree/target/aarch64-apple-darwin/release/ganymede"
   else
     skip_cli
   fi
-elif [ -n "$ref" ] && version_after "$ref" v0.13.0; then
+elif version_after "$ref" v0.13.0; then
   download_cli
 else
   skip_cli
 fi
 if [ -f "$cli_out" ]; then echo "bundling the ganymede command line tool: $("$cli_out" --version 2>&1 | head -n 1)"; fi
 
-(cd "$repo" && { [ -d node_modules ] || npm ci; } && npm run build)
+(cd "$web" && { [ -d node_modules ] || npm ci; } && npm run build)
 # Release builds (SENTRY_SOURCEMAPS=1): the web UI's source maps go to
 # Sentry, not into the app (#319).
-if [ "${SENTRY_SOURCEMAPS:-}" = 1 ]; then "$repo/scripts/sentry-sourcemaps.sh" "$repo/dist"; fi
+if [ "${SENTRY_SOURCEMAPS:-}" = 1 ]; then "$web/scripts/sentry-sourcemaps.sh" "$web/dist"; fi
 rm -rf "$apple/build/web"
-cp -R "$repo/dist" "$apple/build/web"
-(cd "$repo" && npm run build:quicklook)
+cp -R "$web/dist" "$apple/build/web"
+(cd "$web" && npm run build:quicklook)
 rm -rf "$apple/build/quicklook"
-cp -R "$repo/dist-quicklook" "$apple/build/quicklook"
-(cd "$repo" && npm run build:runner)
+cp -R "$web/dist-quicklook" "$apple/build/quicklook"
+(cd "$web" && npm run build:runner)
 rm -rf "$apple/build/runner"
-cp -R "$repo/dist-runner" "$apple/build/runner"
+cp -R "$web/dist-runner" "$apple/build/runner"
 
 (cd "$apple" && xcodegen generate)
 # The packages' exact commits (#122): builds use only these

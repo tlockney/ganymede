@@ -47,16 +47,20 @@ branches once it is on `main`. Native XCUITest suites (`GanymedeUITests` and
 `GanymedeUITests-iOS`, `apple/scripts/run-uitests.sh`) and automated dark
 and light Fremont Bridge screenshot captures
 (`apple/scripts/capture-screenshots.sh`) run nightly in
-`.github/workflows/ui-tests.yml` (#919). CI runs build, check, unit tests,
-device tests, Chromium e2e and the macOS/iOS XCTest jobs, and the
-`jupyterlab` job builds and tests the JupyterLab extension in
-`packages/jupyterlab-device` (#1221; its README has the commands), a
-package of its own outside the npm workspaces that nothing else uses.
-On a pull request, and on a push to `main`, `scripts/ci-changes.sh`
-skips the e2e and macOS app jobs when the change can't affect them:
+`.github/workflows/ui-tests.yml` (#919). Pull-request CI is
+`.github/workflows/apps.yml` at the repository root, with jobs named by
+platform: `web-build` (checks, unit tests, build), `web-device`,
+`web-e2e` (Chromium), `web-jupyterlab` (builds and tests the JupyterLab
+extension in `packages/jupyterlab-device`, #1221; its README has the
+commands, a package of its own outside the npm workspaces that nothing
+else uses), `apple-device-swift`, `apple-macos` and `apple-ios` (the
+XCTest jobs). On a pull request, and on a push to `main`, the root
+`scripts/apps-ci-changes.sh` skips the jobs the change can't affect:
 docs, Markdown, a release's version bump, or only the other job's files
-(`apple/` for e2e, `e2e/` for the app). A release runs build and e2e on
-the tag; its own macos and ios jobs build the app.
+(`apps/apple/` for e2e, `apps/web/e2e/` for the app). The apps link and
+bundle the XCFramework and `ganymede` CLI built from this repository's
+`crates/`, so a change there runs them too. A release runs build and e2e
+on the tag; its own macos and ios jobs build the app.
 `.github/workflows/windows-keyboard-layouts.yml` (#1390, a spike) checks
 Ctrl+Alt+S, Ctrl+Alt+0 and AltGr+0 under Russian, Greek and German keyboard
 layouts in real Chrome on `windows-latest`, with real OS key strokes. It runs
