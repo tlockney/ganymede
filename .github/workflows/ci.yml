@@ -58,6 +58,7 @@ jobs:
       ffi: ${{ steps.changes.outputs.ffi }}
       deps: ${{ steps.changes.outputs.deps }}
       macos: ${{ steps.changes.outputs.macos }}
+      workflows: ${{ steps.changes.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -492,6 +493,40 @@ jobs:
           path: target/xcframework/GanymedeFFI.xcframework.zip
           retention-days: 14
 
+  # actionlint over every workflow, with shellcheck on their run: scripts.
+  # Composite actions under .github/actions/ get only the inputs workflows
+  # pass them checked: actionlint doesn't lint their steps. Runs when a
+  # pull request or a push to main changes .github/workflows/ or
+  # .github/actions/ (the `changes` job's `workflows` output), and on the
+  # schedule and manual runs. The scheduled and manual workflows never run
+  # on a pull request, so a typo in one showed up only after the merge
+  # (#1199).
+  # A pinned release binary, checked against its published sha256, not a
+  # third-party action.
+  actionlint:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.workflows != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+      - name: actionlint (with shellcheck)
+        run: |
+          # actionlint skips shell checks silently when shellcheck is missing.
+          shellcheck --version
+          "$RUNNER_TEMP/actionlint" -color
+
   # site/install.sh against a stub release served over file://, under sh,
   # bash, and dash, then once more installing cdp-kernel
   # (CDP_KERNEL_VERSION) on Node 24. Linux only: the workstation job runs
@@ -591,6 +626,7 @@ jobs:
       # to main reaches users; a pinned one kept them on 0.1.0 (#809).
       - name: Plugin sets no version
         run: |
+          # shellcheck disable=SC2016 # JavaScript for node -e, single-quoted on purpose
           node -e '
             const fs = require("fs");
             const m = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
@@ -837,7 +873,7 @@ jobs:
   # A job that times out ends as cancelled, so that counts too. Add every
   # new job to `needs`, or its failures go unreported.
   report:
-    needs: [changes, rust, msrv, audit, e2e, coverage, e2e-cdp-kernel-main, pins, portability, ffi, install-script, image, plugin, linux-release, lsp, workstation, workstation-macos]
+    needs: [changes, rust, msrv, audit, e2e, coverage, e2e-cdp-kernel-main, pins, portability, ffi, install-script, actionlint, image, plugin, linux-release, lsp, workstation, workstation-macos]
     if: ${{ github.event_name == 'schedule' && (failure() || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

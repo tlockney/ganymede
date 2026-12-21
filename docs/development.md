@@ -204,6 +204,19 @@ prompt on known diffs and scores what it catches (on each change to
   workflow). `ffi (macos-latest)` is unaffected.
   `scripts/test-ci-changes.sh` (the `install-script` job) checks the
   script's outputs; add a case when you add a path.
+- **Workflow files (#1199).** The `actionlint` job lints every workflow
+  with actionlint (a pinned release, checked against its sha256) and
+  shellcheck on their `run:` scripts. For the composite actions in
+  `.github/actions/` it checks only the inputs workflows pass them:
+  actionlint doesn't lint their steps. A pull request runs it
+  when it changes `.github/workflows/` or `.github/actions/` (the
+  `changes` job's `workflows` output); the schedule and manual runs lint
+  everything. The scheduled and manual workflows never run on a pull
+  request, so this is where a typo in one shows up before the merge. To
+  run it locally, run `actionlint` from the repository root with
+  shellcheck installed (without it actionlint skips the shell checks). A
+  finding is fixed, or silenced with a `# shellcheck disable=SCxxxx`
+  line and the reason.
 - **Actions** are pinned by full commit SHA, with the version in a
   comment. Let Dependabot move them; don't hand-edit a tag back in.
 - **Permissions.** Every workflow starts from `contents: read` (or

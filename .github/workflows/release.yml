@@ -81,7 +81,7 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match workspace version $version"
             exit 1
           fi
-          label=$version display=$version build= release=false
+          label=$version display=$version build='' release=false
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then
             # A release commit changed the version, has a CHANGELOG.md
             # section for it, and isn't tagged yet. Only that commit: a later
