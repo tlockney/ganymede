@@ -366,6 +366,16 @@ pub(crate) fn sum_for(sums: &str, file: &str) -> Option<String> {
     })
 }
 
+/// The SHA-256 to check the zip against: the one already known (a
+/// release build's own), else whatever `lookup` reads from the release's
+/// `SHA256SUMS`, which a known hash never fetches.
+fn sha256_for(known: Option<String>, lookup: impl FnOnce() -> Result<String>) -> Result<String> {
+    match known {
+        Some(sha) => Ok(sha),
+        None => lookup(),
+    }
+}
+
 fn install(root: &Path, version: Option<&str>, force: bool) -> Result<PathBuf> {
     let (version, known) = match version {
         // This build's own version carries its zip's hash.
@@ -388,10 +398,7 @@ fn install(root: &Path, version: Option<&str>, force: bool) -> Result<PathBuf> {
     }
     let releases = Releases::from_env(version)?;
     let file = format!("ganymede-ui-{version}.zip");
-    let sha256 = match known {
-        Some(sha) => sha,
-        None => releases.sha256(version, &file)?,
-    };
+    let sha256 = sha256_for(known, || releases.sha256(version, &file))?;
     std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
 
     let url = releases.url(version, &file);
@@ -582,6 +589,16 @@ mod tests {
             assert_eq!((v.as_str(), known), ("0.25.1", None));
         }
         assert!(default_install(None, "0.24.0", || bail!("no release")).is_err());
+    }
+
+    #[test]
+    fn a_known_hash_skips_the_sums_lookup() {
+        let sha = "ab".repeat(32);
+        let got = sha256_for(Some(sha.clone()), || panic!("fetched SHA256SUMS")).unwrap();
+        assert_eq!(got, sha);
+        let looked_up = sha256_for(None, || Ok("cd".repeat(32))).unwrap();
+        assert_eq!(looked_up, "cd".repeat(32));
+        assert!(sha256_for(None, || bail!("no sums")).is_err());
     }
 
     #[test]

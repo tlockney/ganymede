@@ -216,9 +216,10 @@ jobs:
       VERSION: ${{ needs.version.outputs.display }}
       GANYMEDE_VERSION_BUILD: ${{ needs.version.outputs.build }}
       # The web zip's hash, compiled in as the default `ganymede ui
-      # install` (ui.rs). Empty when the run builds no web zip: a pull
-      # request or a main build, whose default is the latest release.
-      GANYMEDE_UI_SHA256: ${{ needs.web.outputs.sha256 }}
+      # install` (ui.rs). Empty unless the run publishes: a pull request,
+      # a main build or a manual run builds a zip nothing releases, so its
+      # CLI installs the latest release instead.
+      GANYMEDE_UI_SHA256: ${{ needs.version.outputs.publish == 'true' && needs.web.outputs.sha256 || '' }}
     defaults:
       run:
         shell: bash
@@ -382,8 +383,8 @@ jobs:
     environment: release
     env:
       # The CLI the app bundles is built here (apple-setup), with the
-      # web zip's hash like the release's other CLIs.
-      GANYMEDE_UI_SHA256: ${{ needs.web.outputs.sha256 }}
+      # web zip's hash like the release's other CLIs, when publishing.
+      GANYMEDE_UI_SHA256: ${{ needs.version.outputs.publish == 'true' && needs.web.outputs.sha256 || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -589,7 +590,11 @@ jobs:
   # files, and then the tag lags; the notes and the attestation name the
   # commit either way.
   main-build:
-    if: github.ref == 'refs/heads/main' && needs.version.outputs.release != 'true'
+    # `!cancelled()` and explicit results: the implicit success() is false
+    # when any ancestor was skipped, and the web job (an ancestor through
+    # build) is skipped on an ordinary main push. A failed build or
+    # xcframework still fails the run.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.version.outputs.release != 'true' && needs.build.result == 'success' && needs.xcframework.result == 'success' }}
     needs: [version, build, xcframework]
     runs-on: ubuntu-latest
     timeout-minutes: 15

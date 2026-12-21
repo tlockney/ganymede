@@ -97,6 +97,14 @@ fn note(path: &str) -> Option<&'static str> {
              read the page before sharing it. See \
              [Publishing a notebook](mcp.md#publishing-a-notebook).",
         ),
+        // The Unreleased note (CLAUDE.md): the release removes it.
+        "ui install" => Some(
+            "> [!NOTE]\n\
+             > **Unreleased.** Available only from a build of `main` (HEAD), not in\n\
+             > the latest release. The apps release with Ganymede now, so the default is\n\
+             > this release's own web app (or, for a build of `main`, the latest release's);\n\
+             > the latest release today, 0.23.0, still installs ganymede-ui's.",
+        ),
         _ => None,
     }
 }

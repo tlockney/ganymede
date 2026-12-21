@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, verify } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +10,7 @@ import {
   appChanges,
   appPaths,
   builtFrom,
+  changedFiles,
   client,
   formatNotes,
   parseLog,
@@ -127,6 +128,33 @@ describe('appPaths', () => {
     expect(shipsInApp(appPaths(['apps/web/src/a.ts']))).toBe(true);
     expect(shipsInApp(appPaths(['apps/apple/Sources/Ganymede/A.swift']))).toBe(true);
     expect(shipsInApp(appPaths(['apps/apple/Tests/GanymedeTests/A.swift']))).toBe(false);
+  });
+});
+
+describe('changedFiles', () => {
+  it('reads a commit through appPaths: server-only changes have no app files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'testflight-files-'));
+    const git = (...args) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+      }).trim();
+    try {
+      git('init', '-q');
+      git('commit', '-q', '--allow-empty', '-m', 'root');
+      mkdirSync(join(dir, 'apps/web/src'), { recursive: true });
+      mkdirSync(join(dir, 'crates'), { recursive: true });
+      writeFileSync(join(dir, 'apps/web/src/a.ts'), 'a');
+      writeFileSync(join(dir, 'crates/lib.rs'), 'a');
+      git('add', '.');
+      git('commit', '-q', '-m', 'both');
+      expect(changedFiles(git('rev-parse', 'HEAD'), dir)).toEqual(['src/a.ts']);
+      writeFileSync(join(dir, 'crates/lib.rs'), 'b');
+      git('commit', '-q', '-am', 'server only');
+      expect(changedFiles(git('rev-parse', 'HEAD'), dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

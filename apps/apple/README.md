@@ -256,6 +256,12 @@ Applications, and open it; Gatekeeper opens it without a warning.
 `release.yml` builds it with `scripts/release-app.sh`
 ([docs/releasing.md](../../docs/releasing.md)).
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. From the first release built from this repository, the zip is
+> attached to [Ganymede's release](https://github.com/tlockney/ganymede/releases), the
+> `main-build` links below move to `tlockney/ganymede`, and the app's feed is that release's.
+
 The latest build of `main` is always at
 [`main-build`](https://github.com/tlockney/ganymede-ui/releases/tag/main-build):
 [Ganymede-macOS.zip](https://github.com/tlockney/ganymede-ui/releases/download/main-build/Ganymede-macOS.zip),

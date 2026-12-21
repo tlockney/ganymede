@@ -71,6 +71,12 @@ folder and isn't in the App Store:
   [`apple/` README](https://github.com/tlockney/ganymede-ui/tree/main/apple#build)
   has the steps.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. From the first release built from this repository, the Mac zip is
+> attached to Ganymede's own [latest release](https://github.com/tlockney/ganymede/releases/latest),
+> not ganymede-ui's, and the app checks that release's feed.
+
 ![The Ganymede Mac app in light mode: a warm cream sidebar with Files, Find, Running, Recents, Journals, and Reference tabs, a toolbar with the notebook title, TypeScript kernel button, Notebook and Journal switch, and orange Run capsule, a custom tab strip, a bottom status bar, and the Fremont Bridge bike-commute journal open.](images/apps/mac-light.png)
 
 On the Mac, File › Open Folder… (⇧⌘O) picks the notebook folder, and

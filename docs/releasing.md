@@ -153,7 +153,11 @@ docker run --rm ghcr.io/tlockney/ganymede:X.Y.Z ganymede --version
 ```
 
 The landing page's Mac download button finds the newest
-`Ganymede-macOS-X.Y.Z.zip` in the latest release by itself. After a release
+`Ganymede-macOS-X.Y.Z.zip` by itself: in this repository's latest release,
+else in ganymede-ui's latest, so it works before the first combined release.
+Its static links still name ganymede-ui's releases, with an `Unreleased` marker
+comment in `site/index.html`; after the first combined release, point them
+at this repository's. After a release
 that changes how the apps look, re-shoot the app screenshots
 ([Development](development.md#app-screenshots)).
 
@@ -182,8 +186,10 @@ same five targets with `GANYMEDE_VERSION_BUILD=main.<commit>`, so
 `ganymede --version` prints `X.Y.Z+main.<commit>`, packages them as
 `ganymede-main-<target>` (and the XCFramework under its usual name),
 attests them, and replaces the assets of the `main-build` prerelease,
-which `install.sh --main` installs. These builds have no web zip hash, so
-their `ganymede ui install` installs the latest release's web app. A newer
+which `install.sh --main` installs. Only a publishing run compiles the web
+zip's hash into the CLI (`GANYMEDE_UI_SHA256`), so a main build, which
+publishes no web zip, and a manual run, whose zip nothing releases, have
+none: their `ganymede ui install` installs the latest release's web app. A newer
 push cancels the older run's builds, but not its upload, which finishes
 first. Being a prerelease, `main-build` is never the "latest" release
 that the plain install fetches. The job moves the `main-build` tag to the
@@ -313,6 +319,14 @@ only from `main`: a release of an older tag published afterwards would
 become the feed and offer newer installs a downgrade.
 
 ### Mac main builds
+
+> **Applies once part B of #1191 lands.** Until the Mac main-build workflow
+> moves from `apps/web/.github/workflows/` to this repository's, nothing
+> publishes `main-build`'s `appcast.xml` or `Ganymede-macOS.zip` here, and
+> `release-app.sh` already points the app's Bleeding edge feed
+> (`GanymedeMainFeedURL`) at it. The commands and links below describe the
+> result of part B; they don't work today. No release between part A and
+> part B.
 
 `main-build.yml` (ganymede-ui's, still in `apps/web/.github/workflows/` until the scheduled and main-build workflows move here, #1191) builds the Mac app from `main` on each push that changes
 the app (`apps/web/scripts/ci-changes.sh` prints `macos=true`), and on a manual

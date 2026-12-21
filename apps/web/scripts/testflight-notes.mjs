@@ -156,10 +156,13 @@ export function appPaths(files) {
  * everything a merge commit brought in. Null when git can't say (a root
  * commit).
  */
-function changedFiles(sha) {
+export function changedFiles(sha, cwd) {
   try {
     return appPaths(
-      git(['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', `${sha}^1`, sha])
+      git(
+        ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', `${sha}^1`, sha],
+        cwd,
+      )
         .split('\n')
         .filter(Boolean),
     );

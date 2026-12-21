@@ -113,6 +113,23 @@ fn ui_without_install_says_how_to_install() {
     );
 }
 
+/// A build with no web app of its own (not a release build) can't pick a
+/// default version when GANYMEDE_UI_URL points somewhere else; it says so
+/// before any network request.
+#[test]
+fn install_without_version_needs_one_with_a_custom_url() {
+    let data = tempfile::tempdir().unwrap();
+    let out = ganymede(&["ui", "install"])
+        .env("GANYMEDE_DATA_DIR", data.path())
+        // Nothing listens here: reaching it would be a different error.
+        .env("GANYMEDE_UI_URL", "http://127.0.0.1:9/releases")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("give --version"), "{}", stderr(&out));
+    assert!(!data.path().join("ui").exists());
+}
+
 #[test]
 fn install_from_github() {
     if std::env::var("GANYMEDE_E2E_UI").as_deref() != Ok("1") {
@@ -145,4 +162,19 @@ fn install_from_github() {
     assert_eq!(version, "0.23.0");
     run_ok(ui(&["ui", "remove", &version]));
     assert!(!dir.exists());
+
+    // No --version: a build of this tree has no web app hash compiled in,
+    // so the default is the latest release (update::latest), by its
+    // SHA256SUMS. Today that is 0.23.0 from ganymede-ui's repository;
+    // once this repository releases, the newer of the two.
+    let latest = tempfile::tempdir().unwrap();
+    let out = run_ok(ganymede(&["ui", "install"]).env("GANYMEDE_DATA_DIR", latest.path()));
+    let dir = std::path::PathBuf::from(stdout(&out).trim());
+    assert!(dir.starts_with(latest.path()), "{}", dir.display());
+    assert!(dir.join("index.html").is_file());
+    let got = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(
+        got.split('.').count() == 3 && got.as_str() >= "0.23.0",
+        "{got}"
+    );
 }

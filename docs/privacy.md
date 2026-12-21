@@ -37,6 +37,13 @@ as any download does. An update downloads only when you install it,
 unless you turn on automatic installs. Settings > General in the app
 turns the check off.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. From the first release built from this repository, the feed is
+> `github.com/tlockney/ganymede/releases/latest/download/appcast.xml` (and
+> `releases/download/main-build/appcast.xml` there for Bleeding edge); the
+> `ganymede-ui` URLs above are the older releases'.
+
 ## What crash reporting is for
 
 When you turn it on, a crash in Ganymede's own code (a panic in the

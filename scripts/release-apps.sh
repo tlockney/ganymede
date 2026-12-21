@@ -39,4 +39,8 @@ if grep -q "^## \[$version\]" apps/web/CHANGELOG.md; then
   mv apps/web/CHANGELOG.md.new apps/web/CHANGELOG.md
 fi
 "${cliff[@]}" --prepend apps/web/CHANGELOG.md > /dev/null
+# git-cliff leaves two blank lines before the older section; squeeze
+# them (and keep a rerun's file as it was).
+cat -s apps/web/CHANGELOG.md > apps/web/CHANGELOG.md.new
+mv apps/web/CHANGELOG.md.new apps/web/CHANGELOG.md
 echo "apps/web: version $version, CHANGELOG.md section added"
