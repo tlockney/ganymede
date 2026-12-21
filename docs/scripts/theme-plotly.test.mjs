@@ -101,8 +101,22 @@ test("a loaded plotly.js draws each figure and marks it drawn", async () => {
     assert.notEqual(calls[i].el, el);
     assert.deepEqual(calls[i].data, figure.data);
     assert.deepEqual(calls[i].layout, figure.layout);
-    assert.deepEqual(calls[i].config, { responsive: true, displaylogo: false });
+    assert.deepEqual(calls[i].config, { responsive: true, displaylogo: false, displayModeBar: true });
   }
+});
+
+test("on a touch screen the modebar is off, so it can't cover the title", async () => {
+  const drawPlotly = await fresh();
+  stubDocument(() => "load");
+  const g = globalThis;
+  const before = g.matchMedia;
+  g.matchMedia = (query) => ({ matches: query === "(hover: none)" });
+  try {
+    await drawPlotly(rootOf([figureEl({ data: [] })]));
+  } finally {
+    g.matchMedia = before;
+  }
+  assert.equal(calls[0].config.displayModeBar, false);
 });
 
 test("a figure drawn once isn't drawn again", async () => {
