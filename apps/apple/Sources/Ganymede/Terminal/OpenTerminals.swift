@@ -1,0 +1,38 @@
+import Observation
+import Foundation
+
+/// Every terminal open in the app, in a window's bottom panel or in a tab
+/// of its own, for the navigator's Running tab (#246).
+@MainActor
+@Observable
+final class OpenTerminals {
+    static let shared = OpenTerminals()
+
+    struct Entry: Identifiable {
+        let id: UUID
+        /// The shell's title, or what the terminal is called before it sets one.
+        var title: String
+        /// In a notebook window's bottom panel, rather than a tab of its own.
+        var inPanel: Bool
+        /// Brings the terminal to the front: its window, and its panel tab.
+        var reveal: @MainActor () -> Void
+        /// Ends the terminal, as closing its tab or window does.
+        var close: @MainActor () -> Void
+    }
+
+    /// In the order they opened.
+    private(set) var entries: [Entry] = []
+
+    /// Adds `entry`, or replaces the one with its id in place.
+    func update(_ entry: Entry) {
+        if let index = entries.firstIndex(where: { $0.id == entry.id }) {
+            entries[index] = entry
+        } else {
+            entries.append(entry)
+        }
+    }
+
+    func remove(_ id: Entry.ID) {
+        entries.removeAll { $0.id == id }
+    }
+}

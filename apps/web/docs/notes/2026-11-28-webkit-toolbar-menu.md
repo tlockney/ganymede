@@ -1,0 +1,7 @@
+## 2026-11-28, Portal ContextMenu outside backdrop-filter ancestors for WebKit (#927)
+
+Fixed toolbar and sidebar dropdown menus getting clipped and offset off-screen in WebKit (`#927`):
+
+- **Root cause:** `.toolbar` and `.sidebar` apply `backdrop-filter` (`src/styles/app.css`), which in WebKit establishes a containing block for `position: fixed` descendants. Because `ContextMenu` rendered inline inside `<header className="toolbar">` (and `<aside className="sidebar">`), `.popup-menu` resolved `top`/`left` viewport coordinates relative to `.toolbar` (starting at `x = 248px` beside the open sidebar) and `max-height: calc(100% - 16px)` against `.toolbar`'s ~52px height, clipping menus to ~35px and pushing trailing menus past the right edge of the viewport.
+- **Fix (`src/components/ContextMenu.tsx`):** Wrapped `ContextMenu`'s `.popup-menu-backdrop` in `createPortal(..., document.body)` so `position: fixed` always resolves against the viewport and sits in the root stacking context (`z-index: 90`).
+- **Tests and WebKit E2E un-skips:** Added unit coverage in `src/components/ContextMenu.test.tsx` and `src/components/Toolbar.test.tsx`. Removed `#927` WebKit skips from `playwright.config.ts` (`clear-outputs.spec.ts`, `download.spec.ts`, `duckdb-console.spec.ts`, `export.spec.ts`, `publish.spec.ts`, `run-params.spec.ts`, `shortcuts.spec.ts`, `variables.spec.ts`), `e2e/browser-kernel.spec.ts`, and `e2e/journal.spec.ts` (also polling `palette.boundingBox()` in `e2e/journal.spec.ts` so WebKit waits for the 280ms `.sheet` `drop` animation to clear the 64px header).

@@ -1,0 +1,9 @@
+## 2026-12-02, Agent: notebook_read reads large notebooks in pages (#1133)
+
+The built-in agent's `notebook_read` tool cut its whole result at 4000 characters. On a 56-cell journal of about 231 KB, mostly SVG and HTML outputs, the agent saw only the first cells, took the read for broken, and fell back to `shell_run` and `kernel_execute` to parse the `.ipynb` itself, which asked the person for shell permission.
+
+[`describeNotebook`](../../packages/agent/src/tools.ts) now returns whole cells, as many as fit in a page of 48 KB and 1500 lines, below pi-durable's default output limits (50 KB, 2000 lines; the tool also sets its own `outputLimits` to match). Each cell's source is shown up to 10,000 characters and 1000 lines. Each output is clipped on its own, to 1000 characters and 20 lines, and a cell shows at most four outputs: the first three and the last, since an error after long progress output is what the agent most needs. Every cut says how much was left out, so one cell always fits in a page and one large output no longer crowds out the cells after it. Rich outputs are still named by MIME type, not inlined. The first line says how many cells the notebook has and which ones the page shows; when cells are left, the last line names them and the `start` to read on from. `notebook_read` takes an optional `start` cell index.
+
+Tests: the six tests under `notebook_read on large notebooks (#1133)` in `packages/agent/src/tools.test.ts` (a journal-shaped notebook read across pages, paging with `start` past the end, a very long source, the page line budget, a one-line source over the character cap, per-output clipping that keeps a trailing error) fail with the old tool, and each cap has one that fails when the cap is lifted.
+
+Commands: `npm run check`, `npx vitest run packages/agent`. The change is inside the agent package's tool and has no Playwright coverage, so `npm run e2e` was not run.

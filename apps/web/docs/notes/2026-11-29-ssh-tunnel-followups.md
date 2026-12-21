@@ -1,0 +1,10 @@
+## 2026-11-29, SSH tunnel Round 3 and 4 follow-ups (#1035)
+
+Addressed the three follow-up items filed from Rounds 3 and 4 of `#1025` (`#707`):
+
+- **Split iOS foreground activation from headless server readiness (`AppModel.swift`, `ContentView.swift`, `SSHTunnel.swift`)**:
+  Started `SSHTunnelManager` paused on iOS (`initiallyPaused: true`), preserved `isPaused` across `stopAll()`, introduced `IOSTunnelLifecycle` to separate headless local-server liveness recovery (`resumeServerIfNeeded()`, called by `AppModel.readyServer()` and `ContentView`) from foreground scene activation (`sceneBecameActive()`, triggered via `ContentView`'s `.onChange(of: phase, initial: true)`), and verified that background Shortcuts / App Intents recover or start the local server without resuming SSH tunnels or cancelling pending background-save tunnel suspension.
+- **Hardened macOS `PipeCollector` surviving-grandchild tests (`SSHTunnelTests.swift`)**:
+  Updated `testMacRunSubprocessTimesOutPromptlyWhenGrandchildHoldsPipeOpen` so the grandchild traps `SIGTERM` (preserved across `exec`), survives `Foundation.Process.terminate()` on the child process group (`Darwin.kill(pid, 0) == 0`), and gets cleaned up with `SIGKILL` in `defer`, and added `testMacRunSubprocessDrainAndCloseReturnsPromptlyWhenGrandchildHoldsPipeOpen` so both reverting to blocking `FileHandle.read(upToCount:)` and disabling `O_NONBLOCK` fail promptly.
+- **Direct `IOSSSHTunnelConnector.openSession` and `exec` cancellation wiring tests (`IOSSSHTunnelConnector.swift`, `SSHSignIn.swift`, `SSHTerminalTransport.swift`, `apple/project.yml`, `SSHTunnelTests.swift`)**:
+  Extracted a lightweight internal transport dialer/connection boundary (`IOSSSHTunnelConnectRequest` / `IOSSSHTunnelConnection`) and moved pure-Foundation `SSHConnectionProblem` to `SSHSignIn.swift` so `IOSSSHTunnelConnector` and `IOSSSHTunnelSession` compile and run in both `GanymedeTests` and `GanymedeTests-iOS` without linking `NIOSSH`, directly exercising the `withTaskCancellationHandler` call sites in `openSession` and `exec`.
