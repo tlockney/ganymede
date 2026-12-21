@@ -1,41 +1,45 @@
 /* The landing page's palette and fonts (site/style.css), so the docs read as
    the same site. Keep the two in step. */
 :root {
-  --vp-c-brand-1: #2e6e64;
-  --vp-c-brand-2: #3a8578;
-  --vp-c-brand-3: #2e6e64;
-  --vp-c-brand-soft: rgba(46, 110, 100, 0.14);
+  --vp-c-brand-1: #9c5700;
+  --vp-c-brand-2: #8f5100;
+  --vp-c-brand-3: #9c5700;
+  --vp-c-brand-soft: rgba(249, 160, 63, 0.16);
 
-  --vp-c-bg: #fbfaf7;
-  --vp-c-bg-alt: #f2f0ea;
-  --vp-c-bg-elv: #fbfaf7;
-  --vp-c-bg-soft: #f2f0ea;
-  --vp-c-border: #cfcabd;
-  --vp-c-divider: #dedad0;
-  --vp-c-gutter: #dedad0;
-  --vp-c-text-1: #1b1f24;
-  --vp-c-text-2: #4a525c;
-  --vp-c-text-3: #7d8894;
+  --vp-c-bg: #fbf9f5;
+  --vp-c-bg-alt: #f3eee4;
+  --vp-c-bg-elv: #fbf9f5;
+  --vp-c-bg-soft: #f3eee4;
+  --vp-c-border: #d3cab7;
+  --vp-c-divider: #e0d9cb;
+  --vp-c-gutter: #e0d9cb;
+  --vp-c-text-1: #141a30;
+  --vp-c-text-2: #4b5269;
+  --vp-c-text-3: #6b7188;
 
   --vp-font-family-base: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --vp-font-family-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 .dark {
-  --vp-c-brand-1: #5aa89b;
-  --vp-c-brand-2: #4a968a;
-  --vp-c-brand-3: #3a8578;
-  --vp-c-brand-soft: rgba(90, 168, 155, 0.16);
+  --vp-c-brand-1: #f9a03f;
+  --vp-c-brand-2: #e08a2a;
+  --vp-c-brand-3: #f9a03f;
+  --vp-c-brand-soft: rgba(249, 160, 63, 0.16);
 
-  --vp-c-bg: #111518;
-  --vp-c-bg-alt: #0b0e11;
-  --vp-c-bg-elv: #171c20;
-  --vp-c-bg-soft: #171c20;
-  --vp-c-border: #3a444b;
-  --vp-c-divider: #2a3238;
-  --vp-c-gutter: #0b0e11;
-  --vp-c-text-1: #e6e8ea;
-  --vp-c-text-2: #a4adb6;
-  --vp-c-text-3: #7d8894;
+  --vp-c-bg: #0d1226;
+  --vp-c-bg-alt: #090d1c;
+  --vp-c-bg-elv: #141b36;
+  --vp-c-bg-soft: #141b36;
+  --vp-c-border: #34406a;
+  --vp-c-divider: #26304f;
+  --vp-c-gutter: #090d1c;
+  --vp-c-text-1: #ece6da;
+  --vp-c-text-2: #aab2c8;
+  --vp-c-text-3: #8a93ad;
+
+  --vp-button-brand-text: #0d1226;
+  --vp-button-brand-hover-text: #0d1226;
+  --vp-button-brand-active-text: #0d1226;
 }
 
 /* The wordmark, as on the landing page. */
