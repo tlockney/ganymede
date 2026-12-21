@@ -376,20 +376,35 @@ fn sha256_for(known: Option<String>, lookup: impl FnOnce() -> Result<String>) ->
     }
 }
 
+/// The version to install and the SHA-256 already known for it, if any.
+/// `requested` is `--version`; `own` is this build's version and `pinned`
+/// its web zip's hash. Asking for `own` uses the pinned hash; any other
+/// version has none; with no request, [`default_install`] decides.
+fn choose_install(
+    requested: Option<&str>,
+    pinned: Option<&str>,
+    own: &str,
+    latest: impl FnOnce() -> Result<String>,
+) -> Result<(String, Option<String>)> {
+    match requested {
+        Some(v) if v == own => default_install(pinned, v, || Ok(v.to_string())),
+        Some(v) => Ok((v.to_string(), None)),
+        None => default_install(pinned, own, latest),
+    }
+}
+
 fn install(root: &Path, version: Option<&str>, force: bool) -> Result<PathBuf> {
-    let (version, known) = match version {
-        // This build's own version carries its zip's hash.
-        Some(v) if v == env!("CARGO_PKG_VERSION") => {
-            default_install(RELEASE_SHA256, v, || Ok(v.to_string()))?
-        }
-        Some(v) => (v.to_string(), None),
-        None => default_install(RELEASE_SHA256, env!("CARGO_PKG_VERSION"), || {
+    let (version, known) = choose_install(
+        version,
+        RELEASE_SHA256,
+        env!("CARGO_PKG_VERSION"),
+        || {
             if std::env::var_os("GANYMEDE_UI_URL").is_some_and(|u| !u.is_empty()) {
                 bail!("this build has no web app version of its own; give --version when GANYMEDE_UI_URL is set");
             }
             crate::update::latest()
-        })?,
-    };
+        },
+    )?;
     let version = version.as_str();
     let dest = version_dir(root, version)?;
     if !force && dest.join("index.html").is_file() {
@@ -589,6 +604,41 @@ mod tests {
             assert_eq!((v.as_str(), known), ("0.25.1", None));
         }
         assert!(default_install(None, "0.24.0", || bail!("no release")).is_err());
+    }
+
+    const PINNED: &str = "9a6a0619386e4f1f51b84e49905b523e67247b3dc20c656947f007b6543ecf19";
+
+    #[test]
+    fn asking_for_the_own_version_uses_the_pinned_hash() {
+        let (v, known) =
+            choose_install(Some("0.24.0"), Some(PINNED), "0.24.0", || panic!("latest")).unwrap();
+        assert_eq!((v.as_str(), known.as_deref()), ("0.24.0", Some(PINNED)));
+    }
+
+    #[test]
+    fn asking_for_the_own_version_without_a_pin_has_no_hash() {
+        let (v, known) =
+            choose_install(Some("0.24.0"), None, "0.24.0", || panic!("latest")).unwrap();
+        assert_eq!((v.as_str(), known), ("0.24.0", None));
+    }
+
+    #[test]
+    fn asking_for_another_version_never_uses_the_pin() {
+        let (v, known) =
+            choose_install(Some("0.23.0"), Some(PINNED), "0.24.0", || panic!("latest")).unwrap();
+        assert_eq!((v.as_str(), known), ("0.23.0", None));
+    }
+
+    #[test]
+    fn asking_for_nothing_installs_the_own_version_by_the_pin() {
+        let (v, known) = choose_install(None, Some(PINNED), "0.24.0", || panic!("latest")).unwrap();
+        assert_eq!((v.as_str(), known.as_deref()), ("0.24.0", Some(PINNED)));
+    }
+
+    #[test]
+    fn asking_for_nothing_without_a_pin_looks_up_the_latest() {
+        let (v, known) = choose_install(None, None, "0.24.0", || Ok("0.25.1".into())).unwrap();
+        assert_eq!((v.as_str(), known), ("0.25.1", None));
     }
 
     #[test]

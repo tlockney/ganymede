@@ -24,3 +24,10 @@ holding it back. The build number is the run number of this workflow, which
 should be above the numbers ganymede-ui's releases used; check the first
 release's Sparkle and TestFlight numbers. The main-build and scheduled
 workflows move in the second part.
+
+Review fixes: the choice of web app version and known hash in
+`ganymede ui install` is now a pure function, `choose_install`, with a test
+per case, so dropping the pinned hash or the own-version case fails a test.
+The call site, which tests can't reach because they build without the hash,
+is covered by a check in publishing runs: the CLI jobs and the Mac job's
+bundled CLI must contain the web zip's hash.

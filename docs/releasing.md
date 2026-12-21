@@ -292,7 +292,8 @@ instead. `release-app.sh` builds both feed URLs and the public key into the
 app's Info.plist (`SUFeedURL`, `GanymedeMainFeedURL`, `SUPublicEDKey`);
 builds without them never update. The app takes an update only if the zip
 and the feed are signed with the private key, and the release feed lists the
-release's `CHANGELOG.md` section as its notes.
+release's section of `apps/web/CHANGELOG.md` as its notes (the root
+`CHANGELOG.md` section if that one is empty).
 
 The key is an EdDSA key made once, on a Mac, with Sparkle's tools:
 

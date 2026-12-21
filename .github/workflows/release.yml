@@ -243,6 +243,17 @@ jobs:
           CARGO_PROFILE_RELEASE_STRIP: none
           CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ${{ contains(matrix.target, 'apple') && 'packed' || 'off' }}
         run: cargo build --release --locked -p ganymede-cli --features crash-reporting --target "$TARGET"
+      # A publishing run compiles the web zip's hash in; fail if it did not
+      # reach the binary, rather than ship a CLI that installs by lookup.
+      - name: Check the binary carries the web app hash
+        if: ${{ needs.version.outputs.publish == 'true' }}
+        run: |
+          exe=ganymede
+          [[ "$TARGET" == *windows* ]] && exe=ganymede.exe
+          if [[ -z "$GANYMEDE_UI_SHA256" ]] || ! grep -aqF "$GANYMEDE_UI_SHA256" "target/$TARGET/release/$exe"; then
+            echo "::error::target/$TARGET/release/$exe does not contain GANYMEDE_UI_SHA256 ($GANYMEDE_UI_SHA256)"
+            exit 1
+          fi
       - name: Upload debug files to Sentry
         if: ${{ github.event_name != 'pull_request' }}
         env:
@@ -396,6 +407,15 @@ jobs:
         with:
           sentry-sourcemaps: 'true'
           sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      # As in the build job: the CLI the app bundles must carry the hash.
+      - name: Check the bundled CLI carries the web app hash
+        if: ${{ needs.version.outputs.publish == 'true' }}
+        run: |
+          cli=.cli-cache/ganymede
+          if [[ -z "$GANYMEDE_UI_SHA256" ]] || ! grep -aqF "$GANYMEDE_UI_SHA256" "$cli"; then
+            echo "::error::$cli does not contain GANYMEDE_UI_SHA256 ($GANYMEDE_UI_SHA256)"
+            exit 1
+          fi
       - name: Sign, notarize, and staple
         run: apps/apple/scripts/release-app.sh
         env:
