@@ -2,9 +2,7 @@ import { h, nextTick, onMounted, watch } from "vue";
 import { useRoute } from "vitepress";
 import DefaultTheme from "vitepress/theme";
 import Level from "./Level.vue";
-import { drawPlotly } from "./plotly.ts";
-import { runWidgets } from "./widgets.ts";
-import { attachZoom } from "./zoom.ts";
+import { attachPage } from "./page.ts";
 import "./custom.css";
 
 export default {
@@ -12,12 +10,7 @@ export default {
   Layout: () => h(DefaultTheme.Layout, null, { "doc-before": () => h(Level) }),
   setup() {
     const route = useRoute();
-    const attach = () => {
-      attachZoom();
-      runWidgets();
-      void drawPlotly();
-    };
-    onMounted(attach);
-    watch(() => route.path, () => nextTick(attach));
+    onMounted(() => attachPage());
+    watch(() => route.path, () => nextTick(() => attachPage()));
   },
 };
