@@ -25,24 +25,14 @@ to a feature that is already released needs no note.
 
 ## Cutting a release
 
-Releases follow [docs/releasing.md](docs/releasing.md). Before the
-release pull request merges, review every "Unreleased" note:
-
-```sh
-grep -rn 'Unreleased\.' README.md apple/README.md docs/*.md
-```
-
-`scripts/release.sh --execute` prints them and lists them in the pull
-request. The release ships everything on `main` when the branch was cut,
-so on the release branch remove each of those notes, and reword the text
-around a note if it read as unreleased. A note added to `main` after the
-branch was cut stays.
-
-Ganymede's docs and landing page describe the apps. When a change here
-alters what they say (a requirement, a feature they name), add a
-`**Unreleased in ganymede-ui.**` note there, as Ganymede's CLAUDE.md
-describes. The release script lists those notes and opens an issue in
-tlockney/ganymede to update them after the release.
+The apps release with the rest of this repository, under one version:
+[docs/releasing.md](../../docs/releasing.md) at the root. Before the
+release pull request merges, review every "Unreleased" note, in the
+apps' files too (the root CLAUDE.md has the list). The release ships
+everything on `main` when the branch was cut, so on the release branch
+remove each of those notes, and reword the text around a note if it read
+as unreleased. A note added to `main` after the branch was cut stays.
+There is one kind of note, and it's the one above.
 
 ## Independent review
 

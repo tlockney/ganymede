@@ -35,11 +35,21 @@ and the URL of `/` printed and opened. The token in the URL becomes a
 login cookie, and the app connects on it.
 
 `ganymede ui install` downloads `ganymede-ui-X.Y.Z.zip` from the release
-on GitHub and checks its SHA-256: pinned in the binary for the default
-version, otherwise the line in that release's `SHA256SUMS`. It unpacks to
+on GitHub and checks its SHA-256. A release's `ganymede` installs that
+release's own web app by default, and the hash of its zip is compiled into
+the binary; any other version, and the default of a build of `main` (the
+latest release's), is checked against the line in that release's
+`SHA256SUMS`. It unpacks to
 `ui/<version>/` under Ganymede's data directory (`ganymede info` shows
-it), within the same size limits as JupyterLab. `GANYMEDE_UI_URL` points
-at a mirror laid out as `<url>/v<version>/<file>`.
+it), within the same size limits as JupyterLab. Versions through 0.23
+download from ganymede-ui's releases, later ones from Ganymede's.
+`GANYMEDE_UI_URL` points at a mirror laid out as
+`<url>/v<version>/<file>`; with it, a build of `main` needs `--version`.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, whose default is ganymede-ui 0.22.0, pinned in the
+> binary, from ganymede-ui's releases.
 
 ## The Mac, iPad and iPhone app
 

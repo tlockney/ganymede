@@ -9,14 +9,27 @@
 // ships still saying so. This fails on any "unreleased" outside such a
 // note. releasing.md is skipped: it describes the notes.
 //
-// Text about the apps, which ship from ganymede-ui, uses
-// **Unreleased in ganymede-ui.** instead: Ganymede's release leaves it,
-// and ganymede-ui's release lists it (#502). In site/index.html either
-// form may sit in an HTML comment, as a marker that renders nothing.
+// The apps (apps/) release with Ganymede (#1191), so their docs use the
+// same note, and the same release removes it. In site/index.html a note
+// may sit in an HTML comment, as a marker that renders nothing.
+// apps/web/scripts/check-unreleased.mjs checks the apps' files by the
+// same rule when the web app's own `npm run check` runs.
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 
 const root = new URL('../../', import.meta.url);
-const files = ['README.md', ...readdirSync(new URL('docs/', root)).filter((f) => f.endsWith('.md') && f !== 'releasing.md').map((f) => `docs/${f}`), 'site/index.html'].filter((f) => existsSync(new URL(f, root)));
+// The pages the release checks (scripts/release.sh, CLAUDE.md): the docs
+// site's, the landing page, and the apps' READMEs, docs and packages'.
+const markdown = (dir) => (existsSync(new URL(dir, root)) ? readdirSync(new URL(dir, root)).filter((f) => f.endsWith('.md') && f !== 'releasing.md').map((f) => `${dir}${f}`) : []);
+const packages = existsSync(new URL('apps/web/packages/', root)) ? readdirSync(new URL('apps/web/packages/', root)) : [];
+const files = [
+  'README.md',
+  ...markdown('docs/'),
+  'site/index.html',
+  'apps/web/README.md',
+  'apps/apple/README.md',
+  ...markdown('apps/web/docs/'),
+  ...packages.flatMap((p) => [`apps/web/packages/${p}/README.md`, ...markdown(`apps/web/packages/${p}/docs/`)]),
+].filter((f) => existsSync(new URL(f, root)));
 const problems = [];
 
 for (const file of files) {
@@ -30,7 +43,7 @@ for (const file of files) {
       const text = line.replace(/`[^`]*`/g, '');
       if (!/unreleased/i.test(text)) return;
       const where = `${file}:${i + 1}`;
-      if (!text.includes('**Unreleased.**') && !text.includes('**Unreleased in ganymede-ui.**')) {
+      if (!text.includes('**Unreleased.**')) {
         problems.push(`${where}: say "unreleased" with the standard note, not inline`);
       } else if (file.endsWith('.md') && !/^\s*>/.test(text)) {
         problems.push(`${where}: put the note in a "> [!NOTE]" block`);

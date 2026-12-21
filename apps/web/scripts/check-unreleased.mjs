@@ -8,15 +8,27 @@
 // them, so any other way of saying it, such as an inline "(unreleased)",
 // ships still saying so. This fails on any "unreleased" outside such a
 // note. releasing.md is skipped: it describes the notes.
+//
+// The apps release with Ganymede (#1191), so this is Ganymede's note and
+// rule: docs/scripts/check-unreleased.mjs checks the same files and the
+// docs site's. This one checks the apps' own, where `npm run check` runs.
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 
 const root = new URL('../', import.meta.url);
+const markdown = dir =>
+  existsSync(new URL(dir, root))
+    ? readdirSync(new URL(dir, root))
+        .filter(f => f.endsWith('.md') && f !== 'releasing.md')
+        .map(f => `${dir}${f}`)
+    : [];
+const packages = existsSync(new URL('packages/', root))
+  ? readdirSync(new URL('packages/', root))
+  : [];
 const files = [
   'README.md',
   '../apple/README.md',
-  ...readdirSync(new URL('docs/', root))
-    .filter(f => f.endsWith('.md') && f !== 'releasing.md')
-    .map(f => `docs/${f}`),
+  ...markdown('docs/'),
+  ...packages.flatMap(p => [`packages/${p}/README.md`, ...markdown(`packages/${p}/docs/`)]),
 ].filter(f => existsSync(new URL(f, root)));
 const problems = [];
 

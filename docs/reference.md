@@ -277,7 +277,7 @@ And the [server flags](#server-flags).
 
 | Flag | Effect |
 | --- | --- |
-| `--version <VERSION>` | ganymede-ui version, exactly. Default `0.22.0`. |
+| `--version <VERSION>` | ganymede-ui version, exactly. Default this release's, or the latest release for a build of `main`. |
 | `--force` | Reinstall if this version is already installed. |
 
 ### `ui list`

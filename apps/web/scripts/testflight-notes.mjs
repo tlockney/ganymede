@@ -138,23 +138,31 @@ export function parseLog(out) {
 }
 
 /**
+ * The files of a change that belong to the apps, in the paths shipsInApp
+ * reads: `apps/web/x` as `x` and `apps/apple/x` as `apple/x`. The repository
+ * also holds the server and its docs (#1191); a change to those alone is
+ * not a change to the app, and gets an empty list.
+ */
+export function appPaths(files) {
+  return files.flatMap(f => {
+    if (f.startsWith('apps/web/')) return [f.slice('apps/web/'.length)];
+    if (f.startsWith('apps/apple/')) return [`apple/${f.slice('apps/apple/'.length)}`];
+    return [];
+  });
+}
+
+/**
  * The files a first-parent change touched: a squash commit's, or
  * everything a merge commit brought in. Null when git can't say (a root
  * commit).
  */
 function changedFiles(sha) {
   try {
-    return git([
-      '-c',
-      'core.quotePath=false',
-      'diff',
-      '--no-renames',
-      '--name-only',
-      `${sha}^1`,
-      sha,
-    ])
-      .split('\n')
-      .filter(Boolean);
+    return appPaths(
+      git(['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', `${sha}^1`, sha])
+        .split('\n')
+        .filter(Boolean),
+    );
   } catch {
     return null;
   }

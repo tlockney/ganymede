@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_LENGTH,
   appChanges,
+  appPaths,
   builtFrom,
   client,
   formatNotes,
@@ -107,6 +108,25 @@ describe('shipsInApp', () => {
     ]) {
       expect(shipsInApp([f]), f).toBe(false);
     }
+  });
+});
+
+describe('appPaths', () => {
+  it('reads the apps in this repository as shipsInApp expects them (#1191)', () => {
+    expect(
+      appPaths([
+        'apps/web/src/a.ts',
+        'apps/apple/Sources/Ganymede/A.swift',
+        'crates/ganymede-core/src/lib.rs',
+        'docs/guide.md',
+        'apps/other/x.kt',
+      ]),
+    ).toEqual(['src/a.ts', 'apple/Sources/Ganymede/A.swift']);
+    // A server-only change has no app files, so it is not an app change.
+    expect(shipsInApp(appPaths(['crates/ganymede-core/src/lib.rs']))).toBe(false);
+    expect(shipsInApp(appPaths(['apps/web/src/a.ts']))).toBe(true);
+    expect(shipsInApp(appPaths(['apps/apple/Sources/Ganymede/A.swift']))).toBe(true);
+    expect(shipsInApp(appPaths(['apps/apple/Tests/GanymedeTests/A.swift']))).toBe(false);
   });
 });
 

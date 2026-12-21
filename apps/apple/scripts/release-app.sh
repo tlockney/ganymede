@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Mac app for a release: an arm64 Release archive signed with
 # a Developer ID Application certificate, notarized by Apple, stapled, and
-# zipped as apple/build/Ganymede-macOS-$VERSION.zip (Ganymede-macOS.zip
+# zipped as apps/apple/build/Ganymede-macOS-$VERSION.zip (Ganymede-macOS.zip
 # with MAIN_BUILD=1, below). Run after
 # bootstrap.sh. release.yml runs it; it also runs on a Mac with the same
 # variables set.
@@ -18,7 +18,7 @@
 #   SPARKLE_ED_PRIVATE_KEY      the key updates are signed with (#411): the
 #                               base64 seed from Sparkle's generate_keys -x
 #   GITHUB_REPOSITORY           where releases are published (default
-#                               tlockney/ganymede-ui), for the update feeds
+#                               tlockney/ganymede), for the update feeds
 #   MAIN_BUILD                  1 for a build of main (main-build.yml, #539,
 #                               #966): the zip is Ganymede-macOS.zip and the
 #                               signed appcast.xml targets the rolling
@@ -26,7 +26,7 @@
 #   MAIN_COMMIT                 commit SHA for MAIN_BUILD=1 (optional; used
 #                               in the main-build appcast title and notes)
 #
-# Both releases and main builds write apple/build/appcast.xml, signed with
+# Both releases and main builds write apps/apple/build/appcast.xml, signed with
 # SPARKLE_ED_PRIVATE_KEY, and embed both feed URLs (SUFeedURL for releases,
 # GanymedeMainFeedURL for bleeding-edge main builds) in the app's Info.plist.
 set -euo pipefail
@@ -82,7 +82,7 @@ security find-identity -v -p codesigning | grep -q "$identity" || {
 # Updates (#411, #966): the app reads the release feed by default, or the
 # main-build feed when Settings › General › Updates is set to Bleeding edge,
 # and accepts only updates signed with this key.
-repo="${GITHUB_REPOSITORY:-tlockney/ganymede-ui}"
+repo="${GITHUB_REPOSITORY:-tlockney/ganymede}"
 feed_url="https://github.com/$repo/releases/latest/download/appcast.xml"
 main_feed_url="https://github.com/$repo/releases/download/main-build/appcast.xml"
 sparkle_key() { xcrun swift "$apple/scripts/sparkle-key.swift" "$@"; }
@@ -227,8 +227,12 @@ else
   short_version="$VERSION"
   item_link="https://github.com/$repo/releases/tag/v$VERSION"
   enclosure_url="https://github.com/$repo/releases/download/v$VERSION/$(basename "$zip")"
-  # The version's CHANGELOG.md section, as release.yml takes it.
-  notes=$(awk -v v="$VERSION" '/^## /{p = index($0, "## [" v "]") == 1; next} p' "$apple/../CHANGELOG.md")
+  # The version's section of the apps' release notes, apps/web/CHANGELOG.md
+  # (the changes to apps/ in this release, scripts/release.sh), else of the
+  # release's CHANGELOG.md, as release.yml takes it.
+  notes=$(awk -v v="$VERSION" '/^## /{p = index($0, "## [" v "]") == 1; next} p' "$apple/../web/CHANGELOG.md")
+  [[ -n "${notes//[[:space:]]/}" ]] ||
+    notes=$(awk -v v="$VERSION" '/^## /{p = index($0, "## [" v "]") == 1; next} p' "$apple/../../CHANGELOG.md")
   [[ -n "$notes" ]] || notes="See the [release notes](https://github.com/$repo/releases/tag/v$VERSION)."
 fi
 notes=$(printf '%s' "$notes" | sed 's/]]>/]]]]><![CDATA[>/g')

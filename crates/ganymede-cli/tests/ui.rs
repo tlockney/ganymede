@@ -125,21 +125,24 @@ fn install_from_github() {
         c.env("GANYMEDE_DATA_DIR", data.path());
         c
     };
-    let out = run_ok(ui(&["ui", "install"]));
+    // A release from ganymede-ui's repository, checked against its
+    // SHA256SUMS: the default (this release's, or the latest) is only
+    // there once a release of this repository has published it.
+    let out = run_ok(ui(&["ui", "install", "--version", "0.23.0"]));
     let dir = std::path::PathBuf::from(stdout(&out).trim());
     assert!(dir.starts_with(data.path()), "{}", dir.display());
     for f in ["index.html", "sw.js", "manifest.webmanifest", "LICENSE"] {
         assert!(dir.join(f).is_file(), "{f}");
     }
     // Again: already installed, nothing downloaded.
-    let out = run_ok(ui(&["ui", "install"]));
+    let out = run_ok(ui(&["ui", "install", "--version", "0.23.0"]));
     assert!(
         stderr(&out).contains("already installed"),
         "{}",
         stderr(&out)
     );
-    // The default version, whatever it is: the install directory's name.
     let version = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    assert_eq!(version, "0.23.0");
     run_ok(ui(&["ui", "remove", &version]));
     assert!(!dir.exists());
 }

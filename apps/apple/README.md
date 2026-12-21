@@ -107,10 +107,9 @@ package installs stay within 2.5.2 for the App Store submission:
 
 ## TestFlight
 
-Each ganymede-ui release uploads the iPad and iPhone app to TestFlight for
-internal testers, and a `testflight_only` run of the Release workflow
-uploads the current `main` between releases (`release.yml`'s `ios` job, set up as
-[docs/releasing.md](../web/docs/releasing.md#the-ipad-and-iphone-app-testflight)
+Each release uploads the iPad and iPhone app to TestFlight for internal
+testers (`release.yml`'s `ios` job, set up as
+[docs/releasing.md](../../docs/releasing.md#the-ipad-and-iphone-app-testflight)
 says). Members of the team's internal testing group install it with the
 TestFlight app. TestFlight builds expire after 90 days; the next upload
 replaces them.
@@ -255,7 +254,7 @@ attaches `Ganymede-macOS-<version>.zip`: an Apple silicon app signed with a
 Developer ID, notarized, and stapled. Unzip it, move `Ganymede.app` to
 Applications, and open it; Gatekeeper opens it without a warning.
 `release.yml` builds it with `scripts/release-app.sh`
-([docs/releasing.md](../web/docs/releasing.md)).
+([docs/releasing.md](../../docs/releasing.md)).
 
 The latest build of `main` is always at
 [`main-build`](https://github.com/tlockney/ganymede-ui/releases/tag/main-build):
@@ -266,7 +265,7 @@ signed `appcast.xml` on each push to `main` that changes the app (#539,
 and data, so it replaces an installed release when moved to Applications. By
 default it waits for the next release; setting **Release channel** to
 **Bleeding edge** in Settings › General › Updates tracks newer main builds
-automatically ([docs/releasing.md](../web/docs/releasing.md#main-builds)).
+automatically ([docs/releasing.md](../../docs/releasing.md#mac-main-builds)).
 
 To sign and notarize a build yourself, run `scripts/release-app.sh` after
 `bootstrap.sh`, with the variables its header lists; with

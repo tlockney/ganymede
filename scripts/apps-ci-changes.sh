@@ -114,7 +114,7 @@ while IFS= read -r f; do
     apps/web/packages/jupyterlab-device/*) web=true jupyterlab=true ;;
     # The example notebooks' Markdown sources are code (#414).
     apps/web/examples/src/*) web=true e2e=true macos=true ;;
-    apps/web/*.md | apps/web/docs/* | apps/web/screenshots/* | apps/web/LICENSE | apps/web/cliff.toml | apps/web/.cliffignore | apps/web/scripts/release.sh | apps/web/scripts/release-pins.sh)
+    apps/web/*.md | apps/web/docs/* | apps/web/screenshots/* | apps/web/LICENSE | apps/web/cliff.toml | apps/web/.cliffignore)
       web=true ;;
     # Used only by workflows that run on their own (#558).
     apps/web/scripts/examples-kernels.mjs | apps/web/scripts/testflight-notes.mjs | apps/web/scripts/testflight-notes.test.mjs)

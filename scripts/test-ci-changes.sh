@@ -185,6 +185,9 @@ run_apps_case "web e2e spec: no macOS"            $PR true,true,false,false,fals
 run_apps_case "web playwright config"             $PR true,true,false,false,false,false,false apps/web/playwright.config.ts
 run_apps_case "web docs and Markdown"             $PR true,false,false,false,false,false,false apps/web/docs/apps.md apps/web/README.md apps/web/packages/device/docs/protocol.md
 run_apps_case "jupyterlab extension: no macOS"    $PR true,false,false,false,false,false,true apps/web/packages/jupyterlab-device/src/a.ts
+run_apps_case "jupyterlab extension docs: web only" $PR true,false,false,false,false,false,false apps/web/packages/jupyterlab-device/README.md
+run_apps_case "example kernels script: web only"      $PR true,false,false,false,false,false,false apps/web/scripts/examples-kernels.mjs
+run_apps_case "testflight notes: web only"        $PR true,false,false,false,false,false,false apps/web/scripts/testflight-notes.mjs apps/web/scripts/testflight-notes.test.mjs
 run_apps_case "device tests"                      $PR true,false,false,false,true,false,false apps/web/packages/device/test/a.test.ts
 run_apps_case "device reference"                  $PR true,true,true,false,true,false,false apps/web/packages/device/docs/reference.md
 run_apps_case "device sources"                    $PR true,true,true,false,true,false,true apps/web/packages/device/src/a.ts

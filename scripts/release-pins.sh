@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# Moves the pins on other projects' releases to their latest release, so a
-# release picks them up in its own commit instead of in separate pull
-# requests (#673). scripts/release.sh runs it; it can also run alone.
+# Moves the pin on cdp-kernel's release to its latest release everywhere,
+# so a release picks it up in its own commit instead of in separate pull
+# requests (#673, #1191). scripts/release.sh runs it; it can also run
+# alone.
 #
 #   cdp-kernel   npm's latest @tlockney/cdp-kernel: CDP_KERNEL_VERSION in
 #                ci.yml and container/Dockerfile, and the docs that name
-#                the version CI tests
-#   ganymede-ui  its latest GitHub release: DEFAULT_VERSION and
-#                DEFAULT_SHA256 in crates/ganymede-cli/src/ui.rs, the
-#                version `ganymede ui install` installs by default. The
-#                SHA-256 is the release's SHA256SUMS line for the zip,
-#                checked against the zip itself.
+#                the version CI tests; apps/web's package.json and
+#                package-lock.json (the apps bundle it), and the
+#                CDP_KERNEL_VERSION of apps.yml's web-e2e job
+#
+# `ganymede ui install` is not pinned: a release's CLI is built with its
+# own web zip's SHA-256 (release.yml).
 #
 #   scripts/release-pins.sh           # writes the new pins, prints each one
 #   scripts/release-pins.sh --check   # prints them, changes nothing
 #
 # Fails if a latest release is older than the pin already on main.
-# GANYMEDE_NPM_URL and GANYMEDE_GITHUB_URL / GANYMEDE_GITHUB_API point it at
-# other servers (tests).
+# GANYMEDE_NPM_URL points it at another server (tests).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -28,13 +28,6 @@ case "${1:-}" in
   *) echo "usage: scripts/release-pins.sh [--check]" >&2; exit 2 ;;
 esac
 npm=${GANYMEDE_NPM_URL:-https://registry.npmjs.org}
-github=${GANYMEDE_GITHUB_URL:-https://github.com}
-api=${GANYMEDE_GITHUB_API:-https://api.github.com}
-# A token, when there is one, lifts the GitHub API's 60 calls an hour.
-auth=()
-if [[ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then
-  auth=(-H "Authorization: Bearer ${GH_TOKEN:-$GITHUB_TOKEN}")
-fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -71,52 +64,33 @@ replace_in_line() {
   replace_line "$file" "$old" "${line/"$old"/"$new"}"
 }
 
-# cdp-kernel
+# cdp-kernel. The pins are all one version; the lowest-first checks
+# below fail on any that is newer than npm's latest.
+web=apps/web
+apps_ci=.github/workflows/apps.yml
 cdp_pin=$(sed -n "s/^  CDP_KERNEL_VERSION: .* || '\([^']*\)' }}$/\1/p" .github/workflows/ci.yml)
+cdp_web=$(jq -r '.dependencies["@tlockney/cdp-kernel"] // empty' "$web/package.json")
+cdp_apps_ci=$(sed -n 's/^      CDP_KERNEL_VERSION: \([0-9][^ ]*\)$/\1/p' "$apps_ci")
 cdp_latest=$(curl -fsSL --retry 3 "$npm/@tlockney%2fcdp-kernel/latest" | jq -r .version)
 if [[ -z "$cdp_pin" || -z "$cdp_latest" || "$cdp_latest" == null ]]; then
   echo "error: couldn't read the cdp-kernel pin ($cdp_pin) or npm's latest ($cdp_latest)" >&2
   exit 1
 fi
-if older "$cdp_latest" "$cdp_pin"; then
-  echo "error: npm's latest cdp-kernel $cdp_latest is older than the pin $cdp_pin" >&2
+if [[ ! "$cdp_web" =~ ^[0-9] || ! "$cdp_apps_ci" =~ ^[0-9] ]]; then
+  echo "error: couldn't read the cdp-kernel pins in $web/package.json ($cdp_web) or $apps_ci ($cdp_apps_ci)" >&2
   exit 1
 fi
-
-# ganymede-ui
-ui=crates/ganymede-cli/src/ui.rs
-ui_pin=$(sed -n 's/^pub const DEFAULT_VERSION: &str = "\(.*\)";$/\1/p' "$ui")
-ui_tag=$(curl -fsSL --retry 3 ${auth[@]+"${auth[@]}"} "$api/repos/tlockney/ganymede-ui/releases/latest" | jq -r .tag_name)
-ui_latest=${ui_tag#v}
-if [[ -z "$ui_pin" || -z "$ui_latest" || "$ui_tag" == null ]]; then
-  echo "error: couldn't read the ganymede-ui pin ($ui_pin) or its latest release ($ui_tag)" >&2
-  exit 1
-fi
-if older "$ui_latest" "$ui_pin"; then
-  echo "error: ganymede-ui's latest release $ui_latest is older than the pin $ui_pin" >&2
-  exit 1
-fi
-
-# The ui download and hash check run before any write, so a failure
-# changes nothing.
-if [[ "$ui_latest" != "$ui_pin" ]]; then
-  zip=ganymede-ui-$ui_latest.zip
-  base="$github/tlockney/ganymede-ui/releases/download/$ui_tag"
-  curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
-  sum=$(awk -v f="$zip" '$2 == f || $2 == "*" f { print tolower($1) }' "$tmp/SHA256SUMS")
-  curl -fsSL --retry 3 -o "$tmp/$zip" "$base/$zip"
-  actual=$(sha256sum "$tmp/$zip" 2> /dev/null || shasum -a 256 "$tmp/$zip")
-  actual=${actual%% *}
-  if [[ ! "$sum" =~ ^[0-9a-f]{64}$ || "$sum" != "$actual" ]]; then
-    echo "error: $zip's SHA-256 is $actual; SHA256SUMS says '${sum}'" >&2
+for pin in "$cdp_pin" "$cdp_web" "$cdp_apps_ci"; do
+  if older "$cdp_latest" "$pin"; then
+    echo "error: npm's latest cdp-kernel $cdp_latest is older than the pin $pin" >&2
     exit 1
   fi
-fi
+done
 
 # Reports each pin and writes it. Run once with check=true first, so a
 # line the replacements can't find stops the run before anything changes.
 apply() {
-  if [[ "$cdp_latest" == "$cdp_pin" ]]; then
+  if [[ "$cdp_latest" == "$cdp_pin" && "$cdp_web" == "$cdp_pin" && "$cdp_apps_ci" == "$cdp_pin" ]]; then
     echo "cdp-kernel $cdp_pin: latest"
   else
     echo "cdp-kernel $cdp_pin -> $cdp_latest"
@@ -127,17 +101,10 @@ apply() {
     replace_in_line docs/architecture.md "cdp-kernel $cdp_pin in the e2e suite" "cdp-kernel $v in the e2e suite"
     replace_in_line docs/development.md "Node 24, cdp-kernel $cdp_pin," "Node 24, cdp-kernel $v,"
     replace_in_line docs/install.md "\"version\": \"$cdp_pin\"" "\"version\": \"$v\""
-  fi
-
-  if [[ "$ui_latest" == "$ui_pin" ]]; then
-    echo "ganymede-ui $ui_pin: latest"
-  else
-    echo "ganymede-ui $ui_pin -> $ui_latest (sha256 $sum)"
-    replace_line "$ui" 'pub const DEFAULT_VERSION: &str = ' "pub const DEFAULT_VERSION: &str = \"$ui_latest\";"
-    replace_line "$ui" 'const DEFAULT_SHA256: &str = ' "const DEFAULT_SHA256: &str = \"$sum\";"
-    # The reference test checks this row against the CLI (reference.rs).
-    replace_in_line docs/reference.md "ganymede-ui version, exactly. Default \`$ui_pin\`." \
-      "ganymede-ui version, exactly. Default \`$ui_latest\`."
+    replace_line "$apps_ci" "      CDP_KERNEL_VERSION: " "      CDP_KERNEL_VERSION: $v"
+    if ! $check; then
+      (cd "$web" && npm install --quiet --save-exact --ignore-scripts --no-audit --no-fund "@tlockney/cdp-kernel@$v" > /dev/null)
+    fi
   fi
 }
 if ! $check; then

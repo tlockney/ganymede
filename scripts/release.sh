@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Prepare a release: bump the workspace version, regenerate CHANGELOG.md
-# from the merged pull requests, move the cdp-kernel and ganymede-ui pins
-# to their latest releases (scripts/release-pins.sh), and commit
-# "Release X.Y.Z" on a release/vX.Y.Z branch. With --execute it pushes
-# the branch and, with gh, opens an issue and a PR for it. Merging the PR
-# publishes vX.Y.Z from the release commit's push to main (release.yml).
+# Prepare a release of everything in this repository, under one version:
+# bump the workspace version and the web app's (apps/web/package.json and
+# its lockfile), regenerate CHANGELOG.md from the merged pull requests and
+# add the apps' section to apps/web/CHANGELOG.md (scripts/release-apps.sh),
+# move the cdp-kernel pin to its latest release (scripts/release-pins.sh),
+# and commit "Release X.Y.Z" on a release/vX.Y.Z branch. With --execute it
+# pushes the branch and, with gh, opens an issue and a PR for it. Merging
+# the PR publishes vX.Y.Z from the release commit's push to main
+# (release.yml): the CLI, the web app, the Mac app and the iPad and iPhone
+# app's TestFlight build. The Apple apps take their version from the
+# release, so nothing in apps/apple is bumped.
 #
 #   scripts/release.sh minor            # dry run: shows the bump and changelog
 #   scripts/release.sh minor --execute  # commits, pushes release/vX.Y.Z, opens the PR
@@ -14,11 +19,11 @@
 #
 # The level is patch, minor, major, or an explicit version (0.2.0-rc.1).
 # Needs cargo-release and git-cliff (cargo install --locked cargo-release
-# git-cliff), curl and jq.
+# git-cliff), node and npm, curl and jq.
 set -euo pipefail
 
 if [[ $# -lt 1 || "$1" == -h || "$1" == --help ]]; then
-  sed -n '2,18s/^# \{0,1\}//p' "$0"
+  sed -n '2,22s/^# \{0,1\}//p' "$0"
   exit 2
 fi
 
@@ -28,7 +33,7 @@ for tool in cargo-release git-cliff; do
     exit 1
   fi
 done
-for tool in curl jq; do
+for tool in curl jq node npm; do
   if ! command -v "$tool" > /dev/null; then
     echo "error: $tool not found" >&2
     exit 1
@@ -58,7 +63,7 @@ prepare() {
     exit 1
   fi
 
-  # The latest cdp-kernel and ganymede-ui releases go into this release
+  # The latest cdp-kernel release goes into this release
   # (scripts/release-pins.sh). Checked first, so a failure leaves main as
   # it was.
   scripts/release-pins.sh --check
@@ -127,12 +132,19 @@ fi
 git push --quiet -u origin "$branch"
 
 # Docs for features not yet released say "Unreleased." (CLAUDE.md). The
-# ones this release ships come out on $branch before it merges.
+# ones this release ships come out on $branch before it merges: the docs
+# site's, the landing page, and the apps' READMEs, docs and packages'
+# (#1191), which this release ships too.
 # In Markdown a note is what docs/scripts/check-unreleased.mjs lets
 # through: a quoted line holding **Unreleased.** outside fenced blocks
 # and code spans. The template in docs/development.md, and prose naming
 # the words, are not (#491). The landing page has no fixed form, so any
 # "Unreleased." there counts.
+shopt -s nullglob
+notes_files=(README.md docs/*.md site/index.html
+  apps/web/README.md apps/apple/README.md apps/web/docs/*.md
+  apps/web/packages/*/README.md apps/web/packages/*/docs/*.md)
+shopt -u nullglob
 unreleased=$(awk '
   FNR == 1 { fenced = 0 }
   FILENAME !~ /\.md$/ { if (/Unreleased\./) print FILENAME ":" FNR ":" $0; next }
@@ -140,7 +152,7 @@ unreleased=$(awk '
   fenced { next }
   { text = $0; gsub(/`[^`]*`/, "", text) }
   text ~ /^[[:space:]]*>/ && index(text, "**Unreleased.**") { print FILENAME ":" FNR ":" $0 }
-' README.md docs/*.md site/index.html)
+' "${notes_files[@]}")
 if [ -n "$unreleased" ]; then
   echo "Unreleased notes; remove those this release ships on $branch:"
   echo "$unreleased"
@@ -166,11 +178,11 @@ issue=$(gh issue list --state open --search "\"Release v$version\" in:title" --j
   --jq ".[] | select(.title == \"Release v$version\") | .number" | head -n 1)
 if [ -z "$issue" ]; then
   issue=$(gh issue create --title "Release v$version" \
-    --body "Publish v$version: binaries for all targets and the CHANGELOG.md section as notes.")
+    --body "Publish v$version: binaries for all targets, the web app, the Mac app and the iPad and iPhone app, with the CHANGELOG.md section as notes.")
 fi
 gh pr create --base main --head "$branch" --title "Release v$version" \
   --body "Closes #${issue##*/}
 
-Bumps the workspace to $version and updates CHANGELOG.md. Squash-merge it: the merge's push to main publishes v$version and tags it.
+Bumps the workspace and apps/web to $version and updates CHANGELOG.md and apps/web/CHANGELOG.md. Squash-merge it: the merge's push to main publishes v$version (the CLI, the web app, the Mac app and TestFlight) and tags it.
 
 $(git log -1 --format=%b)${unreleased_body:-}"
