@@ -81,8 +81,6 @@ while IFS= read -r f; do
     # CI itself can break any job.
     .github/workflows/apps.yml | .github/actions/* | scripts/apps-ci-changes.sh)
       web=true e2e=true macos=true macos_cli=true device=true device_swift=true jupyterlab=true ;;
-    # The apps' web workflows are inert until they move to .github/ (#1183).
-    apps/web/.github/*) ;;
     # The journal skill is compiled into the server (and so ganymede-ffi
     # and the CLI), and web-build checks its in-app copy against it.
     plugins/ganymede-journal/skills/*) web=true e2e=true macos=true jupyterlab=true ;;
@@ -116,14 +114,13 @@ while IFS= read -r f; do
     apps/web/examples/src/*) web=true e2e=true macos=true ;;
     apps/web/*.md | apps/web/docs/* | apps/web/screenshots/* | apps/web/LICENSE | apps/web/cliff.toml | apps/web/.cliffignore)
       web=true ;;
-    # Used only by workflows that run on their own (#558).
+    # Used only by workflows that run on their own, web-examples.yml and
+    # release.yml (#558, #1191).
     apps/web/scripts/examples-kernels.mjs | apps/web/scripts/testflight-notes.mjs | apps/web/scripts/testflight-notes.test.mjs)
       web=true ;;
     apps/web/package.json | apps/web/package-lock.json)
       if ! version_only "$f"; then web=true e2e=true macos=true device=true jupyterlab=true; else web=true; fi ;;
     apps/web/e2e/* | apps/web/playwright.config.ts) web=true e2e=true ;;
-    # apps/web's own filter, replaced by this one (#1187).
-    apps/web/scripts/ci-changes.sh) ;;
     apps/web/*) web=true e2e=true macos=true ;;
 
     # The Apple apps. web-build reads their resources and Swift sources.

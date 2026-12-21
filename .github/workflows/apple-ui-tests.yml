@@ -1,6 +1,8 @@
 # Nightly and manual XCUITest suite + automated docs screenshots (#919).
-# Kept off pull_request checks to avoid overloading macOS runners.
-name: UI Tests
+# Kept off pull_request checks to avoid overloading macOS runners. Moved
+# here from ganymede-ui (#1191): the XCFramework and the bundled ganymede
+# CLI are built from this tree (.github/actions/apple-setup), no release.
+name: Apple UI tests
 
 on:
   schedule:
@@ -35,7 +37,7 @@ on:
         type: string
 
 concurrency:
-  group: ui-tests-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  group: apple-ui-tests-${{ github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: true
 
 jobs:
@@ -43,8 +45,8 @@ jobs:
   # single timeout, and the platforms run in parallel this way. `all` (and
   # the nightly schedule) runs macOS, iPad and iPhone; `ios` runs iPad and
   # iPhone. Each job has its own timeout and reports on its own.
-  ui-tests:
-    name: ui-tests (${{ matrix.platform }})
+  apple-ui-tests:
+    name: apple-ui-tests (${{ matrix.platform }})
     runs-on: macos-latest
     timeout-minutes: ${{ matrix.platform == 'macos' && 120 || 90 }}
     strategy:
@@ -56,72 +58,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # GanymedeFFI.xcframework and the CLI from this tree, bundled at
+      # apps/apple/build/cli/ganymede, which the tests run.
       - uses: ./.github/actions/apple-setup
         with:
           caches: 'true'
-          cli: 'true'
-
-      # apple-setup caches GanymedeFFI.xcframework only, so on an FFI cache hit
-      # bootstrap.sh runs without GANYMEDE_DIR and skips building apple/build/cli/ganymede.
-      - name: Restore cached ganymede CLI
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apple/build/cli
-          key: ganymede-cli-${{ runner.arch }}-${{ env.GANYMEDE_REF }}
-
-      - name: Check ganymede CLI binary
-        id: check-cli
-        run: |
-          if [ -f apple/build/cli/ganymede ]; then
-            chmod 755 apple/build/cli/ganymede
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout ganymede CLI source
-        if: steps.check-cli.outputs.present != 'true' && !startsWith(env.GANYMEDE_REF, 'v')
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: tlockney/ganymede
-          ref: ${{ env.GANYMEDE_REF }}
-          path: .ganymede-cli-src
-          persist-credentials: false
-
-      - name: Rust toolchain for ganymede CLI
-        if: steps.check-cli.outputs.present != 'true' && !startsWith(env.GANYMEDE_REF, 'v')
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          targets: aarch64-apple-darwin
-
-      - name: Rust cache for ganymede CLI
-        if: steps.check-cli.outputs.present != 'true' && !startsWith(env.GANYMEDE_REF, 'v')
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: .ganymede-cli-src
-
-      - name: Build or download ganymede CLI
-        if: steps.check-cli.outputs.present != 'true'
-        run: |
-          mkdir -p apple/build/cli
-          if [[ "$GANYMEDE_REF" == v* ]]; then
-            version="${GANYMEDE_REF#v}"
-            name="ganymede-${version}-aarch64-apple-darwin"
-            url="https://github.com/tlockney/ganymede/releases/download/${GANYMEDE_REF}/${name}.tar.gz"
-            dl=$(mktemp -d)
-            trap 'rm -rf "$dl"' EXIT
-            curl -fsSL --retry 3 -o "$dl/$name.tar.gz" "$url"
-            curl -fsSL --retry 3 -o "$dl/$name.tar.gz.sha256" "$url.sha256"
-            (cd "$dl" && shasum -a 256 -c "$name.tar.gz.sha256")
-            tar -xzf "$dl/$name.tar.gz" -C "$dl"
-            cp "$dl/$name/ganymede" apple/build/cli/ganymede
-          else
-            cargo build --manifest-path .ganymede-cli-src/Cargo.toml --release -p ganymede-cli --target aarch64-apple-darwin
-            cp .ganymede-cli-src/target/aarch64-apple-darwin/release/ganymede apple/build/cli/ganymede
-          fi
-          chmod 755 apple/build/cli/ganymede
-          apple/build/cli/ganymede --version
 
       - name: Enable macOS UI automation mode
         if: ${{ matrix.platform == 'macos' }}
@@ -131,11 +72,11 @@ jobs:
 
       - name: Install cdp-node kernelspec
         run: |
-          # One pin: ci.yml's e2e job, which release-pins.sh bumps.
-          CDP_KERNEL_VERSION=$(awk '/^[[:space:]]*CDP_KERNEL_VERSION:/{print $2; exit}' .github/workflows/ci.yml)
+          # One pin: apps.yml's web-e2e job, which release-pins.sh bumps.
+          CDP_KERNEL_VERSION=$(awk '/^[[:space:]]*CDP_KERNEL_VERSION:/{print $2; exit}' .github/workflows/apps.yml)
           npm install -g "@tlockney/cdp-kernel@$CDP_KERNEL_VERSION"
           cdp-kernel install --runtime node
-          apple/build/cli/ganymede kernelspec list
+          apps/apple/build/cli/ganymede kernelspec list
 
       # A stock `jupyter server` for MacStockJupyterMachineUITests (#1199),
       # which run-uitests.sh starts when `jupyter` is on PATH; test-only,
@@ -149,12 +90,12 @@ jobs:
 
       - name: Run XCUITests
         env:
-          DERIVED_DATA: apple/build/DerivedData
-          UITEST_RESULT_DIR: apple/build/uitest-results
-          UITEST_GAN_CLI: ${{ github.workspace }}/apple/build/cli/ganymede
+          DERIVED_DATA: apps/apple/build/DerivedData
+          UITEST_RESULT_DIR: apps/apple/build/uitest-results
+          UITEST_GAN_CLI: ${{ github.workspace }}/apps/apple/build/cli/ganymede
           UITEST_ONLY: ${{ inputs.only_testing || '' }}
           UITEST_ITERATIONS: ${{ inputs.iterations || '1' }}
-        run: apple/scripts/run-uitests.sh "${{ matrix.platform }}"
+        run: apps/apple/scripts/run-uitests.sh "${{ matrix.platform }}"
 
       # After an update replaces the bundle on disk, the menu bar helper must not
       # keep faulting CoreUI (#1181). Needs the build the XCUITests just made.
@@ -163,14 +104,14 @@ jobs:
       - name: Check the menu bar helper survives a bundle swap
         if: ${{ matrix.platform == 'macos' }}
         env:
-          HELPER: apple/build/DerivedData/Build/Products/Debug/Ganymede.app/Contents/Helpers/GanymedeMenuBar.app
+          HELPER: apps/apple/build/DerivedData/Build/Products/Debug/Ganymede.app/Contents/Helpers/GanymedeMenuBar.app
           UITEST_ONLY: ${{ inputs.only_testing || '' }}
         run: |
           if [ -n "$UITEST_ONLY" ] && [ ! -d "${HELPER%/Contents/*}" ]; then
             echo "Skipped: this run's only_testing built no Mac app."
             exit 0
           fi
-          apple/scripts/check-menubar-bundle-swap.sh "$HELPER"
+          apps/apple/scripts/check-menubar-bundle-swap.sh "$HELPER"
 
       # The bundled CLI's agent side over MCP (#1204): ganymede mcp with no
       # app server, notebook_open in a project folder, the journal prompt,
@@ -179,28 +120,28 @@ jobs:
       - name: Check the bundled ganymede CLI's MCP side
         if: ${{ matrix.platform == 'macos' }}
         env:
-          APP: apple/build/DerivedData/Build/Products/Debug/Ganymede.app
+          APP: apps/apple/build/DerivedData/Build/Products/Debug/Ganymede.app
           UITEST_ONLY: ${{ inputs.only_testing || '' }}
         run: |
           if [ -n "$UITEST_ONLY" ] && [ ! -d "$APP" ]; then
             echo "Skipped: this run's only_testing built no Mac app."
             exit 0
           fi
-          python3 apple/scripts/check-mcp-cli.py --cli apple/build/cli/ganymede --app "$APP"
+          python3 apps/apple/scripts/check-mcp-cli.py --cli apps/apple/build/cli/ganymede --app "$APP"
 
       - name: Capture Fremont Bridge screenshots
         if: ${{ inputs.capture_screenshots != false }}
         env:
-          DERIVED_DATA: apple/build/DerivedData
+          DERIVED_DATA: apps/apple/build/DerivedData
           SCREENSHOT_PLATFORM: ${{ matrix.platform }}
-        run: apple/scripts/capture-screenshots.sh apple/build/screenshots
+        run: apps/apple/scripts/capture-screenshots.sh apps/apple/build/screenshots
 
       - name: Upload screenshots
         if: ${{ !cancelled() && inputs.capture_screenshots != false }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-screenshots-${{ matrix.platform }}
-          path: apple/build/screenshots
+          path: apps/apple/build/screenshots
           if-no-files-found: ignore
 
       # A test whose app dies only says "is not running"; the crash report on
@@ -214,14 +155,14 @@ jobs:
             echo "No Ganymede crash reports on this runner."
             exit 0
           fi
-          mkdir -p apple/build/uitest-results/crash-reports
-          cp "${reports[@]}" apple/build/uitest-results/crash-reports/
-          python3 -I apple/scripts/crash-report-summary.py "${reports[@]}" || true
+          mkdir -p apps/apple/build/uitest-results/crash-reports
+          cp "${reports[@]}" apps/apple/build/uitest-results/crash-reports/
+          python3 -I apps/apple/scripts/crash-report-summary.py "${reports[@]}" || true
 
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-test-results-${{ matrix.platform }}
-          path: apple/build/uitest-results
+          path: apps/apple/build/uitest-results
           if-no-files-found: ignore

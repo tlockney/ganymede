@@ -51,7 +51,7 @@ node scripts/examples-kernels.mjs -k cdp-deno 04   # one kernel, those with "04"
 Each example runs top to bottom on a fresh kernel with `ganymede run`,
 skipping `no-run` cells; any cell whose result isn't the one its fence
 asks for fails the run. It doesn't change the notebooks. Set `GANYMEDE`
-to use another binary. The Examples workflow (`.github/workflows/examples.yml`)
+to use another binary. The Examples workflow (`.github/workflows/web-examples.yml`)
 runs this and `examples.mjs --run` when a change touches the examples or
 these scripts, and from the Actions tab. It isn't part of CI: the
 examples depend on public APIs and CDNs.

@@ -6,7 +6,7 @@
 //
 // Not a `*.spec.ts`, so `npm run e2e` never picks it up (it needs Windows, a
 // desktop and Chrome). Run by `playwright.windows.config.ts`, from
-// `.github/workflows/windows-keyboard-layouts.yml`. Uses the in-browser kernel,
+// `.github/workflows/web-windows-keyboard-layouts.yml`. Uses the in-browser kernel,
 // so it needs only the build, no Ganymede server.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';

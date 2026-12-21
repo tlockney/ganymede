@@ -2,7 +2,7 @@
 # Checks that GanymedeMenuBar.app logs no CoreUI (CUICatalog) fault after its
 # bundle is replaced on disk, as Sparkle does on an update (#1181). The icon's
 # SF Symbols are loaded once at launch; a lookup inside a drawing handler made
-# CoreUI reopen the replaced bundle's catalog on every redraw. ui-tests.yml
+# CoreUI reopen the replaced bundle's catalog on every redraw. apple-ui-tests.yml
 # runs this on the macOS build; it needs a macOS login session for `log show`.
 #
 #   apple/scripts/check-menubar-bundle-swap.sh path/to/GanymedeMenuBar.app

@@ -4,7 +4,7 @@ description: >
   XCFramework built from this tree (#1187), the bundled ganymede CLI
   (.github/actions/ganymede-cli), npm ci in apps/web, xcodegen and
   apps/apple/scripts/bootstrap.sh. Used by apps.yml (apple-macos,
-  apple-ios) and, once they move here, release.yml and main-build.yml
+  apple-ios), apple-ui-tests.yml, release.yml and apple-main-build.yml
   (#547). Runs after the repo's own checkout.
 
 inputs:
@@ -12,7 +12,7 @@ inputs:
     description: >
       Restore and save caches: the XCFramework and CLI built from this
       tree (#486), Rust, npm and Swift packages. CI only: a signed build
-      (release.yml, main-build.yml) passes 'false', so no cache a pull
+      (release.yml, apple-main-build.yml) passes 'false', so no cache a pull
       request could have written reaches an app that ships.
     default: 'false'
   sentry-sourcemaps:

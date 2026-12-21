@@ -168,6 +168,25 @@ prompt on known diffs and scores what it catches (on each change to
   CLI are cached by a hash of those inputs. Both scripts' outputs are
   checked by `scripts/test-ci-changes.sh`; a new platform folder adds its
   jobs and filter cases beside these.
+- **Scheduled and main-build workflows for the apps (#1191).** Not PR
+  checks, and named by platform like the `apps.yml` jobs, so another
+  platform adds its own beside them: `apple-main-build.yml` builds the
+  signed Mac app on a push to `main` that changes what it bundles
+  (`macos` or `macos_cli` from `scripts/apps-ci-changes.sh`) and puts it
+  on the `main-build` prerelease ([Mac main builds](releasing.md#mac-main-builds));
+  `apple-ui-tests.yml` runs the XCUITests nightly and by hand;
+  `web-e2e-webkit.yml` runs the WebKit e2e projects nightly on macOS;
+  `web-e2e-repeat.yml` repeats one Chromium spec by hand (a flake fix's
+  proof); `web-e2e-cdp-kernel-main.yml` runs the e2e suite weekly against
+  cdp-kernel's `main`; `web-examples.yml` runs the example notebooks on
+  every kernel (also on a push or pull request that changes them);
+  `web-windows-keyboard-layouts.yml` is the weekly Windows keyboard
+  check. The Apple workflows build the XCFramework and the CLI from this
+  tree; the web e2e workflows and the examples' kernel job build the CLI
+  from it and read the cdp-kernel version from `apps.yml`'s `web-e2e` job,
+  where `scripts/release-pins.sh` moves it (the Windows workflow and the
+  examples' browser job need neither). `scripts/ci-changes.sh` counts
+  their files as not Rust.
 - **The XCFramework.** `ffi (macos-latest)` builds it only when the change
   can affect ganymede-ffi (the script's `ffi` output: anything but
   `ganymede-cli`, `ganymede-engine`, the test and tooling directories,
@@ -246,9 +265,14 @@ The pages under `/docs/ganymede-ui/` are
 `docs/*.md`, copied into `docs/ganymede-ui/` (not committed) by
 `npm run fetch-ui`; set `GANYMEDE_UI_DIR` to copy from a local checkout
 instead. Edit them in ganymede-ui. Without the copy the site builds
-without them. ganymede-ui's `docs` workflow sends a `repository_dispatch`
-(`ganymede-ui-docs`) when they change on its `main`, which rebuilds and
-deploys this site.
+without them. ganymede-ui's `docs` workflow used to send a
+`repository_dispatch` (`ganymede-ui-docs`) when they changed on its
+`main`, which rebuilt and deployed this site. The apps now live in
+`apps/web/`, and that workflow was not moved here (#1191): nothing sends
+the dispatch any more, and `npm run fetch-ui` still reads ganymede-ui's
+`main`, which no longer gets the apps' changes. Reading `apps/web/docs/`
+from this tree instead, and adding it to `pages.yml`'s paths, is a
+follow-up.
 
 The pages under `/docs/cell-api/` are the reference pages that
 [cdp-kernel](https://github.com/tlockney/cdp-kernel)
@@ -336,7 +360,7 @@ manual clicks, simulator rotation, Screen Recording permission, or system
 dark-mode switch are required. On a headless Mac, enable Automation Mode
 without per-run authentication prompts first (`sudo DevToolsSecurity -enable`
 and `sudo automationmodetool enable-automationmode-without-authentication`).
-`ganymede-ui`'s `UI Tests` workflow (`ui-tests.yml`) runs the same script
+The `Apple UI tests` workflow (`apple-ui-tests.yml`) runs the same script
 when dispatched with `capture_screenshots` (the nightly run skips it) and
 uploads the PNGs as one `app-screenshots-<platform>` artifact per platform
 job (`macos`, `ipad`, `iphone`).

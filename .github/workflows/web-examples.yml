@@ -1,4 +1,4 @@
-name: Examples
+name: Web examples
 
 # Runs every example notebook on every kernel it should run on (#558):
 # cdp-kernel's browser kernel, the one the apps run, and its Node, Deno
@@ -6,29 +6,33 @@ name: Examples
 # CI: the examples fetch from public APIs and CDNs, so a run depends on
 # them. It runs when a pull request or a push to main changes the
 # examples, their scripts or the kernel versions, and by hand from the
-# Actions tab.
+# Actions tab. Moved here from ganymede-ui (#1191): `ganymede run` is this
+# tree's CLI, not a release, so a change to the CLI is tested by ci.yml, not
+# here.
 on:
   pull_request:
     paths:
-      - examples/**
-      - scripts/examples.mjs
-      - scripts/examples-kernels.mjs
-      - .github/workflows/examples.yml
-      # The Ganymede and cdp-kernel versions it runs (ci.yml's e2e pins,
+      - apps/web/examples/**
+      - apps/web/scripts/examples.mjs
+      - apps/web/scripts/examples-kernels.mjs
+      - .github/workflows/web-examples.yml
+      # The cdp-kernel version it runs (apps.yml's web-e2e pin,
       # package-lock.json's browser kernel).
-      - .github/workflows/ci.yml
-      - package-lock.json
+      - .github/workflows/apps.yml
+      - .github/actions/ganymede-cli/**
+      - apps/web/package-lock.json
   push:
     branches: [main]
     paths:
-      - examples/**
-      - scripts/examples.mjs
-      - scripts/examples-kernels.mjs
-      - .github/workflows/examples.yml
-      # The Ganymede and cdp-kernel versions it runs (ci.yml's e2e pins,
+      - apps/web/examples/**
+      - apps/web/scripts/examples.mjs
+      - apps/web/scripts/examples-kernels.mjs
+      - .github/workflows/web-examples.yml
+      # The cdp-kernel version it runs (apps.yml's web-e2e pin,
       # package-lock.json's browser kernel).
-      - .github/workflows/ci.yml
-      - package-lock.json
+      - .github/workflows/apps.yml
+      - .github/actions/ganymede-cli/**
+      - apps/web/package-lock.json
   workflow_dispatch:
 
 permissions:
@@ -41,9 +45,12 @@ concurrency:
 jobs:
   # The apps' kernel, in headless Chromium: `examples.mjs --run` fails on a
   # cell whose result isn't the one its source asks for.
-  browser:
+  web-examples-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +59,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: apps/web/package-lock.json
       - run: npm ci
       - id: playwright
         run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
@@ -59,18 +67,22 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium
-      # As ci.yml's e2e job: the runner image has Chromium's libraries, so
+      # As apps.yml's web-e2e job: the runner image has Chromium's libraries, so
       # an apt outage shouldn't fail the job.
       - run: |
           npx playwright install chromium
           timeout 5m npx playwright install-deps chromium || { sudo pkill -x apt-get || true; echo "::warning::apt failed; using the runner image's libraries"; }
       - run: node scripts/examples.mjs --run
 
-  # Node, Deno and Bun, through a released `ganymede run`. Ganymede and
-  # cdp-kernel are ci.yml's e2e pins, which scripts/release-pins.sh moves.
-  kernels:
+  # Node, Deno and Bun, through `ganymede run` built from this tree.
+  # cdp-kernel is apps.yml's web-e2e pin, which scripts/release-pins.sh
+  # moves.
+  web-examples-kernels:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/web
     strategy:
       fail-fast: false
       matrix:
@@ -90,14 +102,18 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.x
+      - id: cli
+        uses: ./.github/actions/ganymede-cli
+        with:
+          caches: 'true'
       - name: Install Ganymede and cdp-kernel
         env:
           RUNTIME: ${{ matrix.runtime }}
+          CLI: ${{ steps.cli.outputs.path }}
         run: |
-          GANYMEDE_VERSION=$(yq '.jobs.e2e.env.GANYMEDE_VERSION' .github/workflows/ci.yml)
-          CDP_KERNEL_VERSION=$(yq '.jobs.e2e.env.CDP_KERNEL_VERSION' .github/workflows/ci.yml)
-          curl -fsSL "https://raw.githubusercontent.com/tlockney/ganymede/v$GANYMEDE_VERSION/site/install.sh" \
-            | sh -s -- --version "$GANYMEDE_VERSION" --no-kernel --bin-dir "$HOME/.local/bin"
+          CDP_KERNEL_VERSION=$(yq '.jobs["web-e2e"].env.CDP_KERNEL_VERSION' "$GITHUB_WORKSPACE/.github/workflows/apps.yml")
+          mkdir -p "$HOME/.local/bin"
+          cp "$CLI" "$HOME/.local/bin/ganymede"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           npm install -g "@tlockney/cdp-kernel@$CDP_KERNEL_VERSION"
           cdp-kernel install --runtime "$RUNTIME"

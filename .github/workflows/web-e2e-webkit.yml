@@ -1,8 +1,9 @@
-name: WebKit e2e
+name: Web WebKit e2e
 
 # Nightly + manual WebKit E2E run on macOS covering Desktop Safari, iPad, and
 # iPhone viewports (#918). Kept off PR CI so macOS runners stay focused on the
-# native app builds.
+# native app builds. Moved here from ganymede-ui (#1191): the server is this
+# tree's ganymede CLI, the cdp-kernel version is apps.yml's web-e2e pin.
 on:
   schedule:
     - cron: '17 9 * * *'
@@ -16,9 +17,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  e2e-webkit:
+  web-e2e-webkit:
     runs-on: macos-latest
     timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: apps/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,13 +31,20 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Install Ganymede and cdp-kernel (same pins as ci.yml)
+          cache-dependency-path: apps/web/package-lock.json
+      # The server is this tree's ganymede CLI (#1191), not a release.
+      - id: cli
+        uses: ./.github/actions/ganymede-cli
+        with:
+          caches: 'true'
+      - name: Install Ganymede and cdp-kernel (apps.yml's web-e2e pin)
+        env:
+          CLI: ${{ steps.cli.outputs.path }}
         run: |
           set -euo pipefail
-          GANYMEDE_VERSION=$(awk '/^[[:space:]]*GANYMEDE_VERSION:/{print $2; exit}' .github/workflows/ci.yml)
-          CDP_KERNEL_VERSION=$(awk '/^[[:space:]]*CDP_KERNEL_VERSION:/{print $2; exit}' .github/workflows/ci.yml)
-          curl -fsSL "https://raw.githubusercontent.com/tlockney/ganymede/v$GANYMEDE_VERSION/site/install.sh" \
-            | sh -s -- --version "$GANYMEDE_VERSION" --no-kernel --bin-dir "$HOME/.local/bin"
+          CDP_KERNEL_VERSION=$(awk '/^[[:space:]]*CDP_KERNEL_VERSION:/{print $2; exit}' "$GITHUB_WORKSPACE/.github/workflows/apps.yml")
+          mkdir -p "$HOME/.local/bin"
+          cp "$CLI" "$HOME/.local/bin/ganymede"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           npm install -g "@tlockney/cdp-kernel@$CDP_KERNEL_VERSION"
           cdp-kernel install --runtime node
@@ -81,9 +92,9 @@ jobs:
       - if: ${{ failure() || steps.network.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-webkit-test-results
+          name: web-e2e-webkit-test-results
           path: |
-            test-results
-            test-results-network
-            playwright-report
+            apps/web/test-results
+            apps/web/test-results-network
+            apps/web/playwright-report
           retention-days: 14

@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 import { APP_URL, PREVIEW_PORT } from './e2e/env';
 
 // The Windows keyboard-layout check (#1390): real Chrome and real OS key
-// strokes. Only `.github/workflows/windows-keyboard-layouts.yml` and
+// strokes. Only `.github/workflows/web-windows-keyboard-layouts.yml` and
 // `npm run e2e:windows` use it; the main config's `*.spec.ts` match never
 // sees `e2e/*.windows.ts`. Needs `npm run build` first.
 export default defineConfig({
