@@ -277,8 +277,14 @@ And the [server flags](#server-flags).
 
 | Flag | Effect |
 | --- | --- |
-| `--version <VERSION>` | ganymede-ui version, exactly. Default `0.22.0`. |
+| `--version <VERSION>` | ganymede-ui version, exactly. Default this release's, or the latest release for a build of `main`. |
 | `--force` | Reinstall if this version is already installed. |
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. The apps release with Ganymede now, so the default is
+> this release's own web app (or, for a build of `main`, the latest release's);
+> the latest release today, 0.23.0, still installs ganymede-ui's.
 
 ### `ui list`
 

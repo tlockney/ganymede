@@ -62,6 +62,7 @@
         cells on Node, Deno, or in the app.</li>
     </ul>
     <div class="cta">
+      <!-- **Unreleased.** The Download for Mac link below points at ganymede-ui's latest release, where the latest Mac app is until the first combined release; at that release point them at https://github.com/tlockney/ganymede/releases/latest. -->
       <a class="btn primary mac-download" href="https://github.com/tlockney/ganymede-ui/releases/latest">Download for Mac</a>
       <a class="btn" href="#install">Install the command line</a>
     </div>
@@ -111,6 +112,7 @@
           an optional background server sharing <code>ganymede.toml</code>, self-updates
           (Releases or Bleeding edge), <code>ganymede://</code> links, and Shortcuts actions.</p>
         <div class="cta">
+          <!-- **Unreleased.** The Download for Mac link and the release notes link below point at ganymede-ui's latest release, where the latest Mac app is until the first combined release; at that release point them at https://github.com/tlockney/ganymede/releases/latest. -->
           <a class="btn primary mac-download" href="https://github.com/tlockney/ganymede-ui/releases/latest">Download for Mac</a>
           <a class="btn" href="https://github.com/tlockney/ganymede-ui/releases/latest">Release notes</a>
         </div>
@@ -121,8 +123,8 @@
           tab strip and a Find tab on iPad, and a floating glass bar with an Outline sheet
           on iPhone.In testing on TestFlight with a small internal group, and not in the
           App Store yet. To try it now, build it with Xcode from
-          <a href="https://github.com/tlockney/ganymede-ui/tree/main/apple#build">ganymede-ui's
-          <code>apple/</code> folder</a>.</p>
+          <a href="https://github.com/tlockney/ganymede/tree/main/apps/apple#build">the
+          <code>apps/apple/</code> folder</a>.</p>
       </article>
       <article>
         <h3>How it works</h3>
@@ -316,20 +318,29 @@ docker run --rm -p 8888:8888 ghcr.io/tlockney/ganymede</code></pre>
     });
   }
   // The Mac app's zip is named after its version (Ganymede-macOS-X.Y.Z.zip),
-  // so the button asks GitHub for the latest release's. Without an answer it
-  // stays a link to the release page.
-  fetch("https://api.github.com/repos/tlockney/ganymede-ui/releases/latest")
-    .then((r) => (r.ok ? r.json() : null))
-    .then((release) => {
-      const zip = release?.assets?.find((a) => /^Ganymede-macOS-\d+\.\d+\.\d+\.zip$/.test(a.name));
-      if (zip) {
-        for (const btn of document.querySelectorAll(".mac-download")) {
-          btn.href = zip.browser_download_url;
-          btn.textContent = `Download for Mac (${release.tag_name})`;
-        }
+  // so the button asks GitHub for the latest release's. The apps release
+  // with Ganymede now (#1191), so this repository's latest release comes
+  // first; until its first combined release has the zip, ganymede-ui's
+  // latest one is the fallback. Without an answer the button stays a link
+  // to the release page.
+  const macZip = /^Ganymede-macOS-\d+\.\d+\.\d+\.zip$/;
+  const latestMac = (repo) =>
+    fetch(`https://api.github.com/repos/tlockney/${repo}/releases/latest`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((release) => {
+        const zip = release?.assets?.find((a) => macZip.test(a.name));
+        return zip ? { url: zip.browser_download_url, tag: release.tag_name } : null;
+      })
+      .catch(() => null);
+  latestMac("ganymede")
+    .then((found) => found ?? latestMac("ganymede-ui"))
+    .then((found) => {
+      if (!found) return;
+      for (const btn of document.querySelectorAll(".mac-download")) {
+        btn.href = found.url;
+        btn.textContent = `Download for Mac (${found.tag})`;
       }
-    })
-    .catch(() => {});
+    });
 </script>
 </body>
 </html>

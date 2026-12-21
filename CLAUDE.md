@@ -23,21 +23,12 @@ per section the feature adds, not one per paragraph. A change to a
 feature that is already released needs no note, and `site/install.sh`
 goes live on merge, so it must keep working with the latest release.
 
-The apps ship from ganymede-ui, on its own release schedule. Text here
-about an app change that ganymede-ui hasn't released yet takes this note
-instead, which Ganymede's release leaves alone:
-
-```md
-> [!NOTE]
-> **Unreleased in ganymede-ui.** Available only from a build of
-> ganymede-ui's `main`, not in its latest release.
-```
-
-Where the current text is still right until then, such as a requirement
-on the landing page, put the marker in an HTML comment beside it,
-saying what to change: `<!-- **Unreleased in ganymede-ui.** ... -->`.
-ganymede-ui's `scripts/release.sh` lists these notes and opens an issue
-here to update them once its release is out (#502).
+The apps (`apps/`) release with the rest of this repository, so their
+docs (`apps/web/README.md`, `apps/apple/README.md`, `apps/web/docs/*.md`
+and the packages' READMEs and docs) use the same note, and there is no
+other kind. Where the current text is still right until the release,
+such as a requirement on the landing page, put the marker in an HTML
+comment beside it, saying what to change: `<!-- **Unreleased.** ... -->`.
 
 ## Cutting a release
 
@@ -45,14 +36,16 @@ Releases follow [Releasing](docs/releasing.md). Before the release pull
 request merges, review every "Unreleased" note:
 
 ```sh
-grep -rn 'Unreleased\.' README.md docs/*.md site/index.html
+grep -rn 'Unreleased\.' README.md docs/*.md site/index.html \
+  apps/web/README.md apps/apple/README.md apps/web/docs/*.md \
+  apps/web/packages/*/README.md apps/web/packages/*/docs/*.md
 ```
 
 `scripts/release.sh --execute` prints them and lists them in the pull
 request. The release ships everything on `main` when the branch was
-cut, so on the release branch remove each of those notes, and reword the
-text around a note if it read as unreleased. A note added to `main` after
-the branch was cut stays.
+cut, the apps included, so on the release branch remove each of those
+notes, and reword the text around a note if it read as unreleased. A
+note added to `main` after the branch was cut stays.
 
 ## Independent review
 

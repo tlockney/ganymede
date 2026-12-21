@@ -327,7 +327,7 @@ fn checked_version(version: &str) -> Result<String> {
 /// The latest release's version, from where GitHub's
 /// `<repo>/releases/latest` redirects: `.../releases/tag/vX.Y.Z`. Asked
 /// of GitHub even with a mirror, as install.sh does.
-fn latest() -> Result<String> {
+pub(crate) fn latest() -> Result<String> {
     latest_from(&Releases::at(DEFAULT_RELEASES)?)
 }
 

@@ -65,6 +65,13 @@ notebooks are in [Examples](docs/examples.md), and
 - `ganymede-engine`, a library for embedding, which builds for iOS,
   Android, and wasm ([Embedding](docs/embedding.md)).
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. From the first release built from this repository, the Mac app is
+> attached to Ganymede's own
+> [latest release](https://github.com/tlockney/ganymede/releases/latest),
+> not ganymede-ui's.
+
 ## Quick start
 
 ```sh

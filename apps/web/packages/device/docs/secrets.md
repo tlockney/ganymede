@@ -340,8 +340,8 @@ key, and changes the account format; the service name stays.
    list, Settings' Secrets section with Add, Change Value, Delete and
    Unused, and "Not found" for a notebook whose file can't be reached
    now.
-4. Docs: docs/device.md's secrets rows and a Secrets section, with an
-   "Unreleased" note until the apps' release.
+4. Docs: docs/device.md's secrets rows and a Secrets section, with a
+   "not yet released" note until the apps' release.
 
 ## Decisions
 

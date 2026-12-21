@@ -1,11 +1,12 @@
-//! `ganymede ui`: the [ganymede-ui](https://github.com/tlockney/ganymede-ui)
-//! notebook app, a static site, fetched from its GitHub releases.
+//! `ganymede ui`: the notebook app (`apps/web`), a static site, fetched
+//! from Ganymede's GitHub releases.
 //!
 //! `ganymede ui install` downloads the release's zip over HTTPS, checks
-//! its SHA-256 (pinned for [`DEFAULT_VERSION`], otherwise the line in the
-//! release's `SHA256SUMS`), and unpacks it within [`Limits`] to
-//! `ui/<version>/` under the data directory. `ganymede ui` serves the
-//! newest install as `--static-dir`, as `ganymede lab` serves JupyterLab.
+//! its SHA-256 (compiled in for a release build's own version, otherwise
+//! the line in the release's `SHA256SUMS`), and unpacks it within
+//! [`Limits`] to `ui/<version>/` under the data directory. `ganymede ui`
+//! serves the newest install as `--static-dir`, as `ganymede lab` serves
+//! JupyterLab.
 
 use crate::lab::pypi::{agent, https_host, retry, save_checked};
 use crate::lab::{replace_dir, version_dir, Limits};
@@ -16,14 +17,20 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// The version `ganymede ui install` installs by default, and its zip's
-/// SHA-256 from the release's `SHA256SUMS`. A mismatch fails the install.
-pub const DEFAULT_VERSION: &str = "0.22.0";
-const DEFAULT_SHA256: &str = "9a6a0619386e4f1f51b84e49905b523e67247b3dc20c656947f007b6543ecf19";
+/// The SHA-256 of this release's web zip, which release.yml builds first
+/// and passes in (`GANYMEDE_UI_SHA256`) when it builds the release's CLI.
+/// Set, this build installs its own version of the web app by default and
+/// checks the zip against this; a mismatch fails the install. Unset (a
+/// development or `main` build), the default is the latest Ganymede
+/// release, checked against that release's `SHA256SUMS`.
+const RELEASE_SHA256: Option<&str> = option_env!("GANYMEDE_UI_SHA256");
 
 /// Where releases are downloaded from, unless `GANYMEDE_UI_URL` names a
-/// mirror laid out the same way (`<url>/v<version>/<file>`).
-const DEFAULT_RELEASES: &str = "https://github.com/tlockney/ganymede-ui/releases/download";
+/// mirror laid out the same way (`<url>/v<version>/<file>`). The web app
+/// is released with Ganymede from 0.24.0 on.
+const DEFAULT_RELEASES: &str = "https://github.com/tlockney/ganymede/releases/download";
+/// Where 0.23.x and older were released, from ganymede-ui.
+const LEGACY_RELEASES: &str = "https://github.com/tlockney/ganymede-ui/releases/download";
 /// Where GitHub redirects release downloads.
 const ASSET_HOSTS: &[&str] = &[
     "objects.githubusercontent.com",
@@ -38,11 +45,14 @@ const MAX_SUMS_BYTES: u64 = 64 << 10;
 pub enum UiCmd {
     /// Download a ganymede-ui release from GitHub and install it.
     ///
-    /// `GANYMEDE_UI_URL` points at a mirror of the release downloads.
+    /// Versions through 0.23 come from the ganymede-ui repository, later
+    /// ones from Ganymede's releases. `GANYMEDE_UI_URL` points at a mirror
+    /// of the release downloads.
     Install {
-        /// ganymede-ui version, exactly.
-        #[arg(long, default_value = DEFAULT_VERSION)]
-        version: String,
+        /// ganymede-ui version, exactly. Default this release's, or the
+        /// latest release for a build of `main`.
+        #[arg(long)]
+        version: Option<String>,
         /// Reinstall if this version is already installed.
         #[arg(long)]
         force: bool,
@@ -107,7 +117,7 @@ pub fn run(cmd: UiCmd) -> Result<ExitCode> {
     let root = installs_dir().context("no data directory; set GANYMEDE_DATA_DIR")?;
     match cmd {
         UiCmd::Install { version, force } => {
-            let dir = install(&root, &version, force)?;
+            let dir = install(&root, version.as_deref(), force)?;
             println!("{}", dir.display());
         }
         UiCmd::List { json: true } => {
@@ -157,8 +167,10 @@ pub(crate) struct Releases {
 }
 
 impl Releases {
-    fn from_env() -> Result<Releases> {
-        Releases::new("GANYMEDE_UI_URL", DEFAULT_RELEASES)
+    /// The releases of `version`: `GANYMEDE_UI_URL`, else the repository
+    /// that released it ([`releases_for`]).
+    fn from_env(version: &str) -> Result<Releases> {
+        Releases::new("GANYMEDE_UI_URL", releases_for(version))
     }
 
     /// Downloads from `$env`, else `default`: an `https://` base laid out
@@ -294,6 +306,39 @@ impl Releases {
     }
 }
 
+/// Where `version` of the web app was released: ganymede-ui's repository
+/// through 0.23.x, Ganymede's after that (the apps joined it in 0.24.0).
+fn releases_for(version: &str) -> &'static str {
+    let mut parts = version
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|p| p.parse::<u64>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) if (major, minor) <= (0, 23) => LEGACY_RELEASES,
+        _ => DEFAULT_RELEASES,
+    }
+}
+
+/// The version `ganymede ui install` installs without `--version`, and
+/// the SHA-256 to check it against when one is known: `own` and `pinned`
+/// for a release build, which carries its web zip's hash; otherwise
+/// whatever `latest` returns, checked against the release's `SHA256SUMS`.
+fn default_install(
+    pinned: Option<&str>,
+    own: &str,
+    latest: impl FnOnce() -> Result<String>,
+) -> Result<(String, Option<String>)> {
+    match pinned.filter(|s| !s.is_empty()) {
+        Some(sha) => {
+            let sha = sha.to_ascii_lowercase();
+            if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                bail!("this build's web app SHA-256 is not a SHA-256: {sha:?}");
+            }
+            Ok((own.to_string(), Some(sha)))
+        }
+        None => Ok((latest()?, None)),
+    }
+}
+
 /// `location` resolved against `base`: absolute as is, or a path on
 /// `base`'s origin.
 fn resolve(base: &str, location: &str) -> Result<String> {
@@ -321,19 +366,54 @@ pub(crate) fn sum_for(sums: &str, file: &str) -> Option<String> {
     })
 }
 
-fn install(root: &Path, version: &str, force: bool) -> Result<PathBuf> {
+/// The SHA-256 to check the zip against: the one already known (a
+/// release build's own), else whatever `lookup` reads from the release's
+/// `SHA256SUMS`, which a known hash never fetches.
+fn sha256_for(known: Option<String>, lookup: impl FnOnce() -> Result<String>) -> Result<String> {
+    match known {
+        Some(sha) => Ok(sha),
+        None => lookup(),
+    }
+}
+
+/// The version to install and the SHA-256 already known for it, if any.
+/// `requested` is `--version`; `own` is this build's version and `pinned`
+/// its web zip's hash. Asking for `own` uses the pinned hash; any other
+/// version has none; with no request, [`default_install`] decides.
+fn choose_install(
+    requested: Option<&str>,
+    pinned: Option<&str>,
+    own: &str,
+    latest: impl FnOnce() -> Result<String>,
+) -> Result<(String, Option<String>)> {
+    match requested {
+        Some(v) if v == own => default_install(pinned, v, || Ok(v.to_string())),
+        Some(v) => Ok((v.to_string(), None)),
+        None => default_install(pinned, own, latest),
+    }
+}
+
+fn install(root: &Path, version: Option<&str>, force: bool) -> Result<PathBuf> {
+    let (version, known) = choose_install(
+        version,
+        RELEASE_SHA256,
+        env!("CARGO_PKG_VERSION"),
+        || {
+            if std::env::var_os("GANYMEDE_UI_URL").is_some_and(|u| !u.is_empty()) {
+                bail!("this build has no web app version of its own; give --version when GANYMEDE_UI_URL is set");
+            }
+            crate::update::latest()
+        },
+    )?;
+    let version = version.as_str();
     let dest = version_dir(root, version)?;
     if !force && dest.join("index.html").is_file() {
         eprintln!("ganymede-ui {version} is already installed; --force reinstalls");
         return Ok(dest);
     }
-    let releases = Releases::from_env()?;
+    let releases = Releases::from_env(version)?;
     let file = format!("ganymede-ui-{version}.zip");
-    let sha256 = if version == DEFAULT_VERSION {
-        DEFAULT_SHA256.to_string()
-    } else {
-        releases.sha256(version, &file)?
-    };
+    let sha256 = sha256_for(known, || releases.sha256(version, &file))?;
     std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
 
     let url = releases.url(version, &file);
@@ -485,6 +565,90 @@ mod tests {
         );
         assert_eq!(resolve(base, "/o/r/y").unwrap(), "https://github.com/o/r/y");
         assert!(resolve(base, "y").is_err());
+    }
+
+    #[test]
+    fn releases_come_from_the_repository_that_made_them() {
+        for v in ["0.1.0", "0.22.0", "0.23.0", "0.23.4", "0.23.0-rc.1"] {
+            assert_eq!(releases_for(v), LEGACY_RELEASES, "{v}");
+        }
+        for v in ["0.24.0", "0.24.0-rc.1", "0.100.0", "1.0.0"] {
+            assert_eq!(releases_for(v), DEFAULT_RELEASES, "{v}");
+        }
+        assert_eq!(releases_for("nonsense"), DEFAULT_RELEASES);
+        let url = Releases::at(releases_for("0.23.0")).unwrap();
+        assert_eq!(
+            url.url("0.23.0", "ganymede-ui-0.23.0.zip"),
+            "https://github.com/tlockney/ganymede-ui/releases/download/v0.23.0/ganymede-ui-0.23.0.zip"
+        );
+        let url = Releases::at(releases_for("0.24.0")).unwrap();
+        assert_eq!(
+            url.url("0.24.0", "SHA256SUMS"),
+            "https://github.com/tlockney/ganymede/releases/download/v0.24.0/SHA256SUMS"
+        );
+    }
+
+    #[test]
+    fn a_release_build_installs_its_own_version_by_its_hash() {
+        let sha = "9A6A0619386E4F1F51B84E49905B523E67247B3DC20C656947F007B6543ECF19";
+        let (v, known) = default_install(Some(sha), "0.24.0", || panic!("no lookup")).unwrap();
+        assert_eq!(v, "0.24.0");
+        assert_eq!(known.as_deref(), Some(sha.to_ascii_lowercase().as_str()));
+        assert!(default_install(Some("abc"), "0.24.0", || panic!()).is_err());
+    }
+
+    #[test]
+    fn other_builds_install_the_latest_release_by_its_sums() {
+        for unset in [None, Some("")] {
+            let (v, known) = default_install(unset, "0.24.0", || Ok("0.25.1".into())).unwrap();
+            assert_eq!((v.as_str(), known), ("0.25.1", None));
+        }
+        assert!(default_install(None, "0.24.0", || bail!("no release")).is_err());
+    }
+
+    const PINNED: &str = "9a6a0619386e4f1f51b84e49905b523e67247b3dc20c656947f007b6543ecf19";
+
+    #[test]
+    fn asking_for_the_own_version_uses_the_pinned_hash() {
+        let (v, known) =
+            choose_install(Some("0.24.0"), Some(PINNED), "0.24.0", || panic!("latest")).unwrap();
+        assert_eq!((v.as_str(), known.as_deref()), ("0.24.0", Some(PINNED)));
+    }
+
+    #[test]
+    fn asking_for_the_own_version_without_a_pin_has_no_hash() {
+        let (v, known) =
+            choose_install(Some("0.24.0"), None, "0.24.0", || panic!("latest")).unwrap();
+        assert_eq!((v.as_str(), known), ("0.24.0", None));
+    }
+
+    #[test]
+    fn asking_for_another_version_never_uses_the_pin() {
+        let (v, known) =
+            choose_install(Some("0.23.0"), Some(PINNED), "0.24.0", || panic!("latest")).unwrap();
+        assert_eq!((v.as_str(), known), ("0.23.0", None));
+    }
+
+    #[test]
+    fn asking_for_nothing_installs_the_own_version_by_the_pin() {
+        let (v, known) = choose_install(None, Some(PINNED), "0.24.0", || panic!("latest")).unwrap();
+        assert_eq!((v.as_str(), known.as_deref()), ("0.24.0", Some(PINNED)));
+    }
+
+    #[test]
+    fn asking_for_nothing_without_a_pin_looks_up_the_latest() {
+        let (v, known) = choose_install(None, None, "0.24.0", || Ok("0.25.1".into())).unwrap();
+        assert_eq!((v.as_str(), known), ("0.25.1", None));
+    }
+
+    #[test]
+    fn a_known_hash_skips_the_sums_lookup() {
+        let sha = "ab".repeat(32);
+        let got = sha256_for(Some(sha.clone()), || panic!("fetched SHA256SUMS")).unwrap();
+        assert_eq!(got, sha);
+        let looked_up = sha256_for(None, || Ok("cd".repeat(32))).unwrap();
+        assert_eq!(looked_up, "cd".repeat(32));
+        assert!(sha256_for(None, || bail!("no sums")).is_err());
     }
 
     #[test]

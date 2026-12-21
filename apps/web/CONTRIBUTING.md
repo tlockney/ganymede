@@ -85,11 +85,12 @@ on pull requests, and its summary names the cdp-kernel commit it tested.
 `scripts/fonts.sha256.json`, and `--update-hashes` records new ones when
 a font is updated on purpose.
 
-Releases are cut with `scripts/release.sh <patch|minor|major|X.Y.Z>`, a
-dry run by default; `--execute` opens the release pull request. Merging it
-tags `vX.Y.Z` and publishes the built app (`ganymede-ui-X.Y.Z.tar.gz` and
-`.zip`, a static site) to GitHub Releases. See
-[docs/releasing.md](docs/releasing.md) and [CHANGELOG.md](CHANGELOG.md).
+Releases are cut with the repository's `scripts/release.sh
+<patch|minor|major|X.Y.Z>`, a dry run by default; `--execute` opens the
+release pull request. Merging it publishes the whole repository under one
+version, including the built app (`ganymede-ui-X.Y.Z.tar.gz` and `.zip`, a
+static site), the Mac app and the TestFlight build. See
+[docs/releasing.md](../../docs/releasing.md) and [CHANGELOG.md](CHANGELOG.md).
 
 Each pull request also gets an independent review from a Claude session
 that didn't write it; [CLAUDE.md](CLAUDE.md#independent-review) has the

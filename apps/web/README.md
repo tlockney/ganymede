@@ -57,6 +57,13 @@ against a real server.
   [`main-build`](https://github.com/tlockney/ganymede-ui/releases/tag/main-build)
   prerelease, rebuilt on each push to `main` that changes the app.
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. From the first release built from this repository, both links are
+> `tlockney/ganymede`'s: its
+> [latest release](https://github.com/tlockney/ganymede/releases/latest) and
+> [`main-build`](https://github.com/tlockney/ganymede/releases/tag/main-build).
+
 Both are signed and notarized apps that run the Ganymede server in their
 own process and can be the default app for `.ipynb` files. The app
 checks for new releases and installs them over itself, asking first

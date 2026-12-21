@@ -487,7 +487,7 @@ precaches the app, so it works offline and installs as an app. `/api/` is
 never cached. `kernel-typescript/` and `pyodide/` aren't precached either:
 each is cached on first use (`CacheFirst`). The release is this `dist/` as a
 static site (`ganymede-ui-X.Y.Z.tar.gz` and `.zip`), which `ganymede ui install`
-downloads; see [releasing](releasing.md).
+downloads; see [releasing](../../../docs/releasing.md#the-web-app).
 
 ## Agent
 
