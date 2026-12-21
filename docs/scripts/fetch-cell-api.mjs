@@ -5,13 +5,15 @@
 //
 //   cdp-kernel        docs/jupyter-reference.md  -> cell-api/jupyter.md
 //                     docs/widgets-reference.md  -> cell-api/widgets.md
+//                     docs/charts.md             -> cell-api/charts.md (#1186)
 //                     docs/images/widgets/       -> cell-api/images/widgets/
 //   ganymede-ui       packages/device/docs/reference.md -> cell-api/device.md
 //
 // A cdp-kernel page that names a notebook (<!-- notebook: … -->) shows,
 // after each of its ```ts cell blocks, the outputs that cell saved there,
 // as cdp-kernel.org does: images go in cell-api/images/, and widgets saved
-// with their state run on the page (theme/widgets.ts).
+// with their state run on the page (theme/widgets.ts), and Plotly figures
+// are drawn from their saved JSON (theme/plotly.ts).
 //
 // Links between the pages follow the renames. A link to a cdp-kernel guide
 // goes to cdp-kernel.org; any other relative link goes to its repository on
@@ -36,7 +38,12 @@ const sources = [
     docs: "docs/",
     // Its docs site: guides link there rather than to GitHub.
     site: "https://cdp-kernel.org/docs/",
-    files: { "docs/jupyter-reference.md": "jupyter.md", "docs/widgets-reference.md": "widgets.md" },
+    files: {
+      "docs/jupyter-reference.md": "jupyter.md",
+      "docs/widgets-reference.md": "widgets.md",
+      // The chart gallery: a guide, not generated, with its notebook.
+      "docs/charts.md": "charts.md",
+    },
     dirs: { "docs/images/widgets": "images/widgets" },
     // The notebooks the pages name, read for their outputs, not copied.
     notebooks: "docs/public/notebooks",

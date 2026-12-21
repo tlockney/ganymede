@@ -78,3 +78,7 @@ test("prose right after a cell block stays apart from its output; indented block
   assert.match(md, /<\/div>\n\nAfter \*\*this\*\*\./);
   assert.ok(md.includes("  ```ts cell\n  y\n  ```"));
 });
+
+test("the chart gallery is copied from cdp-kernel", () => {
+  assert.equal(cdp.files["docs/charts.md"], "charts.md");
+});
