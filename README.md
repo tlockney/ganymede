@@ -4,6 +4,8 @@
 [![Release](https://img.shields.io/github/v/release/tlockney/ganymede)](https://github.com/tlockney/ganymede/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
+**Jupyter, distilled.**
+
 A notebook runtime with a Rust core, and the Mac, iPad and iPhone
 [apps](docs/app.md) built on it. The apps run the server inside the app;
 the same core is a command-line server and a library to embed.
@@ -22,8 +24,9 @@ the same core is a command-line server and a library to embed.
   JupyterLab, VS Code and ipykernel work with it unchanged. The server
   itself needs no Python.
 
-Named for Jupiter's largest moon, and for the cupbearer who served the
-gods on Olympus.
+Named for Jupiter's largest moon, whose bright grooved terrain the mark
+draws as a page of cells, and for the cupbearer who served the gods on
+Olympus.
 
 **Documentation:** [ganymede-server.com](https://ganymede-server.com/)
 (sources in [`docs/`](docs/)). Start with

@@ -1,19 +1,20 @@
 :root {
-  --bg: #fbfaf7;
-  --bg-alt: #f2f0ea;
-  --fg: #1b1f24;
-  --fg-soft: #4a525c;
-  --line: #dedad0;
-  --accent: #2e6e64;
-  --accent-fg: #ffffff;
-  --code-bg: #f2f0ea;
+  --bg: #fbf9f5;
+  --bg-alt: #f3eee4;
+  --fg: #141a30;
+  --fg-soft: #4b5269;
+  --line: #e0d9cb;
+  --accent: #8f5100;
+  --code-bg: #f3eee4;
   --code-fg: #24292e;
-  --code-comment: #6a737d;
-  --code-keyword: #d73a49;
+  --code-comment: #626b75;
+  --code-keyword: #c4283a;
   --code-string: #032f62;
   --code-type: #6f42c1;
   --inline-code-bg: rgba(142, 150, 170, 0.14);
-  --accent-soft: rgba(46, 110, 100, 0.14);
+  --button: #f9a03f;
+  --button-fg: #141a30;
+  --accent-soft: rgba(249, 160, 63, 0.16);
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
 }
@@ -23,37 +24,37 @@
    (docs/.vitepress/theme/custom.css) uses the same colors. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #111518;
-    --bg-alt: #171c20;
-    --fg: #e6e8ea;
-    --fg-soft: #a4adb6;
-    --line: #2a3238;
-    --accent: #5aa89b;
-    --accent-fg: #0d1214;
-    --code-bg: #0b0e11;
+    --bg: #0d1226;
+    --bg-alt: #141b36;
+    --fg: #ece6da;
+    --fg-soft: #aab2c8;
+    --line: #26304f;
+    --accent: #f9a03f;
+    --code-bg: #090d1c;
     --code-fg: #e1e4e8;
+    --code-comment: #7d8590;
     --code-keyword: #f97583;
     --code-string: #9ecbff;
     --code-type: #b392f0;
     --inline-code-bg: rgba(101, 117, 133, 0.16);
-    --accent-soft: rgba(90, 168, 155, 0.16);
+    --accent-soft: rgba(249, 160, 63, 0.16);
   }
 }
 :root[data-theme="dark"] {
-  --bg: #111518;
-  --bg-alt: #171c20;
-  --fg: #e6e8ea;
-  --fg-soft: #a4adb6;
-  --line: #2a3238;
-  --accent: #5aa89b;
-  --accent-fg: #0d1214;
-  --code-bg: #0b0e11;
+  --bg: #0d1226;
+  --bg-alt: #141b36;
+  --fg: #ece6da;
+  --fg-soft: #aab2c8;
+  --line: #26304f;
+  --accent: #f9a03f;
+  --code-bg: #090d1c;
   --code-fg: #e1e4e8;
+  --code-comment: #7d8590;
   --code-keyword: #f97583;
   --code-string: #9ecbff;
   --code-type: #b392f0;
   --inline-code-bg: rgba(101, 117, 133, 0.16);
-  --accent-soft: rgba(90, 168, 155, 0.16);
+  --accent-soft: rgba(249, 160, 63, 0.16);
 }
 
 * { box-sizing: border-box; }
@@ -78,7 +79,7 @@ section.alt { background: var(--bg-alt); border-block: 1px solid var(--line); }
 
 .top { border-bottom: 1px solid var(--line); }
 .nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
-.brand { white-space: nowrap; font-family: var(--mono); font-weight: 700; color: var(--fg); text-decoration: none; }
+.brand { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; font-family: var(--mono); font-weight: 700; color: var(--fg); text-decoration: none; }
 .nav nav { display: flex; gap: 18px; flex-wrap: wrap; }
 .nav nav a { color: var(--fg-soft); text-decoration: none; font-size: 0.95rem; }
 .nav nav a:hover { color: var(--fg); }
@@ -138,7 +139,7 @@ pre code { font-size: inherit; }
   text-decoration: none;
   font-weight: 600;
 }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.btn.primary { background: var(--button); border-color: var(--button); color: var(--button-fg); }
 
 .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; align-items: start; }
 .two p { color: var(--fg-soft); }

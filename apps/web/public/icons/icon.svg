@@ -1,4 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Ganymede's grooved terrain drawn as a page of cells; the orange groove
+       is the cell running now. Built on the brand colors in apps/web/src/styles/app.css. -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#2b3a67"/>
@@ -6,11 +8,11 @@
     </linearGradient>
     <radialGradient id="moon" cx="0.36" cy="0.32" r="0.8">
       <stop offset="0" stop-color="#f4e9d8"/>
-      <stop offset="0.55" stop-color="#c9b79c"/>
-      <stop offset="1" stop-color="#6e5f4d"/>
+      <stop offset="0.6" stop-color="#ddcdb3"/>
+      <stop offset="1" stop-color="#a8957a"/>
     </radialGradient>
     <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0.6" stop-color="#8fb3ff" stop-opacity="0.35"/>
+      <stop offset="0.6" stop-color="#8fb3ff" stop-opacity="0.3"/>
       <stop offset="1" stop-color="#8fb3ff" stop-opacity="0"/>
     </radialGradient>
     <clipPath id="disc"><circle cx="512" cy="512" r="250"/></clipPath>
@@ -21,17 +23,12 @@
   <circle cx="790" cy="760" r="6" fill="#fff" opacity="0.6"/>
   <circle cx="240" cy="700" r="3.5" fill="#fff" opacity="0.5"/>
   <circle cx="512" cy="512" r="320" fill="url(#glow)"/>
-  <g transform="rotate(-20 512 512)">
-    <ellipse cx="512" cy="512" rx="390" ry="92" fill="none" stroke="#f9a03f" stroke-width="18" opacity="0.45"/>
-  </g>
   <circle cx="512" cy="512" r="250" fill="url(#moon)"/>
-  <g clip-path="url(#disc)" fill="#5a4c3c" opacity="0.3">
-    <circle cx="600" cy="610" r="48"/>
-    <circle cx="420" cy="600" r="24"/>
-    <circle cx="650" cy="400" r="20"/>
-    <circle cx="470" cy="360" r="14"/>
-  </g>
-  <g transform="rotate(-20 512 512)">
-    <path d="M122 512a390 92 0 0 0 780 0" fill="none" stroke="#f9a03f" stroke-width="22" stroke-linecap="round"/>
+  <g clip-path="url(#disc)" transform="rotate(-9 512 512)" stroke-linecap="round">
+    <line x1="294" y1="391" x2="625" y2="391" stroke="#8a7760" stroke-width="28" opacity="0.75"/>
+    <line x1="359" y1="460" x2="722" y2="460" stroke="#8a7760" stroke-width="28" opacity="0.75"/>
+    <line x1="318" y1="528" x2="681" y2="528" stroke="#f9a03f" stroke-width="34"/>
+    <line x1="286" y1="597" x2="577" y2="597" stroke="#8a7760" stroke-width="28" opacity="0.75"/>
+    <line x1="391" y1="665" x2="714" y2="665" stroke="#8a7760" stroke-width="28" opacity="0.75"/>
   </g>
 </svg>
