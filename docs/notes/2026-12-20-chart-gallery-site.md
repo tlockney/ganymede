@@ -23,4 +23,9 @@ drawing pushed the SVG past its panel (clipped colorbars, a sideways scroll on
 iPhone Safari). `drawPlotly` now draws in a bare `.nb-plotly-plot` div inside
 the `.nb-plotly` panel, which keeps the padding and border, and marks the panel
 drawn before drawing so the inner div measures the panel's content width.
-cdp-kernel has the same fix (cdp-kernel#603).
+cdp-kernel has the same fix: cdp-kernel#603 (its PR merges before this one).
+
+On a touch screen (`(hover: none)`) the figures get no modebar: it can't hide
+on hover there and covers the title. Phones lose its zoom and pan (touch
+gestures do those) and its download and reset buttons. Elsewhere it shows on
+hover, Plotly's default.

@@ -145,13 +145,13 @@ html,
   background: #fff;
   color: #1b1f24;
   color-scheme: light;
+  /* Guards against overshoot if Plotly measures before the padding applies:
+     the panel scrolls, not the page. */
   overflow-x: auto;
 }
-/* Plotly draws in this bare div (no padding or border: Plotly counts them in
-   its size and the plot would grow), inside the padded panel. */
-.vp-doc .nb-plotly-plot {
-  width: 100%;
-}
+/* Plotly draws in a bare inner div (.nb-plotly-plot: no padding or border,
+   which Plotly counts in its size and the plot would grow), inside the padded
+   panel. The div needs no rule: a block fills the panel's content width. */
 /* Collapsed, not display: none, until drawn (the theme marks it drawn before
    it draws, so the plot measures the panel's content width). */
 .vp-doc .nb-plotly:not(.nb-plotly-drawn) {

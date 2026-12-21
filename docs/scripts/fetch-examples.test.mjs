@@ -98,7 +98,9 @@ test("a Plotly output without a text summary has just the figure", async () => {
   const { output } = await import("./fetch-examples.mjs");
   const o = plotlyBundle("t");
   delete o.data["text/plain"];
-  assert.doesNotMatch(output(o, "p", new Map()), /nb-plotly-summary/);
+  const html = output(o, "p", new Map());
+  assert.match(html, /<div class="nb-plotly"/);
+  assert.doesNotMatch(html, /nb-plotly-summary/);
 });
 
 test("a page's Plotly cell keeps prose after it apart from the figure", async () => {
