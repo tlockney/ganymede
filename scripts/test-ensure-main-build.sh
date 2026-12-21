@@ -27,6 +27,7 @@ case "$*" in
     n=$(cat "$STATE/posts" 2> /dev/null || echo 0)
     echo $((n + 1)) > "$STATE/posts"
     [[ $n -ge ${POST_FAILS:-0} ]] ;;
+  "api -X PATCH repos/o/r/git/refs/tags/"*) [[ ${PATCH_OK:-1} == 1 ]] ;;
   "api repos/o/r/commits/"*) echo parentsha ;;
   "release view"*)
     n=$(cat "$STATE/views" 2> /dev/null || echo 0)
@@ -40,7 +41,8 @@ chmod +x "$work/bin/gh"
 
 fails=0
 # run_case NAME "ENV=… ENV=…" EXPECTED_STATUS EXPECTED_CALL_GREP… (each an
-# extended regex that must match a recorded call, or !REGEX that must not)
+# extended regex that must match a recorded call, or !REGEX that must not).
+# ARGS, when set, goes before the notes file (e.g. --move-tag).
 run_case() {
   local name=$1 env=$2 want=$3 pat
   shift 3
@@ -50,7 +52,7 @@ run_case() {
   # shellcheck disable=SC2086 # $env is a list of assignments
   env PATH="$work/bin:$PATH" CALLS="$work/calls" STATE="$work/state" GH_TOKEN=x \
     GITHUB_REPOSITORY=o/r GITHUB_SHA=headsha $env \
-    "$here/ensure-main-build.sh" "$work/notes.md" > "$work/out" 2>&1 || status=$?
+    "$here/ensure-main-build.sh" ${ARGS:-} "$work/notes.md" > "$work/out" 2>&1 || status=$?
   local ok=true
   [[ $status == "$want" ]] || ok=false
   for pat in "$@"; do
@@ -73,7 +75,13 @@ run_case() {
 run_case "creates tag and release" "TAG_EXISTS_AFTER=9 VIEW_AFTER=9" 0 \
   "refs/tags/main-build.* sha=headsha" "release create main-build" "!parentsha"
 # Both exist: nothing is created.
-run_case "both exist" "TAG_EXISTS_AFTER=0" 0 "!POST" "!release create"
+run_case "both exist" "TAG_EXISTS_AFTER=0" 0 "!POST" "!PATCH" "!release create"
+# Only the CLI job passes --move-tag: an existing tag moves to this commit.
+ARGS=--move-tag run_case "moves the tag" "TAG_EXISTS_AFTER=0" 0 \
+  "PATCH repos/o/r/git/refs/tags/main-build -f sha=headsha"
+# A refused move only warns: the assets are still updated.
+ARGS=--move-tag run_case "tag move refused" "TAG_EXISTS_AFTER=0 PATCH_OK=0" 0 \
+  "could not move main-build"
 # The tag create loses to the other workflow (it exists on the second look).
 run_case "tag create lost" "TAG_EXISTS_AFTER=1 POST_FAILS=9" 0 \
   "created meanwhile" "!commits/" "!created main-build at"
