@@ -205,8 +205,10 @@ prompt on known diffs and scores what it catches (on each change to
   `scripts/test-ci-changes.sh` (the `install-script` job) checks the
   script's outputs; add a case when you add a path.
 - **Workflow files (#1199).** The `actionlint` job lints every workflow
-  and composite action with actionlint (a pinned release, checked against
-  its sha256) and shellcheck on the `run:` scripts. A pull request runs it
+  with actionlint (a pinned release, checked against its sha256) and
+  shellcheck on their `run:` scripts. For the composite actions in
+  `.github/actions/` it checks only the inputs workflows pass them:
+  actionlint doesn't lint their steps. A pull request runs it
   when it changes `.github/workflows/` or `.github/actions/` (the
   `changes` job's `workflows` output); the schedule and manual runs lint
   everything. The scheduled and manual workflows never run on a pull
