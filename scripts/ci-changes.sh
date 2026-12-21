@@ -12,7 +12,8 @@
 # builds the site), except docs/reference.md and docs/mcp-tools.md,
 # which ganymede-cli's and ganymede-server's tests read, and neither
 # can spikes/, which no crate depends on, or apps/ and its workflow,
-# which apps.yml tests (#1187); site/install.sh can, and anything not listed counts as code. The
+# which apps.yml tests (#1187), except scripts/apps-ci-changes.sh,
+# which ci.yml lints and tests; site/install.sh can, and anything not listed counts as code. The
 # schedule and manual runs run everything, and so does a push whose
 # base can't be found or diffed.
 #
@@ -84,8 +85,10 @@ while IFS= read -r f; do
     spikes/* | .github/workflows/v8-spike.yml) ;;
     # The apps (web, Apple) build in apps.yml, which scripts/apps-ci-changes.sh
     # filters (#1187); none of it is Rust, and the Rust jobs don't read it.
-    # That includes apps/web/.github/, inert until it moves.
-    apps/* | .github/workflows/apps.yml | .github/actions/* | scripts/apps-ci-changes.sh) ;;
+    # That includes apps/web/.github/, inert until it moves. The filter is a
+    # script ci.yml's install-script job lints and tests, so it is code.
+    scripts/apps-ci-changes.sh) code=true ;;
+    apps/* | .github/workflows/apps.yml | .github/actions/*) ;;
     crates/ganymede-cli/* | crates/ganymede-engine/*) code=true ;;
     # e2e/ is read by ganymede-cli's tests and validation/ is the
     # workstation job's Playwright and nb-cli tests.

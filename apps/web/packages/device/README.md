@@ -179,13 +179,13 @@ CDPK_DIR=../cdp-kernel node --test test/browser.test.ts
 swift test      # the Swift bridge; macOS only
 ```
 
-In CI (the repository's `.github/workflows/ci.yml`), the `device` job
+In CI (the repository's `.github/workflows/apps.yml`), the `web-device` job
 runs the type check, unit tests, build and browser test, and
-`device-swift` runs `swift test` and an iOS build. The root
-`scripts/ci-changes.sh` runs them only for changes they can affect;
+`apple-device-swift` runs `swift test` and an iOS build. The root
+`scripts/apps-ci-changes.sh` runs them only for changes they can affect;
 docs need neither (except the generated `docs/reference.md`, which the
-`device` job checks). A change to `src/` also runs the app jobs, since
-the apps bundle it, and the `jupyterlab` job, since the JupyterLab
+`web-device` job checks). A change to `src/` also runs the app jobs, since
+the apps bundle it, and the `web-jupyterlab` job, since the JupyterLab
 extension bundles it.
 
 ## Next

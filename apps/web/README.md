@@ -11,7 +11,7 @@ JupyterLite's JavaScript kernel, and Python via Pyodide. Started in
 [tlockney/research](https://github.com/tlockney/research) and moved here with
 its history.
 
-[![CI](https://github.com/tlockney/ganymede-ui/actions/workflows/ci.yml/badge.svg)](https://github.com/tlockney/ganymede-ui/actions/workflows/ci.yml)
+[![Apps CI](https://github.com/tlockney/ganymede/actions/workflows/apps.yml/badge.svg)](https://github.com/tlockney/ganymede/actions/workflows/apps.yml)
 
 | Light                                                                                                                                                                                                                                          | Dark                                                                        |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |

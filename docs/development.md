@@ -162,7 +162,9 @@ prompt on known diffs and scores what it catches (on each change to
   `apple-*`, named by platform folder). The apps link the XCFramework and
   bundle and test against the `ganymede` CLI built from this tree, never a
   release, so a change to the crates ganymede-ffi builds, `Cargo.lock` or
-  the journal skill runs the Apple and e2e jobs too. The XCFramework and
+  the journal skill runs the Apple and e2e jobs too, and a change to
+  `ganymede-cli` or `ganymede-engine` runs e2e and `apple-macos` (which
+  bundles and tests that CLI) but not `apple-ios`. The XCFramework and
   CLI are cached by a hash of those inputs. Both scripts' outputs are
   checked by `scripts/test-ci-changes.sh`; a new platform folder adds its
   jobs and filter cases beside these.

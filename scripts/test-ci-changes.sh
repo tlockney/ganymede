@@ -87,7 +87,9 @@ run_case "docs plus evals"                    $PR true,false,false,false docs/gu
 run_case "evals plus site/install.sh"         $PR true,false,false,false evals/x.mjs site/install.sh
 run_case "apps only"                          $PR false,false,false,false apps/web/src/a.ts apps/apple/Sources/a.swift apps/web/packages/device/src/a.ts
 run_case "apps inert workflows"               $PR false,false,false,false apps/web/.github/workflows/release.yml apps/web/.github/actions/apple-setup/action.yml
-run_case "apps.yml and its filter"            $PR false,false,false,false .github/workflows/apps.yml .github/actions/apple-setup/action.yml scripts/apps-ci-changes.sh
+run_case "apps.yml and its actions"            $PR false,false,false,false .github/workflows/apps.yml .github/actions/apple-setup/action.yml
+run_case "apps filter script"                 $PR true,false,false,false scripts/apps-ci-changes.sh
+run_case "ci filter script and its test"      $PR true,false,false,false scripts/ci-changes.sh scripts/test-ci-changes.sh
 run_case "apps plus a crate"                  $PR true,true,false,false apps/web/src/a.ts crates/ganymede-core/src/x.rs
 run_case "schedule runs everything"           schedule true,true,true,true docs/guide.md
 run_case "manual run runs everything"         workflow_dispatch true,true,true,true docs/guide.md
@@ -126,10 +128,10 @@ else
   fail=1
 fi
 
-# scripts/apps-ci-changes.sh (#1187): the same, with its six outputs.
+# scripts/apps-ci-changes.sh (#1187): the same, with its seven outputs.
 apps_script=$(cd "$(dirname "$0")" && pwd)/apps-ci-changes.sh
 
-# run_apps_case <name> <event> <expected: web,e2e,macos,device,device_swift,jupyterlab> <path>...
+# run_apps_case <name> <event> <expected: web,e2e,macos,macos_cli,device,device_swift,jupyterlab> <path>...
 run_apps_case() {
   name=$1 event=$2 want=$3
   shift 3
@@ -153,18 +155,20 @@ run_apps_case() {
     git commit -q -m change
   )
   got=$(cd "$repo" && GITHUB_EVENT_NAME=$event "$apps_script" | tr '\n' ' ')
-  # Six outputs, in a fixed order.
+  # Seven outputs, in a fixed order.
   w=${want%%,*}
   rest=${want#*,}
   e=${rest%%,*}
   rest=${rest#*,}
   m=${rest%%,*}
   rest=${rest#*,}
+  mc=${rest%%,*}
+  rest=${rest#*,}
   d=${rest%%,*}
   rest=${rest#*,}
   ds=${rest%%,*}
   j=${rest#*,}
-  expected="web=$w e2e=$e macos=$m device=$d device_swift=$ds jupyterlab=$j "
+  expected="web=$w e2e=$e macos=$m macos_cli=$mc device=$d device_swift=$ds jupyterlab=$j "
   if [ "$got" = "$expected" ]; then
     echo "ok   apps: $name"
   else
@@ -173,42 +177,42 @@ run_apps_case() {
   fi
 }
 
-#            name                                event web,e2e,macos,device,device_swift,jupyterlab  paths
-run_apps_case "docs only"                         $PR false,false,false,false,false,false docs/guide.md README.md site/index.html examples/a.ipynb evals/x.mjs container/Dockerfile e2e/collab/x.py
-run_apps_case "other crate-free root files"       $PR false,false,false,false,false,false scripts/release.sh .github/workflows/ci.yml CHANGELOG.md
-run_apps_case "web source"                        $PR true,true,true,false,false,false apps/web/src/a.ts
-run_apps_case "web e2e spec: no macOS"            $PR true,true,false,false,false,false apps/web/e2e/a.spec.ts
-run_apps_case "web playwright config"             $PR true,true,false,false,false,false apps/web/playwright.config.ts
-run_apps_case "web docs and Markdown"             $PR true,false,false,false,false,false apps/web/docs/apps.md apps/web/README.md apps/web/packages/device/docs/protocol.md
-run_apps_case "jupyterlab extension: no macOS"    $PR true,false,false,false,false,true apps/web/packages/jupyterlab-device/src/a.ts
-run_apps_case "device tests"                      $PR true,false,false,true,false,false apps/web/packages/device/test/a.test.ts
-run_apps_case "device reference"                  $PR true,true,true,true,false,false apps/web/packages/device/docs/reference.md
-run_apps_case "device sources"                    $PR true,true,true,true,false,true apps/web/packages/device/src/a.ts
-run_apps_case "device Swift tests: no macOS"      $PR true,false,false,false,true,false apps/web/packages/device/swift/Tests/a.swift
-run_apps_case "device Swift sources"              $PR true,false,true,false,true,false apps/web/packages/device/swift/Sources/a.swift
-run_apps_case "examples sources"                  $PR true,true,true,false,false,false apps/web/examples/src/a.md
-run_apps_case "apple only: no e2e"                $PR true,false,true,false,false,false apps/apple/Sources/a.swift apps/apple/project.yml
-run_apps_case "apple README"                      $PR true,false,false,false,false,false apps/apple/README.md
-run_apps_case "ganymede-ffi crate"                $PR false,true,true,false,false,true crates/ganymede-ffi/src/lib.rs
-run_apps_case "other ffi crate"                   $PR false,true,true,false,false,true crates/ganymede-server/src/x.rs
-run_apps_case "cli crate: no Apple jobs"          $PR false,true,false,false,false,true crates/ganymede-cli/src/x.rs
-run_apps_case "engine crate: no Apple jobs"       $PR false,true,false,false,false,true crates/ganymede-engine/src/x.rs
-run_apps_case "Cargo.lock"                        $PR false,true,true,false,false,true Cargo.lock
-run_apps_case "Cargo.toml"                        $PR false,true,true,false,false,true Cargo.toml
-run_apps_case "journal skills"                    $PR true,true,true,false,false,true plugins/ganymede-journal/skills/journal/SKILL.md
-run_apps_case "other plugin files"                $PR false,false,false,false,false,false plugins/ganymede-journal/plugin.json
-run_apps_case "build-xcframework.sh"              $PR false,false,true,false,false,false scripts/build-xcframework.sh
-run_apps_case "apps.yml runs everything"          $PR true,true,true,true,true,true .github/workflows/apps.yml
-run_apps_case "apple-setup runs everything"       $PR true,true,true,true,true,true .github/actions/apple-setup/action.yml
-run_apps_case "filter script runs everything"     $PR true,true,true,true,true,true scripts/apps-ci-changes.sh
-run_apps_case "inert apps/web workflows"          $PR false,false,false,false,false,false apps/web/.github/workflows/release.yml apps/web/.github/actions/apple-setup/action.yml
-run_apps_case "old apps/web filter"               $PR false,false,false,false,false,false apps/web/scripts/ci-changes.sh
-run_apps_case "another platform's folder"         $PR false,false,false,false,false,false apps/android/app/build.gradle apps/linux/x.rs
-run_apps_case "web plus apple"                    $PR true,true,true,false,false,false apps/web/src/a.ts apps/apple/Sources/a.swift
-run_apps_case "docs plus a crate"                 $PR false,true,true,false,false,true docs/guide.md crates/ganymede-core/src/x.rs
-run_apps_case "schedule runs everything"          schedule true,true,true,true,true,true docs/guide.md
-run_apps_case "manual run runs everything"        workflow_dispatch true,true,true,true,true,true docs/guide.md
-run_apps_case "no event runs everything"         "" true,true,true,true,true,true docs/guide.md
+#            name                                event web,e2e,macos,macos_cli,device,device_swift,jupyterlab  paths
+run_apps_case "docs only"                         $PR false,false,false,false,false,false,false docs/guide.md README.md site/index.html examples/a.ipynb evals/x.mjs container/Dockerfile e2e/collab/x.py
+run_apps_case "other crate-free root files"       $PR false,false,false,false,false,false,false scripts/release.sh .github/workflows/ci.yml CHANGELOG.md
+run_apps_case "web source"                        $PR true,true,true,false,false,false,false apps/web/src/a.ts
+run_apps_case "web e2e spec: no macOS"            $PR true,true,false,false,false,false,false apps/web/e2e/a.spec.ts
+run_apps_case "web playwright config"             $PR true,true,false,false,false,false,false apps/web/playwright.config.ts
+run_apps_case "web docs and Markdown"             $PR true,false,false,false,false,false,false apps/web/docs/apps.md apps/web/README.md apps/web/packages/device/docs/protocol.md
+run_apps_case "jupyterlab extension: no macOS"    $PR true,false,false,false,false,false,true apps/web/packages/jupyterlab-device/src/a.ts
+run_apps_case "device tests"                      $PR true,false,false,false,true,false,false apps/web/packages/device/test/a.test.ts
+run_apps_case "device reference"                  $PR true,true,true,false,true,false,false apps/web/packages/device/docs/reference.md
+run_apps_case "device sources"                    $PR true,true,true,false,true,false,true apps/web/packages/device/src/a.ts
+run_apps_case "device Swift tests: no macOS"      $PR true,false,false,false,false,true,false apps/web/packages/device/swift/Tests/a.swift
+run_apps_case "device Swift sources"              $PR true,false,true,false,false,true,false apps/web/packages/device/swift/Sources/a.swift
+run_apps_case "examples sources"                  $PR true,true,true,false,false,false,false apps/web/examples/src/a.md
+run_apps_case "apple only: no e2e"                $PR true,false,true,false,false,false,false apps/apple/Sources/a.swift apps/apple/project.yml
+run_apps_case "apple README"                      $PR true,false,false,false,false,false,false apps/apple/README.md
+run_apps_case "ganymede-ffi crate"                $PR false,true,true,false,false,false,true crates/ganymede-ffi/src/lib.rs
+run_apps_case "other ffi crate"                   $PR false,true,true,false,false,false,true crates/ganymede-server/src/x.rs
+run_apps_case "cli crate: macOS app only"          $PR false,true,false,true,false,false,true crates/ganymede-cli/src/x.rs
+run_apps_case "engine crate: macOS app only"       $PR false,true,false,true,false,false,true crates/ganymede-engine/src/x.rs
+run_apps_case "Cargo.lock"                        $PR false,true,true,false,false,false,true Cargo.lock
+run_apps_case "Cargo.toml"                        $PR false,true,true,false,false,false,true Cargo.toml
+run_apps_case "journal skills"                    $PR true,true,true,false,false,false,true plugins/ganymede-journal/skills/journal/SKILL.md
+run_apps_case "other plugin files"                $PR false,false,false,false,false,false,false plugins/ganymede-journal/plugin.json
+run_apps_case "build-xcframework.sh"              $PR false,false,true,false,false,false,false scripts/build-xcframework.sh
+run_apps_case "apps.yml runs everything"          $PR true,true,true,true,true,true,true .github/workflows/apps.yml
+run_apps_case "apple-setup runs everything"       $PR true,true,true,true,true,true,true .github/actions/apple-setup/action.yml
+run_apps_case "filter script runs everything"     $PR true,true,true,true,true,true,true scripts/apps-ci-changes.sh
+run_apps_case "inert apps/web workflows"          $PR false,false,false,false,false,false,false apps/web/.github/workflows/release.yml apps/web/.github/actions/apple-setup/action.yml
+run_apps_case "old apps/web filter"               $PR false,false,false,false,false,false,false apps/web/scripts/ci-changes.sh
+run_apps_case "another platform's folder"         $PR false,false,false,false,false,false,false apps/android/app/build.gradle apps/linux/x.rs
+run_apps_case "web plus apple"                    $PR true,true,true,false,false,false,false apps/web/src/a.ts apps/apple/Sources/a.swift
+run_apps_case "docs plus a crate"                 $PR false,true,true,false,false,false,true docs/guide.md crates/ganymede-core/src/x.rs
+run_apps_case "schedule runs everything"          schedule true,true,true,true,true,true,true docs/guide.md
+run_apps_case "manual run runs everything"        workflow_dispatch true,true,true,true,true,true,true docs/guide.md
+run_apps_case "no event runs everything"         "" true,true,true,true,true,true,true docs/guide.md
 
 # package.json counts as release metadata when only "version" changes.
 n=$((n + 1))
@@ -229,7 +233,7 @@ mkdir -p "$repo/apps/web"
   git commit -q -m bump
 )
 got=$(cd "$repo" && GITHUB_EVENT_NAME=pull_request "$apps_script" | tr '\n' ' ')
-if [ "$got" = "web=true e2e=false macos=false device=false device_swift=false jupyterlab=false " ]; then
+if [ "$got" = "web=true e2e=false macos=false macos_cli=false device=false device_swift=false jupyterlab=false " ]; then
   echo "ok   apps: package.json version bump"
 else
   echo "FAIL apps: package.json version bump: got '$got'"
@@ -243,7 +247,7 @@ fi
   git commit -q -m dep
 )
 got=$(cd "$repo" && GITHUB_EVENT_NAME=pull_request "$apps_script" | tr '\n' ' ')
-if [ "$got" = "web=true e2e=true macos=true device=true device_swift=false jupyterlab=true " ]; then
+if [ "$got" = "web=true e2e=true macos=true macos_cli=false device=true device_swift=false jupyterlab=true " ]; then
   echo "ok   apps: package.json change"
 else
   echo "FAIL apps: package.json change: got '$got'"
@@ -269,14 +273,14 @@ mkdir "$repo"
   git commit -q -m change
 )
 got=$(cd "$repo" && GITHUB_EVENT_NAME=push "$apps_script" | tr '\n' ' ')
-if [ "$got" = "web=true e2e=false macos=true device=false device_swift=false jupyterlab=false " ]; then
+if [ "$got" = "web=true e2e=false macos=true macos_cli=false device=false device_swift=false jupyterlab=false " ]; then
   echo "ok   apps: push without BASE_SHA"
 else
   echo "FAIL apps: push without BASE_SHA: got '$got'"
   fail=1
 fi
 got=$(cd "$repo" && GITHUB_EVENT_NAME=push BASE_SHA=0000000000000000000000000000000000000000 "$apps_script" | tr '\n' ' ')
-if [ "$got" = "web=true e2e=true macos=true device=true device_swift=true jupyterlab=true " ]; then
+if [ "$got" = "web=true e2e=true macos=true macos_cli=true device=true device_swift=true jupyterlab=true " ]; then
   echo "ok   apps: push with a new branch's null base"
 else
   echo "FAIL apps: push with a new branch's null base: got '$got'"

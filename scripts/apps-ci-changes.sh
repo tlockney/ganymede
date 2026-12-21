@@ -1,7 +1,7 @@
 #!/bin/sh
 # Which jobs of apps.yml a pull request needs (#1187, ported from
 # ganymede-ui's scripts/ci-changes.sh, #344). Prints `web=true|false`,
-# `e2e=true|false`, `macos=true|false`, `device=true|false`,
+# `e2e=true|false`, `macos=true|false`, `macos_cli=true|false`, `device=true|false`,
 # `device_swift=true|false` and `jupyterlab=true|false`, for $GITHUB_OUTPUT.
 #   web          web-build: apps/web's checks, unit tests and build, and the
 #                journal skill check against plugins/
@@ -9,6 +9,9 @@
 #                built from this tree
 #   macos        apple-macos and apple-ios (#543); apple-device-swift has
 #                its own output
+#   macos_cli    apple-macos alone: the CLI it bundles and tests is built
+#                from the tree, so a change to ganymede-cli or
+#                ganymede-engine runs it. apple-ios bundles no CLI.
 #   device       web-device: apps/web/packages/device (#560)
 #   device_swift apple-device-swift: its Swift package tests
 #   jupyterlab   web-jupyterlab: apps/web/packages/jupyterlab-device (#1221)
@@ -20,7 +23,8 @@
 # server embeds) runs the Apple and e2e jobs too. ganymede-cli and
 # ganymede-engine aren't in ganymede-ffi's tree (ci.yml's ffi job fails if
 # either joins it): they change the server e2e and the JupyterLab tests
-# start, not the XCFramework. Everything else outside apps/ (docs, the
+# start and the CLI apple-macos bundles and tests, not the XCFramework, so
+# apple-ios skips them. Everything else outside apps/ (docs, the
 # site, evals, examples) can't change what these jobs test.
 #
 # On a pull request, actions/checkout checks out the merge commit, so
@@ -36,6 +40,7 @@ everything() {
   echo web=true
   echo e2e=true
   echo macos=true
+  echo macos_cli=true
   echo device=true
   echo device_swift=true
   echo jupyterlab=true
@@ -57,6 +62,7 @@ esac
 web=false
 e2e=false
 macos=false
+macos_cli=false
 device=false
 device_swift=false
 jupyterlab=false
@@ -74,7 +80,7 @@ while IFS= read -r f; do
   case $f in
     # CI itself can break any job.
     .github/workflows/apps.yml | .github/actions/* | scripts/apps-ci-changes.sh)
-      web=true e2e=true macos=true device=true device_swift=true jupyterlab=true ;;
+      web=true e2e=true macos=true macos_cli=true device=true device_swift=true jupyterlab=true ;;
     # The apps' web workflows are inert until they move to .github/ (#1183).
     apps/web/.github/*) ;;
     # The journal skill is compiled into the server (and so ganymede-ffi
@@ -83,7 +89,7 @@ while IFS= read -r f; do
     # The root workspace: the XCFramework, the bundled CLI and the e2e
     # server are built from it.
     Cargo.lock | Cargo.toml) e2e=true macos=true jupyterlab=true ;;
-    crates/ganymede-cli/* | crates/ganymede-engine/*) e2e=true jupyterlab=true ;;
+    crates/ganymede-cli/* | crates/ganymede-engine/*) e2e=true macos_cli=true jupyterlab=true ;;
     crates/*) e2e=true macos=true jupyterlab=true ;;
     scripts/build-xcframework.sh) macos=true ;;
 
@@ -137,6 +143,7 @@ EOF2
 echo "web=$web"
 echo "e2e=$e2e"
 echo "macos=$macos"
+echo "macos_cli=$macos_cli"
 echo "device=$device"
 echo "device_swift=$device_swift"
 echo "jupyterlab=$jupyterlab"
