@@ -44,7 +44,7 @@ enum CrashScrub {
 }
 
 /// The Sentry environment of a Release build: `main` for a build of
-/// `main` (main-build.yml, #539), whose build number is the latest
+/// `main` (apple-main-build.yml, #539), whose build number is the latest
 /// release's plus `.<run>`; `production` for a release, whose build
 /// number is a whole number.
 enum CrashEnvironment {

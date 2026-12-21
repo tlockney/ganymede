@@ -37,8 +37,8 @@ none, and CI's build job checks that (`scripts/check-no-e2e-hooks.mjs`). Those
 specs fail, not skip, on a plain `npm run build`.
 It also writes light and dark screenshots to `test-results/screenshots/`,
 the source of the images in `screenshots/`. `npm run e2e:webkit` runs the
-WebKit desktop, iPad and iPhone viewport projects (`e2e-webkit.yml` runs it
-nightly on macOS, #918). To prove a flake fix, dispatch `e2e-repeat.yml` by
+WebKit desktop, iPad and iPhone viewport projects (`.github/workflows/web-e2e-webkit.yml`
+runs it nightly on macOS, #918). To prove a flake fix, dispatch `web-e2e-repeat.yml` by
 hand on the branch with a spec, a test title for `grep` and a repeat count
 (default 20); pass `grep`, as a whole spec times 20 may overrun the global
 timeout (30 min). It runs in Chromium and is not part of PR CI (#1431). GitHub
@@ -47,7 +47,7 @@ branches once it is on `main`. Native XCUITest suites (`GanymedeUITests` and
 `GanymedeUITests-iOS`, `apple/scripts/run-uitests.sh`) and automated dark
 and light Fremont Bridge screenshot captures
 (`apple/scripts/capture-screenshots.sh`) run nightly in
-`.github/workflows/ui-tests.yml` (#919). Pull-request CI is
+`.github/workflows/apple-ui-tests.yml` (#919). Pull-request CI is
 `.github/workflows/apps.yml` at the repository root, with jobs named by
 platform: `web-build` (checks, unit tests, build), `web-device`,
 `web-e2e` (Chromium), `web-jupyterlab` (builds and tests the JupyterLab
@@ -60,8 +60,10 @@ docs, Markdown, a release's version bump, or only the other job's files
 (`apps/apple/` for e2e, `apps/web/e2e/` for the app). The apps link and
 bundle the XCFramework and `ganymede` CLI built from this repository's
 `crates/`, so a change there runs them too. A release runs build and e2e
-on the tag; its own macos and ios jobs build the app.
-`.github/workflows/windows-keyboard-layouts.yml` (#1390, a spike) checks
+on the tag; its own macos and ios jobs build the app. A push to `main` that
+changes the Mac app also builds, signs and publishes it as the `main-build`
+Mac download (`.github/workflows/apple-main-build.yml`, #1191).
+`.github/workflows/web-windows-keyboard-layouts.yml` (#1390, a spike) checks
 Ctrl+Alt+S, Ctrl+Alt+0 and AltGr+0 under Russian, Greek and German keyboard
 layouts in real Chrome on `windows-latest`, with real OS key strokes. It runs
 weekly and from the Actions tab, never on a pull request. The check is
@@ -72,7 +74,7 @@ with Chrome, `npm run build && npm run e2e:windows` runs it; it moves the
 window's input layout and keyboard, so leave the machine alone meanwhile. The
 run uploads screenshots and `key-events.json` (each key's `key`, `code` and
 AltGraph state) as the `windows-keyboard-layouts` artifact.
-`.github/workflows/e2e-cdp-kernel-main.yml` runs the same Linux e2e
+`.github/workflows/web-e2e-cdp-kernel-main.yml` runs the same Linux e2e
 suite weekly, and by hand from the Actions tab, against cdp-kernel built
 from its `main` in place of the pinned release, so a kernel change that
 breaks the app shows up before a release pins it (#840). It doesn't run

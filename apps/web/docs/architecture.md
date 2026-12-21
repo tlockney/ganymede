@@ -822,10 +822,10 @@ cdp-kernel's `cdp-node` kernelspec, and no Python: `npm run e2e` runs
 Chromium in PR CI (against `npm run build:e2e`, the app plus test hooks
 that production builds lack, #1174), and `npm run e2e:webkit` runs
 desktop WebKit plus iPad and iPhone viewports
-(`.github/workflows/e2e-webkit.yml`, #918). Swift unit tests live in
+(`.github/workflows/web-e2e-webkit.yml`, #918). Swift unit tests live in
 `apple/Tests/GanymedeTests/`, and native XCUITest suites
 (`GanymedeUITests` on macOS, `GanymedeUITests-iOS` on iPad and iPhone
 Simulators) plus automated dark/light Fremont Bridge screenshot capture
-live in `apple/Tests/GanymedeUITests/` (`.github/workflows/ui-tests.yml`,
+live in `apple/Tests/GanymedeUITests/` (`.github/workflows/apple-ui-tests.yml`,
 #919). See [CONTRIBUTING.md](../CONTRIBUTING.md) and
 [apple/README.md](../../apple/README.md#build) for the commands.

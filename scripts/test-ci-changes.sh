@@ -86,7 +86,8 @@ run_case "evals plus a crate"                 $PR true,true,false,false evals/x.
 run_case "docs plus evals"                    $PR true,false,false,false docs/guide.md evals/x.mjs
 run_case "evals plus site/install.sh"         $PR true,false,false,false evals/x.mjs site/install.sh
 run_case "apps only"                          $PR false,false,false,false apps/web/src/a.ts apps/apple/Sources/a.swift apps/web/packages/device/src/a.ts
-run_case "apps inert workflows"               $PR false,false,false,false apps/web/.github/workflows/release.yml apps/web/.github/actions/apple-setup/action.yml
+run_case "apps scheduled workflows"           $PR false,false,false,false .github/workflows/apple-main-build.yml .github/workflows/apple-ui-tests.yml .github/workflows/web-e2e-webkit.yml .github/workflows/web-examples.yml
+run_case "ensure-main-build.sh and its test"  $PR true,false,false,false scripts/ensure-main-build.sh scripts/test-ensure-main-build.sh
 run_case "apps.yml and its actions"            $PR false,false,false,false .github/workflows/apps.yml .github/actions/apple-setup/action.yml
 run_case "apps filter script"                 $PR true,false,false,false scripts/apps-ci-changes.sh
 run_case "ci filter script and its test"      $PR true,false,false,false scripts/ci-changes.sh scripts/test-ci-changes.sh
@@ -208,8 +209,7 @@ run_apps_case "build-xcframework.sh"              $PR false,false,true,false,fal
 run_apps_case "apps.yml runs everything"          $PR true,true,true,true,true,true,true .github/workflows/apps.yml
 run_apps_case "apple-setup runs everything"       $PR true,true,true,true,true,true,true .github/actions/apple-setup/action.yml
 run_apps_case "filter script runs everything"     $PR true,true,true,true,true,true,true scripts/apps-ci-changes.sh
-run_apps_case "inert apps/web workflows"          $PR false,false,false,false,false,false,false apps/web/.github/workflows/release.yml apps/web/.github/actions/apple-setup/action.yml
-run_apps_case "old apps/web filter"               $PR false,false,false,false,false,false,false apps/web/scripts/ci-changes.sh
+run_apps_case "scheduled and main-build workflows" $PR false,false,false,false,false,false,false .github/workflows/apple-main-build.yml .github/workflows/apple-ui-tests.yml .github/workflows/web-e2e-webkit.yml .github/workflows/web-examples.yml .github/workflows/web-windows-keyboard-layouts.yml
 run_apps_case "another platform's folder"         $PR false,false,false,false,false,false,false apps/android/app/build.gradle apps/linux/x.rs
 run_apps_case "web plus apple"                    $PR true,true,true,false,false,false,false apps/web/src/a.ts apps/apple/Sources/a.swift
 run_apps_case "docs plus a crate"                 $PR false,true,true,false,false,false,true docs/guide.md crates/ganymede-core/src/x.rs
@@ -254,6 +254,37 @@ if [ "$got" = "web=true e2e=true macos=true macos_cli=false device=true device_s
   echo "ok   apps: package.json change"
 else
   echo "FAIL apps: package.json change: got '$got'"
+  fail=1
+fi
+
+# apple-main-build.yml diffs a push against BASE_SHA, github.event.before,
+# which can be several commits back: a CLI change two commits ago still
+# counts, the bundled CLI being part of the Mac app (#1191).
+repo=$work/appsbase
+mkdir "$repo"
+(
+  cd "$repo"
+  git init -q .
+  git config user.email t@example.invalid
+  git config user.name t
+  git config commit.gpgsign false
+  echo base > base.txt
+  git add -A
+  git commit -q -m base
+  mkdir -p crates/ganymede-cli/src
+  echo x > crates/ganymede-cli/src/x.rs
+  git add -A
+  git commit -q -m cli
+  echo y > y.txt
+  git add -A
+  git commit -q -m docs
+)
+base_sha=$(cd "$repo" && git rev-parse HEAD~2)
+got=$(cd "$repo" && GITHUB_EVENT_NAME=push BASE_SHA=$base_sha "$apps_script" | tr '\n' ' ')
+if [ "$got" = "web=false e2e=true macos=false macos_cli=true device=false device_swift=false jupyterlab=true " ]; then
+  echo "ok   apps: push diffs against BASE_SHA, not HEAD^1"
+else
+  echo "FAIL apps: push diffs against BASE_SHA: got '$got'"
   fail=1
 fi
 

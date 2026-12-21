@@ -1,4 +1,4 @@
-name: e2e against cdp-kernel main
+name: Web e2e against cdp-kernel main
 
 # The Linux e2e suite against cdp-kernel's `main` instead of the pinned
 # release (#840), so a kernel change that breaks the app shows up here,
@@ -12,7 +12,9 @@ name: e2e against cdp-kernel main
 # unreleased kernel change must not block them. Not part of CI, so it
 # isn't a required check, and release.yml doesn't call it. A failure
 # fails the run; its summary names the cdp-kernel commit it tested.
-# Ganymede's own `e2e-cdp-kernel-main` job does the same for the server.
+# Ganymede's own `e2e-cdp-kernel-main` job (ci.yml) does the same for the
+# server. Moved here from ganymede-ui (#1191): the server is this tree's
+# ganymede CLI.
 on:
   schedule:
     - cron: '41 6 * * 1'
@@ -26,9 +28,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  e2e:
+  web-e2e-cdp-kernel-main:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +42,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: apps/web/package-lock.json
       - name: Build cdp-kernel from main
         id: kernel
         run: |
@@ -48,14 +54,19 @@ jobs:
           npm ci
           # npm pack builds (prepack) and prints the tarball's name last.
           echo "tarball=$PWD/$(npm pack --silent | tail -n 1)" >> "$GITHUB_OUTPUT"
-      # The same Ganymede as ci.yml's e2e job; only the kernel differs.
+      # The same server as apps.yml's web-e2e job, built from this tree;
+      # only the kernel differs.
+      - id: cli
+        uses: ./.github/actions/ganymede-cli
+        with:
+          caches: 'true'
       - name: Install Ganymede and cdp-kernel main
         env:
           TARBALL: ${{ steps.kernel.outputs.tarball }}
+          CLI: ${{ steps.cli.outputs.path }}
         run: |
-          GANYMEDE_VERSION=$(yq '.jobs.e2e.env.GANYMEDE_VERSION' .github/workflows/ci.yml)
-          curl -fsSL "https://raw.githubusercontent.com/tlockney/ganymede/v$GANYMEDE_VERSION/site/install.sh" \
-            | sh -s -- --version "$GANYMEDE_VERSION" --no-kernel --bin-dir "$HOME/.local/bin"
+          mkdir -p "$HOME/.local/bin"
+          cp "$CLI" "$HOME/.local/bin/ganymede"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           npm install -g "$TARBALL"
           cdp-kernel install --runtime node
@@ -70,6 +81,7 @@ jobs:
         run: |
           npm install --no-save "$TARBALL"
           # Stop if npm kept the registry's copy: the run would test the pin.
+          # shellcheck disable=SC2016 # the JavaScript's template string
           node -e '
             const p = require("./node_modules/.package-lock.json").packages["node_modules/@tlockney/cdp-kernel"];
             console.log(`page bundles cdp-kernel ${p.version} from ${p.resolved}`);
@@ -81,7 +93,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium
-      # Best effort for the system libraries, as in ci.yml (#499).
+      # Best effort for the system libraries, as in apps.yml (#499).
       - run: |
           npx playwright install chromium
           timeout 5m npx playwright install-deps chromium || { sudo pkill -x apt-get || true; echo "::warning::apt failed; using the runner image's libraries"; }
@@ -92,8 +104,8 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-test-results
+          name: web-e2e-cdp-kernel-main-test-results
           path: |
-            test-results
-            playwright-report
+            apps/web/test-results
+            apps/web/playwright-report
           if-no-files-found: ignore

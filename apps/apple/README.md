@@ -213,7 +213,7 @@ UI tests (`GanymedeUITests` on macOS, `GanymedeUITests-iOS` on iPad and iPhone
 Simulators) and automated dark/light Fremont Bridge screenshot captures live
 under `apple/Tests/GanymedeUITests/` and run via dedicated schemes/test plans
 (kept out of pull-request CI checks; scheduled nightly via
-`.github/workflows/ui-tests.yml`):
+`.github/workflows/apple-ui-tests.yml`):
 
 ```sh
 apple/scripts/run-uitests.sh all
@@ -222,12 +222,12 @@ apple/scripts/capture-screenshots.sh apple/build/screenshots
 
 Under `-UITesting` the app's pages (the API reference's too) and its kernel page each use a WebKit data store of the test's own (`UITestHarness.pageDataStore()`, `kernelDataStore()`), so the tests leave no cache in the installed app's website data or kernel store. `run-uitests.sh` checks after a macOS run that no `127.0.0.1` origin was added to the default store and that at most 4 test stores remain (the last two launches'). Removing old ports' data in normal use is #1523.
 
-To run some tests on CI, for example a flaky one, dispatch UI Tests on a
-branch with `platform`, `only_testing` (test classes or `Class/method`) and
+To run some tests on CI, for example a flaky one, dispatch Apple UI tests on a
+branch (a dispatch from a branch needs the workflow file on `main`) with `platform`, `only_testing` (test classes or `Class/method`) and
 `iterations` (1-99), with `capture_screenshots` off:
 
 ```sh
-gh workflow run ui-tests.yml --ref my-branch -f platform=ipad \
+gh workflow run apple-ui-tests.yml --ref my-branch -f platform=ipad \
   -f only_testing=IOSZenUITests -f iterations=5 -f capture_screenshots=false
 ```
 
@@ -259,15 +259,15 @@ Applications, and open it; Gatekeeper opens it without a warning.
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. From the first release built from this repository, the zip is
-> attached to [Ganymede's release](https://github.com/tlockney/ganymede/releases), the
-> `main-build` links below move to `tlockney/ganymede`, and the app's feed is that release's.
+> attached to [Ganymede's release](https://github.com/tlockney/ganymede/releases)
+> and the app's feed is that release's.
 
 The latest build of `main` is always at
-[`main-build`](https://github.com/tlockney/ganymede-ui/releases/tag/main-build):
-[Ganymede-macOS.zip](https://github.com/tlockney/ganymede-ui/releases/download/main-build/Ganymede-macOS.zip),
-signed and notarized like a release. `main-build.yml` replaces it and its
+[`main-build`](https://github.com/tlockney/ganymede/releases/tag/main-build):
+[Ganymede-macOS.zip](https://github.com/tlockney/ganymede/releases/download/main-build/Ganymede-macOS.zip),
+signed and notarized like a release. `apple-main-build.yml` replaces it and its
 signed `appcast.xml` on each push to `main` that changes the app (#539,
-#966). It is the same app as the release, with the same bundle ID, settings
+#966, #1191). It is the same app as the release, with the same bundle ID, settings
 and data, so it replaces an installed release when moved to Applications. By
 default it waits for the next release; setting **Release channel** to
 **Bleeding edge** in Settings › General › Updates tracks newer main builds

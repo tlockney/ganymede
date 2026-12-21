@@ -323,7 +323,7 @@ jobs:
           -destination platform=macOS -derivedDataPath apps/apple/build/DerivedData
           -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
       # The Debug build the tests ran. release-app.sh runs the same check
-      # on the Release build main-build.yml and release.yml sign (#549).
+      # on the Release build apple-main-build.yml and release.yml sign (#549).
       - name: Check the app bundle
         run: apps/apple/scripts/check-app-bundle.sh apps/apple/build/DerivedData/Build/Products/Debug/Ganymede.app
 

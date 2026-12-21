@@ -191,7 +191,8 @@ zip's hash into the CLI (`GANYMEDE_UI_SHA256`), so a main build, which
 publishes no web zip, and a manual run, whose zip nothing releases, have
 none: their `ganymede ui install` installs the latest release's web app. A newer
 push cancels the older run's builds, but not its upload, which finishes
-first. Being a prerelease, `main-build` is never the "latest" release
+first. The Mac app's main build ([Mac main builds](#mac-main-builds)) adds
+its own assets to the same prerelease and leaves these alone. Being a prerelease, `main-build` is never the "latest" release
 that the plain install fetches. The job moves the `main-build` tag to the
 commit when GitHub lets the workflow token do so; when it can't (a ref
 update across commits that change workflow files), the tag lags and the
@@ -321,53 +322,70 @@ become the feed and offer newer installs a downgrade.
 
 ### Mac main builds
 
-> **Applies once part B of #1191 lands.** Until the Mac main-build workflow
-> moves from `apps/web/.github/workflows/` to this repository's, nothing
-> publishes `main-build`'s `appcast.xml` or `Ganymede-macOS.zip` here, and
-> `release-app.sh` already points the app's Bleeding edge feed
-> (`GanymedeMainFeedURL`) at it. The commands and links below describe the
-> result of part B; they don't work today. No release between part A and
-> part B.
-
-`main-build.yml` (ganymede-ui's, still in `apps/web/.github/workflows/` until the scheduled and main-build workflows move here, #1191) builds the Mac app from `main` on each push that changes
-the app (`apps/web/scripts/ci-changes.sh` prints `macos=true`), and on a manual
-run on `main` (#539, #966). It runs `release-app.sh` with `MAIN_BUILD=1`, in
-the same `release` environment with the signing, notary and Sparkle update
+`apple-main-build.yml` builds the Mac app from `main` on each push that
+changes what the app bundles (`scripts/apps-ci-changes.sh` prints
+`macos=true` or `macos_cli=true`: the apps, their web sources, the crates
+the XCFramework builds, and `ganymede-cli` and `ganymede-engine`, which the
+app bundles), and on a manual run on `main` (#539, #966, #1191). A push is
+compared with what `main` was before it, so a push of several commits
+counts them all. It runs `release-app.sh` with `MAIN_BUILD=1`, in the same
+`release` environment with the signing, notary and Sparkle update
 secrets: signed, notarized and stapled, zipped as `Ganymede-macOS.zip`, with
 a signed `appcast.xml` whose enclosure points at a per-build copy
-(`Ganymede-macOS-<build>.zip`). The `publish` job attests both zips, uploads
+(`Ganymede-macOS-<build>.zip`). Its publish job attests both zips, uploads
 `Ganymede-macOS-<build>.zip`, `Ganymede-macOS.zip`, `SHA256SUMS-macOS` and
 `appcast.xml` (in that order, so the feed never points at a missing or
-mismatched zip) on the `main-build` prerelease, and prunes older per-build
+mismatched zip) to the `main-build` prerelease, and prunes older per-build
 zips beyond the latest five.
 `https://github.com/tlockney/ganymede/releases/download/main-build/Ganymede-macOS.zip`
 stays the permanent direct download link, while the per-build enclosure keeps
 clients that read an older feed across a push from hitting a signature
-mismatch. A newer push cancels an older build, not its
-upload. The `main-build` tag moves to the commit when the workflow token
-may move it (not across commits that change workflow files); the notes
-name the commit either way.
+mismatch. A newer push cancels an older build, not its upload.
+
+`main-build` is shared with the CLI's main build (`release.yml`, above), and
+each workflow touches only its own assets: this one uploads the four named
+above, `release.yml` the CLI archives, the XCFramework and `SHA256SUMS`,
+all with `--clobber`, so neither deletes or replaces the other's. The
+release notes are `release.yml`'s: they describe the Mac zip too, and this
+workflow never edits them. Either workflow may run first: both call
+`scripts/ensure-main-build.sh`, which creates the tag and the release if
+they are missing and finds them if the other created them a moment ago. The
+tag follows `main` through `release.yml`, which moves it to its commit when
+the workflow token may (not across commits that change workflow files); this
+workflow doesn't move it, because the Mac build's commit can be older than the
+one the CLI's build is at. The appcast's notes and the attestation name the
+Mac build's commit.
 
 The prerelease is never "latest", so `releases/latest/download/appcast.xml`
 never offers it. Every install defaults to **Release channel: Releases**
 (even a manually downloaded `main-build`); opting into **Bleeding edge**
-switches the updater to `releases/download/main-build/appcast.xml`. The main
-build sets `CFBundleVersion` to the latest release's `sparkle:version` plus
-`.<run number>` (for example `45.12`): Sparkle compares build numbers part
-by part, so it doesn't offer the current release (45) to the main build,
-updates across newer main builds (`45.13`), and offers the next release
-(`46`) when switching back to **Releases**. The version it shows is
-the release's version, with the build number appended in Settings. Release
-tooling reads `releases/latest` and `v*` tags only, so it ignores
-`main-build`.
+switches the updater to `releases/download/main-build/appcast.xml`.
+
+Sparkle compares build numbers part by part, so a main build is numbered
+`<base>.<run number>` (for example `47.474`), where `<base>` is the
+`sparkle:version` of the latest release's `appcast.xml`: this repository's or,
+only while this repository's latest release has none (the download 404s; any
+other failure fails the build), ganymede-ui's. Dropping that fallback after the
+first app release is #1197. The main build is above the release (`47`), so it
+isn't offered that release; above the main builds before it; and below the
+next release (`<base>` is then a run number of `release.yml`'s, in the
+hundreds, such as `474`), which is offered when switching back to
+**Releases**. Macs on **Bleeding edge** run ganymede-ui's main builds, the
+last of which is `46.502`; the base from ganymede-ui's latest release, `47`, is
+above `46`, so every `47.N` sorts above it, and ganymede-ui is frozen. The version the build
+shows is `apps/web/package.json`'s, with the build number appended in
+Settings. Release tooling reads `releases/latest` and `v*` tags only, so it
+ignores `main-build`.
 
 A main build made after a release branch is cut can hold commits that
 release lacks; the release's update still replaces it. A failed main
 build changes nothing; the next push or a manual run on `main` (`gh
-workflow run main-build.yml --repo tlockney/ganymede`) replaces it.
-Start a manual run rather than re-running an old one: a re-run builds
-the old commit, and `publish` skips it when a newer build is out. If the environment ever gets a required reviewer, each
-main build waits for approval too.
+workflow run apple-main-build.yml --repo tlockney/ganymede`) replaces it.
+Start a manual run rather than re-running an old one: a re-run of an older
+commit stops in the first job, and a re-run of only the failed jobs
+doesn't replace a build whose feed is newer (the publish job compares
+build numbers with the feed's). If the environment ever gets a required
+reviewer, each main build waits for approval too.
 
 ## The iPad and iPhone app (TestFlight)
 

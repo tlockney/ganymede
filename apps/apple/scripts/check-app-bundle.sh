@@ -2,7 +2,7 @@
 # Checks what the Mac or iOS app bundle must carry, whatever its configuration:
 # apps.yml runs it on the Debug macOS and iOS Simulator builds its tests ran,
 # release-app.sh on the archived Mac Release build before re-signing and
-# notarizing it (main-build.yml and release.yml, #549), and release-ios.sh on
+# notarizing it (apple-main-build.yml and release.yml, #549), and release-ios.sh on
 # the archived iOS Release build before export (#423). PlistBuddy's own errors
 # stay on stderr, so a failure says whether the file or the key is missing.
 #

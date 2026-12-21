@@ -1,6 +1,6 @@
 # Real OS input for the Windows keyboard-layout check (#1390): switches the
 # input layout of a window and sends scan-code key strokes with SendInput.
-# Only for .github/workflows/windows-keyboard-layouts.yml; see CONTRIBUTING.md.
+# Only for .github/workflows/web-windows-keyboard-layouts.yml; see CONTRIBUTING.md.
 #
 #   win-input.ps1 -Action focus  -Title "<window title part>"
 #   win-input.ps1 -Action layout -Title "<part>" -Klid 00000419

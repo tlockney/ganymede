@@ -1,10 +1,10 @@
-name: Windows keyboard layouts
+name: Web Windows keyboard layouts
 
 # #1390 (a spike, from #1302): the by-hand check of Ctrl+Alt+S, Ctrl+Alt+0 and
 # AltGr+0 under a Russian, a Greek and a German keyboard layout, in real Chrome
 # on Windows with real OS key strokes (SendInput scan codes). Synthetic browser
 # events skip the OS layout, so only this shows what Chrome reports. Weekly and
-# by hand; never on a pull request.
+# by hand; never on a pull request. Moved here from ganymede-ui (#1191).
 on:
   schedule:
     - cron: '41 8 * * 1'
@@ -18,9 +18,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  windows-keys:
+  web-windows-keys:
     runs-on: windows-latest
     timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,6 +32,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: apps/web/package-lock.json
       - run: npm ci
       - run: npm run build
       - name: Show the desktop, Chrome and the input layouts
@@ -70,7 +74,7 @@ jobs:
         with:
           name: windows-keyboard-layouts
           path: |
-            windows-keys-results
-            test-results-windows
+            apps/web/windows-keys-results
+            apps/web/test-results-windows
           if-no-files-found: ignore
           retention-days: 14

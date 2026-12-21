@@ -1,0 +1,247 @@
+name: Apple main build
+
+# The Mac app built from `main`, signed with the Developer ID, notarized
+# and stapled (apps/apple/scripts/release-app.sh), put on the rolling
+# `main-build` prerelease with its signed appcast.xml, so one link always
+# has the latest build (#539, #966):
+# https://github.com/tlockney/ganymede/releases/download/main-build/Ganymede-macOS.zip
+#
+# It runs on each push to main that changes what the app bundles
+# (scripts/apps-ci-changes.sh: `macos`, or `macos_cli` for the CLI and
+# engine crates, which the app bundles), and by hand on main. It is not a
+# release: no version tag, and the prerelease is never "latest", so the
+# release update feed (/releases/latest/download/appcast.xml) never offers
+# it. Installs with Settings › General › Updates set to Bleeding edge read
+# /releases/download/main-build/appcast.xml; other installs read the
+# release feed.
+#
+# The prerelease is shared with release.yml's main-build job, which
+# uploads the CLI archives, the XCFramework and SHA256SUMS to it (#1191).
+# Each workflow uploads only its own assets with --clobber and deletes
+# only its own stale ones, so neither replaces the other's. This workflow
+# uploads Ganymede-macOS.zip, Ganymede-macOS-<build>.zip, SHA256SUMS-macOS
+# and appcast.xml. The notes are the CLI job's: they describe the Mac zip
+# too, so this workflow only writes notes when it creates the release
+# first (scripts/ensure-main-build.sh) and never edits them after. The tag
+# follows main through the CLI job; this workflow creates it if missing
+# and doesn't move it.
+#
+# The build number is <base>.<run number>: above the latest release's number
+# (base) and above ganymede-ui's last main build, 46.502 (see the version
+# step).
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.changes.outputs.macos }}
+      macos_cli: ${{ steps.changes.outputs.macos_cli }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # A re-run of an older run would cancel the newest build in the
+      # build job's group (when it queues, before its steps), then publish
+      # would skip it as stale: stop it here. Only a re-run: a first
+      # attempt may start after main moved on with a push that builds
+      # nothing. "Re-run failed jobs" doesn't re-run this job; docs say
+      # to start a manual run instead.
+      - name: Stop a re-run of an older commit
+        if: github.run_attempt != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::error::main is at ${head::12}, not ${GITHUB_SHA::12}: start a manual run on main instead"
+            exit 1
+          fi
+      # A push diffs against what main was before it (BASE_SHA, which the
+      # script fetches; a new branch's null base counts as everything); a
+      # manual run counts as a change.
+      - id: changes
+        run: scripts/apps-ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+        env:
+          BASE_SHA: ${{ github.event.before }}
+
+  # A newer build cancels an older one. An upload in progress is never
+  # cancelled (the publish job's group); a queued one gives way to a
+  # newer one. Only pushes that build join this group, so a
+  # docs push doesn't cancel the app push before it.
+  apple-macos-main-build:
+    needs: changes
+    # `macos`: the XCFramework, the web app and the Swift sources. `macos_cli`:
+    # the app bundles the CLI built from ganymede-cli and ganymede-engine.
+    if: ${{ needs.changes.outputs.macos != 'false' || needs.changes.outputs.macos_cli != 'false' }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    environment: release
+    outputs:
+      build_number: ${{ steps.version.outputs.build_number }}
+    concurrency:
+      group: ${{ github.workflow }}-build
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # GanymedeFFI.xcframework and the CLI from this tree, npm ci,
+      # xcodegen and bootstrap.sh with source maps for Sentry; no caches,
+      # since this build is signed (.github/actions/apple-setup, #547).
+      # Source maps by debug ID, as release.yml: no release name to clash.
+      - uses: ./.github/actions/apple-setup
+        with:
+          sentry-sourcemaps: 'true'
+          sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      # The base is the latest release's build number: this repository's
+      # appcast.xml, or ganymede-ui's only while this repository's latest
+      # release has none (it 404s; #1197 drops the fallback after the first
+      # app release). Sparkle compares build numbers component by
+      # component: base.N is above the release (base), below the next
+      # release's run number, and above base.M for M < N.
+      #
+      # N is this workflow's run number. Macs on the Bleeding edge channel
+      # already run ganymede-ui's main builds, whose last is 46.502. The
+      # base from ganymede-ui's latest release is 47, which is above 46, so
+      # 47.N sorts above 46.502 for any N, and ganymede-ui is frozen, so
+      # nothing there rises above it. After the first release built here,
+      # base is that release's run number.
+      - id: version
+        name: Version and build number
+        run: |
+          version=$(jq -r .version apps/web/package.json)
+          fetch() { # repo: the appcast's HTTP status; its body in $RUNNER_TEMP/appcast.xml
+            curl -sSL --retry 3 -w '%{http_code}' -o "$RUNNER_TEMP/appcast.xml" \
+              "https://github.com/$1/releases/latest/download/appcast.xml"
+          }
+          repo=$GITHUB_REPOSITORY
+          status=$(fetch "$repo") || status=curl-failed
+          if [[ "$status" == 404 ]]; then
+            echo "::notice::$repo's latest release has no appcast.xml; using tlockney/ganymede-ui's"
+            repo=tlockney/ganymede-ui
+            status=$(fetch "$repo") || status=curl-failed
+          fi
+          [[ "$status" == 200 ]] || { echo "::error::$repo's latest appcast.xml: HTTP $status"; exit 1; }
+          base=$(sed -n 's:.*<sparkle\:version>\([0-9][0-9]*\)</sparkle\:version>.*:\1:p' "$RUNNER_TEMP/appcast.xml" | head -n 1)
+          [[ -n "$base" ]] || { echo "::error::no sparkle:version in $repo's latest appcast.xml"; exit 1; }
+          echo "base build number $base from $repo's latest release"
+          build_number="$base.$GITHUB_RUN_NUMBER"
+          {
+            echo "VERSION=$version"
+            echo "BUILD_NUMBER=$build_number"
+          } >> "$GITHUB_ENV"
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          echo "Ganymede $version ($build_number) from ${GITHUB_SHA::12}"
+      - name: Sign, notarize, and staple
+        run: apps/apple/scripts/release-app.sh
+        env:
+          MAIN_BUILD: '1'
+          MAIN_COMMIT: ${{ github.sha }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Ganymede-macOS-main
+          path: |
+            apps/apple/build/Ganymede-macOS.zip
+            apps/apple/build/SHA256SUMS-macOS
+            apps/apple/build/appcast.xml
+          if-no-files-found: error
+
+  # Replaces this workflow's assets of the `main-build` prerelease, so the
+  # download URL never changes. `--clobber` deletes the asset before
+  # uploading its replacement, so a download during an upload can 404: try
+  # again.
+  apple-macos-main-publish:
+    needs: apple-macos-main-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ${{ github.workflow }}-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: main-build
+      BUILD_NUMBER: ${{ needs.apple-macos-main-build.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ensure-main-build.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Ganymede-macOS-main
+          path: dist
+      - name: Check the checksum and prepare per-build enclosure zip
+        working-directory: dist
+        run: |
+          sha256sum -c SHA256SUMS-macOS
+          [[ -n "$BUILD_NUMBER" ]] || { echo "::error::BUILD_NUMBER output is empty"; exit 1; }
+          cp Ganymede-macOS.zip "Ganymede-macOS-$BUILD_NUMBER.zip"
+      # A re-run of an older run must not replace a newer build. The tag
+      # can't say which is newer (the CLI job moves it on every push to
+      # main, whether or not the app changed), so compare with the build
+      # number in the published feed: its numbers rise with the run number.
+      - name: Skip if a newer build is published
+        id: newer
+        run: |
+          published=$(gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern appcast.xml --output - 2> /dev/null |
+            sed -n 's:.*<sparkle\:version>\([0-9][0-9.]*\)</sparkle\:version>.*:\1:p' | head -n 1 || true)
+          if [[ -n "$published" && "$published" != "$BUILD_NUMBER" &&
+            "$(printf '%s\n%s\n' "$published" "$BUILD_NUMBER" | sort -V | tail -n 1)" == "$published" ]]; then
+            echo "::notice::$TAG has build $published, newer than $BUILD_NUMBER: not replacing it"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.newer.outputs.skip != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.zip
+      - name: Update the main-build prerelease
+        if: steps.newer.outputs.skip != 'true'
+        run: |
+          # Only if release.yml's main-build job hasn't made the release
+          # yet; it owns the notes and the tag from then on.
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          The latest build of \`main\`, not a release. \`Ganymede-macOS.zip\` is the Mac app, built from \`main\`, signed with the Developer ID and notarized. By default it waits for the next release; switch **Release channel** to **Bleeding edge** in Settings › General › Updates to track newer main builds automatically.
+          EOF
+          scripts/ensure-main-build.sh "$RUNNER_TEMP/notes.md"
+          per_build="Ganymede-macOS-$BUILD_NUMBER.zip"
+          # Upload the per-build enclosure zip and the rolling zip + checksum
+          # before the update feed: clients that read an earlier feed still
+          # download its matching per-build zip, and new checks see the new
+          # feed only once its zip is live. No notes: release.yml's job owns them.
+          gh release upload "$TAG" "dist/$per_build" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" dist/Ganymede-macOS.zip --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" dist/SHA256SUMS-macOS --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" dist/appcast.xml --repo "$GITHUB_REPOSITORY" --clobber
+          # Keep the current per-build zip plus up to 4 earlier ones so an open
+          # update dialog across pushes still downloads a zip matching its feed
+          # signature, while preventing unbounded asset growth. Only this
+          # workflow's per-build zips match the pattern.
+          stale=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
+            jq -r --arg cur "$per_build" \
+              '[.assets[] | select(.name != $cur and (.name | test("^Ganymede-macOS-[0-9]+\\.[0-9]+\\.zip$")))] | sort_by(.created_at) | reverse | .[4:] | .[].id')
+          for id in $stale; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id" || true
+          done

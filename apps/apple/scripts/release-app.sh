@@ -19,7 +19,7 @@
 #                               base64 seed from Sparkle's generate_keys -x
 #   GITHUB_REPOSITORY           where releases are published (default
 #                               tlockney/ganymede), for the update feeds
-#   MAIN_BUILD                  1 for a build of main (main-build.yml, #539,
+#   MAIN_BUILD                  1 for a build of main (apple-main-build.yml, #539,
 #                               #966): the zip is Ganymede-macOS.zip and the
 #                               signed appcast.xml targets the rolling
 #                               main-build prerelease instead of v$VERSION
@@ -37,7 +37,9 @@ missing=()
 main_build=false
 [[ "${MAIN_BUILD:-}" == 1 ]] && main_build=true
 required=(VERSION APPLE_TEAM_ID APPSTORE_API_KEY_P8 APPSTORE_API_KEY_ID APPSTORE_API_ISSUER_ID SPARKLE_ED_PRIVATE_KEY)
-# Below the latest release's, Sparkle would offer that release over it.
+# A main build's number must sit above the latest release's (and the older
+# main builds'), or Sparkle would offer that release over it; the workflow
+# computes it (apple-main-build.yml).
 $main_build && required+=(BUILD_NUMBER)
 for name in "${required[@]}"; do
   [[ -n "${!name:-}" ]] || missing+=("$name")
@@ -219,7 +221,7 @@ if $main_build; then
   fi
   item_link="https://github.com/$repo/releases/tag/main-build"
   # Point the appcast enclosure at a per-build filename (uploaded alongside
-  # Ganymede-macOS.zip by main-build.yml) so a client that read an older feed
+  # Ganymede-macOS.zip by apple-main-build.yml) so a client that read an older feed
   # across a push still downloads a zip matching its EdDSA signature.
   enclosure_url="https://github.com/$repo/releases/download/main-build/Ganymede-macOS-$build_number.zip"
 else
