@@ -422,10 +422,6 @@ that scroll past their box offer **Expand table** to inspect, sort, and page
 through the table full-window. Charts (Vega and Vega-Lite outputs) offer
 **Expand chart** to view them at the window's size.
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 A line under the outputs says `saved output`
 until this page runs the cell, and otherwise says what they are and how long
 the run took, as in "Text · Image · 1.2 s".
