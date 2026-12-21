@@ -1,7 +1,7 @@
 #!/bin/sh
 # Whether a pull request needs the build and test jobs in ci.yml (#418).
-# Prints `code=true|false`, `ffi=true|false`, `deps=true|false` and
-# `macos=true|false`, for $GITHUB_OUTPUT.
+# Prints `code=true|false`, `ffi=true|false`, `deps=true|false`,
+# `macos=true|false` and `workflows=true|false`, for $GITHUB_OUTPUT.
 #
 # On a pull request, actions/checkout checks out the merge commit, so
 # HEAD^1 is the base and `git diff HEAD^1 HEAD` is what the PR changes.
@@ -35,6 +35,11 @@
 # same check names, and a push to main, the weekly run and manual runs
 # test macOS. To test a branch on macOS before it merges, run the
 # workflow on it by hand. The macOS ffi cell keeps its own `ffi` filter.
+#
+# workflows is whether the change touches a workflow or composite action
+# (.github/workflows/*, .github/actions/*), which ci.yml's actionlint job
+# lints (#1199). Every workflow counts, the scheduled and manual ones
+# included, since none of them runs on a pull request.
 set -eu
 
 everything() {
@@ -42,6 +47,7 @@ everything() {
   echo ffi=true
   echo deps=true
   echo macos=true
+  echo workflows=true
   exit 0
 }
 
@@ -62,10 +68,14 @@ code=false
 ffi=false
 deps=false
 macos=false
+workflows=false
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   case $f in
     Cargo.lock | Cargo.toml | */Cargo.toml | deny.toml) deps=true ;;
+  esac
+  case $f in
+    .github/workflows/* | .github/actions/*) workflows=true ;;
   esac
   case $f in
     site/install.sh) code=true ;;
@@ -115,3 +125,4 @@ echo "code=$code"
 echo "ffi=$ffi"
 echo "deps=$deps"
 echo "macos=$macos"
+echo "workflows=$workflows"

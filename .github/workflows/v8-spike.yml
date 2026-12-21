@@ -104,6 +104,7 @@ jobs:
           cat results/ios-size.json
       - name: Report
         run: |
+          # shellcheck disable=SC2016 # JavaScript for node -e, single-quoted on purpose
           node -e '
             const s = require("./results/ios-size.json");
             const mb = (b) => (b / 2 ** 20).toFixed(1) + " MB";
