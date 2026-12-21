@@ -131,10 +131,6 @@ builds the same files locally.
 
 ## In JupyterLab
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release.
-
 `packages/jupyterlab-device` in this repository is a JupyterLab 4.6
 extension that answers `connectDevice(jupyter.comm)` with
 `answerDevice` and `browserForward`, drawing the prompts and `ui.*`

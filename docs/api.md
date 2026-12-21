@@ -722,7 +722,7 @@ What `ganymede serve` answers, beyond the examples above:
 - Ganymede's own: `/api/mounts` ([List mounts](#list-mounts)),
   `/api/kernels/{id}/log`, `/api/kernels/{id}/executions`
   and `/api/executions` ([List recent executions](#list-recent-executions)),
-  `/api/notebooks/run`
+  `/api/notebooks/run`, with `DELETE /api/notebooks/run/{id}` to stop a run
   ([Run a notebook](#run-a-notebook),
   [Parameters and named results](reference.md#parameters-and-named-results)),
   `/api/update` ([Check for a newer release](#check-for-a-newer-release)),
