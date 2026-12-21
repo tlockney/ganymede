@@ -38,8 +38,8 @@
 #
 # workflows is whether the change touches a workflow or composite action
 # (.github/workflows/*, .github/actions/*), which ci.yml's actionlint job
-# lints (#1199). Every workflow counts, the scheduled and manual ones
-# included, since none of them runs on a pull request.
+# lints (#1199). Every workflow counts, including the scheduled and
+# manual ones, which never run on a pull request themselves.
 set -eu
 
 everything() {
