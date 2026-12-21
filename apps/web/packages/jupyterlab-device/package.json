@@ -32,7 +32,7 @@
   "devDependencies": {
     "@jupyter/builder": "1.4.0",
     "@jupyterlab/core-meta": "4.7.0",
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@tlockney/ganymede-device": "file:../device",
     "@types/node": "26.6.12",
     "typescript": "6.0.3"
