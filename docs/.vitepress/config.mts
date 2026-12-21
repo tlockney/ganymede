@@ -176,15 +176,19 @@ export default defineConfig({
       // Serialized into the client bundle, so it can't use this module's
       // constants.
       // The cell API pages are generated from doc comments
-      // (docs/scripts/fetch-cell-api.mjs), so they link to those.
+      // (docs/scripts/fetch-cell-api.mjs), so they link to those. The
+      // exception is charts.md, which is hand-written in cdp-kernel's
+      // docs/charts.md and edited there.
       pattern: ({ filePath }) =>
         filePath.startsWith("ganymede-ui/")
           ? `https://github.com/tlockney/ganymede-ui/edit/main/docs/${filePath.slice("ganymede-ui/".length)}`
-          : filePath === "cell-api/device.md"
-            ? "https://github.com/tlockney/ganymede-ui/blob/main/packages/device/src/device.ts"
-            : filePath.startsWith("cell-api/")
-              ? "https://github.com/tlockney/cdp-kernel/tree/main/runtime"
-              : `https://github.com/tlockney/ganymede/edit/main/docs/${filePath}`,
+          : filePath === "cell-api/charts.md"
+            ? "https://github.com/tlockney/cdp-kernel/edit/main/docs/charts.md"
+            : filePath === "cell-api/device.md"
+              ? "https://github.com/tlockney/ganymede-ui/blob/main/packages/device/src/device.ts"
+              : filePath.startsWith("cell-api/")
+                ? "https://github.com/tlockney/cdp-kernel/tree/main/runtime"
+                : `https://github.com/tlockney/ganymede/edit/main/docs/${filePath}`,
       text: "Edit this page on GitHub",
     },
     socialLinks: [{ icon: "github", link: repo }],

@@ -13,7 +13,9 @@
 // A page shows each cell and what it showed when the notebook last ran.
 // Markdown, text, JSON, errors, SVG and bitmaps render as they
 // are. HTML renders in place, or, when it has a script, in a sandboxed
-// iframe. A widget needs a kernel, so the page says so instead (only
+// iframe. A Plotly figure is drawn in the browser from its saved JSON
+// (theme/plotly.ts), with its text summary until then. A widget needs a
+// kernel, so the page says so instead (only
 // cdp-kernel's reference pages, via fetch-cell-api.mjs, run theirs).
 //
 //   npm run fetch-examples
@@ -55,6 +57,8 @@ const raw = (md) => `<div v-pre>\n\n${md.trim()}\n\n</div>`;
 // Newlines too: a blank line would end the HTML block mid-attribute.
 const attr = (s) =>
   s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "&#10;");
+
+const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 const viewMime = "application/vnd.jupyter.widget-view+json";
 
@@ -105,6 +109,17 @@ export function output(o, slug, files, widgets = {}) {
       return `<div class="nb-widget" v-pre data-model="${attr(JSON.stringify(model))}"></div>\n\n<p class="nb-note">${sent}Running from the saved notebook, with no kernel behind this page.</p>`;
     }
     return '::: info Widget\nAn interactive widget, which needs a running kernel. Open the notebook in the app to use it.\n:::';
+  }
+  // Before the images and HTML a Plotly bundle also carries: its HTML is a
+  // script that loads plotly.js from a CDN, which the page doesn't run.
+  const figure = data["application/vnd.plotly.v1+json"];
+  if (figure !== undefined) {
+    // Drawn in the browser (theme/plotly.ts); the summary shows until then,
+    // and stays if plotly.js can't load. v-pre keeps Vue from reading `{{`
+    // in a title; attr leaves no blank line or quote to end the element.
+    const summary = text(data["text/plain"]);
+    const pre = summary.trim() ? `\n\n<pre class="nb-plotly-summary" v-pre>${escapeHtml(plain(summary).replace(/\n$/, ""))}</pre>` : "";
+    return `<div class="nb-plotly" v-pre data-figure="${attr(JSON.stringify(figure))}"></div>${pre}`;
   }
   for (const [mime, ext] of [["image/svg+xml", "svg"], ["image/png", "png"], ["image/jpeg", "jpg"]]) {
     if (!data[mime]) continue;

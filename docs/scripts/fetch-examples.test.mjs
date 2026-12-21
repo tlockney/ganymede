@@ -67,3 +67,46 @@ test("a journal's intro carries its prompts", async () => {
   assert.ok(markdown.indexOf("What the person asked") > markdown.indexOf("# T"));
   assert.ok(markdown.indexOf("What the person asked") < markdown.indexOf("rest"));
 });
+
+// Plotly bundles (#1186): the figure is drawn in the browser (theme/plotly.ts).
+const plotlyBundle = (title) => ({
+  output_type: "display_data",
+  data: {
+    "application/vnd.plotly.v1+json": { data: [{ type: "scatter", x: [1], y: [2] }], layout: { title: { text: title } } },
+    "text/html": '<div id="p"></div><script src="https://cdn.plot.ly/plotly-4.3.1.min.js"></script><script>Plotly.newPlot("p", [])</script>',
+    "image/png": "AAAA",
+    "text/plain": "Plotly figure: scatter\n\nwith a blank line and <b>markup</b> & {{ x }}",
+  },
+});
+const unescape = (s) => s.replace(/&#10;/g, "\n").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+
+test("a Plotly output is a figure element and its summary, not an iframe, script or image", async () => {
+  const { output } = await import("./fetch-examples.mjs");
+  const title = 'a "quoted" <b>&amp;</b> {{ title }}\nline';
+  const files = new Map();
+  const md = output(plotlyBundle(title), "p", files);
+  assert.match(md, /^<div class="nb-plotly" v-pre data-figure="[^"\n]*"><\/div>\n\n<pre class="nb-plotly-summary" v-pre>/);
+  const figure = JSON.parse(unescape(md.match(/data-figure="([^"]*)"/)[1]));
+  assert.equal(figure.layout.title.text, title);
+  assert.ok(!/<iframe|<script|<img/i.test(md), md);
+  assert.equal(files.size, 0);
+  // The summary is escaped text, blank line included, inside a <pre> (which ends only at </pre>).
+  assert.ok(md.includes("Plotly figure: scatter\n\nwith a blank line and &lt;b&gt;markup&lt;/b&gt; &amp; {{ x }}</pre>"), md);
+});
+
+test("a Plotly output without a text summary has just the figure", async () => {
+  const { output } = await import("./fetch-examples.mjs");
+  const o = plotlyBundle("t");
+  delete o.data["text/plain"];
+  const html = output(o, "p", new Map());
+  assert.match(html, /<div class="nb-plotly"/);
+  assert.doesNotMatch(html, /nb-plotly-summary/);
+});
+
+test("a page's Plotly cell keeps prose after it apart from the figure", async () => {
+  const { withOutputs } = await import("./fetch-cell-api.mjs");
+  const nb = { metadata: {}, cells: [{ cell_type: "code", source: "x", outputs: [plotlyBundle("t")] }] };
+  const md = withOutputs("```ts cell\nx\n```\nAfter.\n", nb, "p", new Map());
+  assert.match(md, /<\/pre>\n\nAfter\./);
+  assert.match(md, /```\n\n<div class="nb-plotly"/);
+});

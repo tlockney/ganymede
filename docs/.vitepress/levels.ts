@@ -166,6 +166,7 @@ export function groups(has: (name: string) => boolean = () => true, examples: Pa
       level: "reference",
       items: [
         { text: "jupyter", link: "/cell-api/jupyter" },
+        { text: "Charts", link: "/cell-api/charts" },
         { text: "Widgets and comms", link: "/cell-api/widgets" },
         { text: "device (macOS and iOS)", link: "/cell-api/device" },
       ],

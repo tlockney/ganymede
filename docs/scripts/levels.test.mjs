@@ -59,3 +59,8 @@ test("example pages are guides", () => {
   assert.equal(levelOf("examples/01-start-here.md"), "guide");
   assert.equal(levelOf("examples.md"), "guide");
 });
+
+test("the chart gallery sits after jupyter in Cell APIs", () => {
+  const all = links(() => true);
+  assert.equal(all.indexOf("/cell-api/charts"), all.indexOf("/cell-api/jupyter") + 1);
+});

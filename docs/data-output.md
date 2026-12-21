@@ -171,6 +171,9 @@ export keeps using the text.
 
 ## Chart helper
 
+The [chart gallery](cell-api/charts.md) shows a wide range of charts this
+helper draws, each with its code.
+
 ### What it takes
 
 `jupyter.chart` takes either:
