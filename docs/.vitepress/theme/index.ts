@@ -10,7 +10,7 @@ export default {
   Layout: () => h(DefaultTheme.Layout, null, { "doc-before": () => h(Level) }),
   setup() {
     const route = useRoute();
-    onMounted(attachPage);
-    watch(() => route.path, () => nextTick(attachPage));
+    onMounted(() => attachPage());
+    watch(() => route.path, () => nextTick(() => attachPage()));
   },
 };
