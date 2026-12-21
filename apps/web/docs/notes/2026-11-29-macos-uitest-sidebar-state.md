@@ -1,0 +1,7 @@
+## 2026-11-29, Reset AppKit split-view state across macOS UI tests (#919)
+
+Fixed macOS XCUITest cross-launch sidebar persistence and macOS 26 toolbar toggle detection (`apple/Sources/Ganymede/UITestHarness.swift`, `apple/Sources/Ganymede/ContentView.swift`, `apple/Tests/GanymedeUITests/UITestCase.swift`):
+
+- **Clear persisted AppKit split-view/window state on fresh `-UITesting` launches:** `UITestHarness.prepare` now strips `NSSplitView `, `NSWindow Frame `, `NSToolbar `, `NSWindow `, `com.apple.SwiftUI`, `SidebarNavigationSplitView`, and `NSQuitAlwaysKeepsWindows` entries from the app's persistent domain (plus removes `<bundleID>.savedState`) whenever `--uitest-keep-state` is omitted, and sets `NSQuitAlwaysKeepsWindows = false` in `UserDefaults.standard`.
+- **Reset `@SceneStorage` layout flags under `UITestHarness.shouldSkipTabRestore`:** `ContentView.handleWindowAppear()` restores `sidebarShown = true`, `inspectorShown = false`, and `panelShown = false` on fresh test windows so a hidden sidebar or filled pane from an earlier test never leaks into subsequent tests.
+- **Detect sidebar visibility via `navigator-sidebar`:** `GanymedeUITestCase.setSidebarVisible(_:)` checks `navigator-sidebar` (`exists && frame.width > 50`) before toggling instead of matching `"Hide Sidebar"` vs `"Show Sidebar"` button labels (on macOS 26, `NavigationSplitView`'s toolbar button keeps label `"Hide Sidebar"` even while collapsed).

@@ -1,0 +1,355 @@
+#if os(iOS)
+import XCTest
+
+/// iPad & iPhone navigation, orientation, swipe-back preservation, and outline
+/// scrolling UI tests (#208, #209, #288, #357, #913–#915).
+@MainActor
+final class IOSNavigationUITests: GanymedeUITestCase {
+    func testIPadOrientationSidebarAutoHideAndOutlineNavigation() throws {
+        try XCTSkipUnless(isPad, "iPad-only split view & portrait auto-hide test")
+
+        try writeNotebook(
+            relativePath: "guide.ipynb",
+            cells: [
+                markdownCell("# Section One\n\nIntro prose."),
+                codeCell("console.log('ipad-nav-ok');"),
+                markdownCell("## Section Two\n\nDetails."),
+                markdownCell("## Section Three\n\nWrap up."),
+            ]
+        )
+        try writeNotebook(
+            relativePath: "moons.ipynb",
+            cells: [
+                markdownCell("# Moons Overview\n\nOrbital notes."),
+                markdownCell("## Europa Notes\n\nIce shell."),
+            ]
+        )
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "guide.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Intro prose", timeout: 25)
+
+        // Landscape shows sidebar, unified Find tab, and touch tab strip — without the bottom outline card.
+        waitFor(element("sidebar-tab-files"), timeout: 10)
+        waitFor(element("ipad-tab-strip"), timeout: 10)
+        XCTAssertFalse(element("ipad-sidebar-outline-card").exists)
+        XCTAssertFalse(element("sidebar-tab-outline").exists)
+        XCTAssertFalse(element("sidebar-tab-search").exists)
+
+        // Find tab shows the outline while the field is empty, and searches notebook + files when typed (#879).
+        element("sidebar-tab-find").tap()
+        let findField = element("find-field")
+        waitFor(findField, timeout: 5)
+        let sectionTwo = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Section Two'")).firstMatch
+        waitFor(sectionTwo, timeout: 10)
+        sectionTwo.tap()
+
+        findField.tap()
+        findField.typeText("ipad-nav-ok")
+        let matchButton = app.buttons.containing(NSPredicate(format: "label CONTAINS 'ipad-nav-ok'")).firstMatch
+        waitFor(matchButton, timeout: 10)
+        let clearButton = element("find-clear-button")
+        waitFor(clearButton, timeout: 5)
+        clearButton.tap()
+        waitFor(sectionTwo, timeout: 10)
+
+        // Searching for another file lists folder matches and opens them from Find (#1073).
+        findField.tap()
+        findField.typeText("moons")
+        let moonsMatch = app.buttons.containing(NSPredicate(format: "label CONTAINS 'moons'")).firstMatch
+        waitFor(moonsMatch, timeout: 10)
+        moonsMatch.tap()
+        waitForTextInWebView("Orbital notes", timeout: 20)
+        waitFor(clearButton, timeout: 5)
+        clearButton.tap()
+        let europaHeading = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Europa Notes'")).firstMatch
+        waitFor(europaHeading, timeout: 10)
+
+        element("sidebar-tab-running").tap()
+        element("sidebar-tab-files").tap()
+
+        // Portrait rotation auto-hides the sidebar column and restoring landscape brings it back (#208).
+        XCUIDevice.shared.orientation = .portrait
+        waitUntil(timeout: 10) { !isHittableNow(element("sidebar-tab-files")) }
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        waitFor(element("sidebar-tab-files"), timeout: 10)
+    }
+
+    func testIPadMultiTabSwitchingPreservesStateAndClosesTab() throws {
+        try XCTSkipUnless(isPad, "iPad-only multi-WebView tab strip test")
+
+        try writeNotebook(
+            relativePath: "alpha.ipynb",
+            // The code cell comes first: Run runs the active cell, which is
+            // the first one when the notebook opens. With the heading first,
+            // Run rendered the Markdown cell and moved on, and no kernel
+            // started (#1190).
+            cells: [
+                codeCell("console.log('ALPHA_LIVE_' + (40 + 2));"),
+                markdownCell("# Alpha Notebook"),
+            ]
+        )
+        try writeNotebook(
+            relativePath: "beta.ipynb",
+            cells: [
+                markdownCell("# Beta Notebook"),
+                codeCell("console.log('BETA_LIVE_OK');"),
+            ]
+        )
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "alpha.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Alpha Notebook", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 10)
+
+        // Run cell in alpha so we can verify its output stays live across tab switches.
+        element("run-button").tap()
+        waitForTextInWebView("ALPHA_LIVE_42", timeout: 30)
+
+        // Open beta.ipynb from the sidebar: opens as a second tab alongside alpha.
+        let betaRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'beta' OR title CONTAINS 'beta'"))
+            .firstMatch
+        waitFor(betaRow, timeout: 15)
+        betaRow.tap()
+
+        waitForTextInWebView("Beta Notebook", timeout: 25)
+        let tabStrip = element("ipad-tab-strip")
+        let alphaTab = tabStrip.buttons.matching(NSPredicate(format: "label CONTAINS 'Alpha' OR label CONTAINS 'alpha'")).firstMatch
+        waitFor(alphaTab, timeout: 10)
+
+        // Switch back to alpha tab: live output is preserved immediately.
+        alphaTab.tap()
+        waitForTextInWebView("ALPHA_LIVE_42", timeout: 10)
+
+        // Close alpha via its active-tab × button: switches cleanly to beta.
+        let closeButton = element("ipad-tab-close")
+        waitFor(closeButton, timeout: 10)
+        closeButton.tap()
+
+        waitForTextInWebView("Beta Notebook", timeout: 15)
+    }
+
+    /// Tabs that aren't selected keep their web views alive but out of the
+    /// accessibility tree, so VoiceOver can't reach a page that isn't on
+    /// screen (#1227). The tree holds the selected tab's page only, the
+    /// reference tab's included, and the alive tab keeps its state.
+    func testIPadHiddenTabsWebViewsStayOutOfTheAccessibilityTree() throws {
+        try XCTSkipUnless(isPad, "iPad-only multi-WebView tab test")
+
+        try writeNotebook(
+            relativePath: "hide-alpha.ipynb",
+            cells: [codeCell("console.log('HIDE_ALPHA_LIVE_' + (40 + 2));"), markdownCell("# Hide Alpha")]
+        )
+        try writeNotebook(
+            relativePath: "hide-beta.ipynb",
+            cells: [markdownCell("# Hide Beta")]
+        )
+        try writeNotebook(
+            relativePath: "hide-gamma.ipynb",
+            cells: [markdownCell("# Hide Gamma")]
+        )
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "hide-alpha.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForPageText("Hide Alpha", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 10)
+        element("run-button").tap()
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 30)
+
+        for name in ["hide-beta", "hide-gamma"] {
+            let row = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@ OR title CONTAINS %@", name, name))
+                .firstMatch
+            waitFor(row, timeout: 15)
+            row.tap()
+            waitForPageText("Hide \(name.dropFirst(5).capitalized)", timeout: 25)
+        }
+
+        let tabs = elements("ipad-tab")
+        XCTAssertTrue(waitUntil(timeout: 10) { tabs.count >= 3 }, "three notebook tabs are open")
+
+        // Three live pages, one in the tree: the selected tab's.
+        let notebooks = ["hide-alpha", "hide-beta", "hide-gamma"]
+        assertReachablePages(["hide-gamma"], of: notebooks, "three tabs open, Gamma selected")
+
+        // Selecting another tab swaps which one it is.
+        let alphaTab = element("ipad-tab-strip").buttons.matching(NSPredicate(format: "label CONTAINS[c] 'alpha'")).firstMatch
+        waitFor(alphaTab, timeout: 10)
+        alphaTab.tap()
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 15)
+        assertReachablePages(["hide-alpha"], of: notebooks, "Alpha selected")
+
+        // The reference tab hides every notebook's page, and its own web view
+        // hides while a notebook shows.
+        waitFor(element("sidebar-tab-reference"), timeout: 15).tap()
+        let entry = app.buttons
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
+            .firstMatch
+        waitFor(entry, timeout: 20).tap()
+        waitFor(element("api-reference-view"), timeout: 25)
+        assertReachablePages([], of: notebooks, "reference selected")
+        // The heading of the entry it opened at, `jupyter.display(obj, options?)`.
+        let referenceText = app.webViews.staticTexts
+            .containing(NSPredicate(format: "label CONTAINS 'display(obj'")).firstMatch
+        XCTAssertTrue(waitUntil(timeout: 15) { referenceText.exists }, "the reference page is in the tree")
+        alphaTab.tap()
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 15)
+        assertReachablePages(["hide-alpha"], of: notebooks, "back on Alpha")
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { !referenceText.exists },
+            "the hidden reference page is out of the tree")
+    }
+
+    /// A text file tab the iPad isn't showing keeps its text view, but out
+    /// of the accessibility tree, as a hidden notebook's page is (#1227).
+    func testIPadHiddenEditorTabStaysOutOfTheAccessibilityTree() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab accessibility test")
+
+        try writeNotebook(
+            relativePath: "hide-host.ipynb",
+            cells: [markdownCell("# Hide Host")]
+        )
+        _ = try writeTextFile(relativePath: "hide-draft.txt", contents: "HIDDEN_DRAFT_TEXT\nline 2")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "hide-host.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForPageText("Hide Host", timeout: 25)
+        waitFor(element("ipad-tab-strip"), timeout: 10)
+
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'hide-draft' OR title CONTAINS 'hide-draft'"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        row.tap()
+
+        let editor = app.textViews.matching(identifier: "editor-text-view")
+        func showsDraft() -> Bool {
+            editor.firstMatch.exists && (editor.firstMatch.value as? String ?? "").contains("HIDDEN_DRAFT_TEXT")
+        }
+        if !waitUntil(timeout: 30, condition: { showsDraft() }) {
+            dumpWebViewDiagnostics("text file selected")
+            XCTFail("the selected text file tab's text isn't in the tree")
+        }
+
+        // Back on the notebook: the file tab is still open, its text view out
+        // of the tree.
+        let tabStrip = element("ipad-tab-strip")
+        let hostTab = tabStrip.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'host'")).firstMatch
+        waitFor(hostTab, timeout: 10).tap()
+        waitForPageText("Hide Host", timeout: 15)
+        let fileTab = tabStrip.buttons.matching(NSPredicate(format: "label CONTAINS 'hide-draft'")).firstMatch
+        XCTAssertTrue(fileTab.exists, "the text file tab stays open")
+        if !waitUntil(timeout: 15, condition: { editor.count == 0 }) {
+            dumpWebViewDiagnostics("notebook selected, file tab hidden")
+            XCTFail("the hidden text file tab's text view is in the tree (\(editor.count) text views)")
+        }
+
+        // Selecting the file tab again puts its text back.
+        fileTab.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { showsDraft() },
+            "the reselected text file tab's text is back in the tree")
+    }
+
+    /// Waits for `text` anywhere in the tree, as `waitForTextInWebView` does,
+    /// and prints the tree when it times out.
+    private func waitForPageText(_ text: String, timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
+        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+        let found = waitUntil(timeout: timeout) {
+            self.app.staticTexts.containing(predicate).firstMatch.exists
+                || self.app.textViews.matching(predicate).firstMatch.exists
+        }
+        if !found {
+            dumpWebViewDiagnostics("waiting for \(text)")
+            XCTFail("Timed out waiting for text '\(text)' in web view", file: file, line: line)
+        }
+    }
+
+    /// Asserts that, of `notebooks`, only `expected` have their page in the
+    /// accessibility tree: a page's document is an element labeled with its
+    /// notebook's name. Counting `app.webViews` doesn't work: one page is
+    /// several nested web view elements, and the in-app kernel's web view
+    /// sits inside the page it is lent to (#1227).
+    private func assertReachablePages(
+        _ expected: [String], of notebooks: [String], _ step: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        func reachable() -> [String] {
+            notebooks.filter {
+                app.webViews.otherElements.matching(NSPredicate(format: "label == %@", $0)).firstMatch.exists
+            }
+        }
+        if !waitUntil(timeout: 15, condition: { reachable() == expected }) {
+            dumpWebViewDiagnostics(step)
+            XCTFail("\(step): pages in the tree \(reachable()), expected \(expected)", file: file, line: line)
+        }
+    }
+
+    /// Prints the accessibility tree to the log and attaches it, for a
+    /// failure in a run on CI (#1227).
+    private func dumpWebViewDiagnostics(_ step: String) {
+        let tree = app.debugDescription
+        print("=== #1227 \(step): tree\n\(tree)\n=== #1227 end")
+        let attachment = XCTAttachment(string: tree)
+        attachment.name = "\(step) tree"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {
+        try XCTSkipIf(isPad, "iPhone-only NavigationStack & Outline sheet test")
+
+        var cells: [[String: Any]] = [
+            codeCell("console.log('KEEP_KERNEL_' + (19 + 23));"),
+        ]
+        for i in 1...12 {
+            cells.append(markdownCell("# Heading \(i)\n\nParagraph \(i)."))
+        }
+        try writeNotebook(relativePath: "counter.ipynb", cells: cells)
+
+        XCUIDevice.shared.orientation = .portrait
+        launchApp()
+
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'counter' OR title CONTAINS 'counter'"))
+            .firstMatch
+        waitFor(row, timeout: 25)
+        row.tap()
+
+        waitForNotebookOpen(timeout: 35)
+        waitFor(element("phone-header-strip"), timeout: 10)
+        waitFor(element("phone-bottom-bar"), timeout: 10)
+
+        element("run-button").tap()
+        waitForTextInWebView("KEEP_KERNEL_42", timeout: 30)
+
+        // Edge-swipe back to the folder list, then tap counter.ipynb again: outputs stay (#357).
+        let leftEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+        let midScreen = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        leftEdge.press(forDuration: 0.05, thenDragTo: midScreen)
+
+        waitFor(row, timeout: 15)
+        row.tap()
+        waitFor(element("phone-bottom-bar"), timeout: 10)
+        waitForTextInWebView("KEEP_KERNEL_42", timeout: 15)
+
+        // Open Outline sheet, scroll to bottom heading, tap to jump (#288, #915).
+        element("phone-outline-button").tap()
+        let sheet = element("outline-sheet")
+        waitFor(sheet, timeout: 10)
+        let targetHeading = sheet.buttons.containing(NSPredicate(format: "label CONTAINS 'Heading 12'")).firstMatch
+        if !targetHeading.isHittable {
+            sheet.swipeUp()
+        }
+        waitFor(targetHeading, timeout: 10)
+        targetHeading.tap()
+        waitForDisappear(sheet, timeout: 10)
+    }
+}
+#endif

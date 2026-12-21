@@ -1,0 +1,30 @@
+.claude
+dist
+dist-quicklook
+dist-runner
+dev-dist
+packages/*/dist
+# The JupyterLab extension's build output (#1221).
+packages/jupyterlab-device/lib
+packages/jupyterlab-device/labextension
+coverage
+playwright-report
+test-results
+screenshots
+package-lock.json
+CHANGELOG.md
+docs/notes/archive.md
+*.ipynb
+apple/build
+.ganymede
+# Notebook sources (#414): their cells are formatted by hand, in the
+# notebooks' own style.
+examples/src
+# Written by scripts/fonts.py (json.dumps).
+public/fonts/catalog.json
+# Imported from tlockney/ganymede-device in its own style (#560).
+packages/device
+# The design canvas's boards (#893), kept as the canvas wrote them.
+docs/design/mac-visual-redesign/sources
+# Fremont Bridge fixture copied from ganymede examples (#919).
+apple/Tests/GanymedeUITests/Fixtures

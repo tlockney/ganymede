@@ -1,0 +1,23 @@
+{
+  "name": "@ganymede-ui/agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "An optional agent for ganymede-ui on Pi Durable, driving notebooks and kernels through the Jupyter API.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./settings": "./src/settings.ts",
+    "./models": "./src/models.ts",
+    "./controller": "./src/controller.ts",
+    "./types": "./src/types.ts"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "6.2.8"
+  }
+}

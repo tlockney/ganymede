@@ -1,0 +1,6340 @@
+/* The app shell: a macOS document window with a source-list sidebar. */
+
+:root {
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'JetBrains Mono', monospace;
+
+  /* Icons and indicators (focus rings, the drop line, the active-cell bar):
+   * 3:1 is enough, but not less (#845 review). Fills take --accent-fill. */
+  --accent: #b86a00;
+  --accent-soft: rgba(249, 160, 63, 0.16);
+  /* The accent under --on-accent text (buttons, highlighted rows) and as
+   * text on the page (links, insert buttons, text buttons): --on-accent on
+   * the fill, and --accent-text on the page, each read at 4.5:1 or more
+   * (#799, src/styles/contrast.test.ts). */
+  --accent-fill: #f9a03f;
+  --on-accent: #2a1600;
+  --accent-text: #924900;
+  --window-bg: #fbf9f5;
+  --sidebar-bg: rgba(236, 230, 218, 0.72);
+  --sidebar-solid: #ece6da;
+  --toolbar-bg: rgba(251, 249, 245, 0.8);
+  --text: #1d1d1f;
+  /* Headings in dark mode take moon cream; light keeps --text (#897). */
+  --heading: var(--text);
+  --text-2: rgba(60, 60, 67, 0.72);
+  --text-3: rgba(60, 60, 67, 0.45);
+  /* Metadata text, the status line and a cell's meta line: darker than
+   * --text-2, which in light reads 4.36:1 on a selected cell's
+   * --accent-soft and 4.47:1 on the status line's hover fill (#814,
+   * src/styles/contrast.test.ts). */
+  --meta-color: rgba(60, 60, 67, 0.78);
+  --separator: rgba(0, 0, 0, 0.1);
+  /* A cell's card (#852), in the notebook and the journal alike. */
+  --cell-bg: #ffffff;
+  /* Recessed well for code cell outputs inside the card (#960). */
+  --cell-output-bg: #f6f3ec;
+  --cell-border: rgba(43, 58, 103, 0.1);
+  /* A selected cell's edge: the accent, quiet, at 45% (#852). The dark
+   * theme's accent makes it rgba(249, 160, 63, 0.45); the light one's, its
+   * own accent at the same alpha. */
+  --cell-selected-border: color-mix(in srgb, var(--accent) 45%, transparent);
+  --hover: rgba(0, 0, 0, 0.05);
+  --selected: rgba(0, 0, 0, 0.08);
+  --control-bg: rgba(0, 0, 0, 0.045);
+  --control-bg-hover: rgba(0, 0, 0, 0.08);
+  --green: #28cd41;
+  --orange: #ff9500;
+  /* Text over --orange warning banners and pills (#802, #856). */
+  --on-warning: #1d1d1f;
+  --red: #ff3b30;
+  --destructive-text: #b91c12;
+  --gray: #8e8e93;
+  --ready: #3d6fd6;
+  /* The app icon's palette (public/icons/icon.svg, #845). */
+  --brand-navy: #2b3a67;
+  --brand-cream: #f4e9d8;
+  --brand-orange: #f9a03f;
+  --brand-glow: #8fb3ff;
+  --sheet-bg: rgba(247, 244, 238, 0.94);
+  --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+  --shadow-notice: 0 4px 16px rgba(0, 0, 0, 0.12);
+  --backdrop-glow-1: rgba(43, 58, 103, 0.22);
+  --backdrop-glow-2: rgba(249, 160, 63, 0.1);
+  --editor-number: #1c00cf;
+
+  /* Safe-area insets: the notch, rounded corners and home indicator on a
+   * phone, in Safari and the installed web app (index.html sets
+   * viewport-fit=cover). Zero on the Mac and where a native view already
+   * keeps the page inside the safe area. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
+  --sidebar-w: 248px;
+  /* The toolbar's height, and below the status bar where there is one:
+   * everything placed under the toolbar uses it. */
+  --toolbar-h: calc(52px + var(--safe-top));
+
+  /* Window Controls Overlay (installed PWA in Chromium on macOS). */
+  --titlebar-left: env(titlebar-area-x, 0px);
+  color-scheme: light dark;
+}
+
+:root[data-scheme='light'] {
+  color-scheme: light;
+}
+
+:root[data-scheme='dark'] {
+  color-scheme: dark;
+  --accent: #f9a03f;
+  --accent-soft: rgba(249, 160, 63, 0.18);
+  --accent-fill: #f9a03f;
+  --on-accent: #2a1600;
+  --accent-text: #fbb064;
+  --window-bg: #181c2f;
+  --sidebar-bg: rgba(30, 40, 74, 0.72);
+  --sidebar-solid: #141a33;
+  --toolbar-bg: rgba(24, 28, 47, 0.8);
+  --text: #f5f5f7;
+  --heading: var(--brand-cream);
+  --text-2: rgba(235, 235, 245, 0.66);
+  --text-3: rgba(235, 235, 245, 0.36);
+  --meta-color: var(--text-2);
+  --separator: rgba(255, 255, 255, 0.1);
+  --cell-bg: #232842;
+  --cell-output-bg: #1b2036;
+  --cell-border: rgba(255, 255, 255, 0.07);
+  --hover: rgba(255, 255, 255, 0.06);
+  --selected: rgba(255, 255, 255, 0.1);
+  --control-bg: rgba(255, 255, 255, 0.07);
+  --control-bg-hover: rgba(255, 255, 255, 0.12);
+  --green: #32d74b;
+  --orange: #ff9f0a;
+  --on-warning: #1d1d1f;
+  --red: #ff453a;
+  --destructive-text: #ffa29b;
+  --ready: #8fb3ff;
+  --sheet-bg: rgba(35, 40, 66, 0.94);
+  --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  --shadow-notice: 0 6px 20px rgba(0, 0, 0, 0.42);
+  --backdrop-glow-1: rgba(43, 58, 103, 0.22);
+  --backdrop-glow-2: rgba(249, 160, 63, 0.1);
+  --editor-number: #d9c97c;
+}
+
+/* Zero-JS and Quick Look preview fallback when data-scheme isn't set (#856). */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-scheme]) {
+    --accent: #f9a03f;
+    --accent-soft: rgba(249, 160, 63, 0.18);
+    --accent-fill: #f9a03f;
+    --on-accent: #2a1600;
+    --accent-text: #fbb064;
+    --window-bg: #181c2f;
+    --sidebar-bg: rgba(30, 40, 74, 0.72);
+    --sidebar-solid: #141a33;
+    --toolbar-bg: rgba(24, 28, 47, 0.8);
+    --text: #f5f5f7;
+    --heading: var(--brand-cream);
+    --text-2: rgba(235, 235, 245, 0.66);
+    --text-3: rgba(235, 235, 245, 0.36);
+    --meta-color: var(--text-2);
+    --separator: rgba(255, 255, 255, 0.1);
+    --cell-bg: #232842;
+    --cell-output-bg: #1b2036;
+    --cell-border: rgba(255, 255, 255, 0.07);
+    --hover: rgba(255, 255, 255, 0.06);
+    --selected: rgba(255, 255, 255, 0.1);
+    --control-bg: rgba(255, 255, 255, 0.07);
+    --control-bg-hover: rgba(255, 255, 255, 0.12);
+    --green: #32d74b;
+    --orange: #ff9f0a;
+    --on-warning: #1d1d1f;
+    --red: #ff453a;
+    --destructive-text: #ffa29b;
+    --ready: #8fb3ff;
+    --sheet-bg: rgba(35, 40, 66, 0.94);
+    --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+    --shadow-notice: 0 6px 20px rgba(0, 0, 0, 0.42);
+    --backdrop-glow-1: rgba(43, 58, 103, 0.22);
+    --backdrop-glow-2: rgba(249, 160, 63, 0.1);
+    --editor-number: #d9c97c;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  font: 13px/1.4 var(--font-ui);
+  color: var(--text);
+  /* What shows through the sidebar's vibrancy. */
+  background:
+    radial-gradient(1200px 600px at -10% -20%, var(--backdrop-glow-1), transparent 60%),
+    radial-gradient(900px 500px at 10% 120%, var(--backdrop-glow-2), transparent 60%),
+    var(--sidebar-solid);
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+/* ---------- Window ---------- */
+
+.window {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: var(--sidebar-w) 1fr;
+  transition: grid-template-columns 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.window.sidebar-collapsed {
+  grid-template-columns: 0 1fr;
+}
+
+/* The Apple apps draw the sidebar and toolbar (#205): the page is the
+ * notebook. On the root, so the sheets outside the window follow. */
+:root.chrome-native {
+  --toolbar-h: 0px;
+}
+
+.window.chrome-native {
+  grid-template-columns: 1fr;
+}
+
+/* ---------- Sidebar ---------- */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--sidebar-bg);
+  backdrop-filter: blur(40px) saturate(1.8);
+  -webkit-backdrop-filter: blur(40px) saturate(1.8);
+  border-right: 0.5px solid var(--separator);
+}
+
+.sidebar-titlebar {
+  /* Room for the traffic lights, and a drag handle in an installed app. */
+  /* var(--toolbar-h) on purpose: it stays aligned with the toolbar, which grows for the control (#819). */
+  height: var(--toolbar-h);
+  flex: none;
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 10px 10px;
+}
+
+.sidebar-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.sidebar-section-header > span {
+  letter-spacing: 0.01em;
+}
+
+.sidebar-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.source-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.source-list li {
+  position: relative;
+}
+
+.source-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  cursor: default;
+}
+
+.source-item:hover:not(:disabled, [aria-disabled='true']) {
+  background: var(--hover);
+}
+
+.source-item.selected {
+  background: var(--selected);
+}
+
+.source-item:disabled,
+.source-item[aria-disabled='true'] {
+  color: var(--text-3);
+}
+
+.source-item svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.source-item .tint {
+  color: var(--accent);
+}
+
+.item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.item-meta {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.source-empty {
+  padding: 4px 8px;
+  color: var(--text-3);
+}
+
+.running-item .hover-only {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  opacity: 0;
+}
+
+.running-item:hover .hover-only {
+  opacity: 1;
+}
+
+.running-item:hover .item-meta {
+  visibility: hidden;
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.icon-button:disabled {
+  opacity: 0.35;
+}
+
+.link-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 10px 10px;
+}
+
+.settings-button {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.backend-chip {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--control-bg);
+  text-align: left;
+}
+
+.backend-chip:hover {
+  background: var(--control-bg-hover);
+}
+
+.backend-chip > svg {
+  flex: none;
+  color: var(--text-2);
+}
+
+.chip-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.chip-title {
+  font-weight: 500;
+}
+
+.chip-detail {
+  font-size: 11px;
+  color: var(--text-2);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Main ---------- */
+
+.main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--window-bg);
+}
+
+.toolbar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: var(--toolbar-h);
+  padding: 0 12px 0 14px;
+  background: var(--toolbar-bg);
+  backdrop-filter: blur(24px) saturate(1.8);
+  -webkit-backdrop-filter: blur(24px) saturate(1.8);
+  border-bottom: 0.5px solid var(--separator);
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+
+.sidebar-collapsed .toolbar {
+  /* With no sidebar, the traffic lights sit over the toolbar. */
+  padding-left: max(80px, calc(var(--titlebar-left) + 14px));
+}
+
+.toolbar button,
+.toolbar select,
+.sidebar-close {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+.toolbar-leading,
+.toolbar-trailing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* The buttons keep their width and place (#801); the title and status
+ * line take what is left and truncate. */
+.toolbar-leading {
+  flex: 1 1 auto;
+}
+
+.toolbar-trailing {
+  flex: none;
+}
+
+/* The title over the status line (#801), with the Notebook | Journal
+ * control beside the title (#819); the status line keeps the full width. */
+.title-block {
+  min-width: 0;
+  margin-left: 4px;
+}
+
+/* The title and the control beside it (#819): the title truncates first,
+ * so the control sits next to it however long the name. */
+.title-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.title-row .title,
+.title-row .title-field {
+  min-width: 0;
+}
+
+/* The button's -4px side margins make the .title its content sizes 8px
+ * narrower than the box it needs, so its cap grows by the padding they
+ * cancel: with room the whole name shows, and it truncates only when the
+ * toolbar really runs out of it. */
+.title-row .title-button {
+  max-width: calc(100% + 8px);
+}
+
+.title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The journal's eyebrow above the title (#852), in the notebook view too:
+ * a notebook an agent keeps says so, "TYPESCRIPT · 9 NOV 2026 · KEPT WITH CLAUDE". */
+.title-eyebrow {
+  margin: 0 0 2px;
+  color: var(--accent-text);
+  font: 10px/1.2 var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A phone's header has no room for it: the status line has it all. */
+.touch-ui .title-eyebrow {
+  display: none;
+}
+
+/* The same eyebrow on the page itself, in the Apple apps' own chrome
+ * (#867): there is no toolbar to show it, so the notebook says what it is
+ * above its first cell, in the cells' column. The page's own 10px of
+ * notebook padding (`--jp-notebook-padding`, on the cells' viewport) puts
+ * the line on the cell's left edge. */
+.page-eyebrow {
+  max-width: 1064px;
+  margin: 0 auto 8px;
+  padding: 6px calc(max(32px, var(--safe-right)) + var(--jp-notebook-padding, 10px)) 0
+    calc(max(32px, var(--safe-left)) + var(--jp-notebook-padding, 10px));
+  color: var(--accent-text);
+  font: 11px/16px var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The notebook's scroll area fills the page and would cover the line: it
+ * starts below it (the line's 6px + 16px and its 8px margin). */
+.chrome-native .content:has(> .page-eyebrow) {
+  --page-eyebrow-h: 30px;
+}
+
+.chrome-native .content:has(> .page-eyebrow) .notebook-page {
+  top: var(--page-eyebrow-h);
+}
+
+/* A phone's page has no room for it (#867), an iPad's has: `.touch-ui` is
+ * both, so the phone's width says which. A phone on its side is as wide as
+ * an iPad and shorter than one, so its height says so too: 520px is the
+ * short window the start screen's mark shrinks for, below. */
+@media (max-width: 719.98px), (max-height: 520px) {
+  .touch-ui .page-eyebrow {
+    display: none;
+  }
+
+  .touch-ui.chrome-native .content:has(> .page-eyebrow) .notebook-page {
+    top: 0;
+  }
+}
+
+/* Eyebrow, title row and status line need more than the 52px header: it
+ * grows by 12px while it has an eyebrow, or the eyebrow is clipped. Set
+ * on `:root` so sheets and the command palette outside `.window` also clear
+ * the taller toolbar (#866); pin `.sidebar-titlebar` to 52px so the
+ * sidebar's rows still don't move when a notebook with an eyebrow opens
+ * (#812). */
+:root:not(.touch-ui):has(.toolbar .title-eyebrow) {
+  --toolbar-h: calc(64px + var(--safe-top));
+}
+
+:root:not(.touch-ui):has(.toolbar .title-eyebrow) .sidebar-titlebar {
+  height: calc(52px + var(--safe-top));
+}
+
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  /* The -5px margins widen the box by 10px: the cap has to allow for them. */
+  max-width: calc(100% + 10px);
+  min-width: 0;
+  height: 18px;
+  margin: 0 -5px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--meta-color);
+  font: 11px var(--font-ui);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.status-line:hover,
+.status-line[aria-expanded='true'] {
+  background: var(--hover);
+}
+
+.status-line.locked .status-text {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* A long line ends in "…" rather than running under the Run buttons; the
+ * button's name has all of it. */
+.status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-short {
+  display: none;
+}
+
+.status-caret {
+  flex: none;
+  opacity: 0.6;
+}
+
+.tb-button {
+  display: inline-grid;
+  place-items: center;
+  height: 28px;
+  min-width: 32px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: default;
+}
+
+.tb-button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tb-button:active:not(:disabled) {
+  background: var(--selected);
+}
+
+.tb-button:disabled {
+  opacity: 0.35;
+}
+
+.tb-button[aria-pressed='true'] {
+  color: var(--text);
+}
+
+.tb-labeled {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tb-label {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* Notebook | Journal beside the title (#819): the header names which view
+ * shows, and the other part switches to it, as the More menu item does. */
+.mode-switch {
+  display: flex;
+  flex: none;
+  grid-area: mode;
+  margin-left: 6px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.mode-switch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.mode-switch button + button {
+  border-left: 1px solid var(--separator);
+}
+
+.mode-switch button:hover:not([aria-pressed='true']) {
+  background: var(--hover);
+}
+
+.mode-switch button[aria-pressed='true'] {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.mode-label {
+  white-space: nowrap;
+}
+
+/* A touch screen: targets of 44px (#819). The control is taller than the
+ * title's row, so it spans the title and the status line beside them and
+ * the toolbar's fixed 52px still holds everything. */
+.touch-ui .title-row {
+  display: contents;
+}
+
+.touch-ui .title-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'title mode'
+    'status mode';
+  align-items: center;
+}
+
+.touch-ui .title-block .title,
+.touch-ui .title-block .title-field {
+  grid-area: title;
+}
+
+.touch-ui .title-block .status-line {
+  grid-area: status;
+}
+
+.touch-ui .mode-switch button {
+  min-height: 44px;
+}
+
+/* Run Cell filled, joined to its menu button (#801). */
+.run-group {
+  display: flex;
+  flex: none;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--accent-fill);
+}
+
+.run-button,
+.run-menu-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: var(--on-accent);
+  cursor: default;
+}
+
+.run-button {
+  min-width: 32px;
+  padding: 0 10px 0 8px;
+}
+
+.run-menu-button {
+  width: 24px;
+  border-left: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.run-button:hover:not(:disabled),
+.run-menu-button:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.run-button:disabled {
+  opacity: 0.6;
+}
+
+.run-button:focus-visible,
+.run-menu-button:focus-visible,
+.status-line:focus-visible,
+.mode-switch button:focus-visible,
+.tb-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Beside the sidebar there is less room: the labels go and the icons stay,
+ * with the same accessible names. A phone, or a window with the sidebar
+ * closed, keeps them longer. */
+@media (max-width: 1019.98px) {
+  .window:not(.sidebar-collapsed) .tb-label {
+    display: none;
+  }
+}
+
+@media (max-width: 719.98px) {
+  .tb-label {
+    display: none;
+  }
+  /* A phone has little width but the line may take two rows, so where the
+   * notebook is saved and runs still shows. */
+  .status-line {
+    align-items: flex-start;
+    height: auto;
+    padding-top: 1px;
+    padding-bottom: 1px;
+    white-space: normal;
+    text-align: left;
+    line-height: 1.15;
+    font-size: 10.5px;
+  }
+  /* The short form: where it is saved and where it runs, not the kernel. */
+  .status-full {
+    display: none;
+  }
+  .status-short {
+    display: inline;
+  }
+  .status-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+  }
+  .status-dot,
+  .status-caret {
+    margin-top: 3px;
+  }
+  .toolbar-trailing {
+    gap: 2px;
+  }
+  .toolbar-leading {
+    gap: 4px;
+  }
+  /* Trust and Notebook Access move to the ⋯ menu, so the title keeps room
+   * for its status line (#801). */
+  .tb-decision {
+    display: none;
+  }
+  .title-block {
+    /* The floor gives the status line room (#801) unless the window is too
+     * narrow for it and the buttons both: below ~350px the title takes what
+     * is left past the buttons and the sidebar toggle (~230px below 720px,
+     * where the labels are gone), instead of running under Run Cell. */
+    min-width: min(120px, calc(100vw - 230px));
+  }
+  /* The Notebook | Journal control is its icons below 720px (#819). */
+  .mode-label {
+    display: none;
+  }
+  .mode-switch button {
+    padding: 0 6px;
+  }
+  /* A phone has no room beside the title: the control gets a slim row of
+   * its own under the status line, and the toolbar grows by its 44px to
+   * hold it — only while the header has the control at all. */
+  :root.touch-ui:has(.toolbar .mode-switch) {
+    --toolbar-h: calc(52px + 44px + var(--safe-top));
+  }
+  :root.touch-ui:has(.toolbar .mode-switch) .title-block {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'title'
+      'status'
+      'mode';
+  }
+  .touch-ui .title-block .mode-switch {
+    margin-left: 0;
+  }
+  /* The control's own row: its two buttons share its width, so the box
+   * ends at them and each is a 44px target. */
+  .touch-ui .mode-switch button {
+    flex: 1 1 0;
+    min-width: 44px;
+  }
+}
+
+.status-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--gray);
+}
+
+.status-dot.s-idle {
+  background: var(--ready);
+}
+
+.status-dot.s-busy {
+  background: var(--orange);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.status-dot.s-starting,
+.status-dot.s-restarting,
+.status-dot.s-autorestarting,
+.status-dot.s-connecting {
+  background: var(--orange);
+  opacity: 0.6;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.status-dot.s-dead {
+  background: var(--red);
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* A notebook dragged in from Finder or Files (#216, src/lib/file-drop.ts). */
+.content.drop-active::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  z-index: 20;
+  border: 2px solid var(--accent);
+  border-radius: 12px;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+.sidebar.drop-active {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.sidebar.drop-active .sidebar-scroll {
+  background: var(--accent-soft);
+}
+
+.notebook-page {
+  position: absolute;
+  inset: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pane-message {
+  display: grid;
+  place-content: center;
+  height: 100%;
+  padding: var(--toolbar-h) 24px 0;
+  text-align: center;
+}
+
+.pane-message h2 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.pane-message p,
+.subtle {
+  color: var(--text-2);
+}
+
+/* ---------- Empty state ---------- */
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  padding-top: var(--toolbar-h);
+  text-align: center;
+}
+
+.empty-state .app-mark img {
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.18));
+}
+
+.empty-state h1 {
+  margin: 14px 0 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.empty-state p {
+  margin: 2px 0 16px;
+}
+
+/* Open Example Notebooks (#414), under New Notebook. */
+.empty-state .examples-button {
+  margin-top: 8px;
+}
+
+/* Said only if connecting takes a moment, so a quick start goes from the
+   logo straight to the buttons. */
+.empty-state .connecting {
+  animation: fade 0.2s ease 0.6s both;
+}
+
+/* The first-run welcome (#214), under the empty state's buttons. */
+.onboarding {
+  width: min(460px, calc(100% - 32px));
+  margin-top: 28px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: var(--control-bg);
+  text-align: left;
+}
+
+.onboarding h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.onboarding-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.onboarding-row svg {
+  flex: none;
+  color: var(--text-2);
+}
+
+.empty-state .onboarding-row p {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.onboarding-row .push-button {
+  flex: none;
+}
+
+.onboarding .sheet-error {
+  margin: 0 0 10px;
+}
+
+.onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* ---------- Buttons ---------- */
+
+.push-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--control-bg-hover);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.push-button:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+.push-button.primary {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.15),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.25);
+}
+
+.push-button.destructive {
+  background: #c9241b;
+  color: #ffffff;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.15),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.2);
+}
+
+.push-button:disabled {
+  opacity: 0.5;
+}
+
+/* ---------- Sheet ---------- */
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: calc(var(--toolbar-h) + 8px);
+  background: rgba(0, 0, 0, 0.12);
+  animation: fade 0.2s ease-out;
+}
+
+.sheet {
+  width: min(460px, calc(100vw - 32px));
+  padding: 22px 22px 18px;
+  border-radius: 14px;
+  background: var(--sheet-bg);
+  backdrop-filter: blur(40px) saturate(1.8);
+  -webkit-backdrop-filter: blur(40px) saturate(1.8);
+  box-shadow: var(--shadow-sheet);
+  animation: drop 0.28s cubic-bezier(0.2, 0.9, 0.25, 1.05);
+}
+
+.sheet h2 {
+  margin: 0 0 14px;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.choice-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.choice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 14px 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--control-bg);
+  box-shadow: inset 0 0 0 1px transparent;
+  text-align: center;
+}
+
+.choice svg {
+  color: var(--text-2);
+  margin-bottom: 4px;
+}
+
+.choice.selected {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.choice.selected svg {
+  color: var(--accent);
+}
+
+.choice-title {
+  font-weight: 600;
+}
+
+.choice-detail {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.form-rows {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.form-rows label {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.form-rows label > span {
+  text-align: right;
+  color: var(--text-2);
+}
+
+.form-rows label.check-row {
+  grid-template-columns: 56px auto 1fr;
+}
+
+.form-rows label.check-row > input {
+  grid-column: 2;
+  height: auto;
+}
+
+.form-rows label.check-row > span {
+  text-align: left;
+  color: var(--text);
+}
+
+.form-rows input,
+.form-rows select {
+  height: 26px;
+  padding: 0 8px;
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: 13px var(--font-ui);
+  outline: none;
+  user-select: text;
+}
+
+.form-rows input:focus,
+.form-rows select:focus {
+  box-shadow: 0 0 0 3.5px var(--accent-soft);
+  border-color: var(--accent);
+}
+
+/* The code and Markdown fonts' previews (#354, #565). */
+.code-font-preview,
+.markdown-font-preview {
+  margin: 0 0 0 66px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--cell-bg, rgba(127, 127, 127, 0.08));
+  color: var(--text);
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.markdown-font-preview {
+  font-size: 15px;
+}
+
+/* Theme and appearance picker in Settings (#856). */
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-left: 66px;
+}
+
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--separator);
+  border-radius: 8px;
+  background: var(--control-bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.theme-card:hover {
+  background: var(--control-bg-hover);
+}
+
+.theme-card.selected {
+  background: var(--accent-soft);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.theme-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.theme-swatches {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+}
+
+.theme-swatch {
+  flex: 1;
+  height: 14px;
+  border-radius: 4px;
+  border: 0.5px solid rgba(128, 128, 128, 0.28);
+}
+
+.theme-card-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.theme-card-desc {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-2);
+}
+
+.theme-appearance-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px;
+  border: 0.5px solid var(--separator);
+  border-radius: 7px;
+  background: var(--control-bg);
+}
+
+.theme-appearance-option {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.theme-appearance-option:hover:not(.selected) {
+  background: var(--hover);
+}
+
+.theme-appearance-option.selected {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.theme-appearance-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.theme-row {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.theme-row-label {
+  text-align: right;
+  color: var(--text-2);
+}
+
+.hint {
+  margin: 2px 0 0 66px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.hint code {
+  font: 11px var(--font-mono);
+}
+
+.sheet-error {
+  margin: 12px 0 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(255, 59, 48, 0.12);
+  color: var(--red);
+}
+
+.sheet-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+/* The connect sheet's choices and fields, disabled together while it asks
+ * about a notebook that couldn't save (#792). */
+.connect-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.connect-fields:disabled {
+  opacity: 0.6;
+}
+
+/* Three choices for a notebook that couldn't save before a switch (#792):
+ * they wrap on a phone instead of running off the sheet. */
+.sheet-unsaved .sheet-buttons {
+  flex-wrap: wrap;
+}
+
+.shortcuts-sheet {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.shortcuts-list {
+  max-height: calc(100vh - var(--toolbar-h) - 150px);
+  overflow-y: auto;
+  /* macOS and iPadOS overlay scrollbars take no layout space and lie over
+     the list's right edge, where they take clicks; 20px keeps the + and ×
+     buttons clear of them, as in the variables viewer (#1314, #1328). */
+  margin: 0 -20px 0 -6px;
+  padding: 0 20px 0 6px;
+}
+
+/* The Apple apps' Settings › Shortcuts (#332): the list is the whole page,
+ * on the window's own background, and the page scrolls. */
+:root.shortcuts-only body {
+  background: transparent;
+  overflow-y: auto;
+}
+
+:root.shortcuts-only #root {
+  height: auto;
+  overflow: visible;
+}
+
+.shortcuts-page {
+  padding: 4px 20px 20px;
+}
+
+.shortcuts-page .shortcuts-list {
+  max-height: none;
+  overflow: visible;
+}
+
+.shortcuts-page .sheet-buttons {
+  justify-content: flex-start;
+}
+
+.shortcuts-list h3 {
+  margin: 14px 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.shortcut-group-note {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.shortcuts-list section:first-child h3 {
+  margin-top: 0;
+}
+
+.shortcuts-list dl {
+  margin: 0;
+}
+
+.shortcut-row {
+  border-bottom: 0.5px solid var(--separator);
+}
+
+.shortcut-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+}
+
+.shortcut-row dt {
+  flex: 1;
+}
+
+.shortcut-row dd {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin: 0;
+}
+
+.key-cap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.key-remove,
+.key-add {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.key-remove:hover,
+.key-add:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.key-none {
+  color: var(--text-3);
+}
+
+.shortcut-row kbd.key-recording {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  color: var(--text-2);
+}
+
+.shortcut-problem {
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--red);
+  text-align: right;
+}
+
+.settings-sheet h3,
+.host-access-sheet h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-sheet .form-rows,
+.host-access-sheet .form-rows {
+  margin-top: 10px;
+}
+
+.host-access-sheet section {
+  margin-top: 14px;
+}
+
+.host-access-sheet textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 7px;
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: 12px var(--font-mono);
+  outline: none;
+  resize: vertical;
+  user-select: text;
+}
+
+.host-access-sheet textarea:focus {
+  box-shadow: 0 0 0 3.5px var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.host-wants {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--control-bg);
+  font-size: 12px;
+}
+
+.settings-sheet .hint {
+  margin-top: 0;
+}
+
+.settings-test {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: 66px;
+}
+
+/* The status beside it wraps; the button keeps its label on one line. */
+.settings-test > .push-button {
+  flex: none;
+}
+
+.settings-test .test-ok {
+  color: var(--green);
+}
+
+.settings-test .test-failed {
+  color: var(--red);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.sheet-buttons .reset-all {
+  margin-right: auto;
+}
+
+.shortcut-row kbd {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: 12px var(--font-ui);
+  white-space: nowrap;
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes drop {
+  from {
+    transform: translateY(-16px) scale(0.98);
+    opacity: 0;
+  }
+}
+
+/* ---------- Narrow windows and touch ---------- */
+
+/* As NARROW_QUERY (src/lib/useNarrow.ts): 720px, the Mac window's minimum, is wide. */
+@media (max-width: 719.98px) {
+  .window {
+    grid-template-columns: 0 1fr;
+  }
+  .window:not(.sidebar-collapsed) .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: min(var(--sidebar-w), 85vw);
+    background: var(--sidebar-solid);
+    box-shadow: 0 0 24px rgba(0, 0, 0, 0.18);
+    animation: sidebar-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  /* The close button sits where the toolbar's Show Sidebar button was. */
+  .sidebar-titlebar {
+    display: flex;
+    align-items: center;
+    padding-left: 12px;
+  }
+  /* No traffic lights on a phone. */
+  .toolbar,
+  .sidebar-collapsed .toolbar {
+    padding-left: 12px;
+  }
+  /* Not beside the Mac app's own sidebar, which narrows a wide window's web view. */
+  .window:not(.chrome-native) .notebook-page .jp-WindowedPanel-inner {
+    padding: 0 12px;
+  }
+}
+
+/* Covers the notebook while the sidebar floats over it; a tap closes the sidebar. */
+.sidebar-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 19;
+  background: rgba(0, 0, 0, 0.25);
+  animation: scrim-in 0.22s ease-out;
+}
+
+@keyframes sidebar-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .window:not(.sidebar-collapsed) .sidebar,
+  .sidebar-scrim {
+    animation: none;
+  }
+}
+
+/* ---------- Pane notice ---------- */
+
+.pane-notice {
+  position: absolute;
+  /* Below the pane's top banners (--top-banners-h, set by TopBanners), so a
+   * notice never covers a button in one, such as Retry (#1383). */
+  top: calc(var(--toolbar-h) + var(--top-banners-h, 0px) + 8px);
+  left: 50%;
+  z-index: 10;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  max-width: min(560px, calc(100% - 32px));
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--red);
+  border-radius: 10px;
+  background: var(--window-bg);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  transform: translateX(-50%);
+}
+
+.pane-notice-dismiss {
+  flex: none;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* What happened, what to do next (#213), and a button for it. */
+.pane-notice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pane-notice-hint {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+/* What a device call would copy or share (#389): one line, already
+   shortened, but a long word still mustn't widen the pane. */
+.device-prompt-preview {
+  overflow-wrap: anywhere;
+}
+
+/* Mute the asking kernel's server for the session (#1222): below the
+   dialog's own buttons, quieter than they are. */
+.device-dialog-mute {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.device-dialog-mute .link-button {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+/* Modal dialog for browser device.ui.* calls (#568). */
+.device-dialog {
+  width: min(400px, calc(100vw - 32px));
+}
+
+.device-dialog-asker {
+  margin: 0 0 8px;
+  font-size: 11px;
+  color: var(--meta-color);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.device-dialog-heading {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.device-dialog-message {
+  margin: 0;
+  color: var(--text);
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.device-dialog-field {
+  margin-top: 14px;
+}
+
+.device-dialog-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0.5px solid var(--separator);
+  border-radius: 7px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: 13px var(--font-ui);
+  outline: none;
+  user-select: text;
+}
+
+.device-dialog-input:focus {
+  box-shadow: 0 0 0 3.5px var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.device-dialog-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.device-dialog-option {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: 13px/1.3 var(--font-ui);
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.device-dialog-option:hover,
+.device-dialog-option:focus-visible {
+  background: var(--control-bg-hover);
+  outline: none;
+}
+
+.device-dialog-option:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.device-dialog-option.destructive {
+  color: var(--destructive-text);
+}
+
+.pane-notice-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.pane-notice-action,
+.pane-message-action {
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pane-notice-picker select {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font: inherit;
+}
+
+/* A kernel that is only missing, not broken, is a warning, as is one
+   whose state an interrupt reset (#796) or system termination restarted (#469). */
+.pane-notice.problem-missing-kernel,
+.pane-notice.problem-state-reset,
+.pane-notice.problem-kernel-lost,
+.pane-notice.problem-save-conflict {
+  border-color: var(--orange);
+}
+
+@media (max-width: 600px) {
+  .pane-notice {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pane-notice-actions {
+    justify-content: flex-end;
+  }
+}
+
+/* ---------- Running and queued cells (#213) ---------- */
+
+.gn-run-status {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  /* In the cell's card, under the code, which starts at the card's content
+   * edge: no prompt column to indent past (#852). */
+  margin: 2px 0;
+  padding-right: 14px;
+  color: var(--text-2);
+  font: 12px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.gn-run-status::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--gray);
+}
+
+.gn-run-status[data-phase='running']::before {
+  background: var(--orange);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.gn-run-interrupt {
+  padding: 1px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.gn-run-interrupt:hover {
+  background: var(--control-bg-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gn-run-status[data-phase='running']::before {
+    animation: none;
+  }
+}
+
+/* ---------- Notebook title (#202) ---------- */
+
+/* Reads as the title; a click edits it in place. */
+.title-button {
+  max-width: 100%;
+  margin: 0 -4px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+  vertical-align: bottom;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+.title-button:hover {
+  background: var(--hover);
+}
+
+.title-field {
+  max-width: min(320px, 50vw);
+  margin: 0 -4px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 5px;
+  outline: 2px solid var(--accent);
+  background: var(--window-bg);
+  color: var(--text);
+  font: 600 13px var(--font-ui);
+  user-select: text;
+  -webkit-user-select: text;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* ---------- Popup menus (#203) ---------- */
+
+.popup-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+}
+
+.popup-menu {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--sheet-bg);
+  backdrop-filter: blur(40px) saturate(1.8);
+  -webkit-backdrop-filter: blur(40px) saturate(1.8);
+  box-shadow: var(--shadow-sheet);
+}
+
+.popup-menu-item {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.popup-menu-item:hover:not(:disabled),
+.popup-menu-item:focus-visible {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  outline: none;
+}
+
+.popup-menu-item:disabled {
+  opacity: 0.4;
+}
+
+.popup-menu-item.destructive:not(:hover, :focus-visible) {
+  color: var(--red);
+}
+
+.popup-menu-separator {
+  height: 0.5px;
+  margin: 4px 8px;
+  background: var(--separator);
+}
+
+/* A menu with a set to pick from (a cell's type, #200): a column for the
+   check mark, and the labels lined up past it. */
+.popup-menu.with-checks .popup-menu-item {
+  gap: 4px;
+  padding-left: 6px;
+}
+
+.popup-menu-check {
+  width: 18px;
+  flex: none;
+  text-align: center;
+}
+
+.popup-menu-heading {
+  padding: 6px 12px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+/* A line of information in a menu (a file's path): wraps and can be selected. */
+.popup-menu-note {
+  max-width: 320px;
+  padding: 2px 12px 4px;
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.popup-menu.with-checks .popup-menu-heading,
+.popup-menu.with-checks .popup-menu-note {
+  padding-left: 28px;
+}
+
+@media (pointer: coarse) {
+  .popup-menu-item {
+    min-height: 44px;
+    font-size: 15px;
+  }
+}
+
+/* ---------- Sidebar file actions (#203) ---------- */
+
+.file-item {
+  position: relative;
+}
+
+.file-item .source-item {
+  -webkit-touch-callout: none;
+}
+
+/* The "…" button: on hover, on the selected row, and always on touch. */
+.file-item .row-more {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  opacity: 0;
+}
+
+.file-item:hover .row-more,
+.file-item .row-more:focus-visible,
+.file-item .row-more[aria-expanded='true'],
+.file-item:has(.source-item.selected) .row-more {
+  opacity: 1;
+}
+
+.file-item:has(.row-more):hover .source-item,
+.file-item:has(.row-more):has(.source-item.selected) .source-item {
+  padding-right: 30px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .file-item .row-more {
+    top: 0;
+    right: 0;
+    width: 36px;
+    height: 100%;
+    opacity: 1;
+  }
+  .file-item .source-item {
+    height: 36px;
+  }
+  .file-item:has(.row-more) .source-item {
+    padding-right: 38px;
+  }
+}
+
+.rename-field {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin: 0 -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  outline: 2px solid var(--accent);
+  background: var(--window-bg);
+  color: var(--text);
+  font: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sidebar-alert {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 4px 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--red);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.sidebar-alert span {
+  flex: 1;
+}
+
+/* ---------- Safe areas ---------- */
+
+/* Kept apart from the rules above so each stays as it reads on the Mac,
+ * where every inset is zero (#204). */
+
+.window {
+  grid-template-columns: calc(var(--sidebar-w) + var(--safe-left)) 1fr;
+}
+
+/* Not while collapsed: the padding would keep a strip of it open. It
+ * eases with the column so the list doesn't jump on Hide Sidebar. */
+.window:not(.sidebar-collapsed) .sidebar {
+  padding-left: var(--safe-left);
+  padding-bottom: var(--safe-bottom);
+}
+
+.sidebar {
+  transition: padding-left 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.sidebar-titlebar,
+.toolbar {
+  padding-top: var(--safe-top);
+}
+
+.toolbar {
+  padding-right: calc(12px + var(--safe-right));
+}
+
+.window.sidebar-collapsed .toolbar {
+  padding-left: max(80px, calc(var(--titlebar-left) + 14px), calc(14px + var(--safe-left)));
+}
+
+/* `.window` first: jupyter.css loads after this file and sets these
+ * paddings at (0,2,0). */
+.window .notebook-page .jp-WindowedPanel-outer {
+  padding-bottom: calc(30vh + var(--safe-bottom));
+}
+
+.window.sidebar-collapsed .notebook-page .jp-WindowedPanel-inner {
+  padding-left: max(32px, var(--safe-left));
+}
+
+.window .notebook-page .jp-WindowedPanel-inner {
+  padding-right: max(32px, var(--safe-right));
+}
+
+.empty-state,
+.pane-message {
+  padding-bottom: var(--safe-bottom);
+}
+
+.pane-notice {
+  max-width: min(560px, calc(100% - 32px - var(--safe-left) - var(--safe-right)));
+}
+
+/* A drop that fails for several files lists one error per line. */
+.pane-notice > span,
+.sidebar-alert > span {
+  white-space: pre-line;
+}
+
+.sheet-backdrop {
+  padding-right: var(--safe-right);
+  padding-bottom: var(--safe-bottom);
+  padding-left: var(--safe-left);
+  /* A sheet taller than the window scrolls, down to the inset. */
+  overflow-y: auto;
+}
+
+.sheet {
+  max-width: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
+}
+
+.shortcuts-list {
+  max-height: calc(100vh - var(--toolbar-h) - 150px - var(--safe-bottom));
+}
+
+/* The narrow-window block above, with the insets: it has to come after
+ * the rules in this section to win over them. */
+@media (max-width: 719.98px) {
+  .window {
+    grid-template-columns: 0 1fr;
+  }
+  /* The overlay adds the inset to its width, as the wide column does. */
+  .window:not(.sidebar-collapsed) .sidebar {
+    width: calc(min(var(--sidebar-w), 85vw) + var(--safe-left));
+  }
+  /* No traffic lights on a phone: no 80px floor, only the inset. */
+  .toolbar,
+  .window.sidebar-collapsed .toolbar {
+    padding-left: calc(12px + var(--safe-left));
+  }
+  /* A phone's 12px cell gutter, plus the inset. */
+  .window:not(.chrome-native) .notebook-page .jp-WindowedPanel-inner {
+    padding-right: calc(12px + var(--safe-right));
+  }
+  .window.sidebar-collapsed:not(.chrome-native) .notebook-page .jp-WindowedPanel-inner {
+    padding-left: calc(12px + var(--safe-left));
+  }
+  /* The iPhone app's page (`chrome=native` on a touch screen): the same
+   * gutter, and less space above the first cell, under the app's own bars.
+   * The Mac's narrow web view beside its sidebar isn't `touch-ui`. */
+  .touch-ui .window.chrome-native .notebook-page .jp-WindowedPanel-inner {
+    padding-right: calc(12px + var(--safe-right));
+    padding-left: calc(12px + var(--safe-left));
+  }
+  .touch-ui .window .notebook-page .jp-WindowedPanel-outer {
+    padding-top: calc(var(--toolbar-h) + 8px);
+  }
+}
+
+/* ---------- Sidebar search and Recents (#215) ---------- */
+
+.sidebar-scroll [hidden] {
+  display: none;
+}
+
+.sidebar-search {
+  padding: 2px 0 4px;
+}
+
+.sidebar-search-field {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 0.5px solid var(--separator);
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.sidebar-search-field:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.sidebar-search-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.search-result .source-item {
+  height: auto;
+  min-height: 28px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.result-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.result-detail {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.recent-list .item-meta {
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@media (pointer: coarse) {
+  .sidebar-search-field {
+    height: 36px;
+    /* 16px or more, so iOS doesn't zoom the page when it is focused. */
+    font-size: 16px;
+  }
+  .search-result .source-item,
+  .recent-list .source-item {
+    min-height: 36px;
+  }
+}
+
+/* ---------- Keyboard bar (#209) ---------- */
+
+/* 16px or more, so iOS doesn't zoom the page when a cell is focused: the
+ * zoom would also hide the keyboard bar, which shows only at scale 1. Only
+ * the editor: outputs keep their size. The query is TOUCH_QUERY's. */
+@media (hover: none), (pointer: coarse) {
+  :root .notebook-page .jp-InputArea-editor {
+    /* A larger code font setting (#354) still applies. */
+    --jp-code-font-size: max(16px, var(--code-font-size, 16px));
+  }
+}
+
+/* Above the on-screen keyboard: `top` is where the visible area ends. */
+.keyboard-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  transform: translateY(-100%);
+  display: flex;
+  gap: 6px;
+  padding: 6px max(8px, var(--safe-right)) 6px max(8px, var(--safe-left));
+  height: 48px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  background: var(--toolbar-bg);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-top: 0.5px solid var(--separator);
+}
+
+.keyboard-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.keyboard-bar-key {
+  flex: none;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--control-bg);
+  font-size: 16px;
+  touch-action: manipulation;
+}
+
+.keyboard-bar-key.text {
+  font-family: var(--font-mono);
+}
+
+.keyboard-bar-key.primary,
+.keyboard-bar-key[aria-pressed='true'] {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.keyboard-bar-key:active {
+  background: var(--control-bg-hover);
+}
+
+/* ---------- Command palette (#211) ---------- */
+
+.sheet.palette {
+  width: min(560px, calc(100vw - 32px));
+  padding: 10px;
+}
+
+.palette-field {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+}
+
+.palette-field:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.palette-prompt {
+  display: block;
+  margin: 2px 2px 8px;
+  font-weight: 600;
+}
+
+.palette-list {
+  max-height: min(360px, calc(100vh - var(--toolbar-h) - 120px - var(--safe-bottom)));
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.palette-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+.palette-item.active {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.palette-item[aria-disabled='true'] {
+  color: var(--text-3);
+}
+
+.palette-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-group,
+.palette-keys {
+  flex: none;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.palette-item.active .palette-group,
+.palette-item.active .palette-keys {
+  color: var(--on-accent);
+  opacity: 0.8;
+}
+
+.palette-keys {
+  font-family: inherit;
+}
+
+.palette-empty {
+  margin: 12px 4px 4px;
+  color: var(--text-2);
+  text-align: center;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- Inspector: Variables (#242) ---------- */
+
+.content.with-inspector .notebook-page {
+  right: var(--inspector-w);
+}
+
+.content {
+  --inspector-w: 300px;
+}
+
+.inspector {
+  position: absolute;
+  top: var(--toolbar-h);
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  width: var(--inspector-w);
+  border-left: 0.5px solid var(--separator);
+  background: var(--window-bg);
+}
+
+/* The Mac app's own toolbar is above the web view. */
+.chrome-native .inspector {
+  top: 0;
+}
+
+.inspector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 8px 12px;
+  border-bottom: 0.5px solid var(--separator);
+}
+
+.inspector-header h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.inspector-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--control-bg);
+}
+
+.inspector-tab {
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--meta-color);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.inspector-tab:hover {
+  color: var(--text);
+}
+
+.inspector-tab[aria-selected='true'] {
+  background: var(--cell-bg);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.inspector-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.inspector-empty {
+  margin: 24px 16px;
+  color: var(--text-2);
+  text-align: center;
+}
+
+/* Built-in Agent panel (#123, #249). */
+.agent-disabled {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 18px;
+  text-align: center;
+}
+
+.agent-disabled-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--heading);
+}
+
+.agent-disabled-copy {
+  margin: 0 0 6px;
+  color: var(--meta-color);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.agent-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.agent-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 0.5px solid var(--separator);
+  font-size: 11px;
+  color: var(--meta-color);
+}
+
+.agent-model-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.agent-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.agent-mode-select {
+  padding: 2px 6px;
+  border: 0.5px solid var(--separator);
+  border-radius: 5px;
+  background: var(--control-bg);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-mode-select.is-auto {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.agent-mode-select.is-paused {
+  border-color: color-mix(in srgb, var(--amber, #d97706) 55%, transparent);
+  background: color-mix(in srgb, var(--amber, #d97706) 14%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.agent-session-badge {
+  padding: 2px 6px;
+  border: 0.5px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.agent-session-badge:hover {
+  filter: brightness(0.95);
+}
+
+.agent-meta-button {
+  padding: 2px 6px;
+  border: 0.5px solid var(--separator);
+  border-radius: 5px;
+  background: var(--control-bg);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-meta-button:hover {
+  background: var(--control-bg-hover);
+}
+
+.agent-transcript {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+}
+
+.agent-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.agent-msg-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.agent-msg-user {
+  align-self: flex-end;
+  max-width: 92%;
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.agent-msg-assistant {
+  background: var(--cell-bg);
+  border: 0.5px solid var(--separator);
+  color: var(--text);
+}
+
+.agent-md {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.agent-md > :first-child {
+  margin-top: 0;
+}
+
+.agent-md > :last-child {
+  margin-bottom: 0;
+}
+
+.agent-md p {
+  margin: 0;
+}
+
+.agent-md h1,
+.agent-md h2,
+.agent-md h3,
+.agent-md h4,
+.agent-md h5,
+.agent-md h6 {
+  margin: 4px 0 0;
+  color: var(--heading);
+  line-height: 1.3;
+  font-weight: 650;
+}
+
+.agent-md h1 {
+  font-size: 15px;
+}
+
+.agent-md h2 {
+  font-size: 14px;
+}
+
+.agent-md h3 {
+  font-size: 13px;
+}
+
+.agent-md h4,
+.agent-md h5,
+.agent-md h6 {
+  font-size: 12.5px;
+}
+
+.agent-md a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.agent-md code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--cell-output-bg);
+  border: 0.5px solid var(--separator);
+}
+
+.agent-md-code-wrap {
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--window-bg);
+  overflow: hidden;
+}
+
+.agent-md-code-lang {
+  padding: 3px 8px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--cell-output-bg);
+  color: var(--meta-color);
+  font: 10.5px/1.3 var(--font-mono);
+}
+
+.agent-md-pre {
+  margin: 0;
+  padding: 7px 9px;
+  overflow-x: auto;
+  font: 11.5px/1.45 var(--font-mono);
+  white-space: pre;
+  word-break: normal;
+}
+
+.agent-md-pre code {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+.agent-md ul,
+.agent-md ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agent-md li > p {
+  margin: 0;
+}
+
+.agent-md li > p + p {
+  margin-top: 4px;
+}
+
+.agent-md li > ul,
+.agent-md li > ol {
+  margin-top: 3px;
+}
+
+.agent-md-task-item {
+  list-style: none;
+  margin-left: -14px;
+}
+
+.agent-md-task {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.agent-md-checkbox {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.agent-md blockquote {
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 2.5px solid var(--separator);
+  background: var(--cell-output-bg);
+  border-radius: 0 5px 5px 0;
+  color: var(--meta-color);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agent-md hr {
+  margin: 2px 0;
+  border: 0;
+  border-top: 0.5px solid var(--separator);
+}
+
+.agent-md-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--window-bg);
+}
+
+.agent-md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.agent-md :is(th, td) {
+  padding: 5px 7px;
+  border-bottom: 0.5px solid var(--separator);
+  text-align: left;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.agent-md tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.agent-md th {
+  background: var(--cell-output-bg);
+  color: var(--heading);
+  font-weight: 600;
+}
+
+.agent-md td code,
+.agent-md th code {
+  font-size: 0.9em;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.agent-thinking {
+  color: var(--meta-color);
+  font-style: italic;
+}
+
+.agent-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agent-tool {
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--cell-output-bg);
+  font-size: 11.5px;
+}
+
+.agent-tool-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.agent-tool-summary::-webkit-details-marker {
+  display: none;
+}
+
+.agent-tool-name {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.agent-tool-status {
+  font-size: 10.5px;
+  color: var(--meta-color);
+}
+
+.agent-tool-error .agent-tool-status {
+  color: var(--red);
+}
+
+.agent-tool-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 8px 6px;
+}
+
+.agent-code-block {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--window-bg);
+  border: 0.5px solid var(--separator);
+  font: 11px/1.4 var(--font-mono);
+  overflow-x: auto;
+  max-height: 180px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* The highlighted code inside a tool card carries the block's own font and
+ * background; only the token spans add color. */
+.agent-code-block code {
+  font: inherit;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.agent-code-error {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+}
+
+.agent-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--cell-selected-border);
+  background: var(--cell-bg);
+}
+
+.agent-safety-notice {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 0.5px solid color-mix(in srgb, var(--amber, #d97706) 50%, transparent);
+  background: color-mix(in srgb, var(--amber, #d97706) 14%, transparent);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.agent-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-card-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--heading);
+}
+
+.agent-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-card-actions .push-button {
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
+.agent-error {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 0.5px solid color-mix(in srgb, var(--red) 50%, transparent);
+  background: color-mix(in srgb, var(--red) 10%, var(--window-bg));
+  color: var(--text);
+  font-size: 12px;
+}
+
+.agent-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px calc(8px + var(--safe-bottom));
+  border-top: 0.5px solid var(--separator);
+  background: var(--window-bg);
+}
+
+.agent-input {
+  width: 100%;
+  resize: none;
+  padding: 7px 9px;
+  border: 0.5px solid var(--separator);
+  border-radius: 7px;
+  background: var(--cell-bg);
+  color: var(--text);
+  font: 12.5px/1.4 var(--font-ui);
+}
+
+.agent-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.agent-composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.inspector-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 8px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--control-bg);
+  font: 12px/1.3 var(--font-mono);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.inspector-crumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.inspector-crumb {
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0);
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.inspector-crumb:hover {
+  background: var(--hover);
+  text-decoration: underline;
+}
+
+.inspector-crumb-sep {
+  color: var(--meta-color);
+}
+
+.inspector-crumb-current {
+  padding: 1px 2px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.inspector-crumb-expand {
+  margin-left: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0);
+  color: var(--meta-color);
+  font: 12px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.inspector-crumb-expand:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.inspector-crumb-expand:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.variables-tree {
+  padding: 4px 0;
+  font-size: 12px;
+}
+
+.variable-row {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 6px;
+}
+
+/* macOS and iPadOS overlay scrollbars take no layout space and lie over a
+   scroller's last ~15px, where they take clicks (#1314). The sidebar's trees
+   scroll in the inspector body and the expression drawer, so keep a row's
+   Copy and Drill in buttons 16px clear of the scroller's edge: 10px here plus
+   the row's 6px (#1317). */
+.inspector-body .variables-tree,
+.inspector-eval-drawer .variables-tree {
+  padding-right: 10px;
+}
+
+.variable-row:hover {
+  background: var(--hover);
+}
+
+.variable-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.variable-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--meta-color);
+  font: inherit;
+  cursor: pointer;
+}
+
+.variable-toggle:hover {
+  color: var(--text);
+}
+
+.variable-toggle-spacer {
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 18px;
+}
+
+.variable-name {
+  flex: 0 1 auto;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+.variable-index,
+.variable-name.is-index {
+  color: var(--meta-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.variable-arrow {
+  flex: none;
+  color: var(--meta-color);
+  font-family: var(--font-mono);
+}
+
+.variable-value {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+
+.variable-tone-string {
+  color: var(--accent-text);
+}
+
+.variable-tone-number,
+.variable-tone-boolean {
+  color: var(--editor-number);
+}
+
+.variable-tone-null,
+.variable-tone-function {
+  color: var(--meta-color);
+  font-style: italic;
+}
+
+.variable-tone-container {
+  color: var(--meta-color);
+}
+
+.variable-tone-plain {
+  color: var(--text);
+}
+
+.variable-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--meta-color);
+  font: 11px/1.5 var(--font-mono);
+}
+
+.variable-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.variable-row:hover .variable-actions,
+.variable-row:focus-within .variable-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .variable-actions {
+    opacity: 1;
+  }
+}
+
+.variable-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--meta-color);
+  font: 11px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.variable-action:hover {
+  background: var(--control-bg-hover);
+  color: var(--text);
+}
+
+.variable-pager {
+  padding: 4px 8px;
+  border-top: 0.5px solid var(--separator);
+  border-bottom: 0.5px solid var(--separator);
+  margin: 2px 0;
+  background: var(--control-bg);
+  font: 11px/1.3 var(--font-mono);
+  color: var(--meta-color);
+}
+
+.inspector-footer-pager {
+  flex: none;
+  padding: 6px 8px;
+  border-top: 0.5px solid var(--separator);
+  background: var(--control-bg);
+  font: 11px/1.3 var(--font-mono);
+  color: var(--meta-color);
+}
+
+.variable-pager-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.variable-pager-range {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.variable-pager-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.variable-pager-size {
+  padding: 1px 4px;
+  border: 0.5px solid var(--separator);
+  border-radius: 4px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.variable-pager-btn {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0.5px solid var(--separator);
+  border-radius: 4px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.variable-pager-btn:hover:not(:disabled) {
+  background: var(--control-bg-hover);
+}
+
+.variable-pager-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.variable-pager-index {
+  min-width: 28px;
+  text-align: center;
+  color: var(--text);
+}
+
+.inspector-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--window-bg);
+}
+
+.inspector-filter-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 24px;
+  padding: 2px 6px;
+  border: 0.5px solid var(--separator);
+  border-radius: 5px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: 12px/1.3 var(--font-ui);
+}
+
+.inspector-filter-input::placeholder {
+  color: var(--meta-color);
+}
+
+.inspector-sort-select {
+  flex: none;
+  height: 24px;
+  max-width: 96px;
+  padding: 1px 4px;
+  border: 0.5px solid var(--separator);
+  border-radius: 5px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: 11px/1.3 var(--font-ui);
+}
+
+.inspector-fn-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border: 0.5px solid var(--separator);
+  border-radius: 5px;
+  background: var(--window-bg);
+  color: var(--meta-color);
+  font: italic 12px/1 var(--font-mono);
+  cursor: pointer;
+}
+
+.inspector-fn-toggle:hover {
+  background: var(--control-bg-hover);
+  color: var(--text);
+}
+
+.inspector-fn-toggle.is-active {
+  background: var(--selected);
+  border-color: var(--accent-text);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Expand all and Collapse all (#1195): the ƒ toggle's look, upright. */
+.inspector-tree-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border: 0.5px solid var(--separator);
+  border-radius: 5px;
+  background: var(--window-bg);
+  color: var(--meta-color);
+  font: 14px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.inspector-tree-toggle:hover:not(:disabled) {
+  background: var(--control-bg-hover);
+  color: var(--text);
+}
+
+.inspector-tree-toggle:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.inspector-fallback-note {
+  padding: 4px 8px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--control-bg);
+  color: var(--meta-color);
+  font: 11px/1.35 var(--font-ui);
+}
+
+.inspector-link-btn {
+  margin-top: 6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0);
+  color: var(--accent-text);
+  font: 12px/1.3 var(--font-ui);
+  cursor: pointer;
+}
+
+.inspector-link-btn:hover {
+  background: var(--hover);
+  text-decoration: underline;
+}
+
+.inspector-pinned {
+  border-bottom: 0.5px solid var(--separator);
+  padding-bottom: 4px;
+}
+
+.inspector-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px 2px;
+  color: var(--meta-color);
+  font: 600 10px/1.3 var(--font-ui);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.inspector-section-count {
+  font-family: var(--font-mono);
+}
+
+.inspector-pinned-error {
+  margin: 4px 8px;
+  padding: 5px 8px;
+  border-left: 2px solid var(--red);
+  border-radius: 0 4px 4px 0;
+  background: var(--window-bg);
+  color: var(--text);
+  font-size: 11px;
+}
+
+.inspector-pinned-error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.inspector-pinned-expr {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-eval {
+  flex: none;
+  border-top: 0.5px solid var(--separator);
+  background: var(--window-bg);
+}
+
+.inspector-eval-drawer {
+  max-height: 220px;
+  overflow: auto;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--control-bg);
+}
+
+.inspector-eval-drawer .variables-tree {
+  background: var(--window-bg);
+}
+
+.inspector-eval-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  /* The head scrolls with the drawer: keep Dismiss clear of an overlay
+     scrollbar like the rows below it (#1317). */
+  padding: 4px 18px 4px 8px;
+  border-bottom: 0.5px solid var(--separator);
+}
+
+.inspector-eval-drawer-title {
+  color: var(--meta-color);
+  font: 600 10px/1.3 var(--font-ui);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.inspector-eval-drawer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.inspector-eval-btn {
+  padding: 1px 6px;
+  border: 0.5px solid var(--separator);
+  border-radius: 4px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: 11px/1.4 var(--font-ui);
+  cursor: pointer;
+}
+
+.inspector-eval-btn:hover:not(:disabled) {
+  background: var(--control-bg-hover);
+}
+
+.inspector-eval-btn[aria-pressed='true'],
+.inspector-eval-btn[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.inspector-eval-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.inspector-eval-status {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--meta-color);
+  font: 11px/1.4 var(--font-mono);
+}
+
+.inspector-eval-error {
+  margin: 6px 8px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--red);
+  border-radius: 0 4px 4px 0;
+  background: var(--window-bg);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.inspector-eval-error-msg {
+  word-break: break-word;
+}
+
+.inspector-eval-hint {
+  margin-top: 4px;
+  color: var(--meta-color);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.inspector-eval-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+}
+
+.inspector-eval-prompt {
+  flex: none;
+  color: var(--meta-color);
+  font: 12px/1 var(--font-mono);
+}
+
+.inspector-eval-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 24px;
+  padding: 2px 6px;
+  border: 0.5px solid var(--separator);
+  border-radius: 5px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: 12px/1.3 var(--font-mono);
+}
+
+.inspector-eval-input::placeholder {
+  color: var(--meta-color);
+  font-family: var(--font-ui);
+}
+
+.inspector-eval-run {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font: 600 11px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.inspector-eval-run:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.inspector-eval-unsupported {
+  flex: none;
+  padding: 6px 8px;
+  border-top: 0.5px solid var(--separator);
+  background: var(--control-bg);
+  color: var(--meta-color);
+  font: 11px/1.35 var(--font-ui);
+}
+
+/* A phone: the view covers the notebook. */
+@media (max-width: 719.98px) {
+  .content.with-inspector .notebook-page {
+    right: 0;
+  }
+  .inspector {
+    width: auto;
+    left: 0;
+    border-left: 0;
+  }
+}
+
+.publish-sheet > .hint {
+  margin: 0;
+}
+
+/* Run with Parameters (#582). */
+.run-sheet > .hint {
+  margin: 0;
+}
+
+.run-sheet .form-rows label.stacked-row {
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+
+.run-sheet .form-rows label.stacked-row > span {
+  text-align: left;
+}
+
+/* No labels column in this sheet: the checkbox lines up with the field. */
+.run-sheet .form-rows label.check-row {
+  grid-template-columns: auto 1fr;
+}
+
+.run-sheet .form-rows label.check-row > input {
+  grid-column: 1;
+}
+
+.run-sheet textarea {
+  padding: 6px 8px;
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: 12px var(--font-mono);
+  outline: none;
+  resize: vertical;
+  user-select: text;
+}
+
+.run-sheet textarea:focus {
+  box-shadow: 0 0 0 3.5px var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.run-answer {
+  margin-top: 12px;
+}
+
+.run-answer > p {
+  margin: 0 0 6px;
+}
+
+.run-results {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.run-results > div {
+  display: grid;
+  grid-template-columns: minmax(56px, auto) 1fr;
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.run-results dt {
+  color: var(--text-2);
+  text-align: right;
+}
+
+.run-results dd {
+  margin: 0;
+}
+
+.run-results pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 12px var(--font-mono);
+  user-select: text;
+}
+
+/* ---------- DuckDB console (#679, src/components/DuckdbConsole.tsx) ---------- */
+
+.duck-console {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--toolbar-h) 16px 0;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.duck-folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.duck-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.duck-entry {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--separator, rgba(128, 128, 128, 0.25));
+}
+
+.duck-sql {
+  margin: 0;
+  font-family: var(--code-font, ui-monospace, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.duck-status,
+.duck-error {
+  margin: 4px 0 0;
+  font-size: 0.9em;
+}
+
+.duck-error {
+  color: var(--red);
+  white-space: pre-wrap;
+}
+
+.duck-table {
+  margin-top: 6px;
+}
+
+.duck-input {
+  padding: 8px 0 calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--separator, rgba(128, 128, 128, 0.35));
+}
+
+.duck-input .cm-editor {
+  max-height: 40vh;
+  border: 1px solid var(--separator, rgba(128, 128, 128, 0.35));
+  border-radius: 7px;
+  background: transparent;
+}
+
+.duck-input .cm-scroller {
+  font-family: var(--code-font, ui-monospace, monospace);
+}
+
+.duck-input .cm-content {
+  padding: 6px 8px;
+}
+
+.duck-input .cm-focused {
+  outline: 2px solid var(--accent, #3b82f6);
+  outline-offset: -1px;
+}
+
+/* Signature help in a code cell (#676): CodeMirror's tooltip. */
+.cm-signature-help {
+  max-width: 480px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.cm-signature-label {
+  font-family: var(--jp-code-font-family, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cm-signature-active {
+  text-decoration: underline;
+}
+.cm-signature-parameter-doc,
+.cm-signature-doc {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  opacity: 0.8;
+}
+
+/* The input that asks for a symbol's new name (#676). */
+.rename-prompt {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  padding: 6px 8px;
+  background: var(--sheet-bg);
+  color: var(--text);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sheet);
+  font-size: 12px;
+}
+.rename-prompt label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rename-prompt input {
+  min-width: 14em;
+  font: inherit;
+  font-family: var(--jp-code-font-family, monospace);
+}
+
+/* ---------- Data files (#671, src/components/DataPane.tsx) ---------- */
+
+.data-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--toolbar-h) 16px 0;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.data-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 0;
+}
+
+.data-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.data-filter {
+  width: 14em;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--separator, rgba(128, 128, 128, 0.35));
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.data-spacer {
+  flex: 1;
+}
+
+.data-note,
+.data-loading,
+.data-error {
+  margin: 0 0 8px;
+}
+
+.data-error {
+  color: var(--red);
+}
+
+.data-schema {
+  margin-bottom: 8px;
+}
+
+.data-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+}
+
+/* The table fills the pane, its header sticking, instead of the notebook output's 32em. */
+.data-pane:not([data-kind='json']) .data-body {
+  overflow: hidden;
+}
+
+.data-body > .lm-Widget {
+  height: 100%;
+}
+
+.data-pane .gm-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.data-pane .gm-table-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+.data-scalar {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+/* The journal view (#184): a notebook an agent keeps, read and followed live.
+ * The journal covers the notebook, which stays laid out under it, hidden
+ * from sight, the pointer, focus and assistive tech. From display: none,
+ * switching back laid the notebook out again, and macOS WebKit with classic
+ * scrollbars gave a one-line cell no room for its sideways scrollbar (#841). */
+.notebook-page[hidden] {
+  display: block;
+  visibility: hidden;
+}
+
+.journal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: var(--toolbar-h);
+  background: var(--window-bg);
+}
+
+.journal-header {
+  padding: 12px max(16px, var(--safe-right)) 8px max(16px, var(--safe-left));
+  border-bottom: 1px solid var(--separator);
+}
+
+/* The mono eyebrow above the title, "TYPESCRIPT · 9 NOV 2026 · KEPT WITH CLAUDE" (#852, #897). */
+.journal-eyebrow {
+  margin: 0 0 3px;
+  color: var(--accent-text);
+  font: 11px/1.3 var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.journal-title {
+  margin: 0;
+  color: var(--heading);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.journal-meta {
+  margin: 3px 0 0;
+  color: var(--meta-color);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.journal-clean-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 6px 0 0;
+  color: var(--meta-color);
+  font-size: 12px;
+}
+
+.journal-clean-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--ready);
+}
+
+.journal-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 8px max(16px, var(--safe-right)) 8px max(16px, var(--safe-left));
+  border-bottom: 1px solid var(--separator);
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.journal-running {
+  flex: 1;
+  color: var(--accent-text);
+}
+
+.journal button,
+.journal textarea {
+  font: inherit;
+}
+
+.journal-open,
+.journal-actions button,
+.journal-fold,
+.journal-chip {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--control-bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.journal-open:hover,
+.journal-actions button:hover:not(:disabled),
+.journal-fold:hover {
+  background: var(--control-bg-hover);
+}
+
+.journal button:disabled,
+.journal textarea:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.journal-banner {
+  padding: 10px 16px;
+  background: rgba(255, 149, 0, 0.16);
+  border-bottom: 1px solid var(--orange);
+  font-size: 13px;
+}
+
+.journal-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.journal-content {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 8px max(16px, var(--safe-right)) 24px max(16px, var(--safe-left));
+}
+
+.journal-empty {
+  color: var(--text-3);
+  text-align: center;
+}
+
+/* A journal cell that holds code and its output is the notebook's card
+ * (#852): code and output together, in the cell's own border and background.
+ * A note or a finding is prose, not a card: no border, no fill. */
+.journal-cell {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 12px;
+  margin: 8px 0;
+  padding: 12px 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+}
+
+.journal-cell[data-cell-type='code'] {
+  border-color: var(--cell-border);
+  background: var(--cell-bg);
+}
+
+/* A finding right after a figure belongs to it: less gap, so it reads as
+ * the figure's caption (as in the mockup). */
+.journal-cell[data-cell-type='code'] + .journal-cell {
+  margin-top: 2px;
+}
+
+.journal-gutter {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.journal-prov {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.journal-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--gray);
+}
+
+.journal-executed .journal-dot {
+  background: var(--green);
+}
+
+.journal-recorded .journal-dot {
+  background: var(--orange);
+}
+
+.journal-note .journal-dot {
+  background: var(--ready);
+}
+
+.journal-chip {
+  min-height: 44px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.journal-chip-static {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  cursor: default;
+}
+
+.journal-rev {
+  position: relative;
+}
+
+.journal-rev-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 5;
+  width: min(420px, calc(100vw - 48px));
+  max-height: 50vh;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--window-bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+/* On a phone or narrow Split View (<= 600px), the gutter stacks above the cell
+   so code cards and figures keep the full column, and revision panels span the
+   cell width (#798, #913). */
+@media (max-width: 600px) {
+  .journal-header,
+  .journal-status,
+  .journal-composer {
+    padding-right: calc(12px + var(--safe-right));
+    padding-left: calc(12px + var(--safe-left));
+  }
+
+  .journal-title {
+    font-size: 22px;
+  }
+
+  .journal-content {
+    padding: 8px calc(12px + var(--safe-right)) 24px calc(12px + var(--safe-left));
+  }
+
+  .journal-cell {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding: 10px 12px;
+  }
+
+  .journal-gutter {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    align-items: center;
+  }
+
+  .journal-rev {
+    position: static;
+  }
+
+  .journal-rev-panel {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-width: 100%;
+  }
+}
+
+.journal-rev-meta {
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.journal-rev-panel pre,
+.journal-code {
+  margin: 4px 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--code-font, var(--font-mono));
+  font-size: 12.5px;
+}
+
+.journal-body {
+  min-width: 0;
+}
+
+.journal-fold {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 10px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--code-font, var(--font-mono));
+  font-size: 12.5px;
+}
+
+.journal-output {
+  margin-top: 6px;
+  overflow-x: auto;
+}
+
+/* The notebook's meta line under a figure's output (#852), in the journal's
+ * own words: what the outputs are, with no time. */
+.journal-output-meta {
+  margin-top: 8px;
+  padding-top: 5px;
+  border-top: 1px solid var(--separator);
+  color: var(--meta-color);
+  font: 11px/1.4 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-rendered {
+  min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
+  /* A long word or link wraps rather than widening the journal (#798).
+     Not `anywhere`: that would let a table's columns shrink to a letter. */
+  overflow-wrap: break-word;
+}
+
+/* Headings in dark mode take moon cream (#897). */
+.journal-rendered .jp-RenderedMarkdown h1,
+.journal-rendered .jp-RenderedMarkdown h2,
+.journal-rendered .jp-RenderedMarkdown h3,
+.journal-rendered .jp-RenderedMarkdown h4,
+.journal-rendered .jp-RenderedMarkdown h5,
+.journal-rendered .jp-RenderedMarkdown h6 {
+  color: var(--heading);
+}
+
+/* Wide content scrolls in its own box, not the journal (#798). Outputs
+   already do (.journal-output); a Markdown table, code block or display
+   equation, which has no box of its own, becomes one. A narrow table
+   keeps its width and stays centered. Images and SVG already shrink to the column (JupyterLab's
+   max-width: 100%). */
+.journal-rendered .jp-RenderedMarkdown table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.journal-rendered .jp-RenderedMarkdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* overflow-x: auto alone makes overflow-y auto too, and MathJax's box
+   overhangs it by a pixel or two, so the equation would scroll
+   vertically. */
+.journal-rendered .jp-RenderedMarkdown mjx-container[display='true'] {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.journal-follow {
+  position: absolute;
+  right: 16px;
+  bottom: calc(120px + var(--safe-bottom));
+  z-index: 6;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+
+.journal-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px max(16px, var(--safe-right)) calc(8px + var(--safe-bottom))
+    max(16px, var(--safe-left));
+  border-top: 1px solid var(--separator);
+}
+
+.journal-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.journal-text {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--control-bg);
+  color: var(--text);
+  resize: vertical;
+}
+
+.journal-hint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.journal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* While the opening's cell is held in place, the browser doesn't move the
+   scroll to keep what it thinks is in view when content above renders. */
+.journal-scroll[data-anchored] {
+  overflow-anchor: none;
+}
+
+/* A phone's composer, collapsed: two buttons side by side, full width. */
+.journal-actions-collapsed button {
+  flex: 1;
+}
+
+@media (max-width: 480px) {
+  .journal-actions button {
+    flex: 1;
+  }
+}
+
+/* ---------- Connected machines (#701) ---------- */
+
+.machine-banner {
+  position: absolute;
+  z-index: 5;
+  top: var(--toolbar-h);
+  left: 0;
+  right: 0;
+  padding: 6px 12px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  /* Dark text in both themes: white on the orange reads at about 2:1,
+   * this at 7.6:1 or more (#802, src/styles/contrast.test.ts). */
+  color: var(--on-warning);
+  background: var(--orange);
+}
+
+.readonly-banner {
+  position: absolute;
+  z-index: 5;
+  top: var(--toolbar-h);
+  left: 0;
+  right: 0;
+  padding: 6px 12px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--on-warning);
+  background: var(--orange);
+}
+
+.place-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--control-bg);
+}
+
+.place-label .place-name {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.place-tabs {
+  display: flex;
+  gap: 2px;
+  margin: 8px 0 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--control-bg);
+}
+
+.place-tabs button {
+  flex: 1;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text-2);
+  background: transparent;
+  cursor: pointer;
+}
+
+.place-tabs button[aria-selected='true'] {
+  color: var(--text);
+  background: var(--window-bg);
+  box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.2);
+}
+
+.journal-item-agent,
+.journal-item-status {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.journal-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+.journal-item-status.running {
+  color: var(--green);
+}
+
+/* The DuckDB console's name, which a click edits (#735). */
+.duck-name {
+  min-width: 0;
+  max-width: 24em;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+
+.duck-rename {
+  width: 16em;
+}
+
+.duck-recent {
+  width: auto;
+  max-width: 16em;
+}
+
+/* ---------- First open (#815) ---------- */
+
+/* The start screen, in the empty state: three ways in, each a push button
+   with a line under it, and the browser-storage note between the two that
+   keep work in the browser. */
+.start-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(360px, calc(100% - 32px));
+}
+
+.start-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+.start-actions .push-button {
+  min-width: 200px;
+  height: 32px;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.start-actions .push-button:first-child {
+  margin-top: 0;
+}
+
+.start-detail,
+.start-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  text-wrap: balance;
+}
+
+.empty-state .start-detail,
+.empty-state .start-note {
+  margin: 0;
+}
+
+.start-note {
+  margin-top: 14px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--control-bg);
+}
+
+.empty-state .start-note {
+  margin-top: 14px;
+  margin-bottom: 4px;
+}
+
+.start-error {
+  margin: 14px 0 0;
+  text-align: center;
+}
+
+/* Where browser work is kept, floating over the foot of the notebook until
+   dismissed. */
+.storage-notice {
+  position: absolute;
+  bottom: calc(12px + var(--safe-bottom));
+  left: 50%;
+  z-index: 9;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(600px, calc(100% - 32px - var(--safe-left) - var(--safe-right)));
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--window-bg);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  font-size: 13px;
+  transform: translateX(-50%);
+}
+
+.storage-notice-text {
+  min-width: 0;
+}
+
+.storage-notice .push-button {
+  flex: none;
+  height: 26px;
+}
+
+.storage-notice-dismiss {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.storage-notice-dismiss:hover {
+  background: var(--control-bg-hover);
+}
+
+/* A touch screen: targets of 44px. */
+.touch-ui .storage-notice .push-button,
+.touch-ui .storage-notice-dismiss,
+.touch-ui .nonlive-notice-dismiss,
+.touch-ui .update-notice-dismiss,
+.touch-ui .start-actions .push-button {
+  min-height: 44px;
+}
+
+.touch-ui .storage-notice-dismiss,
+.touch-ui .nonlive-notice-dismiss,
+.touch-ui .update-notice-dismiss {
+  min-width: 44px;
+}
+
+/* Quiet note when a server has no document rooms (stock jupyter_server
+   without jupyter-collaboration, #706): floats unobtrusively at the foot of
+   the pane until dismissed. */
+.nonlive-notice {
+  position: absolute;
+  bottom: calc(12px + var(--safe-bottom));
+  left: 50%;
+  z-index: 9;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(640px, calc(100% - 32px - var(--safe-left) - var(--safe-right)));
+  padding: 7px 8px 7px 14px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--window-bg);
+  color: var(--text);
+  box-shadow: var(--shadow-notice);
+  font-size: 13px;
+  line-height: 1.4;
+  transform: translateX(-50%);
+}
+
+.nonlive-notice-text {
+  min-width: 0;
+}
+
+.nonlive-notice code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.nonlive-notice-dismiss {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--meta-color);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.nonlive-notice-dismiss:hover {
+  background: var(--control-bg-hover);
+}
+
+.nonlive-notice-dismiss:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Server update notice (#826), floating unobtrusively at the foot of the web UI
+   until dismissed for that release. Never shown alongside .storage-notice
+   (server vs. browser backend) or in the native Apple apps. */
+.update-notice {
+  position: absolute;
+  bottom: calc(12px + var(--safe-bottom));
+  left: 50%;
+  z-index: 9;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(640px, calc(100% - 32px - var(--safe-left) - var(--safe-right)));
+  padding: 7px 8px 7px 14px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--cell-bg);
+  color: var(--text);
+  box-shadow: var(--shadow-notice);
+  font-size: 13px;
+  line-height: 1.4;
+  transform: translateX(-50%);
+}
+
+.update-notice-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.update-notice-text {
+  min-width: 0;
+}
+
+.update-notice-cmd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.update-notice-dismiss {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--meta-color);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.update-notice-dismiss:hover {
+  background: var(--control-bg-hover);
+}
+
+.update-notice-dismiss:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* A short window (a phone on its side) scrolls the start screen rather than
+   cutting off its last button: auto margins centre it when it fits and
+   start it at the top when it doesn't. The window's one row is the window's
+   height: with the default `auto` row it grew to the start screen's height,
+   below the visible window, out of reach of any scrolling. */
+.window {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.empty-state:has(.start-screen) {
+  justify-content: flex-start;
+  overflow-y: auto;
+}
+
+.empty-state:has(.start-screen) > .app-mark {
+  margin-top: auto;
+}
+
+.start-screen {
+  margin-bottom: auto;
+}
+
+@media (max-height: 520px) {
+  .empty-state:has(.start-screen) .app-mark img {
+    width: 48px;
+    height: 48px;
+  }
+}
+
+/* ---------- Inline expand bars & full-window view (#822) ---------- */
+
+.gn-output-bar,
+.gn-source-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 6px;
+  padding: 3px 8px;
+  border-left: 3px solid var(--text-2);
+  background: var(--window-bg);
+  color: var(--text);
+  font: 12px var(--font-ui);
+}
+
+.gn-output-label,
+.gn-source-label {
+  font-weight: 600;
+}
+
+.gn-output-toggle,
+.gn-source-toggle {
+  margin-left: auto;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--control-bg);
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.gn-output-toggle:hover,
+.gn-source-toggle:hover {
+  background: var(--control-bg-hover);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .gn-output-toggle,
+  .gn-source-toggle {
+    min-height: 36px;
+    padding: 0 14px;
+  }
+}
+
+.expanded-view {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+  padding-bottom: var(--safe-bottom);
+  background: var(--window-bg);
+  color: var(--text);
+  --jp-ui-font-family: var(--font-ui);
+  --jp-content-font-family: var(--font-ui);
+  --jp-code-font-family: var(--code-font, var(--font-mono));
+  --jp-code-font-size: var(--code-font-size, 12.5px);
+  --jp-code-line-height: 1.55;
+  --jp-content-font-size1: 14px;
+  --jp-ui-font-size1: 13px;
+  --jp-brand-color1: var(--accent);
+  --jp-content-font-color1: var(--text);
+  --jp-content-font-color2: var(--text-2);
+  --jp-content-font-color3: var(--text-3);
+  --jp-ui-font-color1: var(--text);
+  --jp-ui-font-color2: var(--text-2);
+  --jp-content-link-color: var(--accent-text);
+  --jp-layout-color0: var(--cell-bg, var(--window-bg));
+  --jp-layout-color1: var(--window-bg);
+  --jp-layout-color2: var(--control-bg);
+  --jp-border-color1: var(--separator);
+  --jp-border-color2: var(--separator);
+  --jp-cell-editor-background: var(--cell-bg, var(--window-bg));
+  --jp-cell-editor-active-background: var(--cell-bg, var(--window-bg));
+  --jp-mirror-editor-number-color: var(--editor-number);
+}
+
+.expanded-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: calc(10px + var(--safe-top)) 14px 10px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--toolbar-bg, var(--sheet-bg));
+}
+
+.expanded-title {
+  flex: 1 1 160px;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.expanded-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+
+.expanded-wrap[aria-pressed='true'] {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.expanded-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--cell-bg, var(--window-bg));
+}
+
+.expanded-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.expanded-editor .cm-editor {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: var(--cell-bg, var(--window-bg));
+  font-family: var(--code-font, var(--font-mono));
+  font-size: var(--code-font-size, 12.5px);
+  font-feature-settings: var(--code-font-features, normal);
+}
+
+.expanded-editor .cm-scroller {
+  overflow: auto;
+  font-family: inherit;
+}
+
+.expanded-editor .cm-gutters {
+  background: var(--window-bg);
+  border-right: 1px solid var(--separator);
+  color: var(--text-3);
+}
+
+.expanded-table-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 14px 12px;
+}
+
+.expanded-table-host .gm-table {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.expanded-table-host .gm-table-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+
+.expanded-view .gm-table th {
+  background: var(--window-bg);
+  z-index: 1;
+}
+
+.expanded-html-host {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+}
+
+.expanded-html-host iframe.gn-OutputFrame {
+  width: 100%;
+  border: 0;
+  display: block;
+}
+
+.expanded-chart-host {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+}
+
+/* The chart is an image of the SVG: scale it to the host's width and keep its
+   aspect ratio. A chart taller than the dialog scrolls in the host. */
+.expanded-chart-host .jp-RenderedVega,
+.expanded-chart-host .jp-RenderedSVG {
+  display: block;
+}
+
+.expanded-chart-host img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+@media (max-width: 600px) {
+  .expanded-header {
+    padding: calc(8px + var(--safe-top)) 10px 8px;
+  }
+
+  .expanded-table-host,
+  .expanded-html-host,
+  .expanded-chart-host {
+    padding: 8px 10px 10px;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .expanded-editor .cm-editor {
+    font-size: max(16px, var(--code-font-size, 12.5px));
+  }
+}
+
+.touch-ui .expanded-header .push-button {
+  min-height: 44px;
+}
+
+/* ---------- Expanded variable modal (#1105) ---------- */
+
+/* A dialog over a dimmed notebook, not a full-window page (#1134). Phones keep the
+   full-window layout. The backdrop is the dialog's sibling, just under it. */
+.variable-modal-backdrop {
+  display: none;
+}
+
+.variable-modal-crumb-range {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 601px) {
+  .variable-modal-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 95;
+    background: rgba(0, 0, 0, 0.28);
+    animation: fade 0.2s ease-out;
+  }
+
+  .expanded-view.variable-modal {
+    inset: max(24px, var(--safe-top)) max(24px, var(--safe-right)) max(24px, var(--safe-bottom))
+      max(24px, var(--safe-left));
+    max-width: 1100px;
+    max-height: 860px;
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--separator);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sheet);
+  }
+
+  .variable-modal .expanded-header {
+    padding-top: 10px;
+  }
+}
+
+.variable-modal-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.variable-modal-heading .expanded-title {
+  flex: 0 1 auto;
+  font-family: var(--font-mono);
+}
+
+.variable-modal-type {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--meta-color);
+  font: 12px/1.3 var(--font-mono);
+}
+
+.variable-modal-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 0.5px solid var(--separator);
+  border-radius: 7px;
+  background: var(--control-bg);
+}
+
+.variable-modal-view-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0);
+  color: var(--text);
+  font: 12px/1 var(--font-ui);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.variable-modal-view-btn:hover:not(:disabled):not(.is-active) {
+  background: var(--hover);
+}
+
+.variable-modal-view-btn.is-active {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.variable-modal-view-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.variable-modal-view-btn:focus-visible,
+.variable-modal-sort-btn:focus-visible,
+.variable-modal-row-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.variable-modal-breadcrumbs {
+  padding: 6px 14px;
+}
+
+.variable-modal-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--window-bg);
+}
+
+.variable-modal-notice {
+  padding: 7px 14px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--control-bg);
+  color: var(--meta-color);
+  font-size: 12px;
+}
+
+.variable-modal-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  border-bottom: 0.5px solid var(--separator);
+  border-left: 2px solid var(--red);
+  background: var(--window-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.variable-modal-error .inspector-link-btn {
+  margin-top: 0;
+  flex: none;
+}
+
+.variable-modal-body {
+  background: var(--window-bg);
+}
+
+.variable-modal-table-wrap,
+.variable-modal-tree-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--window-bg);
+}
+
+/* 14px on the right, plus the row's 6px, keeps the row buttons clear of an
+   overlay scrollbar, as in the Table (#1314). */
+.variable-modal-tree-wrap {
+  padding: 4px 14px 4px 8px;
+}
+
+.variable-modal-tree {
+  background: var(--window-bg);
+}
+
+.variable-modal-tree .variable-action {
+  padding: 0 6px;
+}
+
+.variable-modal-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  background: var(--window-bg);
+  color: var(--text);
+  font: 12.5px/1.45 var(--font-mono);
+}
+
+.variable-modal-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--window-bg);
+  background-image: linear-gradient(var(--control-bg), var(--control-bg));
+  color: var(--meta-color);
+  font: 600 11px/1.2 var(--font-ui);
+  letter-spacing: 0.02em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.variable-modal-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: rgba(0, 0, 0, 0);
+  color: var(--meta-color);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.variable-modal-sort-btn:hover {
+  color: var(--text);
+}
+
+.variable-modal-col-key {
+  width: 24%;
+}
+
+.variable-modal-col-type {
+  width: 16%;
+}
+
+.variable-modal-col-value {
+  width: auto;
+}
+
+.variable-modal-col-actions {
+  /* table-layout: fixed takes this width from the header cell, which is in
+     the buttons' 11px UI font, so em here tracks their text. With `*` set to
+     border-box, the width is the whole column, padding included. 70px is the
+     actions cell's padding (12px left, 20px right) plus both buttons'
+     margins, padding and borders (82px under .touch-ui, below); 7.5em
+     leaves room for "Copy" and "Drill in" in wider fallback fonts (#1258). */
+  width: calc(70px + 7.5em);
+  text-align: right;
+}
+
+.variable-modal-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.variable-modal-table tbody tr {
+  border-bottom: 0.5px solid var(--separator);
+}
+
+.variable-modal-table tbody tr:hover {
+  background: var(--hover);
+}
+
+.variable-modal-table tbody tr.is-expandable {
+  cursor: pointer;
+}
+
+.variable-modal-table tbody td {
+  padding: 6px 12px;
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.variable-modal-cell-key {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.variable-modal-cell-key.is-index {
+  color: var(--meta-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.variable-modal-cell-type {
+  color: var(--meta-color);
+}
+
+.variable-modal-cell-value {
+  color: var(--text);
+}
+
+.variable-modal-cell-badge {
+  margin-left: 6px;
+}
+
+.variable-modal-cell-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* macOS and iPadOS overlay scrollbars take no layout space and lie over the
+   table's right edge, where they take clicks; 20px keeps the buttons clear of
+   them (#1314). */
+.variable-modal-table tbody td.variable-modal-cell-actions {
+  padding-right: 20px;
+}
+
+/* The body is user-select: none; the viewer's Table and Tree text can be
+   selected and copied (#1264). Badges sit inside selectable cells and rows, so
+   they opt out; headers, buttons, the arrow and the pager never opt in. Tree
+   rules are scoped to the dialog's tree, not the sidebar's. */
+.variable-modal-table tbody td.variable-modal-cell-key,
+.variable-modal-table tbody td.variable-modal-cell-type,
+.variable-modal-table tbody td.variable-modal-cell-value,
+.variable-modal-tree .variable-name,
+.variable-modal-tree .variable-value {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.variable-modal-cell-badge,
+.variable-modal-tree .variable-badge {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.variable-modal-row-btn {
+  margin-left: 4px;
+  padding: 2px 7px;
+  border: 0.5px solid var(--separator);
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: 11px/1.3 var(--font-ui);
+  cursor: pointer;
+}
+
+.variable-modal-row-btn:hover:not(:disabled) {
+  background: var(--control-bg-hover);
+}
+
+.variable-modal-raw-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--window-bg);
+}
+
+.variable-modal-raw-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 0.5px solid var(--separator);
+  background: var(--control-bg);
+}
+
+.variable-modal-raw-kind {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--meta-color);
+}
+
+.variable-modal-raw-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.variable-modal-raw-pre {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--window-bg);
+  color: var(--text);
+  font: var(--code-font-size, 12.5px) / 1.55 var(--code-font, var(--font-mono));
+  white-space: pre;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.variable-modal-raw-pre.is-wrapped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ANSI colors a kernel put in a variable's text (#1196): theme-aware, at least 4.5:1 on --window-bg in every catalog theme (contrast.test.ts). */
+.variable-modal-raw-pre {
+  --gn-ansi-black: #3b3b40;
+  --gn-ansi-red: #c2271d;
+  --gn-ansi-green: #1d7a2e;
+  --gn-ansi-yellow: #8a6100;
+  --gn-ansi-blue: #1f58c4;
+  --gn-ansi-magenta: #a2328f;
+  --gn-ansi-cyan: #0d7a8a;
+  --gn-ansi-white: #6a6a72;
+  --gn-ansi-bright-black: #5c5c63;
+  --gn-ansi-bright-red: #c4302a;
+  --gn-ansi-bright-green: #23803a;
+  --gn-ansi-bright-yellow: #946500;
+  --gn-ansi-bright-blue: #2f66d0;
+  --gn-ansi-bright-magenta: #b0389c;
+  --gn-ansi-bright-cyan: #0e7787;
+  --gn-ansi-bright-white: #4a4a52;
+}
+
+:root[data-scheme='dark'] .variable-modal-raw-pre {
+  --gn-ansi-black: #8b90a8;
+  --gn-ansi-red: #ff6b61;
+  --gn-ansi-green: #5fd778;
+  --gn-ansi-yellow: #e6c860;
+  --gn-ansi-blue: #7aa7ff;
+  --gn-ansi-magenta: #e08fe0;
+  --gn-ansi-cyan: #5fd3e0;
+  --gn-ansi-white: #d5d7e0;
+  --gn-ansi-bright-black: #a9aec4;
+  --gn-ansi-bright-red: #ff8f87;
+  --gn-ansi-bright-green: #86e69a;
+  --gn-ansi-bright-yellow: #f2d982;
+  --gn-ansi-bright-blue: #9dbfff;
+  --gn-ansi-bright-magenta: #f0aef0;
+  --gn-ansi-bright-cyan: #86e3ed;
+  --gn-ansi-bright-white: #f5f5f7;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-scheme]) .variable-modal-raw-pre {
+    --gn-ansi-black: #8b90a8;
+    --gn-ansi-red: #ff6b61;
+    --gn-ansi-green: #5fd778;
+    --gn-ansi-yellow: #e6c860;
+    --gn-ansi-blue: #7aa7ff;
+    --gn-ansi-magenta: #e08fe0;
+    --gn-ansi-cyan: #5fd3e0;
+    --gn-ansi-white: #d5d7e0;
+    --gn-ansi-bright-black: #a9aec4;
+    --gn-ansi-bright-red: #ff8f87;
+    --gn-ansi-bright-green: #86e69a;
+    --gn-ansi-bright-yellow: #f2d982;
+    --gn-ansi-bright-blue: #9dbfff;
+    --gn-ansi-bright-magenta: #f0aef0;
+    --gn-ansi-bright-cyan: #86e3ed;
+    --gn-ansi-bright-white: #f5f5f7;
+  }
+}
+
+.gn-ansi-fg-0 {
+  color: var(--gn-ansi-black);
+}
+
+.gn-ansi-bg-0 {
+  background-color: #1e1e1e;
+}
+
+.gn-ansi-fg-1 {
+  color: var(--gn-ansi-red);
+}
+
+.gn-ansi-bg-1 {
+  background-color: #cd3131;
+}
+
+.gn-ansi-fg-2 {
+  color: var(--gn-ansi-green);
+}
+
+.gn-ansi-bg-2 {
+  background-color: #0dbc79;
+}
+
+.gn-ansi-fg-3 {
+  color: var(--gn-ansi-yellow);
+}
+
+.gn-ansi-bg-3 {
+  background-color: #e5e510;
+}
+
+.gn-ansi-fg-4 {
+  color: var(--gn-ansi-blue);
+}
+
+.gn-ansi-bg-4 {
+  background-color: #2472c8;
+}
+
+.gn-ansi-fg-5 {
+  color: var(--gn-ansi-magenta);
+}
+
+.gn-ansi-bg-5 {
+  background-color: #bc3fbc;
+}
+
+.gn-ansi-fg-6 {
+  color: var(--gn-ansi-cyan);
+}
+
+.gn-ansi-bg-6 {
+  background-color: #11a8cd;
+}
+
+.gn-ansi-fg-7 {
+  color: var(--gn-ansi-white);
+}
+
+.gn-ansi-bg-7 {
+  background-color: #e5e5e5;
+}
+
+.gn-ansi-fg-8 {
+  color: var(--gn-ansi-bright-black);
+}
+
+.gn-ansi-bg-8 {
+  background-color: #666666;
+}
+
+.gn-ansi-fg-9 {
+  color: var(--gn-ansi-bright-red);
+}
+
+.gn-ansi-bg-9 {
+  background-color: #f14c4c;
+}
+
+.gn-ansi-fg-10 {
+  color: var(--gn-ansi-bright-green);
+}
+
+.gn-ansi-bg-10 {
+  background-color: #23d18b;
+}
+
+.gn-ansi-fg-11 {
+  color: var(--gn-ansi-bright-yellow);
+}
+
+.gn-ansi-bg-11 {
+  background-color: #f5f543;
+}
+
+.gn-ansi-fg-12 {
+  color: var(--gn-ansi-bright-blue);
+}
+
+.gn-ansi-bg-12 {
+  background-color: #3b8eea;
+}
+
+.gn-ansi-fg-13 {
+  color: var(--gn-ansi-bright-magenta);
+}
+
+.gn-ansi-bg-13 {
+  background-color: #d670d6;
+}
+
+.gn-ansi-fg-14 {
+  color: var(--gn-ansi-bright-cyan);
+}
+
+.gn-ansi-bg-14 {
+  background-color: #29b8db;
+}
+
+.gn-ansi-fg-15 {
+  color: var(--gn-ansi-bright-white);
+}
+
+.gn-ansi-bg-15 {
+  background-color: #ffffff;
+}
+
+/*
+ * Backgrounds are the same in every scheme, so a run with a background and no foreground gets
+ * the text color that reads on it (`gn-ansi-on-light` / `gn-ansi-on-dark`, chosen by index).
+ */
+.gn-ansi-on-light {
+  color: #111114;
+}
+
+.gn-ansi-on-dark {
+  color: #ffffff;
+}
+
+.gn-ansi-bold {
+  font-weight: 700;
+}
+
+.gn-ansi-dim {
+  opacity: 0.65;
+}
+
+.gn-ansi-italic {
+  font-style: italic;
+}
+
+.gn-ansi-underline {
+  text-decoration: underline;
+}
+
+.variable-modal-html-sanitized {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  background: var(--window-bg);
+  color: var(--text);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.variable-modal-image-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--window-bg);
+}
+
+.variable-modal-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.variable-modal-empty {
+  margin: 28px 16px;
+  color: var(--meta-color);
+  font-size: 13px;
+  text-align: center;
+}
+
+.variable-modal-footer {
+  padding: 7px 14px;
+  background: var(--control-bg);
+}
+
+@media (max-width: 600px) {
+  .variable-modal-controls,
+  .variable-modal-breadcrumbs,
+  .variable-modal-raw-bar,
+  .variable-modal-footer {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .variable-modal-col-type,
+  .variable-modal-cell-type {
+    display: none;
+  }
+
+  .variable-modal-col-key {
+    width: 30%;
+  }
+}
+
+.touch-ui .inspector-crumb-expand {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.touch-ui .variable-modal-view-btn {
+  min-height: 44px;
+  padding: 0 12px;
+}
+
+.touch-ui .variable-modal-row-btn {
+  min-height: 36px;
+  padding: 0 10px;
+}
+
+/* The touch buttons' 10px side padding adds 12px to the fixed part. */
+.touch-ui .variable-modal-col-actions {
+  width: calc(82px + 7.5em);
+}
+
+.touch-ui .variable-modal .variable-pager-btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.touch-ui .variable-modal .variable-pager-size,
+.touch-ui .variable-modal .inspector-eval-btn {
+  min-height: 44px;
+  padding: 0 10px;
+}
+
+/* WebKit draws a native select at its own height and ignores min-height, so
+   on Safari the page size stayed 18px. Drawn as a plain control instead, with
+   its own chevron, it takes the 44px. */
+.touch-ui .variable-modal .variable-pager-size {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 44px;
+  padding-right: 24px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    right 13px center,
+    right 9px center;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+}
+
+/* ---------- Room save attention and recovery copies (#831) ---------- */
+
+.pane-top-banners {
+  position: absolute;
+  z-index: 8;
+  top: var(--toolbar-h);
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.pane-top-banners > * {
+  pointer-events: auto;
+}
+
+.banner-retry {
+  margin-left: 10px;
+  padding: 1px 10px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.banner-retry:hover {
+  /* currentColor follows the banner's text, so it shows on dark and light. */
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+@media (pointer: coarse) {
+  .banner-retry {
+    min-height: 32px;
+    padding: 4px 14px;
+  }
+}
+
+.pane-top-banners .machine-banner,
+.pane-top-banners .readonly-banner {
+  position: static;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.recovery-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  width: min(640px, calc(100% - 32px - var(--safe-left) - var(--safe-right)));
+  margin-top: 8px;
+  padding: 9px 12px;
+  border: 1.5px solid var(--orange);
+  border-radius: 10px;
+  background: var(--window-bg);
+  color: var(--text);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+}
+
+.recovery-banner.is-local {
+  border-color: var(--accent);
+}
+
+.pane-top-banners > .machine-banner + .recovery-banner,
+.pane-top-banners > .readonly-banner + .recovery-banner {
+  margin-top: 0;
+}
+
+.recovery-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.recovery-banner-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.recovery-banner-detail {
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.recovery-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.recovery-sheet {
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100vh - var(--toolbar-h) - 24px - var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+}
+
+.recovery-note {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 12px;
+}
+
+.recovery-copy-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.recovery-copy-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.recovery-copy-tab.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.recovery-copy-tab-reason {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.recovery-copy-tab-time {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.recovery-copy-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.recovery-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.recovery-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.recovery-reason-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--orange);
+  color: var(--on-warning);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.recovery-reason-pill.is-local {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.recovery-timestamp {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.recovery-detail-line {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.recovery-conflict-cells {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--orange);
+  background: var(--window-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.recovery-cell-id {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: 11px var(--font-mono);
+}
+
+.recovery-diff-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.recovery-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.recovery-cells {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recovery-cell-card {
+  border: 0.5px solid var(--separator);
+  border-radius: 8px;
+  background: var(--window-bg);
+  overflow: hidden;
+}
+
+.recovery-cell-card.conflict {
+  border: 1px solid var(--orange);
+}
+
+.recovery-cell-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 0.5px solid var(--separator);
+  font-size: 12px;
+}
+
+.recovery-cell-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.recovery-cell-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.recovery-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.recovery-badge.conflict {
+  background: var(--orange);
+  color: var(--on-warning);
+}
+
+.recovery-cell-diff {
+  margin: 0;
+  padding: 8px 10px;
+  font: 12px/1.45 var(--font-mono);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+.diff-line {
+  display: block;
+}
+
+.diff-line.diff-added {
+  border-left: 2px solid var(--accent);
+  padding-left: 6px;
+  background: var(--accent-soft);
+}
+
+.diff-line.diff-removed {
+  border-left: 2px solid var(--red);
+  padding-left: 6px;
+  color: var(--text-2);
+}
+
+.recovery-outputs-note {
+  margin: 0;
+  padding: 5px 10px;
+  border-top: 0.5px solid var(--separator);
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.recovery-empty,
+.recovery-restore-note {
+  margin-left: 0;
+}
+
+.recovery-sheet-buttons {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 600px) {
+  .recovery-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .recovery-banner-actions {
+    justify-content: flex-end;
+  }
+}
+
+/* ---------- Shortcuts overlay (#1170) ---------- */
+
+.shortcuts-overlay {
+  width: min(640px, calc(100vw - 32px));
+  /* The window below the toolbar, less the backdrop's top gap and a margin:
+     the list takes what the title, filter and buttons leave, however they
+     wrap on a narrow window. */
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--toolbar-h) - 24px);
+  max-height: calc(100dvh - var(--toolbar-h) - 24px);
+}
+
+.shortcuts-overlay .shortcuts-list {
+  margin-top: 10px;
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.shortcuts-overlay .shortcuts-list:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* ---------- API Reference in the browser web app (#1178) ---------- */
+
+.reference-toggle {
+  gap: 4px;
+  cursor: pointer;
+}
+
+.reference-toggle svg {
+  transition: transform 0.12s ease;
+}
+
+.reference-toggle svg.open {
+  transform: rotate(90deg);
+}
+
+.reference-index .sidebar-search {
+  padding-top: 4px;
+}
+
+.reference-page {
+  margin-top: 4px;
+  font-weight: 600;
+}
+
+.reference-entries {
+  margin-left: 6px;
+}
+
+.reference-entry {
+  min-height: 24px;
+  font-size: 12px;
+}
+
+.reference-entry.sub {
+  padding-left: 22px;
+}
+
+/* The reference covers the notebook, which stays mounted under it with its
+ * layout and scroll: hidden from sight, focus and the accessibility tree.
+ * Notices stay: an error or a storage warning is not about the notebook alone. */
+.content.reference-open > :not(.reference-pane, .pane-notice, .storage-notice, .update-notice) {
+  visibility: hidden;
+}
+
+.reference-pane {
+  position: absolute;
+  inset: var(--toolbar-h) 0 0 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  background: var(--window-bg);
+}
+
+.reference-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 0.5px solid var(--separator);
+}
+
+.reference-header h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.reference-page-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.reference-close {
+  padding: 3px 10px;
+  border: 0.5px solid var(--separator);
+  border-radius: 6px;
+  background: var(--control-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.reference-close:hover {
+  background: var(--control-bg-hover);
+}
+
+.reference-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--window-bg);
+}
+
+.journal-notify {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 4px 16px;
+  font-size: 0.85em;
+  color: var(--muted, inherit);
+}
+
+.journal-notify label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}

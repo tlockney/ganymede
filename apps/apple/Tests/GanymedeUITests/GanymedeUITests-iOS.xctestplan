@@ -1,0 +1,23 @@
+{
+  "configurations" : [
+    {
+      "id" : "11111111-2222-3333-4444-555555555503",
+      "name" : "Default",
+      "options" : {}
+    }
+  ],
+  "defaultOptions" : {},
+  "testTargets" : [
+    {
+      "skippedTests" : [
+        "ScreenshotUITests"
+      ],
+      "target" : {
+        "containerPath" : "container:Ganymede.xcodeproj",
+        "identifier" : "GanymedeUITests-iOS",
+        "name" : "GanymedeUITests-iOS"
+      }
+    }
+  ],
+  "version" : 1
+}

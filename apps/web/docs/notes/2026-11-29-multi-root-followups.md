@@ -1,0 +1,13 @@
+## 2026-11-29, Multi-root folder Stage Manager discard tracking and test hardening (#1031)
+
+Closed the post-merge follow-ups from #465 / #1016 covering iPad Stage Manager folder-removal discard tracking, mount reconciliation races, multi-root test hardening, and minor iOS docs polish.
+
+### What changed and what we learned
+
+- **Per-target save outcome tracking in `MultiRootLifecycle.removeFolder`**: Wrapped each `SwitchSaveTarget.save` closure to record its `SwitchSaveOutcome` per `(page.id, path)` key and only add targets whose save actually returned `.failed` or `.timedOut` (and stayed dirty at the same path when `guardDirty` returned `true`) to `approvedDiscards`. In iPad Stage Manager, a cleanly saved window edited again while a sibling window's save-failure alert stays open — as well as any trailing dirty window not yet attempted because `SwitchSaveCoordinator` stopped on the failing window — is now guarded on the next pass instead of silently discarded.
+- **Mount resync vs. live WebSocket event race & teardown safety**: Added an early `if (stopped) return null` guard in `useMounts`'s `load()` and `if (stopped) break` in its synthetic-change delivery loop so unmounting inside `onEvent` neither fires a stray `GET /api/mounts` nor delivers remaining resync changes to an unmounted caller, and added Vitest coverage proving stale in-flight HTTP snapshots (from both `online` resyncs and established fallback WebSocket reconnects) are aborted and discarded when a newer live WebSocket mount event arrives, without overwriting mounts or emitting inverse synthetic events.
+- **Revert-verified test hardening**:
+  - `KernelHostTests.testMultiRootResolvesMovesDeclaresAndRejectsOutOfMountPaths` now selects and orders `wA` front before prompting for `movedFile`, so `uiB` is no longer the fallback `frontHost()` and deleting `KernelHost.mountTable`'s `didSet { syncShownNotebook() }` fails the test.
+  - `KernelHostTests.testMultiRootKernelRelayMovesAndDeletesPublishedWidgets` uses a separate widget-free `Notes/trips/MetaOnly.ipynb` for metadata-only `SharedSecrets` rename assertions so reverting `.union(secrets.trackedNotebooks())` in either `KernelHost.swift` or `AppKernels.swift` fails the test.
+  - `src/App.test.tsx` adds a `chrome=native` (`dir=Notes`) test verifying `setFolder` clears removed launch mounts and clears `fake.contents.get` before firing `online` to assert no stale `GET /api/contents/Notes` is issued in simultaneous remove+add batches (proving `Sidebar.tsx`'s `renderedDirRef` guard).
+- **Docs polish**: Restored the 2-space continuation indent on wrapped `` `New Notebook` `` and updated the stale single-folder **Links** phrasing under `### On both` in [docs/apps.md](../apps.md).

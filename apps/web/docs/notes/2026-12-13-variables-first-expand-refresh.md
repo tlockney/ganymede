@@ -1,0 +1,3 @@
+## 2026-12-13, Variables first expand survives a refresh (#1352)
+
+Expanding a node for the first time while a refresh was loading could leave it open and empty. The expand's page load recorded its page, then the refresh committed and dropped the load as stale. The refresh had already walked past the node, and `rerequestPages` only reloaded nodes that had a page, so nothing fetched it again. This hit the main tree, pinned trees and the eval result. `rerequestPages` now also reloads a node that is expanded, has a `variablesReference` and has no children, using the page recorded for it, once per refresh. Tests cover the three trees and a node collapsed again before the commit, which is not reloaded. The e2e spec no longer retries the first expand.
