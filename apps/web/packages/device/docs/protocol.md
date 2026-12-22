@@ -362,11 +362,14 @@ last one's removal closes; the app turns it on with
   (`info`'s), and sends `foreground` and `background` as the app becomes
   active or not (on iPad and iPhone, as it enters the foreground or
   background).
-- The cell's stream gets no cell signal: an interrupt leaves handlers
-  running, since `on` outlives the cell that called it. Removing the last
+- The cell's stream gets no cell signal, since `on` outlives the cell
+  that called it. An interrupt still cancels its call in flight, so on
+  `cancelled` the cell keeps the handlers, closes the stream and opens a
+  new one; a change in that moment isn't replayed. Removing the last
   handler, its `signal`, or a kernel restart (a new `hello`) closes it.
-- If the stream can't open or fails, the cell removes every handler and
-  writes one line to stderr. `has("on")` says beforehand whether the host
+- If the stream can't open or fails for another reason, or 5 calls in a
+  row are `cancelled`, the cell removes every handler and writes one line
+  to stderr. `has("on")` says beforehand whether the host
   sends events.
 - No permission. On-device only: `events.watch` isn't in the remote
   subset.

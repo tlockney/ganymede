@@ -135,7 +135,8 @@ device.on(event: "appearance" | "foreground" | "background" | "battery" | "local
   to state updates and `display` updates by id.
 - Unlike other streams, an interrupt does not close a handler's stream:
   `on()` outlives the cell that registered it, until the kernel restarts
-  or the handler is removed. (The cell signal is not passed.)
+  or the handler is removed. (The cell signal is not passed, and a call
+  an interrupt cancels anyway opens a new stream.)
 - The `DeviceTransport.on` planned in plan.md is dropped in favour of
   this; plan.md says so already.
 

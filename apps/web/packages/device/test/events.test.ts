@@ -13,6 +13,20 @@ class EventsHost implements DeviceTransport {
   refuse: DeviceError | null = null;
   #queue: unknown[] = [];
   #waiting: ((batch: unknown) => void) | null = null;
+  #reject: ((err: unknown) => void) | null = null;
+  /** Keeps `events.watch` unanswered, as while the stream opens. */
+  holdOpen = false;
+  /** Answers every `events.watch` with `cancelled`. */
+  dropOpens = false;
+
+  /** What a kernel interrupt does: the call in flight rejects. */
+  interrupt(): void {
+    const reject = this.#reject;
+    this.#reject = null;
+    this.#waiting = null;
+    assert.ok(reject, "no call is in flight");
+    reject(new DOMException("interrupted", "AbortError"));
+  }
 
   push(event: string, value: unknown): void {
     this.#queue.push({ event, value });
@@ -36,11 +50,14 @@ class EventsHost implements DeviceTransport {
     switch (method) {
       case "events.watch":
         if (this.refuse) return Promise.reject(this.refuse);
+        if (this.dropOpens) return Promise.reject(new DeviceError("cancelled", "dropped"));
+        if (this.holdOpen) return new Promise((_, reject) => (this.#reject = reject));
         this.opened++;
         return Promise.resolve({ stream: this.opened });
       case "stream.next":
-        return new Promise((resolve) => {
+        return new Promise((resolve, reject) => {
           this.#waiting = resolve;
+          this.#reject = reject;
           this.#flush();
         });
       case "stream.close":
@@ -158,4 +175,111 @@ test("bad arguments throw at once", () => {
   const d = device(new EventsHost());
   assert.throws(() => d.on("weather" as "locale", () => {}), (err) => err instanceof DeviceError && err.code === "failed");
   assert.throws(() => d.on("locale", "x" as unknown as () => void), (err) => err instanceof DeviceError && err.code === "failed");
+});
+
+test("an interrupt keeps every handler and opens the stream again", async () => {
+  const host = new EventsHost();
+  const d = device(host);
+  const modes: string[] = [];
+  const locales: string[] = [];
+  const removed: unknown[] = [];
+  const controller = new AbortController();
+  d.on("appearance", (mode) => modes.push(mode));
+  d.on("locale", (locale) => locales.push(locale));
+  d.on("appearance", (mode) => removed.push(mode))();
+  d.on("locale", (locale) => removed.push(locale), { signal: controller.signal });
+  controller.abort();
+  await tick();
+  host.sent.length = 0;
+  const lines = await stderr(async () => {
+    host.interrupt();
+    await tick();
+    host.push("appearance", "dark");
+    host.push("locale", "fr-FR");
+    await tick();
+  });
+  assert.deepEqual(modes, ["dark"]);
+  assert.deepEqual(locales, ["fr-FR"]);
+  assert.deepEqual(removed, []);
+  assert.deepEqual(lines, []);
+  assert.deepEqual(host.sent.slice(0, 3), ["stream.close", "events.watch", "stream.next"], "closed, then reopened");
+  assert.equal(host.sent.filter((method) => method === "events.watch").length, 1, "reopened once");
+  assert.equal(host.opened, 2);
+  assert.equal(host.closed, 1);
+});
+
+test("an interrupt while the stream opens keeps the handler", async () => {
+  const host = new EventsHost();
+  host.holdOpen = true;
+  const seen: unknown[] = [];
+  const lines = await stderr(async () => {
+    device(host).on("appearance", (mode) => seen.push(mode));
+    await tick();
+    host.holdOpen = false;
+    host.interrupt();
+    await tick();
+    host.push("appearance", "dark");
+    await tick();
+  });
+  assert.deepEqual(seen, ["dark"]);
+  assert.deepEqual(lines, []);
+  assert.equal(host.opened, 1);
+  assert.equal(host.closed, 0, "the cancelled open had no id to close");
+});
+
+test("interrupts between answered calls don't add up", async () => {
+  const host = new EventsHost();
+  const seen: unknown[] = [];
+  const lines = await stderr(async () => {
+    device(host).on("appearance", (mode) => seen.push(mode));
+    await tick();
+    for (let i = 0; i < 8; i++) {
+      host.interrupt();
+      await tick();
+    }
+    host.push("appearance", "dark");
+    await tick();
+  });
+  assert.deepEqual(seen, ["dark"]);
+  assert.deepEqual(lines, []);
+  assert.equal(host.opened, 9);
+});
+
+test("a host that only answers cancelled is given up on; a later handler tries again", async () => {
+  const host = new EventsHost();
+  host.dropOpens = true;
+  const d = device(host);
+  const lines = await stderr(async () => {
+    d.on("appearance", () => {});
+    await tick();
+  });
+  assert.deepEqual(lines, ["device.on: no host events (cancelled): dropped"]);
+  assert.equal(host.sent.length, 5);
+  host.dropOpens = false;
+  host.holdOpen = true;
+  const seen: unknown[] = [];
+  const again = await stderr(async () => {
+    d.on("appearance", (mode) => seen.push(mode));
+    await tick();
+    host.holdOpen = false;
+    // The count starts over: one cancel doesn't give up.
+    host.interrupt();
+    await tick();
+    host.push("appearance", "dark");
+    await tick();
+  });
+  assert.deepEqual(seen, ["dark"]);
+  assert.deepEqual(again, []);
+});
+
+test("removing the last handler after an interrupt closes the new stream", async () => {
+  const host = new EventsHost();
+  const off = device(host).on("appearance", () => {});
+  await tick();
+  host.interrupt();
+  await tick();
+  assert.equal(host.opened, 2);
+  off();
+  await tick();
+  assert.equal(host.closed, 2);
 });

@@ -2580,12 +2580,23 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
   /**
    * `device.on`'s handlers, over one `events.watch` stream that the first
    * handler opens and the last one's removal closes. The stream gets no
-   * cell signal, so an interrupt leaves it running.
+   * cell signal, but an interrupt still cancels its call in flight
+   * (cdp-kernel cancels every host request, and src/host.ts binds each to
+   * the running cell), so a cancelled stream is opened again.
    */
   function hostEventHandlers(): { on: Device["on"] } {
     const handlers = new Map<string, Set<(value: never) => void>>();
     let events: DeviceStream<{ event: string; value: unknown }> | null = null;
     const count = () => [...handlers.values()].reduce((n, set) => n + set.size, 0);
+    /** Cancelled calls in a row, so a host that only answers `cancelled` can't make this spin. */
+    let cancels = 0;
+    const counted: DeviceTransport = {
+      async call(method, params, options) {
+        const reply = await transport.call(method, params, options);
+        cancels = 0;
+        return reply;
+      },
+    };
     function stop(): void {
       const stream = events;
       events = null;
@@ -2595,7 +2606,7 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
       let stream: DeviceStream<{ event: string; value: unknown }>;
       try {
         requireMethod("events.watch");
-        stream = openStream(transport, "events.watch", {}, {}, readHostEvent);
+        stream = openStream(counted, "events.watch", {}, {}, readHostEvent);
       } catch (err) {
         fail(err);
         return;
@@ -2618,7 +2629,11 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
             handlers.clear();
           }
         } catch (err) {
-          if (events === stream) fail(err);
+          if (events !== stream) return;
+          // No signal of ours is on this stream: `cancelled` is an interrupt
+          // or the host dropping the call, and the handlers stay.
+          if (DeviceError.from(err).code === "cancelled" && ++cancels < 5) start();
+          else fail(err);
         }
       })();
     }
@@ -2641,7 +2656,10 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
       let set = handlers.get(event);
       if (!set) handlers.set(event, (set = new Set()));
       set.add(entry);
-      if (!events) start();
+      if (!events) {
+        cancels = 0;
+        start();
+      }
       let removed = false;
       function off(): void {
         if (removed) return;
