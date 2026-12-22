@@ -112,13 +112,18 @@ final class IOSKeyDeliveryUITests: GanymedeUITestCase {
         // B presses on the other tab would show here as two more cells.
         XCTAssertTrue(waitUntil(timeout: 5) { editors() >= before + 1 }, "the notebook's editors are back")
         RunLoop.current.run(until: Date().addingTimeInterval(2))
-        XCTAssertEqual(editors(), before + 1, "B on the new tab reached the notebook whose tab was left")
+        // Waited for, not read once: right after the tab comes back its web
+        // view can briefly list no children (#1227), and a single read then
+        // saw 0 editors. A leak shows as more cells, which never matches.
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { editors() == before + 1 },
+            "B on the new tab reached the notebook whose tab was left: \(editors()) editors")
         app.typeKey("b", modifierFlags: [])
         XCTAssertTrue(
             waitUntil(timeout: 10) { editors() >= before + 2 },
             "B didn't reach the notebook when its tab came back: \(editors()) editors")
         RunLoop.current.run(until: Date().addingTimeInterval(2))
-        XCTAssertEqual(editors(), before + 2, "one B, one cell")
+        XCTAssertTrue(waitUntil(timeout: 5) { editors() == before + 2 }, "one B, one cell: \(editors()) editors")
     }
 
     /// #1347: in command mode after a tap on a cell, the notebook's own keys
