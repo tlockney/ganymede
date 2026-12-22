@@ -138,7 +138,8 @@ prompt on known diffs and scores what it catches (on each change to
   the workspace `Cargo.toml` is the oldest supported Rust, and the `msrv`
   job builds with exactly that; raise it on purpose.
 - **Dependencies.** The `audit` job runs `cargo deny` (`deny.toml`):
-  RustSec advisories fail it, duplicate versions show as warnings. A pull
+  RustSec advisories fail it, on indirect dependencies too; duplicate
+  versions show as warnings. A pull
   request checks advisories only when it changes `Cargo.lock`, a
   `Cargo.toml` or `deny.toml` (the `changes` job's `deps` output), so a
   new advisory doesn't fail unrelated pull requests; pushes to `main`,
