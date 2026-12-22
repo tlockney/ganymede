@@ -907,7 +907,7 @@ final class PlaceTests: XCTestCase {
 
     /// A last failure from before polling paused (#1474) doesn't make the
     /// next failed poll after the page said stopped start a new outage and
-    /// drop the mark: the page's report counts as the latest failure.
+    /// drop the mark: the page's mark holds across the gap.
     @MainActor
     func testThePageReportingStoppedAfterAPollingGapKeepsTheMark() {
         let reachability = watchingReachability()
@@ -921,6 +921,81 @@ final class PlaceTests: XCTestCase {
         reachability.recorded(false, for: id, at: reported.addingTimeInterval(1))
         XCTAssertTrue(reachability.isServerStopped(.machine(id)))
         XCTAssertFalse(reachability.isReachable(.machine(id)))
+    }
+
+    /// The page says stopped at `t0`, then polling pauses twice and a poll
+    /// fails after each pause (ganymede-ui#1493). Returns the last one's time.
+    @MainActor
+    private func reportStoppedThenFailAfterGaps(
+        _ reachability: PlaceReachability, from t0: Date
+    ) -> Date {
+        let gap = ReachabilitySchedule.maxPollGapSeconds
+        reachability.pageReported(serverStopped: true, for: id, at: t0)
+        let first = t0.addingTimeInterval(gap + 60)
+        reachability.recorded(false, for: id, at: first)
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        XCTAssertFalse(reachability.isReachable(.machine(id)))
+        let second = first.addingTimeInterval(gap + 60)
+        reachability.recorded(false, for: id, at: second)
+        XCTAssertTrue(reachability.isServerStopped(.machine(id)))
+        return second
+    }
+
+    /// A failed poll, then another past the polling gap: a new outage, which
+    /// isn't marked unless the page's mark still holds.
+    @MainActor
+    private func assertAGapStartsANewOutage(_ reachability: PlaceReachability, from start: Date) {
+        reachability.recorded(false, for: id, at: start)
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        let later = start.addingTimeInterval(ReachabilitySchedule.maxPollGapSeconds + 60)
+        reachability.recorded(false, for: id, at: later)
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+    }
+
+    @MainActor
+    func testThePagesMarkHoldsAcrossLaterPollingGaps() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        _ = reportStoppedThenFailAfterGaps(reachability, from: Date(timeIntervalSince1970: 1_000_000))
+    }
+
+    @MainActor
+    func testAnAnsweringPollClearsThePagesMark() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let last = reportStoppedThenFailAfterGaps(reachability, from: Date(timeIntervalSince1970: 1_000_000))
+        reachability.recorded(true, for: id, at: last.addingTimeInterval(1))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        assertAGapStartsANewOutage(reachability, from: last.addingTimeInterval(2))
+    }
+
+    @MainActor
+    func testThePageReportingItsServerBackClearsThePagesMark() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let last = reportStoppedThenFailAfterGaps(reachability, from: Date(timeIntervalSince1970: 1_000_000))
+        reachability.pageReported(serverStopped: false, for: id, at: last.addingTimeInterval(1))
+        XCTAssertFalse(reachability.isServerStopped(.machine(id)))
+        assertAGapStartsANewOutage(reachability, from: last.addingTimeInterval(2))
+    }
+
+    @MainActor
+    func testUnwatchingAMachineForgetsThePagesMark() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let last = reportStoppedThenFailAfterGaps(reachability, from: Date(timeIntervalSince1970: 1_000_000))
+        reachability.watch([], on: server)
+        reachability.watch([.machine(id)], on: server)
+        assertAGapStartsANewOutage(reachability, from: last.addingTimeInterval(1))
+    }
+
+    @MainActor
+    func testAServerChangeForgetsThePagesMark() {
+        let reachability = watchingReachability()
+        defer { reachability.watch([], on: nil) }
+        let last = reportStoppedThenFailAfterGaps(reachability, from: Date(timeIntervalSince1970: 1_000_000))
+        reachability.watch([.machine(id)], on: URL(string: "http://127.0.0.1:8124/?token=def")!)
+        assertAGapStartsANewOutage(reachability, from: last.addingTimeInterval(1))
     }
 
     @MainActor

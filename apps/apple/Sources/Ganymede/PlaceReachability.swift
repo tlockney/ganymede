@@ -20,6 +20,9 @@ final class PlaceReachability {
     /// When each unreachable machine's latest failed poll was recorded, to
     /// tell a gap in polling from an outage that goes on.
     @ObservationIgnored private var lastFailure: [String: Date] = [:]
+    /// Machines an open page marked stopped (`pageReported`), whose outage a
+    /// polling gap doesn't end (ganymede-ui#1493).
+    @ObservationIgnored private var pageStopped: Set<String> = []
     /// What to do when a machine that wasn't answering answers again: the
     /// app checks its server again, since a mount that came back may be
     /// another server's, and whether it is this Mac's own (#883).
@@ -77,18 +80,20 @@ final class PlaceReachability {
             // Another server's outage clocks aren't this one's.
             downSince = [:]
             lastFailure = [:]
+            pageStopped = []
             if !serverStopped.isEmpty { serverStopped = [] }
         }
         // Every id with any state, not only those with a task: a machine
         // that has a clock or a flag but no poll task is cleared too.
         let known = Set(tasks.keys).union(reachable.keys).union(downSince.keys)
-            .union(lastFailure.keys).union(serverStopped)
+            .union(lastFailure.keys).union(serverStopped).union(pageStopped)
         for id in known where !ids.contains(id) {
             tasks[id]?.cancel()
             tasks[id] = nil
             if reachable[id] != nil { reachable[id] = nil }
             downSince[id] = nil
             lastFailure[id] = nil
+            pageStopped.remove(id)
             if serverStopped.contains(id) { serverStopped.remove(id) }
         }
         guard let server else { return }
@@ -136,16 +141,24 @@ final class PlaceReachability {
     /// polling had stopped, and that time isn't counted. The page's other
     /// rule, a 1001 `server shutting down` close, reaches here as
     /// `pageReported(serverStopped:for:)` (#1464).
+    ///
+    /// While the page's mark holds, a gap doesn't end the outage
+    /// (ganymede-ui#1493): `PageModel` passes on only changes, so the page
+    /// won't say stopped again after the pause. The mark is cleared by an
+    /// answering poll, by the page's `false`, and by `watch` when the server
+    /// changes or the machine is no longer watched.
     func recorded(_ ok: Bool, for id: String, at now: Date = Date()) {
         let again = ok && reachable[id] == false
         if reachable[id] != ok { reachable[id] = ok }
         if ok {
             downSince[id] = nil
             lastFailure[id] = nil
+            pageStopped.remove(id)
             if serverStopped.contains(id) { serverStopped.remove(id) }
         } else {
-            if downSince[id] == nil
-                || now.timeIntervalSince(lastFailure[id] ?? now) > ReachabilitySchedule.maxPollGapSeconds {
+            let gap = !pageStopped.contains(id)
+                && now.timeIntervalSince(lastFailure[id] ?? now) > ReachabilitySchedule.maxPollGapSeconds
+            if downSince[id] == nil || gap {
                 downSince[id] = now
                 if serverStopped.contains(id) { serverStopped.remove(id) }
             }
@@ -170,18 +183,16 @@ final class PlaceReachability {
     /// and an unwatched id are ignored.
     ///
     /// - `true` marks the machine stopped and unreachable at once, starts
-    ///   the outage's clock if it has none, and counts as the outage's latest
-    ///   failure. Without that, a last failure older than
-    ///   `ReachabilitySchedule.maxPollGapSeconds` (polling paused during an
-    ///   earlier outage: Mac asleep, iPad in the background) would make the
-    ///   next failed poll start a new outage and drop the page's mark
-    ///   (#1474).
+    ///   the outage's clock if it has none, and records the page's mark, so a
+    ///   polling gap before or after the report (Mac asleep, iPad in the
+    ///   background) doesn't make a failed poll start a new outage and drop
+    ///   it (#1474, ganymede-ui#1493). `recorded` says what clears the mark.
     /// - `false` means the room is live, so the server answers: it clears
-    ///   the flag and the outage's clock and last failure, so a stale clock
-    ///   can't mark it again at the next failed poll. `reachable` is left for
-    ///   the next poll to answer. It only reaches here from a page whose room
-    ///   reconnected after it reported stopped (`PageModel` filters the
-    ///   rest).
+    ///   the flag, the page's mark and the outage's clock and last failure,
+    ///   so a stale clock can't mark it again at the next failed poll.
+    ///   `reachable` is left for the next poll to answer. It only reaches here
+    ///   from a page whose room reconnected after it reported stopped
+    ///   (`PageModel` filters the rest).
     ///
     /// A successful poll still clears the flag. With several pages of one
     /// machine open, any page's `true` marks it, and a page's change to
@@ -192,10 +203,11 @@ final class PlaceReachability {
         if stopped {
             if reachable[id] != false { reachable[id] = false }
             if downSince[id] == nil { downSince[id] = now }
-            lastFailure[id] = now
+            pageStopped.insert(id)
             if !serverStopped.contains(id) { serverStopped.insert(id) }
         } else {
             if serverStopped.contains(id) { serverStopped.remove(id) }
+            pageStopped.remove(id)
             downSince[id] = nil
             lastFailure[id] = nil
         }
