@@ -206,16 +206,19 @@ prompt on known diffs and scores what it catches (on each change to
   script's outputs; add a case when you add a path.
 - **Workflow files (#1199).** The `actionlint` job lints every workflow
   with actionlint (a pinned release, checked against its sha256) and
-  shellcheck on their `run:` scripts. For the composite actions in
-  `.github/actions/` it checks only the inputs workflows pass them:
-  actionlint doesn't lint their steps. A pull request runs it
-  when it changes `.github/workflows/` or `.github/actions/` (the
-  `changes` job's `workflows` output); the schedule and manual runs lint
-  everything. The scheduled and manual workflows never run on a pull
-  request, so this is where a typo in one shows up before the merge. To
-  run it locally, run `actionlint` from the repository root with
-  shellcheck installed (without it actionlint skips the shell checks). A
-  finding is fixed, or silenced with a `# shellcheck disable=SCxxxx`
+  shellcheck on their `run:` scripts. actionlint doesn't read a
+  composite action's own steps, so `scripts/lint-composite-actions.sh`
+  rewrites each action in `.github/actions/` as a workflow and lints
+  that (#1203); a finding names the rewritten file and prints the line.
+  A pull request runs the job when it changes `.github/workflows/`,
+  `.github/actions/`, or that script or its test (the `changes` job's
+  `workflows` output); the schedule and manual runs lint everything. The
+  scheduled and manual workflows never run on a pull request, so this is
+  where a typo in one shows up before the merge. To run it locally, run
+  `actionlint` from the repository root with shellcheck installed
+  (without it actionlint skips the shell checks), then
+  `scripts/lint-composite-actions.sh`, which also needs Mike Farah's yq.
+  A finding is fixed, or silenced with a `# shellcheck disable=SCxxxx`
   line and the reason.
 - **Actions** are pinned by full commit SHA, with the version in a
   comment. Let Dependabot move them; don't hand-edit a tag back in.

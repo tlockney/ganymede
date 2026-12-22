@@ -91,6 +91,8 @@ run_case "apps only"                          $PR false,false,false,false,false 
 run_case "apps scheduled workflows"           $PR false,false,false,false,true .github/workflows/apple-main-build.yml .github/workflows/apple-ui-tests.yml .github/workflows/web-e2e-webkit.yml .github/workflows/web-examples.yml
 run_case "ensure-main-build.sh and its test"  $PR true,false,false,false,false scripts/ensure-main-build.sh scripts/test-ensure-main-build.sh
 run_case "composite action alone"             $PR false,false,false,false,true .github/actions/ganymede-cli/action.yml
+run_case "composite action lint script"       $PR true,false,false,false,true scripts/lint-composite-actions.sh
+run_case "composite action lint test"         $PR true,false,false,false,true scripts/test-lint-composite-actions.sh
 run_case "pages.yml alone"                    $PR true,false,false,false,true .github/workflows/pages.yml
 run_case "apps.yml and its actions"            $PR false,false,false,false,true .github/workflows/apps.yml .github/actions/apple-setup/action.yml
 run_case "apps filter script"                 $PR true,false,false,false,false scripts/apps-ci-changes.sh
