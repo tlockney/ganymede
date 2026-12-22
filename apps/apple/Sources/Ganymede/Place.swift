@@ -845,7 +845,7 @@ enum ReachabilitySchedule {
     /// outage (#1427): the longest backoff wait, one probe that runs to its
     /// timeout, and 5 s of slack. A longer gap means polling stopped (Mac
     /// asleep, iOS suspended, no server), so the next failure starts a new
-    /// outage instead of counting the gap, unless an open page marked the
+    /// outage instead of counting the gap, unless a page marked the
     /// server stopped (`PlaceReachability.recorded`).
     static let maxPollGapSeconds = maxBackoffSeconds + probeTimeoutSeconds + 5
 

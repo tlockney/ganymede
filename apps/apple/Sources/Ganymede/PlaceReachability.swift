@@ -20,8 +20,9 @@ final class PlaceReachability {
     /// When each unreachable machine's latest failed poll was recorded, to
     /// tell a gap in polling from an outage that goes on.
     @ObservationIgnored private var lastFailure: [String: Date] = [:]
-    /// Machines an open page marked stopped (`pageReported`), whose outage a
-    /// polling gap doesn't end (ganymede-ui#1493).
+    /// Machines a page marked stopped (`pageReported`), whose outage a
+    /// polling gap doesn't end (ganymede-ui#1493). The mark stays after that
+    /// page's notebook closes, until something `recorded` names clears it.
     @ObservationIgnored private var pageStopped: Set<String> = []
     /// What to do when a machine that wasn't answering answers again: the
     /// app checks its server again, since a mount that came back may be
@@ -146,7 +147,8 @@ final class PlaceReachability {
     /// (ganymede-ui#1493): `PageModel` passes on only changes, so the page
     /// won't say stopped again after the pause. The mark is cleared by an
     /// answering poll, by the page's `false`, and by `watch` when the server
-    /// changes or the machine is no longer watched.
+    /// changes or the machine is no longer watched. Closing the notebook
+    /// doesn't clear it, as it doesn't change the caption.
     func recorded(_ ok: Bool, for id: String, at now: Date = Date()) {
         let again = ok && reachable[id] == false
         if reachable[id] != ok { reachable[id] = ok }
