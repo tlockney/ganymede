@@ -362,12 +362,19 @@ last one's removal closes; the app turns it on with
   (`info`'s), and sends `foreground` and `background` as the app becomes
   active or not (on iPad and iPhone, as it enters the foreground or
   background).
-- The cell's stream gets no cell signal: an interrupt leaves handlers
-  running, since `on` outlives the cell that called it. Removing the last
-  handler, its `signal`, or a kernel restart (a new `hello`) closes it.
-- If the stream can't open or fails, the cell removes every handler and
-  writes one line to stderr. `has("on")` says beforehand whether the host
-  sends events.
+- The cell's stream gets no cell signal, since `on` outlives the cell
+  that called it. An interrupt still cancels its call in flight, so on
+  `cancelled` the cell keeps the handlers, closes the stream and opens a
+  new one. A change in that moment isn't replayed. Swift checks
+  appearance and a Mac's battery only once a second, and a new watch
+  starts from the current values, so a change to those up to about a
+  second before the interrupt can be missed until the next one.
+- Removing the last handler (by its function or `signal`) or a kernel
+  restart (a new `hello`) closes the stream.
+- If the stream fails for any other reason, as it opens or later, or a
+  one-second window counts 100 `cancelled` failures, the cell removes
+  every handler and writes one line to stderr. `has("on")` says
+  beforehand whether the host sends events.
 - No permission. On-device only: `events.watch` isn't in the remote
   subset.
 

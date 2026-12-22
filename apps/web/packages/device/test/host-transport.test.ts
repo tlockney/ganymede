@@ -87,6 +87,32 @@ test("after an interrupt, the stream's close still reaches the host", async () =
   assert.ok(sent.some((m) => m.method === "stream.close"), `sent: ${sent.map((m) => m.method ?? (m.cancel ? "cancel" : "release")).join(", ")}`);
 });
 
+test("a device.on handler set in a cell survives the cell's interrupt", async () => {
+  const hello = { result: { platform: "ipados", appVersion: "0.1", capabilities: ["events.watch"] } };
+  let opened = 0;
+  let waiting: ((reply: unknown) => void) | undefined;
+  const { post } = engine((msg) => {
+    if (msg.method === "hello") return hello;
+    if (msg.method === "events.watch") return { result: { stream: ++opened } };
+    if (msg.method === "stream.next") return new Promise((resolve) => (waiting = resolve));
+    return { result: null };
+  });
+  const cell = new AbortController();
+  const device = await installHostDevice(post, { cellSignal: () => cell.signal });
+  assert.ok(device);
+  const seen: unknown[] = [];
+  const off = device.on("appearance", (mode) => seen.push(mode));
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await tick();
+  cell.abort();
+  await tick();
+  assert.equal(opened, 2);
+  waiting?.({ result: { values: [{ event: "appearance", value: "dark" }], dropped: 0 } });
+  await tick();
+  assert.deepEqual(seen, ["dark"]);
+  off();
+});
+
 test("without a host function, nothing is installed", async () => {
   delete (globalThis as { device?: unknown }).device;
   assert.equal(await installHostDevice(undefined), undefined);

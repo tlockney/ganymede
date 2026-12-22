@@ -161,10 +161,6 @@ final class MacDeviceInAppUITests: MacMachineUITestCase {
     /// #1201 (#399): calling the function `device.on` returned stops its
     /// handler, and an interrupt leaves a handler in place. Cells in
     /// between print how many times the handlers have run.
-    ///
-    /// The interrupt half fails on the m4mini: the interrupted cell warns
-    /// "device.on: no host events (cancelled): interrupted" and the handler
-    /// stops. It is an expected failure here, so the test flags the fix.
     func testARemovedHandlerStopsAndAnInterruptKeepsOne() throws {
         let handler = "device.on('foreground', () => { count += 1; })"
         let report = { (tag: String) in self.codeCell("console.log(['\(tag)', String(count)].join(' '));") }
@@ -210,9 +206,7 @@ final class MacDeviceInAppUITests: MacMachineUITestCase {
         leaveAndComeBack()
         run.click()
         let third = try XCTUnwrap(count("third"), "The third count prints")
-        XCTExpectFailure("An interrupt cancels device.on's host events (#1201)") {
-            XCTAssertGreaterThan(third, first, "The handler still runs after the interrupt")
-        }
+        XCTAssertGreaterThan(third, first, "The handler still runs after the interrupt")
     }
 
     // MARK: Phase 1 exit check
