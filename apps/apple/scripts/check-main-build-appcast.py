@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Checks the rolling `main-build` prerelease's update feed (#1205's
-"`main-build` appcast" line).
+"""Checks the rolling `main-build` prerelease's update feed.
+apple-main-build.yml runs it after each upload.
 
 - appcast.xml is signed: Sparkle's `sparkle-signatures` comment carries an
   `edSignature`, and the item's enclosure has `sparkle:edSignature`.
-- The item's `sparkle:version` is `<release>.<run>`, two numbers.
+- The item's `sparkle:version` is `<release>.<run>`, two numbers, and
+  the build `--build` names, when given.
 - The enclosure URL is the release's `Ganymede-macOS-<release>.<run>.zip`.
 - The release lists that zip, at the enclosure's length, and the rolling
   `Ganymede-macOS.zip` beside it.
 
 Reads GitHub's public API with no token. Usage:
 
-    apple/scripts/check-main-build-appcast.py [--repo owner/name]
-        [--appcast FILE] [--assets FILE]
+    apps/apple/scripts/check-main-build-appcast.py [--repo owner/name]
+        [--build NUMBER] [--appcast FILE] [--assets FILE]
 
 `--appcast` and `--assets` read a saved appcast.xml and a saved
 `releases/tags/main-build` JSON instead of fetching them.
@@ -45,7 +46,8 @@ def fetch(url: str) -> bytes:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--repo", default="tlockney/ganymede-ui")
+    parser.add_argument("--repo", default="tlockney/ganymede")
+    parser.add_argument("--build", help="the build number the feed should offer")
     parser.add_argument("--appcast", help="a saved appcast.xml to read instead")
     parser.add_argument("--assets", help="a saved releases/tags/main-build JSON to read instead")
     args = parser.parse_args()
@@ -72,6 +74,8 @@ def main() -> None:
     if not re.fullmatch(r"[0-9]+\.[0-9]+", version):
         fail(f"sparkle:version {version!r} is not <release>.<run>")
     ok(f"sparkle:version {version} is <release>.<run>")
+    if args.build and version != args.build:
+        fail(f"the feed offers build {version}, not {args.build}")
 
     enclosure = item.find("enclosure")
     if enclosure is None:
