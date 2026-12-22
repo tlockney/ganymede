@@ -493,14 +493,14 @@ jobs:
           path: target/xcframework/GanymedeFFI.xcframework.zip
           retention-days: 14
 
-  # actionlint over every workflow, with shellcheck on their run: scripts.
-  # Composite actions under .github/actions/ get only the inputs workflows
-  # pass them checked: actionlint doesn't lint their steps. Runs when a
-  # pull request or a push to main changes .github/workflows/ or
-  # .github/actions/ (the `changes` job's `workflows` output), and on the
-  # schedule and manual runs. The scheduled and manual workflows never run
-  # on a pull request, so a typo in one showed up only after the merge
-  # (#1199).
+  # actionlint over every workflow, with shellcheck on their run: scripts,
+  # then over the steps of the composite actions under .github/actions/,
+  # which actionlint itself doesn't read (scripts/lint-composite-actions.sh,
+  # #1203). Runs when a pull request or a push to main changes
+  # .github/workflows/, .github/actions/, or that script or its test (the
+  # `changes` job's `workflows` output), and on the schedule and manual runs. The
+  # scheduled and manual workflows never run on a pull request, so a typo
+  # in one showed up only after the merge (#1199).
   # A pinned release binary, checked against its published sha256, not a
   # third-party action.
   actionlint:
@@ -526,6 +526,13 @@ jobs:
           # actionlint skips shell checks silently when shellcheck is missing.
           shellcheck --version
           "$RUNNER_TEMP/actionlint" -color
+      - name: actionlint over the composite actions
+        env:
+          ACTIONLINT: ${{ runner.temp }}/actionlint
+        run: |
+          shellcheck scripts/lint-composite-actions.sh scripts/test-lint-composite-actions.sh
+          scripts/test-lint-composite-actions.sh
+          scripts/lint-composite-actions.sh
 
   # site/install.sh against a stub release served over file://, under sh,
   # bash, and dash, then once more installing cdp-kernel

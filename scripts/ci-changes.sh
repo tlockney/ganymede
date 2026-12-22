@@ -36,10 +36,11 @@
 # test macOS. To test a branch on macOS before it merges, run the
 # workflow on it by hand. The macOS ffi cell keeps its own `ffi` filter.
 #
-# workflows is whether the change touches a workflow or composite action
-# (.github/workflows/*, .github/actions/*), which ci.yml's actionlint job
-# lints (#1199). Every workflow counts, including the scheduled and
-# manual ones, which never run on a pull request themselves.
+# workflows is whether the change touches a workflow or composite
+# action (.github/workflows/*, .github/actions/*), which ci.yml's
+# actionlint job lints (#1199), or that job's own scripts. Every
+# workflow counts, including the scheduled and manual ones, which
+# never run on a pull request themselves.
 set -eu
 
 everything() {
@@ -76,6 +77,8 @@ while IFS= read -r f; do
   esac
   case $f in
     .github/workflows/* | .github/actions/*) workflows=true ;;
+    # The job's own script and its test (#1203).
+    scripts/lint-composite-actions.sh | scripts/test-lint-composite-actions.sh) workflows=true ;;
   esac
   case $f in
     site/install.sh) code=true ;;
