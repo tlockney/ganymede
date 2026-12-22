@@ -138,13 +138,13 @@ prompt on known diffs and scores what it catches (on each change to
   the workspace `Cargo.toml` is the oldest supported Rust, and the `msrv`
   job builds with exactly that; raise it on purpose.
 - **Dependencies.** The `audit` job runs `cargo deny` (`deny.toml`):
-  RustSec advisories fail it, on indirect dependencies too; duplicate
-  versions show as warnings. A pull
-  request checks advisories only when it changes `Cargo.lock`, a
-  `Cargo.toml` or `deny.toml` (the `changes` job's `deps` output), so a
-  new advisory doesn't fail unrelated pull requests; pushes to `main`,
-  the weekly run and manual runs check them every time. Licenses are
-  checked by `cargo about` against `about.toml`.
+  RustSec advisories fail it, on indirect dependencies and in
+  `e2e/wasm-smoke`'s lockfile too; duplicate versions show as warnings.
+  A pull request checks advisories only when it changes `Cargo.lock`
+  (either one), a `Cargo.toml` or `deny.toml` (the `changes` job's
+  `deps` output), so a new advisory doesn't fail unrelated pull
+  requests; pushes to `main`, the weekly run and manual runs check them
+  every time. Licenses are checked by `cargo about` against `about.toml`.
   Dependabot (`.github/dependabot.yml`) opens weekly grouped bumps for
   Cargo, npm, and the actions; its pull requests are exempt from the
   linked-issue check.

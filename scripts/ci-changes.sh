@@ -73,7 +73,7 @@ workflows=false
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   case $f in
-    Cargo.lock | Cargo.toml | */Cargo.toml | deny.toml) deps=true ;;
+    Cargo.lock | e2e/wasm-smoke/Cargo.lock | Cargo.toml | */Cargo.toml | deny.toml) deps=true ;;
   esac
   case $f in
     .github/workflows/* | .github/actions/*) workflows=true ;;
