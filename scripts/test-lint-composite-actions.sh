@@ -12,6 +12,7 @@ failed=0
 # check <name> <expected text, or empty for a pass> [file name], the
 # action on stdin. It lies beside a good action unless the name starts
 # with "only-", so a skipped file can't pass as "no composite action".
+# Output holding the text in UNEXPECTED, when that is set, fails too.
 check() {
   local dir="$tmp/$1" status=0 output
   mkdir -p "$dir/a"
@@ -29,7 +30,8 @@ runs:
 YML
   fi
   output=$(scripts/lint-composite-actions.sh "$dir" 2>&1) || status=$?
-  if [[ -z "$2" && "$status" == 0 ]] || [[ -n "$2" && "$status" != 0 && "$output" == *"$2"* ]]; then
+  if { [[ -z "$2" && "$status" == 0 ]] || [[ -n "$2" && "$status" != 0 && "$output" == *"$2"* ]]; } \
+    && [[ -z "${UNEXPECTED:-}" || "$output" != *"$UNEXPECTED"* ]]; then
     echo "ok: $1"
   else
     printf 'FAIL: %s (exit %s, expected %s)\n%s\n' "$1" "$status" "${2:-a pass}" "$output"
@@ -243,6 +245,30 @@ runs:
       run: echo "${#TOKEN}"
 YML
 
+# The anchor's own `vars.X` isn't an expression, so only the `if:` that
+# repeats it can be what is reported.
+check vars-in-an-aliased-if 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CONDITION: &condition vars.X
+      if: *condition
+      run: echo hello
+YML
+
+# GitHub reads this `if:` as text around an expression, so `vars.X` is only
+# text: actionlint objects to the condition, and the script adds nothing.
+UNEXPECTED='reads the secrets or vars context' check text-around-an-expression-in-an-if 'is always evaluated to true' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      if: vars.X ${{ true }}
+      run: echo hello
+YML
+
 # actionlint objects to a constant condition; this shows that the wrapping
 # of a bare `if:` leaves a boolean one alone.
 check boolean-if 'constant expression "true"' << 'YML'
@@ -254,6 +280,16 @@ runs:
       run: echo hello
 YML
 
+check vars-without-spaces 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{vars.TOKEN}}
+      run: echo "${#TOKEN}"
+YML
+
 check name-in-a-literal '' << 'YML'
 runs:
   using: composite
@@ -262,6 +298,26 @@ runs:
       env:
         TOKEN: ${{ hashFiles('secrets.json') }}
       run: echo "${#TOKEN}"
+YML
+
+check name-mid-literal '' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MESSAGE: ${{ contains(github.actor, 'no secrets here') }}
+      run: echo "$MESSAGE"
+YML
+
+check name-after-an-expression '' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MESSAGE: ${{ github.actor }} has no secrets here
+      run: echo "$MESSAGE"
 YML
 
 check name-in-a-literal-in-a-bare-if '' << 'YML'
@@ -319,6 +375,14 @@ inputs:
     default: ''
   secrets-file:
     default: ''
+  my-secrets:
+    default: ''
+  my_secrets:
+    default: ''
+  mysecrets:
+    default: ''
+  s3secrets:
+    default: ''
   vars:
     default: ''
 runs:
@@ -326,7 +390,7 @@ runs:
   steps:
     - shell: bash
       env:
-        TOKEN: ${{ inputs.secrets || inputs.secrets-file || inputs.vars || hashFiles('secrets-file', 'secrets/x') }}
+        TOKEN: ${{ inputs.secrets || inputs.secrets-file || inputs.my-secrets || inputs.my_secrets || inputs.mysecrets || inputs.s3secrets || inputs.vars || hashFiles('secrets-file', 'secrets/x') }}
       run: echo "${#TOKEN}"
 YML
 

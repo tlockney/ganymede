@@ -45,21 +45,27 @@ cp -R "$dir" "$tmp/.github/actions"
 # A composite action has no `secrets` or `vars` context: a caller passes
 # them as inputs. A workflow has both, so actionlint wouldn't object. The
 # script looks for either name in every `${{ }}` expression. GitHub
-# evaluates a step's `if:` as an expression without `${{ }}` too, so such an
-# `if:` is wrapped in one first, for this check only.
+# evaluates a step's `if:` as an expression without `${{ }}` too, so an
+# `if:` with no `${{` in it is wrapped in one first, for this check only.
+# One with `${{` is left as it is: the text around its expression, as in
+# `vars.X ${{ true }}`, isn't an expression. YAML aliases are expanded
+# before that, so an `if:` given as one is checked too.
 #
-# The pattern stays inside one expression: a single `}`, as in format's {0},
-# doesn't end it. It takes a single-quoted literal as one unit, so a name
-# inside one, as in hashFiles('secrets.json'), isn't reported, and a `}}`
-# inside one doesn't end the expression. Quotes outside an expression, such
-# as an apostrophe in prose, don't count. What may precede and follow the
-# name keeps out a property, such as inputs.vars, and a longer name, such as
-# secrets-file. The pattern goes to yq in the environment, as it holds quotes.
+# The pattern stays inside one expression, which has no `}` before its end
+# except in a string literal. It takes a single-quoted literal as one unit,
+# so a name inside one, as in hashFiles('secrets.json'), isn't reported.
+# Quotes outside an expression, such as an apostrophe in prose, don't count.
+# What may precede the name keeps out a property, such as inputs.vars, a
+# longer name, such as my-secrets, and a name that opens a literal. What may
+# follow it keeps out a longer name too; that is defensive, as no function
+# or other context has a name that starts with either. The pattern goes to
+# yq in the environment, as it holds quotes.
 literal="'[^']*'"
-rest="([^}']|$literal|}([^}']|$literal))*"
-context_pattern="(?i)[\$][{][{](${rest}[^a-zA-Z0-9_.}'-])?(secrets|vars)[[:space:].,)|&=!}[]"
+rest="([^}']|$literal)*"
+context_pattern="(?i)[\$][{][{](${rest}[^a-zA-Z0-9_.'-])?(secrets|vars)[^a-zA-Z0-9_-]"
 # shellcheck disable=SC2016 # yq's expression, not the shell's
-find_contexts='(.runs.steps[].if | select(tag == "!!str") | select(test("[$][{][{]") | not)) |= "${{ " + . + " }}"
+find_contexts='explode(.)
+  | (.runs.steps[].if | select(tag == "!!str") | select(test("[$][{][{]") | not)) |= "${{ " + . + " }}"
   | [.. | select(tag == "!!str") | select(test(strenv(CONTEXT_PATTERN)))] | length'
 
 found=0
