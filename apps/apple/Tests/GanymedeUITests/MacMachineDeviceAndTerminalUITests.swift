@@ -227,16 +227,11 @@ final class MacMachineDeviceAndTerminalUITests: MacMachineUITestCase {
         saveTheMachineWithSSHOnly()
         ensureForeground()
 
-        openMenu("File")
-        let fileNewTerminal = menuItem("File", "New Terminal")
-        waitFor(fileNewTerminal, timeout: 5)
+        let fileNewTerminal = openMenu("File", showing: "New Terminal")
         XCTAssertFalse(fileNewTerminal.isEnabled, "File › New Terminal is dimmed for an SSH-only machine")
         closeMenus()
 
-        openMenu("View")
-        let show = menuItem("View", "Show Terminal Panel")
-        waitFor(show, timeout: 5)
-        show.click()
+        openMenu("View", showing: "Show Terminal Panel").click()
         let panel = element("bottom-panel")
         waitFor(panel, timeout: 10)
         let plus = element("bottom-panel-new-terminal")

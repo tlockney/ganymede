@@ -407,6 +407,21 @@ class MacMachineUITestCase: GanymedeUITestCase {
         app.menuBars.menuBarItems[menu].click()
     }
 
+    /// Opens `menu` and waits for its `title` item, opening it again if the
+    /// menu didn't show it: a click on the menu bar can land while the app
+    /// is busy (XCTest logs "Unable to monitor event loop") and open nothing.
+    @discardableResult
+    func openMenu(_ menu: String, showing title: String, timeout: TimeInterval = 5) -> XCUIElement {
+        let item = menuItem(menu, title)
+        for _ in 0..<3 {
+            openMenu(menu)
+            if item.waitForExistence(timeout: timeout) { return item }
+            closeMenus()
+        }
+        XCTFail("\(menu) › \(title) never showed")
+        return item
+    }
+
     func closeMenus() {
         app.typeKey(.escape, modifierFlags: [])
         app.typeKey(.escape, modifierFlags: [])
