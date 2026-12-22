@@ -365,12 +365,16 @@ last one's removal closes; the app turns it on with
 - The cell's stream gets no cell signal, since `on` outlives the cell
   that called it. An interrupt still cancels its call in flight, so on
   `cancelled` the cell keeps the handlers, closes the stream and opens a
-  new one; a change in that moment isn't replayed. Removing the last
-  handler, its `signal`, or a kernel restart (a new `hello`) closes it.
-- If the stream can't open or fails for another reason, or 5 calls in a
-  row are `cancelled`, the cell removes every handler and writes one line
-  to stderr. `has("on")` says beforehand whether the host
-  sends events.
+  new one. A change in that moment isn't replayed. Swift checks
+  appearance and a Mac's battery only once a second, and a new watch
+  starts from the current values, so a change to those up to about a
+  second before the interrupt can be missed until the next one.
+- Removing the last handler (by its function or `signal`) or a kernel
+  restart (a new `hello`) closes the stream.
+- If the stream fails for any other reason, as it opens or later, or a
+  one-second window counts 100 `cancelled` failures, the cell removes
+  every handler and writes one line to stderr. `has("on")` says
+  beforehand whether the host sends events.
 - No permission. On-device only: `events.watch` isn't in the remote
   subset.
 

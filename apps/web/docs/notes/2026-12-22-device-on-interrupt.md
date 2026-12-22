@@ -7,9 +7,15 @@ binds each call to the running cell. The stream failed with `cancelled` and
 every handler was removed.
 
 A cancelled events stream is now closed and opened again, keeping the
-handlers. A change in that moment isn't replayed. After 5 cancelled calls in
-a row with no answer it gives up as before, so a host that only answers
-`cancelled` can't make it spin.
+handlers. A change in that moment isn't replayed. Swift checks appearance
+and a Mac's battery only once a second, and a new watch starts from the
+current values, so a change to those up to about a second before the
+interrupt can be missed until the next one.
+
+The 100th `cancelled` failure in a one-second window gives up as before, so
+a host that cancels every call can't make it spin. Cancels are counted over
+time because a host may answer `events.watch` and cancel every
+`stream.next`: a count that any answer resets would never stop that.
 
 The `XCTExpectFailure` in `MacDeviceInAppUITests` is gone. The Swift UI test
 was not run for this change.

@@ -2588,15 +2588,13 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
     const handlers = new Map<string, Set<(value: never) => void>>();
     let events: DeviceStream<{ event: string; value: unknown }> | null = null;
     const count = () => [...handlers.values()].reduce((n, set) => n + set.size, 0);
-    /** Cancelled calls in a row, so a host that only answers `cancelled` can't make this spin. */
+    /**
+     * `cancelled` failures in the current one-second window. A host that
+     * cancels every call as it arrives reaches 100 well within it; a person
+     * interrupting, even by holding the shortcut down, doesn't.
+     */
     let cancels = 0;
-    const counted: DeviceTransport = {
-      async call(method, params, options) {
-        const reply = await transport.call(method, params, options);
-        cancels = 0;
-        return reply;
-      },
-    };
+    let windowStart = 0;
     function stop(): void {
       const stream = events;
       events = null;
@@ -2606,7 +2604,7 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
       let stream: DeviceStream<{ event: string; value: unknown }>;
       try {
         requireMethod("events.watch");
-        stream = openStream(counted, "events.watch", {}, {}, readHostEvent);
+        stream = openStream(transport, "events.watch", {}, {}, readHostEvent);
       } catch (err) {
         fail(err);
         return;
@@ -2632,7 +2630,12 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
           if (events !== stream) return;
           // No signal of ours is on this stream: `cancelled` is an interrupt
           // or the host dropping the call, and the handlers stay.
-          if (DeviceError.from(err).code === "cancelled" && ++cancels < 5) start();
+          if (DeviceError.from(err).code !== "cancelled") return fail(err);
+          if (Date.now() - windowStart > 1000) {
+            windowStart = Date.now();
+            cancels = 0;
+          }
+          if (++cancels < 100) start();
           else fail(err);
         }
       })();
@@ -2641,6 +2644,7 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
     function fail(err: unknown): void {
       events = null;
       handlers.clear();
+      cancels = 0;
       const error = DeviceError.from(err);
       console.error(`device.on: no host events (${error.code}): ${error.message}`);
     }
@@ -2656,10 +2660,7 @@ export function createDevice(transport: DeviceTransport, info: DeviceInfo, devic
       let set = handlers.get(event);
       if (!set) handlers.set(event, (set = new Set()));
       set.add(entry);
-      if (!events) {
-        cancels = 0;
-        start();
-      }
+      if (!events) start();
       let removed = false;
       function off(): void {
         if (removed) return;
