@@ -42,6 +42,10 @@ trap 'rm -rf "$tmp"' EXIT
 # root, which it knows by .git and .github/workflows.
 mkdir -p "$tmp/.git" "$tmp/.github/workflows"
 cp -R "$dir" "$tmp/.github/actions"
+# No configuration variable exists, so actionlint rejects any `vars.X`,
+# also in an `if:` without `${{ }}`, which the pattern below can't see. It
+# rejects `secrets` there by itself.
+echo 'config-variables: []' > "$tmp/.github/actionlint.yaml"
 
 found=0
 failed=0
@@ -71,9 +75,10 @@ for action in "$dir"/*/action.yml "$dir"/*/action.yaml; do
   # A composite action has no `secrets` or `vars` context: a caller passes
   # them as inputs. A workflow has both, so actionlint wouldn't object. The
   # pattern stays inside one expression: a single `}`, as in format's
-  # {0}, doesn't end it.
+  # {0}, doesn't end it. What follows the name keeps out a path or a file
+  # name in a string, such as 'secrets/x'.
   # shellcheck disable=SC2016 # yq's expression, not the shell's
-  contexts=$(yq '[.. | select(tag == "!!str") | select(test("(?i)[$][{][{](([^}]|}[^}])*[^a-zA-Z0-9_.}-])?(secrets|vars)[^a-zA-Z0-9_-]"))] | length' "$action")
+  contexts=$(yq '[.. | select(tag == "!!str") | select(test("(?i)[$][{][{](([^}]|}[^}])*[^a-zA-Z0-9_.}-])?(secrets|vars)[[:space:].,)|&=!}[]"))] | length' "$action")
   if [[ "$contexts" != 0 ]]; then
     echo "$action: reads the secrets or vars context, which a composite action doesn't have" >&2
     failed=1

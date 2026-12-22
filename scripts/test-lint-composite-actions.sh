@@ -187,6 +187,34 @@ runs:
       run: echo "${#TOKEN}"
 YML
 
+check vars-in-a-bare-if 'configuration variable' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      if: vars.FOO == 'x'
+      run: echo hello
+YML
+
+check secrets-in-a-bare-if 'context "secrets" is not allowed here' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      if: secrets.FOO == 'x'
+      run: echo hello
+YML
+
+check whole-secrets-context 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ALL: ${{ toJSON(secrets) }}
+      run: echo "${#ALL}"
+YML
+
 check inputs-named-like-them '' << 'YML'
 inputs:
   secrets:
@@ -200,7 +228,7 @@ runs:
   steps:
     - shell: bash
       env:
-        TOKEN: ${{ inputs.secrets || inputs.secrets-file || inputs.vars || hashFiles('secrets-file') }}
+        TOKEN: ${{ inputs.secrets || inputs.secrets-file || inputs.vars || hashFiles('secrets-file', 'secrets/x') }}
       run: echo "${#TOKEN}"
 YML
 
