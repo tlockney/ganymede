@@ -17,5 +17,6 @@ a host that cancels every call can't make it spin. Cancels are counted over
 time because a host may answer `events.watch` and cancel every
 `stream.next`: a count that any answer resets would never stop that.
 
-The `XCTExpectFailure` in `MacDeviceInAppUITests` is gone. The Swift UI test
-was not run for this change.
+The `XCTExpectFailure` in `MacDeviceInAppUITests` is gone. Its test,
+`testARemovedHandlerStopsAndAnInterruptKeepsOne`, now asserts the handler
+runs after an interrupt.
