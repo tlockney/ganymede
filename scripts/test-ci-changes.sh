@@ -76,6 +76,7 @@ run_case "engine crate"                       $PR true,false,false,false,false c
 run_case "other crate"                        $PR true,true,false,false,false crates/ganymede-core/src/x.rs
 run_case "cli Cargo.toml"                     $PR true,false,true,false,false crates/ganymede-cli/Cargo.toml
 run_case "Cargo.lock"                         $PR true,true,true,false,false Cargo.lock
+run_case "wasm-smoke Cargo.lock"              $PR true,false,true,false,false e2e/wasm-smoke/Cargo.lock
 run_case "deny.toml"                          $PR true,true,true,false,false deny.toml
 run_case "site/install.sh"                    $PR true,false,false,false,false site/install.sh
 run_case "validation"                         $PR true,false,false,false,false validation/x.spec.mjs
