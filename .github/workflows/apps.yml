@@ -312,6 +312,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The feed check apple-main-build.yml runs after an upload.
+      - name: Test the main-build feed check
+        run: apps/apple/scripts/test-check-main-build-appcast.sh
       # GanymedeFFI.xcframework and the CLI from this tree, npm ci, xcodegen
       # and bootstrap.sh, with caches (.github/actions/apple-setup, #547).
       - uses: ./.github/actions/apple-setup

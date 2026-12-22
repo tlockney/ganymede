@@ -336,7 +336,11 @@ a signed `appcast.xml` whose enclosure points at a per-build copy
 `Ganymede-macOS-<build>.zip`, `Ganymede-macOS.zip`, `SHA256SUMS-macOS` and
 `appcast.xml` (in that order, so the feed never points at a missing or
 mismatched zip) to the `main-build` prerelease, and prunes older per-build
-zips beyond the latest five.
+zips beyond the latest five. It then reads the published feed and asset list
+back and checks them with `apps/apple/scripts/check-main-build-appcast.py`:
+signatures present, this run's build number, and an enclosure that is on the
+prerelease at the length the feed gives. A failure there turns the run red
+after the upload; it doesn't take the build down.
 `https://github.com/tlockney/ganymede/releases/download/main-build/Ganymede-macOS.zip`
 stays the permanent direct download link, while the per-build enclosure keeps
 clients that read an older feed across a push from hitting a signature

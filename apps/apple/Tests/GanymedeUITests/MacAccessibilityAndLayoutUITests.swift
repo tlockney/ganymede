@@ -133,7 +133,9 @@ final class MacAccessibilityAndLayoutUITests: MacMachineUITestCase {
         let before = popover.frame
         let chipFrame = chip.frame
         XCTAssertTrue(before.minX <= chipFrame.midX && chipFrame.midX <= before.maxX,
-                      "The popover hangs under the chip: \(before) and \(chipFrame)")
+                      "The popover spans the chip's middle: \(before) and \(chipFrame)")
+        XCTAssertGreaterThanOrEqual(before.minY, chipFrame.maxY,
+                                    "The popover hangs under the chip: \(before) and \(chipFrame)")
         XCTAssertTrue(waitUntil(timeout: 20) { (chip.value as? String) == "Kernel idle" },
                       "The cell finishes with the popover open")
         XCTAssertTrue(popover.exists, "The popover stays open")
