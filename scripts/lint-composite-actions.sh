@@ -42,10 +42,25 @@ trap 'rm -rf "$tmp"' EXIT
 # root, which it knows by .git and .github/workflows.
 mkdir -p "$tmp/.git" "$tmp/.github/workflows"
 cp -R "$dir" "$tmp/.github/actions"
-# No configuration variable exists, so actionlint rejects any `vars.X`,
-# also in an `if:` without `${{ }}`, which the pattern below can't see. It
-# rejects `secrets` there by itself.
-echo 'config-variables: []' > "$tmp/.github/actionlint.yaml"
+# A composite action has no `secrets` or `vars` context: a caller passes
+# them as inputs. A workflow has both, so actionlint wouldn't object. The
+# script looks for either name in every `${{ }}` expression. GitHub
+# evaluates a step's `if:` as an expression without `${{ }}` too, so such an
+# `if:` is wrapped in one first, for this check only.
+#
+# The pattern stays inside one expression: a single `}`, as in format's {0},
+# doesn't end it. It takes a single-quoted literal as one unit, so a name
+# inside one, as in hashFiles('secrets.json'), isn't reported, and a `}}`
+# inside one doesn't end the expression. Quotes outside an expression, such
+# as an apostrophe in prose, don't count. What may precede and follow the
+# name keeps out a property, such as inputs.vars, and a longer name, such as
+# secrets-file. The pattern goes to yq in the environment, as it holds quotes.
+literal="'[^']*'"
+rest="([^}']|$literal|}([^}']|$literal))*"
+context_pattern="(?i)[\$][{][{](${rest}[^a-zA-Z0-9_.}'-])?(secrets|vars)[[:space:].,)|&=!}[]"
+# shellcheck disable=SC2016 # yq's expression, not the shell's
+find_contexts='(.runs.steps[].if | select(tag == "!!str") | select(test("[$][{][{]") | not)) |= "${{ " + . + " }}"
+  | [.. | select(tag == "!!str") | select(test(strenv(CONTEXT_PATTERN)))] | length'
 
 found=0
 failed=0
@@ -72,13 +87,7 @@ for action in "$dir"/*/action.yml "$dir"/*/action.yaml; do
     echo "$action: $no_shell run: step(s) without a shell" >&2
     failed=1
   fi
-  # A composite action has no `secrets` or `vars` context: a caller passes
-  # them as inputs. A workflow has both, so actionlint wouldn't object. The
-  # pattern stays inside one expression: a single `}`, as in format's
-  # {0}, doesn't end it. What follows the name keeps out a path or a file
-  # name in a string, such as 'secrets/x'.
-  # shellcheck disable=SC2016 # yq's expression, not the shell's
-  contexts=$(yq '[.. | select(tag == "!!str") | select(test("(?i)[$][{][{](([^}]|}[^}])*[^a-zA-Z0-9_.}-])?(secrets|vars)[[:space:].,)|&=!}[]"))] | length' "$action")
+  contexts=$(CONTEXT_PATTERN=$context_pattern yq "$find_contexts" "$action")
   if [[ "$contexts" != 0 ]]; then
     echo "$action: reads the secrets or vars context, which a composite action doesn't have" >&2
     failed=1

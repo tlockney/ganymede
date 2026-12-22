@@ -187,7 +187,7 @@ runs:
       run: echo "${#TOKEN}"
 YML
 
-check vars-in-a-bare-if 'configuration variable' << 'YML'
+check vars-in-a-bare-if 'reads the secrets or vars context' << 'YML'
 runs:
   using: composite
   steps:
@@ -213,6 +213,104 @@ runs:
       env:
         ALL: ${{ toJSON(secrets) }}
       run: echo "${#ALL}"
+YML
+
+check vars-index-in-a-bare-if 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      if: vars['FOO'] == 'x'
+      run: echo hello
+YML
+
+check whole-vars-in-a-bare-if 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      if: toJSON(vars) != ''
+      run: echo hello
+YML
+
+check vars-index 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{ vars['TOKEN'] }}
+      run: echo "${#TOKEN}"
+YML
+
+# actionlint objects to a constant condition; this shows that the wrapping
+# of a bare `if:` leaves a boolean one alone.
+check boolean-if 'constant expression "true"' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      if: true
+      run: echo hello
+YML
+
+check name-in-a-literal '' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{ hashFiles('secrets.json') }}
+      run: echo "${#TOKEN}"
+YML
+
+check name-in-a-literal-in-a-bare-if '' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      if: hashFiles('secrets.json') != ''
+      run: echo hello
+YML
+
+check secrets-after-a-literal 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{ format('secrets.{0}', secrets.TOKEN) }}
+      run: echo "${#TOKEN}"
+YML
+
+check secrets-after-an-escaped-quote 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{ format('it''s {0}', secrets.TOKEN) }}
+      run: echo "${#TOKEN}"
+YML
+
+check secrets-between-apostrophes 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: don't ${{ secrets.TOKEN }} won't
+      run: echo "${#TOKEN}"
+YML
+
+check secrets-after-braces-in-a-literal 'reads the secrets or vars context' << 'YML'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{ format('}}{0}', secrets.TOKEN) }}
+      run: echo "${#TOKEN}"
 YML
 
 check inputs-named-like-them '' << 'YML'
