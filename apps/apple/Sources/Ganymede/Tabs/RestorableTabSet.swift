@@ -23,6 +23,9 @@ struct RestorableTabSet: Codable, Equatable {
         /// A bookmark without security scope (the app isn't sandboxed);
         /// nil when the file couldn't be read.
         var bookmark: Data?
+        /// A move the page hasn't applied yet: the notebook's old path on
+        /// the server the tab opens on (`PageTabState.movedFrom`).
+        var movedFrom: String? = nil
 
         /// The file `target` shows in a page made for `pagePlace`: a
         /// notebook or data file on this Mac, else nil. Reads the disk.

@@ -34,8 +34,9 @@ final class PageTabState: Identifiable {
     /// (#1224), which views read and so must not touch the disk.
     var savedFile: RestorableTabSet.SavedFile?
     /// The restored notebook's old path when it moved while the app was
-    /// closed (#1224), for the page (`move`). Cleared once a load that had it
-    /// commits, and when `show` loads something else.
+    /// closed (#1224), for the page (`move`), and saved with the tab. Kept
+    /// until the page has a notebook open (`pageOpened`), or `show` loads
+    /// something else.
     var movedFrom: String?
     /// One-time notice shown when a machine's start folder wasn't found (#827).
     var startFolderNotice: String? = nil
@@ -85,6 +86,12 @@ final class PageTabState: Identifiable {
         case .machineFile(_, let path): return NotebookMove(from: movedFrom, to: path)
         case .folder, .console, .machineFolder: return nil
         }
+    }
+
+    /// What the page says it has open. It moves what it keeps by path before
+    /// it opens a notebook (App.tsx), so with one open the move is done.
+    func pageOpened(_ path: String?) {
+        if path != nil, movedFrom != nil { movedFrom = nil }
     }
 
     /// Reads `savedFile` again: after the tab shows something else, and
@@ -820,7 +827,12 @@ final class WorkspaceTabController {
                     target: target,
                     sidebarRoot: FolderEntry.storageKey(tab.sidebarRoot),
                     // Not one left over from what the tab showed before.
-                    file: tab.savedFile.flatMap { $0.names(target) ? $0 : nil }
+                    file: tab.savedFile.flatMap { saved -> RestorableTabSet.SavedFile? in
+                        guard saved.names(target) else { return nil }
+                        var file = saved
+                        file.movedFrom = tab.movedFrom
+                        return file
+                    }
                 )
             case .editor(let tab):
                 return .editor(

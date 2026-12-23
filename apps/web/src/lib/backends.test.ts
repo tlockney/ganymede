@@ -685,6 +685,23 @@ describe('a machine that isn’t answering (#1224)', () => {
     expect(await startup(502, 'both')).toBeInstanceOf(NotAnswering);
   });
 
+  it('asks a machine that answers for its kernel specs once', async () => {
+    const { seen } = fakeServer();
+    const backend = keep(await connect(machine));
+    expect(backend.services.kernelspecs.specs?.default).toBe('python3');
+    expect(seen.filter(r => r.url.includes('/api/kernelspecs'))).toHaveLength(1);
+  });
+
+  it('leaves a server that is no machine alone when its kernel specs answer 502', async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return new Response('{}', { status: url.includes('api/kernelspecs') ? 502 : 200 });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const backend = keep(await connect({ kind: 'ganymede', url: '', token: 'x' }));
+    expect(backend.label).toBe('Ganymede');
+  });
+
   it('is not a 500 while the services start', async () => {
     const backend = (await startup(500)) as Backend;
     expect(backend).not.toBeInstanceOf(Error);

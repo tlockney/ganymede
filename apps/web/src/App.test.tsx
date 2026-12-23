@@ -8368,6 +8368,27 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
     expect(mocks.connect.mock.calls.length).toBeGreaterThan(tries);
   });
 
+  it('still says it couldn’t reach the machine after more than a minute of 502s', async () => {
+    answers(...Array<number>(30).fill(502));
+    await open();
+    await wait(90_000);
+    expect(screen.getByRole('status', { name: '' })).toHaveTextContent('Couldn’t reach m4mini.');
+    expect(screen.queryByText(/isn’t connected in Settings/)).toBeNull();
+  });
+
+  it('shows no waiting message when the notebook closes after it recovered', async () => {
+    answers(502);
+    await open();
+    await wait(1_000);
+    expect(screen.getByTestId('pane')).toBeInTheDocument();
+    await act(async () => {
+      expect(await window.ganymede!.command('close')).toBe(true);
+    });
+    expect(screen.queryByTestId('pane')).toBeNull();
+    expect(screen.queryByText('Couldn’t reach m4mini.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
   describe('a notebook that moved while the app was closed', () => {
     afterEach(() => delete window.ganymedeMoved);
 

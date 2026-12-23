@@ -12,6 +12,7 @@ enum PageScripts {
         loaded: URL?,
         place: Place,
         settings: PlaceSettings,
+        move: NotebookMove? = nil,
         extraScripts: [WKUserScript] = [],
         pyodideDefaults: UserDefaults = UITestHarness.defaults
     ) {
@@ -19,6 +20,10 @@ enum PageScripts {
         scripts.removeAllUserScripts()
         for script in extraScripts {
             scripts.addUserScript(script)
+        }
+        // A restored notebook that moved (#1224), before the page loads.
+        if let move {
+            scripts.addUserScript(move.pageScript)
         }
         // The UI theme and appearance (#856), before the page loads.
         scripts.addUserScript(ThemeStore.shared.pageScript)
@@ -57,28 +62,5 @@ struct NotebookMove: Equatable {
     @MainActor
     var pageScript: WKUserScript {
         WKUserScript(source: pageScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-    }
-}
-
-/// Gives a `NotebookMove` to one load: its script is installed until that
-/// load commits, so no reload or later page sees it. A load that fails before
-/// committing and is tried again still has it.
-struct NotebookMoveDelivery {
-    /// The move the page hasn't been given yet.
-    var pending: NotebookMove?
-    private var navigation: AnyObject?
-
-    /// The app's load, as it starts.
-    mutating func started(_ navigation: AnyObject?) {
-        self.navigation = navigation
-    }
-
-    /// True when `navigation` is that load, committing with a move: the move
-    /// is then spent, and the scripts are installed again without it.
-    mutating func committed(_ navigation: AnyObject?) -> Bool {
-        guard pending != nil, let navigation, navigation === self.navigation else { return false }
-        pending = nil
-        self.navigation = nil
-        return true
     }
 }

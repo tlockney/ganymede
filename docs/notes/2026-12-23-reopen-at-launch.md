@@ -34,9 +34,11 @@ defaults. The app never set it.
 - It can't be a URL parameter: notebook output can link to the app's own page
   with any query, which would move another notebook's permissions, secrets
   and conversation to the one the link opens.
-- The script is installed until that load commits, so a reload, a server
-  restart's second load or a link never sees it. A page reloaded while it
-  waits for a machine loses the move.
+- The tab keeps the old path, and saves it, until the page reports a
+  notebook open: the page applies the move before it opens one. Spending it
+  when the load committed lost it when the web view was made again for a
+  changed place, or at a Quit while the page waited for a machine. A notebook
+  moved again before then keeps the older path.
 - There is no move when the notebook now opens on another server
   than it was saved on, except from the background server to the app's own,
   where the saved absolute path is the old one.

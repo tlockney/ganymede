@@ -38,10 +38,9 @@ struct WebView: NSViewRepresentable {
     /// again, so a check that verified its machine applies on this load and
     /// not under the page that was showing.
     var onLoad: (() -> Void)? = nil
-    /// A restored notebook's move (#1224), for one load; `onMoveDelivered`
-    /// runs once a load that had it commits.
+    /// A restored notebook's move (#1224), until the page has a notebook
+    /// open (`PageTabState.pageOpened`).
     var move: NotebookMove? = nil
-    var onMoveDelivered: (() -> Void)? = nil
     /// Persistent live `WKWebView` + coordinator store owned by `PageTabState`
     /// so detaching a tab to a new window or docking it into another window
     /// preserves unsaved edits, scroll position, and live DOM without reloading (#905).
@@ -73,8 +72,7 @@ struct WebView: NSViewRepresentable {
         context.coordinator.onInspector = onInspector
         context.coordinator.onAppCommand = onAppCommand
         context.coordinator.onLoad = onLoad
-        context.coordinator.moveDelivery.pending = move
-        context.coordinator.onMoveDelivered = onMoveDelivered
+        context.coordinator.update(move: move, in: view)
         context.coordinator.load(url, in: view)
     }
 
@@ -119,7 +117,6 @@ final class PageWebViewStore: PageWebViewRetiring {
         coordinator.onInspector = nil
         coordinator.onAppCommand = nil
         coordinator.onLoad = nil
-        coordinator.onMoveDelivered = nil
         webView.stopLoading()
         webView.removeFromSuperview()
     }
@@ -642,9 +639,8 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     #endif
     /// The page's side of the app's kernels and `device` (ganymede-ui#99).
     private let kernels = KernelHost()
-    /// The restored notebook's move still to give the page (#1224).
-    var moveDelivery = NotebookMoveDelivery()
-    var onMoveDelivered: (() -> Void)?
+    /// The restored notebook's move the page's scripts carry (#1224).
+    private var move: NotebookMove?
     private var codeFontObserver: CodeFontObserver?
     private var themeObserver: ThemeObserver?
     private var pyodideSettingsObserver: PyodideSettingsObserver?
@@ -695,8 +691,19 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             loaded: loaded,
             place: place,
             settings: settings,
-            extraScripts: Self.extraPageScripts + (moveDelivery.pending.map { [$0.pageScript] } ?? [])
+            move: move,
+            extraScripts: Self.extraPageScripts
         )
+    }
+
+    /// The window's pending move changed: the scripts are installed again,
+    /// for this load's retries and reloads, without loading anything. Before
+    /// the first load, that load installs them.
+    func update(move new: NotebookMove?, in view: WKWebView) {
+        guard new != move else { return }
+        move = new
+        guard loaded != nil else { return }
+        installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
     }
 
     private static var extraPageScripts: [WKUserScript] {
@@ -851,11 +858,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // asked goes when it loads again (#877). This device's windows
         // always; a machine's when its setting says so.
         if place.tracksPageURL(settings) { kernels.uiWillLoad(url) }
-        PageModel.startLoad({
-            let navigation = view.load(URLRequest(url: url))
-            moveDelivery.started(navigation)
-            return navigation
-        }, on: page, start: start)
+        PageModel.startLoad({ view.load(URLRequest(url: url)) }, on: page, start: start)
     }
 
     /// The app's load failed before it committed: loaded again, so the
@@ -874,12 +877,6 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         if place.allows(.deviceRemote, settings) { kernels.reset() }
         // The new page takes commands once it has posted its state.
         page?.committed(navigation)
-        // The move went to this page's load: no later one gets it (#1224).
-        // Its document-start script has run or is about to in this load.
-        if moveDelivery.committed(navigation) {
-            installPageScripts(on: webView, loaded: loaded, place: place, settings: settings)
-            onMoveDelivered?()
-        }
         // A load of this window's page: the place it was loaded with is
         // read again (#883), so a check that verified its machine applies
         // here, on this load.

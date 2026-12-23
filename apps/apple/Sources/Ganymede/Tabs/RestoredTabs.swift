@@ -24,7 +24,8 @@ enum RestoredTabs {
         var tabSet: RestorableTabSet?
         /// What the left-out page tabs showed.
         var droppedTargets: [WindowTarget]
-        /// For a page tab whose notebook moved, by its index in `tabSet`:
+        /// For a page tab whose notebook moved, now or before the page could
+        /// be told, by its index in `tabSet`:
         /// the old path on the server the tab now opens on, `/`-led, so the
         /// page moves what it keeps by path.
         var movedFrom: [Int: String] = [:]
@@ -77,6 +78,15 @@ enum RestoredTabs {
     /// A tab whose notebook the page knows by the same path as before.
     private static func same(_ tab: RestorableTabSet.SavedTab) -> Outcome { (tab, nil) }
 
+    /// A tab whose notebook hasn't moved since it was saved: a move still
+    /// pending goes with it while it opens on the same server and path.
+    private static func unmoved(
+        _ next: WindowTarget, was: WindowTarget, sidebarRoot: String,
+        file: RestorableTabSet.SavedFile?
+    ) -> Outcome {
+        (.page(target: next, sidebarRoot: sidebarRoot, file: file), next == was ? file?.movedFrom : nil)
+    }
+
     /// Nil leaves the tab out.
     private static func restore(
         _ tab: RestorableTabSet.SavedTab, in env: Environment
@@ -113,7 +123,7 @@ enum RestoredTabs {
         case .file(let url):
             let path = url.standardizedFileURL.path
             guard let file, let moved = movedPath(of: file, in: env) else {
-                return same(.page(target: env.routeLocal(target), sidebarRoot: sidebarRoot, file: file))
+                return unmoved(env.routeLocal(target), was: target, sidebarRoot: sidebarRoot, file: file)
             }
             return local(
                 movedTo: moved, from: path, oldTarget: target, sidebarRoot: sidebarRoot,
@@ -133,7 +143,8 @@ enum RestoredTabs {
                         sidebarRoot: sidebarRoot, file: file, in: env)
                 }
                 let url = URL(fileURLWithPath: file.path, isDirectory: false).standardizedFileURL
-                return same(.page(target: env.routeLocal(.file(url)), sidebarRoot: sidebarRoot, file: file))
+                return unmoved(
+                    env.routeLocal(.file(url)), was: target, sidebarRoot: sidebarRoot, file: file)
             }
             guard env.isKnownMachine(id) else { return nil }
             // A machine in Settings that is this Mac's own server: a file
@@ -146,10 +157,12 @@ enum RestoredTabs {
                         target: next,
                         sidebarRoot: sidebar(sidebarRoot, old: target, new: next, oldPath: machinePath),
                         file: .init(path: moved, bookmark: file.bookmark))
-                    return (tab, machinePath)
+                    // Moved again before the page was told: from the
+                    // path it knows.
+                    return (tab, file.movedFrom ?? machinePath)
                 }
             }
-            return same(.page(target: target, sidebarRoot: sidebarRoot, file: file))
+            return unmoved(target, was: target, sidebarRoot: sidebarRoot, file: file)
         case .machineFolder(let id, _):
             return env.isKnownMachine(id)
                 ? same(.page(target: target, sidebarRoot: sidebarRoot)) : nil
@@ -187,9 +200,13 @@ enum RestoredTabs {
         // The old path as the server the tab now opens on had it: the
         // app's own serves absolute paths; the background server's are
         // under its root, known only from a tab that was on it.
+        // A move still pending there is the older, and the one the page
+        // hasn't applied.
         let movedFrom: String? = switch (oldTarget, next) {
+        case (.file, .file): file.movedFrom ?? oldPath
         case (_, .file): oldPath
-        case (.machineFile(let was, let path), .machineFile(let now, _)) where was == now: path
+        case (.machineFile(let was, let path), .machineFile(let now, _)) where was == now:
+            file.movedFrom ?? path
         default: nil
         }
         return (tab, movedFrom)

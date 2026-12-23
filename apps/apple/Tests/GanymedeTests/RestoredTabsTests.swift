@@ -259,6 +259,30 @@ final class RestoredTabsTests: XCTestCase {
         XCTAssertEqual(restore([tab], in: env).movedFrom, [0: "/a.ipynb"])
     }
 
+    /// A move the page hadn't applied at Quit is saved with the tab.
+    func testAPendingMoveComesBackWhileTheTabOpensWhereItDid() throws {
+        let file = File(path: "/nb/b.ipynb", bookmark: bookmark, movedFrom: "/nb/a.ipynb")
+        let tab = Tab.page(target: fileTarget("/nb/b.ipynb"), sidebarRoot: "/nb", file: file)
+        let still = environment(files: ["/nb/b.ipynb"])
+        XCTAssertEqual(restore([tab], in: still).movedFrom, [0: "/nb/a.ipynb"])
+        // Moved again: from the path the page knows, the older one.
+        let again = environment(files: ["/nb/c.ipynb"], moved: "/nb/c.ipynb")
+        XCTAssertEqual(restore([tab], in: again).movedFrom, [0: "/nb/a.ipynb"])
+        // Now on the background server, which knows neither path.
+        let into = environment(files: ["/nb/b.ipynb"], server: "/nb")
+        XCTAssertEqual(restore([tab], in: into).movedFrom, [:])
+    }
+
+    func testAPendingMoveOnTheBackgroundServer() throws {
+        let file = File(path: "/nb/b.ipynb", bookmark: bookmark, movedFrom: "/a.ipynb")
+        let tab = Tab.page(target: try background("/b.ipynb"), sidebarRoot: "", file: file)
+        let on = environment(files: ["/nb/b.ipynb"], server: "/nb")
+        XCTAssertEqual(restore([tab], in: on).movedFrom, [0: "/a.ipynb"])
+        let again = environment(files: ["/nb/c.ipynb"], moved: "/nb/c.ipynb", server: "/nb")
+        XCTAssertEqual(restore([tab], in: again).movedFrom, [0: "/a.ipynb"])
+        XCTAssertEqual(restore([tab], in: environment(files: ["/nb/b.ipynb"])).movedFrom, [:])
+    }
+
     // MARK: Saved sets
 
     /// A literal set in the format of the builds before `file`.
@@ -349,6 +373,24 @@ final class RestoredTabsTests: XCTestCase {
             thisMacRootResolver: { _ in nil }, fallbackRoot: root)
         controller.activePage?.refreshSavedFile()
         XCTAssertEqual(controller.restorableTabSet, set)
+    }
+
+    /// Quit while the page still waits: the old path is saved, and restored
+    /// to the next launch's page. Once the notebook opens, it isn't.
+    @MainActor
+    func testAPendingMoveIsSavedUntilThePageOpensTheNotebook() throws {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        controller.restore(
+            from: RestorableTabSet(tabs: [saved("/nb/b.ipynb")], selectedIndex: 0),
+            placeResolver: { $0.place }, machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil }, fallbackRoot: root,
+            movedFrom: [0: "/nb/a.ipynb"])
+        let quit = try XCTUnwrap(RestorableTabSet(saved: controller.restorableTabSet.encoded()))
+        let next = restore(quit.tabs, in: environment(files: ["/nb/b.ipynb"]))
+        XCTAssertEqual(next.movedFrom, [0: "/nb/a.ipynb"])
+        controller.activePage?.pageOpened("nb/b.ipynb")
+        XCTAssertEqual(controller.restorableTabSet.tabs, [saved("/nb/b.ipynb")])
     }
 
     /// A restored file on the background server has no verified root until

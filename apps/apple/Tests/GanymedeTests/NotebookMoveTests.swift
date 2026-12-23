@@ -3,7 +3,7 @@ import WebKit
 import XCTest
 
 /// How a restored notebook's move reaches its page (#1224): as a global set
-/// by a document-start script, for one load.
+/// by a document-start script, until the page has a notebook open.
 final class NotebookMoveTests: XCTestCase {
     private let move = NotebookMove(from: "/nb/a.ipynb", to: "/nb/b.ipynb")
 
@@ -31,40 +31,44 @@ final class NotebookMoveTests: XCTestCase {
         XCTAssertTrue(move.pageScript.isForMainFrameOnly)
     }
 
-    /// Spent by the commit of the load it was given to, not by another's, and
-    /// kept for a load tried again.
-    func testOneLoadGetsTheMove() {
-        var delivery = NotebookMoveDelivery()
-        delivery.pending = move
-        let failed = NSObject(), other = NSObject(), retry = NSObject()
-        delivery.started(failed)
-        delivery.started(retry)
-        XCTAssertFalse(delivery.committed(failed))
-        XCTAssertFalse(delivery.committed(other))
-        XCTAssertFalse(delivery.committed(nil))
-        XCTAssertEqual(delivery.pending, move)
-        XCTAssertTrue(delivery.committed(retry))
-        XCTAssertNil(delivery.pending)
-        XCTAssertFalse(delivery.committed(retry), "a later commit has none")
-    }
-
-    /// Installing the scripts again after the commit leaves it out.
+    #if os(macOS)
+    /// A tab's move is installed with the other page scripts, and
+    /// leaves it out once the page has a notebook open.
     @MainActor
-    func testTheScriptIsNotInstalledAfterItsLoad() {
+    func testTheViewHasTheScriptUntilThePageOpensTheNotebook() {
+        let tab = movedTab()
         let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-        var delivery = NotebookMoveDelivery()
-        delivery.pending = move
         func install() -> [String] {
             PageScripts.install(
                 on: view, loaded: nil, place: .thisDevice,
-                settings: PlaceSettings(sharesName: false, usesDevice: false),
-                extraScripts: delivery.pending.map { [$0.pageScript] } ?? [])
+                settings: PlaceSettings(sharesName: false, usesDevice: false), move: tab.move)
             return view.configuration.userContentController.userScripts.map(\.source)
         }
-        let load = NSObject()
-        delivery.started(load)
         XCTAssertTrue(install().contains(move.pageScriptSource))
-        XCTAssertTrue(delivery.committed(load))
+        tab.pageOpened(nil)
+        XCTAssertTrue(install().contains(move.pageScriptSource), "nothing is open yet")
+        tab.pageOpened("nb/b.ipynb")
+        XCTAssertNil(tab.movedFrom)
         XCTAssertFalse(install().contains(move.pageScriptSource))
     }
+
+    /// The web view made again for a changed place is still told.
+    @MainActor
+    func testAPlaceChangeBeforeThePageOpensKeepsTheMove() {
+        let tab = movedTab()
+        tab.readPlace(currentPlace: .thisMac(UUID().uuidString), thisMacRoot: { _ in nil })
+        XCTAssertEqual(tab.move, move)
+    }
+
+    @MainActor
+    private func movedTab() -> PageTabState {
+        let target = WindowTarget.file(URL(fileURLWithPath: move.to, isDirectory: false))
+        let tab = PageTabState(
+            target: target, loaded: target, loadedPlace: .thisDevice,
+            pagePlace: WorkspacePagePlace(place: .thisDevice, root: nil),
+            sidebarRoot: URL(fileURLWithPath: "/nb", isDirectory: true))
+        tab.movedFrom = move.from
+        return tab
+    }
+    #endif
 }
