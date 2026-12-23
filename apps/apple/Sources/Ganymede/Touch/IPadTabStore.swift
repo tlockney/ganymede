@@ -1471,6 +1471,14 @@ final class IPadTabStore {
         return IPadRestorableTabSet(tabs: saved, selectedIndex: selectedIndex)
     }
 
+    /// Restores what the app kept at launch, without the tabs of a machine
+    /// or folder removed since (#1225).
+    func restore(from saved: IPadRestorableTabSet, places: Set<Place>, folders: [String]) {
+        restore(from: saved)
+        pruneRemovedPlaces(valid: places)
+        pruneRemovedFolders(keeping: folders)
+    }
+
     /// Restores tabs from `@SceneStorage("ipad.tabs")`. Only the selected tab
     /// starts hydrated so cold launch stays fast and low-memory; all other
     /// restored tabs hydrate lazily when tapped.

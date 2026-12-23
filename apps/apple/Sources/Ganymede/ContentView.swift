@@ -641,9 +641,7 @@ struct ContentView: View {
     /// Leaves the window as a new one is. Only a page that arrived with the
     /// window's value, and that nobody has used, has to load again.
     private func showStartFolder() {
-        guard tabController.sessions.count == 1, let page = activePage,
-              !page.pageReported, !page.page.usedByPerson, page.target != nil
-        else { return }
+        guard let page = tabController.onlyUnusedPage, page.target != nil else { return }
         show(.folder(model.root), in: page)
         page.target = nil
     }
@@ -651,10 +649,7 @@ struct ContentView: View {
     /// The window's value, arrived after the view was made and before the
     /// page said anything: shows it, not what the page was loaded for.
     private func showArrivedTarget(_ newTarget: WindowTarget) {
-        guard tabController.sessions.count == 1,
-              let onlyPage = activePage,
-              !onlyPage.pageReported,
-              !onlyPage.page.usedByPerson,
+        guard let onlyPage = tabController.onlyUnusedPage,
               newTarget != onlyPage.loaded,
               newTarget != onlyPage.target
         else { return }
@@ -2954,9 +2949,10 @@ struct ContentView: View {
     /// Shows saved tabs, without those of a removed machine or folder.
     private func showSavedIPadTabs(_ saved: String) {
         guard let restored = IPadRestorableTabSet(saved: saved) else { return }
-        iPadTabStore.restore(from: restored)
-        iPadTabStore.pruneRemovedPlaces(valid: Set(model.places.map(\.place)))
-        iPadTabStore.pruneRemovedFolders(keeping: model.mountedFolders.map(\.name))
+        iPadTabStore.restore(
+            from: restored,
+            places: Set(model.places.map(\.place)),
+            folders: model.mountedFolders.map(\.name))
     }
 
     private func restoreArrivedIPadTabs(_ saved: String) {
