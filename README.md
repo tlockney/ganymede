@@ -46,7 +46,7 @@ notebooks are in [Examples](docs/examples.md), and
   background server on the Mac sharing `ganymede.toml` — with custom tabs,
   a glass sidebar with unified Find, a status bar, and touch-native iPad
   and iPhone chrome ([ganymede-ui](docs/app.md)); the Mac app is
-  [released](https://github.com/tlockney/ganymede-ui/releases/latest),
+  [released](https://github.com/tlockney/ganymede/releases/latest),
   the iPad and iPhone apps are on TestFlight.
 - Parameters and named results: `ganymede execute -p NAME=VALUE
   --results`, `POST /api/notebooks/run`, and a host API through which a
@@ -67,13 +67,6 @@ notebooks are in [Examples](docs/examples.md), and
   it on ([Privacy](docs/privacy.md)).
 - `ganymede-engine`, a library for embedding, which builds for iOS,
   Android, and wasm ([Embedding](docs/embedding.md)).
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. From the first release built from this repository, the Mac app is
-> attached to Ganymede's own
-> [latest release](https://github.com/tlockney/ganymede/releases/latest),
-> not ganymede-ui's.
 
 ## Quick start
 

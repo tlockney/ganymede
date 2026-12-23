@@ -280,12 +280,6 @@ And the [server flags](#server-flags).
 | `--version <VERSION>` | ganymede-ui version, exactly. Default this release's, or the latest release for a build of `main`. |
 | `--force` | Reinstall if this version is already installed. |
 
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. The apps release with Ganymede now, so the default is
-> this release's own web app (or, for a build of `main`, the latest release's);
-> the latest release today, 0.23.0, still installs ganymede-ui's.
-
 ### `ui list`
 
 | Flag | Effect |
@@ -821,7 +815,7 @@ always start a dedicated server process.
 | `JUPYTER_GATEWAY_URL`, `JUPYTER_GATEWAY_AUTH_TOKEN` | `--gateway-url` and `--gateway-token` when not given. |
 | `GANYMEDE_DATA_DIR` | Where `lab install` and `ui install` put what they download, and where rooms keep [recovery copies](rooms.md#saving-and-recovery). |
 | `GANYMEDE_PYPI_URL`, `GANYMEDE_PYPI_HOSTS` | A PyPI mirror, and more hosts allowed to serve wheels; see [What a download trusts](frontends.md#what-a-download-trusts). |
-| `GANYMEDE_UI_URL` | A mirror of ganymede-ui's release downloads. |
+| `GANYMEDE_UI_URL` | A mirror of the web app's release downloads (`<url>/v<version>/<file>`). |
 | `GANYMEDE_DOWNLOAD_BASE` | A mirror of Ganymede's release downloads, for `update` and install.sh. |
 | `GANYMEDE_CRASH_REPORTING` | `1` turns crash reporting on and `0` off, overriding `crash_reporting`; see [Privacy and crash reporting](privacy.md). |
 | `GANYMEDE_MCP_SKILLS` | `off`, `0`, `false` or `no` turns off serving built-in skills on `ganymede mcp`; see [Skills over MCP](mcp.md#skills-over-mcp). |
