@@ -224,12 +224,19 @@ final class PageModelTests: XCTestCase {
         let next = PageWebView(frame: .zero, configuration: WKWebViewConfiguration())
         page.webView = next
         XCTAssertTrue(next.hidesFormBar)
-        // The keyboard's own notification brings it back.
+        // The keyboard going, as in a rotation, brings back the app's bars
+        // only; the form bar waits for the editing to end.
         NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
         let deadline = Date().addingTimeInterval(2)
-        while next.hidesFormBar, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-        XCTAssertFalse(next.hidesFormBar)
+        while page.onScreenKeyboard != false, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         XCTAssertEqual(page.onScreenKeyboard, false)
+        XCTAssertTrue(page.showsPhoneBars)
+        XCTAssertTrue(next.hidesFormBar)
+        page.keyboardOverlapChanged(346)
+        XCTAssertTrue(next.hidesFormBar)
+        page.keyboardOverlapChanged(0)
+        page.update(done)
+        XCTAssertFalse(next.hidesFormBar)
         withExtendedLifetime((web, next)) {}
     }
 

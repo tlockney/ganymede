@@ -113,8 +113,8 @@ final class PageModel {
     /// Mac), so the page measures for itself.
     private(set) var onScreenKeyboard: Bool?
 
-    /// Whether the iPhone shows its header strip, bottom bar and the system's
-    /// form bar.
+    /// Whether the iPhone shows its header strip and bottom bar; the system's
+    /// form bar follows (`applyFormBar`).
     var showsPhoneBars: Bool {
         PhoneEditingChrome.showsBars(
             keyboardUp: onScreenKeyboard == true,
@@ -140,12 +140,17 @@ final class PageModel {
     /// read as the keyboard going and change the bar again, without end.
     @ObservationIgnored private var changesFormBar = false
 
-    /// The web view's system form bar goes and comes with the app's bars.
+    /// The web view's system form bar goes with the app's bars, and comes
+    /// back when the cell's editing ends, not when only the keyboard goes: a
+    /// rotation takes the keyboard away and back, and a bar removed again
+    /// while it shows leaves WebKit with the frame that had the bar.
     private func applyFormBar() {
         #if os(iOS)
+        guard let web = webView as? PageWebView else { return }
+        if web.hidesFormBar, state.editingCell == true, onScreenKeyboard == false { return }
         changesFormBar = true
         defer { changesFormBar = false }
-        (webView as? PageWebView)?.hidesFormBar = !showsPhoneBars
+        web.hidesFormBar = !showsPhoneBars
         #endif
     }
 

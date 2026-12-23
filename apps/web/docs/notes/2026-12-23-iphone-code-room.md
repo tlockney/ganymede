@@ -46,3 +46,9 @@ key row are left, and the key row ends in Hide keyboard.
   there is no toolbar, and that padding is 8 or 28 px of spare room.
 - WebKit can give an empty line's caret no height; the line's rect, then the
   editor's, stands in.
+- The form bar comes back when the cell's editing ends, not when only the
+  keyboard goes. A rotation takes the keyboard away and back; restoring the
+  bar and removing it again as the keyboard shows left the visual viewport
+  68 points short, with the key row floating above the keyboard.
+- Measured on an iPhone Air simulator (420 x 912 points), code gets 424
+  points in portrait (260 before) and 130 in landscape (none before).
