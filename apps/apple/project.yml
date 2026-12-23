@@ -706,6 +706,7 @@ targets:
       - path: Sources/Ganymede/AppKernels.swift
       - path: Sources/Ganymede/PyodideSettings.swift
       - path: Sources/Ganymede/PageScripts.swift
+      - path: Sources/Ganymede/ServerPorts.swift
       - path: Sources/Ganymede/LedgerPrompter.swift
       - path: Sources/Ganymede/DeviceSettings.swift
       - path: Sources/Ganymede/Terminal/TerminalTransport.swift
@@ -897,6 +898,7 @@ targets:
       - path: Sources/Ganymede/AppKernels.swift
       - path: Sources/Ganymede/PyodideSettings.swift
       - path: Sources/Ganymede/PageScripts.swift
+      - path: Sources/Ganymede/ServerPorts.swift
       - path: Sources/Ganymede/LedgerPrompter.swift
       - path: Sources/Ganymede/DeviceSettings.swift
       - path: Sources/Ganymede/Terminal/TerminalTransport.swift

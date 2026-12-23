@@ -281,6 +281,15 @@ final class PageModel {
         flush()
     }
 
+    /// Tells the page that the app renamed (`to`) or deleted (`to` nil) a file
+    /// or folder, so what it keeps by path, agent sessions above all, follows
+    /// (#1226). Server paths of `place`; a machine's page is not told, as its
+    /// files are not this Mac's.
+    func fileMoved(from: String, to: String?, in place: Place) {
+        guard place.indexesLocally else { return }
+        run("file-moved", arg: PageState.fileMoved(from: from, to: to))
+    }
+
     /// Runs a command that acts on the open notebook, such as the reference's
     /// `insert-snippet`, and answers whether the page took it (#1211): at once
     /// when the page's notebook has opened, else when it next does

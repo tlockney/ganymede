@@ -13,6 +13,7 @@ enum PageScripts {
         place: Place,
         settings: PlaceSettings,
         extraScripts: [WKUserScript] = [],
+        localRoot: String? = nil,
         pyodideDefaults: UserDefaults = UITestHarness.defaults
     ) {
         let scripts = view.configuration.userContentController
@@ -38,5 +39,21 @@ enum PageScripts {
         if let script = PersonName.pageScript(for: loaded, place: place, settings: settings) {
             scripts.addUserScript(script)
         }
+        if let script = localRootScript(localRoot, place: place) {
+            scripts.addUserScript(script)
+        }
+    }
+
+    /// `window.ganymedeLocalRoot`: this Mac's own server's `root_dir`, for its
+    /// window alone, so a notebook's stored state has one key through either
+    /// server (#1226). Never another place's, whose paths are not under it.
+    private static func localRootScript(_ root: String?, place: Place) -> WKUserScript? {
+        guard place.isThisMac, let root,
+              let data = try? JSONEncoder().encode(root),
+              let json = String(data: data, encoding: .utf8)
+        else { return nil }
+        return WKUserScript(
+            source: "window.ganymedeLocalRoot = \(json);",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 }

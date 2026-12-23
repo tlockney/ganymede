@@ -526,6 +526,16 @@ settings button, or a `ganymede:show-settings` window event).
   and the PWA caches them on first use instead of precaching them for
   everyone.
 
+- Each notebook's conversation is its own IndexedDB database. A map in
+  local storage (`ganymede-ui:agent-keys`, `src/lib/agent-workspace.ts`)
+  names it: a key is minted when the notebook's agent first opens, and the
+  entry moves with a rename, so a new file at the old path gets another
+  (ganymede#1226). A notebook's id is its server and path. In a window on
+  another server of this Mac the Mac app gives the page that server's
+  folder (`window.ganymedeLocalRoot`), and the id is the one the app's own
+  server gives the file. Both storages belong to the page's origin, port
+  included, so the app keeps to one port.
+
 - `index.ts` and `tools.ts` are the spike's harness and notebook tools
   (ganymede-ui#124); the agent panel that uses them comes next.
 
@@ -544,8 +554,9 @@ own process and shows this web app in a `WKWebView`:
   keys of `ganymede.toml`), starts the server, and returns its URL with a
   token. `ServerHost.swift` wraps it.
 - `AppModel.swift` starts the server with the bundled `dist/` as the
-  static site, reusing the last port so the page keeps its origin and its
-  `localStorage`. On the Mac it serves `/`, and each window
+  static site, keeping to one port so the page keeps its origin, its
+  `localStorage` and its agent sessions (`ServerPorts`: another port only
+  for a launch that finds it taken). On the Mac it serves `/`, and each window
   (`WindowTarget.swift`) loads the page with `?open=` a notebook's absolute
   path or `?dir=` a folder's, so any file opens without a restart. On iOS
   it starts in multi-root mode (`"mounts"` in the server config, updated live

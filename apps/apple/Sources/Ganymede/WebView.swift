@@ -685,7 +685,10 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             loaded: loaded,
             place: place,
             settings: settings,
-            extraScripts: extraPageScripts
+            extraScripts: extraPageScripts,
+            // Not `pageRoot`, which falls back to the app server's folder
+            // when this Mac's own isn't known (#1226).
+            localRoot: AppModel.shared.thisMacRoot(for: place)?.path
         )
     }
 

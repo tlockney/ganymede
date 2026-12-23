@@ -1718,6 +1718,7 @@ struct ContentView: View {
                     source: source,
                     place: activePlace,
                     page: activePage?.page,
+                    fileMovePage: tabController.fileMovePage(in: activePlace),
                     panel: activeIsTerminal ? nil : panel,
                     startFolderNotice: activePage?.startFolderNotice,
                     onDismissStartFolderNotice: { activePage?.startFolderNotice = nil },

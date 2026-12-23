@@ -473,9 +473,10 @@ final class AppModel {
             #endif
             let old = server
             server = nil
-            // The same port as last time keeps the page's origin, and with
-            // it the web app's saved state in local storage.
-            let saved = defaults.integer(forKey: Keys.port)
+            // The page's origin includes the port, and the web app's saved
+            // state (local storage, agent sessions) belongs to the origin:
+            // ask for the port it has been on (#1226).
+            let ports = ServerPorts.candidates(in: defaults)
             // On a Default-QoS queue, not in a task: the call waits on the
             // server's Rust threads, which run at Default, and a
             // user-initiated thread waiting on them is a priority
@@ -486,7 +487,7 @@ final class AppModel {
             let result: Result<ServerHost, Error> = await withCheckedContinuation { done in
                 Self.serverQueue.async {
                     old?.stop()
-                    done.resume(returning: Result { try AppModel.launch(launched, saved) })
+                    done.resume(returning: Result { try AppModel.launch(launched, ports) })
                 }
             }
             #else
@@ -511,7 +512,7 @@ final class AppModel {
                     config["mounts"] = mounts
                     return await withCheckedContinuation { done in
                         Self.serverQueue.async {
-                            done.resume(returning: Result { try AppModel.launch(config, saved) })
+                            done.resume(returning: Result { try AppModel.launch(config, ports) })
                         }
                     }
                 }
@@ -544,7 +545,7 @@ final class AppModel {
                 startEmbeddedBridge(for: host.url, root: launchedRoot, version: serverVersion)
                 #endif
                 if let port = host.url.port {
-                    defaults.set(port, forKey: Keys.port)
+                    ServerPorts.record(port, in: defaults)
                 }
                 #if os(macOS)
                 if let name = tailnetName, let port = host.url.port {
@@ -571,16 +572,16 @@ final class AppModel {
         }
     }
 
-    /// Starts a server on `saved`, or any free port when that one is taken.
+    /// Starts a server on the first of `ports` that is free, ending with any
+    /// free port (0, `ServerPorts`); the error thrown is that last attempt's.
     private nonisolated static func launch(
-        _ config: [String: any Sendable], _ saved: Int
+        _ config: [String: any Sendable], _ ports: [Int]
     ) throws -> ServerHost {
-        let host: ServerHost
-        if saved > 0, let onSaved = try? ServerHost(config: config.merging(["port": saved]) { $1 }) {
-            host = onSaved
-        } else {
-            host = try ServerHost(config: config.merging(["port": 0]) { $1 })
+        var saved: ServerHost?
+        for port in ports where port != 0 && saved == nil {
+            saved = try? ServerHost(config: config.merging(["port": port]) { $1 })
         }
+        let host = try saved ?? ServerHost(config: config.merging(["port": 0]) { $1 })
         // A new server has no observer, so each start sets it. The server
         // listens from `ServerHost(config:)`, so a client on the saved port
         // could write before this line: that write isn't reported, and it
@@ -2026,7 +2027,6 @@ final class AppModel {
     private enum Keys {
         static let root = "rootFolder"
         static let bookmark = "rootFolderBookmark"
-        static let port = "serverPort"
         static let examplesAdded = "examplesAdded"
     }
 }

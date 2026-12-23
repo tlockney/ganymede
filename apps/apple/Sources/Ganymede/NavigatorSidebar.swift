@@ -14,6 +14,8 @@ struct NavigatorSidebar: View {
     /// Finder or text editor.
     var place: Place = .thisDevice
     var page: PageModel?
+    /// `FolderSidebar.fileMovePage`.
+    var fileMovePage: PageModel? = nil
     /// The window's bottom panel, for terminals the foot's menu opens (a
     /// machine's window has one too, #858).
     var panel: PanelController?
@@ -97,6 +99,7 @@ struct NavigatorSidebar: View {
                     onChangeFolder: onChangeFolder,
                     onMissingStartFolder: onMissingStartFolder,
                     page: page,
+                    fileMovePage: fileMovePage,
                     onOpenNotebook: onOpenNotebook,
                     onNewNotebook: onNewNotebook,
                     openFile: openFile)

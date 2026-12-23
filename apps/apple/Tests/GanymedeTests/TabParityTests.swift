@@ -10,6 +10,23 @@ import AppKit
 /// `⌃Tab` shortcut resolution, multi-tab session restoration, and cross-window
 /// live session handoff & window merging.
 final class TabParityTests: XCTestCase {
+    #if os(macOS)
+    /// With a terminal tab selected, the sidebar's renames still reach a page
+    /// of the same place (#1226).
+    @MainActor
+    func testAFileMoveFindsAPageWhenTheSelectedTabHasNone() {
+        let root = URL(fileURLWithPath: "/tmp/moves")
+        let controller = WorkspaceTabController(target: .file(root.appendingPathComponent("A.ipynb")), root: root)
+        let first = controller.activePage?.page
+        XCTAssertNotNil(first)
+        XCTAssertTrue(controller.fileMovePage(in: .thisDevice) === first)
+        controller.addTerminalTab(target: .local(folder: root), sidebarRoot: root)
+        XCTAssertNil(controller.activePage)
+        XCTAssertTrue(controller.fileMovePage(in: .thisDevice) === first)
+        XCTAssertNil(controller.fileMovePage(in: .machine("mini")), "another place's paths")
+    }
+    #endif
+
     // MARK: - Drag Geometry (Cross-Platform)
 
     func testInsertionSlotAndReorderDestinationIndex() {

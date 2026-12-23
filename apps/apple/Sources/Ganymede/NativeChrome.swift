@@ -30,6 +30,9 @@ struct FolderSidebar: View {
     var onChangeFolder: (URL) -> Void = { _ in }
     var onMissingStartFolder: (URL, String) -> Void = { _, _ in }
     var page: PageModel?
+    /// The page told of renames and trashes: `page`, or another tab's when the
+    /// selected tab is a terminal or editor (#1226).
+    var fileMovePage: PageModel? = nil
     var onOpenNotebook: (String) -> Void = { _ in }
     var onNewNotebook: (String) -> Void = { _ in }
     let openFile: (String) -> Void
@@ -279,6 +282,9 @@ struct FolderSidebar: View {
                 generation += 1
                 // Its row, and any inside it, is gone under the old name.
                 dropSelection(at: entry)
+                // Before the `open`, which would find nothing kept for the
+                // new path (#1226).
+                fileMovePage?.fileMoved(from: entry.serverPath, to: source.serverPath(target), in: place)
                 // From the page's path now, after the move returned.
                 if let page, let moved = FolderEntry.path(
                     page.state.path, movedFrom: entry.serverPath, to: source.serverPath(target)
@@ -321,6 +327,7 @@ struct FolderSidebar: View {
                 try await source.delete(entry.url)
                 generation += 1
                 dropSelection(at: entry)
+                fileMovePage?.fileMoved(from: entry.serverPath, to: nil, in: place)
                 // What the page shows now, not when the person confirmed.
                 if let page, FolderEntry.path(page.state.path, isAt: entry.serverPath) { page.run("close") }
             } catch {

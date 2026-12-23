@@ -47,7 +47,7 @@ import { resetUpdateNoticeForTests, UPDATE_NOTICE_KEY } from './lib/update-notic
 import { saveAgentSettings, DEFAULT_SETTINGS } from '@ganymede-ui/agent/settings';
 import type { AgentSnapshot, EditDecision, PendingEdit } from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
-import { resetAgentStorageKeysForTests, resolveAgentStorageKey } from './lib/agent-workspace';
+import { mappedAgentStorageKey, resetAgentStorageKeysForTests } from './lib/agent-workspace';
 
 // The shell's wiring: which backend it connects to, the sheet, and new
 // notebooks. The backends and the notebook pane are tested on their own.
@@ -3010,7 +3010,7 @@ describe('App', () => {
     // `moveAgentStorageKeys` kept the session attached to its original durable key without recreating it.
     expect(mocks.createAgentSession).toHaveBeenCalledTimes(1);
     expect(fakeSession.dispose).not.toHaveBeenCalled();
-    expect(resolveAgentStorageKey(recentsKey(backendConfig), 'Users/me/renamed/Io.ipynb')).toBe(
+    expect(mappedAgentStorageKey(backendConfig, 'Users/me/renamed/Io.ipynb', undefined)).toBe(
       originalStorageKey,
     );
   });
@@ -6259,6 +6259,150 @@ describe('multi-root mounts (#465)', () => {
       { timeout: 3000 },
     );
     vi.unstubAllGlobals();
+  });
+
+  describe('the agent’s conversation for a notebook (#1226)', () => {
+    afterEach(() => {
+      delete window.ganymedeLocalRoot;
+      vi.unstubAllGlobals();
+    });
+
+    const stored = () =>
+      JSON.parse(localStorage.getItem('ganymede-ui:agent-keys') ?? '{}') as Record<string, string>;
+
+    /** The Apple app's page on `search`, with `path`'s folder listed. */
+    async function openPage(config: BackendConfig, search: string, dir: string) {
+      saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+      mocks.createAgentSession.mockReturnValue({
+        snapshot: {
+          enabled: true,
+          status: 'idle',
+          messages: [],
+          pendingApproval: null,
+          pendingEdits: [],
+          sessionAllowed: false,
+          approvalMode: 'ask',
+          sessionScopes: [],
+          autoRunCount: 0,
+          maxAutoRuns: 8,
+          modelLabel: 'm',
+        },
+        subscribe: () => () => {},
+        ready: async () => {},
+        refreshTargetState: () => {},
+        dispose: async () => {},
+      } as unknown as AgentSessionHandle);
+      mocks.controller = { dirty: false, save: vi.fn(async () => true) };
+      const fake = fakeServices({ [dir]: [{ name: 'Io.ipynb', type: 'notebook' }] });
+      mocks.connect.mockResolvedValue(fakeBackend(fake.services, config));
+      history.replaceState(null, '', search);
+      const view = render(
+        <StrictMode>
+          <App />
+        </StrictMode>,
+      );
+      await screen.findByTestId('pane');
+      return view;
+    }
+
+    const thisMac: BackendConfig = { kind: 'ganymede', url: '', token: '', machine: 'this-mac' };
+    const app: BackendConfig = { kind: 'ganymede', url: '', token: '' };
+    const openThisMac = () =>
+      openPage(thisMac, '/?machine=this-mac&machine_name=Mac&open=a/Io.ipynb', 'a');
+
+    async function openAgent() {
+      const before = mocks.createAgentSession.mock.calls.length;
+      expect(await window.ganymede!.command('agent-open', 'on')).toBe(true);
+      await waitFor(() =>
+        expect(mocks.createAgentSession.mock.calls.length).toBeGreaterThan(before),
+      );
+      return (mocks.createAgentSession.mock.lastCall![0] as { storageKey: string }).storageKey;
+    }
+
+    it('writes nothing for a notebook whose agent is never opened', async () => {
+      await openPage(app, '/?kernels=server&open=a/Io.ipynb', 'a');
+      expect(localStorage.getItem('ganymede-ui:agent-keys')).toBeNull();
+      // The same page does write once it opens, so the check above can fail.
+      const key = await openAgent();
+      expect(stored()).toEqual({ 'ganymede::a/Io.ipynb': key });
+    });
+
+    it('is the same through the app’s own server and another server of this Mac', async () => {
+      window.ganymedeLocalRoot = '/Users/me/nb';
+      const first = await openThisMac();
+      const key = await openAgent();
+      first.unmount();
+      delete window.ganymedeLocalRoot;
+
+      await openPage(app, '/?kernels=server&open=Users/me/nb/a/Io.ipynb', 'Users/me/nb/a');
+      expect(await openAgent()).toBe(key);
+      expect(Object.keys(stored())).toEqual(['ganymede::Users/me/nb/a/Io.ipynb']);
+    });
+
+    it('follows file-moved in a window on another server of this Mac', async () => {
+      const relay = vi.fn();
+      vi.stubGlobal('webkit', {
+        messageHandlers: {
+          state: { postMessage: () => {} },
+          kernelRelay: { postMessage: relay },
+        },
+      });
+      window.ganymedeLocalRoot = '/Users/me/nb';
+      await openThisMac();
+      const key = await openAgent();
+      const sessions = mocks.createAgentSession.mock.calls.length;
+
+      const moved = JSON.stringify({ from: 'a', to: 'b' });
+      expect(await act(() => window.ganymede!.command('file-moved', moved))).toBe(true);
+      await waitFor(() => expect(screen.getByTestId('pane')).toHaveTextContent('b/Io.ipynb'));
+      expect(stored()).toEqual({ 'ganymede::Users/me/nb/b/Io.ipynb': key });
+      // The session stays, and Swift has told its device ledger itself.
+      expect(mocks.createAgentSession).toHaveBeenCalledTimes(sessions);
+      expect(relay).not.toHaveBeenCalled();
+
+      const gone = JSON.stringify({ from: 'b', to: null });
+      expect(await act(() => window.ganymede!.command('file-moved', gone))).toBe(true);
+      expect(stored()).toEqual({});
+      expect(relay).not.toHaveBeenCalled();
+    });
+
+    it('refuses file-moved in a machine’s window', async () => {
+      await openThisMac();
+      const moved = JSON.stringify({ from: 'a', to: 'b' });
+      expect(await act(() => window.ganymede!.command('file-moved', moved))).toBe(false);
+    });
+  });
+
+  it('keeps the agent’s keys when a mounted folder is removed (#1226)', async () => {
+    saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+    mocks.createAgentSession.mockImplementation(() => {
+      throw new Error('no model');
+    });
+    mocks.controller = { dirty: false, save: vi.fn(async () => true), discard: vi.fn() };
+    const { backend, tree, setActiveMounts } = setupMultiRootApp(
+      '/?kernels=server&chrome=native&open=Notes%2FPlan.ipynb',
+    );
+    render(<App />);
+    await screen.findByTestId('pane');
+    await waitFor(() => expect(MultiRootEventSocket.instances).toHaveLength(1));
+    expect(await window.ganymede!.command('agent-open', 'on')).toBe(true);
+    const mapped = () => mappedAgentStorageKey(backend.config, 'Notes/Plan.ipynb', undefined);
+    await waitFor(() => expect(mapped()).toBeDefined());
+    const key = mapped();
+
+    tree[''] = tree[''].filter(i => i.name !== 'Notes');
+    delete tree.Notes;
+    setActiveMounts([{ name: 'Ganymede', writable: true }]);
+    act(() => {
+      MultiRootEventSocket.instances[0]!.emit({
+        __schema__: MOUNTS_EVENT_SCHEMA,
+        action: 'removed',
+        name: 'Notes',
+        writable: true,
+      });
+    });
+    await waitFor(() => expect(screen.queryByTestId('pane')).toBeNull());
+    expect(mapped()).toBe(key);
   });
 
   it('exits a removed mount in Sidebar even when another mount is added in the same resync batch', async () => {
