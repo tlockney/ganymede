@@ -163,6 +163,23 @@ final class PageModelTests: XCTestCase {
         XCTAssertEqual(readyPage(active: false).sent.activity, [off()])
     }
 
+    /// The sidebar's renames and trashes reach this device's and this Mac's
+    /// own server's pages, whose paths are this Mac's files (#1226).
+    func testAMovedFileIsToldToALocalPageAlone() {
+        let at = Date(timeIntervalSince1970: 5)
+        let renamed = PageCommand.script("file-moved", arg: PageState.fileMoved(from: "a", to: "b", at: at))
+        let trashed = PageCommand.script("file-moved", arg: PageState.fileMoved(from: "a", to: nil, at: at))
+        for place in [Place.thisDevice, .thisMac("this-mac")] {
+            let page = PageModel()
+            page.fileMoved(from: "a", to: "b", in: place, at: at)
+            page.fileMoved(from: "a", to: nil, in: place, at: at)
+            XCTAssertEqual(page.pendingCommands, [renamed, trashed])
+        }
+        let machine = PageModel()
+        machine.fileMoved(from: "a", to: "b", in: .machine("mini"))
+        XCTAssertEqual(machine.pendingCommands, [])
+    }
+
     func testAPageNotYetReadyHasTheCommandQueued() {
         let page = PageModel()
         page.scriptRunner = { _ in XCTFail("nothing is sent before the page connects") }

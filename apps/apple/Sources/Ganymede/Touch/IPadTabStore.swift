@@ -1202,13 +1202,13 @@ final class IPadTabStore {
 
     /// Updates open and hibernated tabs after a sidebar rename (`to != nil`)
     /// or delete (`to == nil`) on `place`.
-    func handleFileMoved(from rawFrom: String, to rawTo: String?, in place: Place) {
+    func handleFileMoved(from rawFrom: String, to rawTo: String?, in place: Place, at: Date = Date()) {
         let from = IPadTabTarget.cleanPath(rawFrom)
         let to = rawTo.map(IPadTabTarget.cleanPath)
         guard !from.isEmpty else { return }
         if rawTo != nil, to?.isEmpty == true { return }
 
-        let moveArg = PageState.fileMoved(from: from, to: to)
+        let moveArg = PageState.fileMoved(from: from, to: to, at: at)
         var toClose: [UUID] = []
 
         for session in sessions where session.place == place {

@@ -1903,6 +1903,7 @@ struct ContentView: View {
                     source: source,
                     place: activePlace,
                     page: activePage?.page,
+                    tabControllers: { SidebarFileMoves.everyWindow(first: tabController) },
                     panel: activeIsTerminal ? nil : panel,
                     startFolderNotice: activePage?.startFolderNotice,
                     onDismissStartFolderNotice: { activePage?.startFolderNotice = nil },

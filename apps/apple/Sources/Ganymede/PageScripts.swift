@@ -14,6 +14,7 @@ enum PageScripts {
         settings: PlaceSettings,
         move: NotebookMove? = nil,
         extraScripts: [WKUserScript] = [],
+        localRoot: String?,
         pyodideDefaults: UserDefaults = UITestHarness.defaults
     ) {
         let scripts = view.configuration.userContentController
@@ -43,6 +44,22 @@ enum PageScripts {
         if let script = PersonName.pageScript(for: loaded, place: place, settings: settings) {
             scripts.addUserScript(script)
         }
+        if let script = localRootScript(localRoot, place: place) {
+            scripts.addUserScript(script)
+        }
+    }
+
+    /// `window.ganymedeLocalRoot`: this Mac's own server's `root_dir`, for its
+    /// window alone, so a notebook's stored state has one key through either
+    /// server (#1226). Never another place's, whose paths are not under it.
+    private static func localRootScript(_ root: String?, place: Place) -> WKUserScript? {
+        guard place.isThisMac, let root,
+              let data = try? JSONEncoder().encode(root),
+              let json = String(data: data, encoding: .utf8)
+        else { return nil }
+        return WKUserScript(
+            source: "window.ganymedeLocalRoot = \(json);",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 }
 
@@ -55,7 +72,10 @@ struct NotebookMove: Equatable {
 
     var pageScriptSource: String {
         // JSON is a JavaScript literal, U+2028 included (ES2019).
-        let data = (try? JSONEncoder().encode(["from": from, "to": to])) ?? Data("null".utf8)
+        // Sorted, so the same move is always the same script.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let data = (try? encoder.encode(["from": from, "to": to])) ?? Data("null".utf8)
         return "window.ganymedeMoved = \(String(decoding: data, as: UTF8.self));"
     }
 

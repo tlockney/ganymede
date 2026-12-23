@@ -369,6 +369,15 @@ describe('native', () => {
       from: 'moons',
       to: null,
     });
+    expect(fileMove(JSON.stringify({ from: 'a', to: 'b', at: 5 }))).toEqual({
+      from: 'a',
+      to: 'b',
+      at: 5,
+    });
+    expect(fileMove(JSON.stringify({ from: 'a', to: 'b', at: 'x' }))).toEqual({
+      from: 'a',
+      to: 'b',
+    });
     expect(fileMove(JSON.stringify({ from: '', to: null }))).toBeNull();
     expect(fileMove(JSON.stringify({ from: 'a' }))).toBeNull();
     expect(fileMove(JSON.stringify({ from: 'a', to: '' }))).toBeNull();

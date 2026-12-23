@@ -73,9 +73,11 @@ import type {
 } from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
 import {
+  agentLocalRoot,
+  isThisMacPage,
+  mappedAgentStorageKey,
   moveAgentStorageKeys,
-  rememberAgentStorageKey,
-  resolveAgentStorageKey,
+  openAgentStorageKey,
   resolveAgentWorkspaceRoot,
 } from './lib/agent-workspace';
 import {
@@ -375,24 +377,41 @@ export function App() {
    * A move of the console's folder, or one it is in, keeps the console and
    * moves it along; a delete closes it, as it closes an open data file.
    */
-  const followFolder = useCallback((from: string, to: string | null, b = backendRef.current) => {
-    // The view chosen for a notebook goes with it.
-    if (b) {
-      const scope = recentsKey(b.config);
-      moveChosenViews(scope, from, to);
-      movePositions(scope, from, to);
-      moveNotifyFinished(scope, from, to);
-      // The recent consoles in it follow, as the one shown does (#735).
-      moveConsoleFolders(scope, from, to);
-      moveAgentStorageKeys(scope, from, to);
-      const localRecovery = getLocalRecoveryStore();
-      if (to === null) void localRecovery.removeUnder(scope, from);
-      else void localRecovery.moveUnder(scope, from, to);
-    }
-    setDuckFolder(f =>
-      f === undefined || !within(f, from) ? f : to === null ? undefined : to + f.slice(from.length),
-    );
-  }, []);
+  const followFolder = useCallback(
+    (
+      from: string,
+      to: string | null,
+      {
+        unlinked = false,
+        at,
+        on: b = backendRef.current,
+      }: { unlinked?: boolean; at?: number; on?: Backend } = {},
+    ) => {
+      // The view chosen for a notebook goes with it.
+      if (b) {
+        const scope = recentsKey(b.config);
+        moveChosenViews(scope, from, to);
+        movePositions(scope, from, to);
+        moveNotifyFinished(scope, from, to);
+        // The recent consoles in it follow, as the one shown does (#735).
+        moveConsoleFolders(scope, from, to);
+        // A folder unlinked from the app can come back, and its notebooks'
+        // conversations with it (#1226): their keys stay.
+        if (!unlinked) moveAgentStorageKeys(b.config, from, to, agentLocalRoot(), at);
+        const localRecovery = getLocalRecoveryStore();
+        if (to === null) void localRecovery.removeUnder(scope, from);
+        else void localRecovery.moveUnder(scope, from, to);
+      }
+      setDuckFolder(f =>
+        f === undefined || !within(f, from)
+          ? f
+          : to === null
+            ? undefined
+            : to + f.slice(from.length),
+      );
+    },
+    [],
+  );
   const [mountEvents, setMountEvents] = useState<Array<{ seq: number; event: MountEvent }>>([]);
   const mounts = useMounts(backend, event => {
     setMountEvents(prev => {
@@ -406,7 +425,7 @@ export function App() {
         controllerRef.current?.discard();
         setOpenPath(undefined);
       }
-      followFolder(event.name, null);
+      followFolder(event.name, null, { unlinked: true });
       setFolder(f => (within(f, event.name) ? '' : f));
       setSidebarRoot(r => (within(r, event.name) ? '' : r));
       setRunFor(r => (r && within(r.path, event.name) ? undefined : r));
@@ -519,7 +538,7 @@ export function App() {
         moveChosenViews(scope, from, to);
         movePositions(scope, from, to);
         moveNotifyFinished(scope, from, to);
-        moveAgentStorageKeys(scope, from, to);
+        moveAgentStorageKeys(b.config, from, to, agentLocalRoot());
         void getLocalRecoveryStore().moveUnder(scope, from, to);
       }
       setOpenPath(p => (p === from ? to : p));
@@ -531,18 +550,19 @@ export function App() {
    * Moves what is kept by a file's or folder's path along with a move or
    * delete (`to` null) the app made on `on`'s server: from its sidebar
    * (`file-moved`), or while it was closed (`ganymedeMoved`, #1224).
+   * `report`: whether the app's device ledger still has to hear of it.
    */
   const followMove = useCallback(
-    (on: Backend, move: { from: string; to: string | null }) => {
+    (on: Backend, move: { from: string; to: string | null; at?: number }, report = true) => {
       const key = recentsKey(on.config);
-      followFolder(move.from, move.to, on);
+      followFolder(move.from, move.to, { at: move.at, on });
       if (move.to === null) {
         forgetRecent(key, move.from);
-        reportDeleted(move.from);
+        if (report) reportDeleted(move.from);
       } else {
         moveRecent(key, move.from, move.to);
         // Kept device permissions follow too (#383).
-        reportMoved(move.from, move.to);
+        if (report) reportMoved(move.from, move.to);
         // The app opens the moved notebook next, in a later task: move
         // the open path now, so no render between the two sees the
         // run's sheet on another path and closes it. A run keeps going.
@@ -1354,10 +1374,14 @@ export function App() {
         // The app's sidebar renames and deletes with the file system, which
         // the contents manager doesn't hear of (#240).
         // Its sidebar lists the app's own files, so only that server's
-        // Recents follow: a remote one may hold the same path.
+        // Recents follow: a remote one may hold the same path. It also tells
+        // a window on another server of this Mac, with that server's paths,
+        // and has told its own device ledger then (#1226).
         const move = fileMove(arg);
-        if (!backend || !move || !isAppServer(backend.config)) return false;
-        followMove(backend, move);
+        if (!backend || !move) return false;
+        const thisMac = isThisMacPage(backend.config, agentLocalRoot());
+        if (!thisMac && !isAppServer(backend.config)) return false;
+        followMove(backend, move, !thisMac);
         return true;
       }
       case 'show-shortcuts':
@@ -1811,22 +1835,24 @@ export function App() {
   shownRef.current = shown;
   const agentViewing = (showInspector && inspectorTab === 'agent') || appAgent;
   const agentNotebookPath = openPath && !dataKind(openPath) && !openFailed ? openPath : undefined;
-  const agentKey =
-    backend && agentNotebookPath
-      ? resolveAgentStorageKey(recentsKey(backend.config), agentNotebookPath)
-      : undefined;
   const [loadedAgentKey, setLoadedAgentKey] = useState<string>();
+  // The key is looked up here, not in render: opening the agent may mint and
+  // store one (#1226). A rename moves the entry first, here or in another page
+  // told of it, so the same key comes back and the session stays.
   useEffect(() => {
-    if (!agentSettings.enabled || !agentKey) {
+    const config = backend?.config;
+    if (!agentSettings.enabled || !config || !agentNotebookPath) {
       setLoadedAgentKey(undefined);
       return;
     }
+    const root = agentLocalRoot();
     if (agentViewing) {
-      setLoadedAgentKey(agentKey);
+      setLoadedAgentKey(openAgentStorageKey(config, agentNotebookPath, root));
     } else {
-      setLoadedAgentKey(prev => (prev === agentKey ? prev : undefined));
+      const mapped = mappedAgentStorageKey(config, agentNotebookPath, root);
+      setLoadedAgentKey(prev => (prev === mapped ? prev : undefined));
     }
-  }, [agentSettings.enabled, agentKey, agentViewing]);
+  }, [agentSettings.enabled, backend, agentNotebookPath, agentViewing]);
   const [agentSnapshot, setAgentSnapshot] = useState<AgentSnapshot>(() =>
     emptyAgentSnapshot(agentSettings),
   );
@@ -1861,10 +1887,6 @@ export function App() {
         macRootServer,
       });
     };
-    const initialPath = shownRef.current?.path ?? openPathRef.current;
-    if (initialPath) {
-      rememberAgentStorageKey(recentsKey(backend.config), initialPath, loadedAgentKey);
-    }
     const ready = import('./lib/agent-runtime')
       .then(async ({ createAgentSession }) => {
         if (cancelled) return null;
