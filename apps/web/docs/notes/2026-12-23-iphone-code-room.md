@@ -18,7 +18,9 @@ key row are left, and the key row ends in Hide keyboard.
   `inputAccessoryView`: WebKit's content view returns its web view's
   (`WKContentViewInteraction.mm`), so no private API is needed, against what
   the 2026-11-04 entry says. It hides only with the other bars, so a
-  hardware keyboard keeps it.
+  hardware keyboard keeps it. The reload has to go to the view that has the
+  keyboard, found in the view tree: an action sent to the first responder
+  reaches the web view instead, whose own reload does nothing.
 - Going to a cell in the iPhone app no longer focuses its editor:
   JupyterLab's `scrollToCell` ends in `cell.activate()`, which opens the
   keyboard, so the pane does the rest of it and blurs any editor. With a

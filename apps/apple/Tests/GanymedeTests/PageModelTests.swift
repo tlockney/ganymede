@@ -233,6 +233,35 @@ final class PageModelTests: XCTestCase {
         withExtendedLifetime((web, next)) {}
     }
 
+    /// WebKit's content view turns down actions it doesn't know, so an action
+    /// sent to the first responder ends up at the web view. The form bar has
+    /// to be reloaded on the view that has the keyboard (ganymede#1241).
+    func testTheFormBarIsReloadedOnTheViewWithTheKeyboard() {
+        final class Content: UIView {
+            var reloads = 0
+            override var canBecomeFirstResponder: Bool { true }
+            override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
+            override func reloadInputViews() {
+                reloads += 1
+                super.reloadInputViews()
+            }
+        }
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        let web = PageWebView(frame: window.bounds, configuration: WKWebViewConfiguration())
+        let content = Content()
+        web.scrollView.addSubview(content)
+        window.addSubview(web)
+        window.isHidden = false
+        XCTAssertNil(PageWebView.firstResponderView(in: web))
+        XCTAssertTrue(content.becomeFirstResponder())
+        XCTAssertTrue(PageWebView.firstResponderView(in: web) === content)
+        let before = content.reloads
+        web.hidesFormBar = true
+        XCTAssertEqual(content.reloads, before + 1)
+        content.resignFirstResponder()
+        window.isHidden = true
+    }
+
     /// The notification's frame is the screen's; the web view's window says
     /// how much of itself that covers.
     func testTheKeyboardsNotificationIsMeasuredAgainstTheWebViewsWindow() {

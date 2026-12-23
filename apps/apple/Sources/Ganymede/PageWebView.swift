@@ -31,8 +31,8 @@ final class PageWebView: WKWebView {
     /// keyboard) is left out, to make room for code (ganymede#1241).
     var hidesFormBar = false {
         didSet {
-            guard hidesFormBar != oldValue, let current = firstResponderWithin() else { return }
-            current.reloadInputViews()
+            guard hidesFormBar != oldValue else { return }
+            Self.firstResponderView(in: self)?.reloadInputViews()
         }
     }
 
@@ -40,6 +40,19 @@ final class PageWebView: WKWebView {
     /// view's `inputAccessoryView`, so this covers it.
     override var inputAccessoryView: UIView? {
         hidesFormBar ? nil : super.inputAccessoryView
+    }
+
+    /// The view inside `view`, or itself, that is first responder. Found in
+    /// the view tree: `currentFirstResponder()` gives the web view when
+    /// WebKit's content view has the keyboard, because that view turns down
+    /// actions it doesn't know and they go on to the web view, whose own
+    /// `reloadInputViews()` does nothing then.
+    static func firstResponderView(in view: UIView) -> UIView? {
+        if view.isFirstResponder { return view }
+        for subview in view.subviews {
+            if let found = firstResponderView(in: subview) { return found }
+        }
+        return nil
     }
 
     /// The first responder when it is this view or one inside it.
