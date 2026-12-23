@@ -14,30 +14,6 @@ import XCTest
 final class MacAccessibilityAndLayoutUITests: MacMachineUITestCase {
     // MARK: Helpers
 
-    /// This test's folder on the test server, as This Mac's root.
-    private func thisMacFolder() throws -> URL {
-        let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
-        return root.appendingPathComponent(folder, isDirectory: true)
-    }
-
-    /// Writes a notebook for the in-app TypeScript kernel in this test's
-    /// folder, with `metadata` merged into its own.
-    private func putInApp(_ path: String, cells: [[String: Any]], metadata: [String: Any] = [:]) throws {
-        var notebook = notebookJSON(
-            cells: cells, kernelName: "cdp-browser", kernelDisplayName: "TypeScript (cdp-kernel)")
-        var meta = notebook["metadata"] as? [String: Any] ?? [:]
-        meta.merge(metadata) { $1 }
-        notebook["metadata"] = meta
-        try put(inFolder(path), ["type": "notebook", "format": "json", "content": notebook])
-    }
-
-    /// Opens `name` (in this test's folder) on This Mac.
-    private func openOnThisMac(_ name: String, keepState: Bool = false, windowSize: String = "1000x700") throws {
-        launchApp(root: try thisMacFolder(), openPath: name, windowSize: windowSize, keepState: keepState)
-        waitForNotebookOpen(timeout: 30)
-        ensureForeground()
-    }
-
     private func key(_ key: String, _ flags: XCUIElement.KeyModifierFlags = []) {
         ensureForeground()
         app.typeKey(key, modifierFlags: flags)

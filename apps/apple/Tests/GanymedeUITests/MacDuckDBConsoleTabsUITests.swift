@@ -8,17 +8,10 @@ import XCTest
 /// console, Open Recent Console on an open console, the inspector on each
 /// kind of tab, a data file's Open as Text and New Notebook from File, and
 /// the menu in a machine's window. The notebooks are on This Mac's own server, in a
-/// folder the test writes through the test server (see `thisMacFolder`).
+/// folder the test writes through the test server (see `folderOnThisMac`).
 @MainActor
 final class MacDuckDBConsoleTabsUITests: MacMachineUITestCase {
     // MARK: Helpers
-
-    /// This test's folder on the test server, as This Mac's root: the
-    /// test build can't read the runner's container on every Mac.
-    private func thisMacFolder() throws -> URL {
-        let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
-        return root.appendingPathComponent(folder, isDirectory: true)
-    }
 
     /// Presses `key` in the app under test, brought forward first.
     private func key(_ key: String, _ flags: XCUIElement.KeyModifierFlags = []) {
@@ -35,13 +28,6 @@ final class MacDuckDBConsoleTabsUITests: MacMachineUITestCase {
     private func type(_ text: String) {
         ensureForeground()
         app.typeText(text)
-    }
-
-    /// Opens `name` (in this test's folder) on This Mac.
-    private func openOnThisMac(_ name: String) throws {
-        launchApp(root: try thisMacFolder(), openPath: name, windowSize: "1000x700")
-        waitForNotebookOpen(timeout: 30)
-        ensureForeground()
     }
 
     /// The page's text holds `text` (not counting the cells' sources).

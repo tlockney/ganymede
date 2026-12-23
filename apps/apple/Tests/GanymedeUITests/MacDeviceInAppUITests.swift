@@ -8,7 +8,7 @@ import XCTest
 /// interrupt and after its handler is removed; `device.maps` answering with
 /// no prompt; and `device.vision` reading text and a QR code with no
 /// prompt. The notebooks are on This Mac's own server, in a folder the
-/// test writes through the test server (see `thisMacFolder`).
+/// test writes through the test server (see `folderOnThisMac`).
 ///
 /// Each cell checks its own results and logs `<name> good`, or
 /// `<name> bad: <what failed>`, joined at run time so the source never
@@ -16,21 +16,6 @@ import XCTest
 @MainActor
 final class MacDeviceInAppUITests: MacMachineUITestCase {
     // MARK: Helpers
-
-    /// This test's folder on the test server, as This Mac's root: the
-    /// test build can't read the runner's container on every Mac.
-    private func thisMacFolder() throws -> URL {
-        let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
-        return root.appendingPathComponent(folder, isDirectory: true)
-    }
-
-    /// Writes a notebook for the in-app TypeScript kernel, which has
-    /// `device`, in this test's folder.
-    private func putInApp(_ path: String, cells: [[String: Any]]) throws {
-        let notebook = notebookJSON(
-            cells: cells, kernelName: "cdp-browser", kernelDisplayName: "TypeScript (cdp-kernel)")
-        try put(inFolder(path), ["type": "notebook", "format": "json", "content": notebook])
-    }
 
     /// Presses `key` in the app under test, brought forward first.
     private func key(_ key: String, _ flags: XCUIElement.KeyModifierFlags = []) {
@@ -41,13 +26,6 @@ final class MacDeviceInAppUITests: MacMachineUITestCase {
     private func key(_ key: XCUIKeyboardKey, _ flags: XCUIElement.KeyModifierFlags = []) {
         ensureForeground()
         app.typeKey(key, modifierFlags: flags)
-    }
-
-    /// Opens `name` (in this test's folder) on This Mac.
-    private func openOnThisMac(_ name: String) throws {
-        launchApp(root: try thisMacFolder(), openPath: name, windowSize: "1000x700")
-        waitForNotebookOpen(timeout: 30)
-        ensureForeground()
     }
 
     /// The page's text holds `text` (not counting the cells' sources).
@@ -210,24 +188,6 @@ final class MacDeviceInAppUITests: MacMachineUITestCase {
     }
 
     // MARK: Phase 1 exit check
-
-    /// The general pasteboard's items, copied so a test can put them back.
-    private func savePasteboard() -> [[NSPasteboard.PasteboardType: Data]] {
-        (NSPasteboard.general.pasteboardItems ?? []).map { item in
-            Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
-        }
-    }
-
-    private func restorePasteboard(_ saved: [[NSPasteboard.PasteboardType: Data]]) {
-        let board = NSPasteboard.general
-        board.clearContents()
-        let items = saved.map { entry -> NSPasteboardItem in
-            let item = NSPasteboardItem()
-            for (type, data) in entry { item.setData(data, forType: type) }
-            return item
-        }
-        if !items.isEmpty { board.writeObjects(items) }
-    }
 
     /// #1205 (#399, #566): `device.info()` says the platform is macOS with
     /// the app's and the system's versions and its methods (`capabilities`), `device.has("haptics.impact")` is false
