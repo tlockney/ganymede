@@ -1,13 +1,13 @@
 // Copies the cell API reference pages into docs/cell-api/, which VitePress
 // renders under /docs/cell-api/ (#596, #607). The pages are generated from
-// TSDoc in their own repositories, so their main is the source and the
-// copy is not committed:
+// TSDoc, cdp-kernel's from its main and the device package's from this
+// tree, and the copy is not committed:
 //
 //   cdp-kernel        docs/jupyter-reference.md  -> cell-api/jupyter.md
 //                     docs/widgets-reference.md  -> cell-api/widgets.md
 //                     docs/charts.md             -> cell-api/charts.md (#1186)
 //                     docs/images/widgets/       -> cell-api/images/widgets/
-//   ganymede-ui       packages/device/docs/reference.md -> cell-api/device.md
+//   this repo         apps/web/packages/device/docs/reference.md -> cell-api/device.md
 //
 // A cdp-kernel page that names a notebook (<!-- notebook: … -->) shows,
 // after each of its ```ts cell blocks, the outputs that cell saved there,
@@ -20,7 +20,7 @@
 // GitHub, so a new link upstream can't break this site's build.
 //
 //   npm run fetch-cell-api
-//   CDP_KERNEL_DIR=~/src/cdp-kernel GANYMEDE_UI_DIR=~/src/ganymede-ui npm run fetch-cell-api
+//   CDP_KERNEL_DIR=~/src/cdp-kernel npm run fetch-cell-api    # a local checkout
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,18 +49,18 @@ const sources = [
     notebooks: "docs/public/notebooks",
   },
   {
-    // The device package, in ganymede-ui since ganymede-ui#560.
-    repo: "tlockney/ganymede-ui",
-    env: "GANYMEDE_UI_DIR",
-    docs: "packages/device/docs/",
-    files: { "packages/device/docs/reference.md": "device.md" },
+    // The device package, in this tree.
+    repo: "tlockney/ganymede",
+    local: join(docs, ".."),
+    docs: "apps/web/packages/device/docs/",
+    files: { "apps/web/packages/device/docs/reference.md": "device.md" },
     dirs: {},
   },
 ];
 
-/** A checkout of `repo`'s main with only `paths`, or the local one `env` names. */
+/** This tree, the local checkout `env` names, or one of `repo`'s main with only the paths used. */
 function checkout(source, tmp) {
-  const local = process.env[source.env];
+  const local = source.local ?? process.env[source.env];
   if (local) return local;
   const dir = join(tmp, source.repo.split("/")[1]);
   const url = `https://github.com/${source.repo}.git`;

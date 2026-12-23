@@ -1,6 +1,6 @@
 # Contributing
 
-Work is tracked in [GitHub issues](https://github.com/tlockney/ganymede-ui/issues).
+Work is tracked in [GitHub issues](https://github.com/tlockney/ganymede/issues).
 Each change is a pull request that links the issue it resolves
 (`Closes #N`), passes CI, and adds a short dev-log entry under
 `docs/notes/`, as [docs/notes.md](docs/notes.md) describes.
@@ -95,7 +95,7 @@ static site), the Mac app and the TestFlight build. See
 [docs/releasing.md](../../docs/releasing.md) and [CHANGELOG.md](CHANGELOG.md).
 
 Each pull request also gets an independent review from a Claude session
-that didn't write it; [CLAUDE.md](CLAUDE.md#independent-review) has the
+that didn't write it; [CLAUDE.md](../../CLAUDE.md#independent-review) has the
 rules, including those for `spike` PRs.
 
 [docs/architecture.md](docs/architecture.md) describes how the app is put
@@ -103,8 +103,8 @@ together; the Ganymede site renders `docs/*.md` (all but `notes.md`) under
 [ganymede-server.com/docs/ganymede-ui](https://ganymede-server.com/docs/ganymede-ui/).
 
 The app is a client of Ganymede's REST and websocket API, which matches
-`jupyter_server`. Changes the app needs from the server go to
-[tlockney/ganymede](https://github.com/tlockney/ganymede) as issues there.
+`jupyter_server`. Changes the app needs from the server are made in
+`crates/`.
 
 ## Dependency overrides
 

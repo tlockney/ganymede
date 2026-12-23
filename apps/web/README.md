@@ -587,7 +587,7 @@ It is a prototype. What it doesn't do yet, or does roughly:
 - **The iPad and iPhone app** is on TestFlight for internal testers
   only, not the App Store.
 
-[Issues](https://github.com/tlockney/ganymede-ui/issues) has the full list.
+[Issues](https://github.com/tlockney/ganymede/issues) has the full list.
 
 ## How it fits together
 
@@ -642,4 +642,4 @@ step, what was checked, and what broke.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the commands (checks, tests,
 end-to-end tests, releases) and how changes are made. Work is tracked in
-[issues](https://github.com/tlockney/ganymede-ui/issues).
+[issues](https://github.com/tlockney/ganymede/issues).

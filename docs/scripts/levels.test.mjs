@@ -1,4 +1,4 @@
-// The sidebar's groups (docs/.vitepress/levels.ts): each of ganymede-ui's
+// The sidebar's groups (docs/.vitepress/levels.ts): each of the apps'
 // pages shows once, whether levels.ts places it or not.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,8 +7,8 @@ import { flatten, groups, levelOf, uiUnplaced } from "../.vitepress/levels.ts";
 const links = (has) => groups(has).flatMap((g) => flatten(g.items).map((p) => p.link));
 const appsPages = ["apps-mac", "apps-mac-automation", "apps-ipad-iphone", "apps-machines", "apps-code", "apps-journal", "apps-duckdb", "apps-publish"];
 
-test("each copied ganymede-ui page shows once", () => {
-  const pages = ["apps", ...appsPages, "architecture", "deploying", "device", "python", "releasing", "shortcuts", "new-page"];
+test("each copied apps page shows once", () => {
+  const pages = ["apps", ...appsPages, "architecture", "deploying", "device", "python", "shortcuts", "new-page"];
   const placed = links((name) => pages.includes(name)).filter((l) => l.startsWith("/ganymede-ui/"));
   const extra = uiUnplaced(pages).map((name) => `/ganymede-ui/${name}`);
   const all = [...placed, ...extra].sort();
@@ -30,7 +30,7 @@ test("the apps guide's pages nest under its overview, closed", () => {
   assert.equal(apps.collapsed, true);
 });
 
-test("before the split, the apps overview has nothing nested", () => {
+test("alone, the apps overview has nothing nested", () => {
   const apps = groups((name) => name === "apps").find((g) => g.text === "Use the apps").items.find((p) => p.link === "/ganymede-ui/apps");
   assert.equal(apps.items, undefined);
   assert.deepEqual(uiUnplaced(["apps"]), []);
@@ -50,7 +50,7 @@ test("no link appears twice", () => {
   assert.equal(new Set(all).size, all.length);
 });
 
-test("ganymede-ui pages get no level", () => {
+test("the apps' pages get no level", () => {
   assert.equal(levelOf("ganymede-ui/releasing.md"), undefined);
   assert.equal(levelOf("releasing.md"), "contributor");
 });

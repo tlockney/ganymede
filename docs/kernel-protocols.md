@@ -327,8 +327,7 @@ server reaches the app through the notebook page that shows it.
 - **Version:** the target name, and `protocol` in the announce.
 
 The methods, the error codes and the announce handshake are in
-[the device protocol](https://github.com/tlockney/ganymede-ui/blob/main/packages/device/docs/protocol.md#over-a-jupyter-comm-remote-kernels)
-in ganymede-ui.
+[the device protocol](https://github.com/tlockney/ganymede/blob/main/apps/web/packages/device/docs/protocol.md#over-a-jupyter-comm-remote-kernels).
 
 ## Implementing a kernel
 
@@ -344,5 +343,5 @@ Which parts to do first:
 
 [cdp-kernel](https://cdp-kernel.org) is the reference implementation of
 the run contract, tables, paging and the host client. The device client is `@tlockney/ganymede-device/remote`
-in ganymede-ui. [Other kernels](kernels.md) lists what a kernel like
+in [`apps/web/packages/device`](https://github.com/tlockney/ganymede/tree/main/apps/web/packages/device). [Other kernels](kernels.md) lists what a kernel like
 ipykernel gets without them.

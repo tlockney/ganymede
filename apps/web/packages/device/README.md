@@ -123,7 +123,7 @@ saying why.
 
 The package isn't published yet (ganymede-ui#567). In this
 repository it is an npm workspace, `@tlockney/ganymede-device`, and
-`npm ci` at the root runs its `prepare` script, which builds `dist/`.
+`npm ci` in `apps/web` runs its `prepare` script, which builds `dist/`.
 
 Every export resolves to built JavaScript in `dist/` with a `.d.ts`
 beside it, so consumers need no TypeScript loader. `npm run build`
@@ -138,7 +138,8 @@ dialogs with JupyterLab's own dialogs (ganymede-ui#1221). It isn't
 published; build it and copy it into a `labextensions` folder:
 
 ```sh
-npm ci                                   # at the root: builds this package
+cd apps/web
+npm ci                                   # builds this package
 cd packages/jupyterlab-device
 npm ci && npm run build                  # writes labextension/
 dir="$HOME/.local/share/ganymede/labextensions/@tlockney"   # Ganymede on Linux; `ganymede info` prints it
@@ -151,7 +152,7 @@ instead. Its README has the details and its tests.
 ## Using it in an app
 
 The apps take `Package.swift` here as a local Swift package
-(`apple/project.yml`). Register the bridge on the
+(`apps/apple/project.yml`). Register the bridge on the
 web view that runs kernels, never on one that renders notebook outputs:
 
 ```swift
@@ -162,7 +163,7 @@ DeviceBridge().register(in: kernelWebView.configuration.userContentController)
 
 ## Development
 
-From this directory, after `npm ci` at the repository root:
+From this directory, after `npm ci` in `apps/web`:
 
 ```sh
 npm run check   # type check

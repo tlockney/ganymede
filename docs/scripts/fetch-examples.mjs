@@ -2,12 +2,12 @@
 // docs/examples/, which VitePress publishes under /docs/examples/ (#689).
 // The pages are not committed:
 //
-//   ganymede-ui  examples/01 Start Here.ipynb    -> examples/01-start-here.md
-//   this repo    examples/journals/fremont/      -> examples/journal-fremont.md
-//                (each output image)             -> examples/images/<page>-<n>.<ext>
+//   apps/web/examples/01 Start Here.ipynb  -> examples/01-start-here.md
+//   examples/journals/fremont/             -> examples/journal-fremont.md
+//   (each output image)                    -> examples/images/<page>-<n>.<ext>
 //
-// The apps' notebooks come from ganymede-ui's main; the agent journals
-// from this repository, each with its prompts.md shown after the title.
+// Both kinds of notebook are in this tree; each agent journal shows its
+// prompts.md after the title.
 // pages.json lists the pages and their titles, for the sidebar.
 //
 // A page shows each cell and what it showed when the notebook last ran.
@@ -19,16 +19,13 @@
 // cdp-kernel's reference pages, via fetch-cell-api.mjs, run theirs).
 //
 //   npm run fetch-examples
-//   GANYMEDE_UI_DIR=~/src/ganymede-ui npm run fetch-examples
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const docs = new URL("../", import.meta.url).pathname;
 const out = join(docs, "examples");
-const repo = "tlockney/ganymede-ui";
+const repo = "tlockney/ganymede";
 
 /** "01 Start Here.ipynb" -> "01-start-here". */
 export function slugOf(file) {
@@ -145,8 +142,8 @@ export function output(o, slug, files, widgets = {}) {
 }
 
 /**
- * The page for notebook `nb` (parsed .ipynb), named `file` in ganymede-ui's
- * examples/. Returns the Markdown and the images it links.
+ * The page for notebook `nb` (parsed .ipynb), named `file` in
+ * apps/web/examples/. Returns the Markdown and the images it links.
  */
 export function render(nb, file, intro = appIntro(file)) {
   const slug = slugOf(file);
@@ -189,8 +186,8 @@ export function titleOf(nb, file) {
 
 /** What follows the title of one of the apps' notebooks. */
 function appIntro(file) {
-  const source = `https://github.com/${repo}/blob/main/examples/${encodeURIComponent(file)}`;
-  return `> [!NOTE]\n> One of the notebooks the apps' **Open Example Notebooks** copies, shown with the outputs it saved when ganymede-ui last ran it. [The notebook](${source}) is in ganymede-ui.`;
+  const source = `https://github.com/${repo}/blob/main/apps/web/examples/${encodeURIComponent(file)}`;
+  return `> [!NOTE]\n> One of the notebooks the apps' **Open Example Notebooks** copies, shown with the outputs saved in it. [The notebook](${source}) is in apps/web/examples/.`;
 }
 
 /**
@@ -206,50 +203,34 @@ export function journalIntro(name, prompts) {
   ].join("\n\n");
 }
 
-/** A checkout of ganymede-ui's examples/, or the local one GANYMEDE_UI_DIR names. */
-function checkout(tmp) {
-  if (process.env.GANYMEDE_UI_DIR) return process.env.GANYMEDE_UI_DIR;
-  const dir = join(tmp, "ganymede-ui");
-  execFileSync("git", ["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--sparse", `https://github.com/${repo}.git`, dir]);
-  execFileSync("git", ["-C", dir, "sparse-checkout", "set", "--no-cone", "/examples/*.ipynb"]);
-  const rev = execFileSync("git", ["-C", dir, "rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
-  console.log(`${repo} ${rev}`);
-  return dir;
-}
-
 // Run as a script, not imported by the test.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const tmp = mkdtempSync(join(tmpdir(), "examples-"));
-  try {
-    const dir = join(checkout(tmp), "examples");
-    rmSync(out, { recursive: true, force: true });
-    mkdirSync(join(out, "images"), { recursive: true });
-    const notebooks = readdirSync(dir).filter((f) => f.endsWith(".ipynb")).sort();
-    if (notebooks.length === 0) throw new Error(`${repo} has no examples/*.ipynb`);
-    // The pages, in sidebar order, for config.mts.
-    const pages = [];
-    const write = (page, text, { markdown, files }) => {
-      writeFileSync(join(out, `${page}.md`), markdown);
-      for (const [name, body] of files) writeFileSync(join(out, name), body);
-      pages.push({ text, link: `/examples/${page}` });
-      console.log(`  ${page}.md${files.size ? ` (${files.size} images)` : ""}`);
-    };
-    for (const file of notebooks) {
-      const nb = JSON.parse(readFileSync(join(dir, file), "utf8"));
-      write(slugOf(file), titleOf(nb, file), render(nb, file));
-    }
-    // The agent journals, one notebook each, titled by their prompts.md
-    // ("# Prompts: Fremont Bridge" -> "Journal: Fremont Bridge").
-    const journals = join(docs, "..", "examples", "journals");
-    for (const name of readdirSync(journals, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
-      const [file] = readdirSync(join(journals, name, "journal")).filter((f) => f.endsWith(".ipynb"));
-      const nb = JSON.parse(readFileSync(join(journals, name, "journal", file), "utf8"));
-      const prompts = readFileSync(join(journals, name, "prompts.md"), "utf8");
-      const title = `Journal: ${prompts.match(/^# Prompts: (.+)$/m)?.[1] ?? name}`;
-      write(`journal-${name}`, title, render(nb, `journal-${name}.ipynb`, journalIntro(name, prompts)));
-    }
-    writeFileSync(join(out, "pages.json"), `${JSON.stringify(pages, null, 2)}\n`);
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
+  const dir = join(docs, "..", "apps", "web", "examples");
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(join(out, "images"), { recursive: true });
+  const notebooks = readdirSync(dir).filter((f) => f.endsWith(".ipynb")).sort();
+  if (notebooks.length === 0) throw new Error(`${repo} has no apps/web/examples/*.ipynb`);
+  // The pages, in sidebar order, for config.mts.
+  const pages = [];
+  const write = (page, text, { markdown, files }) => {
+    writeFileSync(join(out, `${page}.md`), markdown);
+    for (const [name, body] of files) writeFileSync(join(out, name), body);
+    pages.push({ text, link: `/examples/${page}` });
+    console.log(`  ${page}.md${files.size ? ` (${files.size} images)` : ""}`);
+  };
+  for (const file of notebooks) {
+    const nb = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    write(slugOf(file), titleOf(nb, file), render(nb, file));
   }
+  // The agent journals, one notebook each, titled by their prompts.md
+  // ("# Prompts: Fremont Bridge" -> "Journal: Fremont Bridge").
+  const journals = join(docs, "..", "examples", "journals");
+  for (const name of readdirSync(journals, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
+    const [file] = readdirSync(join(journals, name, "journal")).filter((f) => f.endsWith(".ipynb"));
+    const nb = JSON.parse(readFileSync(join(journals, name, "journal", file), "utf8"));
+    const prompts = readFileSync(join(journals, name, "prompts.md"), "utf8");
+    const title = `Journal: ${prompts.match(/^# Prompts: (.+)$/m)?.[1] ?? name}`;
+    write(`journal-${name}`, title, render(nb, `journal-${name}.ipynb`, journalIntro(name, prompts)));
+  }
+  writeFileSync(join(out, "pages.json"), `${JSON.stringify(pages, null, 2)}\n`);
 }

@@ -166,7 +166,7 @@ as `unavailable` itself.
 
 Support for each method across on-device, remote and browser kernels is
 in `src/support.ts`: shipped (`yes`), `planned`, or `no`. Its
-`supportTable()` renders the table in ganymede-ui's `docs/device.md`.
+`supportTable()` renders the table in `apps/web/docs/device.md`.
 
 Notifications belong to the notebook that scheduled them (the host's
 `setNotebook` for the calling kernel; without one, every `notifications.*`

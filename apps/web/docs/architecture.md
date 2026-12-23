@@ -544,7 +544,7 @@ settings button, or a `ganymede:show-settings` window event).
 
 [`apple/`](../../apple/README.md) is a SwiftUI app for macOS and iPadOS (and
 iOS) built from one set of sources. XcodeGen generates the Xcode project
-from `apple/project.yml`. It runs Ganymede in its
+from `apps/apple/project.yml`. It runs Ganymede in its
 own process and shows this web app in a `WKWebView`:
 
 ![The app process: SwiftUI, the Ganymede server from GanymedeFFI, and a web view showing ganymede-ui](images/apple-app.svg)

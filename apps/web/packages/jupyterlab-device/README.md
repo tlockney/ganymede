@@ -2,7 +2,7 @@
 
 > [!NOTE]
 > It isn't published to npm or PyPI: build it from a checkout of
-> ganymede-ui's `main`, as below.
+> Ganymede's `main`, as below.
 
 A JupyterLab 4 extension that answers `connectDevice(jupyter.comm)`
 from cdp-kernel cells (the device package's remote transport,
@@ -17,7 +17,7 @@ says (from a URL on Deno; from a checkout's `packages/device/dist/remote.js`
 on Node until the package is published):
 
 ```ts
-import { connectDevice } from 'https://raw.githubusercontent.com/tlockney/ganymede-ui/main/packages/device/src/comm.ts';
+import { connectDevice } from 'https://raw.githubusercontent.com/tlockney/ganymede/main/apps/web/packages/device/src/comm.ts';
 const device = await connectDevice(jupyter.comm);
 await device.clipboard.writeText('from JupyterLab'); // JupyterLab asks: "Copy to clipboard"
 await device.ui.confirm('Go on?');
@@ -44,11 +44,12 @@ await device.ui.confirm('Go on?');
 It needs JupyterLab 4.6 or later and cdp-kernel 0.8.0 or later. It is
 tested with JupyterLab served by `ganymede serve`.
 
-Build it from a checkout of ganymede-ui (Node 22.18 or later; no
-Python):
+Build it from a checkout of [Ganymede](https://github.com/tlockney/ganymede)
+(Node 22.18 or later; no Python):
 
 ```sh
-npm ci                     # at the root: builds packages/device, which it bundles
+cd apps/web
+npm ci                     # builds packages/device, which it bundles
 cd packages/jupyterlab-device
 npm ci
 npm run build              # writes labextension/

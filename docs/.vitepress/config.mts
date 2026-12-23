@@ -13,7 +13,6 @@ import { notesPlugin } from "./notes.ts";
 import { themedImages, writeThemedSvgs } from "./themed.ts";
 
 const repo = "https://github.com/tlockney/ganymede";
-const uiRepo = "https://github.com/tlockney/ganymede-ui";
 // Where the site is served: the custom domain set in the repository's Pages
 // settings. Its path becomes the docs' base, so it must match the domain
 // Pages serves from, or every asset 404s and the docs render unstyled.
@@ -23,20 +22,20 @@ const docsDir = path.resolve(import.meta.dirname, "..");
 const repoDir = path.resolve(docsDir, "..");
 writeThemedSvgs(docsDir);
 
-// ganymede-ui's docs/*.md, copied here by `npm run fetch-ui` (not
-// committed) and published under /docs/ganymede-ui/. Without the copy the
-// site builds without them.
+// The apps' docs (apps/web/docs/*.md), copied here by `npm run fetch-ui`
+// (not committed) and published under /docs/ganymede-ui/. Without the copy
+// the site builds without them.
 const uiDir = path.join(docsDir, "ganymede-ui");
 const uiPages = fs.existsSync(uiDir)
   ? fs.readdirSync(uiDir).filter((f) => f.endsWith(".md")).map((f) => f.replace(/\.md$/, "")).sort()
   : [];
 const uiExtra = uiUnplaced(uiPages);
-if (uiPages.length === 0) console.warn("docs/ganymede-ui/ is empty; run `npm run fetch-ui` to include ganymede-ui's docs.");
-if (uiExtra.length) console.warn(`ganymede-ui pages not placed in levels.ts, listed under "ganymede-ui": ${uiExtra.join(", ")}`);
+if (uiPages.length === 0) console.warn("docs/ganymede-ui/ is empty; run `npm run fetch-ui` to include the apps' docs.");
+if (uiExtra.length) console.warn(`Apps pages not placed in levels.ts, listed under "More about the apps": ${uiExtra.join(", ")}`);
 
 // The example pages `npm run fetch-examples` rendered, as it lists them in
-// docs/examples/pages.json. Their names follow ganymede-ui's notebooks, so
-// the sidebar is built from the list and a link to one that's gone warns.
+// docs/examples/pages.json. Their names follow the notebooks', so the
+// sidebar is built from the list.
 const examplesFile = path.join(docsDir, "examples", "pages.json");
 const examplePages: { text: string; link: string }[] = fs.existsSync(examplesFile) ? JSON.parse(fs.readFileSync(examplesFile, "utf8")) : [];
 if (examplePages.length === 0) console.warn("docs/examples/ is empty; run `npm run fetch-examples` to include the example pages.");
@@ -46,20 +45,20 @@ function titleOf(file: string): string {
   return heading ? heading[1].trim() : path.basename(file, ".md");
 }
 
-// The sidebar's groups, and a page ganymede-ui added that levels.ts
+// The sidebar's groups, and an apps page that levels.ts
 // doesn't place yet. llms.txt follows the same order.
 const description = "A Jupyter server in Rust for TypeScript notebooks, agent journals, and the Ganymede apps.";
 const sidebarGroups: Group[] = [
   ...groups((name) => uiPages.includes(name), examplePages),
   ...(uiExtra.length
-    ? [{ text: "ganymede-ui", level: "guide" as const, items: uiExtra.map((name) => ({ text: titleOf(path.join(uiDir, `${name}.md`)), link: `/ganymede-ui/${name}` })) }]
+    ? [{ text: "More about the apps", level: "guide" as const, items: uiExtra.map((name) => ({ text: titleOf(path.join(uiDir, `${name}.md`)), link: `/ganymede-ui/${name}` })) }]
     : []),
 ];
 
 // Pages link to each other as `install.md`, which VitePress resolves. Links
 // to anything else (crates/, validation/) point at files VitePress doesn't
-// publish, so send them to GitHub. ganymede-ui's pages sit in its docs/,
-// so their links resolve against that repository.
+// publish, so send them to GitHub. The apps' pages are copies from
+// apps/web/docs/, so their links resolve from there.
 function externalHref(href: string, page: string): string | undefined {
   if (/^[a-z][a-z0-9+.-]*:|^#|^\//i.test(href)) return;
   const [target, hash = ""] = href.split(/(?=#)/);
@@ -67,8 +66,8 @@ function externalHref(href: string, page: string): string | undefined {
   const kind = target.endsWith("/") ? "tree" : "blob";
   if (page.startsWith(uiDir + path.sep)) {
     if (path.dirname(abs) === uiDir && abs.endsWith(".md") && fs.existsSync(abs)) return;
-    const rel = path.posix.join("docs", path.relative(uiDir, abs).split(path.sep).join("/"));
-    return `${uiRepo}/${kind}/main/${rel}${hash}`;
+    const rel = path.posix.join("apps/web/docs", path.relative(uiDir, abs).split(path.sep).join("/"));
+    return `${repo}/${kind}/main/${rel}${hash}`;
   }
   if (abs.startsWith(docsDir + path.sep) && abs.endsWith(".md")) return;
   const rel = path.relative(repoDir, abs).split(path.sep).join("/");
@@ -83,23 +82,13 @@ export default defineConfig({
   rewrites: { "README.md": "index.md" },
   // Log entries are not pages of their own; notes.ts puts them on notes.md.
   srcExclude: ["notes/**", "scripts/**"],
-  // A link into ganymede-ui's pages fails only the page it names, which
-  // that repository can rename: without the copy, or after a rename, warn
-  // instead of failing this site's build.
+  // Without a fetched copy (`npm run fetch-ui`, `npm run fetch-examples`),
+  // links into it are dead: warn rather than fail. With the copy, a dead
+  // link fails the build. The cell API pages have no such exception, so a
+  // local build still needs `npm run fetch-cell-api`.
   ignoreDeadLinks: [
-    (link: string) => {
-      const m = link.match(/(?:^|\/)ganymede-ui\/([^/#?]+?)(?:\.md)?(?:[#?].*)?$/);
-      if (!m || uiPages.includes(m[1])) return false;
-      console.warn(`ganymede-ui has no docs/${m[1]}.md; the link to it is dead.`);
-      return true;
-    },
-    // Likewise a link to an example page that wasn't rendered.
-    (link: string) => {
-      const m = link.match(/(?:^|\/)examples\/([^/#?]+?)(?:\.md)?(?:[#?].*)?$/);
-      if (!m || examplePages.some((p) => p.link === `/examples/${m[1]}`)) return false;
-      console.warn(`No example page ${m[1]}; the link to it is dead.`);
-      return true;
-    },
+    (link: string) => uiPages.length === 0 && /(?:^|\/)ganymede-ui\//.test(link),
+    (link: string) => examplePages.length === 0 && /(?:^|\/)examples\//.test(link),
   ],
   sitemap: { hostname: `${site}/docs/` },
   // llms.txt and each page's Markdown, beside the HTML (llms.ts). The
