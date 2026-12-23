@@ -768,6 +768,8 @@ targets:
       - path: Sources/Ganymede/ZenMode.swift
       # The Mac's menu commands in the palette (#1167).
       - path: Sources/Ganymede/MenuCommands.swift
+      # What VoiceOver reads for Change Kernel's items (ganymede-ui#1494).
+      - path: Sources/Ganymede/KernelMenuLabels.swift
       - path: Sources/Ganymede/MenuKeysReadout.swift
       - path: Sources/Ganymede/SwitchSaveGuard.swift
       - path: Sources/Ganymede/RecentHosts.swift

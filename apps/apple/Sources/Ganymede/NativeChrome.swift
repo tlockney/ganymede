@@ -1643,8 +1643,9 @@ struct KernelMenu: View {
         Divider()
         Menu("Change Kernel") {
             ForEach(page?.state.kernels ?? [], id: \.name) { kernel in
+                // KernelMenuLabels sets what VoiceOver reads: SwiftUI drops
+                // `accessibilityLabel` on a menu bar item.
                 Button(kernel.pickerName) { page?.run("change-kernel", arg: kernel.name) }
-                    .accessibilityLabel(kernel.pickerLabel)
             }
             // A remote that isn't answering (#832), named for this window
             // when it is a machine's (#740).

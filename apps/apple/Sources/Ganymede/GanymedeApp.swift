@@ -309,12 +309,15 @@ enum DefaultApp {
 #if os(macOS)
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var kernelMenuLabels: KernelMenuLabels?
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         UITestHarness.applyAppearance()
         ThemeStore.shared.applyAppearance()
         // Custom tab strip owns all workspace tabs; prevent AppKit from
         // automatically grouping or restoring a native window tab bar (#905).
         NSWindow.allowsAutomaticWindowTabbing = false
+        kernelMenuLabels = KernelMenuLabels()
         AppModel.shared.adoptLoginShellPath()
         // A page's Settings, Keyboard Shortcuts or Connect (#332).
         SettingsOpener.listen()

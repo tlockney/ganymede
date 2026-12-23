@@ -43,9 +43,19 @@ struct PageState: Decodable, Equatable {
         /// Its name where it runs: "Python 3 · workmbp" for a remote's.
         var place: String { gateway.map { "\(displayName) · \($0)" } ?? displayName }
         /// The name in a picker: marked when the kernel offers `device`.
-        var pickerName: String { device == true ? "\(place) ◆" : place }
+        var pickerName: String { device == true ? place + Self.deviceMark : place }
         /// What a screen reader says for it.
-        var pickerLabel: String { device == true ? "\(place), offers the device API" : place }
+        var pickerLabel: String { device == true ? place + Self.deviceLabel : place }
+
+        /// What `pickerName` ends with when the kernel offers `device`, and
+        /// what `pickerLabel` says in its place.
+        static let deviceMark = " ◆"
+        static let deviceLabel = ", offers the device API"
+
+        /// The `pickerLabel` for a marked `pickerName`; nil when it has no mark.
+        static func label(forPickerName name: String) -> String? {
+            name.hasSuffix(deviceMark) ? String(name.dropLast(deviceMark.count)) + deviceLabel : nil
+        }
     }
 
     /// The remote kernels run on, from `/api/kernelspecs` (ganymede#969):
