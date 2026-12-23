@@ -26,7 +26,7 @@ if let parsed = ServiceControlCLI.parse(arguments: CommandLine.arguments) {
 // (#1224). Not under UI tests, which share the app's defaults with an
 // installed app and pass the flag as a launch argument instead.
 if !UITestHarness.isActive {
-    ReopenWindows.apply(to: .standard)
+    ReopenWindows.keepWindows(in: .standard)
 }
 #endif
 

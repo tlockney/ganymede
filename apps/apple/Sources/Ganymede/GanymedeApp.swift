@@ -527,9 +527,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    /// With the setting off, nothing is left for macOS to save: it reads
-    /// `NSQuitAlwaysKeepsWindows` at launch, so turning the setting off since
-    /// then doesn't stop it (#1224). `close()` asks about no unsaved edits,
+    /// With the setting off, nothing is left for macOS to save, which always
+    /// keeps the windows (`ReopenWindows`). `close()` asks about no unsaved edits,
     /// which were asked about above, and `quitting` opens no start window.
     private func closeWindowsNotToReopen() {
         guard ReopenWindows.closesWindowsAtQuit(

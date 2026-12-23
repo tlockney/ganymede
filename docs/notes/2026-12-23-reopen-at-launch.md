@@ -6,8 +6,8 @@ defaults. The app never set it.
 
 **Changed.**
 
-- `ReopenWindows` writes that default before AppKit starts, from the new
-  Settings › General toggle (on by default).
+- `ReopenWindows` sets that default to true before AppKit starts. The new
+  Settings › General toggle (on by default) is acted on by the app itself.
 - A saved page tab records the file on this Mac and a bookmark to it. At
   launch `RestoredTabs` follows a moved file, keeps the tab of a missing or
   trashed one, moves this Mac's tabs between the background server and the
@@ -82,3 +82,6 @@ never came back.
 - A tab opened while the window waits is kept beside the restored ones.
 - With the setting off, a restored window leaves out what arrives, and Quit
   closes the windows before it replies, so macOS has none to save.
+- `NSQuitAlwaysKeepsWindows` stays true with the setting off. Written false,
+  it was still read as false in the run that turned the setting on again, and
+  that Quit lost the tabs (2 of 2 tries on a Mac).
