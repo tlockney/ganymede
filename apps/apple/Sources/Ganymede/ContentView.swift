@@ -207,6 +207,10 @@ struct ContentView: View {
     )
     @SceneStorage("ipad.tabs") private var savedIPadTabs = ""
     @State private var didRestoreIPadTabs = false
+    /// Whether this scene's own saved tabs may still arrive (#1225).
+    @State private var sceneStart = IPadSceneStart()
+    /// This iPad scene's session, for the claim on the last tabs (#1225).
+    @State private var sceneSessionID: String?
     /// Guards closing dirty iPad notebook tabs (save / download / discard).
     @State private var tabCloseGuard = SwitchSaveCoordinator()
     /// Pending confirmation dialog when closing a dirty iPad editor tab.
@@ -637,9 +641,7 @@ struct ContentView: View {
     /// Leaves the window as a new one is. Only a page that arrived with the
     /// window's value, and that nobody has used, has to load again.
     private func showStartFolder() {
-        guard tabController.sessions.count == 1, let page = activePage,
-              !page.pageReported, page.target != nil
-        else { return }
+        guard let page = tabController.onlyUnusedPage, page.target != nil else { return }
         show(.folder(model.root), in: page)
         page.target = nil
     }
@@ -647,9 +649,7 @@ struct ContentView: View {
     /// The window's value, arrived after the view was made and before the
     /// page said anything: shows it, not what the page was loaded for.
     private func showArrivedTarget(_ newTarget: WindowTarget) {
-        guard tabController.sessions.count == 1,
-              let onlyPage = activePage,
-              !onlyPage.pageReported,
+        guard let onlyPage = tabController.onlyUnusedPage,
               newTarget != onlyPage.loaded,
               newTarget != onlyPage.target
         else { return }
@@ -1213,11 +1213,6 @@ struct ContentView: View {
         .onChange(of: panel.terminals.isEmpty) { _, empty in
             if empty { workspaceLayout.setPanelFills(false) }
         }
-        .onChange(of: iPadRestorableSnapshot) { _, snapshot in
-            if didRestoreIPadTabs {
-                savedIPadTabs = snapshot
-            }
-        }
         .onChange(of: iPadTabStore.selectedID) { _, _ in
             syncMachineFolderForCurrentPlace()
             deliverParkedLinkIfReady()
@@ -1327,22 +1322,15 @@ struct ContentView: View {
             if isIPadTabbed {
                 if !didRestoreIPadTabs {
                     didRestoreIPadTabs = true
-                    if let path = UITestHarness.takeInitialOpenRelativePath() {
-                        let resolved = model.mountTable.resolveInitialOpenPath(path)
-                        iPadTabStore.openNotebook(path: resolved, place: .thisDevice)
-                    } else if !UITestHarness.shouldSkipTabRestore,
-                              let restored = IPadRestorableTabSet(saved: savedIPadTabs) {
-                        iPadTabStore.restore(from: restored)
-                        iPadTabStore.pruneRemovedPlaces(valid: Set(model.places.map(\.place)))
-                    }
-                    syncMachineFolderForCurrentPlace()
-                    savedIPadTabs = iPadRestorableSnapshot
+                    restoreIPadTabs()
                 }
             } else if !didApplyInitialOpen {
                 didApplyInitialOpen = true
                 if let path = UITestHarness.takeInitialOpenRelativePath() {
                     initialOpenPath = path
                     if isPhone { phonePath = [.notebook] }
+                } else if isPhone, !UITestHarness.shouldSkipTabRestore {
+                    reopenPhoneNotebook()
                 }
             }
         }
@@ -1508,10 +1496,22 @@ struct ContentView: View {
         .fileImporter(isPresented: $coverPicking, allowedContentTypes: [.folder], onCompletion: linkFolderPicked)
     }
 
+    /// What was open (#1225): kept as it changes, and the iPad scene's own
+    /// saved tabs taken when they arrive late.
+    private var iOSLastOpen: some View {
+        iOSSpotlightAndLinks
+        .onChange(of: iPadRestorableSnapshot) { _, snapshot in keepIPadTabs(snapshot) }
+        .onChange(of: savedIPadTabs) { _, saved in restoreArrivedIPadTabs(saved) }
+        .onChange(of: phoneShown) { old, new in keepPhoneNotebook(from: old, to: new) }
+        .onChange(of: phase) { old, new in keepIPadTabs(from: old, to: new) }
+        .onChange(of: sceneSessionID) { _, _ in noteNotebookScene() }
+        .modifier(SceneSessionTracking(isEnabled: isIPadTabbed, sessionID: $sceneSessionID))
+    }
+
     /// Top-level iOS presentations (Settings sheet, full-screen covers, folder
     /// picker) and scene-phase lifecycle hooks.
     private var iOSPresentations: some View {
-        iOSSpotlightAndLinks
+        iOSLastOpen
         // Opened again from the root, not where the last visit ended.
         .sheet(isPresented: $sheetState.settings, onDismiss: {
             let reopensSettings = sheetState.pendingSettings
@@ -2652,29 +2652,35 @@ struct ContentView: View {
                     afterSwitch()
                     return
                 }
-                // Text files saved on the way, as when the notebook comes back; the
-                // old place's, so a machine's file isn't left over this device's
-                // notebook (#855).
-                openFiles.showNotebook()
-                initialOpenPath = nil
-                phonePath = []
-                workspaceLayout.restore()
-                variablesSync.reset()
-                agentSync.reset()
-                if isPhone {
-                    phonePage.retire()
-                    phonePage = WebViewStore(
-                        place: new, sharesName: sharesName(for: new), usesDevice: usesDevice(for: new))
-                }
-                pageModel.forgetPage()
-                let start = model.startFolder(for: new)
-                machineStartFolder = start
-                machineFolder = WindowTarget.root(of: new, device: model.root, startFolder: start)?.folder
-                startFolderNotice = nil
-                place = new
+                showPlace(new)
                 afterSwitch()
             }
         )
+    }
+
+    /// Drops the old place's page and shows `new`: `switchPlace` once the
+    /// notebook is saved, and the iPhone's reopen at launch, with none to save.
+    private func showPlace(_ new: Place) {
+        // Text files saved on the way, as when the notebook comes back; the
+        // old place's, so a machine's file isn't left over this device's
+        // notebook (#855).
+        openFiles.showNotebook()
+        initialOpenPath = nil
+        phonePath = []
+        workspaceLayout.restore()
+        variablesSync.reset()
+        agentSync.reset()
+        if isPhone {
+            phonePage.retire()
+            phonePage = WebViewStore(
+                place: new, sharesName: sharesName(for: new), usesDevice: usesDevice(for: new))
+        }
+        pageModel.forgetPage()
+        let start = model.startFolder(for: new)
+        machineStartFolder = start
+        machineFolder = WindowTarget.root(of: new, device: model.root, startFolder: start)?.folder
+        startFolderNotice = nil
+        place = new
     }
 
     /// The iPad's detail area (#251, #276): the multi-tab notebook/editor
@@ -2898,6 +2904,142 @@ struct ContentView: View {
     /// Encoded restorable tab set for `@SceneStorage("ipad.tabs")`.
     private var iPadRestorableSnapshot: String {
         isIPadTabbed ? iPadTabStore.restorableTabSet.encoded() : ""
+    }
+
+    private var lastOpen: LastOpen { LastOpen(defaults: UITestHarness.defaults) }
+
+    /// An iPad scene's first tabs (#1225): its own saved ones, else, for the
+    /// first scene of this launch, the last used window's.
+    private func restoreIPadTabs() {
+        var provisional = false
+        if let path = UITestHarness.takeInitialOpenRelativePath() {
+            let resolved = model.mountTable.resolveInitialOpenPath(path)
+            iPadTabStore.openNotebook(path: resolved, place: .thisDevice)
+        } else if !UITestHarness.shouldSkipTabRestore {
+            let own = UITestHarness.dropsSceneTabs ? "" : savedIPadTabs
+            // Not `connectedScenes`, which leaves out a window iPadOS has
+            // disconnected to save memory.
+            let open = Set(UIApplication.shared.openSessions.map { $0.persistentIdentifier })
+            if let saved = IPadSceneStart.tabs(
+                own: own, last: lastOpen.tabs, claim: &IPadSceneStart.claim, open: open
+            ) {
+                showSavedIPadTabs(saved)
+            }
+            if own.isEmpty {
+                sceneStart.awaitSaved(showing: iPadRestorableSnapshot)
+                provisional = true
+            }
+        }
+        syncMachineFolderForCurrentPlace()
+        // Not over saved tabs that haven't arrived yet.
+        if !provisional {
+            savedIPadTabs = iPadRestorableSnapshot
+        }
+        keepForApp(active: phase == .active)
+        noteNotebookScene()
+        // A link that arrived before the tabs did.
+        showThisDeviceForParkedLink()
+    }
+
+    private func noteNotebookScene() {
+        guard didRestoreIPadTabs, let sceneSessionID else { return }
+        IPadSceneStart.claim.scenes.insert(sceneSessionID)
+    }
+
+    /// Shows saved tabs, without those of a removed machine or folder.
+    private func showSavedIPadTabs(_ saved: String) {
+        guard let restored = IPadRestorableTabSet(saved: saved) else { return }
+        iPadTabStore.restore(
+            from: restored,
+            places: Set(model.places.map(\.place)),
+            folders: model.mountedFolders.map(\.name))
+    }
+
+    private func restoreArrivedIPadTabs(_ saved: String) {
+        guard !UITestHarness.dropsSceneTabs else { return }
+        switch sceneStart.arrived(
+            saved, showing: iPadRestorableSnapshot, used: iPadTabStore.holdsPersonsWork
+        ) {
+        case .ignore:
+            break
+        case .keepShown:
+            savedIPadTabs = iPadRestorableSnapshot
+            keepForApp(active: phase == .active)
+        case .restore:
+            showSavedIPadTabs(saved)
+            syncMachineFolderForCurrentPlace()
+            showThisDeviceForParkedLink()
+        }
+    }
+
+    private func keepIPadTabs(_ snapshot: String) {
+        guard didRestoreIPadTabs, sceneStart.shouldSave(snapshot) else { return }
+        savedIPadTabs = snapshot
+        keepForApp(active: phase == .active)
+    }
+
+    /// The app-wide copy of this scene's tabs, when it is this scene's to write.
+    private func keepForApp(active: Bool) {
+        if let copy = sceneStart.appCopy(of: iPadRestorableSnapshot, active: active) {
+            lastOpen.tabs = copy
+        }
+    }
+
+    /// The window used last wins: a scene becoming active keeps its tabs for
+    /// the app. One leaving the screen saves what it still holds back.
+    private func keepIPadTabs(from old: ScenePhase, to new: ScenePhase) {
+        guard isIPadTabbed, didRestoreIPadTabs else { return }
+        if new == .active {
+            keepForApp(active: true)
+        } else if old == .active, sceneStart.settle() {
+            savedIPadTabs = iPadRestorableSnapshot
+        }
+    }
+
+    /// Opens what the iPhone had open when the app last ran (#1225). Nothing
+    /// here waits, as no page has edits yet: a link, Shortcut, widget or
+    /// notification that opens something comes after, and so wins.
+    private func reopenPhoneNotebook() {
+        let reopen = PhoneReopen.decide(
+            lastOpen.notebook,
+            askedElsewhere: links.pending != nil || !model.pendingIntentOpens.isEmpty,
+            remotes: model.remotes
+        ) { path in
+            model.mountTable.fileURL(for: path)
+                .map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        }
+        // Before whatever was asked for opens, and writes its own record.
+        if reopen.clearsRecord { lastOpen.notebook = nil }
+        switch reopen {
+        case .list, .dropped:
+            break
+        case .thisDevice(let path):
+            pageModel.openUntilShown(path)
+            phonePath = [.notebook]
+        case .machine(let remote, let path):
+            guard let opening = MachineOpening.decide(remote, path: path, tabbed: false) else { return }
+            showPlace(opening.place)
+            pageModel.openUntilShown(opening.path)
+            phonePath = [.notebook]
+        }
+    }
+
+    private var phoneShown: PhoneShown {
+        guard isPhone else {
+            return PhoneShown(notebook: false, machine: nil, path: nil, asked: nil, ready: false)
+        }
+        return PhoneShown(
+            notebook: phonePath.contains(.notebook), machine: place.machineID,
+            path: pageModel.state.path, asked: pageModel.askedOpen, ready: pageModel.ready)
+    }
+
+    private func keepPhoneNotebook(from old: PhoneShown, to new: PhoneShown) {
+        guard isPhone else { return }
+        switch PhoneRecordChange.between(old, new) {
+        case .keep: break
+        case .clear: lastOpen.notebook = nil
+        case .write(let notebook): lastOpen.notebook = notebook
+        }
     }
 
     /// The tab commands `iPadRoot` publishes as its focused value: nil under
@@ -3678,17 +3820,25 @@ struct ContentView: View {
         showThisDeviceForParkedLink()
     }
 
-    /// A link parked for this device's server while a machine shows (#762):
-    /// show this device, whose page opens it once ready. On iPad multi-tab, an
-    /// existing `.thisDevice` tab may already be ready (no `false -> true`
-    /// transition), so check `deliverParkedLinkIfReady()` right after switching.
+    /// A link parked for this device's server: it takes the place of the
+    /// notebook reopened at launch (#1225), and needs a page of this device to
+    /// open it once ready, so show this device while a machine shows (#762).
+    /// On iPad multi-tab, a text file's or the reference's tab has no page
+    /// (#1225), and an existing `.thisDevice` tab may already be ready (no
+    /// `false -> true` transition), so check `deliverParkedLinkIfReady()`
+    /// right after selecting.
     private func showThisDeviceForParkedLink() {
+        guard links.pending != nil else { return }
+        if isIPadTabbed {
+            iPadTabStore.showThisDevicePageTab()
+            syncMachineFolderForCurrentPlace()
+            deliverParkedLinkIfReady()
+            return
+        }
+        pageModel.cancelHeldOpen()
         guard links.waitsForThisDevice(showing: currentPlace) else { return }
         Task { @MainActor in
             await switchPlace(.thisDevice, onCancel: { links.cancelPending() }, then: {
-                if isIPadTabbed, iPadTabStore.activePageTab == nil {
-                    iPadTabStore.openBlankTab(place: .thisDevice)
-                }
                 deliverParkedLinkIfReady()
             })
         }
@@ -3734,6 +3884,7 @@ struct ContentView: View {
                     }
                 } else {
                     links.confirm(change) { model.open(folder: $0) }
+                    showThisDeviceForParkedLink()
                 }
             })
         }

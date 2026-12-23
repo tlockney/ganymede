@@ -582,8 +582,9 @@ final class IPadTabStoreTests: XCTestCase {
             "handleIPadOpenTabRequest must restrict DuckDB consoles to thisDevice"
         )
         XCTAssertTrue(
-            contentViewSource.contains("iPadTabStore.pruneRemovedPlaces(valid: Set(model.places.map(\\.place)))"),
-            "Initial restore must prune tabs for remotes deleted while the scene was closed"
+            contentViewSource.contains(
+                "places: Set(model.places.map(\\.place)),\n            folders: model.mountedFolders.map(\\.name))"),
+            "Initial restore must leave out tabs of remotes and folders removed while the scene was closed"
         )
         XCTAssertTrue(
             contentViewSource.contains("let clean = IPadTabTarget.cleanPath(path)\n            guard !clean.isEmpty else { return }"),

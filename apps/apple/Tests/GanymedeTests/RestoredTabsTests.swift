@@ -560,6 +560,27 @@ final class RestoredTabsTests: XCTestCase {
         XCTAssertTrue(controller.isUntouched)
     }
 
+    /// The start folder and a window's late value load over the window's
+    /// page only while nobody has used it (#1238).
+    @MainActor
+    func testOnlyAnUnusedPageCanLoadSomethingElse() throws {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let page = try XCTUnwrap(controller.activePage)
+        page.page.run("window-active", arg: "on")
+        XCTAssertTrue(controller.onlyUnusedPage === page)
+        page.page.run("new-notebook", arg: "")
+        XCTAssertNil(controller.onlyUnusedPage)
+    }
+
+    @MainActor
+    func testAPageThatReportedDoesNotLoadSomethingElse() throws {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        try XCTUnwrap(controller.activePage).pageReported = true
+        XCTAssertNil(controller.onlyUnusedPage)
+    }
+
     /// The page a window loaded for the routed target is kept, though the
     /// window's own value still names the local file.
     @MainActor
