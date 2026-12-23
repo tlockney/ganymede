@@ -56,6 +56,9 @@ enum UITestHarness {
         /// first launch (#1348, #1456), so a test runs the menu's fallbacks
         /// every time.
         var withholdsFocusedMenuValues = false
+        /// `--uitest-drop-scene-tabs`: the iPad scene ignores its own saved
+        /// tabs, as after the app was swiped away (#1225).
+        var dropsSceneTabs = false
         let suiteName: String
 
         var configDirectory: URL {
@@ -123,12 +126,16 @@ enum UITestHarness {
             userMenuKeys: UserMenuKeys.decode(value(after: "--uitest-menu-keys").map { Data($0.utf8) }),
             muteThisDevice: value(after: "--uitest-mute-this-device"),
             withholdsFocusedMenuValues: arguments.contains("--uitest-no-focused-menu-values"),
+            dropsSceneTabs: arguments.contains("--uitest-drop-scene-tabs"),
             suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"
         )
     }
 
     /// Whether the iPad scene withholds its focused menu values (#1348).
     static var withholdsFocusedMenuValues: Bool { active?.withholdsFocusedMenuValues == true }
+
+    /// Whether the iPad scene ignores its own saved tabs (#1225).
+    static var dropsSceneTabs: Bool { active?.dropsSceneTabs == true }
 
     /// Under `-UITesting`, appends `line` to `menu-commands.log` in the
     /// test's root, which the simulator shares with the test: what a menu

@@ -61,6 +61,7 @@ class GanymedeUITestCase: XCTestCase {
         windowSize: String? = nil,
         keepState: Bool = false,
         restoresWindows: Bool = false,
+        link: URL? = nil,
         extraArguments: [String] = [],
         extraEnvironment: [String: String] = [:]
     ) -> XCUIApplication {
@@ -99,7 +100,12 @@ class GanymedeUITestCase: XCTestCase {
         for (key, value) in extraEnvironment {
             application.launchEnvironment[key] = value
         }
+        #if os(iOS)
+        // A launch by a link, with the same arguments.
+        if let link { application.open(link) } else { application.launch() }
+        #else
         application.launch()
+        #endif
         self.app = application
         return application
     }
