@@ -343,5 +343,5 @@ Which parts to do first:
 
 [cdp-kernel](https://cdp-kernel.org) is the reference implementation of
 the run contract, tables, paging and the host client. The device client is `@tlockney/ganymede-device/remote`
-in ganymede-ui. [Other kernels](kernels.md) lists what a kernel like
+in [`apps/web/packages/device`](https://github.com/tlockney/ganymede/tree/main/apps/web/packages/device). [Other kernels](kernels.md) lists what a kernel like
 ipykernel gets without them.

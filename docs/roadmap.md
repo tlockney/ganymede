@@ -47,7 +47,7 @@ pull request with a GitHub issue, and records what it learned in the
 - **Notebook trust.** Notebooks are signed on save and marked `trusted`
   on read as `jupyter_server` does, with Jupyter's key and signature
   database, and `ganymede trust` signs one by hand.
-- **A UI of our own.** [ganymede-ui](https://github.com/tlockney/ganymede-ui)
+- **A UI of our own.** The [web app](https://github.com/tlockney/ganymede/tree/main/apps/web)
   is a notebook app built on JupyterLab's packages, outside the core. It
   runs in a browser against Ganymede or with kernels in the page, and in
   a Mac, iPad and iPhone app that runs the core in-process through

@@ -44,11 +44,12 @@ await device.ui.confirm('Go on?');
 It needs JupyterLab 4.6 or later and cdp-kernel 0.8.0 or later. It is
 tested with JupyterLab served by `ganymede serve`.
 
-Build it from a checkout of ganymede-ui (Node 22.18 or later; no
-Python):
+Build it from a checkout of [Ganymede](https://github.com/tlockney/ganymede)
+(Node 22.18 or later; no Python):
 
 ```sh
-npm ci                     # at the root: builds packages/device, which it bundles
+cd apps/web
+npm ci                     # builds packages/device, which it bundles
 cd packages/jupyterlab-device
 npm ci
 npm run build              # writes labextension/

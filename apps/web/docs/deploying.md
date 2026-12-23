@@ -29,8 +29,8 @@ download `ganymede-ui-X.Y.Z.zip` from a
 and earlier: [ganymede-ui's](https://github.com/tlockney/ganymede-ui/releases)), unzip it,
 and run `ganymede serve --static-dir /path/to/ganymede-ui-X.Y.Z`.
 
-Or, from a checkout of this repository: `npm ci && npm run build`, then
-`ganymede serve --static-dir dist`.
+Or, from a checkout of this repository: `cd apps/web && npm ci && npm run build`,
+then `ganymede serve --static-dir dist`.
 
 Open the URL `ganymede serve` prints (`http://127.0.0.1:8888/?token=…`).
 The server trades the token for a login cookie and sets the `_xsrf` cookie

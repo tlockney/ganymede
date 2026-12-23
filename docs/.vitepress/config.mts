@@ -83,8 +83,9 @@ export default defineConfig({
   // Log entries are not pages of their own; notes.ts puts them on notes.md.
   srcExclude: ["notes/**", "scripts/**"],
   // Without a fetched copy (`npm run fetch-ui`, `npm run fetch-examples`),
-  // links into it are dead: warn, so a quick local build still works. With
-  // the copy, a dead link fails the build.
+  // links into it are dead: warn rather than fail. With the copy, a dead
+  // link fails the build. The cell API pages have no such exception, so a
+  // local build still needs `npm run fetch-cell-api`.
   ignoreDeadLinks: [
     (link: string) => uiPages.length === 0 && /(?:^|\/)ganymede-ui\//.test(link),
     (link: string) => examplePages.length === 0 && /(?:^|\/)examples\//.test(link),

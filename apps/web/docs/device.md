@@ -165,6 +165,7 @@ Python, and copy it into Ganymede's `labextensions` folder, which
 `ganymede info` prints and `ganymede serve` always searches:
 
 ```sh
+cd apps/web
 npm ci                                   # builds packages/device, which it bundles
 cd packages/jupyterlab-device
 npm ci && npm run build                  # writes labextension/
