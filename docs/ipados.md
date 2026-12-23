@@ -43,7 +43,7 @@ the [Roadmap](roadmap.md).
   edits on both sides are merged cell by cell
   ([Live editing and document rooms](rooms.md)).
 - **Distribution.** The Mac app is signed and notarized in each
-  ganymede-ui release, and the iPad and iPhone app goes to TestFlight.
+  release (ganymede-ui's through 0.23, Ganymede's from 0.24), and the iPad and iPhone app goes to TestFlight.
 
 ![Where each piece runs in four setups: on a workstation, the frontend, ganymede serve and each kernel are separate processes; in the Mac app, ganymede-ui and Ganymede run inside the app and kernels are the Mac's processes; in the iPad app everything runs inside the app, including the kernel; in a browser with no server, the UI, kernels and IndexedDB storage all stay in one tab.](images/architecture/where-kernels-run.svg)
 
