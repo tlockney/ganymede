@@ -76,13 +76,6 @@ final class SavedTabsWait {
         }
     }
 
-    /// Whether a window appearing for the first time, with no handoff or
-    /// request, waits: one macOS is restoring whose tabs aren't in. With the
-    /// setting off it waits either way, to leave out what arrives.
-    static func isNeeded(savedTabs: String, reopens: Bool, restoringFinished: Bool) -> Bool {
-        !restoringFinished && (savedTabs.isEmpty || !reopens)
-    }
-
     /// Whether the window must not write what is saved of it: from `start`
     /// until `settle`, and for good in a window that went away meanwhile.
     var isHolding: Bool {
@@ -92,13 +85,17 @@ final class SavedTabsWait {
         }
     }
 
-    func start(restoration: WindowRestoration) {
-        guard state == .notWaiting else { return }
+    /// Starts it in a window that appears for the first time, with no handoff
+    /// or request, before restoring has finished: one macOS may be restoring.
+    /// `hasTabs` is whether its saved tabs are in already.
+    func start(restoration: WindowRestoration, hasTabs: Bool = false) {
+        guard state == .notWaiting, !restoration.isFinished else { return }
         state = .waiting
         schedule(Self.limit) { [weak self] in self?.end() }
         restoration.whenFinished { [weak self] in
             self?.schedule(Self.afterRestoring) { [weak self] in self?.end() }
         }
+        if hasTabs { valueArrived(hasTabs: true) }
     }
 
     /// One of the saved values, or the window's value, changed. `hasTabs` is
@@ -138,13 +135,14 @@ enum SettledWindow: Equatable {
     case restored
     /// No tabs came of what was saved: it shows the window's value.
     case showArrived(WindowTarget)
-    /// The setting is off: what arrived is left out.
+    /// What arrived isn't to come back (`ReopenWindows`).
     case startFolder
     /// Nothing came.
     case asItIs
 
     /// `restore` restores the saved values and says whether tabs came of them;
-    /// it isn't called with the setting off. `arrived` is read after it.
+    /// it isn't called when they aren't to come back (`reopens` false).
+    /// `arrived` is read after it.
     @MainActor
     static func after(
         reopens: Bool, arrived: @autoclosure () -> WindowTarget?, restore: () -> Bool

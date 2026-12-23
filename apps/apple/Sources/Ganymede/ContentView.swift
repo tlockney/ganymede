@@ -35,6 +35,9 @@ struct ContentView: View {
     /// The sidebar's folder, kept likewise: it can differ from the
     /// notebook's own folder.
     @SceneStorage("window.sidebar") private var savedSidebar = ""
+    /// Which windows may come back as they were (`ReopenWindows.stamp`).
+    @SceneStorage("window.stamp") private var savedStamp = ""
+    @AppStorage(ReopenWindows.key, store: UITestHarness.defaults) private var reopenSetting = true
     @SceneStorage("panel.shown") private var panelShown = false
     @SceneStorage("panel.height") private var panelHeight = PanelController.defaultHeight
     /// Whether the sidebar shows, kept with the window across launches (#207).
@@ -373,6 +376,9 @@ struct ContentView: View {
         .onChange(of: [savedTabs, savedSidebar, savedTarget]) { _, _ in
             tabsWait.valueArrived(hasTabs: !savedTabs.isEmpty)
         }
+        .onChange(of: reopenSetting) { _, _ in
+            if !tabsWait.isHolding { savedStamp = ReopenWindows.stamp(in: UITestHarness.defaults) }
+        }
         .onChange(of: tabsWait.state) { _, _ in
             if tabsWait.settle() { restoreAfterWaiting() }
         }
@@ -486,14 +492,10 @@ struct ContentView: View {
                     target = activeTarget
                 }
             } else {
-                let restoringFinished = WindowRestoration.shared.isFinished
-                let reopens = ReopenWindows.isOn(in: UITestHarness.defaults)
-                if SavedTabsWait.isNeeded(
-                    savedTabs: savedTabs, reopens: reopens, restoringFinished: restoringFinished
-                ) {
+                tabsWait.start(restoration: .shared, hasTabs: !savedTabs.isEmpty)
+                if tabsWait.isHolding {
                     model.openRequests.hold(windowID)
-                    tabsWait.start(restoration: .shared)
-                } else if reopens {
+                } else if ReopenWindows.reopens(stamp: savedStamp, in: UITestHarness.defaults) {
                     restoreSavedState()
                 }
             }
@@ -513,6 +515,7 @@ struct ContentView: View {
         savedTabs = restorableSnapshot
         savedSidebar = FolderEntry.storageKey(activeSidebarRoot)
         savedTarget = WindowTarget.saved(target)
+        savedStamp = ReopenWindows.stamp(in: UITestHarness.defaults)
     }
 
     /// Restores from the saved values. Returns whether tabs were restored.
@@ -601,10 +604,18 @@ struct ContentView: View {
     }
 
     /// The saved values are in, or won't come (#1224): the window restores
-    /// them, or with the setting off shows the start folder, and then saves
-    /// and takes what was asked to open meanwhile.
+    /// them, or shows the start folder if they aren't to come back, and then
+    /// saves and takes what was asked to open meanwhile.
     private func restoreAfterWaiting() {
-        let reopens = ReopenWindows.isOn(in: UITestHarness.defaults)
+        let reopens = ReopenWindows.reopens(stamp: savedStamp, in: UITestHarness.defaults)
+        // One start window is enough of the windows that aren't to come back.
+        // One with something opened in it meanwhile stays.
+        if !reopens, tabController.isUntouched,
+           let window = tabController.hostWindow, WorkspaceTabs.windows.anyBesides(window) {
+            model.openRequests.release(windowID)
+            window.close()
+            return
+        }
         switch SettledWindow.after(reopens: reopens, arrived: target, restore: { restoreSavedState() }) {
         case .startFolder:
             showStartFolder()

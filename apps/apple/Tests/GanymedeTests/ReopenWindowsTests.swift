@@ -22,30 +22,41 @@ final class ReopenWindowsTests: XCTestCase {
         defaults.persistentDomain(forName: suite)?[ReopenWindows.systemKey] as? Bool
     }
 
-    func testItIsOnUnlessTurnedOff() {
+    private func reopens(_ stamp: String) -> Bool {
+        ReopenWindows.reopens(stamp: stamp, in: defaults)
+    }
+
+    func testItIsOnUntilTurnedOff() {
         XCTAssertTrue(ReopenWindows.isOn(in: defaults))
-        defaults.set(false, forKey: ReopenWindows.key)
+        XCTAssertTrue(reopens(""), "a window an earlier version saved has no stamp")
+        ReopenWindows.set(false, in: defaults)
         XCTAssertFalse(ReopenWindows.isOn(in: defaults))
+        XCTAssertFalse(reopens(""))
+        XCTAssertFalse(reopens(ReopenWindows.stamp(in: defaults)), "nor what is saved while off")
+    }
+
+    /// macOS can still have the windows from before the setting was off.
+    func testWhatWasSavedBeforeItWasOffStaysAway() {
+        let before = ReopenWindows.stamp(in: defaults)
+        ReopenWindows.set(false, in: defaults)
+        let whileOff = ReopenWindows.stamp(in: defaults)
+        ReopenWindows.set(true, in: defaults)
+        let after = ReopenWindows.stamp(in: defaults)
+        XCTAssertFalse(reopens(before))
+        XCTAssertFalse(reopens(whileOff))
+        XCTAssertTrue(reopens(after))
+        ReopenWindows.set(false, in: defaults)
+        ReopenWindows.set(true, in: defaults)
+        XCTAssertFalse(reopens(after), "off a second time")
     }
 
     /// Off too: macOS reads the key at launch, so turning the setting on
     /// would otherwise apply one launch late.
     func testMacOSKeepsTheWindowsWhateverTheChoice() {
-        defaults.set(false, forKey: ReopenWindows.key)
+        ReopenWindows.set(false, in: defaults)
         ReopenWindows.keepWindows(in: defaults)
         XCTAssertEqual(written, true)
         XCTAssertFalse(ReopenWindows.isOn(in: defaults))
-    }
-
-    func testQuitClosesTheWindowsOnlyWhenOff() {
-        func closes(_ reopens: Bool, test: Bool, restoring: Bool) -> Bool {
-            ReopenWindows.closesWindowsAtQuit(
-                reopens: reopens, underUITest: test, restorationUnderTest: restoring)
-        }
-        XCTAssertTrue(closes(false, test: false, restoring: false))
-        XCTAssertFalse(closes(true, test: false, restoring: true))
-        XCTAssertTrue(closes(false, test: true, restoring: true))
-        XCTAssertFalse(closes(false, test: true, restoring: false))
     }
 }
 #endif

@@ -18,15 +18,21 @@ final class SavedTabsWaitTests: XCTestCase {
 
     private var delays: [Duration] { timers.map(\.delay) }
 
-    func testOnlyARestoredWindowWithoutItsTabsWaits() {
-        func needed(_ tabs: String, reopens: Bool, finished: Bool) -> Bool {
-            SavedTabsWait.isNeeded(savedTabs: tabs, reopens: reopens, restoringFinished: finished)
-        }
-        XCTAssertTrue(needed("", reopens: true, finished: false))
-        XCTAssertFalse(needed("tabs", reopens: true, finished: false))
-        XCTAssertFalse(needed("", reopens: true, finished: true))
-        XCTAssertTrue(needed("tabs", reopens: false, finished: false), "off: what arrives is left out")
-        XCTAssertFalse(needed("", reopens: false, finished: true))
+    func testAWindowThatAppearsAfterRestoringDoesNotWait() {
+        let restoration = WindowRestoration()
+        restoration.finish()
+        let wait = makeWait()
+        wait.start(restoration: restoration, hasTabs: true)
+        XCTAssertFalse(wait.isHolding)
+        XCTAssertEqual(delays, [])
+    }
+
+    func testTabsThatAreInAlreadySettleItAfterAMoment() {
+        let wait = makeWait()
+        wait.start(restoration: WindowRestoration(), hasTabs: true)
+        XCTAssertTrue(wait.isHolding, "the other values may not be in yet")
+        fire(SavedTabsWait.settleDelay)
+        XCTAssertTrue(wait.settle())
     }
 
     func testTheSavedTabsSettleItAfterAMoment() {
@@ -82,7 +88,7 @@ final class SavedTabsWaitTests: XCTestCase {
             }
         }
         XCTAssertEqual(settled(reopens: false, arrived: target, restored: true), .startFolder)
-        XCTAssertEqual(restores, 0, "with the setting off, late state isn't restored")
+        XCTAssertEqual(restores, 0, "what isn't to come back isn't restored")
         XCTAssertEqual(settled(reopens: true, arrived: target, restored: true), .restored)
         XCTAssertEqual(settled(reopens: true, arrived: target, restored: false), .showArrived(target))
         XCTAssertEqual(settled(reopens: true, arrived: nil, restored: false), .asItIs)
@@ -99,13 +105,6 @@ final class SavedTabsWaitTests: XCTestCase {
         XCTAssertEqual(delays, [SavedTabsWait.limit, SavedTabsWait.afterRestoring])
         fire(SavedTabsWait.afterRestoring)
         XCTAssertTrue(wait.settle())
-    }
-
-    func testAfterRestoringFinishedTheShortTimerStartsAtOnce() {
-        let restoration = WindowRestoration()
-        restoration.finish()
-        makeWait().start(restoration: restoration)
-        XCTAssertEqual(delays, [SavedTabsWait.limit, SavedTabsWait.afterRestoring])
     }
 
     func testItEndsAtTheLimitWhenRestoringNeverFinishes() {

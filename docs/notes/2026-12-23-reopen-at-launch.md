@@ -80,8 +80,12 @@ never came back.
 - Files and links asked for while a window waits are held until the last one
   has its tabs.
 - A tab opened while the window waits is kept beside the restored ones.
-- With the setting off, a restored window leaves out what arrives, and Quit
-  closes the windows before it replies, so macOS has none to save.
-- `NSQuitAlwaysKeepsWindows` stays true with the setting off. Written false,
-  it was still read as false in the run that turned the setting on again, and
-  that Quit lost the tabs (2 of 2 tries on a Mac).
+- `NSQuitAlwaysKeepsWindows` stays true with the setting off, and the app acts
+  on the setting. Written false, it was still read as false in the run that
+  turned the setting on again, and that Quit lost the tabs (2 of 2 tries on a
+  Mac).
+- A window saves a stamp beside its tabs, and turning the setting off changes
+  the stamp. What arrives with another stamp is left out, and of the windows
+  it leaves empty only one stays. Closing the windows at Quit instead didn't
+  work on a Mac: macOS still had them saved, so each came back empty, and a
+  crash soon after turning the setting on brought back the old tabs.

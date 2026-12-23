@@ -1011,6 +1011,9 @@ final class WorkspaceTabController {
         syncWindowDocumentAttachments()
     }
 
+    /// Whether the window has only its first page, as it was made.
+    var isUntouched: Bool { sessions.count == 1 && untouchedInitialPage != nil }
+
     /// The first page, while it still shows what it was made with and has
     /// nothing unsaved. Its first report may name the target it was routed to.
     private var untouchedInitialPage: PageTabState? {

@@ -323,10 +323,17 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
 
     /// Leaves no windows for the next launch to restore: an earlier test's
     /// last launch was ended with its windows open, and macOS keeps them
-    /// where the harness can't clear them. With the setting off, Quit does.
+    /// where the harness can't clear them. With the setting off they come
+    /// down to one start window, and quitting with that closed leaves none.
     private func forgetSavedWindows() {
-        launchApp(restoresWindows: true, extraArguments: ["--uitest-reopen-off"])
+        launchApp(keepState: true, restoresWindows: true, extraArguments: ["--uitest-reopen-off"])
         waitFor(element("workspace-tab"), timeout: 30)
+        // Past the moment restored values arrive.
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { elements("workspace-tab").count == 0 },
+            "one window was left, and is closed")
         app.typeKey("q", modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
     }

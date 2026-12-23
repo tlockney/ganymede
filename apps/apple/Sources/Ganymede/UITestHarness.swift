@@ -539,7 +539,7 @@ enum UITestHarness {
         }
         defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
         #if os(macOS)
-        if config.reopenOff { defaults.set(false, forKey: ReopenWindows.key) }
+        if config.reopenOff { ReopenWindows.set(false, in: defaults) }
         #endif
         // Keys for the app's commands (#1169), in the isolated defaults the
         // `UserMenuKeyStore` reads under `-UITesting`, never the real ones.

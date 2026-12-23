@@ -520,26 +520,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if !WorkspaceTabs.anyOpen { WorkspaceTabs.openStart(folder: AppModel.shared.root) }
             } else {
                 await AppModel.shared.stopServer()
-                closeWindowsNotToReopen()
             }
             sender.reply(toApplicationShouldTerminate: quit)
         }
         return .terminateLater
-    }
-
-    /// With the setting off, nothing is left for macOS to save, which always
-    /// keeps the windows (`ReopenWindows`). `close()` asks about no unsaved edits,
-    /// which were asked about above, and `quitting` opens no start window.
-    private func closeWindowsNotToReopen() {
-        guard ReopenWindows.closesWindowsAtQuit(
-            reopens: ReopenWindows.isOn(in: UITestHarness.defaults),
-            underUITest: UITestHarness.isActive,
-            restorationUnderTest: UserDefaults.standard.bool(forKey: ReopenWindows.systemKey)
-        ) else { return }
-        // Notebook, terminal, editor and reference windows among them.
-        for window in NSApp.windows where window.isRestorable && window.styleMask.contains(.titled) {
-            window.close()
-        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

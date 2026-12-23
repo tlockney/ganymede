@@ -153,8 +153,11 @@ private struct ReopenSettings: View {
 
     var body: some View {
         Section {
-            Toggle("Reopen notebooks when Ganymede starts", isOn: $reopens)
-                .accessibilityIdentifier("settings-reopen-windows")
+            Toggle("Reopen notebooks when Ganymede starts", isOn: Binding(
+                get: { reopens },
+                set: { ReopenWindows.set($0, in: UITestHarness.defaults) }
+            ))
+            .accessibilityIdentifier("settings-reopen-windows")
         } footer: {
             Text("Windows and tabs come back as they were when you quit.")
         }
