@@ -1,4 +1,5 @@
 #if os(iOS)
+import UIKit
 import XCTest
 
 /// iPad & iPhone navigation, orientation, swipe-back preservation, and outline
@@ -306,31 +307,23 @@ final class IOSNavigationUITests: GanymedeUITestCase {
     /// header strip and bottom bar go, and the key row's Hide keyboard brings
     /// them back (ganymede#1241).
     func testIPhoneEditingACellMakesRoomForCode() throws {
+        try checkEditingMakesRoom(.portrait)
+    }
+
+    /// In landscape the keyboard leaves least room (ganymede#1241).
+    func testIPhoneEditingACellMakesRoomForCodeInLandscape() throws {
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        try checkEditingMakesRoom(.landscapeLeft)
+    }
+
+    private func checkEditingMakesRoom(_ orientation: UIDeviceOrientation) throws {
         try XCTSkipIf(isPad, "iPhone-only bars")
 
         try writeNotebook(relativePath: "room.ipynb", cells: [codeCell("'ROOM_FOR_CODE'")])
-        XCUIDevice.shared.orientation = .portrait
-        launchApp()
-        let row = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS 'room' OR title CONTAINS 'room'"))
-            .firstMatch
-        waitFor(row, timeout: 25)
-        row.tap()
-        waitForNotebookOpen(timeout: 35)
+        openOnPhone("room", orientation: orientation)
         waitFor(element("phone-header-strip"), timeout: 10)
-        waitFor(element("phone-bottom-bar"), timeout: 10)
 
-        let code = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS 'ROOM_FOR_CODE'"))
-            .firstMatch
-        waitFor(code, timeout: 25)
-        code.tap()
-        // A simulator with a hardware keyboard connected shows no software one.
-        let keyboard = app.keyboards.firstMatch
-        guard keyboard.waitForExistence(timeout: 10), keyboard.frame.height > 120 else {
-            throw XCTSkip("The simulator showed no software keyboard")
-        }
-        let hide = app.webViews.buttons["Hide keyboard"].firstMatch
-        waitFor(hide, timeout: 10)
+        let hide = try editShowingKeyboard(codeText("ROOM_FOR_CODE"))
         waitForDisappear(element("phone-bottom-bar"), timeout: 10)
         waitForDisappear(element("phone-header-strip"), timeout: 10)
 
@@ -339,31 +332,86 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitFor(element("phone-header-strip"), timeout: 10)
     }
 
+    /// The last cell of a long notebook, tapped low on the screen, ends above
+    /// the key row (ganymede#1241).
+    func testIPhoneTappingTheLastCellKeepsItAboveTheKeyRow() throws {
+        try XCTSkipIf(isPad, "iPhone-only bars")
+
+        let cells = (1...30).map { codeCell("'CELL_\($0)'") } + [codeCell("'LAST_CELL'")]
+        try writeNotebook(relativePath: "long.ipynb", cells: cells)
+        openOnPhone("long", orientation: .portrait)
+        waitFor(codeText("CELL_1"), timeout: 25)
+
+        let last = codeText("LAST_CELL")
+        for _ in 0..<30 where !(last.exists && last.isHittable) {
+            app.webViews.firstMatch.swipeUp(velocity: .slow)
+        }
+        let hide = try editShowingKeyboard(last)
+        let top = app.navigationBars.firstMatch
+        let onScreen = waitUntil(timeout: 10) {
+            last.exists && hide.exists && last.frame.maxY <= hide.frame.minY
+                && last.frame.minY >= top.frame.maxY
+        }
+        XCTAssertTrue(onScreen, "the tapped cell is not between the navigation bar and the key row")
+    }
+
     /// Next cell onto a code cell selects it without opening the keyboard
     /// (ganymede#1241).
     func testIPhoneNextCellLeavesTheKeyboardDown() throws {
         try XCTSkipIf(isPad, "iPhone-only bottom bar")
 
         try writeNotebook(relativePath: "steps.ipynb", cells: [codeCell("'FIRST_STEP'"), codeCell("'NEXT_STEP'")])
-        XCUIDevice.shared.orientation = .portrait
+        openOnPhone("steps", orientation: .portrait)
+
+        // Without a software keyboard the check below would prove nothing.
+        let hide = try editShowingKeyboard(codeText("FIRST_STEP"))
+        hide.tap()
+        let keyboard = app.keyboards.firstMatch
+        waitForDisappear(keyboard, timeout: 10)
+        waitFor(element("phone-bottom-bar"), timeout: 10)
+
+        let next = app.buttons["Next cell"].firstMatch
+        waitFor(next, timeout: 10)
+        next.tap()
+        let stepper = element("phone-stepper-label")
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { stepper.exists && stepper.label == "Cell 2 of 2" },
+            "Next cell did not move to the second cell")
+        // The keyboard would take a moment to come up.
+        XCTAssertFalse(
+            keyboard.waitForExistence(timeout: 3) && keyboard.isHittable, "Next cell opened the keyboard")
+        XCTAssertTrue(element("phone-bottom-bar").exists)
+    }
+
+    private func openOnPhone(_ stem: String, orientation: UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = orientation
         launchApp()
         let row = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS 'steps' OR title CONTAINS 'steps'"))
+            .matching(NSPredicate(format: "label CONTAINS %@ OR title CONTAINS %@", stem, stem))
             .firstMatch
         waitFor(row, timeout: 25)
         row.tap()
         waitForNotebookOpen(timeout: 35)
         waitFor(element("phone-bottom-bar"), timeout: 10)
+    }
 
-        let next = app.buttons["Next cell"].firstMatch
-        waitFor(next, timeout: 10)
+    private func codeText(_ text: String) -> XCUIElement {
+        app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Taps `code` and answers the key row's Hide keyboard, or skips the test
+    /// where no software keyboard shows.
+    private func editShowingKeyboard(_ code: XCUIElement) throws -> XCUIElement {
+        waitFor(code, timeout: 25)
+        code.tap()
+        // A simulator with a hardware keyboard connected shows no software one.
         let keyboard = app.keyboards.firstMatch
-        XCTAssertFalse(keyboard.exists && keyboard.isHittable, "no keyboard yet")
-        next.tap()
-        // The keyboard would take a moment to come up.
-        XCTAssertFalse(
-            keyboard.waitForExistence(timeout: 3) && keyboard.isHittable, "Next cell opened the keyboard")
-        XCTAssertTrue(element("phone-bottom-bar").exists)
+        guard keyboard.waitForExistence(timeout: 10), keyboard.frame.height > 120 else {
+            throw XCTSkip("The simulator showed no software keyboard: disconnect its hardware keyboard")
+        }
+        let hide = app.webViews.buttons["Hide keyboard"].firstMatch
+        waitFor(hide, timeout: 10)
+        return hide
     }
 
     func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {

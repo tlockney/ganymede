@@ -150,7 +150,12 @@ export function resetHeights(): void {
  */
 export function keyboardUp(viewport: { height: number; scale: number }, fullHeight: number) {
   // A pinch zoom shrinks the visual viewport too.
-  return viewport.scale <= 1.01 && fullHeight - viewport.height > 120;
+  return !zoomed(viewport) && fullHeight - viewport.height > 120;
+}
+
+/** Whether the page is pinch zoomed, when the key row doesn't show. */
+export function zoomed(viewport: { scale: number }) {
+  return viewport.scale > 1.01;
 }
 
 /** The focused editor in `notebook`, if a cell is being edited. */
@@ -161,42 +166,65 @@ export function editingTarget(notebook: Notebook): HTMLElement | undefined {
   return editor.host.contains(focused) ? focused : undefined;
 }
 
+/** Where the caret shows; undefined when nothing is laid out to measure. */
+function caretRect(target: HTMLElement): DOMRect | undefined {
+  const selection = document.getSelection();
+  if (!selection?.rangeCount) return undefined;
+  const range = selection.getRangeAt(0);
+  // jsdom ranges have no rects.
+  const rect = typeof range.getBoundingClientRect === 'function' && range.getBoundingClientRect();
+  if (rect && rect.height) return rect;
+  // WebKit can give an empty line's caret no height: its line, then the
+  // editor, stand in.
+  const at = range.startContainer;
+  const line = (at instanceof Element ? at : at?.parentElement)?.closest('.cm-line');
+  for (const element of [
+    line && target.contains(line) ? line : null,
+    target.closest('.cm-editor') ?? target,
+  ]) {
+    const box = element?.getBoundingClientRect();
+    if (box?.height) return box;
+  }
+  return undefined;
+}
+
 /**
  * Scrolls the caret up out from under the bar, whose top is at `barTop`:
  * the browser keeps it above the keyboard, which the bar covers the top of.
  * `margin` is the room left below the caret, as far as the scroller has it
- * above; `bringDown` also shows a caret that is above the scroller's top.
+ * above; `bringDown` also shows a caret that is above what can be seen of
+ * the scroller, under its padding (where a browser's toolbar lies over it)
+ * and within the visual viewport.
  */
 export function keepCaretAbove(
   barTop: number,
   target: HTMLElement,
   { margin = 8, bringDown = false }: { margin?: number; bringDown?: boolean } = {},
 ) {
-  const selection = document.getSelection();
-  if (!selection?.rangeCount) return;
-  const range = selection.getRangeAt(0);
-  // Nothing laid out to measure (an empty line in some engines, jsdom).
-  const caret = typeof range.getBoundingClientRect === 'function' && range.getBoundingClientRect();
-  if (!caret || !caret.height) return;
+  const caret = caretRect(target);
+  if (!caret) return;
   for (let node = target.parentElement; node; node = node.parentElement) {
-    const { overflowY } = getComputedStyle(node);
+    const { overflowY, paddingTop } = getComputedStyle(node);
     // More than a pixel over: an editor's `.cm-scroller`, which scrolls
     // sideways, can be one taller than its box from rounding.
     if (
       (overflowY === 'auto' || overflowY === 'scroll') &&
       node.scrollHeight > node.clientHeight + 1
     ) {
-      // How far the caret can go up and stay below the scroller's top.
-      const room = caret.top - node.getBoundingClientRect().top - 8;
-      if (bringDown && room < -8) {
-        node.scrollTop += room;
+      const visibleTop = Math.max(
+        node.getBoundingClientRect().top + (parseFloat(paddingTop) || 0),
+        window.visualViewport?.offsetTop ?? 0,
+      );
+      // How far the caret can go up and stay below that.
+      const room = caret.top - visibleTop - 8;
+      const clear = caret.bottom + 8 - barTop;
+      if (bringDown && room < 0) {
+        // Down, but not under the bar.
+        node.scrollTop += Math.max(room, clear);
         return;
       }
       // Clear of the bar comes first, then the margin.
-      const by = Math.max(
-        caret.bottom + 8 - barTop,
-        Math.min(caret.bottom + margin - barTop, room),
-      );
+      const by = Math.max(clear, Math.min(caret.bottom + margin - barTop, room));
       if (by > 0) node.scrollTop += by;
       return;
     }

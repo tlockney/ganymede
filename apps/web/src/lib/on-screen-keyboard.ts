@@ -6,7 +6,8 @@
  * which gives the page back height, so the page's own measure
  * (`keyboardUp`: how much shorter the visible area is) could then answer no,
  * hide the key row, and bring the bars back. Until the app has said, as in a
- * browser, on the iPad or in an older app, the page measures.
+ * browser, on the iPad or in an older app, the page measures. The iPhone
+ * app says as soon as the page is ready, `off` when it has seen none.
  */
 import { Signal } from '@lumino/signaling';
 
@@ -16,6 +17,14 @@ let told: boolean | undefined;
 /** The app's word on the keyboard; undefined before it has said. */
 export function appKeyboardUp(): boolean | undefined {
   return told;
+}
+
+/**
+ * Whether this is the iPhone app, which follows the keyboard: true once it
+ * has said, as it does when the page becomes ready.
+ */
+export function appFollowsKeyboard(): boolean {
+  return told !== undefined;
 }
 
 /** The app says whether the on-screen keyboard is up. */

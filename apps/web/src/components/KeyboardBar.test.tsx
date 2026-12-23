@@ -203,6 +203,27 @@ describe('KeyboardBar', () => {
       expect(size.scrollTop).toBe(300 + (618 + 72 - 402));
     });
 
+    it('leaves the margin as the row appears', async () => {
+      const { size } = await clamped(380);
+      // Clamped at 660 high: 300 is as far as it goes.
+      expect(size.scrollTop).toBe(300);
+      size.height = 308;
+      resize();
+      expect(size.scrollTop).toBe(300 + (398 + 72 - 402));
+    });
+
+    it('reveals again when the scroller is back at its first size', async () => {
+      const { size } = await clamped();
+      size.height = 308;
+      resize();
+      size.scrollTop = 300;
+      size.height = 660;
+      size.scrollTop = 200;
+      resize();
+      // The caret is at 700: 718 + 72 - 402 from 200, clamped to 300.
+      expect(size.scrollTop).toBe(300);
+    });
+
     it('brings down a caret that the resize left above the top', async () => {
       const { size } = await clamped(40);
       expect(size.scrollTop).toBe(300);
@@ -477,6 +498,16 @@ describe('KeyboardBar', () => {
       expect(bar()).toBeNull();
     });
 
+    it('stops listening to the app when it unmounts', async () => {
+      const { view } = setup();
+      await settle();
+      const frames = vi.fn(() => 0);
+      vi.stubGlobal('requestAnimationFrame', frames);
+      view.unmount();
+      act(() => setAppKeyboardUp(true));
+      expect(frames).not.toHaveBeenCalled();
+    });
+
     it('still needs a cell being edited, a touch screen and no pinch zoom', async () => {
       const { input } = setup();
       await say(true);
@@ -521,6 +552,21 @@ describe('KeyboardBar', () => {
       emit(notebook.stateChanged, { name: 'mode' });
       await settle();
       expect(onEditing).toHaveBeenLastCalledWith(false);
+    });
+
+    it('false while the page is pinch zoomed, as the row hides', async () => {
+      const onEditing = vi.fn();
+      const { input } = setup(onEditing);
+      input.focus();
+      await settle();
+      viewport.scale = 1.5;
+      viewport.dispatchEvent(new Event('resize'));
+      await settle();
+      expect(onEditing.mock.calls).toEqual([[true], [false]]);
+      viewport.scale = 1;
+      viewport.dispatchEvent(new Event('resize'));
+      await settle();
+      expect(onEditing.mock.calls).toEqual([[true], [false], [true]]);
     });
 
     it('false when it unmounts, as for the journal or a read-only notebook', async () => {

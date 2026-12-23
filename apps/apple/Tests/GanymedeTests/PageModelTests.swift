@@ -160,6 +160,23 @@ final class PageModelTests: XCTestCase {
         XCTAssertEqual(sent.scripts.filter { $0.contains("on-screen-keyboard") }, [keyboard("on")])
     }
 
+    func testAPageThatBecomesReadyIsToldOffBeforeAnyKeyboard() {
+        let (page, sent) = phonePage()
+        page.update(connected)
+        XCTAssertEqual(sent.scripts.filter { $0.contains("on-screen-keyboard") }, [keyboard("off")])
+        XCTAssertNil(page.onScreenKeyboard, "none seen")
+        XCTAssertFalse(page.usedByPerson, "the app's own command")
+        page.keyboardOverlapChanged(346)
+        XCTAssertFalse(page.usedByPerson)
+    }
+
+    func testAPageThatDoesNotFollowTheKeyboardIsToldNothingWhenReady() {
+        let (page, sent) = phonePage()
+        page.followsOnScreenKeyboard = false
+        page.update(connected)
+        XCTAssertFalse(sent.scripts.contains { $0.contains("on-screen-keyboard") })
+    }
+
     func testTheBarsGoWhileACellIsEditedUnderTheKeyboard() {
         let (page, _) = phonePage()
         page.update(editing)
@@ -196,6 +213,13 @@ final class PageModelTests: XCTestCase {
         page.keyboardOverlapChanged(346)
         XCTAssertTrue(web.hidesFormBar)
         XCTAssertNil(web.inputAccessoryView)
+        // Editing ends with the keyboard still up: the form bar is back.
+        var done = editing
+        done.editingCell = false
+        page.update(done)
+        XCTAssertFalse(web.hidesFormBar)
+        page.update(editing)
+        XCTAssertTrue(web.hidesFormBar)
         // A web view assigned while the bar is hidden starts without it.
         let next = PageWebView(frame: .zero, configuration: WKWebViewConfiguration())
         page.webView = next
@@ -207,6 +231,26 @@ final class PageModelTests: XCTestCase {
         XCTAssertFalse(next.hidesFormBar)
         XCTAssertEqual(page.onScreenKeyboard, false)
         withExtendedLifetime((web, next)) {}
+    }
+
+    /// The notification's frame is the screen's; the web view's window says
+    /// how much of itself that covers.
+    func testTheKeyboardsNotificationIsMeasuredAgainstTheWebViewsWindow() {
+        let (page, _) = phonePage()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        let web = PageWebView(frame: window.bounds, configuration: WKWebViewConfiguration())
+        window.addSubview(web)
+        page.webView = web
+        let frame = CGRect(x: 0, y: window.frame.maxY - 346, width: window.frame.width, height: 346)
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillShowNotification, object: nil,
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: frame])
+        let deadline = Date().addingTimeInterval(2)
+        while page.onScreenKeyboard == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(page.onScreenKeyboard, true)
+        withExtendedLifetime(window) {}
     }
     #endif
 

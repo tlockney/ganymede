@@ -160,7 +160,8 @@ Python one.
   an Outline sheet with **Run all ▾**, progress summary, section status
   dots and `+ Code` / `+ Text` buttons. A Help › API Reference row on its
   first screen opens the bundled cell API reference. While a cell is edited
-  with the on-screen keyboard, the strip and bars make room for code.
+  with the on-screen keyboard, the strip and bars make room for code, and
+  going to another cell selects it without opening the keyboard.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in

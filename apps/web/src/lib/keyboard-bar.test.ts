@@ -248,6 +248,73 @@ describe('keyboard bar', () => {
       expect(scroller.scrollTop).toBe(500 - 48);
     });
 
+    it('keeps a caret under a browser’s toolbar from going further behind it', () => {
+      // 52 of toolbar and 8 more of padding; the bar's top at 92.
+      const { scroller, input } = at(60);
+      scroller.style.paddingTop = '60px';
+      scroller.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+      keepCaretAbove(92, input, { margin: 72 });
+      expect(scroller.scrollTop).toBe(500);
+      keepCaretAbove(92, input, { margin: 72, bringDown: true });
+      // Down toward the visible top, but not under the bar.
+      expect(scroller.scrollTop).toBe(500 - 6);
+    });
+
+    it('stops the margin, and brings the caret down, at the scroller’s padding', () => {
+      const { scroller, input } = at(200);
+      scroller.style.paddingTop = '60px';
+      keepCaretAbove(220, input, { margin: 72 });
+      // 200 - 160 - 8.
+      expect(scroller.scrollTop).toBe(500 + 32);
+      scroller.scrollTop = 500;
+      const hidden = at(120);
+      hidden.scroller.style.paddingTop = '60px';
+      keepCaretAbove(402, hidden.input, { margin: 72, bringDown: true });
+      expect(hidden.scroller.scrollTop).toBe(500 - 48);
+    });
+
+    it('takes the visual viewport’s top when it is lower', () => {
+      vi.stubGlobal('visualViewport', { offsetTop: 180 });
+      const { scroller, input } = at(150);
+      keepCaretAbove(402, input, { bringDown: true });
+      expect(scroller.scrollTop).toBe(500 - 38);
+      vi.unstubAllGlobals();
+    });
+
+    /** A caret with no height, in an empty line of an editor. */
+    function emptyLine(line: { top: number; height: number } | undefined) {
+      const { scroller, input } = at(0);
+      const editor = input.parentElement!;
+      editor.className = 'cm-editor';
+      editor.getBoundingClientRect = () => ({ top: 300, bottom: 420, height: 120 }) as DOMRect;
+      const row = document.createElement('div');
+      row.className = 'cm-line';
+      if (line) {
+        row.getBoundingClientRect = () => ({ ...line, bottom: line.top + line.height }) as DOMRect;
+      }
+      input.append(row);
+      vi.spyOn(document, 'getSelection').mockReturnValue({
+        rangeCount: 1,
+        getRangeAt: () => ({
+          startContainer: row,
+          getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0 }),
+        }),
+      } as unknown as Selection);
+      return { scroller, input };
+    }
+
+    it('reveals an empty line by its line when the caret has no height', () => {
+      const { scroller, input } = emptyLine({ top: 400, height: 18 });
+      keepCaretAbove(402, input);
+      expect(scroller.scrollTop).toBe(500 + 24);
+    });
+
+    it('takes the editor when the line has no height either', () => {
+      const { scroller, input } = emptyLine(undefined);
+      keepCaretAbove(402, input);
+      expect(scroller.scrollTop).toBe(500 + 26);
+    });
+
     it('passes over an editor’s sideways scroller that is a pixel over', () => {
       const { scroller, input } = at(400);
       const sideways = document.createElement('div');

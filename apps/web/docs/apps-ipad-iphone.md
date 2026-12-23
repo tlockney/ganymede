@@ -257,9 +257,10 @@ to return to the list.
   the header strip, the bottom bar and the system's arrows and checkmark
   are hidden. The page's [key row](shortcuts.md#on-a-touch-screen) shows
   over the keyboard, and its Hide keyboard key brings the header strip and
-  bottom bar back. A hardware keyboard changes nothing. Next, Previous,
-  the outline and go to cell select a cell without opening the keyboard, on
-  the iPad too.
+  bottom bar back. With a hardware keyboard the bars stay. On the iPhone,
+  Next, Previous, the outline and go to cell select a cell without editing
+  it, so the keyboard stays down (with a hardware keyboard, Return edits
+  the cell).
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in

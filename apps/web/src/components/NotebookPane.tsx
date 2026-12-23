@@ -32,7 +32,7 @@ import { createAgentLanguageService } from '../lib/agent-language';
 import { E2E_HOOKS, exposeForE2E } from '../lib/e2e-hooks';
 import { LANGUAGES } from '../lib/kernel-comm';
 import { attachTypeErrors, type TypeErrorsHandle } from '../lib/type-errors';
-import { TOUCH_QUERY } from '../lib/useNarrow';
+import { appFollowsKeyboard } from '../lib/on-screen-keyboard';
 import { attachLanguageFeatures, type LanguageFeatures } from '../lib/language-editor';
 import { installTableOutput } from '../lib/table-output';
 import { CellMenu } from './CellMenu';
@@ -301,7 +301,10 @@ export type NotebookController = {
   untilEditable(timeoutMs?: number): Promise<boolean>;
   /** The active cell's type. */
   cellType: CellType;
-  /** A cell's editor has the focus in edit mode (`PageState.editingCell`). */
+  /**
+   * A cell's editor has the focus in edit mode, with the page not pinch
+   * zoomed, so the key row can show (`PageState.editingCell`).
+   */
   editingCell?: boolean;
   /**
    * The 0-based active cell index in Notebook view, or the current reading cell
@@ -2929,8 +2932,8 @@ export function NotebookPane({
             });
           return true;
         }
-        if (window.matchMedia?.(TOUCH_QUERY).matches) {
-          // `scrollToCell` ends by focusing the cell's editor, which opens
+        if (appFollowsKeyboard()) {
+          // In the iPhone app, `scrollToCell` ends by focusing the cell's editor, which opens
           // the on-screen keyboard (ganymede#1241). Do the rest of it, and
           // take the focus from any editor, so an open keyboard closes.
           notebook.setMode('command', { focus: false });

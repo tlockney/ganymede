@@ -19,9 +19,15 @@ key row are left, and the key row ends in Hide keyboard.
   (`WKContentViewInteraction.mm`), so no private API is needed, against what
   the 2026-11-04 entry says. It hides only with the other bars, so a
   hardware keyboard keeps it.
-- Going to a cell on a touch screen (the iPad too) no longer focuses its
-  editor: JupyterLab's `scrollToCell` ends in `cell.activate()`, which opens
-  the keyboard, so the pane does the rest of it and blurs any editor.
+- Going to a cell in the iPhone app no longer focuses its editor:
+  JupyterLab's `scrollToCell` ends in `cell.activate()`, which opens the
+  keyboard, so the pane does the rest of it and blurs any editor. With a
+  hardware keyboard the cell is selected the same way (Return edits it). The
+  iPad and touch browsers are unchanged. The page knows it is in the iPhone
+  app because the app sends `on-screen-keyboard` as the page becomes ready,
+  `off` when it has seen no keyboard.
+- A pinch zoom hides the key row, so `editingCell` is false then, and the
+  app's bars come back.
 - On an iPhone Air simulator the last cell often stayed off screen: the
   caret was revealed once, when the visual viewport was already short and
   the notebook's scroller wasn't, so the scroll clamped. The key row now
@@ -29,3 +35,8 @@ key row are left, and the key row ends in Hide keyboard.
   three lines) below it rather than 8.
 - A scroller one pixel over, as an editor's sideways `.cm-scroller` can be
   from rounding, was taken for the one to scroll; it now needs more.
+- The scroller lies under the browser's toolbar, so the reveal measures
+  from below its `padding-top` (and the visual viewport's top). In the apps
+  there is no toolbar, and that padding is 8 or 28 px of spare room.
+- WebKit can give an empty line's caret no height; the line's rect, then the
+  editor's, stands in.

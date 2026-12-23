@@ -7283,6 +7283,17 @@ describe('API Reference in the browser (#1178)', () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
+  it('keeps the reference as the app says the keyboard goes or comes', async () => {
+    await start({ kernelName: 'cdp' });
+    await window.ganymede!.command('show-reference');
+    await waitFor(() => expect(enabled()).toBe(true));
+    expect(await window.ganymede!.command('on-screen-keyboard', 'off')).toBe(true);
+    expect(await window.ganymede!.command('on-screen-keyboard', 'on')).toBe(true);
+    expect(frames()).toHaveLength(1);
+    expect(document.querySelector('.content')).toHaveClass('reference-open');
+    resetAppKeyboardForTests();
+  });
+
   it('keeps the reference when the notebook refuses the cell', async () => {
     insert.mockReturnValueOnce(false);
     await start({ kernelName: 'cdp' });

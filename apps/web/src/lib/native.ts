@@ -103,7 +103,8 @@ export type NativeHooks = {
  * `on-screen-keyboard` takes `on` or `off`: whether the iPhone app sees the
  * on-screen keyboard up, which decides the key row in place of the page's
  * own measure, as the app's bars hide with it (`PageState.editingCell`,
- * ganymede#1241). Only the iPhone app sends it.
+ * ganymede#1241). Only the iPhone app sends it, and always as the page becomes
+ * ready: that is how the page knows it is there (`appFollowsKeyboard`).
  * `restart-run-all` restarts the kernel, then runs every cell (#812).
  * `insert-snippet` takes `{ code, language }` as JSON (the API reference's
  * example) and adds it as a code cell below the active cell (#1186).
@@ -422,9 +423,10 @@ export type PageState = {
   /** The active cell's type. */
   cellType: string | null;
   /**
-   * Whether a cell's editor has the focus in edit mode (ganymede#1241): with
-   * the on-screen keyboard up, the iPhone app then hides its bars. False in
-   * the journal and in a read-only notebook.
+   * Whether a cell's editor has the focus in edit mode and the key row can
+   * show for it (ganymede#1241): with the on-screen keyboard up, the iPhone
+   * app then hides its bars. False while the page is pinch zoomed, when the
+   * row hides, and in the journal and a read-only notebook.
    */
   editingCell?: boolean;
   /**

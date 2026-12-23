@@ -32,6 +32,7 @@ import {
   pressBarKey,
   sendChord,
   takesText,
+  zoomed,
 } from '../lib/keyboard-bar';
 import { appKeyboardUp, subscribeAppKeyboard } from '../lib/on-screen-keyboard';
 import { KeyboardHideIcon } from './Icons';
@@ -52,7 +53,7 @@ function barBottom(notebook: Notebook): number | undefined {
   // The app's word replaces the height test, which its hidden bars would
   // upset. A pinch zoom hides the row either way.
   const told = appKeyboardUp();
-  const up = told === undefined ? keyboardUp(viewport, full) : told && viewport.scale <= 1.01;
+  const up = told === undefined ? keyboardUp(viewport, full) : told && !zoomed(viewport);
   if (!up || !editingTarget(notebook)) return undefined;
   return viewport.offsetTop + viewport.height;
 }
@@ -64,7 +65,10 @@ export function KeyboardBar({
 }: {
   notebook: Notebook;
   commands: CommandRegistry;
-  /** Told when a cell's editor gets or loses the focus in edit mode. */
+  /**
+   * Told when the row can show for a cell, or no longer: its editor has the
+   * focus in edit mode and the page isn't pinch zoomed.
+   */
   onEditingChange?: (editing: boolean) => void;
 }) {
   const [bottom, setBottom] = useState<number>();
@@ -125,15 +129,16 @@ export function KeyboardBar({
       editing = next;
       onEditing.current?.(next);
     };
+    const viewport = window.visualViewport;
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        report(!!editingTarget(notebook));
+        // Not while zoomed: the app would hide its bars with no row to show.
+        report(!!editingTarget(notebook) && !(viewport && zoomed(viewport)));
         setBottom(barBottom(notebook));
       });
     };
     const unsubscribe = subscribeAppKeyboard(update);
-    const viewport = window.visualViewport;
     viewport?.addEventListener('resize', update);
     viewport?.addEventListener('scroll', update);
     document.addEventListener('focusin', update);
@@ -167,11 +172,11 @@ export function KeyboardBar({
     const scroller = notebook.outerNode;
     let observer: ResizeObserver | undefined;
     if (scroller && typeof ResizeObserver !== 'undefined') {
-      let { clientWidth, clientHeight } = scroller;
+      let { clientHeight } = scroller;
       observer = new ResizeObserver(() => {
         // Not the first call `observe` makes, with nothing resized.
-        if (scroller.clientWidth === clientWidth && scroller.clientHeight === clientHeight) return;
-        ({ clientWidth, clientHeight } = scroller);
+        if (scroller.clientHeight === clientHeight) return;
+        ({ clientHeight } = scroller);
         reveal({ margin: REVEAL_MARGIN, bringDown: true });
       });
       observer.observe(scroller);

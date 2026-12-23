@@ -104,9 +104,10 @@ notebook and only this bar is between it and the keyboard: the header
 strip, the bottom bar and the system's arrows and checkmark are hidden,
 and Hide keyboard brings the first two back. Other text fields keep them.
 
-Going to a cell on a touch screen (Next, Previous, the outline or go to
+In the iPhone app, going to a cell (Next, Previous, the outline or go to
 cell) selects it and scrolls it to the top without starting to edit it, so
-the keyboard stays down, or closes if it was up. Tap the code to edit it.
+the keyboard stays down, or closes if it was up. Tap the code to edit it,
+or press Return on a hardware keyboard.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

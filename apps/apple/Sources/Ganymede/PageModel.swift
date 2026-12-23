@@ -317,8 +317,11 @@ final class PageModel {
             if webView != nil || scriptRunner != nil {
                 pending.append(PageCommand.script("window-active", arg: windowIsActive ? "on" : "off"))
             }
-            // And whether the keyboard is up, on the iPhone (ganymede#1241).
-            if let up = onScreenKeyboard {
+            // And whether the keyboard is up, on the iPhone (ganymede#1241):
+            // `off` when none has been seen, which also tells the page this
+            // is the iPhone app.
+            if followsOnScreenKeyboard, webView != nil || scriptRunner != nil {
+                let up = onScreenKeyboard ?? false
                 pending.append(PageCommand.script("on-screen-keyboard", arg: up ? "on" : "off"))
             }
             // A page loaded again starts without being asked.
@@ -359,7 +362,7 @@ final class PageModel {
     /// The commands the app sends on its own, or to keep the page in step
     /// with its chrome. Every other command counts as the person's.
     private static let appCommands: Set<String> = [
-        "window-active", "watch-memory", "refresh-kernels", "inspect-variables",
+        "window-active", "on-screen-keyboard", "watch-memory", "refresh-kernels", "inspect-variables",
         "agent-open", "app-commands", "set-dir", "find-in-notebook", "file-moved",
     ]
 
