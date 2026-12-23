@@ -195,6 +195,7 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
             try writeNotebook(relativePath: "\(name).ipynb", cells: [codeCell("console.log('\(name)-ready');")])
         }
 
+        forgetSavedWindows()
         launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
         waitForNotebookOpen(timeout: 30)
         for (count, name) in [(2, "beta"), (3, "gamma")] {
@@ -246,11 +247,14 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
             try writeNotebook(relativePath: "\(name).ipynb", cells: [codeCell("console.log('\(name)-ready');")])
         }
 
+        forgetSavedWindows()
         launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
         waitForNotebookOpen(timeout: 30)
         setSidebarVisible(true)
         app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
-        XCTAssertTrue(waitUntil(timeout: 10) { elements("workspace-tab").count == 2 })
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { elements("workspace-tab").count == 2 },
+            "New Tab makes a second tab, not \(elements("workspace-tab").count)")
         let files = waitFor(element("folder-sidebar"), timeout: 10)
         waitFor(sidebarRow("beta.ipynb", in: files), timeout: 10).click()
         waitForTextInWebView("beta-ready", timeout: 25)
@@ -288,10 +292,13 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
             try writeNotebook(relativePath: "\(name).ipynb", cells: [codeCell("console.log('\(name)-ready');")])
         }
 
+        forgetSavedWindows()
         launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
         waitForNotebookOpen(timeout: 30)
         app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
-        XCTAssertTrue(waitUntil(timeout: 10) { elements("workspace-tab").count == 2 })
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { elements("workspace-tab").count == 2 },
+            "New Tab makes a second tab, not \(elements("workspace-tab").count)")
         let sidebar = waitFor(element("folder-sidebar"), timeout: 10)
         waitFor(sidebarRow("beta.ipynb", in: sidebar), timeout: 10).click()
         waitForTextInWebView("beta-ready", timeout: 25)
@@ -312,6 +319,16 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         XCTAssertEqual(elements("workspace-tab").count, 1, "one new window")
         XCTAssertFalse(notebookWindow("alpha").exists)
         XCTAssertFalse(notebookWindow("beta").exists)
+    }
+
+    /// Leaves no windows for the next launch to restore: an earlier test's
+    /// last launch was ended with its windows open, and macOS keeps them
+    /// where the harness can't clear them. With the setting off, Quit does.
+    private func forgetSavedWindows() {
+        launchApp(restoresWindows: true, extraArguments: ["--uitest-reopen-off"])
+        waitFor(element("workspace-tab"), timeout: 30)
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
     }
 
     private func tabCount(in window: XCUIElement) -> Int {
