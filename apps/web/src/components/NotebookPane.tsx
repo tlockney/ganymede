@@ -2927,6 +2927,8 @@ export function NotebookPane({
             .catch(() => undefined)
             .then(() => {
               if (notebook.isDisposed || journalRef.current) return;
+              // Another cell was picked while this scrolled.
+              if (notebook.activeCell !== cell) return;
               notebook.deselectAll();
               notebook.select(cell);
             });
@@ -2946,6 +2948,8 @@ export function NotebookPane({
             .catch(() => undefined)
             .then(() => {
               if (notebook.isDisposed || journalRef.current) return;
+              // Another cell was picked while this scrolled.
+              if (notebook.activeCell !== cell) return;
               notebook.deselectAll();
               notebook.select(cell);
             });

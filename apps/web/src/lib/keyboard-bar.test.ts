@@ -282,11 +282,12 @@ describe('keyboard bar', () => {
     });
 
     /** A caret with no height, in an empty line of an editor. */
-    function emptyLine(line: { top: number; height: number } | undefined) {
+    function emptyLine(line: { top: number; height: number } | undefined, editorHeight = 120) {
       const { scroller, input } = at(0);
       const editor = input.parentElement!;
       editor.className = 'cm-editor';
-      editor.getBoundingClientRect = () => ({ top: 300, bottom: 420, height: 120 }) as DOMRect;
+      editor.getBoundingClientRect = () =>
+        ({ top: 300, bottom: 300 + editorHeight, height: editorHeight }) as DOMRect;
       const row = document.createElement('div');
       row.className = 'cm-line';
       if (line) {
@@ -313,6 +314,13 @@ describe('keyboard bar', () => {
       const { scroller, input } = emptyLine(undefined);
       keepCaretAbove(402, input);
       expect(scroller.scrollTop).toBe(500 + 26);
+    });
+
+    it('does not scroll to the end of an editor too tall to fit', () => {
+      // 302 fit between the scroller's top and the bar.
+      const { scroller, input } = emptyLine(undefined, 303);
+      keepCaretAbove(402, input);
+      expect(scroller.scrollTop).toBe(500);
     });
 
     it('passes over an editor’s sideways scroller that is a few pixels over', () => {

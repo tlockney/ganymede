@@ -7471,8 +7471,11 @@ describe('API Reference in the browser (#1178)', () => {
     await start({ kernelName: 'cdp' });
     await window.ganymede!.command('show-reference');
     await waitFor(() => expect(enabled()).toBe(true));
-    expect(await window.ganymede!.command('on-screen-keyboard', 'off')).toBe(true);
-    expect(await window.ganymede!.command('on-screen-keyboard', 'on')).toBe(true);
+    // In `act`, so a reference it closed would be gone from the page.
+    await act(async () => {
+      expect(await window.ganymede!.command('on-screen-keyboard', 'off')).toBe(true);
+      expect(await window.ganymede!.command('on-screen-keyboard', 'on')).toBe(true);
+    });
     expect(frames()).toHaveLength(1);
     expect(document.querySelector('.content')).toHaveClass('reference-open');
     resetAppKeyboardForTests();

@@ -166,26 +166,25 @@ export function editingTarget(notebook: Notebook): HTMLElement | undefined {
   return editor.host.contains(focused) ? focused : undefined;
 }
 
-/** Where the caret shows; undefined when nothing is laid out to measure. */
-function caretRect(target: HTMLElement): DOMRect | undefined {
+/**
+ * Where the caret shows; undefined when nothing is laid out to measure.
+ * `editor` says the whole editor's rect stands in for it.
+ */
+function caretRect(target: HTMLElement): { rect: DOMRect; editor?: boolean } | undefined {
   const selection = document.getSelection();
   if (!selection?.rangeCount) return undefined;
   const range = selection.getRangeAt(0);
   // jsdom ranges have no rects.
   const rect = typeof range.getBoundingClientRect === 'function' && range.getBoundingClientRect();
-  if (rect && rect.height) return rect;
+  if (rect && rect.height) return { rect };
   // WebKit can give an empty line's caret no height: its line, then the
   // editor, stand in.
   const at = range.startContainer;
   const line = (at instanceof Element ? at : at?.parentElement)?.closest('.cm-line');
-  for (const element of [
-    line && target.contains(line) ? line : null,
-    target.closest('.cm-editor') ?? target,
-  ]) {
-    const box = element?.getBoundingClientRect();
-    if (box?.height) return box;
-  }
-  return undefined;
+  const lineRect = line && target.contains(line) && line.getBoundingClientRect();
+  if (lineRect && lineRect.height) return { rect: lineRect };
+  const editorRect = (target.closest('.cm-editor') ?? target).getBoundingClientRect();
+  return editorRect.height ? { rect: editorRect, editor: true } : undefined;
 }
 
 /**
@@ -201,8 +200,9 @@ export function keepCaretAbove(
   target: HTMLElement,
   { margin = 8, bringDown = false }: { margin?: number; bringDown?: boolean } = {},
 ) {
-  const caret = caretRect(target);
-  if (!caret) return;
+  const found = caretRect(target);
+  if (!found) return;
+  const caret = found.rect;
   // From outside the editor: its `.cm-scroller` scrolls sideways, but can be
   // a few pixels taller than its box and would take the scroll.
   const outside = (target.closest('.cm-editor') ?? target).parentElement;
@@ -213,6 +213,8 @@ export function keepCaretAbove(
         node.getBoundingClientRect().top + (parseFloat(paddingTop) || 0),
         window.visualViewport?.offsetTop ?? 0,
       );
+      // The end of an editor too tall to fit says nothing about the caret.
+      if (found.editor && caret.height > barTop - visibleTop) return;
       // How far the caret can go up and stay below that.
       const room = caret.top - visibleTop - 8;
       const clear = caret.bottom + 8 - barTop;

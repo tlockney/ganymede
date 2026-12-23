@@ -82,6 +82,7 @@ vi.mock('../lib/jupyterlab', async () => {
       // Each cell has a node in the notebook's, which a test can give a layout.
       const cellNodes: HTMLElement[] = [];
       const activates: (() => void)[] = [];
+      const cells: { model: unknown; node: unknown; activate: () => void }[] = [];
       Object.defineProperty(w, 'widgets', {
         get: () =>
           Array.from({ length: w.model!.cells.length }, (_, i) => {
@@ -90,11 +91,12 @@ vi.mock('../lib/jupyterlab', async () => {
               cellNodes[i]!.dataset.notebookCell = String(i);
               w.node.append(cellNodes[i]!);
             }
-            return {
-              model: w.model!.cells.get(i),
-              node: cellNodes[i],
-              activate: (activates[i] ??= vi.fn()),
-            };
+            const model = w.model!.cells.get(i);
+            // The same widget for a cell each time, as JupyterLab has.
+            if (cells[i]?.model !== model) {
+              cells[i] = { model, node: cellNodes[i], activate: (activates[i] ??= vi.fn()) };
+            }
+            return cells[i];
           }),
       });
       w.isSelectedOrActive = cell =>
@@ -415,6 +417,13 @@ afterEach(() => {
 const modelOf = () => (fakes.notebooks[0] as { model: NotebookModel }).model;
 /** The model of the notebook built on a reload. */
 const modelOf2 = () => (fakes.notebooks[1] as { model: NotebookModel }).model;
+
+/** The fake notebook's active cell, as JupyterLab's gives it, for going to a cell. */
+function giveActiveCell(notebook: { activeCellIndex?: number; widgets: unknown[] }) {
+  Object.defineProperty(notebook, 'activeCell', {
+    get: () => notebook.widgets[notebook.activeCellIndex ?? -1] ?? null,
+  });
+}
 
 describe('NotebookPane', () => {
   it('reports the notebook’s metadata title, and a change to it (#867)', async () => {
@@ -896,6 +905,7 @@ describe('NotebookPane', () => {
         deselectAll: ReturnType<typeof vi.fn>;
         widgets: { model: unknown; activate: ReturnType<typeof vi.fn> }[];
       };
+      giveActiveCell(notebook);
       activate.mockClear();
       act(() => latest()!.toggleJournal());
       // Flush at the top: no margin above it (#841).
@@ -933,6 +943,7 @@ describe('NotebookPane', () => {
         select: ReturnType<typeof vi.fn>;
         widgets: { model: unknown; activate: ReturnType<typeof vi.fn> }[];
       };
+      giveActiveCell(notebook);
       activate.mockClear();
       act(() => latest()!.toggleJournal());
       await waitFor(() =>
@@ -2485,6 +2496,7 @@ describe('NotebookPane', () => {
       select: ReturnType<typeof vi.fn>;
       dispose(): void;
     };
+    giveActiveCell(notebook);
     return { ...made, notebook };
   }
 
@@ -2535,6 +2547,21 @@ describe('NotebookPane', () => {
       act(() => void latest()!.goToCell(1));
       if (gone === 'disposed') notebook.dispose();
       else act(() => latest()!.toggleJournal());
+      await act(async () => scrolled());
+      expect(notebook.select).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
+    },
+  );
+
+  it.each(['by going to a cell', 'back from the journal'])(
+    'keeps the cell picked while the notebook scrolled %s',
+    async way => {
+      setAppKeyboardUp(false);
+      const { latest, notebook } = await touchPane();
+      let scrolled!: () => void;
+      notebook.scrollToItem.mockReturnValueOnce(new Promise<void>(r => (scrolled = r)));
+      act(() => void latest()!.goToCell(1, way === 'back from the journal'));
+      notebook.activeCellIndex = 0;
       await act(async () => scrolled());
       expect(notebook.select).not.toHaveBeenCalled();
       vi.unstubAllGlobals();

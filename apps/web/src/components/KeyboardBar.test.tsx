@@ -157,10 +157,10 @@ describe('KeyboardBar', () => {
     });
     afterEach(() => vi.restoreAllMocks());
 
-    /** The bar showing, over a scroller that still has its old height. */
-    async function clamped(caretTop = 600) {
+    /** The bar showing, over a scroller that by default still has its old height. */
+    async function clamped(caretTop = 600, height = 660) {
       const made = setup();
-      const size = { height: 660, scrollTop: 300 };
+      const size = { height, scrollTop: 300 };
       const outer = document.createElement('div');
       outer.style.overflowY = 'auto';
       Object.defineProperties(outer, {
@@ -203,7 +203,12 @@ describe('KeyboardBar', () => {
       expect(size.scrollTop).toBe(300 + (618 + 72 - 402));
     });
 
-    it('leaves the margin as the row appears', async () => {
+    it('reveals the caret with the margin as the row appears, with nothing resized', async () => {
+      const { size } = await clamped(600, 308);
+      expect(size.scrollTop).toBe(300 + (618 + 72 - 402));
+    });
+
+    it('leaves the margin once the scroller is resized', async () => {
       const { size } = await clamped(380);
       // Clamped at 660 high: 300 is as far as it goes.
       expect(size.scrollTop).toBe(300);
