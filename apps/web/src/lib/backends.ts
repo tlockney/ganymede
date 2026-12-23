@@ -6,6 +6,7 @@ import {
   ServerConnection,
   ServiceManager,
 } from '@jupyterlab/services';
+import { isUnreachable } from './problems';
 import { xsrfFetch } from './xsrf';
 import { relayAvailable, reportDeleted, reportMoved } from './kernel-relay';
 
@@ -193,6 +194,20 @@ export function machineFromSearch(
   return { machine, ...(name ? { machineName: name } : {}) };
 }
 
+/**
+ * A connected machine isn't answering yet, as at launch, before the app has
+ * mounted it: worth trying again (#1224).
+ */
+export class NotAnswering extends Error {
+  /** The status that said so; none for a network error. */
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+
 export async function connect(config: BackendConfig): Promise<Backend> {
   const backend = await connectTo(config);
   // In the Apple apps, kept device permissions and published widgets follow
@@ -219,9 +234,17 @@ async function connectTo(config: BackendConfig): Promise<Backend> {
     const base = serverBase(config, window.location.origin);
     const serverSettings = settingsFor(config, window.location.origin);
     // Fail fast with a readable error instead of a hung kernel list.
-    const res = await ServerConnection.makeRequest(base + 'api/status', {}, serverSettings);
+    const res = await ServerConnection.makeRequest(base + 'api/status', {}, serverSettings).catch(
+      e => {
+        // No answer at all (a refused request isn't one: `confinedFetch`).
+        if (config.machine && isUnreachable(e)) throw new NotAnswering(e.message);
+        throw e;
+      },
+    );
     if (!res.ok) {
-      throw new Error(
+      // Not mounted yet (404), or the mount can't reach it (502, 504).
+      const notYet = !!config.machine && [404, 502, 504].includes(res.status);
+      const message =
         res.status === 403 || res.status === 401
           ? config.machine
             ? 'The app refused to reach the machine. Check that it is still connected.'
@@ -230,10 +253,31 @@ async function connectTo(config: BackendConfig): Promise<Backend> {
             ? 'The app’s server has no connected machine with that id.'
             : config.machine && res.status === 502
               ? `${config.machineName ?? 'The machine'} didn’t answer.`
-              : `The server answered ${res.status}.`,
-      );
+              : `The server answered ${res.status}.`;
+      throw notYet ? new NotAnswering(message, res.status) : new Error(message);
     }
     const host = hostLabel(config);
+    // A machine can stop answering between the check and the services (#1224).
+    // `ready` never rejects: a failed start leaves no kernel specs, so ask
+    // again for why. Kernels in the page only start without the server.
+    const stillAnswering = async (services: ServiceManager.IManager) => {
+      if (!config.machine || services.kernelspecs.specs) return services;
+      const statusOf = (path: string) =>
+        ServerConnection.makeRequest(base + path, {}, serverSettings).then(
+          r => r.status,
+          e => (isUnreachable(e) ? 0 : undefined),
+        );
+      const again = await statusOf('api/kernelspecs');
+      // A 404 is a mount that went, or a server without kernel specs: only
+      // the first answers `api/status` with it too.
+      const gone = again === 404 && (await statusOf('api/status')) === 404;
+      if (!gone && again !== 0 && again !== 502 && again !== 504) return services;
+      services.dispose();
+      throw new NotAnswering(
+        `${config.machineName ?? 'The machine'} didn’t answer.`,
+        again || undefined,
+      );
+    };
     if (config.kernels === 'page') {
       const { createLiteServices } = await import('./lite');
       const services = await createLiteServices({
@@ -243,11 +287,12 @@ async function connectTo(config: BackendConfig): Promise<Backend> {
     }
     if (config.kernels === 'both') {
       const { createMixedServices } = await import('./mixed');
-      const services = await createMixedServices(serverSettings);
+      const services = await stillAnswering(await createMixedServices(serverSettings));
       return { config, label: 'Ganymede', detail: `${host}, and kernels in this page`, services };
     }
     const services = new ServiceManager({ serverSettings });
     await services.ready;
+    await stillAnswering(services);
     return { config, label: 'Ganymede', detail: host, services };
   }
   // Loaded on demand: the in-browser server and its kernels are only

@@ -60,6 +60,7 @@ class GanymedeUITestCase: XCTestCase {
         remoteAllowDevice: Bool = false,
         windowSize: String? = nil,
         keepState: Bool = false,
+        restoresWindows: Bool = false,
         extraArguments: [String] = [],
         extraEnvironment: [String: String] = [:]
     ) -> XCUIApplication {
@@ -68,7 +69,9 @@ class GanymedeUITestCase: XCTestCase {
         #if os(macOS)
         // Prevent AppKit NSPersistentUIManager from restoring window frames,
         // collapsed split views, or @SceneStorage after app.terminate() (#920).
-        args += ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
+        // A test of restoration (#1224) passes the opposite.
+        args += ["-ApplePersistenceIgnoreState", restoresWindows ? "NO" : "YES",
+                 "-NSQuitAlwaysKeepsWindows", restoresWindows ? "YES" : "NO"]
         #endif
         if let appearance {
             args += ["--uitest-appearance", appearance]

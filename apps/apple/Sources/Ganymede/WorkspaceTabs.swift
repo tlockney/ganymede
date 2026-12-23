@@ -687,6 +687,11 @@ final class OpenWindows {
         places.keyEnumerator().nextObject() != nil
     }
 
+    /// Whether a window besides `window` is open.
+    func anyBesides(_ window: NSWindow) -> Bool {
+        places.keyEnumerator().contains { ($0 as? NSWindow) !== window }
+    }
+
     /// A tracked workspace window to bring to front (#924): prefers the
     /// current key or main window, then any visible window, then any tracked
     /// (minimized or hidden) window.
