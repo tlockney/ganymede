@@ -8,9 +8,11 @@
 // src/lib/kernel-modules.ts passes it to the browser kernel's `modules`
 // option. Each package is bundled into one ES module, as esm.sh would
 // serve it. The build emits them under kernel-modules/,
-// named by version so a new one is never answered from a cache; the dev
-// server bundles each on its first request.
+// named by version and a hash of the lockfile, as a bundle also changes when
+// only a package inside it does, so a new one is never answered from a
+// cache; the dev server bundles each on its first request.
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
@@ -34,8 +36,9 @@ function version(name: string): string {
 }
 
 /** The file each package's bundle is served as, under kernel-modules/. */
-function fileName(name: string): string {
-  return `${name.replace(/^@/, '').replace('/', '-')}-${version(name)}.js`;
+export function fileName(name: string, lockfile: string): string {
+  const hash = createHash('sha256').update(lockfile).digest('hex').slice(0, 8);
+  return `${name.replace(/^@/, '').replace('/', '-')}-${version(name)}-${hash}.js`;
 }
 
 async function bundle(name: string): Promise<string> {
@@ -75,7 +78,8 @@ async function bundle(name: string): Promise<string> {
 export function kernelModules(): Plugin {
   let base = '/';
   let used = false;
-  const files = new Map(Object.values(PACKAGES).map(name => [fileName(name), name]));
+  const lockfile = readFileSync(join(process.cwd(), 'package-lock.json'), 'utf8');
+  const files = new Map(Object.values(PACKAGES).map(name => [fileName(name, lockfile), name]));
   const built = new Map<string, Promise<string>>();
   const code = (file: string) => {
     let pending = built.get(file);
@@ -99,7 +103,7 @@ export function kernelModules(): Plugin {
       const map = Object.fromEntries(
         Object.entries(PACKAGES).map(([specifier, name]) => [
           specifier,
-          `${base}${DIR}/${fileName(name)}`,
+          `${base}${DIR}/${fileName(name, lockfile)}`,
         ]),
       );
       return `export default ${JSON.stringify(map)};`;
