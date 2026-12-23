@@ -165,6 +165,7 @@ describe('native', () => {
   it('runs find-in-notebook with a query, and clears it with none (#879)', () => {
     expect(PAGE_COMMANDS['find-in-notebook']).toBe('arg');
     expect(PAGE_COMMANDS['window-active']).toBe('arg');
+    expect(PAGE_COMMANDS['on-screen-keyboard']).toBe('arg');
     expect(PAGE_COMMANDS['review-recovery']).toBe('');
   });
 

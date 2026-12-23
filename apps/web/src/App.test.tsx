@@ -27,6 +27,7 @@ import {
 } from './lib/journal';
 import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
 import { loadRecents, recentsKey } from './lib/recents';
+import { appKeyboardUp, resetAppKeyboardForTests } from './lib/on-screen-keyboard';
 import { resetWindowActiveForTests, windowActive } from './lib/window-activity';
 import {
   notifyFinishedEnabled,
@@ -1955,6 +1956,36 @@ describe('App', () => {
     expect(rerendered).toHaveBeenCalledTimes(1);
   });
 
+  it('tells the app when a cell is edited (ganymede#1241)', async () => {
+    const states: Record<string, unknown>[] = [];
+    vi.stubGlobal('webkit', {
+      messageHandlers: { state: { postMessage: (s: Record<string, unknown>) => states.push(s) } },
+    });
+    const base = {
+      status: 'idle',
+      dirty: false,
+      save: vi.fn(async () => true),
+      hostWants: () => [],
+      name: 'Io.ipynb',
+      trusted: true,
+      recordedParams: () => '{}',
+    };
+    mocks.controller = base;
+    const fake = fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] });
+    mocks.connect.mockResolvedValue(fakeBackend(fake.services));
+    history.replaceState(null, '', '/?kernels=server&open=Io.ipynb');
+    render(<App />);
+    await screen.findByTestId('pane');
+    await waitFor(() =>
+      expect(states.at(-1)).toMatchObject({ path: 'Io.ipynb', editingCell: false }),
+    );
+    act(() => mocks.onController!({ ...base, path: 'Io.ipynb', editingCell: true }));
+    await waitFor(() => expect(states.at(-1)).toMatchObject({ editingCell: true }));
+    act(() => mocks.onController!({ ...base, path: 'Io.ipynb', editingCell: false }));
+    await waitFor(() => expect(states.at(-1)).toMatchObject({ editingCell: false }));
+    vi.unstubAllGlobals();
+  });
+
   it('switches the notebook to its journal view from the toolbar and the app (#184, #1083)', async () => {
     const states: Record<string, unknown>[] = [];
     vi.stubGlobal('webkit', {
@@ -3314,6 +3345,14 @@ describe('App', () => {
     expect(await run('window-active', 'off')).toBe(true);
     expect(windowActive()).toBe(false);
     resetWindowActiveForTests();
+    // The iPhone app says whether the keyboard is up (ganymede#1241).
+    expect(await run('on-screen-keyboard', 'maybe')).toBe(false);
+    expect(appKeyboardUp()).toBeUndefined();
+    expect(await run('on-screen-keyboard', 'on')).toBe(true);
+    expect(appKeyboardUp()).toBe(true);
+    expect(await run('on-screen-keyboard', 'off')).toBe(true);
+    expect(appKeyboardUp()).toBe(false);
+    resetAppKeyboardForTests();
     vi.unstubAllGlobals();
   });
 

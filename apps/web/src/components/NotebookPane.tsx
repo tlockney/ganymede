@@ -300,6 +300,8 @@ export type NotebookController = {
   untilEditable(timeoutMs?: number): Promise<boolean>;
   /** The active cell's type. */
   cellType: CellType;
+  /** A cell's editor has the focus in edit mode (`PageState.editingCell`). */
+  editingCell?: boolean;
   /**
    * The 0-based active cell index in Notebook view, or the current reading cell
    * index in Journal view (#913); null when the notebook has no cells.
@@ -700,6 +702,8 @@ export function NotebookPane({
    * Mac chip calls it while no running kernel's kernelspec names one.
    */
   const [language, setLanguage] = useState<string>();
+  /** Whether a cell's editor has the focus in edit mode, as the key row sees it. */
+  const [editingCell, setEditingCell] = useState(false);
   /** Whether the notebook is a journal (`metadata.ganymede.journal` or agent cells). */
   const [isJournal, setIsJournal] = useState(false);
   /** Whether the journal view is showing (#184); decided when the file opens. */
@@ -2641,6 +2645,7 @@ export function NotebookPane({
       dirty,
       trusted,
       cellType,
+      editingCell,
       activeCell: reportedActiveCell,
       cellCount,
       ranCellCount,
@@ -2976,6 +2981,7 @@ export function NotebookPane({
     openRecovery,
     lock,
     cellType,
+    editingCell,
     activeCell,
     journalCell,
     cellCount,
@@ -3325,7 +3331,13 @@ export function NotebookPane({
           </button>
         </div>
       )}
-      {!journal && !cantEdit && <KeyboardBar notebook={open.notebook} commands={open.commands} />}
+      {!journal && !cantEdit && (
+        <KeyboardBar
+          notebook={open.notebook}
+          commands={open.commands}
+          onEditingChange={setEditingCell}
+        />
+      )}
       {menu && (
         <CellMenu
           notebook={open.notebook}

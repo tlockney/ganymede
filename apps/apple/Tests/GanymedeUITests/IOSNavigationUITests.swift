@@ -302,6 +302,43 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         add(attachment)
     }
 
+    /// While a cell is edited with the on-screen keyboard, the iPhone's
+    /// header strip and bottom bar go, and the key row's Hide keyboard brings
+    /// them back (ganymede#1241).
+    func testIPhoneEditingACellMakesRoomForCode() throws {
+        try XCTSkipIf(isPad, "iPhone-only bars")
+
+        try writeNotebook(relativePath: "room.ipynb", cells: [codeCell("'ROOM_FOR_CODE'")])
+        XCUIDevice.shared.orientation = .portrait
+        launchApp()
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'room' OR title CONTAINS 'room'"))
+            .firstMatch
+        waitFor(row, timeout: 25)
+        row.tap()
+        waitForNotebookOpen(timeout: 35)
+        waitFor(element("phone-header-strip"), timeout: 10)
+        waitFor(element("phone-bottom-bar"), timeout: 10)
+
+        let code = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS 'ROOM_FOR_CODE'"))
+            .firstMatch
+        waitFor(code, timeout: 25)
+        code.tap()
+        // A simulator with a hardware keyboard connected shows no software one.
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.waitForExistence(timeout: 10), keyboard.frame.height > 120 else {
+            throw XCTSkip("The simulator showed no software keyboard")
+        }
+        let hide = app.webViews.buttons["Hide keyboard"].firstMatch
+        waitFor(hide, timeout: 10)
+        waitForDisappear(element("phone-bottom-bar"), timeout: 10)
+        waitForDisappear(element("phone-header-strip"), timeout: 10)
+
+        hide.tap()
+        waitFor(element("phone-bottom-bar"), timeout: 10)
+        waitFor(element("phone-header-strip"), timeout: 10)
+    }
+
     func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {
         try XCTSkipIf(isPad, "iPhone-only NavigationStack & Outline sheet test")
 

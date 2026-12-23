@@ -610,6 +610,14 @@ own process and shows this web app in a `WKWebView`:
   notebook is pushed onto it; its page lives in a `WebViewStore`, which
   keeps the `WKWebView` and its coordinator while the list shows, so going
   back doesn't reload the page and the list can run the page's commands.
+- Room for code on the iPhone (ganymede#1241): the page posts
+  `PageState.editingCell` while a cell's editor has the focus in edit mode.
+  `PageModel` follows the keyboard's frame notifications and tells the page
+  with the `on-screen-keyboard` command, which replaces the key row's own
+  height test (the app's hidden bars would upset it). While both hold, the
+  header strip and bottom bar are not drawn (`PhoneEditingChrome`) and
+  `PageWebView` returns no `inputAccessoryView`, which WebKit's content view
+  takes from its web view.
 - Shared Mac config, background server and menu bar: `SharedConfig.swift`
   reads and patches `ganymede.toml` through `ganymede_config_read` /
   `ganymede_config_set` (#902) for settings shared with `ganymede serve`

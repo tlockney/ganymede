@@ -159,7 +159,12 @@ Python one.
   **Run** pill (switching to a compact section bar in Journal mode); and
   an Outline sheet with **Run all ▾**, progress summary, section status
   dots and `+ Code` / `+ Text` buttons. A Help › API Reference row on its
-  first screen opens the bundled cell API reference.
+  first screen opens the bundled cell API reference. While a cell is edited
+  with the on-screen keyboard, the strip and bars make room for code.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 The Reference tab on the Mac and iPad is an index of that bundled API
 reference. Its pages open in a main-view tab.

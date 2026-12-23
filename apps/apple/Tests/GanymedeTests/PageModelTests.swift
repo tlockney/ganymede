@@ -116,6 +116,100 @@ final class PageModelTests: XCTestCase {
         }
     }
 
+    // MARK: The on-screen keyboard (ganymede#1241)
+
+    private var editing: PageState {
+        var state = connected
+        state.path = "Io.ipynb"
+        state.editingCell = true
+        return state
+    }
+
+    private func keyboard(_ arg: String) -> String { PageCommand.script("on-screen-keyboard", arg: arg) }
+
+    /// A page as the iPhone's is, whose scripts are collected.
+    private func phonePage() -> (page: PageModel, sent: Sent) {
+        let page = PageModel()
+        let sent = Sent()
+        page.followsOnScreenKeyboard = true
+        page.scriptRunner = { sent.scripts.append($0) }
+        return (page, sent)
+    }
+
+    func testAReadyPageIsToldWhetherTheKeyboardIsUpOnChangeOnly() {
+        let (page, sent) = phonePage()
+        page.update(connected)
+        sent.scripts = []
+        page.keyboardOverlapChanged(346)
+        page.keyboardOverlapChanged(300)
+        page.keyboardOverlapChanged(55)
+        XCTAssertEqual(sent.scripts, [keyboard("on"), keyboard("off")])
+    }
+
+    func testAPageThatBecomesReadyIsToldTheKeyboardIsUp() {
+        let (page, sent) = phonePage()
+        page.keyboardOverlapChanged(346)
+        XCTAssertTrue(page.pendingCommands.isEmpty)
+        page.webView = sent.web
+        page.update(connected)
+        XCTAssertEqual(sent.scripts.filter { $0.contains("on-screen-keyboard") }, [keyboard("on")])
+        // And again when it is loaded again.
+        sent.scripts = []
+        page.committed(nil)
+        page.update(connected)
+        XCTAssertEqual(sent.scripts.filter { $0.contains("on-screen-keyboard") }, [keyboard("on")])
+    }
+
+    func testTheBarsGoWhileACellIsEditedUnderTheKeyboard() {
+        let (page, _) = phonePage()
+        page.update(editing)
+        XCTAssertTrue(page.showsPhoneBars, "no keyboard yet")
+        page.keyboardOverlapChanged(346)
+        XCTAssertFalse(page.showsPhoneBars)
+        var other = editing
+        other.editingCell = false
+        page.update(other)
+        XCTAssertTrue(page.showsPhoneBars, "the keyboard is another field's")
+        page.update(editing)
+        page.keyboardOverlapChanged(0)
+        XCTAssertTrue(page.showsPhoneBars)
+    }
+
+    func testAPageThatDoesNotFollowTheKeyboardIsUnaffected() {
+        let (page, sent) = phonePage()
+        page.followsOnScreenKeyboard = false
+        page.update(editing)
+        sent.scripts = []
+        page.keyboardOverlapChanged(346)
+        XCTAssertNil(page.onScreenKeyboard)
+        XCTAssertTrue(page.showsPhoneBars)
+        XCTAssertTrue(sent.scripts.isEmpty)
+    }
+
+    #if os(iOS)
+    func testTheWebViewsFormBarGoesWithTheBars() {
+        let (page, _) = phonePage()
+        let web = PageWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        page.webView = web
+        page.update(editing)
+        XCTAssertFalse(web.hidesFormBar, "a hardware keyboard keeps its bar")
+        page.keyboardOverlapChanged(346)
+        XCTAssertTrue(web.hidesFormBar)
+        XCTAssertNil(web.inputAccessoryView)
+        // A web view assigned while the bar is hidden starts without it.
+        let next = PageWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        page.webView = next
+        XCTAssertTrue(next.hidesFormBar)
+        // The keyboard's own notification brings it back.
+        NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+        let deadline = Date().addingTimeInterval(2)
+        while next.hidesFormBar, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertFalse(next.hidesFormBar)
+        XCTAssertEqual(page.onScreenKeyboard, false)
+        withExtendedLifetime((web, next)) {}
+    }
+    #endif
+
     // MARK: Window activity (#1391)
 
     private func off() -> String { PageCommand.script("window-active", arg: "off") }

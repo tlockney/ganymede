@@ -3203,12 +3203,12 @@ struct ContentView: View {
             // glass bar.
             .ignoresSafeArea(.container, edges: isPhone ? [] : .bottom)
             .safeAreaInset(edge: .top, spacing: 0) {
-                if isPhone {
+                if phoneShowsBars {
                     PhoneHeaderStrip(header: headerStatus, page: pageModel, place: place)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if isPhone {
+                if phoneShowsBars {
                     PhoneBottomBar(page: pageModel) { phoneOutlineShown = true }
                 }
             }
@@ -3257,6 +3257,10 @@ struct ContentView: View {
                 Button("Cancel", role: .cancel) {}
             }
     }
+
+    /// The iPhone's header strip and bottom bar, which make room for code
+    /// while a cell is edited with the on-screen keyboard (ganymede#1241).
+    private var phoneShowsBars: Bool { isPhone && pageModel.showsPhoneBars }
 
     /// Display title for the iPhone notebook navigation bar (#915): prefers
     /// `metadata.title` (or first level-1 heading), else the file name without

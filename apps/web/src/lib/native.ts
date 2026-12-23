@@ -100,6 +100,10 @@ export type NativeHooks = {
  * `window-active` takes `on` or `off`: whether the app's window for this page
  * is in front and key, which `document.hasFocus()` can't say in a web view
  * (journal notifications stay quiet for the journal in view, #1391).
+ * `on-screen-keyboard` takes `on` or `off`: whether the iPhone app sees the
+ * on-screen keyboard up, which decides the key row in place of the page's
+ * own measure, as the app's bars hide with it (`PageState.editingCell`,
+ * ganymede#1241). Only the iPhone app sends it.
  * `restart-run-all` restarts the kernel, then runs every cell (#812).
  * `insert-snippet` takes `{ code, language }` as JSON (the API reference's
  * example) and adds it as a code cell below the active cell (#1186).
@@ -185,6 +189,7 @@ export const PAGE_COMMANDS = {
   'find-in-notebook': 'arg',
   'watch-memory': 'arg',
   'window-active': 'arg',
+  'on-screen-keyboard': 'arg',
   'inspect-variables': 'arg',
   'toggle-variable': 'arg',
   'page-variable': 'arg',
@@ -416,6 +421,12 @@ export type PageState = {
   accessWanted: string[];
   /** The active cell's type. */
   cellType: string | null;
+  /**
+   * Whether a cell's editor has the focus in edit mode (ganymede#1241): with
+   * the on-screen keyboard up, the iPhone app then hides its bars. False in
+   * the journal and in a read-only notebook.
+   */
+  editingCell?: boolean;
   /**
    * The 0-based index of the active cell in Notebook view, or the current
    * visible reading cell in Journal view (#913); null when no notebook is open

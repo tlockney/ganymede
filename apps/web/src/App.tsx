@@ -136,6 +136,7 @@ import { useSignals } from './lib/useSignal';
 import { fileActions, within } from './lib/file-actions';
 import { moveChosenViews, movePositions } from './lib/journal';
 import { moveNotifyFinished } from './lib/journal-notify-settings';
+import { setAppKeyboardUp } from './lib/on-screen-keyboard';
 import { setWindowActive } from './lib/window-activity';
 import { getLocalRecoveryStore } from './lib/local-recovery';
 import { useFileSearch } from './lib/search';
@@ -264,6 +265,7 @@ const KEEPS_REFERENCE = new Set([
   'toggle-wrap-code',
   'watch-memory',
   'window-active',
+  'on-screen-keyboard',
   'inspect-variables',
   'shutdown-kernel',
   'shutdown-others',
@@ -1363,6 +1365,10 @@ export function App() {
         if (arg !== 'on' && arg !== 'off') return false;
         setWindowActive(arg === 'on');
         return true;
+      case 'on-screen-keyboard':
+        if (arg !== 'on' && arg !== 'off') return false;
+        setAppKeyboardUp(arg === 'on');
+        return true;
       case 'inspect-variables':
         if (arg !== 'on' && arg !== 'off') return false;
         setAppVariables(arg === 'on');
@@ -2017,6 +2023,7 @@ export function App() {
       runParams: runAvailable(backend),
       accessWanted: JSON.parse(accessKey) as string[],
       cellType: shown?.cellType ?? null,
+      editingCell: shown?.editingCell ?? false,
       activeCell: shown?.activeCell ?? null,
       cellCount: shown?.cellCount ?? 0,
       notebookOpen: !!shown,

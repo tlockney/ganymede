@@ -128,7 +128,15 @@ vi.mock('../lib/jupyterlab', async () => {
 
 // The touch keyboard bar needs a touch device and a focused editor; this
 // stands in to say whether the pane shows it.
-vi.mock('./KeyboardBar', () => ({ KeyboardBar: () => <div data-testid="keyboard-bar" /> }));
+const keyboardBar = vi.hoisted(() => ({
+  onEditingChange: undefined as ((editing: boolean) => void) | undefined,
+}));
+vi.mock('./KeyboardBar', () => ({
+  KeyboardBar: (props: { onEditingChange?: (editing: boolean) => void }) => {
+    keyboardBar.onEditingChange = props.onEditingChange;
+    return <div data-testid="keyboard-bar" />;
+  },
+}));
 
 // The real `attachDevice`, watched for how the pane attaches it (#701).
 vi.mock('../lib/device-remote', async importOriginal => {
@@ -4340,6 +4348,15 @@ describe('NotebookPane read-only when another Ganymede server owns the notebook 
     const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]'));
     expect(items.length).toBeGreaterThan(0);
     for (const item of items) expect(item, item.textContent ?? '').toBeDisabled();
+  });
+
+  it('tells its controller when a cell is edited (ganymede#1241)', async () => {
+    const { latest } = await openInRoom(true);
+    expect(latest()!.editingCell).toBe(false);
+    act(() => keyboardBar.onEditingChange!(true));
+    await waitFor(() => expect(latest()!.editingCell).toBe(true));
+    act(() => keyboardBar.onEditingChange!(false));
+    await waitFor(() => expect(latest()!.editingCell).toBe(false));
   });
 
   it('switches to read-only when a room turns read-only while open, and back without reload', async () => {

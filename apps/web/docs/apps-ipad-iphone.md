@@ -253,6 +253,16 @@ to return to the list.
   jump to that section), and **`+ Code`** / **`+ Text`** buttons at the
   foot.
 
+- **Room for code:** While a cell is edited with the on-screen keyboard,
+  the header strip, the bottom bar and the system's arrows and checkmark
+  are hidden. The page's [key row](shortcuts.md#on-a-touch-screen) shows
+  over the keyboard, and its Hide keyboard key brings the header strip and
+  bottom bar back. A hardware keyboard changes nothing.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
 Terminals and text files cover the screen.
 
 ## On both

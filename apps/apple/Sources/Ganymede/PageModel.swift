@@ -52,6 +52,7 @@ final class PageModel {
             // starts, say), it starts with the tab's (#1347).
             (webView as? PageWebView)?.isSelectedTab = tabSelected
             #endif
+            applyFormBar()
             watchWindowActivity()
             flush()
         }
@@ -95,8 +96,51 @@ final class PageModel {
     /// replace it to see what is sent.
     @ObservationIgnored var scriptRunner: (@MainActor (String) -> Void)?
 
-    /// The observers that tell the page when its window's activity changes.
+    /// The observers that tell the page when its window's activity changes,
+    /// and, on the iPhone, when the on-screen keyboard comes and goes.
     @ObservationIgnored private var activityObservers: [NSObjectProtocol] = []
+
+    /// Whether this page follows the on-screen keyboard: the iPhone's, which
+    /// hides its bars under it (ganymede#1241). Tests set it.
+    #if os(iOS)
+    @ObservationIgnored var followsOnScreenKeyboard = UIDevice.current.userInterfaceIdiom == .phone
+    #else
+    @ObservationIgnored var followsOnScreenKeyboard = false
+    #endif
+
+    /// Whether the on-screen keyboard is up; nil until one has been seen to
+    /// come or go, and always nil where the page isn't told (the iPad, the
+    /// Mac), so the page measures for itself.
+    private(set) var onScreenKeyboard: Bool?
+
+    /// Whether the iPhone shows its header strip, bottom bar and the system's
+    /// form bar.
+    var showsPhoneBars: Bool {
+        PhoneEditingChrome.showsBars(
+            keyboardUp: onScreenKeyboard == true,
+            editingCell: state.editingCell == true,
+            hasNotebook: state.hasNotebook,
+            journal: state.journal == true
+        )
+    }
+
+    /// The keyboard now covers `overlap` points of the window.
+    func keyboardOverlapChanged(_ overlap: CGFloat) {
+        guard followsOnScreenKeyboard else { return }
+        let up = PhoneEditingChrome.keyboardUp(overlap: overlap)
+        guard up != onScreenKeyboard else { return }
+        onScreenKeyboard = up
+        // Once the page is ready; until then, `update` sends it.
+        if ready { run("on-screen-keyboard", arg: up ? "on" : "off") }
+        applyFormBar()
+    }
+
+    /// The web view's system form bar goes and comes with the app's bars.
+    private func applyFormBar() {
+        #if os(iOS)
+        (webView as? PageWebView)?.hidesFormBar = !showsPhoneBars
+        #endif
+    }
 
     /// Tells the page, once it is ready, whether it is in view; a page that
     /// has not heard falls back to its own focus.
@@ -140,8 +184,38 @@ final class PageModel {
                 }
             }
         }
+        if followsOnScreenKeyboard { watchKeyboard() }
         #endif
     }
+
+    #if os(iOS)
+    /// Follows the on-screen keyboard's end frame (ganymede#1241). Its
+    /// observers are kept, and removed, with the window activity's.
+    private func watchKeyboard() {
+        let names: [Notification.Name] = [
+            UIResponder.keyboardWillShowNotification,
+            UIResponder.keyboardWillChangeFrameNotification,
+            UIResponder.keyboardWillHideNotification,
+        ]
+        activityObservers += names.map { name in
+            let hides = name == UIResponder.keyboardWillHideNotification
+            return NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if hides {
+                        self.keyboardOverlapChanged(0)
+                    } else if let frame, let window = self.webView?.window {
+                        // The frame is the screen's.
+                        let inWindow = window.convert(frame, from: window.screen.coordinateSpace)
+                        self.keyboardOverlapChanged(
+                            PhoneEditingChrome.overlap(keyboard: inWindow, window: window.bounds))
+                    }
+                }
+            }
+        }
+    }
+    #endif
 
     // `webView` is weak, so it going away doesn't reach its `didSet`: the
     // observers are removed here, and a page that gets another web view
@@ -209,6 +283,7 @@ final class PageModel {
         guard pageStart >= 0 else { return }
         let wasOpen = self.state.notebookHasOpened
         if state != self.state { self.state = state }
+        applyFormBar()
         // The sidebar's caption follows the page's banner at once (#1464).
         // `true` marks the machine stopped; `false` only means "back" after
         // the page itself reported stopped, because the page reports `false`
@@ -241,6 +316,10 @@ final class PageModel {
             // inactive, learns which (#1391).
             if webView != nil || scriptRunner != nil {
                 pending.append(PageCommand.script("window-active", arg: windowIsActive ? "on" : "off"))
+            }
+            // And whether the keyboard is up, on the iPhone (ganymede#1241).
+            if let up = onScreenKeyboard {
+                pending.append(PageCommand.script("on-screen-keyboard", arg: up ? "on" : "off"))
             }
             // A page loaded again starts without being asked.
             if let arg = memoryWatch.onReload, !pending.contains(PageCommand.script("watch-memory", arg: arg)) {

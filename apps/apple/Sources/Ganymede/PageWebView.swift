@@ -5,7 +5,8 @@ import WebKit
 /// The page's web view on the iPhone and iPad. On the iPad it hands the page
 /// the hardware keys WebKit doesn't (#1347), and takes the keyboard when a
 /// notebook opens with nothing else holding it (#1217). On the iPhone it does
-/// neither (#1457).
+/// neither (#1457); there it hides the system's form bar while a cell is edited
+/// (`hidesFormBar`, ganymede#1241).
 final class PageWebView: WKWebView {
     /// The iPad's: whether it hands the page hardware presses
     /// (`pressesBegan`) and takes the keyboard on its own
@@ -24,6 +25,28 @@ final class PageWebView: WKWebView {
             guard isSelectedTab != oldValue else { return }
             if isSelectedTab { claimKeyboardSoon() } else { giveUpKeyboard() }
         }
+    }
+
+    /// Whether the system's form bar (the arrows and checkmark over the
+    /// keyboard) is left out, to make room for code (ganymede#1241).
+    var hidesFormBar = false {
+        didSet {
+            guard hidesFormBar != oldValue, let current = firstResponderWithin() else { return }
+            current.reloadInputViews()
+        }
+    }
+
+    /// WebKit's content view, which takes the keyboard, answers with its web
+    /// view's `inputAccessoryView`, so this covers it.
+    override var inputAccessoryView: UIView? {
+        hidesFormBar ? nil : super.inputAccessoryView
+    }
+
+    /// The first responder when it is this view or one inside it.
+    private func firstResponderWithin() -> UIResponder? {
+        guard let current = Self.currentFirstResponder() else { return nil }
+        if current === self || (current as? UIView)?.isDescendant(of: self) == true { return current }
+        return nil
     }
 
     /// Every hardware press that reaches the web view goes to the page as
@@ -93,10 +116,7 @@ final class PageWebView: WKWebView {
 
     /// Resigns the keyboard when it or WebKit's content view inside it has it.
     func giveUpKeyboard() {
-        guard let current = Self.currentFirstResponder() else { return }
-        if current === self || (current as? UIView)?.isDescendant(of: self) == true {
-            _ = current.resignFirstResponder()
-        }
+        _ = firstResponderWithin()?.resignFirstResponder()
     }
 
     /// Hidden, transparent, or out of a window, itself or a superview.

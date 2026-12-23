@@ -8,8 +8,14 @@
  * the notebook leaves edit mode, so a ⌘ tapped and forgotten doesn't turn
  * the next key, in another cell or session, into a chord. A key typed that
  * the bar can't send (text the keyboard composes) types and releases too.
+ *
+ * The last key, pinned past the scrolling ones, puts the keyboard away. In
+ * the iPhone app it is the way back to the app's bars, which hide while a
+ * cell is edited with the keyboard; the app is told when a cell is edited
+ * (`onEditingChange`), and says whether the keyboard is up
+ * (`lib/on-screen-keyboard.ts`).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CommandRegistry } from '@lumino/commands';
 import type { Notebook } from '@jupyterlab/notebook';
 import {
@@ -24,6 +30,8 @@ import {
   sendChord,
   takesText,
 } from '../lib/keyboard-bar';
+import { appKeyboardUp, subscribeAppKeyboard } from '../lib/on-screen-keyboard';
+import { KeyboardHideIcon } from './Icons';
 import { TOUCH_QUERY } from '../lib/useNarrow';
 
 /** The bar's height: 36 px keys and 6 px above and below. */
@@ -35,19 +43,28 @@ function barBottom(notebook: Notebook): number | undefined {
   if (!viewport || !window.matchMedia?.(TOUCH_QUERY).matches) return undefined;
   const typing = takesText(document.activeElement);
   const full = heightWithoutKeyboard(window.innerWidth, window.innerHeight, typing);
-  if (!keyboardUp(viewport, full) || !editingTarget(notebook)) return undefined;
+  // The app's word replaces the height test, which its hidden bars would
+  // upset. A pinch zoom hides the row either way.
+  const told = appKeyboardUp();
+  const up = told === undefined ? keyboardUp(viewport, full) : told && viewport.scale <= 1.01;
+  if (!up || !editingTarget(notebook)) return undefined;
   return viewport.offsetTop + viewport.height;
 }
 
 export function KeyboardBar({
   notebook,
   commands,
+  onEditingChange,
 }: {
   notebook: Notebook;
   commands: CommandRegistry;
+  /** Told when a cell's editor gets or loses the focus in edit mode. */
+  onEditingChange?: (editing: boolean) => void;
 }) {
   const [bottom, setBottom] = useState<number>();
   const [mods, setMods] = useState<ReadonlySet<Mod>>(new Set());
+  const onEditing = useRef(onEditingChange);
+  onEditing.current = onEditingChange;
 
   // The bar hides: nothing stays latched for the next time.
   useEffect(() => {
@@ -96,10 +113,20 @@ export function KeyboardBar({
     // Focus moves before the keyboard comes up, and the keyboard goes
     // after: both ends wait a frame for the other.
     let frame = 0;
+    let editing = false;
+    const report = (next: boolean) => {
+      if (next === editing) return;
+      editing = next;
+      onEditing.current?.(next);
+    };
     const update = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setBottom(barBottom(notebook)));
+      frame = requestAnimationFrame(() => {
+        report(!!editingTarget(notebook));
+        setBottom(barBottom(notebook));
+      });
     };
+    const unsubscribe = subscribeAppKeyboard(update);
     const viewport = window.visualViewport;
     viewport?.addEventListener('resize', update);
     viewport?.addEventListener('scroll', update);
@@ -114,6 +141,8 @@ export function KeyboardBar({
       document.removeEventListener('focusin', update);
       document.removeEventListener('focusout', update);
       notebook.stateChanged.disconnect(update);
+      unsubscribe();
+      report(false);
     };
   }, [notebook]);
 
@@ -132,32 +161,51 @@ export function KeyboardBar({
   if (bottom === undefined) return null;
   return (
     <div className="keyboard-bar" role="toolbar" aria-label="Keys" style={{ top: bottom }}>
-      {BAR_KEYS.map(key => (
-        <button
-          key={key.label}
-          type="button"
-          tabIndex={-1}
-          className={`keyboard-bar-key ${key.kind}${'primary' in key ? ' primary' : ''}`}
-          title={'title' in key ? key.title : undefined}
-          aria-label={'title' in key ? key.title : key.text}
-          aria-pressed={key.kind === 'modifier' ? mods.has(key.mod) : undefined}
-          // Keep the focus, and with it the keyboard, in the editor.
-          onPointerDown={e => e.preventDefault()}
-          onMouseDown={e => e.preventDefault()}
-          onClick={() => {
-            if (key.kind === 'modifier') {
-              const next = new Set(mods);
-              if (!next.delete(key.mod)) next.add(key.mod);
-              setMods(next);
-              return;
-            }
-            pressBarKey(notebook, commands, key, mods);
-            if (mods.size) setMods(new Set());
-          }}
-        >
-          {key.label}
-        </button>
-      ))}
+      <div className="keyboard-bar-keys">
+        {BAR_KEYS.map(key => (
+          <button
+            key={key.label}
+            type="button"
+            tabIndex={-1}
+            className={`keyboard-bar-key ${key.kind}${'primary' in key ? ' primary' : ''}`}
+            title={'title' in key ? key.title : undefined}
+            aria-label={'title' in key ? key.title : key.text}
+            aria-pressed={key.kind === 'modifier' ? mods.has(key.mod) : undefined}
+            // Keep the focus, and with it the keyboard, in the editor.
+            onPointerDown={e => e.preventDefault()}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => {
+              if (key.kind === 'modifier') {
+                const next = new Set(mods);
+                if (!next.delete(key.mod)) next.add(key.mod);
+                setMods(next);
+                return;
+              }
+              pressBarKey(notebook, commands, key, mods);
+              if (mods.size) setMods(new Set());
+            }}
+          >
+            {key.label}
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        tabIndex={-1}
+        className="keyboard-bar-key keyboard-bar-hide"
+        title="Hide keyboard"
+        aria-label="Hide keyboard"
+        onPointerDown={e => e.preventDefault()}
+        onMouseDown={e => e.preventDefault()}
+        onClick={() => {
+          // Leaving edit mode takes the focus out of the editor, and the
+          // keyboard with it.
+          void commands.execute('command-mode');
+          if (mods.size) setMods(new Set());
+        }}
+      >
+        <KeyboardHideIcon />
+      </button>
     </div>
   );
 }
