@@ -9,6 +9,7 @@ import {
   type SetStateAction,
 } from 'react';
 import {
+  NotAnswering,
   type Backend,
   type BackendConfig,
   connect,
@@ -134,6 +135,7 @@ import { agentCall } from './lib/native-agent';
 import { sendTestReport } from './lib/crash-reports';
 import { useSignals } from './lib/useSignal';
 import { fileActions, within } from './lib/file-actions';
+import { nextCheckDelay } from './lib/places';
 import { moveChosenViews, movePositions } from './lib/journal';
 import { moveNotifyFinished } from './lib/journal-notify-settings';
 import { setWindowActive } from './lib/window-activity';
@@ -417,6 +419,10 @@ export function App() {
   const effectiveFolder = native ? nativeWritableFolder : folder;
   const [error, setError] = useState<string>();
   const [connecting, setConnecting] = useState(false);
+  /** The machine didn't answer: the page keeps trying (#1224). */
+  const [waiting, setWaiting] = useState(false);
+  /** Ends the wait between two tries now; the Retry button. */
+  const retryNow = useRef<() => void>(undefined);
   // Never open at the start: with nothing saved, the start screen offers
   // Try a Notebook, Open a Notebook… and Connect to a Server… (#815), and
   // the sheet opens behind the last. The Apple apps always have a config.
@@ -749,61 +755,84 @@ export function App() {
   useEffect(() => {
     if (!config) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
     setConnecting(true);
+    setWaiting(false);
     setError(undefined);
     setOpenPath(undefined);
     // A console is of the server it started on: its folder is that one's.
     setDuckFolder(undefined);
-    connect(config)
-      .then(b => {
-        if (cancelled) {
-          b.services.dispose();
-          return;
-        }
-        saveConfig(config);
-        // The old backend's services go once the panes closed on it are
-        // done with them (the effect on `backend` below).
-        setBackend(b);
-        setSheetOpen(false);
-        if (pendingOpen.current) {
-          setOpenPath(pendingOpen.current);
-          pendingOpen.current = undefined;
-        } else {
-          // Whatever the page opened on the old backend while this one was
-          // slow closes (#1282): the pane would re-key to the new backend
-          // and load the same path from a server that may not have it. The
-          // pane's last save goes through the old backend's services (#792).
-          setOpenPath(undefined);
-          // And so does a close still waiting on that notebook's save: its
-          // Unsaved edits dialog would be for a notebook already gone.
-          closeTry.current++;
-          // Mirrors `switchBackend` (the openPath effect clears it too).
-          setBlockedClose(undefined);
-          if (pendingConsole.current !== undefined) {
-            // A tab's own record, if it has one (a restored tab, a reopened
-            // console), else a new console with the tab's id (#735).
-            const c = startConsole(
-              recentsKey(b.config),
-              pendingSession.current,
-              pendingConsole.current,
-            );
-            setDuck({ id: c.id, name: c.name });
-            setDuckFolder(c.folder);
-          } else {
-            setDuckFolder(undefined);
+    const attempt = () => {
+      connect(config)
+        .then(b => {
+          if (cancelled) {
+            b.services.dispose();
+            return;
           }
-        }
-        pendingConsole.current = undefined;
-        pendingSession.current = undefined;
-      })
-      .catch(e => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setSheetOpen(true);
-      })
-      .finally(() => !cancelled && setConnecting(false));
+          saveConfig(config);
+          // The old backend's services go once the panes closed on it are
+          // done with them (the effect on `backend` below).
+          setBackend(b);
+          setSheetOpen(false);
+          setWaiting(false);
+          if (pendingOpen.current) {
+            setOpenPath(pendingOpen.current);
+            pendingOpen.current = undefined;
+          } else {
+            // Whatever the page opened on the old backend while this one was
+            // slow closes (#1282): the pane would re-key to the new backend
+            // and load the same path from a server that may not have it. The
+            // pane's last save goes through the old backend's services (#792).
+            setOpenPath(undefined);
+            // And so does a close still waiting on that notebook's save: its
+            // Unsaved edits dialog would be for a notebook already gone.
+            closeTry.current++;
+            // Mirrors `switchBackend` (the openPath effect clears it too).
+            setBlockedClose(undefined);
+            if (pendingConsole.current !== undefined) {
+              // A tab's own record, if it has one (a restored tab, a reopened
+              // console), else a new console with the tab's id (#735).
+              const c = startConsole(
+                recentsKey(b.config),
+                pendingSession.current,
+                pendingConsole.current,
+              );
+              setDuck({ id: c.id, name: c.name });
+              setDuckFolder(c.folder);
+            } else {
+              setDuckFolder(undefined);
+            }
+          }
+          pendingConsole.current = undefined;
+          pendingSession.current = undefined;
+        })
+        .catch(e => {
+          if (cancelled) return;
+          if (config.kind === 'ganymede' && config.machine && e instanceof NotAnswering) {
+            setWaiting(true);
+            timer = setTimeout(tryNow, nextCheckDelay(++failures));
+            return;
+          }
+          setWaiting(false);
+          setError(e instanceof Error ? e.message : String(e));
+          setSheetOpen(true);
+        })
+        .finally(() => !cancelled && setConnecting(false));
+    };
+    // Only between tries: a second press while one is out starts no other.
+    const tryNow = () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      attempt();
+    };
+    retryNow.current = tryNow;
+    attempt();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      timer = undefined;
     };
   }, [config, setOpenPath]);
 
@@ -2384,6 +2413,20 @@ export function App() {
                 onLoadError={onLoadError}
                 onRenamed={followRename}
               />
+            ) : waiting ? (
+              <div className="pane-message" role="status">
+                <p>Couldn’t reach {machineName}.</p>
+                <p>
+                  {pendingOpen.current
+                    ? `${pendingOpen.current.split('/').pop()} opens when it answers.`
+                    : 'Reconnecting when it answers.'}
+                </p>
+                <p>
+                  <button className="pane-message-action" onClick={() => retryNow.current?.()}>
+                    Retry
+                  </button>
+                </p>
+              </div>
             ) : (
               <EmptyState
                 backend={backend}

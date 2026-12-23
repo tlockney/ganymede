@@ -415,11 +415,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Under `-ApplePersistenceIgnoreState YES` (set by XCUITest), SwiftUI
                 // does not open a default window for a typed `WindowGroup`. Wait
                 // briefly for `NewCommands` to register `openByID`, then open one.
-                for _ in 0..<200 {
+                // A test of restoration (#1224) gives the system two seconds
+                // to show its own windows before one is opened.
+                let restores = UserDefaults.standard.bool(forKey: ReopenWindows.systemKey)
+                for attempt in 0..<400 {
                     if WorkspaceTabs.anyOpen || !AppModel.shared.openRequests.pending.isEmpty {
                         return
                     }
-                    if let openByID = WorkspaceTabs.openByID {
+                    if !restores || attempt >= 200, let openByID = WorkspaceTabs.openByID {
                         NSApp.activate()
                         openByID(WorkspaceTabs.sceneID)
                         return

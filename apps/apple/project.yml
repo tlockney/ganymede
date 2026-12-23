@@ -727,6 +727,8 @@ targets:
       - path: Sources/Ganymede/HeaderStatus.swift
       - path: Sources/Ganymede/StatusBarState.swift
       - path: Sources/Ganymede/UITestHarness.swift
+      # Keeping windows on Quit (#1224).
+      - path: Sources/Ganymede/ReopenWindows.swift
       # Places: connected machines (#701).
       - path: Sources/Ganymede/ServerEndpoint.swift
       - path: Sources/Ganymede/RemoteConnectionGuard.swift
@@ -805,6 +807,8 @@ targets:
       - path: Sources/Ganymede/Tabs/TabDragGeometry.swift
       - path: Sources/Ganymede/Tabs/TabOverviewState.swift
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
+      # What a saved tab set restores to (#1224).
+      - path: Sources/Ganymede/Tabs/RestoredTabs.swift
       # The per-tab restore both restorable sets share (#1160).
       - path: Sources/Ganymede/Tabs/LenientTabRestoration.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).
@@ -917,6 +921,8 @@ targets:
       - path: Sources/Ganymede/HeaderStatus.swift
       - path: Sources/Ganymede/StatusBarState.swift
       - path: Sources/Ganymede/UITestHarness.swift
+      # Keeping windows on Quit (#1224).
+      - path: Sources/Ganymede/ReopenWindows.swift
       - path: Sources/Ganymede/ServerEndpoint.swift
       - path: Sources/Ganymede/ThisMacTypes.swift
       - path: Sources/Ganymede/Place.swift
@@ -986,6 +992,8 @@ targets:
       - path: Sources/Ganymede/Tabs/TabDragGeometry.swift
       - path: Sources/Ganymede/Tabs/TabOverviewState.swift
       - path: Sources/Ganymede/Tabs/RestorableTabSet.swift
+      # What a saved tab set restores to (#1224).
+      - path: Sources/Ganymede/Tabs/RestoredTabs.swift
       # The per-tab restore both restorable sets share (#1160).
       - path: Sources/Ganymede/Tabs/LenientTabRestoration.swift
       # iPad Split View, toolbar, and touch tab strip rules (#914).

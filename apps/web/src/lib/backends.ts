@@ -6,6 +6,7 @@ import {
   ServerConnection,
   ServiceManager,
 } from '@jupyterlab/services';
+import { isUnreachable } from './problems';
 import { xsrfFetch } from './xsrf';
 import { relayAvailable, reportDeleted, reportMoved } from './kernel-relay';
 
@@ -193,6 +194,12 @@ export function machineFromSearch(
   return { machine, ...(name ? { machineName: name } : {}) };
 }
 
+/**
+ * A connected machine isn't answering yet, as at launch, before the app has
+ * mounted it: worth trying again (#1224).
+ */
+export class NotAnswering extends Error {}
+
 export async function connect(config: BackendConfig): Promise<Backend> {
   const backend = await connectTo(config);
   // In the Apple apps, kept device permissions and published widgets follow
@@ -219,9 +226,17 @@ async function connectTo(config: BackendConfig): Promise<Backend> {
     const base = serverBase(config, window.location.origin);
     const serverSettings = settingsFor(config, window.location.origin);
     // Fail fast with a readable error instead of a hung kernel list.
-    const res = await ServerConnection.makeRequest(base + 'api/status', {}, serverSettings);
+    const res = await ServerConnection.makeRequest(base + 'api/status', {}, serverSettings).catch(
+      e => {
+        // No answer at all (a refused request isn't one: `confinedFetch`).
+        if (config.machine && isUnreachable(e)) throw new NotAnswering(e.message);
+        throw e;
+      },
+    );
     if (!res.ok) {
-      throw new Error(
+      // Not mounted yet (404), or the mount can't reach it (502, 504).
+      const Failure = config.machine && [404, 502, 504].includes(res.status) ? NotAnswering : Error;
+      throw new Failure(
         res.status === 403 || res.status === 401
           ? config.machine
             ? 'The app refused to reach the machine. Check that it is still connected.'

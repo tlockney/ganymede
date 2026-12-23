@@ -33,6 +33,8 @@ import { NotebookRoom } from './room';
 import {
   type Backend,
   connect,
+  NotAnswering,
+  type BackendConfig,
   isMachineId,
   loadConfig,
   machineFromSearch,
@@ -628,4 +630,42 @@ describe('settingsFor: XSRF refresh (#1418)', () => {
       make().fetch(new Request(`${origin()}/api/x`, { method: 'POST' })),
     ).rejects.toThrow(/outside the machine/);
   });
+});
+
+describe('a machine that isn’t answering (#1224)', () => {
+  const machine = { kind: 'ganymede', url: '', token: '', machine: 'mini-1' } as const;
+  afterEach(() => vi.unstubAllGlobals());
+
+  const failure = async (config: BackendConfig, answer: number | Error) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (answer instanceof Error) throw answer;
+        return new Response('', { status: answer });
+      }),
+    );
+    return connect(config).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+  };
+
+  it.each([404, 502, 504, new TypeError('Failed to fetch')])('is %s', async answer => {
+    expect(await failure(machine, answer)).toBeInstanceOf(NotAnswering);
+  });
+
+  it.each([401, 403, 500])('is not %s', async status => {
+    const e = await failure(machine, status);
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(NotAnswering);
+  });
+
+  it.each([404, 502, new TypeError('Failed to fetch')])(
+    'is never a server that is no machine (%s)',
+    async answer => {
+      const e = await failure({ kind: 'ganymede', url: '', token: 'x' }, answer);
+      expect(e).toBeInstanceOf(Error);
+      expect(e).not.toBeInstanceOf(NotAnswering);
+    },
+  );
 });

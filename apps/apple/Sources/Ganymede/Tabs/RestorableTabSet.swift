@@ -6,12 +6,53 @@ import Foundation
 /// `@SceneStorage("window.target")` and `@SceneStorage("window.sidebar")`.
 struct RestorableTabSet: Codable, Equatable {
     enum SavedTab: Codable, Equatable {
-        case page(target: WindowTarget, sidebarRoot: String)
+        case page(target: WindowTarget, sidebarRoot: String, file: SavedFile? = nil)
         case editor(request: EditorRequest, sidebarRoot: String)
         case terminal(target: TerminalTarget, sidebarRoot: String)
         /// The bundled API reference (#1160): the page and heading it showed,
         /// and the window's sidebar root, which it keeps while selected.
         case reference(page: String?, anchor: String?, sidebarRoot: String)
+    }
+
+    /// The file on this Mac a page tab shows (#1224), so the tab follows it
+    /// when it is moved. Absent in sets saved by earlier builds, which in
+    /// turn ignore it.
+    struct SavedFile: Codable, Equatable {
+        /// Its absolute path.
+        var path: String
+        /// A bookmark without security scope (the app isn't sandboxed);
+        /// nil when the file couldn't be read.
+        var bookmark: Data?
+
+        /// The file `target` shows in a page made for `pagePlace`: a
+        /// notebook or data file on this Mac, else nil. Reads the disk.
+        static func of(_ target: WindowTarget, pagePlace: WorkspacePagePlace) -> SavedFile? {
+            let url: URL
+            switch target {
+            case .file(let file):
+                url = file.standardizedFileURL
+            case .machineFile(let id, let path):
+                guard case .thisMac(let verified) = pagePlace.place,
+                      verified.caseInsensitiveCompare(id) == .orderedSame,
+                      let root = pagePlace.root
+                else { return nil }
+                url = URL(fileURLWithPath: root, isDirectory: true)
+                    .appendingPathComponent(String(path.drop { $0 == "/" }), isDirectory: false)
+                    .standardizedFileURL
+            case .folder, .console, .machineFolder:
+                return nil
+            }
+            return SavedFile(path: url.path, bookmark: try? url.bookmarkData())
+        }
+
+        /// Whether this is the file `target` shows, by their paths alone.
+        func names(_ target: WindowTarget) -> Bool {
+            switch target {
+            case .file(let url): path == url.standardizedFileURL.path
+            case .machineFile(_, let machinePath): path.hasSuffix(machinePath)
+            case .folder, .console, .machineFolder: false
+            }
+        }
     }
 
     var tabs: [SavedTab]

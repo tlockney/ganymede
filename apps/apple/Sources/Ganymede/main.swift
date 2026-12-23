@@ -21,4 +21,13 @@ if let parsed = ServiceControlCLI.parse(arguments: CommandLine.arguments) {
 }
 #endif
 
+#if os(macOS)
+// Before AppKit starts, which reads it to decide whether to keep the windows
+// (#1224). Not under UI tests, which share the app's defaults with an
+// installed app and pass the flag as a launch argument instead.
+if !UITestHarness.isActive {
+    ReopenWindows.apply(to: .standard)
+}
+#endif
+
 GanymedeApp.main()

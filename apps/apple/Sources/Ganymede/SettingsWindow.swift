@@ -128,6 +128,7 @@ private struct GeneralSettings: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            ReopenSettings()
             ZenSettings()
             UpdateSettings()
             CrashReportsSettings()
@@ -143,6 +144,26 @@ private struct GeneralSettings: View {
         }
         .formStyle(.grouped)
         .padding()
+    }
+}
+
+/// Whether the windows and tabs come back at the next start (#1224).
+private struct ReopenSettings: View {
+    @AppStorage(ReopenWindows.key, store: UITestHarness.defaults) private var reopens = true
+
+    var body: some View {
+        Section {
+            Toggle("Reopen notebooks when Ganymede starts", isOn: Binding(
+                get: { reopens },
+                set: { on in
+                    reopens = on
+                    ReopenWindows.set(on, in: UITestHarness.defaults)
+                }
+            ))
+            .accessibilityIdentifier("settings-reopen-windows")
+        } footer: {
+            Text("Windows and tabs come back as they were when you quit.")
+        }
     }
 }
 

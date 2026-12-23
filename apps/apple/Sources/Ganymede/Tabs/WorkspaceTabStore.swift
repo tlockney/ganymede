@@ -30,6 +30,9 @@ final class PageTabState: Identifiable {
     var pagePlace: WorkspacePagePlace
     /// The folder the sidebar lists and New Notebook uses when this tab is active.
     var sidebarRoot: URL
+    /// The file on this Mac the tab shows, kept for the saved tab set
+    /// (#1224), which views read and so must not touch the disk.
+    var savedFile: RestorableTabSet.SavedFile?
     /// One-time notice shown when a machine's start folder wasn't found (#827).
     var startFolderNotice: String? = nil
     /// Whether the page has said what it shows outside its initial load.
@@ -69,6 +72,16 @@ final class PageTabState: Identifiable {
     }
 
     var effectiveTarget: WindowTarget { target ?? loaded }
+
+    /// Reads `savedFile` again: after the tab shows something else, and
+    /// after a save, which replaces the file, so a bookmark to the old one
+    /// stops following it. A file that can't be read now keeps the bookmark
+    /// it had.
+    func refreshSavedFile() {
+        let next = RestorableTabSet.SavedFile.of(effectiveTarget, pagePlace: pagePlace)
+        if let next, next.bookmark == nil, next.path == savedFile?.path { return }
+        if next != savedFile { savedFile = next }
+    }
 
     func currentPlace(using resolver: (WindowTarget) -> Place) -> Place {
         resolver(loaded)
@@ -785,9 +798,12 @@ final class WorkspaceTabController {
         let saved: [RestorableTabSet.SavedTab] = sessions.map { session in
             switch session.payload {
             case .page(let tab):
+                let target = tab.effectiveTarget
                 return .page(
-                    target: tab.effectiveTarget,
-                    sidebarRoot: FolderEntry.storageKey(tab.sidebarRoot)
+                    target: target,
+                    sidebarRoot: FolderEntry.storageKey(tab.sidebarRoot),
+                    // Not one left over from what the tab showed before.
+                    file: tab.savedFile.flatMap { $0.names(target) ? $0 : nil }
                 )
             case .editor(let tab):
                 return .editor(
@@ -835,18 +851,21 @@ final class WorkspaceTabController {
 
         for saved in tabSet.tabs {
             switch saved {
-            case .page(let target, let sidebarKey):
+            case .page(let target, let sidebarKey, let file):
                 let place = placeResolver(target)
                 let machineName = machineNameResolver(place)
                 let sidebarRoot = resolvedSidebar(sidebarKey, in: place, fallback: target.folder)
+                // A window's page is loaded for its target routed (#954),
+                // while its own value can still name the unrouted one.
                 if !reusedInitial, let initial = existingInitial,
-                   initial.effectiveTarget == target {
+                   initial.effectiveTarget == target || (initial.loaded == target && !initial.pageReported) {
                     reusedInitial = true
                     initial.target = target
                     initial.loaded = target
                     initial.loadedPlace = place
                     initial.pagePlace = WorkspacePagePlace(place: place, root: thisMacRootResolver(place)?.path)
                     initial.sidebarRoot = sidebarRoot
+                    initial.savedFile = file
                     let descriptor = initial.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: initial.id, descriptor: descriptor, payload: .page(initial)))
                 } else {
@@ -858,6 +877,7 @@ final class WorkspaceTabController {
                         sidebarRoot: sidebarRoot,
                         document: pageDocumentFactory()
                     )
+                    pageTab.savedFile = file
                     let descriptor = pageTab.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: pageTab.id, descriptor: descriptor, payload: .page(pageTab)))
                 }

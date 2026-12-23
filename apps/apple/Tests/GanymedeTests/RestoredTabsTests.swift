@@ -1,0 +1,296 @@
+import Foundation
+import XCTest
+
+/// What a saved tab set restores to (#1224): moved, trashed and missing
+/// notebooks, the background server on and off, machines removed from
+/// Settings, the selection, and sets saved by earlier builds.
+final class RestoredTabsTests: XCTestCase {
+    private typealias Tab = RestorableTabSet.SavedTab
+    private typealias File = RestorableTabSet.SavedFile
+
+    private let machine = "3F2B8C1E-AAAA-4BBB-8CCC-0123456789AB"
+    private let mount = ThisMacServer.backgroundMountID
+    private let bookmark = Data("bookmark".utf8)
+
+    /// A Mac with these files, where the bookmark finds `moved`. `server`
+    /// is the root of an on and verified background server.
+    private func environment(
+        files: Set<String> = [], moved: String? = nil,
+        machines: Set<String> = [], server: String? = nil
+    ) -> RestoredTabs.Environment {
+        let mount = mount
+        return RestoredTabs.Environment(
+            fileExists: { files.contains($0) },
+            resolveBookmark: { _ in moved.map { URL(fileURLWithPath: $0, isDirectory: false) } },
+            isKnownMachine: { $0 == mount ? server != nil : machines.contains($0) },
+            routeLocal: { target in
+                guard let server, case .file(let url) = target, url.path.hasPrefix(server + "/") else {
+                    return target
+                }
+                return WindowTarget.machine(mount, path: String(url.path.dropFirst(server.count)), isFolder: false)
+                    ?? target
+            }
+        )
+    }
+
+    private func fileTarget(_ path: String) -> WindowTarget {
+        .file(URL(fileURLWithPath: path, isDirectory: false))
+    }
+
+    private func background(_ path: String) throws -> WindowTarget {
+        try XCTUnwrap(WindowTarget.machine(mount, path: path, isFolder: false))
+    }
+
+    private func saved(_ path: String, sidebar: String = "/nb") -> Tab {
+        .page(target: fileTarget(path), sidebarRoot: sidebar, file: File(path: path, bookmark: bookmark))
+    }
+
+    private func restore(_ tabs: [Tab], selected: Int = 0, in env: RestoredTabs.Environment) -> RestoredTabs.Restored {
+        RestoredTabs.restore(RestorableTabSet(tabs: tabs, selectedIndex: selected), in: env)
+    }
+
+    private func only(_ tab: Tab, in env: RestoredTabs.Environment) -> Tab? {
+        restore([tab], in: env).tabSet?.tabs.first
+    }
+
+    // MARK: Files on this Mac
+
+    func testAFileStillThereKeepsItsPathAndIsRouted() throws {
+        let tab = saved("/nb/a.ipynb")
+        XCTAssertEqual(only(tab, in: environment(files: ["/nb/a.ipynb"], moved: "/nb/other.ipynb")), tab)
+        let routed = Tab.page(
+            target: try background("/a.ipynb"), sidebarRoot: "/nb",
+            file: File(path: "/nb/a.ipynb", bookmark: bookmark))
+        XCTAssertEqual(only(tab, in: environment(files: ["/nb/a.ipynb"], server: "/nb")), routed)
+    }
+
+    func testAMovedFileIsFollowedWithItsParentAsSidebarRoot() {
+        let env = environment(files: ["/other/b.ipynb"], moved: "/other/b.ipynb")
+        XCTAssertEqual(
+            only(saved("/nb/a.ipynb", sidebar: "/nb"), in: env),
+            saved("/other/b.ipynb", sidebar: "/other"))
+        // A sidebar on some other folder stays.
+        XCTAssertEqual(
+            only(saved("/nb/a.ipynb", sidebar: "/projects"), in: env),
+            saved("/other/b.ipynb", sidebar: "/projects"))
+    }
+
+    func testAMovedFileIsRoutedToTheBackgroundServer() throws {
+        let env = environment(files: ["/nb/sub/a.ipynb"], moved: "/nb/sub/a.ipynb", server: "/nb")
+        let next = try background("/sub/a.ipynb")
+        XCTAssertEqual(
+            only(saved("/nb/a.ipynb"), in: env),
+            .page(target: next, sidebarRoot: FolderEntry.storageKey(next.folder),
+                  file: File(path: "/nb/sub/a.ipynb", bookmark: bookmark)))
+    }
+
+    func testAFileInATrashKeepsItsSavedPath() {
+        for trash in ["/Users/me/.Trash/a.ipynb", "/Volumes/d/.Trashes/501/a.ipynb"] {
+            let tab = saved("/nb/a.ipynb")
+            XCTAssertEqual(only(tab, in: environment(files: [trash], moved: trash)), tab, trash)
+        }
+    }
+
+    func testAMissingFileKeepsItsTab() {
+        let tab = saved("/nb/a.ipynb")
+        XCTAssertEqual(only(tab, in: environment()), tab, "the bookmark doesn't resolve")
+        let plain = Tab.page(target: fileTarget("/nb/a.ipynb"), sidebarRoot: "/nb")
+        XCTAssertEqual(only(plain, in: environment(moved: "/elsewhere.ipynb")), plain, "no bookmark")
+    }
+
+    // MARK: The background server
+
+    private func backgroundTab(file: File?) throws -> Tab {
+        let target = try background("/a.ipynb")
+        return .page(target: target, sidebarRoot: FolderEntry.storageKey(target.folder), file: file)
+    }
+
+    func testABackgroundTabStaysOnAVerifiedServer() throws {
+        let tab = try backgroundTab(file: File(path: "/nb/a.ipynb", bookmark: bookmark))
+        let restored = only(tab, in: environment(files: ["/nb/a.ipynb"], server: "/nb"))
+        guard case .page(let target, _, _) = try XCTUnwrap(restored) else { return XCTFail("no page tab") }
+        XCTAssertEqual(target, try background("/a.ipynb"))
+    }
+
+    func testABackgroundTabOpensOnTheAppsServerWhenThatServerIsOff() throws {
+        let file = File(path: "/nb/a.ipynb", bookmark: bookmark)
+        let restored = only(try backgroundTab(file: file), in: environment(files: ["/nb/a.ipynb"]))
+        guard case .page(let target, _, let kept) = try XCTUnwrap(restored) else { return XCTFail("no page tab") }
+        XCTAssertEqual(target, fileTarget("/nb/a.ipynb"))
+        XCTAssertEqual(kept, file)
+    }
+
+    func testABackgroundTabWithoutAFileNeedsTheServer() throws {
+        let tab = try backgroundTab(file: nil)
+        XCTAssertEqual(only(tab, in: environment(server: "/nb")), tab)
+        XCTAssertNil(only(tab, in: environment()))
+        let folder = Tab.page(
+            target: try XCTUnwrap(WindowTarget.machine(mount, path: "/sub", isFolder: true)),
+            sidebarRoot: "")
+        XCTAssertEqual(only(folder, in: environment(server: "/nb")), folder)
+        XCTAssertNil(only(folder, in: environment()))
+    }
+
+    // MARK: Machines and other tabs
+
+    func testMachineTabsStayWhileTheMachineIsInSettings() throws {
+        let tabs: [Tab] = [
+            .page(target: try XCTUnwrap(WindowTarget.machine(machine, path: "/a.ipynb", isFolder: false)),
+                  sidebarRoot: ""),
+            .page(target: try XCTUnwrap(WindowTarget.machine(machine, path: "/sub", isFolder: true)),
+                  sidebarRoot: ""),
+            .editor(request: EditorRequest(path: "/a.py", machine: machine), sidebarRoot: ""),
+            .terminal(target: .server(try XCTUnwrap(UUID(uuidString: machine))), sidebarRoot: ""),
+        ]
+        XCTAssertEqual(restore(tabs, in: environment(machines: [machine])).tabSet?.tabs, tabs)
+        let gone = restore(tabs, in: environment())
+        XCTAssertNil(gone.tabSet)
+        XCTAssertEqual(gone.droppedTargets.count, 2, "the two page tabs")
+    }
+
+    func testOtherTabsAreUnchanged() {
+        let folder = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let tabs: [Tab] = [
+            .page(target: .console(folder: folder, id: UUID()), sidebarRoot: "/nb"),
+            .reference(page: "api/tabs", anchor: nil, sidebarRoot: "/nb"),
+            .terminal(target: .local(folder: folder), sidebarRoot: "/nb"),
+            .terminal(target: .ssh(UUID()), sidebarRoot: "/nb"),
+            .editor(request: EditorRequest(path: "/nb/a.py"), sidebarRoot: "/nb"),
+        ]
+        XCTAssertEqual(restore(tabs, in: environment()).tabSet?.tabs, tabs)
+    }
+
+    func testAMovedFileOnAMachineThatIsThisMacIsFollowedWithinItsRoot() throws {
+        let tab = Tab.page(
+            target: try XCTUnwrap(WindowTarget.machine(machine, path: "/a.ipynb", isFolder: false)),
+            sidebarRoot: "", file: File(path: "/nb/a.ipynb", bookmark: bookmark))
+        let env = environment(files: ["/nb/sub/a.ipynb"], moved: "/nb/sub/a.ipynb", machines: [machine])
+        guard case .page(let target, _, _) = try XCTUnwrap(only(tab, in: env)) else { return XCTFail("no page tab") }
+        XCTAssertEqual(target, WindowTarget.machine(machine, path: "/sub/a.ipynb", isFolder: false))
+        let outside = environment(files: ["/out/a.ipynb"], moved: "/out/a.ipynb", machines: [machine])
+        XCTAssertEqual(only(tab, in: outside), tab)
+    }
+
+    // MARK: Selection
+
+    func testTheSelectionStaysOnItsTabOrItsNearestNeighbour() {
+        let gone = Tab.editor(request: EditorRequest(path: "/a.py", machine: machine), sidebarRoot: "")
+        let a = saved("/nb/a.ipynb"), b = saved("/nb/b.ipynb")
+        let env = environment(files: ["/nb/a.ipynb", "/nb/b.ipynb"])
+        XCTAssertEqual(restore([gone, a, b], selected: 2, in: env).tabSet?.selectedIndex, 1)
+        XCTAssertEqual(restore([a, gone, b], selected: 1, in: env).tabSet?.selectedIndex, 1, "the one after")
+        XCTAssertEqual(restore([a, b, gone], selected: 2, in: env).tabSet?.selectedIndex, 1)
+        XCTAssertEqual(restore([a, gone, gone, b], selected: 1, in: env).tabSet?.selectedIndex, 0, "the nearer one")
+    }
+
+    // MARK: Saved sets
+
+    /// A literal set in the format of the builds before `file`.
+    func testASetSavedWithoutFilesStillDecodes() throws {
+        let json = #"{"tabs":[{"page":{"target":{"file":{"_0":"file:\/\/\/nb\/a.ipynb"}},"sidebarRoot":"\/nb"}}],"selectedIndex":0}"#
+        let set = try XCTUnwrap(RestorableTabSet(saved: json))
+        XCTAssertEqual(set.tabs.count, 1)
+        guard case .page(let target, let sidebar, let file) = set.tabs[0] else { return XCTFail("no page tab") }
+        XCTAssertEqual(target.url.path, "/nb/a.ipynb")
+        XCTAssertEqual(sidebar, "/nb")
+        XCTAssertNil(file)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(set.encoded().utf8)) as? [String: Any])
+        let page = try XCTUnwrap((object["tabs"] as? [[String: [String: Any]]])?.first?["page"])
+        XCTAssertEqual(Set(page.keys), ["target", "sidebarRoot"], "no key is written without one")
+    }
+
+    func testASavedFileRoundTrips() throws {
+        let set = RestorableTabSet(tabs: [saved("/nb/a.ipynb")], selectedIndex: 0)
+        XCTAssertEqual(RestorableTabSet(saved: set.encoded()), set)
+    }
+
+    // MARK: Bookmarks
+
+    private func temporaryFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("restored-tabs-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("moved"), withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder
+    }
+
+    private func resolved(_ file: File) throws -> String {
+        let data = try XCTUnwrap(file.bookmark)
+        return try XCTUnwrap(RestoredTabs.resolveBookmark(data)).resolvingSymlinksInPath().path
+    }
+
+    private func savedFile(_ url: URL) throws -> File {
+        try XCTUnwrap(File.of(.file(url), pagePlace: WorkspacePagePlace(place: .thisDevice, root: nil)))
+    }
+
+    func testABookmarkFindsAFileMovedToAnotherFolder() throws {
+        let folder = try temporaryFolder()
+        let url = folder.appendingPathComponent("a.ipynb")
+        try Data("one".utf8).write(to: url)
+        let file = try savedFile(url)
+        let moved = folder.appendingPathComponent("moved/b.ipynb")
+        try FileManager.default.moveItem(at: url, to: moved)
+        XCTAssertEqual(try resolved(file), moved.resolvingSymlinksInPath().path)
+    }
+
+    /// A save replaces the file: the bookmark taken again after it follows
+    /// the new one.
+    func testABookmarkTakenAgainAfterAnAtomicReplaceFollowsTheNewFile() throws {
+        let folder = try temporaryFolder()
+        let url = folder.appendingPathComponent("a.ipynb")
+        try Data("one".utf8).write(to: url)
+        _ = try savedFile(url)
+        try Data("two".utf8).write(to: url, options: .atomic)
+        let file = try savedFile(url)
+        let moved = folder.appendingPathComponent("moved/a.ipynb")
+        try FileManager.default.moveItem(at: url, to: moved)
+        XCTAssertEqual(try resolved(file), moved.resolvingSymlinksInPath().path)
+    }
+
+    func testOnlyNotebooksOnThisMacHaveASavedFile() throws {
+        let embedded = WorkspacePagePlace(place: .thisDevice, root: nil)
+        let verified = WorkspacePagePlace(place: .thisMac(mount), root: "/nb")
+        let target = try background("/sub/a.ipynb")
+        XCTAssertEqual(File.of(target, pagePlace: verified)?.path, "/nb/sub/a.ipynb")
+        XCTAssertNil(File.of(target, pagePlace: WorkspacePagePlace(place: .machine(mount), root: nil)))
+        XCTAssertNil(File.of(.folder(URL(fileURLWithPath: "/nb", isDirectory: true)), pagePlace: embedded))
+    }
+
+    // MARK: The window's tabs
+
+    #if os(macOS)
+    /// A tab keeps the file it was restored with, and a file that is missing
+    /// keeps its bookmark, so the next quit saves it again.
+    @MainActor
+    func testRestoredTabsAreSavedWithTheirFiles() {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let set = RestorableTabSet(tabs: [saved("/nb/missing.ipynb")], selectedIndex: 0)
+        controller.restore(
+            from: set, placeResolver: { $0.place }, machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil }, fallbackRoot: root)
+        controller.activePage?.refreshSavedFile()
+        XCTAssertEqual(controller.restorableTabSet, set)
+    }
+
+    /// The page a window loaded for the routed target is kept, though the
+    /// window's own value still names the local file.
+    @MainActor
+    func testTheWindowsPageIsReusedForTheRoutedTarget() throws {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let routed = try background("/a.ipynb")
+        let page = PageTabState(
+            target: fileTarget("/nb/a.ipynb"), loaded: routed, loadedPlace: routed.place,
+            pagePlace: WorkspacePagePlace(place: routed.place, root: nil), sidebarRoot: root)
+        let controller = WorkspaceTabController(initialPage: page)
+        controller.restore(
+            from: RestorableTabSet(tabs: [.page(target: routed, sidebarRoot: "")], selectedIndex: 0),
+            placeResolver: { $0.place }, machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil }, fallbackRoot: root)
+        XCTAssertTrue(controller.activePage === page)
+        XCTAssertEqual(page.target, routed)
+    }
+    #endif
+}

@@ -54,9 +54,27 @@ links, the command line tool and the background server.
   Closing that window leaves the app with no window; click its Dock icon or
   choose File > New Tab for one. Ganymede uses its in-window tabs whatever
   System Settings > Desktop & Dock > "Prefer tabs when opening documents"
-  says, and restores each window's ordered tabs, active tab and per-tab
-  sidebar folders across relaunch (reopening terminal tabs as fresh shells on
-  their saved target).
+  says.
+- Ganymede reopens what was open when you quit: each window, its tabs in
+  order, the selected tab and each tab's sidebar folder. Terminal tabs start
+  fresh shells.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release. There, tabs come back after Quit only when "Close
+  > windows when quitting an application" is off in System Settings.
+  - This happens whatever the System Settings choice. To turn it off, clear
+    Settings > General > "Reopen notebooks when Ganymede starts".
+  - A notebook you moved or renamed on the same volume opens from its new
+    place. One in the Trash, or deleted, keeps its tab, which says it
+    couldn't be opened.
+  - A notebook or folder tab on a machine that doesn't answer yet says so, keeps trying, and
+    opens its notebook once the machine answers.
+  - A tab of a machine you removed from Settings isn't reopened.
+  - A tab on this Mac uses the background server when it is on and verified,
+    else the app's own server. A folder or text editor tab that was on the
+    background server isn't reopened while that server is off.
+
 - File > New Notebook (⌘N) makes a notebook in the window's folder — reusing
   an empty start-screen tab or opening a new tab when the current tab already
   shows a notebook, data file, console, editor or terminal (and opening a new

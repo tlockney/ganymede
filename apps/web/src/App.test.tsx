@@ -8169,3 +8169,145 @@ describe('a backend that arrives while the first one still serves the page (#122
     });
   });
 });
+
+describe('a machine that doesn’t answer yet (#1224)', () => {
+  const url = '/?machine=mini-1&machine_name=m4mini&open=work%2FIo.ipynb';
+  let actual: typeof import('./lib/backends');
+
+  /**
+   * Each try takes the next answer: a status or an error goes through the
+   * real `connect` against a stubbed `fetch`, which says what counts as not
+   * answering; with none left it connects.
+   */
+  function answers(...list: (number | Error)[]) {
+    mocks.connect.mockReset().mockImplementation(async c => {
+      const next = list.shift();
+      if (next === undefined) return fakeBackend(fakeServices({ '': [] }).services, c);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          if (next instanceof Error) throw next;
+          return new Response('', { status: next });
+        }),
+      );
+      return actual.connect(c);
+    });
+  }
+
+  async function open(search = url) {
+    history.replaceState(null, '', search);
+    const view = render(<App />);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    return view;
+  }
+
+  const wait = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+  beforeEach(async () => {
+    actual = await vi.importActual('./lib/backends');
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['a 502', 502],
+    ['a 404', 404],
+    ['a 504', 504],
+    ['a network error', new TypeError('Failed to fetch')],
+  ])('opens the notebook with no click after %s', async (_, first) => {
+    answers(first);
+    await open();
+    const status = screen.getByRole('status', { name: '' });
+    expect(status).toHaveTextContent('Couldn’t reach m4mini.');
+    expect(status).toHaveTextContent('Io.ipynb opens when it answers.');
+    expect(screen.queryByText('Where should kernels run?')).toBeNull();
+    expect(new URLSearchParams(window.location.search).get('open')).toBe('work/Io.ipynb');
+    await wait(1_000);
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+    expect(screen.queryByText('Couldn’t reach m4mini.')).toBeNull();
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('backs off between tries, without the connecting screen', async () => {
+    answers(502, 502, 502);
+    await open();
+    await wait(1_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Connecting…')).toBeNull();
+    await wait(1_999);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    await wait(1);
+    expect(mocks.connect).toHaveBeenCalledTimes(3);
+    await wait(4_000);
+    expect(screen.getByTestId('pane')).toBeInTheDocument();
+  });
+
+  it('says it is reconnecting when no notebook waits', async () => {
+    answers(502);
+    await open('/?machine=mini-1&machine_name=m4mini');
+    expect(screen.getByText('Reconnecting when it answers.')).toBeInTheDocument();
+  });
+
+  it('tries at once on Retry, and leaves one timer', async () => {
+    answers(502, 502, 502, 502);
+    await open();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // Two failures: the next try is 2 s on. The first wait's timer is gone.
+    await wait(1_999);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    await wait(1);
+    expect(mocks.connect).toHaveBeenCalledTimes(3);
+  });
+
+  it('takes no command to open something while it waits', async () => {
+    answers(502);
+    await open();
+    await act(async () => {
+      expect(await window.ganymede!.command('open', 'other.ipynb')).toBe(false);
+    });
+    await wait(1_000);
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+  });
+
+  it('opens a waiting console once the machine answers', async () => {
+    answers(502);
+    await open('/?machine=mini-1&machine_name=m4mini&console=duckdb&dir=work');
+    expect(screen.getByText('Reconnecting when it answers.')).toBeInTheDocument();
+    await wait(1_000);
+    expect(screen.getByTestId('duck-console')).toHaveAttribute('data-folder', 'work');
+  });
+
+  it('opens the sheet for a refusal, and doesn’t try again', async () => {
+    answers(403);
+    await open();
+    expect(screen.getByText('Where should kernels run?')).toBeInTheDocument();
+    expect(screen.queryByText('Couldn’t reach m4mini.')).toBeNull();
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops trying once the page is gone', async () => {
+    answers(502, 502);
+    const view = await open();
+    view.unmount();
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a server that isn’t a machine as before', async () => {
+    mocks.signedInHere.mockResolvedValue(true);
+    answers(502);
+    await open('/?open=work%2FIo.ipynb');
+    expect(screen.getByText('The server answered 502.')).toBeInTheDocument();
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+  });
+});

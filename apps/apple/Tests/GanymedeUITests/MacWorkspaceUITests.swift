@@ -181,6 +181,42 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
                 ).firstMatch.exists
         }
     }
+    // MARK: - Reopen at launch (#1224)
+
+    /// Two notebook tabs, ⌘Q, a relaunch: both tabs are back and the same one
+    /// is selected. Only on CI: the saved window state is shared with an
+    /// installed app on a developer's Mac.
+    func testQuitAndRelaunchReopensTheTabs() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["CI"]?.isEmpty == false,
+            "writes the app's saved window state, which an installed app shares")
+        try writeNotebook(relativePath: "alpha.ipynb", cells: [codeCell("console.log('alpha-ready');")])
+        try writeNotebook(relativePath: "beta.ipynb", cells: [codeCell("console.log('beta-ready');")])
+
+        launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
+        waitForNotebookOpen(timeout: 30)
+        app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
+        XCTAssertTrue(waitUntil(timeout: 10) { elements("workspace-tab").count == 2 })
+        let sidebar = waitFor(element("folder-sidebar"), timeout: 10)
+        waitFor(sidebarRow("beta.ipynb", in: sidebar), timeout: 10).click()
+        waitForTextInWebView("beta-ready", timeout: 25)
+        // Back to the first, so the selected tab isn't the last one.
+        app.typeKey("1", modifierFlags: .command)
+        waitForTextInWebView("alpha-ready", timeout: 20)
+
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
+
+        launchApp(windowSize: "1000x700", keepState: true, restoresWindows: true)
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { elements("workspace-tab").count == 2 },
+            "both tabs are back, not \(elements("workspace-tab").count)")
+        // Only the selected tab's page is in the accessibility tree.
+        waitForTextInWebView("alpha-ready", timeout: 30)
+        app.typeKey("2", modifierFlags: .command)
+        waitForTextInWebView("beta-ready", timeout: 30)
+    }
+
     // MARK: - Reference window Insert (#1211)
 
     /// Help › API Reference with no notebook window open has its own window,

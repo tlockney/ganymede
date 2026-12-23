@@ -462,19 +462,12 @@ struct ContentView: View {
                 if target == nil, let activeTarget = activePage?.target {
                     target = activeTarget
                 }
-            } else if let restored = RestorableTabSet.resolve(
+            } else if let saved = RestorableTabSet.resolve(
                 savedTabs: savedTabs,
                 legacyTarget: savedTarget,
                 legacySidebar: savedSidebar
             ), (!savedTabs.isEmpty || target == nil) {
-                tabController.restore(
-                    from: restored,
-                    placeResolver: { model.place(for: $0) },
-                    machineNameResolver: { $0.machineID.flatMap(model.machineName(_:)) },
-                    thisMacRootResolver: { model.thisMacRoot(for: $0) },
-                    fallbackRoot: model.root
-                )
-                target = activePage?.target
+                restoreTabs(saved)
             } else if let initialTab = tabController.sessions.first?.pageTab,
                       WindowTarget(saved: savedTarget) == target {
                 // Legacy restored window whose value already matched savedTarget.
@@ -487,6 +480,34 @@ struct ContentView: View {
         noteOpenRequests()
         model.openRequests.openWindow = { [openWindow] nextTarget in
             WorkspaceTabs.openTarget(nextTarget) { openWindow(value: $0) }
+        }
+    }
+
+    /// Restores the window's tabs as they can be shown now (#1224).
+    private func restoreTabs(_ saved: RestorableTabSet) {
+        let restored = RestoredTabs.restore(saved, in: RestoredTabs.Environment(
+            fileExists: { FileManager.default.fileExists(atPath: $0) },
+            resolveBookmark: { RestoredTabs.resolveBookmark($0) },
+            isKnownMachine: { id in
+                if id == ThisMacServers.backgroundMountID { return model.verifiedBackgroundServer != nil }
+                return model.remotes.contains {
+                    $0.hasMachine && $0.id.uuidString.caseInsensitiveCompare(id) == .orderedSame
+                }
+            },
+            routeLocal: { model.routeLocalTarget($0) }
+        ))
+        if let tabSet = restored.tabSet {
+            tabController.restore(
+                from: tabSet,
+                placeResolver: { model.place(for: $0) },
+                machineNameResolver: { $0.machineID.flatMap(model.machineName(_:)) },
+                thisMacRootResolver: { model.thisMacRoot(for: $0) },
+                fallbackRoot: model.root
+            )
+            target = activePage?.target
+        } else if let target, restored.droppedTargets.contains(target), let page = activePage {
+            // Nothing is left, and the window's own page is one left out.
+            show(.folder(model.root), in: page)
         }
     }
 
