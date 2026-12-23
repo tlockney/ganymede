@@ -47,17 +47,37 @@ final class KernelMenuLabelsTests: XCTestCase {
         XCTAssertNotEqual(plain.accessibilityLabel(), "Python 3, offers the device API")
     }
 
-    /// SwiftUI may reuse an item for another kernel by changing its title.
-    func testAReusedItemsLabelFollowsItsTitleWhenTheMenuOpens() {
+    /// SwiftUI may reuse an item for another kernel by changing its title,
+    /// with the menu already open.
+    func testAReusedItemsLabelFollowsItsTitle() {
         let first = item("TypeScript ◆")
         let second = item("Python 3")
         kernels.addItem(first)
         kernels.addItem(second)
         first.title = "JavaScript"
         second.title = "TypeScript · workmbp ◆"
-        openMenuBar()
         XCTAssertFalse(first.accessibilityLabel()?.contains("device API") ?? false, "The old label is gone")
         XCTAssertEqual(second.accessibilityLabel(), "TypeScript · workmbp, offers the device API")
+    }
+
+    func testLabelsASubmenuFilledBeforeItIsAttached() {
+        let kernel = NSMenu(title: "Kernel")
+        let filled = NSMenu(title: "Change Kernel")
+        let marked = item("TypeScript ◆")
+        filled.addItem(marked)
+        bar.items.first { $0.title == "Kernel" }?.submenu = kernel
+        add(filled, to: kernel)
+        XCTAssertEqual(marked.accessibilityLabel(), "TypeScript, offers the device API")
+    }
+
+    func testLabelsItemsThatWereThereBeforeItWhenAMenuOpens() {
+        labels = nil
+        let marked = item("TypeScript ◆")
+        kernels.addItem(marked)
+        XCTAssertNotEqual(marked.accessibilityLabel(), "TypeScript, offers the device API")
+        labels = KernelMenuLabels(menuBar: { [bar] in bar })
+        openMenuBar()
+        XCTAssertEqual(marked.accessibilityLabel(), "TypeScript, offers the device API")
     }
 
     func testLeavesOtherMenusAlone() {
