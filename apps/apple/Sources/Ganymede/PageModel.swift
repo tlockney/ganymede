@@ -274,9 +274,20 @@ final class PageModel {
         if let arg = memoryWatch.change(watching: watching) { run("watch-memory", arg: arg) }
     }
 
+    /// Whether the person has had a command queued or run on the page
+    /// (#1224): a window that restores its tabs late then keeps this page.
+    @ObservationIgnored private(set) var usedByPerson = false
+    /// The commands the app sends on its own, or to keep the page in step
+    /// with its chrome. Every other command counts as the person's.
+    private static let appCommands: Set<String> = [
+        "window-active", "watch-memory", "refresh-kernels", "inspect-variables",
+        "agent-open", "app-commands", "set-dir", "find-in-notebook", "file-moved",
+    ]
+
     /// Runs one of the page's commands (`PageCommand`), once the page is
     /// ready for them.
     func run(_ id: String, arg: String? = nil) {
+        if !Self.appCommands.contains(id) { usedByPerson = true }
         pending.append(PageCommand.script(id, arg: arg))
         flush()
     }
@@ -295,6 +306,7 @@ final class PageModel {
         arg: String? = nil,
         timeout: Duration = .seconds(30)
     ) async -> Bool {
+        usedByPerson = true
         if ready, state.notebookHasOpened { return await command(id, arg: arg) }
         return await withCheckedContinuation { done in
             let once = AnswerOnce(done)

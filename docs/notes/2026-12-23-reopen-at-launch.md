@@ -89,3 +89,15 @@ never came back.
   it leaves empty only one stays. Closing the windows at Quit instead didn't
   work on a Mac: macOS still had them saved, so each came back empty, and a
   crash soon after turning the setting on brought back the old tabs.
+- A command the person queued or ran on a window's first page (New Notebook
+  during the wait) keeps that page as a tab. Commands the app sends on its
+  own don't (`PageModel.appCommands`).
+- A 404 for `api/kernelspecs` waits only when `api/status` answers 404 too,
+  so a server without kernel specs still connects.
+- macOS no longer brings back the API Reference, Terminal and Editor scenes'
+  windows (`restorationBehavior(.disabled)`): they don't check the setting.
+- Saved values that arrive after `init` verify this Mac's servers before
+  places are read, as `init` does.
+- A remote keeps its id when its address is edited, so its tab follows a
+  moved file only while its server is verified as this Mac's own. Unverified,
+  the tab keeps its path, and the saved file is dropped once the page saves.

@@ -66,6 +66,21 @@ struct RestorableTabSet: Codable, Equatable {
         self.selectedIndex = selectedIndex
     }
 
+    /// Whether any tab is a machine's, so restoring it asks whether that
+    /// machine is this Mac's own.
+    var hasMachineTab: Bool {
+        tabs.contains { tab in
+            switch tab {
+            case .page(let target, _, _): target.place.isMachine
+            case .editor(let request, _): request.machine != nil
+            case .terminal(.server, _): true
+            case .terminal: false
+            case .reference(_, _, let sidebarRoot):
+                FolderEntry.location(storageKey: sidebarRoot).flatMap(FolderEntry.machineLocation) != nil
+            }
+        }
+    }
+
     /// Safe active index clamped to `0..<tabs.count`, or `0` when empty.
     var clampedSelectedIndex: Int {
         guard !tabs.isEmpty else { return 0 }

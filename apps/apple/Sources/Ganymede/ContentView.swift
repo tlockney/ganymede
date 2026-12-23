@@ -653,6 +653,8 @@ struct ContentView: View {
               newTarget != onlyPage.loaded,
               newTarget != onlyPage.target
         else { return }
+        // As `init` does for a value it has: before the place is read.
+        if newTarget.place.isMachine { model.verifyThisMacNow() }
         let restored = WindowTarget(saved: savedTarget) == newTarget
         show(newTarget, in: onlyPage)
         if restored { restoreSidebar(in: onlyPage) }
@@ -661,6 +663,9 @@ struct ContentView: View {
     /// Restores the window's tabs as they can be shown now (#1224). Returns
     /// false when none of them can.
     private func restoreTabs(_ saved: RestorableTabSet) -> Bool {
+        // As `init` does for a machine's window (#883): these values may
+        // arrive after it, and each tab's place and file depend on the check.
+        if saved.hasMachineTab { model.verifyThisMacNow() }
         let restored = RestoredTabs.restore(saved, in: RestoredTabs.Environment(
             fileExists: { FileManager.default.fileExists(atPath: $0) },
             resolveBookmark: { RestoredTabs.resolveBookmark($0) },
@@ -673,6 +678,10 @@ struct ContentView: View {
                 }
             },
             isSSHHost: { id in model.remotes.contains { $0.id == id && $0.ssh != nil } },
+            isVerifiedThisMac: { id in
+                WindowTarget.machine(id, path: "/", isFolder: true)
+                    .map { model.place(for: $0).isThisMac } ?? false
+            },
             routeLocal: { model.routeLocalTarget($0) }
         ))
         if let tabSet = restored.tabSet {

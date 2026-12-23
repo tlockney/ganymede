@@ -685,6 +685,34 @@ describe('a machine that isn’t answering (#1224)', () => {
     expect(await startup(502, 'both')).toBeInstanceOf(NotAnswering);
   });
 
+  /** `api/kernelspecs` answers 404, and `api/status` `statuses` in turn. */
+  const withoutSpecs = async (...statuses: number[]) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const status = url.includes('api/status') ? (statuses.shift() ?? 404) : 404;
+        return new Response('{}', { status });
+      }),
+    );
+    return connect(machine).then(
+      b => b,
+      (e: unknown) => e,
+    );
+  };
+
+  it('is a mount that goes while the services start (404)', async () => {
+    const e = await withoutSpecs(200);
+    expect(e).toBeInstanceOf(NotAnswering);
+    expect((e as NotAnswering).status).toBe(404);
+  });
+
+  it('is not a server without kernel specs', async () => {
+    const backend = (await withoutSpecs(200, 200)) as Backend;
+    expect(backend).not.toBeInstanceOf(Error);
+    backend.services.dispose();
+  });
+
   it('asks a machine that answers for its kernel specs once', async () => {
     const { seen } = fakeServer();
     const backend = keep(await connect(machine));

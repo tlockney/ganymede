@@ -97,10 +97,14 @@ final class PageTabState: Identifiable {
     /// Reads `savedFile` again: after the tab shows something else, and
     /// after a save, which replaces the file, so a bookmark to the old one
     /// stops following it. A file that can't be read now keeps the bookmark
-    /// it had, as does a restored one whose server isn't verified yet.
-    func refreshSavedFile() {
+    /// it had, as does a restored one whose server isn't verified yet. A
+    /// remote's unverified file is dropped once the page saves (`saved`):
+    /// its address may name another server now.
+    func refreshSavedFile(saved: Bool = false) {
         let next = RestorableTabSet.SavedFile.of(effectiveTarget, pagePlace: pagePlace)
-        if next == nil, savedFile?.names(effectiveTarget) == true { return }
+        var remote = false
+        if case .machineFile(let id, _) = effectiveTarget { remote = id != ThisMacServer.backgroundMountID }
+        if next == nil, !(saved && remote), savedFile?.names(effectiveTarget) == true { return }
         if let next, next.bookmark == nil, next.path == savedFile?.path { return }
         if next != savedFile { savedFile = next }
     }
@@ -1014,14 +1018,16 @@ final class WorkspaceTabController {
     /// Whether the window has only its first page, as it was made.
     var isUntouched: Bool { sessions.count == 1 && untouchedInitialPage != nil }
 
-    /// The first page, while it still shows what it was made with and has
-    /// nothing unsaved. Its first report may name the target it was routed to.
+    /// The first page, while it still shows what it was made with, has
+    /// nothing unsaved and no command of the person's. Its first report may
+    /// name the target it was routed to.
     private var untouchedInitialPage: PageTabState? {
         guard let made = initialPage,
               let page = sessions.first(where: { $0.id == made.id })?.pageTab,
               page.loaded == made.loaded,
               page.target == made.target || page.target == made.loaded,
-              !page.document.dirty
+              !page.document.dirty,
+              !page.page.usedByPerson
         else { return nil }
         return page
     }

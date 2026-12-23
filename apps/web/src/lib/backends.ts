@@ -262,15 +262,16 @@ async function connectTo(config: BackendConfig): Promise<Backend> {
     // again for why. Kernels in the page only start without the server.
     const stillAnswering = async (services: ServiceManager.IManager) => {
       if (!config.machine || services.kernelspecs.specs) return services;
-      const again = await ServerConnection.makeRequest(
-        base + 'api/kernelspecs',
-        {},
-        serverSettings,
-      ).then(
-        r => r.status,
-        e => (isUnreachable(e) ? 0 : undefined),
-      );
-      if (again !== 0 && again !== 502 && again !== 504) return services;
+      const statusOf = (path: string) =>
+        ServerConnection.makeRequest(base + path, {}, serverSettings).then(
+          r => r.status,
+          e => (isUnreachable(e) ? 0 : undefined),
+        );
+      const again = await statusOf('api/kernelspecs');
+      // A 404 is a mount that went, or a server without kernel specs: only
+      // the first answers `api/status` with it too.
+      const gone = again === 404 && (await statusOf('api/status')) === 404;
+      if (!gone && again !== 0 && again !== 502 && again !== 504) return services;
       services.dispose();
       throw new NotAnswering(
         `${config.machineName ?? 'The machine'} didn’t answer.`,

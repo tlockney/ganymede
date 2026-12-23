@@ -109,6 +109,10 @@ struct GanymedeApp: App {
         }
         .defaultSize(width: 960, height: 720)
         .handlesExternalEvents(matching: [])
+        // Never brought back by macOS (#1224): only a notebook window checks
+        // "Reopen notebooks when Ganymede starts". The same for the Terminal
+        // and Editor scenes below.
+        .restorationBehavior(.disabled)
         // Terminals and text files open as tabs of the front window (#247).
         WindowGroup("Terminal", for: TerminalRequest.self) { $request in
             TerminalWindow(target: request?.target ?? .local(folder: nil), handoff: request?.id)
@@ -119,6 +123,7 @@ struct GanymedeApp: App {
                 .uitestEnvironment()
         }
         .handlesExternalEvents(matching: [])
+        .restorationBehavior(.disabled)
         // Text files opened from a notebook window's sidebar (#122).
         WindowGroup("Editor", for: EditorRequest.self) { $request in
             if let request {
@@ -130,6 +135,7 @@ struct GanymedeApp: App {
             }
         }
         .handlesExternalEvents(matching: [])
+        .restorationBehavior(.disabled)
         // File > Close, Save, Rename, Download, Export As and Publish
         // (#622). With more than one WindowGroup, SwiftUI on macOS takes the
         // `.saveItem` group from the last one: on the first it is dropped

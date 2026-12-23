@@ -57,7 +57,7 @@ links, the command line tool and the background server.
   says.
 - Ganymede reopens what was open when you quit: each window, its tabs in
   order, the selected tab and each tab's sidebar folder. Terminal tabs start
-  fresh shells.
+  fresh shells. The API Reference's own window isn't reopened.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in

@@ -416,7 +416,7 @@ private struct PageTabContentView: View {
             tab.refreshSavedFile()
         }
         .onChange(of: tab.document.dirty) { _, dirty in
-            if !dirty { tab.refreshSavedFile() }
+            if !dirty { tab.refreshSavedFile(saved: true) }
         }
         .onChange(of: place) { _, _ in
             onSyncDescriptor(place, machineName)

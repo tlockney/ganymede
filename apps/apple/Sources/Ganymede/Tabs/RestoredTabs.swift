@@ -15,6 +15,8 @@ enum RestoredTabs {
         /// Whether a remote in Settings has SSH, which a remote without a
         /// server has alone.
         var isSSHHost: (UUID) -> Bool
+        /// Whether a remote is verified as this Mac's own server now.
+        var isVerifiedThisMac: (String) -> Bool
         /// `AppModel.routeLocalTarget`.
         var routeLocal: (WindowTarget) -> WindowTarget
     }
@@ -147,8 +149,12 @@ enum RestoredTabs {
                     env.routeLocal(.file(url)), was: target, sidebarRoot: sidebarRoot, file: file)
             }
             guard env.isKnownMachine(id) else { return nil }
-            // A machine in Settings that is this Mac's own server: a file
-            // moved within its root is followed there.
+            // A remote keeps its id when its address is edited, so its file
+            // is used only while its server is this Mac's own.
+            guard env.isVerifiedThisMac(id) else {
+                return same(.page(target: target, sidebarRoot: sidebarRoot, file: file))
+            }
+            // A file moved within that server's root is followed there.
             if let file, file.path.hasSuffix(machinePath), let moved = movedPath(of: file, in: env) {
                 let root = String(file.path.dropLast(machinePath.count))
                 if moved.hasPrefix(root + "/"),
