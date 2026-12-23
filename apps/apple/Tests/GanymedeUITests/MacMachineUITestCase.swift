@@ -131,11 +131,9 @@ class MacMachineUITestCase: GanymedeUITestCase {
     /// Writes a notebook for the in-app TypeScript kernel, which has
     /// `device`, in this test's folder, with `metadata` merged into its own.
     func putInApp(_ path: String, cells: [[String: Any]], metadata: [String: Any] = [:]) throws {
-        var notebook = notebookJSON(
-            cells: cells, kernelName: "cdp-browser", kernelDisplayName: "TypeScript (cdp-kernel)")
-        var meta = notebook["metadata"] as? [String: Any] ?? [:]
-        meta.merge(metadata) { $1 }
-        notebook["metadata"] = meta
+        let notebook = notebookJSON(
+            cells: cells, kernelName: "cdp-browser", kernelDisplayName: "TypeScript (cdp-kernel)",
+            metadataExtra: metadata)
         try put(inFolder(path), ["type": "notebook", "format": "json", "content": notebook])
     }
 

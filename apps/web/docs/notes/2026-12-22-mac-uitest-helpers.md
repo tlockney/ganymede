@@ -1,4 +1,4 @@
-## 2026-12-22, Mac UI tests share their helpers and restore the pasteboard (ganymede-ui#1484, ganymede-ui#1486)
+## 2026-12-22, Mac UI tests share their helpers and restore the pasteboard (ganymede-ui#1484) (ganymede-ui#1486)
 
 `MacMachineUITestCase` has `folderOnThisMac`, `putInApp` and `openOnThisMac`
 for the classes that run notebooks on This Mac. It also has `savePasteboard`
