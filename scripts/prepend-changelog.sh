@@ -34,8 +34,11 @@ previous=
 if [[ -n "$previous" ]] && grep -qF "## [${last#v}]" "$file"; then
   tagged=$(git cliff "$@" --tag "$last" --strip header "$previous..$last")
   while IFS= read -r line; do
-    link=$(grep -o '/pull/[0-9]*)' <<< "$line" | tail -n 1 || true)
-    if [[ "$line" == "- "* && -n "$link" ]] && ! grep -qF "$link" "$file"; then
+    # With the repository: apps/web/CHANGELOG.md also links ganymede-ui's
+    # pull requests, whose numbers overlap. The last link, since a title
+    # can hold one too.
+    link=$(grep -o '/ganymede/pull/[0-9]*)' <<< "$line" | tail -n 1 || true)
+    if [[ -n "$link" ]] && ! grep -qF "$link" "$file"; then
       missing+="$line"$'\n'
     fi
   done <<< "$tagged"

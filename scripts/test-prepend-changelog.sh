@@ -33,7 +33,7 @@ if [[ -n "$range" ]]; then
   # The last release's pull requests, #3 merged after its branch was cut.
   [[ "$range $tag" == 'v0.1.0..v0.2.0 v0.2.0' ]] || exit 1
   link=https://github.com/tlockney/ganymede/pull
-  printf '\n\n## [0.2.0] - 2025-02-01\n\n- Late \\n fix (#9) ([#3](%s/3))\n- Second change ([#22](%s/22))\n\n' "$link" "$link"
+  printf '\n\n## [0.2.0] - 2025-02-01\n\n- Late \\n fix (#9) ([#3](%s/3))\n- Second change ([#31](%s/31))\n- Undo [#31](%s/31) ([#4](%s/4))\n\n' "$link" "$link" "$link" "$link"
   exit 0
 fi
 header=$'# Changelog\n\nGenerated.'
@@ -67,8 +67,9 @@ link=https://github.com/tlockney/ganymede/pull
 printf '%s\n' '# Changelog' '' 'Generated.' '' \
   '## [0.3.0-rc.1] - 2025-03-01' '' '- Trial' '' \
   '## [0.2.0] - 2025-02-01' '' '- Pick up cdp-kernel 0.2.0' \
-  "- Late fix, reworded by hand ([#3]($link/3))" "- Second change ([#22]($link/22))" '' \
-  '## [0.1.0] - 2025-01-01' '' '- Pick up cdp-kernel 0.1.0' '- First change' '' > original.md
+  "- Late fix, reworded by hand ([#3]($link/3))" "- Second change ([#31]($link/31))" "- Undo [#31]($link/31) ([#4]($link/4))" '' \
+  '## [0.1.0] - 2025-01-01' '' '- Pick up cdp-kernel 0.1.0' \
+  '- First change ([#3](https://github.com/tlockney/ganymede-ui/pull/3))' '' > original.md
 printf '%s\n' '# Changelog' '' 'Generated.' '' \
   '## [0.3.0] - 2026-01-01' '' '- New change' '' > expected.md
 sed -n '/^## /,$p' original.md >> expected.md
@@ -107,6 +108,20 @@ grep -v 'Late fix' expected.md | diff - rest.md || fail "adding it changed somet
 cp CHANGELOG.md once.md
 "$here/prepend-changelog.sh" CHANGELOG.md 0.3.0 2> /dev/null
 diff once.md CHANGELOG.md || fail "a rerun after adding it changed the file"
+
+# So is one whose title links a pull request the changelog has.
+grep -v 'Undo' original.md > late.md
+cp late.md CHANGELOG.md
+"$here/prepend-changelog.sh" CHANGELOG.md 0.3.0 -c other.toml 2> /dev/null
+grep -qF "([#4]($link/4))" CHANGELOG.md || fail "a title with a link hides a late pull request"
+grep -qx 'cliff -c other.toml --tag v0.2.0 --strip header v0.1.0..v0.2.0\|-c other.toml --tag v0.2.0 --strip header v0.1.0..v0.2.0' "$CALLS" ||
+  fail "arguments not passed on when looking for late pull requests"
+
+# A changelog without the last release's section gets only the new one.
+sed '/^## \[0.2.0\]/,/^$/d; /^- /d' original.md > late.md
+cp late.md CHANGELOG.md
+"$here/prepend-changelog.sh" CHANGELOG.md 0.3.0 2> err
+[[ ! -s err ]] || fail "names late pull requests with no section to add them to"
 cp expected.md CHANGELOG.md
 
 # Missing arguments fail, and change nothing.
