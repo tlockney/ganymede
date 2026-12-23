@@ -23,6 +23,120 @@ final class PageModelTests: XCTestCase {
         XCTAssertTrue(page.ready)
     }
 
+    // MARK: A notebook held until shown (#1225)
+
+    private var openScript: String { PageCommand.script("open", arg: "a.ipynb") }
+
+    private var showingNotebook: PageState {
+        var state = connected
+        state.path = "a.ipynb"
+        state.notebookOpen = true
+        return state
+    }
+
+    /// A page that records what it is sent.
+    private func recordingPage() -> (PageModel, () -> [String]) {
+        final class Sent { var scripts: [String] = [] }
+        let sent = Sent()
+        let page = PageModel()
+        page.scriptRunner = { sent.scripts.append($0) }
+        return (page, { sent.scripts.filter { $0 == PageCommand.script("open", arg: "a.ipynb") } })
+    }
+
+    func testAHeldNotebookIsOpenedOnceWhenThePageConnects() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        XCTAssertEqual(page.askedOpen, "a.ipynb")
+        // A first start that failed: the next one's page takes it.
+        page.reset(forStart: 0)
+        XCTAssertEqual(opens(), [])
+        page.update(connected)
+        XCTAssertEqual(opens(), [openScript])
+    }
+
+    func testAHeldNotebookIsAskedForAgainUntilItShows() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        page.update(connected)
+        page.webContentProcessDidTerminate()
+        page.update(connected)
+        XCTAssertEqual(opens(), [openScript, openScript])
+        page.update(showingNotebook)
+        XCTAssertNil(page.heldOpen)
+        page.webContentProcessDidTerminate()
+        page.update(connected)
+        XCTAssertEqual(opens(), [openScript, openScript])
+    }
+
+    func testAnotherOpenTakesAHeldNotebooksPlace() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        page.run("open", arg: "b.ipynb")
+        XCTAssertNil(page.heldOpen)
+        XCTAssertEqual(page.askedOpen, "b.ipynb")
+        page.update(connected)
+        page.webContentProcessDidTerminate()
+        page.update(connected)
+        XCTAssertEqual(opens().count, 1)
+    }
+
+    func testANewNotebookOrConsoleTakesAHeldNotebooksPlace() {
+        for command in ["new-notebook", "open-console", "new-duckdb-console"] {
+            let (page, opens) = recordingPage()
+            page.openUntilShown("a.ipynb")
+            page.run(command, arg: "Ganymede")
+            XCTAssertNil(page.heldOpen, command)
+            XCTAssertNil(page.askedOpen, command)
+            page.update(connected)
+            page.webContentProcessDidTerminate()
+            page.update(connected)
+            XCTAssertEqual(opens().count, 1, command)
+        }
+    }
+
+    func testAHeldNotebookIsNotThePersonsCommand() {
+        let page = PageModel()
+        page.openUntilShown("a.ipynb")
+        XCTAssertFalse(page.usedByPerson)
+        page.run("open", arg: "b.ipynb")
+        XCTAssertTrue(page.usedByPerson)
+    }
+
+    func testAnOldServersPageDoesNotEndTheHold() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        page.reset(forStart: 1)
+        page.update(showingNotebook)
+        XCTAssertEqual(page.heldOpen, "a.ipynb")
+        XCTAssertEqual(opens(), [])
+    }
+
+    func testAShownDataFileEndsTheHold() {
+        let page = PageModel()
+        page.openUntilShown("t.csv")
+        var state = connected
+        state.path = "t.csv"
+        page.update(state)
+        XCTAssertNil(page.heldOpen)
+    }
+
+    func testACancelledHeldNotebookIsNotSent() {
+        let (page, opens) = recordingPage()
+        page.openUntilShown("a.ipynb")
+        page.cancelHeldOpen()
+        page.update(connected)
+        XCTAssertEqual(opens(), [])
+    }
+
+    func testAForgottenPageHasNothingAsked() {
+        let page = PageModel()
+        page.openUntilShown("a.ipynb")
+        page.forgetPage()
+        XCTAssertNil(page.askedOpen)
+        XCTAssertNil(page.heldOpen)
+        XCTAssertEqual(page.pendingCount, 0)
+    }
+
     // MARK: Server stopped (#1464)
 
     private func stoppedState(_ stopped: Bool?) -> PageState {

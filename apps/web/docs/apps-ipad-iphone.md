@@ -98,6 +98,16 @@ share (Settings, Shortcuts, links, files), and Tailscale SSH.
   points wide in Split View, extra tabs fold into a **+N tabs ⌄** menu right
   beside the active tab.
 
+- The app keeps one window's tabs, and its selected tab: those of the
+  window that last changed or came to the front. After you swipe the app
+  away, or iPadOS ends it, a window opens with them. A second window
+  doesn't repeat them. Tabs of a removed folder or machine are left out.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release. There, iPadOS drops the tabs when you swipe the
+  > app away.
+
 - The navigation bar matches the page surface and shows the notebook's
   display title (`metadata.title`, first level-1 heading, or file name
   without its date) beside a **kernel chip** (`dot · language · runs on`,
@@ -212,6 +222,16 @@ section, with the same long-press actions, **Add Folder…**, per-folder
 terminal, Settings and folder buttons. Tapping a notebook opens it, and
 tapping a folder expands or collapses it; swipe from the left edge or tap Back
 to return to the list.
+
+The app opens on the notebook that was open when you left it, or on the
+list if the list was showing. It shows the list if the notebook's file,
+folder or machine is gone. A machine that doesn't answer is waited for. A
+link, Shortcut, widget or notification that opens something comes
+first.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. There, the app always opens on the list.
 
 - **Header:** The navigation bar shows the notebook's display title
   (`metadata.title`, else the first level-1 heading, else the file name

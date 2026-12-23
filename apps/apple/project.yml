@@ -817,6 +817,8 @@ targets:
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
       - path: Sources/Ganymede/Touch/IPadTabStore.swift
+      # What was open, for the iPad and iPhone to reopen (#1225).
+      - path: Sources/Ganymede/Touch/LastOpen.swift
       # Which notebook-only toolbar items show on the iPad (#1337).
       - path: Sources/Ganymede/Touch/IPadToolbarItems.swift
       - path: Sources/Ganymede/FileSearch.swift
@@ -1005,6 +1007,8 @@ targets:
       # iPad Split View, toolbar, and touch tab strip rules (#914).
       - path: Sources/Ganymede/Touch/IPadLayout.swift
       - path: Sources/Ganymede/Touch/IPadTabStore.swift
+      # What was open, for the iPad and iPhone to reopen (#1225).
+      - path: Sources/Ganymede/Touch/LastOpen.swift
       # Which notebook-only toolbar items show on the iPad (#1337).
       - path: Sources/Ganymede/Touch/IPadToolbarItems.swift
       - path: Sources/Ganymede/FileSearch.swift

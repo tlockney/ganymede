@@ -260,6 +260,12 @@ final class PageModel {
     /// Commands run before then: the iPhone's list can be tapped while the
     /// page is still loading (#209).
     @ObservationIgnored private var pending: [String] = []
+    /// The notebook the page was last asked to open (`open`), which the
+    /// iPhone records before the page reports it (#1225).
+    private(set) var askedOpen: String?
+    /// A notebook asked for again each time the page connects, until it
+    /// shows one (`openUntilShown`).
+    @ObservationIgnored private(set) var heldOpen: String?
     /// How many commands wait for the page (for tests).
     var pendingCount: Int { pending.count }
     /// The queued command scripts waiting for the page (for tests).
@@ -296,6 +302,7 @@ final class PageModel {
         let wasOpen = self.state.notebookHasOpened
         if state != self.state { self.state = state }
         applyFormBar()
+        if pageStart >= awaitedStart, state.notebookHasOpened || state.showsData { heldOpen = nil }
         // The sidebar's caption follows the page's banner at once (#1464).
         // `true` marks the machine stopped; `false` only means "back" after
         // the page itself reported stopped, because the page reports `false`
@@ -324,6 +331,11 @@ final class PageModel {
         // `new-notebook` have no backend to act on.
         if !ready, pageStart >= awaitedStart, state.backend != nil {
             ready = true
+            // A page loaded again before it showed the held notebook.
+            if let heldOpen {
+                let script = PageCommand.script("open", arg: heldOpen)
+                if !pending.contains(script) { pending.insert(script, at: 0) }
+            }
             // A page that was loaded after its window became active, or
             // inactive, learns which (#1391).
             if webView != nil || scriptRunner != nil {
@@ -382,8 +394,42 @@ final class PageModel {
     /// ready for them.
     func run(_ id: String, arg: String? = nil) {
         if !Self.appCommands.contains(id) { usedByPerson = true }
+        send(id, arg: arg)
+    }
+
+    /// Queues a command without counting it as the person's: `run`'s, and
+    /// what the app asks for on its own.
+    private func send(_ id: String, arg: String?) {
+        // What else the page is asked to show takes a held notebook's place.
+        switch id {
+        case "open":
+            askedOpen = arg
+            heldOpen = nil
+        case "new-notebook", "open-console", "new-duckdb-console":
+            askedOpen = nil
+            heldOpen = nil
+        default:
+            break
+        }
         pending.append(PageCommand.script(id, arg: arg))
         flush()
+    }
+
+    /// Opens the notebook at `path`, and asks again after a restart or a
+    /// reload until the page has shown a notebook (#1225): the iPhone's
+    /// reopen at launch, which nobody would ask for a second time.
+    func openUntilShown(_ path: String) {
+        send("open", arg: path)
+        heldOpen = path
+    }
+
+    /// Something else is to be opened: the held notebook isn't, even if its
+    /// command still waits.
+    func cancelHeldOpen() {
+        guard let heldOpen else { return }
+        let script = PageCommand.script("open", arg: heldOpen)
+        pending.removeAll { $0 == script }
+        self.heldOpen = nil
     }
 
     /// Tells the page that the app renamed (`to`) or deleted (`to` nil) a file
@@ -486,6 +532,8 @@ final class PageModel {
         agent.resetState()
         ready = false
         pending = []
+        askedOpen = nil
+        heldOpen = nil
         let waiting = awaitingNotebook
         awaitingNotebook = []
         for command in waiting { command.drop() }

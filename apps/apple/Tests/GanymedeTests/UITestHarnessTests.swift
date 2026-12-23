@@ -75,6 +75,13 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(config?.withholdsFocusedMenuValues, false)
     }
 
+    /// `--uitest-drop-scene-tabs` makes the iPad scene ignore its saved tabs (#1225).
+    func testParseDropSceneTabs() {
+        XCTAssertEqual(UITestHarness.parse(arguments: ["-UITesting"])?.dropsSceneTabs, false)
+        XCTAssertEqual(
+            UITestHarness.parse(arguments: ["-UITesting", "--uitest-drop-scene-tabs"])?.dropsSceneTabs, true)
+    }
+
     /// `--uitest-no-focused-menu-values` withholds the iPad's focused menu
     /// values (page, Zen toggles, tab commands), as after a first launch
     /// (#1348, #1456).

@@ -465,5 +465,155 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         targetHeading.tap()
         waitForDisappear(sheet, timeout: 10)
     }
+
+    /// The tabs and the selected one are back after the app is closed
+    /// (#1225). The relaunch ignores the scene's own saved tabs, which
+    /// `terminate` may keep and a swipe in the App Switcher drops, so only
+    /// what the app keeps can bring them back.
+    func testIPadReopensTheLastWindowsTabs() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab test")
+
+        try writeNotebook(relativePath: "keep-alpha.ipynb", cells: [markdownCell("# Keep Alpha")])
+        try writeNotebook(relativePath: "keep-beta.ipynb", cells: [markdownCell("# Keep Beta")])
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "keep-alpha.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Keep Alpha", timeout: 25)
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'keep-beta' OR title CONTAINS 'keep-beta'"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        row.tap()
+        waitForPageText("Keep Beta", timeout: 25)
+
+        // Alpha selected: not the last tab, nor the one opened last.
+        func tab(_ name: String) -> XCUIElement {
+            element("ipad-tab-strip").buttons
+                .matching(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
+        }
+        waitFor(tab("alpha"), timeout: 10).tap()
+        XCTAssertTrue(waitUntil(timeout: 10) { tab("alpha").isSelected }, "Alpha is selected")
+
+        closeApp()
+        launchApp(keepState: true, extraArguments: ["--uitest-drop-scene-tabs"])
+        waitFor(tab("alpha"), timeout: 35)
+        waitFor(tab("beta"), timeout: 10)
+        XCTAssertEqual(elements("ipad-tab").count, 2)
+        XCTAssertTrue(tab("alpha").isSelected, "Alpha is selected again")
+        waitForPageText("Keep Alpha", timeout: 25)
+    }
+
+    /// The notebook is back after the app is closed, and the list when the
+    /// list was showing (#1225).
+    func testIPhoneReopensTheNotebookOrTheList() throws {
+        try XCTSkipIf(isPad, "iPhone-only NavigationStack test")
+
+        try writeNotebook(relativePath: "keep-solo.ipynb", cells: [markdownCell("# Keep Solo")])
+
+        XCUIDevice.shared.orientation = .portrait
+        launchApp()
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'keep-solo' OR title CONTAINS 'keep-solo'"))
+            .firstMatch
+        waitFor(row, timeout: 25)
+        row.tap()
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Keep Solo", timeout: 25)
+
+        closeApp()
+        launchApp(keepState: true)
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Keep Solo", timeout: 25)
+
+        let leftEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+        let midScreen = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        leftEdge.press(forDuration: 0.05, thenDragTo: midScreen)
+        waitFor(row, timeout: 15)
+        waitForDisappear(element("phone-bottom-bar"), timeout: 10)
+
+        closeApp()
+        launchApp(keepState: true)
+        waitFor(row, timeout: 25)
+        XCTAssertFalse(element("phone-bottom-bar").exists, "the list, not the notebook")
+    }
+
+    /// A link that launches the app opens over the restored tabs, also when
+    /// the selected one is a text file, which has no page (#1225).
+    func testIPadLinkAtLaunchOpensOverTheRestoredTabs() throws {
+        try XCTSkipUnless(isPad, "iPad-only tab test")
+
+        try writeNotebook(relativePath: "link-alpha.ipynb", cells: [markdownCell("# Link Alpha")])
+        try writeNotebook(relativePath: "link-gamma.ipynb", cells: [markdownCell("# Link Gamma")])
+        try writeTextFile(relativePath: "link-notes.txt", contents: "plain notes")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(openPath: "link-alpha.ipynb")
+        waitForNotebookOpen(timeout: 35)
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'link-notes' OR title CONTAINS 'link-notes'"))
+            .firstMatch
+        waitFor(row, timeout: 15)
+        row.tap()
+
+        func tab(_ name: String) -> XCUIElement {
+            element("ipad-tab-strip").buttons
+                .matching(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
+        }
+        XCTAssertTrue(waitUntil(timeout: 15) { tab("notes").isSelected }, "The text file is selected")
+
+        closeApp()
+        launchApp(
+            keepState: true, link: openLink("link-gamma.ipynb"),
+            extraArguments: ["--uitest-drop-scene-tabs"])
+        waitFor(tab("gamma"), timeout: 35)
+        waitFor(tab("alpha"), timeout: 10)
+        XCTAssertTrue(tab("notes").exists, "The text file's tab is back")
+        XCTAssertTrue(waitUntil(timeout: 15) { tab("gamma").isSelected }, "The link's notebook is selected")
+        waitForPageText("Link Gamma", timeout: 25)
+    }
+
+    /// A link that launches the app wins over the recorded notebook (#1225).
+    func testIPhoneLinkAtLaunchWinsOverTheRecord() throws {
+        try XCTSkipIf(isPad, "iPhone-only NavigationStack test")
+
+        try writeNotebook(relativePath: "link-solo.ipynb", cells: [markdownCell("# Link Solo")])
+        try writeNotebook(relativePath: "link-other.ipynb", cells: [markdownCell("# Link Other")])
+
+        XCUIDevice.shared.orientation = .portrait
+        launchApp()
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'link-solo' OR title CONTAINS 'link-solo'"))
+            .firstMatch
+        waitFor(row, timeout: 25)
+        row.tap()
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Link Solo", timeout: 25)
+
+        closeApp()
+        launchApp(keepState: true, link: openLink("link-other.ipynb"))
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("Link Other", timeout: 25)
+    }
+
+    /// `ganymede://open?path=` for a file in the test's folder.
+    private func openLink(_ name: String) -> URL {
+        var link = URLComponents()
+        link.scheme = "ganymede"
+        link.host = "open"
+        link.queryItems = [URLQueryItem(name: "path", value: rootDir.appendingPathComponent(name).path)]
+        return link.url!
+    }
+
+    /// Sends the app to the background, as leaving it does, then ends it.
+    private func closeApp() {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(
+            waitUntil(timeout: 15) {
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            },
+            "the app is in the background")
+        app.terminate()
+    }
 }
 #endif

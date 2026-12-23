@@ -1018,6 +1018,15 @@ final class WorkspaceTabController {
     /// Whether the window has only its first page, as it was made.
     var isUntouched: Bool { sessions.count == 1 && untouchedInitialPage != nil }
 
+    /// The window's only page, while it has reported nothing and the person
+    /// has run no command on it: it can load something else (#1238).
+    var onlyUnusedPage: PageTabState? {
+        guard sessions.count == 1, let page = activePage,
+              !page.pageReported, !page.page.usedByPerson
+        else { return nil }
+        return page
+    }
+
     /// The first page, while it still shows what it was made with, has
     /// nothing unsaved and no command of the person's. Its first report may
     /// name the target it was routed to.
