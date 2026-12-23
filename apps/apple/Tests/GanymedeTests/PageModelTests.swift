@@ -262,6 +262,41 @@ final class PageModelTests: XCTestCase {
         window.isHidden = true
     }
 
+    /// Reloading the form bar posts keyboard notifications before it
+    /// returns, some with the bar's frame alone. They must not turn the bar
+    /// back, which would reload it again without end (ganymede#1241).
+    func testFramesPostedWhileTheFormBarReloadsAreIgnored() {
+        final class Content: UIView {
+            var onReload: (() -> Void)?
+            var reloads = 0
+            override var canBecomeFirstResponder: Bool { true }
+            override func reloadInputViews() {
+                reloads += 1
+                super.reloadInputViews()
+                if reloads < 20 { onReload?() }
+            }
+        }
+        let (page, _) = phonePage()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        let web = PageWebView(frame: window.bounds, configuration: WKWebViewConfiguration())
+        let content = Content()
+        web.scrollView.addSubview(content)
+        window.addSubview(web)
+        window.isHidden = false
+        page.webView = web
+        page.update(editing)
+        XCTAssertTrue(content.becomeFirstResponder())
+        content.reloads = 0
+        content.onReload = { page.keyboardOverlapChanged(68) }
+        page.keyboardOverlapChanged(346)
+        XCTAssertEqual(content.reloads, 1)
+        XCTAssertTrue(web.hidesFormBar)
+        XCTAssertEqual(page.onScreenKeyboard, true)
+        content.onReload = nil
+        content.resignFirstResponder()
+        window.isHidden = true
+    }
+
     /// The notification's frame is the screen's; the web view's window says
     /// how much of itself that covers.
     func testTheKeyboardsNotificationIsMeasuredAgainstTheWebViewsWindow() {

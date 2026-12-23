@@ -203,14 +203,12 @@ export function keepCaretAbove(
 ) {
   const caret = caretRect(target);
   if (!caret) return;
-  for (let node = target.parentElement; node; node = node.parentElement) {
+  // From outside the editor: its `.cm-scroller` scrolls sideways, but can be
+  // a few pixels taller than its box and would take the scroll.
+  const outside = (target.closest('.cm-editor') ?? target).parentElement;
+  for (let node = outside; node; node = node.parentElement) {
     const { overflowY, paddingTop } = getComputedStyle(node);
-    // More than a pixel over: an editor's `.cm-scroller`, which scrolls
-    // sideways, can be one taller than its box from rounding.
-    if (
-      (overflowY === 'auto' || overflowY === 'scroll') &&
-      node.scrollHeight > node.clientHeight + 1
-    ) {
+    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight) {
       const visibleTop = Math.max(
         node.getBoundingClientRect().top + (parseFloat(paddingTop) || 0),
         window.visualViewport?.offsetTop ?? 0,

@@ -35,8 +35,12 @@ key row are left, and the key row ends in Hide keyboard.
   the notebook's scroller wasn't, so the scroll clamped. The key row now
   also reveals it when the scroller is resized, and leaves 72 px (about
   three lines) below it rather than 8.
-- A scroller one pixel over, as an editor's sideways `.cm-scroller` can be
-  from rounding, was taken for the one to scroll; it now needs more.
+- An editor's sideways `.cm-scroller` can be a few pixels taller than its
+  box (33 in 30 in landscape) and was taken for the one to scroll; the
+  search now starts outside the editor.
+- Reloading the form bar posts keyboard notifications at once, with frames
+  such as the bar's alone. Read as the keyboard going, they changed the bar
+  back and froze the app, so they are ignored until the reload returns.
 - The scroller lies under the browser's toolbar, so the reveal measures
   from below its `padding-top` (and the visual viewport's top). In the apps
   there is no toolbar, and that padding is 8 or 28 px of spare room.

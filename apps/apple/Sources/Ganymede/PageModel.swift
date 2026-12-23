@@ -126,7 +126,7 @@ final class PageModel {
 
     /// The keyboard now covers `overlap` points of the window.
     func keyboardOverlapChanged(_ overlap: CGFloat) {
-        guard followsOnScreenKeyboard else { return }
+        guard followsOnScreenKeyboard, !changesFormBar else { return }
         let up = PhoneEditingChrome.keyboardUp(overlap: overlap)
         guard up != onScreenKeyboard else { return }
         onScreenKeyboard = up
@@ -135,9 +135,16 @@ final class PageModel {
         applyFormBar()
     }
 
+    /// Set while the form bar is reloaded: the keyboard's notifications sent
+    /// meanwhile have frames of a moment, such as the bar alone, that would
+    /// read as the keyboard going and change the bar again, without end.
+    @ObservationIgnored private var changesFormBar = false
+
     /// The web view's system form bar goes and comes with the app's bars.
     private func applyFormBar() {
         #if os(iOS)
+        changesFormBar = true
+        defer { changesFormBar = false }
         (webView as? PageWebView)?.hidesFormBar = !showsPhoneBars
         #endif
     }

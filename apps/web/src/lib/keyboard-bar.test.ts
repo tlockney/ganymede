@@ -315,13 +315,16 @@ describe('keyboard bar', () => {
       expect(scroller.scrollTop).toBe(500 + 26);
     });
 
-    it('passes over an editor’s sideways scroller that is a pixel over', () => {
+    it('passes over an editor’s sideways scroller that is a few pixels over', () => {
       const { scroller, input } = at(400);
       const sideways = document.createElement('div');
       sideways.style.overflowY = 'auto';
-      Object.defineProperty(sideways, 'scrollHeight', { value: 21 });
-      Object.defineProperty(sideways, 'clientHeight', { value: 20 });
-      input.parentElement!.append(sideways);
+      Object.defineProperty(sideways, 'scrollHeight', { value: 33 });
+      Object.defineProperty(sideways, 'clientHeight', { value: 30 });
+      const editor = document.createElement('div');
+      editor.className = 'cm-editor';
+      editor.append(sideways);
+      input.parentElement!.append(editor);
       sideways.append(input);
       keepCaretAbove(402, input);
       expect(sideways.scrollTop).toBe(0);

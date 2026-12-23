@@ -326,6 +326,8 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         let hide = try editShowingKeyboard(codeText("ROOM_FOR_CODE"))
         waitForDisappear(element("phone-bottom-bar"), timeout: 10)
         waitForDisappear(element("phone-header-strip"), timeout: 10)
+        // The system's form bar, with its arrows and checkmark.
+        waitForDisappear(app.toolbars["Toolbar"].buttons["Done"], timeout: 10)
 
         hide.tap()
         waitFor(element("phone-bottom-bar"), timeout: 10)
