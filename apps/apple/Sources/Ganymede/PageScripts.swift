@@ -72,7 +72,10 @@ struct NotebookMove: Equatable {
 
     var pageScriptSource: String {
         // JSON is a JavaScript literal, U+2028 included (ES2019).
-        let data = (try? JSONEncoder().encode(["from": from, "to": to])) ?? Data("null".utf8)
+        // Sorted, so the same move is always the same script.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let data = (try? encoder.encode(["from": from, "to": to])) ?? Data("null".utf8)
         return "window.ganymedeMoved = \(String(decoding: data, as: UTF8.self));"
     }
 
