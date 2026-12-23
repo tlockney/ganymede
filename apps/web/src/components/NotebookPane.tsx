@@ -32,6 +32,7 @@ import { createAgentLanguageService } from '../lib/agent-language';
 import { E2E_HOOKS, exposeForE2E } from '../lib/e2e-hooks';
 import { LANGUAGES } from '../lib/kernel-comm';
 import { attachTypeErrors, type TypeErrorsHandle } from '../lib/type-errors';
+import { TOUCH_QUERY } from '../lib/useNarrow';
 import { attachLanguageFeatures, type LanguageFeatures } from '../lib/language-editor';
 import { installTableOutput } from '../lib/table-output';
 import { CellMenu } from './CellMenu';
@@ -2928,10 +2929,30 @@ export function NotebookPane({
             });
           return true;
         }
-        notebook.mode = 'command';
-        notebook.deselectAll();
-        notebook.activeCellIndex = index;
-        void notebook.scrollToCell(cell, 'start');
+        if (window.matchMedia?.(TOUCH_QUERY).matches) {
+          // `scrollToCell` ends by focusing the cell's editor, which opens
+          // the on-screen keyboard (ganymede#1241). Do the rest of it, and
+          // take the focus from any editor, so an open keyboard closes.
+          notebook.setMode('command', { focus: false });
+          notebook.deselectAll();
+          notebook.activeCellIndex = index;
+          const focused = document.activeElement;
+          if (focused instanceof HTMLElement && notebook.node.contains(focused)) focused.blur();
+          void notebook
+            .scrollToItem(index, 'start')
+            .catch(() => undefined)
+            .then(() => {
+              if (notebook.isDisposed || journalRef.current) return;
+              notebook.deselectAll();
+              notebook.select(cell);
+            });
+        } else {
+          notebook.mode = 'command';
+          notebook.deselectAll();
+          notebook.activeCellIndex = index;
+          void notebook.scrollToCell(cell, 'start');
+        }
+        // The cell's node takes the focus, so hardware keys work.
         notebook.activate();
         return true;
       },

@@ -185,7 +185,9 @@ describe('keyboard bar', () => {
     const caretAt = (bottom: number) =>
       vi.spyOn(document, 'getSelection').mockReturnValue({
         rangeCount: 1,
-        getRangeAt: () => ({ getBoundingClientRect: () => ({ bottom, height: 18 }) }),
+        getRangeAt: () => ({
+          getBoundingClientRect: () => ({ top: bottom - 18, bottom, height: 18 }),
+        }),
       } as unknown as Selection);
 
     caretAt(380);
@@ -196,6 +198,68 @@ describe('keyboard bar', () => {
     caretAt(410);
     keepCaretAbove(402, input);
     expect(scroller.scrollTop).toBe(16);
+  });
+
+  describe('scrolling the caret into view (ganymede#1241)', () => {
+    /** An editor in a scroller from 100 down, its caret at `top`. */
+    function at(top: number, sizes = { scrollHeight: 2000, clientHeight: 800 }) {
+      const scroller = document.createElement('div');
+      scroller.style.overflowY = 'auto';
+      Object.defineProperty(scroller, 'scrollHeight', { value: sizes.scrollHeight });
+      Object.defineProperty(scroller, 'clientHeight', { value: sizes.clientHeight });
+      scroller.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+      const { input } = editingNotebook();
+      scroller.append(input.parentElement!);
+      document.body.append(scroller);
+      scroller.scrollTop = 500;
+      vi.spyOn(document, 'getSelection').mockReturnValue({
+        rangeCount: 1,
+        getRangeAt: () => ({
+          getBoundingClientRect: () => ({ top, bottom: top + 18, height: 18 }),
+        }),
+      } as unknown as Selection);
+      return { scroller, input };
+    }
+
+    it('leaves the margin it is asked for below the caret', () => {
+      const { scroller, input } = at(362);
+      keepCaretAbove(402, input, { margin: 72 });
+      expect(scroller.scrollTop).toBe(500 + 50);
+    });
+
+    it('does not push the caret above the scroller’s top for the margin', () => {
+      // 40 above the caret, 8 of which stay; the bar needs no more than 6.
+      const { scroller, input } = at(140);
+      keepCaretAbove(160, input, { margin: 72 });
+      expect(scroller.scrollTop).toBe(500 + 32);
+    });
+
+    it('clears the bar even where there is no room', () => {
+      const { scroller, input } = at(100);
+      keepCaretAbove(110, input, { margin: 72 });
+      expect(scroller.scrollTop).toBe(500 + 16);
+    });
+
+    it('brings a caret above the scroller’s top down only when asked', () => {
+      const { scroller, input } = at(60);
+      keepCaretAbove(402, input, { margin: 72 });
+      expect(scroller.scrollTop).toBe(500);
+      keepCaretAbove(402, input, { margin: 72, bringDown: true });
+      expect(scroller.scrollTop).toBe(500 - 48);
+    });
+
+    it('passes over an editor’s sideways scroller that is a pixel over', () => {
+      const { scroller, input } = at(400);
+      const sideways = document.createElement('div');
+      sideways.style.overflowY = 'auto';
+      Object.defineProperty(sideways, 'scrollHeight', { value: 21 });
+      Object.defineProperty(sideways, 'clientHeight', { value: 20 });
+      input.parentElement!.append(sideways);
+      sideways.append(input);
+      keepCaretAbove(402, input);
+      expect(sideways.scrollTop).toBe(0);
+      expect(scroller.scrollTop).toBe(500 + 24);
+    });
   });
 
   it('types into every selection as input, and not into a read-only cell', () => {

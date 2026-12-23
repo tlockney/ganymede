@@ -134,6 +134,106 @@ describe('KeyboardBar', () => {
     expect(screen.queryByRole('toolbar')).toBeNull();
   });
 
+  describe('when the notebook’s scroller is resized (ganymede#1241)', () => {
+    let observers: FakeResizeObserver[];
+    class FakeResizeObserver {
+      observed: Element[] = [];
+      disconnected = false;
+      constructor(readonly callback: () => void) {
+        observers.push(this);
+      }
+      observe(element: Element) {
+        this.observed.push(element);
+      }
+      disconnect() {
+        this.disconnected = true;
+      }
+    }
+    const resize = () => observers.filter(o => !o.disconnected).forEach(o => o.callback());
+
+    beforeEach(() => {
+      observers = [];
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    /** The bar showing, over a scroller that still has its old height. */
+    async function clamped(caretTop = 600) {
+      const made = setup();
+      const size = { height: 660, scrollTop: 300 };
+      const outer = document.createElement('div');
+      outer.style.overflowY = 'auto';
+      Object.defineProperties(outer, {
+        scrollHeight: { get: () => 960 },
+        clientHeight: { get: () => size.height },
+        clientWidth: { get: () => 400 },
+        // Clamped as a browser does.
+        scrollTop: {
+          get: () => size.scrollTop,
+          set: (top: number) => {
+            size.scrollTop = Math.max(0, Math.min(top, 960 - size.height));
+          },
+        },
+      });
+      outer.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+      outer.append(made.host);
+      document.body.append(outer);
+      Object.assign(made.notebook, { outerNode: outer });
+      // The caret moves with the scrolling.
+      vi.spyOn(document, 'getSelection').mockReturnValue({
+        rangeCount: 1,
+        getRangeAt: () => ({
+          getBoundingClientRect: () => {
+            const top = caretTop - (size.scrollTop - 300);
+            return { top, bottom: top + 18, height: 18 };
+          },
+        }),
+      } as unknown as Selection);
+      await keyboardComesUp(made.input);
+      return { ...made, outer, size };
+    }
+
+    it('reveals the caret again once the scroller can scroll to it', async () => {
+      const { outer, size } = await clamped();
+      expect(observers.at(-1)!.observed).toEqual([outer]);
+      expect(size.scrollTop).toBe(300);
+      size.height = 308;
+      resize();
+      // 72 below the caret, above the bar's top at 402.
+      expect(size.scrollTop).toBe(300 + (618 + 72 - 402));
+    });
+
+    it('brings down a caret that the resize left above the top', async () => {
+      const { size } = await clamped(40);
+      expect(size.scrollTop).toBe(300);
+      size.height = 308;
+      resize();
+      expect(size.scrollTop).toBe(300 - 68);
+    });
+
+    it('leaves the person’s scrolling alone when nothing resized', async () => {
+      const { size } = await clamped(40);
+      resize();
+      expect(size.scrollTop).toBe(300);
+    });
+
+    it('keeps the small margin while the caret moves', async () => {
+      const { size } = await clamped(380);
+      size.height = 308;
+      document.dispatchEvent(new Event('selectionchange'));
+      // Only clear of the bar: 398 + 8 - 402.
+      expect(size.scrollTop).toBe(304);
+    });
+
+    it('stops watching when the row goes', async () => {
+      const { input } = await clamped();
+      input.blur();
+      await settle();
+      expect(observers.length).toBeGreaterThan(0);
+      expect(observers.every(o => o.disconnected)).toBe(true);
+    });
+  });
+
   describe('modifier keys (#1378)', () => {
     // jsdom is not an Apple platform, so the bar has ctrl and alt.
     const ctrl = () => screen.getByRole('button', { name: 'Control' });

@@ -339,6 +339,33 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitFor(element("phone-header-strip"), timeout: 10)
     }
 
+    /// Next cell onto a code cell selects it without opening the keyboard
+    /// (ganymede#1241).
+    func testIPhoneNextCellLeavesTheKeyboardDown() throws {
+        try XCTSkipIf(isPad, "iPhone-only bottom bar")
+
+        try writeNotebook(relativePath: "steps.ipynb", cells: [codeCell("'FIRST_STEP'"), codeCell("'NEXT_STEP'")])
+        XCUIDevice.shared.orientation = .portrait
+        launchApp()
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'steps' OR title CONTAINS 'steps'"))
+            .firstMatch
+        waitFor(row, timeout: 25)
+        row.tap()
+        waitForNotebookOpen(timeout: 35)
+        waitFor(element("phone-bottom-bar"), timeout: 10)
+
+        let next = app.buttons["Next cell"].firstMatch
+        waitFor(next, timeout: 10)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertFalse(keyboard.exists && keyboard.isHittable, "no keyboard yet")
+        next.tap()
+        // The keyboard would take a moment to come up.
+        XCTAssertFalse(
+            keyboard.waitForExistence(timeout: 3) && keyboard.isHittable, "Next cell opened the keyboard")
+        XCTAssertTrue(element("phone-bottom-bar").exists)
+    }
+
     func testIPhoneSwipeBackPreservesPageAndKernelAndOutlineSheetScrolls() throws {
         try XCTSkipIf(isPad, "iPhone-only NavigationStack & Outline sheet test")
 

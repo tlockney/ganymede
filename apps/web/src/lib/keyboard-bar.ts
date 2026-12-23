@@ -164,20 +164,40 @@ export function editingTarget(notebook: Notebook): HTMLElement | undefined {
 /**
  * Scrolls the caret up out from under the bar, whose top is at `barTop`:
  * the browser keeps it above the keyboard, which the bar covers the top of.
+ * `margin` is the room left below the caret, as far as the scroller has it
+ * above; `bringDown` also shows a caret that is above the scroller's top.
  */
-export function keepCaretAbove(barTop: number, target: HTMLElement) {
+export function keepCaretAbove(
+  barTop: number,
+  target: HTMLElement,
+  { margin = 8, bringDown = false }: { margin?: number; bringDown?: boolean } = {},
+) {
   const selection = document.getSelection();
   if (!selection?.rangeCount) return;
   const range = selection.getRangeAt(0);
   // Nothing laid out to measure (an empty line in some engines, jsdom).
   const caret = typeof range.getBoundingClientRect === 'function' && range.getBoundingClientRect();
   if (!caret || !caret.height) return;
-  const hidden = caret.bottom + 8 - barTop;
-  if (hidden <= 0) return;
   for (let node = target.parentElement; node; node = node.parentElement) {
     const { overflowY } = getComputedStyle(node);
-    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight) {
-      node.scrollTop += hidden;
+    // More than a pixel over: an editor's `.cm-scroller`, which scrolls
+    // sideways, can be one taller than its box from rounding.
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll') &&
+      node.scrollHeight > node.clientHeight + 1
+    ) {
+      // How far the caret can go up and stay below the scroller's top.
+      const room = caret.top - node.getBoundingClientRect().top - 8;
+      if (bringDown && room < -8) {
+        node.scrollTop += room;
+        return;
+      }
+      // Clear of the bar comes first, then the margin.
+      const by = Math.max(
+        caret.bottom + 8 - barTop,
+        Math.min(caret.bottom + margin - barTop, room),
+      );
+      if (by > 0) node.scrollTop += by;
       return;
     }
   }

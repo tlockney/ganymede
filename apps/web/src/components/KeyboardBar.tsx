@@ -14,6 +14,9 @@
  * cell is edited with the keyboard; the app is told when a cell is edited
  * (`onEditingChange`), and says whether the keyboard is up
  * (`lib/on-screen-keyboard.ts`).
+ *
+ * The row keeps the caret above itself: as it moves, when the visible area
+ * changes, and when the notebook's scroller is resized, which can come after.
  */
 import { useEffect, useRef, useState } from 'react';
 import type { CommandRegistry } from '@lumino/commands';
@@ -36,6 +39,9 @@ import { TOUCH_QUERY } from '../lib/useNarrow';
 
 /** The bar's height: 36 px keys and 6 px above and below. */
 const BAR_HEIGHT = 48;
+
+/** About three lines of code, left below the caret when the room changes. */
+const REVEAL_MARGIN = 72;
 
 /** Where the visible area ends, when the bar shows. */
 function barBottom(notebook: Notebook): number | undefined {
@@ -149,13 +155,31 @@ export function KeyboardBar({
   // The browser keeps the caret above the keyboard, where the bar is.
   useEffect(() => {
     if (bottom === undefined) return;
-    const reveal = () => {
+    const reveal = (options?: Parameters<typeof keepCaretAbove>[2]) => {
       const target = editingTarget(notebook);
-      if (target) keepCaretAbove(bottom - BAR_HEIGHT, target);
+      if (target) keepCaretAbove(bottom - BAR_HEIGHT, target, options);
     };
-    reveal();
-    document.addEventListener('selectionchange', reveal);
-    return () => document.removeEventListener('selectionchange', reveal);
+    const onSelection = () => reveal();
+    reveal({ margin: REVEAL_MARGIN });
+    document.addEventListener('selectionchange', onSelection);
+    // The notebook's scroller can get its new height after the visual
+    // viewport has: until it has, it can't scroll far enough.
+    const scroller = notebook.outerNode;
+    let observer: ResizeObserver | undefined;
+    if (scroller && typeof ResizeObserver !== 'undefined') {
+      let { clientWidth, clientHeight } = scroller;
+      observer = new ResizeObserver(() => {
+        // Not the first call `observe` makes, with nothing resized.
+        if (scroller.clientWidth === clientWidth && scroller.clientHeight === clientHeight) return;
+        ({ clientWidth, clientHeight } = scroller);
+        reveal({ margin: REVEAL_MARGIN, bringDown: true });
+      });
+      observer.observe(scroller);
+    }
+    return () => {
+      document.removeEventListener('selectionchange', onSelection);
+      observer?.disconnect();
+    };
   }, [notebook, bottom]);
 
   if (bottom === undefined) return null;

@@ -33,6 +33,8 @@ import { SAVE_TIMEOUT_MS, SaveUnconfirmed } from '../lib/saver';
 // No kernel and no real notebook widget: the pane's loading, dirty state and
 // saving are tested here with JupyterLab's real NotebookModel. Rendering,
 // running cells and the keyboard are left to the end-to-end suite.
+import { TOUCH_QUERY } from '../lib/useNarrow';
+
 const fakes = vi.hoisted(() => ({
   sessions: [] as unknown[],
   notebooks: [] as unknown[],
@@ -2458,6 +2460,46 @@ describe('NotebookPane', () => {
       'start',
     );
     expect(latest()!.goToCell(5)).toBe(false);
+  });
+
+  it('goes to a cell on a touch screen without focusing its editor (ganymede#1241)', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === TOUCH_QUERY,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    const nb = structuredClone(NOTEBOOK);
+    nb.cells.push({ ...structuredClone(nb.cells[0]!), id: 'b2' });
+    const { latest } = setup(vi.fn(async () => ({ path: 'moons/Io.ipynb', content: nb })));
+    await waitFor(() => expect(latest()).toBeDefined());
+    const notebook = fakes.notebooks[0] as unknown as {
+      node: HTMLElement;
+      activeCellIndex?: number;
+      mode?: string;
+      widgets: { activate: ReturnType<typeof vi.fn> }[];
+      scrollToCell: ReturnType<typeof vi.fn>;
+      scrollToItem: ReturnType<typeof vi.fn>;
+      select: ReturnType<typeof vi.fn>;
+    };
+    // The editor being typed in.
+    const editor = document.createElement('textarea');
+    notebook.node.append(editor);
+    editor.focus();
+    expect(document.activeElement).toBe(editor);
+
+    act(() => void latest()!.goToCell(1));
+    expect(document.activeElement).not.toBe(editor);
+    expect(notebook.mode).toBe('command');
+    expect(notebook.activeCellIndex).toBe(1);
+    expect(notebook.scrollToItem).toHaveBeenCalledWith(1, 'start');
+    await waitFor(() =>
+      expect(notebook.select).toHaveBeenCalledWith(
+        expect.objectContaining({ model: modelOf().cells.get(1) }),
+      ),
+    );
+    expect(notebook.scrollToCell).not.toHaveBeenCalled();
+    expect(notebook.widgets[1]!.activate).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it('searches the cells for the app’s Find tab, and follows edits and a cleared field (#879)', async () => {
