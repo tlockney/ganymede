@@ -1,6 +1,8 @@
 # git-cliff configuration: CHANGELOG.md lists the pull requests merged
-# into each release. scripts/release.sh regenerates it; see
-# docs/releasing.md.
+# into each release. scripts/release.sh adds each release's section at the
+# top (scripts/prepend-changelog.sh); older sections are not rebuilt. See
+# docs/releasing.md. Change `header` here and at the top of CHANGELOG.md
+# together, or the old one stays in the file below the new one.
 
 [changelog]
 header = """

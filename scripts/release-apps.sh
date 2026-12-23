@@ -18,29 +18,21 @@
 #
 # The root CHANGELOG.md, for the whole repository, is the release's notes;
 # apps/web/CHANGELOG.md keeps the section per version for the apps alone.
-# Each release prepends its section, so the older sections, from
-# ganymede-ui's own releases, stay as they were. Needs git-cliff and npm.
+# Each release prepends its section to both (scripts/prepend-changelog.sh),
+# so the older sections stay as they were, apps/web's from ganymede-ui's
+# own releases included. Needs git-cliff and npm.
 set -euo pipefail
 cd "${WORKSPACE_ROOT:-$(git rev-parse --show-toplevel)}"
 version=${NEW_VERSION:?NEW_VERSION is the version being released}
-cliff=(git cliff -c apps/web/cliff.toml --include-path 'apps/**' --unreleased --tag "v$version")
+changelog=(scripts/prepend-changelog.sh apps/web/CHANGELOG.md "$version"
+  -c apps/web/cliff.toml --include-path 'apps/**')
 
 if [[ "${DRY_RUN:-}" == true ]]; then
   echo "apps/web: would set the version to $version; its CHANGELOG.md section:"
-  "${cliff[@]}" --strip header
+  "${changelog[@]}"
   exit 0
 fi
 
 (cd apps/web && npm version "$version" --no-git-tag-version --allow-same-version > /dev/null)
-# A rerun finds the section already there: drop it first, so it is
-# prepended once.
-if grep -q "^## \[$version\]" apps/web/CHANGELOG.md; then
-  awk -v v="$version" '/^## /{skip = index($0, "## [" v "]") == 1} !skip' apps/web/CHANGELOG.md > apps/web/CHANGELOG.md.new
-  mv apps/web/CHANGELOG.md.new apps/web/CHANGELOG.md
-fi
-"${cliff[@]}" --prepend apps/web/CHANGELOG.md > /dev/null
-# git-cliff leaves two blank lines before the older section; squeeze
-# them (and keep a rerun's file as it was).
-cat -s apps/web/CHANGELOG.md > apps/web/CHANGELOG.md.new
-mv apps/web/CHANGELOG.md.new apps/web/CHANGELOG.md
+"${changelog[@]}"
 echo "apps/web: version $version, CHANGELOG.md section added"
