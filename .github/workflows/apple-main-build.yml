@@ -26,9 +26,9 @@ name: Apple main build
 # follows main through the CLI job; this workflow creates it if missing
 # and doesn't move it.
 #
-# The build number is <base>.<run number>: above the latest release's number
-# (base) and above ganymede-ui's last main build, 46.502 (see the version
-# step).
+# The build number is <base>.<run number>, where base is the latest
+# release's build number: above that release and below the next one (see
+# the version step).
 
 on:
   push:
@@ -104,38 +104,22 @@ jobs:
         with:
           sentry-sourcemaps: 'true'
           sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      # The base is the latest release's build number: this repository's
-      # appcast.xml, or ganymede-ui's only while this repository's latest
-      # release has none (it 404s; #1197 drops the fallback after the first
-      # app release). Sparkle compares build numbers component by
-      # component: base.N is above the release (base), below the next
-      # release's run number, and above base.M for M < N.
-      #
-      # N is this workflow's run number. Macs on the Bleeding edge channel
-      # already run ganymede-ui's main builds, whose last is 46.502. The
-      # base from ganymede-ui's latest release is 47, which is above 46, so
-      # 47.N sorts above 46.502 for any N, and ganymede-ui is frozen, so
-      # nothing there rises above it. After the first release built here,
-      # base is that release's run number.
+      # The base is the sparkle:version in the appcast.xml of this
+      # repository's latest release, a release.yml run number (501 for
+      # v0.24.0). Sparkle compares build numbers component by component, so
+      # base.N (N is this workflow's run number) is above that release,
+      # below the next one, and above base.M for M < N. It is also above
+      # every earlier main build (47.N, and ganymede-ui's 46.N).
       - id: version
         name: Version and build number
         run: |
           version=$(jq -r .version apps/web/package.json)
-          fetch() { # repo: the appcast's HTTP status; its body in $RUNNER_TEMP/appcast.xml
-            curl -sSL --retry 3 -w '%{http_code}' -o "$RUNNER_TEMP/appcast.xml" \
-              "https://github.com/$1/releases/latest/download/appcast.xml"
-          }
-          repo=$GITHUB_REPOSITORY
-          status=$(fetch "$repo") || status=curl-failed
-          if [[ "$status" == 404 ]]; then
-            echo "::notice::$repo's latest release has no appcast.xml; using tlockney/ganymede-ui's"
-            repo=tlockney/ganymede-ui
-            status=$(fetch "$repo") || status=curl-failed
-          fi
-          [[ "$status" == 200 ]] || { echo "::error::$repo's latest appcast.xml: HTTP $status"; exit 1; }
+          status=$(curl -sSL --retry 3 -w '%{http_code}' -o "$RUNNER_TEMP/appcast.xml" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml") || status=curl-failed
+          [[ "$status" == 200 ]] || { echo "::error::$GITHUB_REPOSITORY's latest appcast.xml: HTTP $status"; exit 1; }
           base=$(sed -n 's:.*<sparkle\:version>\([0-9][0-9]*\)</sparkle\:version>.*:\1:p' "$RUNNER_TEMP/appcast.xml" | head -n 1)
-          [[ -n "$base" ]] || { echo "::error::no sparkle:version in $repo's latest appcast.xml"; exit 1; }
-          echo "base build number $base from $repo's latest release"
+          [[ -n "$base" ]] || { echo "::error::no sparkle:version in $GITHUB_REPOSITORY's latest appcast.xml"; exit 1; }
+          echo "base build number $base from $GITHUB_REPOSITORY's latest release"
           build_number="$base.$GITHUB_RUN_NUMBER"
           {
             echo "VERSION=$version"
