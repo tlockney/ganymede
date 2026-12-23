@@ -24,7 +24,9 @@ the usual one is taken, and any free port when both are.
 `/`, gives it. The Mac app sets `window.ganymedeLocalRoot` in every window on
 this Mac that isn't on that server, and tells every page of a place of the
 renames made in its sidebar. Keys are minted when the agent first opens, and
-renames move the entry.
+renames move the entry. The page keeps the server's last root, for names only,
+since a server can load before the app has verified it or after an update left
+it at another version, and the page then isn't given one.
 
 **Storage.** One local storage item per notebook (`ganymede-ui:agent-session:<id>`,
 with the key and when its agent was last opened), so two web processes can't
@@ -36,9 +38,8 @@ can't be made again.
 
 **Entries of the latest release.** A window on this Mac through the background
 server converts all of that server's entries to the file's id when it opens an
-agent or moves files. Where both names have one, the app server's stays, except
-that of two keys of the latest release the one used later wins; the other is
-kept under the old name. Nothing is matched by the end of a path, which could
+agent or moves files. Where both names have one, the app server's stays, since
+nothing stored says which was used more; the other is kept under the old name. Nothing is matched by the end of a path, which could
 give an unrelated notebook the conversation.
 
 Removing a folder from the iPad app keeps its entries.
@@ -47,6 +48,9 @@ Removing a folder from the iPad app keeps its entries.
 
 - A notebook moved in Finder or by another program while no page sees it.
 - A rename in the Mac sidebar when no page of that server is open in any window.
+- A trash in the Mac sidebar when no page of that server is open: a new notebook
+  at that path shows the old conversation.
+- Two notebooks the latest release already gave one key (cause 3) keep sharing it.
 - Trash then Put Back starts empty.
 - An iPad folder removed before this update and added back after it.
 - Entries the latest release saved for the background server are found by the

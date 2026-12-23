@@ -259,7 +259,13 @@ struct FolderSidebar: View {
     private func rename(_ entry: FolderEntry) {
         switch fileMoves.renaming(entry) {
         case .throughPage(let shower):
-            if let name = askName(for: entry.name) { shower.run("rename", arg: name) }
+            if let name = askName(for: entry.name) {
+                // That page says so if the rename fails: show it.
+                if shower !== page {
+                    WorkspaceTabs.selectTab(owning: shower)?.makeKeyAndOrderFront(nil)
+                }
+                shower.run("rename", arg: name)
+            }
             return
         case .blocked:
             let alert = NSAlert()

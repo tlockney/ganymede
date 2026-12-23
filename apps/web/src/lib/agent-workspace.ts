@@ -23,8 +23,8 @@ const OLD_MAP_KEY = 'ganymede-ui:agent-keys';
 const MAX_STORED_KEYS = 5000;
 /** The scope of the app's own server, rooted at `/`. */
 const APP_SCOPE = recentsKey({ kind: 'ganymede', url: '', token: '' });
-/** The suffix of a minted key (`newRunId`). A path may hold a `#` too. */
-const MINTED = /#(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{32})$/;
+/** The root a server of this Mac last had, by its machine id. */
+const ROOT_PREFIX = 'ganymede-ui:agent-root:';
 
 interface Entry {
   key: string;
@@ -70,6 +70,25 @@ export function isThisMacPage(config: BackendConfig, localRoot: string | undefin
   );
 }
 
+/**
+ * The root that names this page's notebooks. A server of this Mac may load
+ * before the app has verified it, or after an update left it at another
+ * version, and the page then gets no root: its last one still names the same
+ * conversations. It names them only, and grants nothing (`isThisMacPage`).
+ */
+function namingRoot(config: BackendConfig, localRoot: string | undefined): string | undefined {
+  if (config.kind !== 'ganymede' || config.url !== '' || !config.machine) return undefined;
+  const name = ROOT_PREFIX + config.machine;
+  try {
+    const last = localStorage.getItem(name) ?? undefined;
+    if (!isThisMacPage(config, localRoot)) return agentLocalRoot({ ganymedeLocalRoot: last });
+    if (last !== localRoot) localStorage.setItem(name, localRoot!);
+  } catch {
+    // Storage full or blocked: only the root given.
+  }
+  return isThisMacPage(config, localRoot) ? localRoot : undefined;
+}
+
 /** `path` under `root`, as the app's own server (rooted at `/`) names it. */
 function fromSlash(root: string, path: string): string {
   return [root, path]
@@ -87,9 +106,8 @@ export function agentNotebookId(
   path: string,
   localRoot: string | undefined,
 ): string {
-  return isThisMacPage(config, localRoot)
-    ? fullKey(APP_SCOPE, fromSlash(localRoot!, path))
-    : fullKey(recentsKey(config), path);
+  const root = namingRoot(config, localRoot);
+  return root ? fullKey(APP_SCOPE, fromSlash(root, path)) : fullKey(recentsKey(config), path);
 }
 
 function fullKey(scope: string, path: string): string {
@@ -167,7 +185,7 @@ function syncStorage(): void {
     const map = parseJson(localStorage.getItem(OLD_MAP_KEY));
     if (!map) return;
     let stored = true;
-    // Its order was least recently used first; an index is older than any time.
+    // Its order is by first open or last move; an index is older than any time.
     Object.entries(map).forEach(([id, key], at) => {
       if (typeof key !== 'string' || !key) return;
       if (!readEntry(id)) writeEntry(id, { key, at });
@@ -183,34 +201,19 @@ function syncStorage(): void {
 /**
  * Gives every entry saved under this server's own name the id the app's own
  * server gives the file, so both find it (#1226). If both names have an entry,
- * the app's stays, except that of two keys of the latest release the one used
- * later wins: they swap, so neither conversation's key is lost.
+ * the app's stays: nothing stored says which conversation was used more.
  */
-function adoptRawEntries(config: BackendConfig, localRoot: string): void {
+function adoptRawEntries(config: BackendConfig, root: string): void {
   const prefix = `${recentsKey(config)}:`;
   for (const id of entryIds()) {
     if (!id.startsWith(prefix)) continue;
     const raw = readEntry(id);
     if (!raw) continue;
-    const canonical = fullKey(APP_SCOPE, fromSlash(localRoot, id.slice(prefix.length)));
+    const canonical = fullKey(APP_SCOPE, fromSlash(root, id.slice(prefix.length)));
     const own = readEntry(canonical);
-    if (!own || own.key === raw.key) {
-      // The old name goes only once the new one is stored.
-      if (own ? !pending.has(canonical) : writeEntry(canonical, raw)) writeEntry(id, null);
-    } else if (
-      !MINTED.test(own.key) &&
-      !MINTED.test(raw.key) &&
-      raw.at > own.at &&
-      !pending.has(canonical) &&
-      !pending.has(id)
-    ) {
-      // Both or neither: with one key under both names, the other would be lost.
-      if (!writeEntry(canonical, raw)) pending.delete(canonical);
-      else if (!writeEntry(id, own)) {
-        pending.delete(id);
-        writeEntry(canonical, own);
-      }
-    }
+    if (own && own.key !== raw.key) continue;
+    // The old name goes only once the new one is stored.
+    if (own ? !pending.has(canonical) : writeEntry(canonical, raw)) writeEntry(id, null);
   }
 }
 
@@ -237,7 +240,8 @@ export function openAgentStorageKey(
   localRoot: string | undefined,
 ): string {
   syncStorage();
-  if (isThisMacPage(config, localRoot)) adoptRawEntries(config, localRoot!);
+  const root = namingRoot(config, localRoot);
+  if (root) adoptRawEntries(config, root);
   const id = agentNotebookId(config, path, localRoot);
   const entry = readEntry(id);
   const key = entry?.key ?? `${id}#${newRunId()}`;
@@ -274,12 +278,13 @@ export function moveAgentStorageKeys(
   if (!from || from === to) return;
   syncStorage();
   const moves = [{ prefix: `${recentsKey(config)}:`, from, to }];
-  if (isThisMacPage(config, localRoot)) {
-    adoptRawEntries(config, localRoot!);
+  const root = namingRoot(config, localRoot);
+  if (root) {
+    adoptRawEntries(config, root);
     moves.push({
       prefix: `${APP_SCOPE}:`,
-      from: fromSlash(localRoot!, from),
-      to: to === null ? null : fromSlash(localRoot!, to),
+      from: fromSlash(root, from),
+      to: to === null ? null : fromSlash(root, to),
     });
   }
   for (const id of entryIds()) {
@@ -305,6 +310,9 @@ export function resetAgentStorageKeysForTests(): void {
   try {
     localStorage.removeItem(OLD_MAP_KEY);
     for (const id of entryIds()) localStorage.removeItem(ITEM_PREFIX + id);
+    for (const name of Object.keys(localStorage)) {
+      if (name.startsWith(ROOT_PREFIX)) localStorage.removeItem(name);
+    }
   } catch {
     // Nothing to clear.
   }

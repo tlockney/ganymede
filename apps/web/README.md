@@ -552,8 +552,8 @@ through kernel APIs). Read-only notebooks refuse mutations and
 execution, and conversations persist per notebook in IndexedDB. For
 notebooks on this device and this Mac, a conversation follows its
 notebook through a rename or move made in the app, and a new notebook at
-the old name starts empty. One moved by another program while the app
-isn't looking doesn't bring it along, and a folder of a connected machine
+the old name starts empty. One moved by another program, or in the Mac
+sidebar with no page of its server open, doesn't bring it along, and a folder of a connected machine
 renamed in the Mac sidebar isn't followed.
 
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
