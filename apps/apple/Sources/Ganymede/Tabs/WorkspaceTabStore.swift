@@ -472,8 +472,17 @@ final class WorkspaceTabController {
         }
     }
 
+    /// The window's first page as it was made, which `restore` may replace
+    /// while nothing has been done with it (#1224).
+    private struct InitialPage {
+        let id: UUID
+        let target: WindowTarget?
+        let loaded: WindowTarget
+    }
+
     private(set) var sessions: [Session] = []
     private(set) var selectedID: UUID
+    @ObservationIgnored private let initialPage: InitialPage?
     /// Whether the in-window `Show All Tabs` (`⇧⌘\`) grid overlay is visible (#905).
     var isShowingOverview = false
 
@@ -505,6 +514,9 @@ final class WorkspaceTabController {
         self.pageDocumentFactory = pageDocumentFactory
         self.editorDocumentFactory = editorDocumentFactory
         self.sessions = sessions
+        initialPage = sessions.count == 1
+            ? sessions[0].pageTab.map { InitialPage(id: $0.id, target: $0.target, loaded: $0.loaded) }
+            : nil
         if sessions.contains(where: { $0.id == selectedID }) {
             self.selectedID = selectedID
         } else {
@@ -857,7 +869,10 @@ final class WorkspaceTabController {
 
     /// Replaces the controller's sessions with a restored `RestorableTabSet`
     /// across relaunch (#905), reusing an already-created initial blank/matching
-    /// `PageTabState` when its target matches so it never loads twice.
+    /// `PageTabState` when its target matches so it never loads twice. Tabs
+    /// opened while the window waited for the set (#1224), and a first page
+    /// that by then shows something else, are kept after the restored ones,
+    /// one of them selected.
     /// `movedFrom` is `RestoredTabs.Restored.movedFrom`.
     func restore(
         from tabSet: RestorableTabSet,
@@ -868,7 +883,7 @@ final class WorkspaceTabController {
         movedFrom: [Int: String] = [:]
     ) {
         guard !tabSet.tabs.isEmpty else { return }
-        let existingInitial = sessions.count == 1 ? sessions[0].pageTab : nil
+        let existingInitial = untouchedInitialPage
         var reusedInitial = false
         var restored: [Session] = []
 
@@ -979,16 +994,33 @@ final class WorkspaceTabController {
         }
 
         guard !restored.isEmpty else { return }
+        let opened = sessions.filter { $0.id != existingInitial?.id }
+        let openedSelection = opened.contains(where: { $0.id == selectedID }) ? selectedID : opened.last?.id
+        let selection = openedSelection ?? restored[tabSet.clampedSelectedIndex].id
+        let next = restored + opened
         if let window = hostWindow {
-            for old in sessions where !(reusedInitial && old.id == existingInitial?.id) {
+            // A reused first page is in both, under the same id.
+            for old in sessions where !next.contains(where: { $0.id == old.id }) {
                 detachSessionDocument(old, from: window)
                 old.retireResources()
             }
         }
-        sessions = restored
-        selectedID = restored[tabSet.clampedSelectedIndex].id
+        sessions = next
+        selectedID = selection
         selectionHistory.removeAll()
         syncWindowDocumentAttachments()
+    }
+
+    /// The first page, while it still shows what it was made with and has
+    /// nothing unsaved. Its first report may name the target it was routed to.
+    private var untouchedInitialPage: PageTabState? {
+        guard let made = initialPage,
+              let page = sessions.first(where: { $0.id == made.id })?.pageTab,
+              page.loaded == made.loaded,
+              page.target == made.target || page.target == made.loaded,
+              !page.document.dirty
+        else { return nil }
+        return page
     }
 
     func selectNext() {

@@ -442,6 +442,39 @@ final class RestoredTabsTests: XCTestCase {
         XCTAssertNil(page.movedFrom)
     }
 
+    /// Tabs opened while the window waited for its set stay, after the
+    /// restored ones and selected; the untouched first page doesn't.
+    @MainActor
+    func testTabsOpenedMeanwhileSurviveARestore() {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let opened = controller.addPageTab(
+            target: fileTarget("/nb/new.ipynb"), place: .thisDevice, machineName: nil)
+        controller.restore(
+            from: RestorableTabSet(tabs: [saved("/nb/a.ipynb"), saved("/nb/b.ipynb")], selectedIndex: 0),
+            placeResolver: { $0.place }, machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil }, fallbackRoot: root)
+        XCTAssertEqual(
+            controller.sessions.compactMap { $0.pageTab?.effectiveTarget },
+            ["a", "b", "new"].map { fileTarget("/nb/\($0).ipynb") })
+        XCTAssertEqual(controller.selectedID, opened)
+    }
+
+    /// The first page, having gone to another notebook, is kept.
+    @MainActor
+    func testAFirstPageThatShowsSomethingElseSurvivesARestore() throws {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let page = try XCTUnwrap(controller.activePage)
+        page.target = fileTarget("/nb/mine.ipynb")
+        controller.restore(
+            from: RestorableTabSet(tabs: [saved("/nb/a.ipynb")], selectedIndex: 0),
+            placeResolver: { $0.place }, machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil }, fallbackRoot: root)
+        XCTAssertEqual(controller.sessions.count, 2)
+        XCTAssertTrue(controller.activePage === page)
+    }
+
     /// The page a window loaded for the routed target is kept, though the
     /// window's own value still names the local file.
     @MainActor

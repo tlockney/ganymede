@@ -65,6 +65,8 @@ links, the command line tool and the background server.
   > windows when quitting an application" is off in System Settings.
   - Ganymede does this whatever the System Settings choice. To turn it off,
     clear Settings > General > "Reopen notebooks when Ganymede starts".
+  - After a crash or a force quit, you get the tabs that macOS last saved.
+    They can miss the last minute or so.
   - If you moved or renamed a notebook on the same volume, its tab opens it
     from the new place. It keeps its agent conversation and permissions only
     when it opens on the same server as before.

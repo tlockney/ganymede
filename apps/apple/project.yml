@@ -729,6 +729,7 @@ targets:
       - path: Sources/Ganymede/UITestHarness.swift
       # Keeping windows on Quit (#1224).
       - path: Sources/Ganymede/ReopenWindows.swift
+      - path: Sources/Ganymede/SavedTabsWait.swift
       # Places: connected machines (#701).
       - path: Sources/Ganymede/ServerEndpoint.swift
       - path: Sources/Ganymede/RemoteConnectionGuard.swift
@@ -923,6 +924,7 @@ targets:
       - path: Sources/Ganymede/UITestHarness.swift
       # Keeping windows on Quit (#1224).
       - path: Sources/Ganymede/ReopenWindows.swift
+      - path: Sources/Ganymede/SavedTabsWait.swift
       - path: Sources/Ganymede/ServerEndpoint.swift
       - path: Sources/Ganymede/ThisMacTypes.swift
       - path: Sources/Ganymede/Place.swift

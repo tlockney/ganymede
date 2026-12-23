@@ -73,7 +73,13 @@ enum AppURLHandler {
             guard let target = RemoteLink.windowTarget(for: link, in: model.remotes)
             else { throw AppURLError.noMachine(link.server) }
             NSApp.activate()
-            WorkspaceTabs.openTarget(model.routeLocalTarget(target)) { model.openRequests.open($0) }
+            let routed = model.routeLocalTarget(target)
+            // A window still waiting for its saved tabs (#1224) may have it.
+            if model.openRequests.isHeld {
+                model.openRequests.open(routed)
+            } else {
+                WorkspaceTabs.openTarget(routed) { model.openRequests.open($0) }
+            }
             return []
 
         case .openInFolder:

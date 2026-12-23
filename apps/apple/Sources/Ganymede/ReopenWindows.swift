@@ -4,7 +4,9 @@ import Foundation
 /// Whether the windows and their tabs come back at the next start (#1224).
 /// macOS drops window restoration state, and `@SceneStorage` with it, at Quit
 /// unless the app's `NSQuitAlwaysKeepsWindows` default is true: the person's
-/// choice is kept under our own key and written there.
+/// choice is kept under our own key and written there. macOS reads it at
+/// launch, so with the setting off the app also closes its windows at Quit
+/// and leaves out what a restored window saved (`SavedTabsWait`).
 enum ReopenWindows {
     /// The choice in Settings › General; absent is on.
     static let key = "reopenWindows"
@@ -18,6 +20,14 @@ enum ReopenWindows {
     /// so the System Settings choice doesn't apply instead.
     static func apply(to defaults: UserDefaults) {
         defaults.set(isOn(in: defaults), forKey: systemKey)
+    }
+
+    /// Whether Quit closes the windows first, so none is saved. Under UI
+    /// tests only when restoring is what is tested.
+    static func closesWindowsAtQuit(
+        reopens: Bool, underUITest: Bool, restorationUnderTest: Bool
+    ) -> Bool {
+        !reopens && (!underUITest || restorationUnderTest)
     }
 
     /// Keeps the choice and applies it. Under UI tests the system key is

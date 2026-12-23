@@ -317,6 +317,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Custom tab strip owns all workspace tabs; prevent AppKit from
         // automatically grouping or restoring a native window tab bar (#905).
         NSWindow.allowsAutomaticWindowTabbing = false
+        // Before any window appears: a restored one waits for its saved
+        // tabs until restoring has finished (#1224).
+        WindowRestoration.shared.observe()
         kernelMenuLabels = KernelMenuLabels()
         AppModel.shared.adoptLoginShellPath()
         // A page's Settings, Keyboard Shortcuts or Connect (#332).
@@ -517,10 +520,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if !WorkspaceTabs.anyOpen { WorkspaceTabs.openStart(folder: AppModel.shared.root) }
             } else {
                 await AppModel.shared.stopServer()
+                closeWindowsNotToReopen()
             }
             sender.reply(toApplicationShouldTerminate: quit)
         }
         return .terminateLater
+    }
+
+    /// With the setting off, nothing is left for macOS to save: it reads
+    /// `NSQuitAlwaysKeepsWindows` at launch, so turning the setting off since
+    /// then doesn't stop it (#1224). `close()` asks about no unsaved edits,
+    /// which were asked about above, and `quitting` opens no start window.
+    private func closeWindowsNotToReopen() {
+        guard ReopenWindows.closesWindowsAtQuit(
+            reopens: ReopenWindows.isOn(in: UITestHarness.defaults),
+            underUITest: UITestHarness.isActive,
+            restorationUnderTest: UserDefaults.standard.bool(forKey: ReopenWindows.systemKey)
+        ) else { return }
+        // Notebook, terminal, editor and reference windows among them.
+        for window in NSApp.windows where window.isRestorable && window.styleMask.contains(.titled) {
+            window.close()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

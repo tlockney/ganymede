@@ -46,3 +46,33 @@ defaults. The app never set it.
   specs, so the page asks `api/kernelspecs` again to learn why.
 - Synthesized enum `Codable` decodes an optional associated value with
   `decodeIfPresent`, so sets saved without the new key still decode.
+
+**Measured on a Mac** (macOS 27, the build before the wait below). Tabs
+never came back.
+
+- A restored window's `@SceneStorage` values and `target` are all empty at
+  `onAppear`. They arrive 180 to 550 ms later, 70 to 220 ms after
+  `didFinishRestoringWindowsNotification`, the four within about 4 ms of each
+  other and in no fixed order. The window had saved its start screen over
+  them by then.
+- A restored window appears before that notification. The start window the
+  app opens when nothing was saved appears after it.
+- `attachHostWindow` runs many times per window, sometimes before `onAppear`.
+- A file opened from the Finder at launch went into the restored window as if
+  it were blank, and the tabs that arrived afterwards were lost.
+- With the setting turned off and then Quit, macOS still saved the windows
+  and restored them, though our key and `NSQuitAlwaysKeepsWindows` both read
+  false: it reads the latter at launch. `isRestorable = false` at Quit didn't
+  help. Quitting with no window open left nothing to restore.
+
+**Changed after that.**
+
+- A window that appears while macOS is restoring, without its tabs, waits
+  (`SavedTabsWait`): 50 ms after the first value arrives, or 3 s after the
+  notification with none, or 10 s without the notification. Meanwhile it
+  writes none of the values.
+- Files and links asked for while a window waits are held until the last one
+  has its tabs.
+- A tab opened while the window waits is kept beside the restored ones.
+- With the setting off, a restored window leaves out what arrives, and Quit
+  closes the windows before it replies, so macOS has none to save.

@@ -36,6 +36,17 @@ final class ReopenWindowsTests: XCTestCase {
         XCTAssertEqual(written, true)
     }
 
+    func testQuitClosesTheWindowsOnlyWhenOff() {
+        func closes(_ reopens: Bool, test: Bool, restoring: Bool) -> Bool {
+            ReopenWindows.closesWindowsAtQuit(
+                reopens: reopens, underUITest: test, restorationUnderTest: restoring)
+        }
+        XCTAssertTrue(closes(false, test: false, restoring: false))
+        XCTAssertFalse(closes(true, test: false, restoring: true))
+        XCTAssertTrue(closes(false, test: true, restoring: true))
+        XCTAssertFalse(closes(false, test: true, restoring: false))
+    }
+
     func testUnderUITestsTheSystemKeyIsLeftAlone() {
         ReopenWindows.set(false, in: defaults, writesSystemKey: false)
         XCTAssertFalse(ReopenWindows.isOn(in: defaults))

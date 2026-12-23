@@ -235,6 +235,42 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         waitForTextInWebView("beta-ready", timeout: 30)
     }
 
+    /// With Settings › General's toggle off, two windows open at Quit don't
+    /// come back. The choice is kept in the test's own defaults.
+    func testReopenTurnedOffReopensNothing() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["CI"]?.isEmpty == false,
+            "writes the app's saved window state, which an installed app shares")
+        for name in ["alpha", "beta"] {
+            try writeNotebook(relativePath: "\(name).ipynb", cells: [codeCell("console.log('\(name)-ready');")])
+        }
+
+        launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
+        waitForNotebookOpen(timeout: 30)
+        app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
+        XCTAssertTrue(waitUntil(timeout: 10) { elements("workspace-tab").count == 2 })
+        let sidebar = waitFor(element("folder-sidebar"), timeout: 10)
+        waitFor(sidebarRow("beta.ipynb", in: sidebar), timeout: 10).click()
+        waitForTextInWebView("beta-ready", timeout: 25)
+        waitFor(app.menuBars.menuBarItems["Window"].menuItems["Move Tab to New Window"], timeout: 5).click()
+        waitFor(notebookWindow("beta"), timeout: 15)
+
+        app.typeKey(",", modifierFlags: .command)
+        let toggle = waitFor(element("settings-reopen-windows"), timeout: 15)
+        toggle.click()
+        XCTAssertTrue(waitUntil(timeout: 5) { "\(toggle.value ?? "")" == "0" }, "the toggle is off")
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
+
+        launchApp(windowSize: "1000x700", keepState: true, restoresWindows: true)
+        waitFor(element("workspace-tab"), timeout: 30)
+        // Past the moment restored values would have arrived.
+        RunLoop.current.run(until: Date().addingTimeInterval(5))
+        XCTAssertEqual(elements("workspace-tab").count, 1, "one new window")
+        XCTAssertFalse(notebookWindow("alpha").exists)
+        XCTAssertFalse(notebookWindow("beta").exists)
+    }
+
     private func tabCount(in window: XCUIElement) -> Int {
         window.descendants(matching: .any).matching(identifier: "workspace-tab").count
     }

@@ -220,6 +220,71 @@ final class OpenRequestsTests: XCTestCase {
         XCTAssertNil(requests.front)
     }
 
+    // MARK: Windows waiting for their saved tabs (#1224)
+
+    func testHeldFilesOutlastLaunchAndTheBlankWindowStillShowsOne() {
+        let requests = OpenRequests()
+        var opened: [WindowTarget] = []
+        requests.openWindow = { opened.append($0) }
+        let window = UUID()
+        requests.hold(window)
+        requests.add([a])
+        XCTAssertNil(requests.take(blank: true).shown)
+        requests.finishLaunching()
+        XCTAssertEqual(requests.pending, [.file(a)])
+        XCTAssertNil(requests.front)
+        requests.register(window, blank: true)
+        requests.release(window)
+        XCTAssertFalse(requests.isHeld)
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertEqual(requests.front, .file(a))
+        XCTAssertEqual(requests.take(blank: true).shown, .file(a))
+    }
+
+    func testHeldFilesOpenOnceEveryWindowHasItsTabs() {
+        let requests = OpenRequests()
+        var opened: [WindowTarget] = []
+        requests.openWindow = { opened.append($0) }
+        let first = UUID(), second = UUID()
+        requests.hold(first)
+        requests.hold(second)
+        requests.add([a])
+        requests.finishLaunching()
+        requests.register(first, blank: false)
+        requests.release(first)
+        XCTAssertTrue(requests.isHeld)
+        XCTAssertTrue(requests.take(blank: false).others.isEmpty)
+        requests.register(second, blank: false)
+        requests.release(second)
+        XCTAssertEqual(opened, [.file(a)])
+        XCTAssertTrue(requests.pending.isEmpty)
+    }
+
+    func testAWindowSettledBeforeLaunchEndsTakesThem() {
+        let requests = OpenRequests()
+        let window = UUID()
+        requests.hold(window)
+        requests.add([a])
+        requests.register(window, blank: false)
+        requests.release(window)
+        XCTAssertEqual(requests.take(blank: false).others, [.file(a)])
+    }
+
+    func testFilesAskedForAfterLaunchWaitWhileHeld() {
+        let requests = OpenRequests()
+        requests.finishLaunching()
+        var opened: [WindowTarget] = []
+        requests.openWindow = { opened.append($0) }
+        let window = UUID()
+        requests.hold(window)
+        requests.add([a])
+        XCTAssertTrue(opened.isEmpty)
+        requests.release(window)
+        XCTAssertEqual(opened, [.file(a)])
+        requests.release(window)
+        XCTAssertEqual(opened, [.file(a)], "a second release does nothing")
+    }
+
     func testOneChangePerBatch() {
         let requests = OpenRequests()
         let changes = Counter()
