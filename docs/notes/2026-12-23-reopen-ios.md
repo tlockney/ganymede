@@ -42,5 +42,7 @@ when the app is swiped away. The iPhone kept nothing.
 - The iPhone's page reports no path while it loads or waits for a machine, so
   the record is written when a notebook is asked for, and otherwise only by a
   reported path, the list, or a connected page losing its file.
-- Not yet run on a device or simulator: the code and tests were written where
-  Swift can't build.
+- Encoded tab sets can differ in key order, so tests encode once and compare
+  with that. The app compares decoded sets.
+- Run in simulators, not on a device. The tests drop the scene's tabs
+  themselves in place of the swipe that closes the app.
