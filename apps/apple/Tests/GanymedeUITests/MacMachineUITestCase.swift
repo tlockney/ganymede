@@ -186,14 +186,19 @@ class MacMachineUITestCase: GanymedeUITestCase {
 
     // MARK: The Mac's pasteboard
 
+    /// One pasteboard item's data by type, in `item.types`' order: an app
+    /// may paste the first type it can read, so putting an item back keeps
+    /// that order (#1223).
+    typealias SavedPasteboardItem = [(type: NSPasteboard.PasteboardType, data: Data)]
+
     /// The general pasteboard's items, copied so a test can put them back.
-    func savePasteboard() -> [[NSPasteboard.PasteboardType: Data]] {
+    func savePasteboard() -> [SavedPasteboardItem] {
         (NSPasteboard.general.pasteboardItems ?? []).map { item in
-            Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
+            item.types.compactMap { type in item.data(forType: type).map { (type: type, data: $0) } }
         }
     }
 
-    func restorePasteboard(_ saved: [[NSPasteboard.PasteboardType: Data]]) {
+    func restorePasteboard(_ saved: [SavedPasteboardItem]) {
         let board = NSPasteboard.general
         board.clearContents()
         let items = saved.map { entry -> NSPasteboardItem in
