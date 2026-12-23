@@ -152,7 +152,7 @@ instead. Its README has the details and its tests.
 ## Using it in an app
 
 The apps take `Package.swift` here as a local Swift package
-(`apple/project.yml`). Register the bridge on the
+(`apps/apple/project.yml`). Register the bridge on the
 web view that runs kernels, never on one that renders notebook outputs:
 
 ```swift

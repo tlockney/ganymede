@@ -2,7 +2,7 @@
 
 > [!NOTE]
 > It isn't published to npm or PyPI: build it from a checkout of
-> ganymede-ui's `main`, as below.
+> Ganymede's `main`, as below.
 
 A JupyterLab 4 extension that answers `connectDevice(jupyter.comm)`
 from cdp-kernel cells (the device package's remote transport,
