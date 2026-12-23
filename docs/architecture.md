@@ -114,10 +114,10 @@ bottom do no I/O, so they build for any target.
 | `ganymede-protocol` | Message types, the ZeroMQ multipart frame layout with HMAC, connection files, the websocket codecs. |
 | `ganymede-nbformat` | nbformat 4.5 reading and writing. |
 
-Outside the Rust core, and outside this repository, Ganymede's own UI
-lives in [tlockney/ganymede-ui](https://github.com/tlockney/ganymede-ui):
-a web app that is a client of this server's API, and the Mac, iPad and iPhone app
-around it. How they are built is on ganymede-ui's
+Outside the Rust core, Ganymede's own UI lives in
+[`apps/`](https://github.com/tlockney/ganymede/tree/main/apps): a web app in `apps/web/` that is a client of this
+server's API, and the Mac, iPad and iPhone app around it in `apps/apple/`.
+How they are built is on the web app's
 [architecture](ganymede-ui/architecture.md) page.
 
 ### Seams

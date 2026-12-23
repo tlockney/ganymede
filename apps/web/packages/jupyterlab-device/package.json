@@ -12,8 +12,8 @@
   "author": "Thomas Lockney <thomas@lockney.net>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tlockney/ganymede-ui.git",
-    "directory": "packages/jupyterlab-device"
+    "url": "git+https://github.com/tlockney/ganymede.git",
+    "directory": "apps/web/packages/jupyterlab-device"
   },
   "type": "module",
   "main": "lib/index.js",

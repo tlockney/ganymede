@@ -5,7 +5,7 @@
   "type": "module",
   "description": "The Ganymede docs site, built with VitePress.",
   "scripts": {
-    "fetch-ui": "sh scripts/fetch-ganymede-ui.sh",
+    "fetch-ui": "sh scripts/fetch-app-docs.sh",
     "fetch-cell-api": "node scripts/fetch-cell-api.mjs",
     "fetch-examples": "node scripts/fetch-examples.mjs",
     "test": "node --test scripts/*.test.mjs",

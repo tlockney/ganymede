@@ -1,7 +1,9 @@
 # Development
 
-Ganymede is a Cargo workspace, and `docs/` is this site. The TypeScript for
-web-view UIs is in [tlockney/ganymede-ui](https://github.com/tlockney/ganymede-ui).
+Ganymede is a Cargo workspace, and `docs/` is this site. The apps are in
+`apps/`: the web app and its TypeScript packages in
+[`apps/web`](../apps/web/CONTRIBUTING.md), and the Mac, iPad and iPhone apps
+in [`apps/apple`](../apps/apple/README.md).
 
 ## Build and test
 
@@ -271,35 +273,30 @@ Markdown in `docs/`, built by VitePress:
 
 ```sh
 cd docs && npm install
-npm run fetch-ui # ganymede-ui's docs, from its main branch
-npm run fetch-cell-api # the cell API reference, from cdp-kernel and ganymede-ui
+npm run fetch-ui # the apps' docs, from apps/web/docs/
+npm run fetch-cell-api # the cell API reference, from cdp-kernel and apps/web/packages/device
+npm run fetch-examples # the example notebooks and agent journals
 npm run dev      # live preview
 npm run build    # into docs/.vitepress/dist
 ```
 
-The pages under `/docs/ganymede-ui/` are
-[tlockney/ganymede-ui](https://github.com/tlockney/ganymede-ui)'s
-`docs/*.md`, copied into `docs/ganymede-ui/` (not committed) by
-`npm run fetch-ui`; set `GANYMEDE_UI_DIR` to copy from a local checkout
-instead. Edit them in ganymede-ui. Without the copy the site builds
-without them. ganymede-ui's `docs` workflow used to send a
-`repository_dispatch` (`ganymede-ui-docs`) when they changed on its
-`main`, which rebuilt and deployed this site. The apps now live in
-`apps/web/`, and that workflow was not moved here (#1191): nothing sends
-the dispatch any more, and `npm run fetch-ui` still reads ganymede-ui's
-`main`, which no longer gets the apps' changes. Reading `apps/web/docs/`
-from this tree instead, and adding it to `pages.yml`'s paths, is a
-follow-up.
+The pages under `/docs/ganymede-ui/` are the apps' docs,
+`apps/web/docs/*.md` (all but the dev log), copied into `docs/ganymede-ui/`
+(not committed) by `npm run fetch-ui`. Edit them in `apps/web/docs/`. The
+path is the one they had while the apps lived in ganymede-ui, so published
+links keep working. The example notebooks under `/docs/examples/` are
+rendered from `apps/web/examples/` and `examples/journals/` by
+`npm run fetch-examples`.
 
 The pages under `/docs/cell-api/` are the reference pages that
 [cdp-kernel](https://github.com/tlockney/cdp-kernel)
 (`docs/jupyter-reference.md`, `docs/widgets-reference.md`) and
-ganymede-ui's device package
-([`packages/device/docs/reference.md`](https://github.com/tlockney/ganymede-ui/blob/main/packages/device/docs/reference.md))
+the device package
+([`apps/web/packages/device/docs/reference.md`](../apps/web/packages/device/docs/reference.md))
 generate from the doc comments on their types,
 copied into `docs/cell-api/` (not committed) by `npm run fetch-cell-api`;
-set `CDP_KERNEL_DIR` or `GANYMEDE_UI_DIR` to copy from a local
-checkout. Edit the doc comments there. The chart gallery
+set `CDP_KERNEL_DIR` to copy cdp-kernel's from a local checkout. Edit the
+doc comments at their source. The chart gallery
 (`docs/charts.md`, `/docs/cell-api/charts`) is cdp-kernel's guide, written
 by hand, copied the same way. The script points links to
 cdp-kernel's guides at cdp-kernel.org, and other links that leave the

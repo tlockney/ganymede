@@ -18,7 +18,8 @@ this note next to it, in the docs page, README, or landing page:
 ```
 
 It renders as a note on GitHub and on the site. Keep the words
-`**Unreleased.**` as they are: the release looks for them. Put one note
+`**Unreleased.**` as they are: the release looks for them. The rest of
+the note may say what is unreleased, or what the release does instead. Put one note
 per section the feature adds, not one per paragraph. A change to a
 feature that is already released needs no note, and `site/install.sh`
 goes live on merge, so it must keep working with the latest release.

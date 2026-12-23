@@ -73,8 +73,8 @@ export const REFERENCE_SOURCES: readonly ReferenceSource[] = [
     title: 'device reference',
     packageName: '@tlockney/ganymede-device',
     file: 'docs/reference.md',
-    repo: 'tlockney/ganymede-ui',
-    docsDir: 'packages/device/docs/',
+    repo: 'tlockney/ganymede',
+    docsDir: 'apps/web/packages/device/docs/',
   },
 ];
 

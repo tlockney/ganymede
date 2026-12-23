@@ -11,8 +11,8 @@ the [Roadmap](roadmap.md).
 
 ## What was built
 
-- **The app.** One SwiftUI app for the Mac, iPad and iPhone, in ganymede-ui's
-  [`apple/`](https://github.com/tlockney/ganymede-ui/tree/main/apple),
+- **The app.** One SwiftUI app for the Mac, iPad and iPhone, in
+  [`apps/apple/`](https://github.com/tlockney/ganymede/tree/main/apps/apple) (ganymede-ui's `apple/` until the repositories merged),
   runs Ganymede in its own process through `ganymede-ffi` and shows
   ganymede-ui in a web view. The plan had the web view reach the core
   through a message bridge with no HTTP; running the ordinary server on

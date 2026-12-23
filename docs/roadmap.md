@@ -192,7 +192,7 @@ In order of priority.
    Python stays out of the product (ganymede-ui 0.20.0,
    [ganymede-ui#258](https://github.com/tlockney/ganymede-ui/issues/258)).
    Next:
-   - device APIs (ganymede-ui's [`packages/device`](https://github.com/tlockney/ganymede-ui/tree/main/packages/device));
+   - device APIs ([`apps/web/packages/device`](https://github.com/tlockney/ganymede/tree/main/apps/web/packages/device));
    - automation: Shortcuts, links, MCP from the Mac app, Spotlight
      ([ganymede-ui#301](https://github.com/tlockney/ganymede-ui/issues/301));
    - remaining iPad/iPhone unsaved-edit and backgrounding follow-ups

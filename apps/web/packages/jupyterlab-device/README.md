@@ -17,7 +17,7 @@ says (from a URL on Deno; from a checkout's `packages/device/dist/remote.js`
 on Node until the package is published):
 
 ```ts
-import { connectDevice } from 'https://raw.githubusercontent.com/tlockney/ganymede-ui/main/packages/device/src/comm.ts';
+import { connectDevice } from 'https://raw.githubusercontent.com/tlockney/ganymede/main/apps/web/packages/device/src/comm.ts';
 const device = await connectDevice(jupyter.comm);
 await device.clipboard.writeText('from JupyterLab'); // JupyterLab asks: "Copy to clipboard"
 await device.ui.confirm('Go on?');
