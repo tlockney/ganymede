@@ -151,7 +151,9 @@ final class PageStateTests: XCTestCase {
             let plain = PageState.Kernel(name: "python3", displayName: "Python 3", device: device)
             XCTAssertEqual(plain.pickerName, "Python 3")
             XCTAssertEqual(plain.pickerLabel, "Python 3")
+            XCTAssertNil(PageState.Kernel.label(forPickerName: plain.pickerName))
         }
+        XCTAssertEqual(PageState.Kernel.label(forPickerName: marked.pickerName), marked.pickerLabel)
     }
 
     func testReadsAKernelWithNoDeviceField() {
