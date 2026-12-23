@@ -32,6 +32,7 @@ import { createAgentLanguageService } from '../lib/agent-language';
 import { E2E_HOOKS, exposeForE2E } from '../lib/e2e-hooks';
 import { LANGUAGES } from '../lib/kernel-comm';
 import { attachTypeErrors, type TypeErrorsHandle } from '../lib/type-errors';
+import { appFollowsKeyboard } from '../lib/on-screen-keyboard';
 import { attachLanguageFeatures, type LanguageFeatures } from '../lib/language-editor';
 import { installTableOutput } from '../lib/table-output';
 import { CellMenu } from './CellMenu';
@@ -300,6 +301,11 @@ export type NotebookController = {
   untilEditable(timeoutMs?: number): Promise<boolean>;
   /** The active cell's type. */
   cellType: CellType;
+  /**
+   * A cell's editor has the focus in edit mode, with the page not pinch
+   * zoomed, so the key row can show (`PageState.editingCell`).
+   */
+  editingCell?: boolean;
   /**
    * The 0-based active cell index in Notebook view, or the current reading cell
    * index in Journal view (#913); null when the notebook has no cells.
@@ -700,6 +706,8 @@ export function NotebookPane({
    * Mac chip calls it while no running kernel's kernelspec names one.
    */
   const [language, setLanguage] = useState<string>();
+  /** Whether a cell's editor has the focus in edit mode, as the key row sees it. */
+  const [editingCell, setEditingCell] = useState(false);
   /** Whether the notebook is a journal (`metadata.ganymede.journal` or agent cells). */
   const [isJournal, setIsJournal] = useState(false);
   /** Whether the journal view is showing (#184); decided when the file opens. */
@@ -2641,6 +2649,7 @@ export function NotebookPane({
       dirty,
       trusted,
       cellType,
+      editingCell,
       activeCell: reportedActiveCell,
       cellCount,
       ranCellCount,
@@ -2918,15 +2927,39 @@ export function NotebookPane({
             .catch(() => undefined)
             .then(() => {
               if (notebook.isDisposed || journalRef.current) return;
+              // Another cell was picked while this scrolled.
+              if (notebook.activeCell !== cell) return;
               notebook.deselectAll();
               notebook.select(cell);
             });
           return true;
         }
-        notebook.mode = 'command';
-        notebook.deselectAll();
-        notebook.activeCellIndex = index;
-        void notebook.scrollToCell(cell, 'start');
+        if (appFollowsKeyboard()) {
+          // In the iPhone app, `scrollToCell` ends by focusing the cell's editor, which opens
+          // the on-screen keyboard (ganymede#1241). Do the rest of it, and
+          // take the focus from any editor, so an open keyboard closes.
+          notebook.setMode('command', { focus: false });
+          notebook.deselectAll();
+          notebook.activeCellIndex = index;
+          const focused = document.activeElement;
+          if (focused instanceof HTMLElement && notebook.node.contains(focused)) focused.blur();
+          void notebook
+            .scrollToItem(index, 'start')
+            .catch(() => undefined)
+            .then(() => {
+              if (notebook.isDisposed || journalRef.current) return;
+              // Another cell was picked while this scrolled.
+              if (notebook.activeCell !== cell) return;
+              notebook.deselectAll();
+              notebook.select(cell);
+            });
+        } else {
+          notebook.mode = 'command';
+          notebook.deselectAll();
+          notebook.activeCellIndex = index;
+          void notebook.scrollToCell(cell, 'start');
+        }
+        // The cell's node takes the focus, so hardware keys work.
         notebook.activate();
         return true;
       },
@@ -2976,6 +3009,7 @@ export function NotebookPane({
     openRecovery,
     lock,
     cellType,
+    editingCell,
     activeCell,
     journalCell,
     cellCount,
@@ -3325,7 +3359,13 @@ export function NotebookPane({
           </button>
         </div>
       )}
-      {!journal && !cantEdit && <KeyboardBar notebook={open.notebook} commands={open.commands} />}
+      {!journal && !cantEdit && (
+        <KeyboardBar
+          notebook={open.notebook}
+          commands={open.commands}
+          onEditingChange={setEditingCell}
+        />
+      )}
       {menu && (
         <CellMenu
           notebook={open.notebook}

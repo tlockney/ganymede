@@ -231,6 +231,34 @@ struct PhoneKernelChipState: Equatable {
     }
 }
 
+/// Whether the iPhone shows its bars around the page: the header strip, the
+/// bottom bar and the system's form bar (arrows and checkmark). They make
+/// room for code while a cell is edited with the on-screen keyboard
+/// (ganymede#1241); the page's key row has the key that puts it away.
+enum PhoneEditingChrome {
+    /// More than a hardware keyboard's small bar at the bottom of the
+    /// screen, and less than any on-screen keyboard.
+    static let minimumKeyboardOverlap: CGFloat = 120
+
+    /// How much of the window the keyboard's end frame covers, both in the
+    /// window's coordinates.
+    static func overlap(keyboard: CGRect, window: CGRect) -> CGFloat {
+        let covered = window.intersection(keyboard)
+        return covered.isNull ? 0 : covered.height
+    }
+
+    /// Whether the on-screen keyboard is up.
+    static func keyboardUp(overlap: CGFloat) -> Bool {
+        overlap > minimumKeyboardOverlap
+    }
+
+    /// Hidden only while a notebook's cell is edited under the keyboard: a
+    /// keyboard for a sheet, an alert or another field keeps them.
+    static func showsBars(keyboardUp: Bool, editingCell: Bool, hasNotebook: Bool, journal: Bool) -> Bool {
+        !(keyboardUp && editingCell && hasNotebook && !journal)
+    }
+}
+
 /// Pure view-model for the iPhone floating glass bottom bar (#915), switching
 /// between Notebook mode (Outline, cell stepper, Run + Interrupt) and Journal
 /// mode (compact section navigation bar).

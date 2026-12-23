@@ -486,6 +486,11 @@ struct PageState: Decodable, Equatable {
     var accessWanted: [String]?
     /// The active cell's type: `code`, `markdown` or `raw`.
     var cellType: String?
+    /// Whether a cell's editor has the focus in edit mode and the page's key
+    /// row can show for it, not pinch zoomed (ganymede#1241), when the iPhone
+    /// hides its bars under an on-screen keyboard; absent from a page older
+    /// than that.
+    var editingCell: Bool?
     /// The 0-based active cell index in Notebook view, or the current reading
     /// cell index in Journal view (#913); absent from a page older than that.
     var activeCell: Int?

@@ -273,6 +273,19 @@ first.
   jump to that section), and **`+ Code`** / **`+ Text`** buttons at the
   foot.
 
+- **Room for code:** While a cell is edited with the on-screen keyboard,
+  the header strip, the bottom bar and the system's arrows and checkmark
+  are hidden. The page's [key row](shortcuts.md#on-a-touch-screen) shows
+  over the keyboard, and its Hide keyboard key brings the header strip and
+  bottom bar back. With a hardware keyboard the bars stay. On the iPhone,
+  Next, Previous, the outline and go to cell select a cell without editing
+  it, so the keyboard stays down (with a hardware keyboard, Return edits
+  the cell).
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
 Terminals and text files cover the screen.
 
 ## On both

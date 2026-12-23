@@ -22,6 +22,12 @@ export const SidebarIcon = (p: P) => (
     <path d="M8 3.5v13M4.5 6.5h1.5M4.5 9h1.5" />
   </svg>
 );
+export const KeyboardHideIcon = (p: P) => (
+  <svg {...base(p)}>
+    <rect x="2.5" y="2.5" width="15" height="10" rx="2" />
+    <path d="M5.5 5.5h.01M8.5 5.5h.01M11.5 5.5h.01M14.5 5.5h.01M7 9.5h6M7.5 15l2.5 2.5 2.5-2.5" />
+  </svg>
+);
 export const PlayIcon = (p: P) => (
   <svg {...base(p)}>
     <path d="M6 4.5v11l9-5.5z" fill="currentColor" stroke="none" />

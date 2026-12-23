@@ -86,6 +86,16 @@ final class PageStateTests: XCTestCase {
         XCTAssertFalse(state.showsJournalPicker, "a data file has no journal switch")
     }
 
+    func testReadsWhetherACellIsEdited() {
+        let body: [String: Any] = ["path": "Io.ipynb", "dirty": false, "kernelMissing": false, "trusted": true,
+                                   "kernels": [Any](), "editingCell": true]
+        XCTAssertEqual(PageState(body: body)?.editingCell, true)
+        var older = body
+        older["editingCell"] = nil
+        XCTAssertEqual(PageState(body: older)?.path, "Io.ipynb", "decoded")
+        XCTAssertNil(PageState(body: older)?.editingCell)
+    }
+
     func testReadsTheNotebookTitle() {
         let body: [String: Any] = [
             "path": "moons/Io.ipynb", "title": "Io moons", "dirty": false,
