@@ -235,6 +235,49 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
         waitForTextInWebView("beta-ready", timeout: 30)
     }
 
+    /// Quit in Zen mode with the bottom panel open (#1224): the window comes
+    /// back out of Zen mode, with its tabs and the panel. What says so is
+    /// saved with the window and arrives after it appears.
+    func testQuitInZenModeReopensTheLayout() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["CI"]?.isEmpty == false,
+            "writes the app's saved window state, which an installed app shares")
+        for name in ["alpha", "beta"] {
+            try writeNotebook(relativePath: "\(name).ipynb", cells: [codeCell("console.log('\(name)-ready');")])
+        }
+
+        launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
+        waitForNotebookOpen(timeout: 30)
+        setSidebarVisible(true)
+        app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
+        XCTAssertTrue(waitUntil(timeout: 10) { elements("workspace-tab").count == 2 })
+        let files = waitFor(element("folder-sidebar"), timeout: 10)
+        waitFor(sidebarRow("beta.ipynb", in: files), timeout: 10).click()
+        waitForTextInWebView("beta-ready", timeout: 25)
+
+        let sidebar = element("navigator-sidebar")
+        let panel = element("bottom-panel")
+        app.typeKey("z", modifierFlags: [.control, .command])
+        waitForDisappear(sidebar, timeout: 10)
+        app.typeKey("`", modifierFlags: .control)
+        waitFor(panel, timeout: 10)
+
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
+
+        launchApp(windowSize: "1000x700", keepState: true, restoresWindows: true)
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { elements("workspace-tab").count == 2 },
+            "both tabs are back, not \(elements("workspace-tab").count)")
+        waitFor(sidebar, timeout: 15)
+        waitFor(panel, timeout: 15)
+        app.menuBars.menuBarItems["View"].click()
+        XCTAssertTrue(
+            app.menuBars.menuBarItems["View"].menuItems["Enter Zen Mode"].waitForExistence(timeout: 5),
+            "Zen mode is off")
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     /// With Settings › General's toggle off, two windows open at Quit don't
     /// come back. The choice is kept in the test's own defaults.
     func testReopenTurnedOffReopensNothing() throws {

@@ -445,6 +445,12 @@ final class OpenRequests {
         pending = added
     }
 
+    /// A link's machine notebook (#1385): queued while a window waits for its
+    /// saved tabs (#1224), which may have it, else `openNow` shows it.
+    func openLink(_ target: WindowTarget, openNow: (WindowTarget) -> Void) {
+        if isHeld { open(target) } else { openNow(target) }
+    }
+
     /// The window `front` named has come forward.
     func broughtForward() {
         front = nil

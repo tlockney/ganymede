@@ -64,13 +64,19 @@ never came back.
   and restored them, though our key and `NSQuitAlwaysKeepsWindows` both read
   false: it reads the latter at launch. `isRestorable = false` at Quit didn't
   help. Quitting with no window open left nothing to restore.
+- After a force quit, tabs opened about 32 s before it were lost, and tabs
+  opened about 45 s before it came back. One try each.
 
 **Changed after that.**
 
 - A window that appears while macOS is restoring, without its tabs, waits
-  (`SavedTabsWait`): 50 ms after the first value arrives, or 3 s after the
+  (`SavedTabsWait`): 50 ms after the saved tabs arrive, 1 s after another
+  value while they haven't (old versions saved only a target), 3 s after the
   notification with none, or 10 s without the notification. Meanwhile it
   writes none of the values.
+- The panel, inspector and Zen mode values arrive as late, so they are read
+  when the wait ends, not at `onAppear`, where a window quit in Zen mode
+  stayed in it.
 - Files and links asked for while a window waits are held until the last one
   has its tabs.
 - A tab opened while the window waits is kept beside the restored ones.

@@ -285,6 +285,26 @@ final class OpenRequestsTests: XCTestCase {
         XCTAssertEqual(opened, [.file(a)], "a second release does nothing")
     }
 
+    func testAMachineLinkWaitsOnlyWhileAWindowDoes() {
+        let requests = OpenRequests()
+        requests.finishLaunching()
+        var opened: [WindowTarget] = []
+        requests.openWindow = { opened.append($0) }
+        var shown: [WindowTarget] = []
+        requests.openLink(machineFile) { shown.append($0) }
+        XCTAssertEqual(shown, [machineFile])
+        XCTAssertTrue(requests.pending.isEmpty)
+
+        let window = UUID()
+        requests.hold(window)
+        requests.openLink(machineFile) { shown.append($0) }
+        XCTAssertEqual(shown, [machineFile], "not shown past the hold")
+        XCTAssertEqual(requests.pending, [machineFile])
+        XCTAssertTrue(opened.isEmpty)
+        requests.release(window)
+        XCTAssertEqual(opened, [machineFile])
+    }
+
     func testOneChangePerBatch() {
         let requests = OpenRequests()
         let changes = Counter()

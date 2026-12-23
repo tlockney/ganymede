@@ -52,9 +52,10 @@ final class NotebookMoveTests: XCTestCase {
         XCTAssertFalse(install().contains(move.pageScriptSource))
     }
 
-    /// The web view made again for a changed place is still told.
+    /// Reading the tab's place again, which can give it a new web view,
+    /// leaves the move for that view.
     @MainActor
-    func testAPlaceChangeBeforeThePageOpensKeepsTheMove() {
+    func testReadingAChangedPlaceKeepsTheMove() {
         let tab = movedTab()
         tab.readPlace(currentPlace: .thisMac(UUID().uuidString), thisMacRoot: { _ in nil })
         XCTAssertEqual(tab.move, move)

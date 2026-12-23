@@ -22,7 +22,8 @@ struct ContentView: View {
     @State private var handoff: WorkspaceTabHandoff.PendingWindow?
     @State private var didRestoreTabs = false
     /// The wait for what was saved of this window (#1224). While it holds,
-    /// none of the saved values below nor `target` is written.
+    /// none of the saved values below nor `target` is written, and the
+    /// layout isn't read (`restoreLayout`).
     @State private var tabsWait = SavedTabsWait()
     /// The bottom panel's terminals (#248), and whether it shows and how
     /// tall it is, kept with the window across launches.
@@ -63,7 +64,8 @@ struct ContentView: View {
     @AppStorage(ZenMode.hidesStatusBarKey, store: UITestHarness.defaults) private var zenHidesStatusBar = true
     /// A fill to put back once leaving Zen mode has shown its panels (#1173).
     @State private var zenRefill: WindowArea?
-    /// Whether this window has already left a Zen mode it was restored in.
+    /// Whether this window has had its restored layout, and so left any Zen
+    /// mode it was restored in.
     @State private var didExitZenOnLaunch = false
     /// A newer release, once a check found it (#411).
     private let updater = AppUpdater.shared
@@ -369,7 +371,7 @@ struct ContentView: View {
     private var macRestoreSync: some View {
         macTabSync
         .onChange(of: [savedTabs, savedSidebar, savedTarget]) { _, _ in
-            tabsWait.valueArrived()
+            tabsWait.valueArrived(hasTabs: !savedTabs.isEmpty)
         }
         .onChange(of: tabsWait.state) { _, _ in
             if tabsWait.settle() { restoreAfterWaiting() }
@@ -496,7 +498,10 @@ struct ContentView: View {
                 }
             }
         }
-        if !tabsWait.isHolding { saveWindowState() }
+        if !tabsWait.isHolding {
+            restoreLayout(reopens: true)
+            saveWindowState()
+        }
         noteOpenRequests()
         model.openRequests.openWindow = { [openWindow] nextTarget in
             WorkspaceTabs.openTarget(nextTarget) { openWindow(value: $0) }
@@ -528,16 +533,88 @@ struct ContentView: View {
         return false
     }
 
+    /// Reads what the window kept of its layout, once that is in (#1224): the
+    /// panel, then Zen mode, which puts back what it hid, then the inspector.
+    /// With `reopens` false the window is left as a new one is, out of Zen
+    /// mode, keeping what was opened in it while it waited.
+    private func restoreLayout(reopens: Bool) {
+        if reopens {
+            // Chosen by the person while the window waited, or on screen already.
+            let inspectorChosen = inspector.isShown
+            restorePanel()
+            if !didExitZenOnLaunch, inZen { exitZen(onLaunch: true) }
+            restoreInspector(keepingTab: inspectorChosen)
+        } else {
+            zenSnapshot = ""
+            sidebarShown = true
+            toolbarShown = true
+        }
+        didExitZenOnLaunch = true
+        saveLayoutState()
+        syncVariablesInspection()
+    }
+
+    /// UI tests keep the panel and inspector in their own defaults, as macOS
+    /// restores nothing for them; a test of restoration (#1224) reads what
+    /// the app does.
+    private var readsUITestLayout: Bool {
+        UITestHarness.isActive && !UserDefaults.standard.bool(forKey: ReopenWindows.systemKey)
+    }
+
+    private func restorePanel() {
+        let savedHeight = readsUITestLayout
+            ? UITestHarness.defaults.double(forKey: "uitest.panel.height")
+            : 0
+        let initialHeight = savedHeight > 0 ? savedHeight : panelHeight
+        let initialShown = readsUITestLayout
+            ? (UITestHarness.defaults.object(forKey: "uitest.panel.shown") as? Bool ?? panelShown)
+            : panelShown
+        panel.resize(to: initialHeight, available: .infinity)
+        // Shells don't outlive the app: a panel that was showing comes
+        // back with a new one, as ⌃` would start.
+        if initialShown { panel.show(startingOn: activeWindowTerminal) }
+    }
+
+    private func restoreInspector(keepingTab: Bool) {
+        let initialShown = readsUITestLayout
+            ? (UITestHarness.defaults.object(forKey: "uitest.inspector.shown") as? Bool ?? inspectorShown)
+            : inspectorShown
+        let initialTab = readsUITestLayout
+            ? (UITestHarness.defaults.string(forKey: "uitest.inspector.tab") ?? inspectorTab)
+            : inspectorTab
+        let savedWidth = readsUITestLayout
+            ? UITestHarness.defaults.double(forKey: "uitest.inspector.width")
+            : 0
+        let initialWidth = savedWidth > 0 ? savedWidth : inspectorWidth
+        inspector.isShown = inspector.isShown || initialShown
+        if !keepingTab { inspector.tab = InspectorTab.restored(from: initialTab) }
+        inspector.resize(to: initialWidth, available: .infinity)
+    }
+
+    /// Writes what the panel and inspector are restored from.
+    private func saveLayoutState() {
+        panelShown = panel.isShown
+        panelHeight = panel.height
+        inspectorShown = inspector.isShown
+        inspectorTab = inspector.tab.rawValue
+        inspectorWidth = inspector.width
+    }
+
     /// The saved values are in, or won't come (#1224): the window restores
     /// them, or with the setting off shows the start folder, and then saves
     /// and takes what was asked to open meanwhile.
     private func restoreAfterWaiting() {
-        if !ReopenWindows.isOn(in: UITestHarness.defaults) {
+        let reopens = ReopenWindows.isOn(in: UITestHarness.defaults)
+        switch SettledWindow.after(reopens: reopens, arrived: target, restore: { restoreSavedState() }) {
+        case .startFolder:
             showStartFolder()
-        } else if !restoreSavedState(), let target {
-            showArrivedTarget(target)
+        case .showArrived(let arrived):
+            showArrivedTarget(arrived)
+        case .restored, .asItIs:
+            break
         }
         if let activePage, target != activePage.target { target = activePage.target }
+        restoreLayout(reopens: reopens)
         saveWindowState()
         noteOpenRequests()
         if let window = tabController.hostWindow { noteWindow(window) }
@@ -609,7 +686,7 @@ struct ContentView: View {
     private func handleTargetChange(_ newTarget: WindowTarget?) {
         noteOpenRequests()
         if tabsWait.isHolding {
-            tabsWait.valueArrived()
+            tabsWait.valueArrived(hasTabs: !savedTabs.isEmpty)
             return
         }
         if let newTarget, handoff == nil, savedTabs.isEmpty {
@@ -714,27 +791,17 @@ struct ContentView: View {
     /// `macWindow` with the bottom panel and the keyboard kept in step.
     private var macPanelSync: some View {
         macWindow
-        .onAppear {
-            let savedHeight = UITestHarness.isActive
-                ? UITestHarness.defaults.double(forKey: "uitest.panel.height")
-                : 0
-            let initialHeight = savedHeight > 0 ? savedHeight : panelHeight
-            let initialShown = UITestHarness.isActive
-                ? (UITestHarness.defaults.object(forKey: "uitest.panel.shown") as? Bool ?? panelShown)
-                : panelShown
-            panel.resize(to: initialHeight, available: .infinity)
-            // Shells don't outlive the app: a panel that was showing comes
-            // back with a new one, as ⌃` would start.
-            if initialShown { panel.show(startingOn: activeWindowTerminal) }
-        }
         .onChange(of: panel.isShown) { _, shown in
-            panelShown = shown
-            if UITestHarness.isActive {
-                UITestHarness.defaults.set(shown, forKey: "uitest.panel.shown")
+            if !tabsWait.isHolding {
+                panelShown = shown
+                if UITestHarness.isActive {
+                    UITestHarness.defaults.set(shown, forKey: "uitest.panel.shown")
+                }
             }
             layout.noteChange(of: .panel, shown: shown)
         }
         .onChange(of: panel.height) { _, new in
+            guard !tabsWait.isHolding else { return }
             panelHeight = new
             if UITestHarness.isActive {
                 UITestHarness.defaults.set(new, forKey: "uitest.panel.height")
@@ -769,8 +836,8 @@ struct ContentView: View {
     #endif
 
     #if os(macOS)
-    /// `macPanelSync` with Zen mode: its View menu items, the fill it puts
-    /// back, and leaving it when a window opens in it (#1173).
+    /// `macPanelSync` with Zen mode: its View menu items and the fill it puts
+    /// back (#1173). `restoreLayout` leaves it when a window opens in it.
     private var macZenSync: some View {
         macPanelSync
         .focusedSceneValue(\.zenToggles, ZenToggles(
@@ -785,11 +852,6 @@ struct ContentView: View {
             guard let area else { return }
             zenRefill = nil
             DispatchQueue.main.async { applyZenFill(area) }
-        }
-        .onAppear {
-            guard !didExitZenOnLaunch else { return }
-            didExitZenOnLaunch = true
-            if inZen { exitZen(onLaunch: true) }
         }
     }
     #endif
@@ -816,39 +878,27 @@ struct ContentView: View {
                 layout.toggle(.notebook)
             }
         })
-        .onAppear {
-            let initialShown = UITestHarness.isActive
-                ? (UITestHarness.defaults.object(forKey: "uitest.inspector.shown") as? Bool ?? inspectorShown)
-                : inspectorShown
-            let initialTab = UITestHarness.isActive
-                ? (UITestHarness.defaults.string(forKey: "uitest.inspector.tab") ?? inspectorTab)
-                : inspectorTab
-            let savedWidth = UITestHarness.isActive
-                ? UITestHarness.defaults.double(forKey: "uitest.inspector.width")
-                : 0
-            let initialWidth = savedWidth > 0 ? savedWidth : inspectorWidth
-            inspector.isShown = initialShown
-            inspector.tab = InspectorTab.restored(from: initialTab)
-            inspectorTab = inspector.tab.rawValue
-            inspector.resize(to: initialWidth, available: .infinity)
-            syncVariablesInspection()
-        }
         .onChange(of: inspector.isShown) { _, shown in
-            inspectorShown = shown
-            if UITestHarness.isActive {
-                UITestHarness.defaults.set(shown, forKey: "uitest.inspector.shown")
+            if !tabsWait.isHolding {
+                inspectorShown = shown
+                if UITestHarness.isActive {
+                    UITestHarness.defaults.set(shown, forKey: "uitest.inspector.shown")
+                }
             }
             layout.noteChange(of: .inspector, shown: shown)
             syncVariablesInspection()
         }
         .onChange(of: inspector.tab) { _, new in
-            inspectorTab = new.rawValue
-            if UITestHarness.isActive {
-                UITestHarness.defaults.set(new.rawValue, forKey: "uitest.inspector.tab")
+            if !tabsWait.isHolding {
+                inspectorTab = new.rawValue
+                if UITestHarness.isActive {
+                    UITestHarness.defaults.set(new.rawValue, forKey: "uitest.inspector.tab")
+                }
             }
             syncVariablesInspection()
         }
         .onChange(of: inspector.width) { _, new in
+            guard !tabsWait.isHolding else { return }
             inspectorWidth = new
             if UITestHarness.isActive {
                 UITestHarness.defaults.set(new, forKey: "uitest.inspector.width")
@@ -1683,7 +1733,9 @@ struct ContentView: View {
     }
 
     /// View › Enter / Exit Zen Mode (⌃⌘Z), and the palette's row (#1173).
+    /// Not while the window waits for what it saved (#1224).
     private func toggleZen() {
+        guard !tabsWait.isHolding else { return }
         if inZen { exitZen() } else { enterZen() }
     }
 
@@ -1698,12 +1750,13 @@ struct ContentView: View {
 
     /// Puts back the layout from before Zen mode, keeping what was shown
     /// during it. A window opening in Zen mode has not read its saved
-    /// panel and inspector yet, so it compares with what it stored.
+    /// inspector yet, so it compares with what it stored, and with what was
+    /// opened while it waited.
     private func exitZen(onLaunch: Bool = false) {
         let now = onLaunch
             ? ZenSnapshot(
-                sidebar: sidebarShown, inspector: inspectorShown, panel: panelShown,
-                toolbar: toolbarShown, filled: nil)
+                sidebar: sidebarShown, inspector: inspectorShown || inspector.isShown,
+                panel: panelShown || panel.isShown, toolbar: toolbarShown, filled: nil)
             : currentZenSnapshot
         let plan = ZenMode.exit(stored: zenSnapshot, now: now, onLaunch: onLaunch)
         zenSnapshot = plan.snapshot

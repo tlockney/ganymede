@@ -51,8 +51,11 @@ final class SavedTabsWait {
 
     typealias Schedule = @MainActor (Duration, @escaping @MainActor () -> Void) -> Void
 
-    /// From the first value to arrive, so the others are in too.
+    /// From the saved tabs' arrival, so the others are in too.
     static let settleDelay = Duration.milliseconds(50)
+    /// From the first value to arrive while the tabs aren't in: a window an
+    /// older version saved has only its target.
+    static let withoutTabs = Duration.seconds(1)
     /// From the end of restoring, when no value arrives.
     static let afterRestoring = Duration.seconds(3)
     /// From the start, should restoring never be said to have finished.
@@ -60,6 +63,7 @@ final class SavedTabsWait {
 
     private(set) var state = State.notWaiting
     @ObservationIgnored private var arrived = false
+    @ObservationIgnored private var tabsArrived = false
     @ObservationIgnored private let schedule: Schedule
 
     /// `schedule` is for tests.
@@ -97,11 +101,18 @@ final class SavedTabsWait {
         }
     }
 
-    /// One of the saved values, or the window's value, changed.
-    func valueArrived() {
-        guard state == .waiting, !arrived else { return }
+    /// One of the saved values, or the window's value, changed. `hasTabs` is
+    /// whether the saved tabs are in by now.
+    func valueArrived(hasTabs: Bool) {
+        guard state == .waiting else { return }
+        if hasTabs {
+            guard !tabsArrived else { return }
+            tabsArrived = true
+            schedule(Self.settleDelay) { [weak self] in self?.end() }
+        } else if !arrived {
+            schedule(Self.withoutTabs) { [weak self] in self?.end() }
+        }
         arrived = true
-        schedule(Self.settleDelay) { [weak self] in self?.end() }
     }
 
     /// Whether the window restores now.
@@ -118,6 +129,29 @@ final class SavedTabsWait {
 
     private func end() {
         if state == .waiting { state = .due }
+    }
+}
+
+/// What a window that has waited does with its page (#1224).
+enum SettledWindow: Equatable {
+    /// Its tabs are restored.
+    case restored
+    /// No tabs came of what was saved: it shows the window's value.
+    case showArrived(WindowTarget)
+    /// The setting is off: what arrived is left out.
+    case startFolder
+    /// Nothing came.
+    case asItIs
+
+    /// `restore` restores the saved values and says whether tabs came of them;
+    /// it isn't called with the setting off. `arrived` is read after it.
+    @MainActor
+    static func after(
+        reopens: Bool, arrived: @autoclosure () -> WindowTarget?, restore: () -> Bool
+    ) -> SettledWindow {
+        guard reopens else { return .startFolder }
+        if restore() { return .restored }
+        return arrived().map(SettledWindow.showArrived) ?? .asItIs
     }
 }
 #endif

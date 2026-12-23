@@ -74,11 +74,8 @@ enum AppURLHandler {
             else { throw AppURLError.noMachine(link.server) }
             NSApp.activate()
             let routed = model.routeLocalTarget(target)
-            // A window still waiting for its saved tabs (#1224) may have it.
-            if model.openRequests.isHeld {
-                model.openRequests.open(routed)
-            } else {
-                WorkspaceTabs.openTarget(routed) { model.openRequests.open($0) }
+            model.openRequests.openLink(routed) { target in
+                WorkspaceTabs.openTarget(target) { model.openRequests.open($0) }
             }
             return []
 
