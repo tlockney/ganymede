@@ -41,7 +41,8 @@ final class NotebookMoveTests: XCTestCase {
         func install() -> [String] {
             PageScripts.install(
                 on: view, loaded: nil, place: .thisDevice,
-                settings: PlaceSettings(sharesName: false, usesDevice: false), move: tab.move)
+                settings: PlaceSettings(sharesName: false, usesDevice: false), move: tab.move,
+                localRoot: nil)
             return view.configuration.userContentController.userScripts.map(\.source)
         }
         XCTAssertTrue(install().contains(move.pageScriptSource))

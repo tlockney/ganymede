@@ -21,8 +21,10 @@ it. The iPad and iPhone app is built from the same sources as the Mac's
   restarting the server). The web view loads the URL; the token becomes a
   login cookie.
 
-- It reuses the last port, so the page keeps its origin and ganymede-ui
-  its saved state.
+- It keeps to one port, so the page keeps its origin and ganymede-ui its
+  saved state. When that port is taken as the app starts, it uses another
+  until it quits, restarts of the server included, and a later launch goes
+  back once it is free.
 - Opened from the Finder, the app takes `PATH` from your login shell, so
   kernelspecs that run `node`, `deno` or `python3` start.
 - The window's sidebar, toolbar, custom tab strip, status bar, menus,

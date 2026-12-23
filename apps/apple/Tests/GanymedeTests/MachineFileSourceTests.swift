@@ -351,6 +351,12 @@ final class MachineFileSourceTests: XCTestCase {
         let q = try XCTUnwrap(action.question(for: entry, holdsOpen: true, dirty: false))
         XCTAssertEqual(q.message, "“Io” is open in this window.")
         XCTAssertEqual(q.detail, "Move it to the Trash and close it?")
+        let folder = FolderEntry(url: URL(fileURLWithPath: "/tmp/a", isDirectory: true), isDirectory: true)
+        let console = try XCTUnwrap(action.question(for: folder, holdsOpen: true, dirty: false, console: true))
+        XCTAssertEqual(console.message, "“a” is the folder of an open DuckDB console.")
+        XCTAssertTrue(console.detail.hasSuffix("and close the console?"))
+        let elsewhere = try XCTUnwrap(action.question(for: entry, holdsOpen: true, dirty: false, otherWindow: true))
+        XCTAssertEqual(elsewhere.message, "“Io” is open in another window.")
     }
 
     // MARK: Words for a machine that doesn't answer (#753)

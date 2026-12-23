@@ -622,9 +622,11 @@ final class PageStateTests: XCTestCase {
 
     func testBuildsTheFileMovedArgument() throws {
         let moved = try JSONSerialization.jsonObject(
-            with: Data(PageState.fileMoved(from: "Io.ipynb", to: "moons/Io.ipynb").utf8)) as? [String: Any]
+            with: Data(PageState.fileMoved(
+                from: "Io.ipynb", to: "moons/Io.ipynb", at: Date(timeIntervalSince1970: 1.5)).utf8)) as? [String: Any]
         XCTAssertEqual(moved?["from"] as? String, "Io.ipynb")
         XCTAssertEqual(moved?["to"] as? String, "moons/Io.ipynb")
+        XCTAssertEqual(moved?["at"] as? Int, 1500, "in ms, as the page's Date.now()")
         let deleted = try JSONSerialization.jsonObject(
             with: Data(PageState.fileMoved(from: "moons", to: nil).utf8)) as? [String: Any]
         XCTAssertTrue(deleted?["to"] is NSNull)
