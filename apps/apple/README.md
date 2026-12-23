@@ -250,19 +250,14 @@ without per-run authentication prompts (`sudo DevToolsSecurity -enable` and
 
 ## Download
 
-Since 0.3.0, each
-[ganymede-ui release](https://github.com/tlockney/ganymede-ui/releases)
+From 0.24.0, each
+[Ganymede release](https://github.com/tlockney/ganymede/releases)
 attaches `Ganymede-macOS-<version>.zip`: an Apple silicon app signed with a
 Developer ID, notarized, and stapled. Unzip it, move `Ganymede.app` to
 Applications, and open it; Gatekeeper opens it without a warning.
 `release.yml` builds it with `scripts/release-app.sh`
-([docs/releasing.md](../../docs/releasing.md)).
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. From the first release built from this repository, the zip is
-> attached to [Ganymede's release](https://github.com/tlockney/ganymede/releases)
-> and the app's feed is that release's.
+([docs/releasing.md](../../docs/releasing.md)). Versions 0.3.0 to 0.23 are on
+[ganymede-ui's releases](https://github.com/tlockney/ganymede-ui/releases).
 
 The latest build of `main` is always at
 [`main-build`](https://github.com/tlockney/ganymede/releases/tag/main-build):

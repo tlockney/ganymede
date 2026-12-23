@@ -436,6 +436,11 @@ count_test_stores() {
 max_test_stores=4
 
 run_macos() {
+  # The runner sees TEST_RUNNER_CI as CI: the relaunch test (#1224) writes the
+  # app's saved window state, so it runs only on CI.
+  if [ -n "${CI:-}" ]; then
+    export TEST_RUNNER_CI="$CI"
+  fi
   local bundle="$result_dir/GanymedeUITests-macOS.xcresult"
   rm -rf "$bundle"
   local cli_env=()

@@ -60,8 +60,7 @@
         cells on Node, Deno, or in the app.</li>
     </ul>
     <div class="cta">
-      <!-- **Unreleased.** The Download for Mac link below points at ganymede-ui's latest release, where the latest Mac app is until the first combined release; at that release point them at https://github.com/tlockney/ganymede/releases/latest. -->
-      <a class="btn primary mac-download" href="https://github.com/tlockney/ganymede-ui/releases/latest">Download for Mac</a>
+      <a class="btn primary mac-download" href="https://github.com/tlockney/ganymede/releases/latest">Download for Mac</a>
       <a class="btn" href="#install">Install the command line</a>
     </div>
     <p class="platforms">The Mac app needs macOS 26 or later on Apple silicon. The command line
@@ -110,9 +109,8 @@
           an optional background server sharing <code>ganymede.toml</code>, self-updates
           (Releases or Bleeding edge), <code>ganymede://</code> links, and Shortcuts actions.</p>
         <div class="cta">
-          <!-- **Unreleased.** The Download for Mac link and the release notes link below point at ganymede-ui's latest release, where the latest Mac app is until the first combined release; at that release point them at https://github.com/tlockney/ganymede/releases/latest. -->
-          <a class="btn primary mac-download" href="https://github.com/tlockney/ganymede-ui/releases/latest">Download for Mac</a>
-          <a class="btn" href="https://github.com/tlockney/ganymede-ui/releases/latest">Release notes</a>
+          <a class="btn primary mac-download" href="https://github.com/tlockney/ganymede/releases/latest">Download for Mac</a>
+          <a class="btn" href="https://github.com/tlockney/ganymede/releases/latest">Release notes</a>
         </div>
       </article>
       <article>
@@ -316,11 +314,11 @@ docker run --rm -p 8888:8888 ghcr.io/tlockney/ganymede</code></pre>
     });
   }
   // The Mac app's zip is named after its version (Ganymede-macOS-X.Y.Z.zip),
-  // so the button asks GitHub for the latest release's. The apps release
-  // with Ganymede now (#1191), so this repository's latest release comes
-  // first; until its first combined release has the zip, ganymede-ui's
-  // latest one is the fallback. Without an answer the button stays a link
-  // to the release page.
+  // so the button asks GitHub for this repository's latest release's (the
+  // apps release with Ganymede since 0.24). The site deploys before the
+  // release finishes publishing, so ganymede-ui's latest one stays the
+  // fallback for now (#1197 drops it). Without an answer the button stays a
+  // link to the release page.
   const macZip = /^Ganymede-macOS-\d+\.\d+\.\d+\.zip$/;
   const latestMac = (repo) =>
     fetch(`https://api.github.com/repos/tlockney/${repo}/releases/latest`)

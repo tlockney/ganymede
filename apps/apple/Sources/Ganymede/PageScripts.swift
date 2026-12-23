@@ -12,6 +12,7 @@ enum PageScripts {
         loaded: URL?,
         place: Place,
         settings: PlaceSettings,
+        move: NotebookMove? = nil,
         extraScripts: [WKUserScript] = [],
         localRoot: String?,
         pyodideDefaults: UserDefaults = UITestHarness.defaults
@@ -20,6 +21,10 @@ enum PageScripts {
         scripts.removeAllUserScripts()
         for script in extraScripts {
             scripts.addUserScript(script)
+        }
+        // A restored notebook that moved (#1224), before the page loads.
+        if let move {
+            scripts.addUserScript(move.pageScript)
         }
         // The UI theme and appearance (#856), before the page loads.
         scripts.addUserScript(ThemeStore.shared.pageScript)
@@ -55,5 +60,24 @@ enum PageScripts {
         return WKUserScript(
             source: "window.ganymedeLocalRoot = \(json);",
             injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+}
+
+/// A restored notebook that moved while the app was closed (#1224): the path
+/// it had and the one the page opens. Handed to the page as a global rather
+/// than in its URL, which a link in a notebook's output can choose.
+struct NotebookMove: Equatable {
+    var from: String
+    var to: String
+
+    var pageScriptSource: String {
+        // JSON is a JavaScript literal, U+2028 included (ES2019).
+        let data = (try? JSONEncoder().encode(["from": from, "to": to])) ?? Data("null".utf8)
+        return "window.ganymedeMoved = \(String(decoding: data, as: UTF8.self));"
+    }
+
+    @MainActor
+    var pageScript: WKUserScript {
+        WKUserScript(source: pageScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 }

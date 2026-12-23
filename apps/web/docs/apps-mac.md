@@ -54,9 +54,33 @@ links, the command line tool and the background server.
   Closing that window leaves the app with no window; click its Dock icon or
   choose File > New Tab for one. Ganymede uses its in-window tabs whatever
   System Settings > Desktop & Dock > "Prefer tabs when opening documents"
-  says, and restores each window's ordered tabs, active tab and per-tab
-  sidebar folders across relaunch (reopening terminal tabs as fresh shells on
-  their saved target).
+  says.
+- Ganymede reopens what was open when you quit: each window, its tabs in
+  order, the selected tab and each tab's sidebar folder. Terminal tabs start
+  fresh shells. The API Reference's own window isn't reopened.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release. There, tabs come back after Quit only when "Close
+  > windows when quitting an application" is off in System Settings.
+  - Ganymede does this whatever the System Settings choice. To turn it off,
+    clear Settings > General > "Reopen notebooks when Ganymede starts".
+  - After a crash or a force quit, you get the tabs that macOS last saved.
+    They can miss your latest changes.
+  - If you moved or renamed a notebook on the same volume, its tab opens it
+    from the new place. It keeps its agent conversation and permissions only
+    when it opens on the same server as before.
+  - If you deleted a notebook or moved it to the Trash, its tab stays and
+    says the notebook couldn't be opened.
+  - A machine might not answer yet. Its notebook or folder tab says so and
+    [keeps trying](apps-machines.md#waiting-for-a-machine).
+  - Ganymede doesn't reopen the tabs of a machine you removed from Settings,
+    or SSH terminal tabs of a remote you removed or turned SSH off for.
+  - A notebook on this Mac opens on the background server when that server is
+    on and verified. Otherwise it opens on the app's own server.
+  - A folder tab or text editor tab on the background server isn't reopened
+    while that server is turned off.
+
 - File > New Notebook (⌘N) makes a notebook in the window's folder — reusing
   an empty start-screen tab or opening a new tab when the current tab already
   shows a notebook, data file, console, editor or terminal (and opening a new

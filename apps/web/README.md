@@ -50,19 +50,12 @@ against a real server.
 
 ## Download the Mac app
 
-- [Latest release](https://github.com/tlockney/ganymede-ui/releases/latest):
+- [Latest release](https://github.com/tlockney/ganymede/releases/latest):
   download `Ganymede-macOS-<version>.zip` from the release's assets.
 - [Latest build of `main`](https://github.com/tlockney/ganymede/releases/download/main-build/Ganymede-macOS.zip):
   a direct download from the
   [`main-build`](https://github.com/tlockney/ganymede/releases/tag/main-build)
   prerelease, rebuilt on each push to `main` that changes the app.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. From the first release built from this repository, the
-> latest release is
-> [`tlockney/ganymede`'s](https://github.com/tlockney/ganymede/releases/latest),
-> not ganymede-ui's.
 
 Both are signed and notarized apps that run the Ganymede server in their
 own process and can be the default app for `.ipynb` files. The app

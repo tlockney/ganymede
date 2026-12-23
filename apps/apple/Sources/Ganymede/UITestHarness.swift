@@ -37,6 +37,9 @@ enum UITestHarness {
         let openPath: String?
         let windowSize: CGSize?
         let keepState: Bool
+        /// `--uitest-reopen-off`: starts with Settings › General's "Reopen
+        /// notebooks" off (#1224).
+        let reopenOff: Bool
         let includeExamples: Bool
         /// `--uitest-max-live-webviews N`: how many iPad tabs keep a live web
         /// view, so a test can put a tab to sleep with one more open (#1211).
@@ -112,6 +115,7 @@ enum UITestHarness {
             openPath: value(after: "--uitest-open"),
             windowSize: value(after: "--uitest-window-size").flatMap(parseSize),
             keepState: arguments.contains("--uitest-keep-state"),
+            reopenOff: arguments.contains("--uitest-reopen-off"),
             includeExamples: arguments.contains("--uitest-examples"),
             maxLiveWebViews: value(after: "--uitest-max-live-webviews").flatMap(Int.init),
             // `--uitest-menu-keys '{"toggle-zen":"Accel Alt Y"}'`: the keys the
@@ -534,6 +538,9 @@ enum UITestHarness {
             defaults.set(true, forKey: "examplesAdded")
         }
         defaults.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        #if os(macOS)
+        if config.reopenOff { ReopenWindows.set(false, in: defaults) }
+        #endif
         // Keys for the app's commands (#1169), in the isolated defaults the
         // `UserMenuKeyStore` reads under `-UITesting`, never the real ones.
         if !config.userMenuKeys.isEmpty {

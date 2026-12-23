@@ -28,21 +28,15 @@ which it is by default. iPad and iPhone send none.
 From ganymede-ui 0.7.0 on, the Mac app checks for a newer release, on by
 default (once a day in 0.7.0–0.17.1; every hour from 0.19.0 on): it
 downloads the release feed from GitHub
-(`github.com/tlockney/ganymede-ui/releases/latest/download/appcast.xml`,
+(`github.com/tlockney/ganymede/releases/latest/download/appcast.xml`,
 or `releases/download/main-build/appcast.xml` if you choose the Bleeding
 edge release channel in Settings > General > Updates)
 and sends nothing about you, your Mac or your notebooks. The request
 itself carries your IP address and the app's version, in its User-Agent,
 as any download does. An update downloads only when you install it,
 unless you turn on automatic installs. Settings > General in the app
-turns the check off.
-
-> [!NOTE]
-> **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release. From the first release built from this repository, the feed is
-> `github.com/tlockney/ganymede/releases/latest/download/appcast.xml` (and
-> `releases/download/main-build/appcast.xml` there for Bleeding edge); the
-> `ganymede-ui` URLs above are the older releases'.
+turns the check off. Versions through 0.23 read the same feeds from
+`github.com/tlockney/ganymede-ui`.
 
 ## What crash reporting is for
 
