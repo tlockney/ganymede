@@ -60,10 +60,10 @@ the first from this repository alone.
    section holds the pull requests that changed `apps/` (git-cliff with
    `--include-path 'apps/**'`). Each release prepends its section to both
    files (`scripts/prepend-changelog.sh`), so older sections stay as they
-   were, hand-added lines included. The Mac app's update feed shows it as the notes of
-   the update, and falls back to the root section when it has no pull
-   requests. TestFlight's "What to Test" notes are made from git history
-   instead (below).
+   were, hand-added lines included. The Mac app's update feed shows the
+   apps' section as the notes of the update, and falls back to the root
+   section when it has no pull requests. TestFlight's "What to Test" notes
+   are made from git history instead (below).
 
    Before merging it, remove the docs' "Unreleased" notes on that branch
    ([Development](development.md#this-site)): the release ships everything
