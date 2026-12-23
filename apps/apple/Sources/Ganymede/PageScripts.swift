@@ -40,3 +40,45 @@ enum PageScripts {
         }
     }
 }
+
+/// A restored notebook that moved while the app was closed (#1224): the path
+/// it had and the one the page opens. Handed to the page as a global rather
+/// than in its URL, which a link in a notebook's output can choose.
+struct NotebookMove: Equatable {
+    var from: String
+    var to: String
+
+    var pageScriptSource: String {
+        // JSON is a JavaScript literal, U+2028 included (ES2019).
+        let data = (try? JSONEncoder().encode(["from": from, "to": to])) ?? Data("null".utf8)
+        return "window.ganymedeMoved = \(String(decoding: data, as: UTF8.self));"
+    }
+
+    @MainActor
+    var pageScript: WKUserScript {
+        WKUserScript(source: pageScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+}
+
+/// Gives a `NotebookMove` to one load: its script is installed until that
+/// load commits, so no reload or later page sees it. A load that fails before
+/// committing and is tried again still has it.
+struct NotebookMoveDelivery {
+    /// The move the page hasn't been given yet.
+    var pending: NotebookMove?
+    private var navigation: AnyObject?
+
+    /// The app's load, as it starts.
+    mutating func started(_ navigation: AnyObject?) {
+        self.navigation = navigation
+    }
+
+    /// True when `navigation` is that load, committing with a move: the move
+    /// is then spent, and the scripts are installed again without it.
+    mutating func committed(_ navigation: AnyObject?) -> Bool {
+        guard pending != nil, let navigation, navigation === self.navigation else { return false }
+        pending = nil
+        self.navigation = nil
+        return true
+    }
+}

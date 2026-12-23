@@ -12,6 +12,9 @@ enum RestoredTabs {
         /// mount, whether that server is turned on
         /// (`BackgroundServerRouting.keepsBackgroundTabs`).
         var isKnownMachine: (String) -> Bool
+        /// Whether a remote in Settings has SSH, which a remote without a
+        /// server has alone.
+        var isSSHHost: (UUID) -> Bool
         /// `AppModel.routeLocalTarget`.
         var routeLocal: (WindowTarget) -> WindowTarget
     }
@@ -85,7 +88,11 @@ enum RestoredTabs {
             if let machine = request.machine, !env.isKnownMachine(machine) { return nil }
             return same(tab)
         case .terminal(let target, _):
-            if case .server(let id, _) = target, !env.isKnownMachine(id.uuidString) { return nil }
+            switch target {
+            case .server(let id, _) where !env.isKnownMachine(id.uuidString): return nil
+            case .ssh(let id) where !env.isSSHHost(id): return nil
+            default: break
+            }
             return same(tab)
         case .reference:
             return same(tab)

@@ -38,6 +38,10 @@ struct WebView: NSViewRepresentable {
     /// again, so a check that verified its machine applies on this load and
     /// not under the page that was showing.
     var onLoad: (() -> Void)? = nil
+    /// A restored notebook's move (#1224), for one load; `onMoveDelivered`
+    /// runs once a load that had it commits.
+    var move: NotebookMove? = nil
+    var onMoveDelivered: (() -> Void)? = nil
     /// Persistent live `WKWebView` + coordinator store owned by `PageTabState`
     /// so detaching a tab to a new window or docking it into another window
     /// preserves unsaved edits, scroll position, and live DOM without reloading (#905).
@@ -69,6 +73,8 @@ struct WebView: NSViewRepresentable {
         context.coordinator.onInspector = onInspector
         context.coordinator.onAppCommand = onAppCommand
         context.coordinator.onLoad = onLoad
+        context.coordinator.moveDelivery.pending = move
+        context.coordinator.onMoveDelivered = onMoveDelivered
         context.coordinator.load(url, in: view)
     }
 
@@ -113,6 +119,7 @@ final class PageWebViewStore: PageWebViewRetiring {
         coordinator.onInspector = nil
         coordinator.onAppCommand = nil
         coordinator.onLoad = nil
+        coordinator.onMoveDelivered = nil
         webView.stopLoading()
         webView.removeFromSuperview()
     }
@@ -585,7 +592,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         guard place.allows(.personName, settings) != nameBefore,
               PersonName.name != nil, let view = webView, loaded != nil
         else { return }
-        Self.installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
+        installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
         page?.reset(forStart: AppModel.shared.serverStart)
         view.reload()
     }
@@ -601,7 +608,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         kernels.downgrade(
             to: view, place: place, settings: settings,
             name: { AppModel.shared.machineName($0) }, deviceName: Places.deviceName)
-        Self.installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
+        installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
     }
 
     func detach() {
@@ -635,6 +642,9 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     #endif
     /// The page's side of the app's kernels and `device` (ganymede-ui#99).
     private let kernels = KernelHost()
+    /// The restored notebook's move still to give the page (#1224).
+    var moveDelivery = NotebookMoveDelivery()
+    var onMoveDelivered: (() -> Void)?
     private var codeFontObserver: CodeFontObserver?
     private var themeObserver: ThemeObserver?
     private var pyodideSettingsObserver: PyodideSettingsObserver?
@@ -677,7 +687,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     /// gets the person's name. `settings`: the window's, for whether a
     /// machine's window gets the name (#842) and what else a place grants
     /// it (#877).
-    private static func installPageScripts(
+    private func installPageScripts(
         on view: WKWebView, loaded: URL?, place: Place, settings: PlaceSettings
     ) {
         PageScripts.install(
@@ -685,7 +695,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             loaded: loaded,
             place: place,
             settings: settings,
-            extraScripts: extraPageScripts
+            extraScripts: Self.extraPageScripts + (moveDelivery.pending.map { [$0.pageScript] } ?? [])
         )
     }
 
@@ -731,26 +741,26 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
             let url = change.newValue ?? nil
             Task { @MainActor in self?.onNavigate?(url) }
         }
-        Self.installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
+        installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
         // The code font (#354) as it changes: a reload must get the new
         // setting too, so the scripts are installed again.
         codeFontObserver = observeCodeFont(markdown: true) { [weak self, weak view] in
             guard let view, let self else { return }
-            Self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
+            self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
             view.evaluateJavaScript(CodeFont.updateScript, completionHandler: nil)
         }
         // The UI theme and appearance (#856) as they change: reinstall scripts
         // for future reloads and push live updates to loaded pages.
         themeObserver = observeAppTheme { [weak self, weak view] in
             guard let view, let self else { return }
-            Self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
+            self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
             view.evaluateJavaScript(ThemeStore.shared.updateScript, completionHandler: nil)
         }
         // In-app Pyodide package-install policy (#292, #294): reinstall
         // scripts for future reloads and keep open pages' window flag in sync.
         pyodideSettingsObserver = observePyodideSettings { [weak self, weak view] in
             guard let view, let self else { return }
-            Self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
+            self.installPageScripts(on: view, loaded: self.loaded, place: self.place, settings: self.settings)
             view.evaluateJavaScript(PyodideSettings.updateScript(), completionHandler: nil)
         }
         let handlers = view.configuration.userContentController
@@ -830,7 +840,7 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         terminatedURL = nil
         #endif
         // The person's name, for this server's origin only (#606).
-        Self.installPageScripts(on: view, loaded: url, place: place, settings: settings)
+        installPageScripts(on: view, loaded: url, place: place, settings: settings)
         // The ledger keeps notebooks by absolute path (#383): this device's
         // (resolved through its named mounts on iOS, #465), and this Mac's own
         // server's under its `root_dir` (#883). A machine's aren't (#877).
@@ -841,7 +851,11 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         // asked goes when it loads again (#877). This device's windows
         // always; a machine's when its setting says so.
         if place.tracksPageURL(settings) { kernels.uiWillLoad(url) }
-        PageModel.startLoad({ view.load(URLRequest(url: url)) }, on: page, start: start)
+        PageModel.startLoad({
+            let navigation = view.load(URLRequest(url: url))
+            moveDelivery.started(navigation)
+            return navigation
+        }, on: page, start: start)
     }
 
     /// The app's load failed before it committed: loaded again, so the
@@ -860,6 +874,12 @@ final class WebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         if place.allows(.deviceRemote, settings) { kernels.reset() }
         // The new page takes commands once it has posted its state.
         page?.committed(navigation)
+        // The move went to this page's load: no later one gets it (#1224).
+        // Its document-start script has run or is about to in this load.
+        if moveDelivery.committed(navigation) {
+            installPageScripts(on: webView, loaded: loaded, place: place, settings: settings)
+            onMoveDelivered?()
+        }
         // A load of this window's page: the place it was loaded with is
         // read again (#883), so a check that verified its machine applies
         // here, on this load.

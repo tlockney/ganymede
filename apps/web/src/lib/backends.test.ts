@@ -27,7 +27,7 @@ const sockets = vi.hoisted(() => {
   return { opened };
 });
 
-import { ServerConnection, type ServiceManager } from '@jupyterlab/services';
+import { ServerConnection, ServiceManager } from '@jupyterlab/services';
 import { fakeBackend, fakeServices } from '../test/fakes';
 import { NotebookRoom } from './room';
 import {
@@ -652,6 +652,43 @@ describe('a machine that isn’t answering (#1224)', () => {
 
   it.each([404, 502, 504, new TypeError('Failed to fetch')])('is %s', async answer => {
     expect(await failure(machine, answer)).toBeInstanceOf(NotAnswering);
+  });
+
+  /** `api/status` answers, then every other request does `later`. */
+  const startup = async (later: number | Error, kernels?: 'both') => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('api/status')) return new Response('{}', { status: 200 });
+        if (later instanceof Error) throw later;
+        return new Response('', { status: later });
+      }),
+    );
+    return connect({ ...machine, ...(kernels ? { kernels } : {}) }).then(
+      b => b,
+      (e: unknown) => e,
+    );
+  };
+
+  it.each([502, 504, new TypeError('Failed to fetch')])(
+    'is %s while the services start, and they are disposed',
+    async later => {
+      const dispose = vi.spyOn(ServiceManager.prototype, 'dispose');
+      expect(await startup(later)).toBeInstanceOf(NotAnswering);
+      expect(dispose).toHaveBeenCalled();
+      dispose.mockRestore();
+    },
+  );
+
+  it('is a 502 while services with kernels in the page too start', async () => {
+    expect(await startup(502, 'both')).toBeInstanceOf(NotAnswering);
+  });
+
+  it('is not a 500 while the services start', async () => {
+    const backend = (await startup(500)) as Backend;
+    expect(backend).not.toBeInstanceOf(Error);
+    backend.services.dispose();
   });
 
   it.each([401, 403, 500])('is not %s', async status => {

@@ -496,6 +496,7 @@ struct ContentView: View {
                     $0.hasMachine && $0.id.uuidString.caseInsensitiveCompare(id) == .orderedSame
                 }
             },
+            isSSHHost: { id in model.remotes.contains { $0.id == id && $0.ssh != nil } },
             routeLocal: { model.routeLocalTarget($0) }
         ))
         if let tabSet = restored.tabSet {
@@ -581,7 +582,9 @@ struct ContentView: View {
         }
         if UITestHarness.shouldSkipTabRestore, !didEnsureUITestLayout {
             didEnsureUITestLayout = true
-            window.isRestorable = false
+            // A test of restoration (#1224) asks for it, with the system key
+            // in its launch arguments; its first launch starts clean too.
+            window.isRestorable = UserDefaults.standard.bool(forKey: ReopenWindows.systemKey)
             ensureUITestSidebarOpen(in: window)
             DispatchQueue.main.async {
                 ensureUITestSidebarOpen(in: window)

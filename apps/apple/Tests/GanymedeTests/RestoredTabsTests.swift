@@ -19,13 +19,14 @@ final class RestoredTabsTests: XCTestCase {
     /// is the root of an on and verified background server.
     private func environment(
         files: Set<String> = [], moved: String? = nil,
-        machines: Set<String> = [], server: String? = nil
+        machines: Set<String> = [], sshHosts: Set<UUID> = [], server: String? = nil
     ) -> RestoredTabs.Environment {
         let mount = mount
         return RestoredTabs.Environment(
             fileExists: { files.contains($0) },
             resolveBookmark: { _ in moved.map { URL(fileURLWithPath: $0, isDirectory: false) } },
             isKnownMachine: { $0 == mount ? server != nil : machines.contains($0) },
+            isSSHHost: { sshHosts.contains($0) },
             routeLocal: { target in
                 guard let server, case .file(let url) = target, url.path.hasPrefix(server + "/") else {
                     return target
@@ -153,14 +154,23 @@ final class RestoredTabsTests: XCTestCase {
 
     func testOtherTabsAreUnchanged() {
         let folder = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let ssh = UUID()
         let tabs: [Tab] = [
             .page(target: .console(folder: folder, id: UUID()), sidebarRoot: "/nb"),
             .reference(page: "api/tabs", anchor: nil, sidebarRoot: "/nb"),
             .terminal(target: .local(folder: folder), sidebarRoot: "/nb"),
-            .terminal(target: .ssh(UUID()), sidebarRoot: "/nb"),
+            .terminal(target: .ssh(ssh), sidebarRoot: "/nb"),
             .editor(request: EditorRequest(path: "/nb/a.py"), sidebarRoot: "/nb"),
         ]
-        XCTAssertEqual(restore(tabs, in: environment()).tabSet?.tabs, tabs)
+        XCTAssertEqual(restore(tabs, in: environment(sshHosts: [ssh])).tabSet?.tabs, tabs)
+    }
+
+    /// An SSH-only remote isn't a machine: its terminals follow its SSH.
+    func testSSHTerminalTabsStayWhileTheirRemoteHasSSH() {
+        let id = UUID()
+        let tab = Tab.terminal(target: .ssh(id), sidebarRoot: "")
+        XCTAssertEqual(only(tab, in: environment(sshHosts: [id])), tab)
+        XCTAssertNil(only(tab, in: environment(sshHosts: [UUID()])))
     }
 
     func testAMovedFileOnAMachineThatIsThisMacIsFollowedWithinItsRoot() throws {
@@ -247,18 +257,6 @@ final class RestoredTabsTests: XCTestCase {
             sidebarRoot: "", file: File(path: "/nb/a.ipynb", bookmark: bookmark))
         let env = environment(files: ["/nb/sub/a.ipynb"], moved: "/nb/sub/a.ipynb", machines: [machine])
         XCTAssertEqual(restore([tab], in: env).movedFrom, [0: "/a.ipynb"])
-    }
-
-    func testAPageURLNamesTheOldPathOfANotebookOnly() throws {
-        let server = try XCTUnwrap(URL(string: "http://127.0.0.1:8123/?token=abc"))
-        let url = fileTarget("/nb/b.ipynb").pageURL(
-            server: server, kernels: "server", movedFrom: "/old & new/a+1.ipynb")
-        XCTAssertTrue(
-            url.absoluteString.contains("moved_from=/old%20%26%20new/a%2B1.ipynb"), url.absoluteString)
-        XCTAssertEqual(WindowTarget(page: url), fileTarget("/nb/b.ipynb"))
-        let folder = WindowTarget.folder(URL(fileURLWithPath: "/nb", isDirectory: true))
-            .pageURL(server: server, kernels: "server", movedFrom: "/a.ipynb")
-        XCTAssertFalse(folder.absoluteString.contains("moved_from"))
     }
 
     // MARK: Saved sets
@@ -351,6 +349,39 @@ final class RestoredTabsTests: XCTestCase {
             thisMacRootResolver: { _ in nil }, fallbackRoot: root)
         controller.activePage?.refreshSavedFile()
         XCTAssertEqual(controller.restorableTabSet, set)
+    }
+
+    /// A restored file on the background server has no verified root until
+    /// that server is, and keeps its bookmark meanwhile.
+    @MainActor
+    func testAnUnverifiedServersTabKeepsItsSavedFile() throws {
+        let target = try background("/a.ipynb")
+        let page = PageTabState(
+            target: target, loaded: target, loadedPlace: target.place,
+            pagePlace: WorkspacePagePlace(place: target.place, root: nil),
+            sidebarRoot: URL(fileURLWithPath: "/nb", isDirectory: true))
+        let file = File(path: "/nb/a.ipynb", bookmark: bookmark)
+        page.savedFile = file
+        page.refreshSavedFile()
+        XCTAssertEqual(page.savedFile, file)
+        page.show(try background("/b.ipynb"), placeResolver: { $0.place }, thisMacRoot: { _ in nil })
+        XCTAssertNil(page.savedFile)
+    }
+
+    /// A page already loading for the target wouldn't be told of the move.
+    @MainActor
+    func testAMovedNotebookGetsAPageOfItsOwn() {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let target = fileTarget("/nb/b.ipynb")
+        let controller = WorkspaceTabController(target: target, root: root)
+        let initial = controller.activePage
+        controller.restore(
+            from: RestorableTabSet(tabs: [saved("/nb/b.ipynb")], selectedIndex: 0),
+            placeResolver: { $0.place }, machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil }, fallbackRoot: root,
+            movedFrom: [0: "/nb/a.ipynb"])
+        XCTAssertFalse(controller.activePage === initial)
+        XCTAssertEqual(controller.activePage?.move, NotebookMove(from: "/nb/a.ipynb", to: "/nb/b.ipynb"))
     }
 
     /// The old path stays until the tab loads something else.

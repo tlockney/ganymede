@@ -183,38 +183,60 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
     }
     // MARK: - Reopen at launch (#1224)
 
-    /// Two notebook tabs, ⌘Q, a relaunch: both tabs are back and the same one
-    /// is selected. Only on CI: the saved window state is shared with an
+    /// Two notebook tabs in one window and a third in another, ⌘Q, a
+    /// relaunch: both windows are back with their tabs, and the same tab is
+    /// selected. Only on CI: the saved window state is shared with an
     /// installed app on a developer's Mac.
     func testQuitAndRelaunchReopensTheTabs() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["CI"]?.isEmpty == false,
             "writes the app's saved window state, which an installed app shares")
-        try writeNotebook(relativePath: "alpha.ipynb", cells: [codeCell("console.log('alpha-ready');")])
-        try writeNotebook(relativePath: "beta.ipynb", cells: [codeCell("console.log('beta-ready');")])
+        for name in ["alpha", "beta", "gamma"] {
+            try writeNotebook(relativePath: "\(name).ipynb", cells: [codeCell("console.log('\(name)-ready');")])
+        }
 
         launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
         waitForNotebookOpen(timeout: 30)
-        app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
-        XCTAssertTrue(waitUntil(timeout: 10) { elements("workspace-tab").count == 2 })
-        let sidebar = waitFor(element("folder-sidebar"), timeout: 10)
-        waitFor(sidebarRow("beta.ipynb", in: sidebar), timeout: 10).click()
-        waitForTextInWebView("beta-ready", timeout: 25)
-        // Back to the first, so the selected tab isn't the last one.
+        for (count, name) in [(2, "beta"), (3, "gamma")] {
+            app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
+            XCTAssertTrue(waitUntil(timeout: 10) { elements("workspace-tab").count == count })
+            let sidebar = waitFor(element("folder-sidebar"), timeout: 10)
+            waitFor(sidebarRow("\(name).ipynb", in: sidebar), timeout: 10).click()
+            waitForTextInWebView("\(name)-ready", timeout: 25)
+        }
+        // gamma to a window of its own.
+        waitFor(app.menuBars.menuBarItems["Window"].menuItems["Move Tab to New Window"], timeout: 5).click()
+        let alpha = app.windows.matching(NSPredicate(format: "title CONTAINS 'alpha' OR title CONTAINS 'beta'")).firstMatch
+        let gamma = notebookWindow("gamma")
+        waitFor(gamma, timeout: 15)
+        XCTAssertTrue(waitUntil(timeout: 15) { self.tabCount(in: gamma) == 1 && self.tabCount(in: alpha) == 2 })
+        // Back to the first window, and its first tab, so the selected tab
+        // isn't the last one.
+        bringToFront(alpha)
         app.typeKey("1", modifierFlags: .command)
-        waitForTextInWebView("alpha-ready", timeout: 20)
+        XCTAssertTrue(waitUntil(timeout: 15) { self.frontWindowTitle().contains("alpha") })
 
         app.typeKey("q", modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
 
         launchApp(windowSize: "1000x700", keepState: true, restoresWindows: true)
         XCTAssertTrue(
-            waitUntil(timeout: 30) { elements("workspace-tab").count == 2 },
-            "both tabs are back, not \(elements("workspace-tab").count)")
-        // Only the selected tab's page is in the accessibility tree.
+            waitUntil(timeout: 30) { elements("workspace-tab").count == 3 },
+            "all the tabs are back, not \(elements("workspace-tab").count)")
+        // The first window's title is its selected tab's.
+        let first = notebookWindow("alpha")
+        let second = notebookWindow("gamma")
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { self.tabCount(in: first) == 2 && self.tabCount(in: second) == 1 },
+            "both windows are back: \(app.windows.allElementsBoundByIndex.map(\.title))")
+        bringToFront(first)
         waitForTextInWebView("alpha-ready", timeout: 30)
         app.typeKey("2", modifierFlags: .command)
         waitForTextInWebView("beta-ready", timeout: 30)
+    }
+
+    private func tabCount(in window: XCUIElement) -> Int {
+        window.descendants(matching: .any).matching(identifier: "workspace-tab").count
     }
 
     // MARK: - Reference window Insert (#1211)

@@ -96,6 +96,7 @@ import {
   titleFor,
   withDir,
   withOpen,
+  movedFrom,
 } from './lib/launch';
 import {
   agentApprovalArg,
@@ -217,14 +218,14 @@ function emptyAgentSnapshot(settings: AgentSettings): AgentSnapshot {
   };
 }
 
-/**
- * Takes parameters read once out of the URL; by default those that keep the
- * token out of history and the referrer. `open` is kept in step instead.
- */
-function stripLaunchParams(names: readonly string[] = LAUNCH_PARAMS): void {
+/** How long a machine's 404 counts as not mounted yet (#1224). */
+const UNKNOWN_MACHINE_MS = 60_000;
+
+/** Keeps the token out of history and the referrer. `open` is kept in step instead. */
+function stripLaunchParams(): void {
   const params = new URLSearchParams(window.location.search);
-  if (!names.some(p => params.has(p))) return;
-  names.forEach(p => params.delete(p));
+  if (!LAUNCH_PARAMS.some(p => params.has(p))) return;
+  LAUNCH_PARAMS.forEach(p => params.delete(p));
   const rest = params.toString();
   history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : ''));
 }
@@ -308,10 +309,10 @@ export function App() {
   const pendingOpen = useRef(launch.open);
   /**
    * Where that notebook was before it moved while the app was closed
-   * (#1224), until the first connection moves what is kept by its path. It
-   * stays in the URL until then, so a reload while waiting keeps it.
+   * (#1224), as the app said before the page loaded, until the first
+   * connection moves what is kept by its path.
    */
-  const pendingMove = useRef(launch.movedFrom);
+  const pendingMove = useRef(movedFrom(window.ganymedeMoved, launch.open));
   /**
    * The Mac app opens a DuckDB console in a tab of its own (#729): its page
    * is loaded with `console=duckdb`, shows the console for `dir` once
@@ -427,8 +428,11 @@ export function App() {
   const effectiveFolder = native ? nativeWritableFolder : folder;
   const [error, setError] = useState<string>();
   const [connecting, setConnecting] = useState(false);
-  /** The machine didn't answer: the page keeps trying (#1224). */
-  const [waiting, setWaiting] = useState(false);
+  /**
+   * The machine didn't answer and the page keeps trying (#1224). `unknown`:
+   * the app's server has had no machine with that id for a while.
+   */
+  const [waiting, setWaiting] = useState<false | 'silent' | 'unknown'>(false);
   /** Ends the wait between two tries now; the Retry button. */
   const retryNow = useRef<() => void>(undefined);
   // Never open at the start: with nothing saved, the start screen offers
@@ -526,7 +530,7 @@ export function App() {
   /**
    * Moves what is kept by a file's or folder's path along with a move or
    * delete (`to` null) the app made on `on`'s server: from its sidebar
-   * (`file-moved`), or while it was closed (`moved_from=`, #1224).
+   * (`file-moved`), or while it was closed (`ganymedeMoved`, #1224).
    */
   const followMove = useCallback(
     (on: Backend, move: { from: string; to: string | null }) => {
@@ -791,6 +795,7 @@ export function App() {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
+    const started = Date.now();
     setConnecting(true);
     setWaiting(false);
     setError(undefined);
@@ -810,14 +815,13 @@ export function App() {
           setBackend(b);
           setSheetOpen(false);
           setWaiting(false);
-          const movedFrom = pendingMove.current;
+          const from = pendingMove.current;
           pendingMove.current = undefined;
-          stripLaunchParams(['moved_from']);
           if (pendingOpen.current) {
             // Before the notebook opens, so it finds what was kept for it.
-            if (movedFrom && isAppOrMountedServer(b.config)) {
-              followMove(b, { from: movedFrom, to: pendingOpen.current });
-            }
+            // Picking another server drops `pendingOpen` (`switchBackend`),
+            // so this is the app's server or its mount.
+            if (from) followMove(b, { from, to: pendingOpen.current });
             setOpenPath(pendingOpen.current);
             pendingOpen.current = undefined;
           } else {
@@ -851,7 +855,10 @@ export function App() {
         .catch(e => {
           if (cancelled) return;
           if (config.kind === 'ganymede' && config.machine && e instanceof NotAnswering) {
-            setWaiting(true);
+            // A machine is mounted soon after launch: still none after a
+            // minute, the app may not have it at all.
+            const unknown = e.status === 404 && Date.now() - started >= UNKNOWN_MACHINE_MS;
+            setWaiting(unknown ? 'unknown' : 'silent');
             timer = setTimeout(tryNow, nextCheckDelay(++failures));
             return;
           }
@@ -2441,7 +2448,11 @@ export function App() {
               />
             ) : waiting ? (
               <div className="pane-message" role="status">
-                <p>Couldn’t reach {machineName}.</p>
+                <p>
+                  {waiting === 'unknown'
+                    ? `${machineName} isn’t connected in Settings, or its connection hasn’t come up.`
+                    : `Couldn’t reach ${machineName}.`}
+                </p>
                 <p>
                   {pendingOpen.current
                     ? `${pendingOpen.current.split('/').pop()} opens when it answers.`

@@ -198,7 +198,15 @@ export function machineFromSearch(
  * A connected machine isn't answering yet, as at launch, before the app has
  * mounted it: worth trying again (#1224).
  */
-export class NotAnswering extends Error {}
+export class NotAnswering extends Error {
+  /** The status that said so; none for a network error. */
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
 
 export async function connect(config: BackendConfig): Promise<Backend> {
   const backend = await connectTo(config);
@@ -235,8 +243,8 @@ async function connectTo(config: BackendConfig): Promise<Backend> {
     );
     if (!res.ok) {
       // Not mounted yet (404), or the mount can't reach it (502, 504).
-      const Failure = config.machine && [404, 502, 504].includes(res.status) ? NotAnswering : Error;
-      throw new Failure(
+      const notYet = !!config.machine && [404, 502, 504].includes(res.status);
+      const message =
         res.status === 403 || res.status === 401
           ? config.machine
             ? 'The app refused to reach the machine. Check that it is still connected.'
@@ -245,10 +253,30 @@ async function connectTo(config: BackendConfig): Promise<Backend> {
             ? 'The app’s server has no connected machine with that id.'
             : config.machine && res.status === 502
               ? `${config.machineName ?? 'The machine'} didn’t answer.`
-              : `The server answered ${res.status}.`,
-      );
+              : `The server answered ${res.status}.`;
+      throw notYet ? new NotAnswering(message, res.status) : new Error(message);
     }
     const host = hostLabel(config);
+    // A machine can stop answering between the check and the services (#1224).
+    // `ready` never rejects: a failed start leaves no kernel specs, so ask
+    // again for why. Kernels in the page only start without the server.
+    const stillAnswering = async (services: ServiceManager.IManager) => {
+      if (!config.machine || services.kernelspecs.specs) return services;
+      const again = await ServerConnection.makeRequest(
+        base + 'api/kernelspecs',
+        {},
+        serverSettings,
+      ).then(
+        r => r.status,
+        e => (isUnreachable(e) ? 0 : undefined),
+      );
+      if (again !== 0 && again !== 502 && again !== 504) return services;
+      services.dispose();
+      throw new NotAnswering(
+        `${config.machineName ?? 'The machine'} didn’t answer.`,
+        again || undefined,
+      );
+    };
     if (config.kernels === 'page') {
       const { createLiteServices } = await import('./lite');
       const services = await createLiteServices({
@@ -258,11 +286,12 @@ async function connectTo(config: BackendConfig): Promise<Backend> {
     }
     if (config.kernels === 'both') {
       const { createMixedServices } = await import('./mixed');
-      const services = await createMixedServices(serverSettings);
+      const services = await stillAnswering(await createMixedServices(serverSettings));
       return { config, label: 'Ganymede', detail: `${host}, and kernels in this page`, services };
     }
     const services = new ServiceManager({ serverSettings });
     await services.ready;
+    await stillAnswering(services);
     return { config, label: 'Ganymede', detail: host, services };
   }
   // Loaded on demand: the in-browser server and its kernels are only

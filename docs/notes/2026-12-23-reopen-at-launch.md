@@ -13,8 +13,9 @@ defaults. The app never set it.
   trashed one, moves this Mac's tabs between the background server and the
   app's own, and leaves out tabs of machines removed from Settings.
 - A machine's page that gets no answer (a network error, or `api/status`
-  answering 404, 502 or 504) now waits and retries with backoff instead of
-  opening the Connect sheet.
+  answering 404, 502 or 504, or the same while the services start) now waits
+  and retries with backoff instead of opening the Connect sheet. After a
+  minute, a 404 is reported as a machine that may not be connected.
 
 **Learned.**
 
@@ -26,12 +27,20 @@ defaults. The app never set it.
   but not verified yet, they are kept and the page waits for the mount.
 - The page keys the agent conversation, recents, positions and kept device
   permissions by path. It has to move them before it opens a moved notebook,
-  so a command after load is too late: the tab's URL carries
-  `moved_from=`, and the page applies it, on its first connection, with the
-  same function `file-moved` uses. It leaves the URL only then, so a wait for
-  a machine keeps it and a later reload doesn't apply it again.
-- There is no `moved_from=` when the notebook now opens on another server
+  so a command after load is too late. The app sets
+  `window.ganymedeMoved = {from, to}` with a document-start, main-frame
+  script, and the page applies it, on its first connection and only when `to`
+  is the notebook it opens, with the same function `file-moved` uses.
+- It can't be a URL parameter: notebook output can link to the app's own page
+  with any query, which would move another notebook's permissions, secrets
+  and conversation to the one the link opens.
+- The script is installed until that load commits, so a reload, a server
+  restart's second load or a link never sees it. A page reloaded while it
+  waits for a machine loses the move.
+- There is no move when the notebook now opens on another server
   than it was saved on, except from the background server to the app's own,
   where the saved absolute path is the old one.
+- `ServiceManager.ready` never rejects. A failed start leaves no kernel
+  specs, so the page asks `api/kernelspecs` again to learn why.
 - Synthesized enum `Codable` decodes an optional associated value with
   `decodeIfPresent`, so sets saved without the new key still decode.

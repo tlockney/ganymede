@@ -8310,43 +8310,129 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
     expect(mocks.connect).toHaveBeenCalledTimes(1);
   });
 
-  it('moves what is kept for a moved notebook before it opens', async () => {
-    const config: BackendConfig = { kind: 'ganymede', url: '', token: 't' };
-    const key = recentsKey(config);
-    addRecent(key, 'work/Old.ipynb');
-    rememberAgentStorageKey(key, 'work/Old.ipynb', 'kept-conversation');
-    let atOpen: string[] | undefined;
-    answers();
-    mocks.onPaneRender = () => (atOpen ??= loadRecents(key));
-    const search = '/?token=t&open=work%2FIo.ipynb&moved_from=%2Fwork%2FOld.ipynb';
-    const view = await open(search);
-    expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
-    expect(atOpen).toEqual(['work/Io.ipynb']);
-    expect(resolveAgentStorageKey(key, 'work/Io.ipynb')).toBe('kept-conversation');
-    expect(window.location.search).not.toContain('moved_from');
+  /** Holds every try after the first `list` until the test answers it. */
+  function holds(...list: number[]) {
+    const held: { reject(e: unknown): void }[] = [];
+    answers(...list);
+    const next = mocks.connect.getMockImplementation()!;
+    let tries = 0;
+    mocks.connect.mockImplementation(c =>
+      ++tries > list.length ? new Promise((_, reject) => held.push({ reject })) : next(c),
+    );
+    return held;
+  }
 
-    // A reload has nothing to apply: what was kept for the old path since stays.
-    view.unmount();
-    rememberAgentStorageKey(key, 'work/Old.ipynb', 'made-since');
-    answers();
-    await open(window.location.pathname + window.location.search);
-    expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
-    expect(resolveAgentStorageKey(key, 'work/Old.ipynb')).toBe('made-since');
+  it('starts no second try on Retry while one is out', async () => {
+    holds(502);
+    await open();
+    for (let press = 0; press < 2; press++) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps the move through the wait for a machine', async () => {
-    const key = recentsKey({ kind: 'ganymede', url: '', token: '', machine: 'mini-1' });
-    addRecent(key, 'work/Old.ipynb');
-    rememberAgentStorageKey(key, 'work/Old.ipynb', 'kept-conversation');
-    answers(502);
-    await open(`${url}&moved_from=%2Fwork%2FOld.ipynb`);
-    expect(loadRecents(key)).toEqual(['work/Old.ipynb']);
-    // Still in the URL, for a reload during the wait.
-    expect(window.location.search).toContain('moved_from');
+  it('starts no timer for a try that fails after the page is gone', async () => {
+    const held = holds(502);
+    const view = await open();
     await wait(1_000);
-    expect(loadRecents(key)).toEqual(['work/Io.ipynb']);
-    expect(resolveAgentStorageKey(key, 'work/Io.ipynb')).toBe('kept-conversation');
-    expect(window.location.search).not.toContain('moved_from');
+    view.unmount();
+    await act(async () => held[0].reject(new actual.NotAnswering('late')));
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens the sheet, and no longer waits, when a later try is refused', async () => {
+    answers(502, 403);
+    await open();
+    await wait(1_000);
+    expect(screen.getByText('Where should kernels run?')).toBeInTheDocument();
+    expect(screen.queryByText('Couldn’t reach m4mini.')).toBeNull();
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('says the machine may not be connected after a minute of 404s, and keeps trying', async () => {
+    answers(...Array<number>(30).fill(404));
+    await open();
+    await wait(30_000);
+    expect(screen.getByText('Couldn’t reach m4mini.')).toBeInTheDocument();
+    await wait(60_000);
+    expect(screen.getByRole('status', { name: '' })).toHaveTextContent(
+      'm4mini isn’t connected in Settings, or its connection hasn’t come up.',
+    );
+    const tries = mocks.connect.mock.calls.length;
+    await wait(60_000);
+    expect(mocks.connect.mock.calls.length).toBeGreaterThan(tries);
+  });
+
+  describe('a notebook that moved while the app was closed', () => {
+    afterEach(() => delete window.ganymedeMoved);
+
+    /** What is kept for `work/Old.ipynb` on `config`'s server. */
+    function keep(config: BackendConfig) {
+      const key = recentsKey(config);
+      addRecent(key, 'work/Old.ipynb');
+      rememberAgentStorageKey(key, 'work/Old.ipynb', 'kept-conversation');
+      return key;
+    }
+    const app: BackendConfig = { kind: 'ganymede', url: '', token: 't' };
+    const plain = '/?token=t&open=work%2FIo.ipynb';
+    const relay: unknown[] = [];
+
+    beforeEach(() => {
+      relay.length = 0;
+      vi.stubGlobal('webkit', {
+        messageHandlers: {
+          state: { postMessage: () => {} },
+          kernelRelay: { postMessage: (m: unknown) => relay.push(m) },
+        },
+      });
+      answers();
+    });
+
+    it('takes what is kept along before it opens', async () => {
+      const key = keep(app);
+      let atOpen: string[] | undefined;
+      mocks.onPaneRender = () => (atOpen ??= loadRecents(key));
+      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb' };
+      await open(plain);
+      expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+      expect(atOpen).toEqual(['work/Io.ipynb']);
+      expect(resolveAgentStorageKey(key, 'work/Io.ipynb')).toBe('kept-conversation');
+      expect(relay).toContainEqual({ op: 'moved', from: 'work/Old.ipynb', to: 'work/Io.ipynb' });
+    });
+
+    it.each([
+      ['the URL names it', `${plain}&moved_from=work%2FOld.ipynb`, undefined],
+      ['another notebook opens', plain, { from: '/work/Old.ipynb', to: '/work/Other.ipynb' }],
+    ])('moves nothing when %s', async (_, search, moved) => {
+      const key = keep(app);
+      // The server has both, so neither recent is dropped as gone.
+      const tree = {
+        work: ['Old.ipynb', 'Io.ipynb'].map(name => ({ name, type: 'notebook' as const })),
+      };
+      mocks.connect.mockImplementation(async c => fakeBackend(fakeServices(tree).services, c));
+      window.ganymedeMoved = moved;
+      await open(search);
+      expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+      expect(loadRecents(key)).toContain('work/Old.ipynb');
+      expect(resolveAgentStorageKey(key, 'work/Old.ipynb')).toBe('kept-conversation');
+      expect(relay).not.toContainEqual(expect.objectContaining({ op: 'moved' }));
+    });
+
+    it('waits for the machine with the move', async () => {
+      const key = keep({ kind: 'ganymede', url: '', token: '', machine: 'mini-1' });
+      answers(502);
+      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb' };
+      await open();
+      expect(loadRecents(key)).toEqual(['work/Old.ipynb']);
+      await wait(1_000);
+      expect(loadRecents(key)).toEqual(['work/Io.ipynb']);
+      expect(resolveAgentStorageKey(key, 'work/Io.ipynb')).toBe('kept-conversation');
+    });
   });
 
   it('leaves a server that isn’t a machine as before', async () => {

@@ -66,12 +66,14 @@ links, the command line tool and the background server.
   - Ganymede does this whatever the System Settings choice. To turn it off,
     clear Settings > General > "Reopen notebooks when Ganymede starts".
   - If you moved or renamed a notebook on the same volume, its tab opens it
-    from the new place. The notebook keeps what the app remembers about it.
+    from the new place. It keeps its agent conversation and permissions only
+    when it opens on the same server as before.
   - If you deleted a notebook or moved it to the Trash, its tab stays and
     says the notebook couldn't be opened.
   - A machine might not answer yet. Its notebook or folder tab says so and
-    keeps trying. It opens once the machine answers.
-  - Ganymede doesn't reopen the tabs of a machine you removed from Settings.
+    [keeps trying](apps-machines.md#waiting-for-a-machine).
+  - Ganymede doesn't reopen the tabs of a machine you removed from Settings,
+    or SSH terminal tabs of a remote you removed or turned SSH off for.
   - A notebook on this Mac opens on the background server when that server is
     on and verified. Otherwise it opens on the app's own server.
   - A folder tab or text editor tab on the background server isn't reopened

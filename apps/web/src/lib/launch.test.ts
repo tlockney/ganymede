@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clean, hasDotSegment, readLaunch, titleFor, withDir, withOpen } from './launch';
+import { clean, hasDotSegment, readLaunch, titleFor, withDir, withOpen, movedFrom } from './launch';
 
 describe('readLaunch', () => {
   it('opens nothing by default, at the root', () => {
@@ -13,16 +13,6 @@ describe('readLaunch', () => {
       dir: 'work/moons',
     });
     expect(readLaunch('?open=Orbits.ipynb')).toEqual({ open: 'Orbits.ipynb', dir: '' });
-  });
-
-  it('reads where a moved notebook was, only beside open (#1224)', () => {
-    expect(readLaunch('?open=b/a.ipynb&moved_from=%2Fold%2Fa.ipynb')).toEqual({
-      open: 'b/a.ipynb',
-      dir: 'b',
-      movedFrom: 'old/a.ipynb',
-    });
-    expect(readLaunch('?moved_from=%2Fold%2Fa.ipynb')).toEqual({ dir: '' });
-    expect(readLaunch('?open=a.ipynb&moved_from=a.ipynb')).toEqual({ open: 'a.ipynb', dir: '' });
   });
 
   it('reads a console tab’s session, in lower case, only beside console=duckdb (#735)', () => {
@@ -127,5 +117,24 @@ describe('paths that climb out (#740)', () => {
 
   it('are not read from open= or dir=', () => {
     expect(readLaunch('?open=../../a.ipynb&dir=../x')).toEqual({ dir: '' });
+  });
+});
+
+describe('movedFrom (#1224)', () => {
+  const moved = { from: '/old/a.ipynb', to: '/b/a.ipynb' };
+
+  it('is the old path when `to` is the notebook that opens', () => {
+    expect(movedFrom(moved, 'b/a.ipynb')).toBe('old/a.ipynb');
+  });
+
+  it.each([
+    ['another notebook opens', moved, 'b/c.ipynb'],
+    ['nothing opens', moved, undefined],
+    ['nothing moved', undefined, 'b/a.ipynb'],
+    ['the paths are the same', { from: 'a.ipynb', to: 'a.ipynb' }, 'a.ipynb'],
+    ['a path climbs out', { from: '../a.ipynb', to: 'b.ipynb' }, 'b.ipynb'],
+    ['it is no move', { from: 1, to: 'b.ipynb' }, 'b.ipynb'],
+  ])('is nothing when %s', (_, global, open) => {
+    expect(movedFrom(global, open)).toBeUndefined();
   });
 });

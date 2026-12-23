@@ -34,8 +34,8 @@ final class PageTabState: Identifiable {
     /// (#1224), which views read and so must not touch the disk.
     var savedFile: RestorableTabSet.SavedFile?
     /// The restored notebook's old path when it moved while the app was
-    /// closed (#1224), for the page's URL. Kept until `show` loads something
-    /// else, so the URL doesn't change under a live page and reload it.
+    /// closed (#1224), for the page (`move`). Cleared once a load that had it
+    /// commits, and when `show` loads something else.
     var movedFrom: String?
     /// One-time notice shown when a machine's start folder wasn't found (#827).
     var startFolderNotice: String? = nil
@@ -77,12 +77,23 @@ final class PageTabState: Identifiable {
 
     var effectiveTarget: WindowTarget { target ?? loaded }
 
+    /// What the page is told before it loads: nil unless the notebook moved.
+    var move: NotebookMove? {
+        guard let movedFrom else { return nil }
+        switch loaded {
+        case .file(let url): return NotebookMove(from: movedFrom, to: url.path)
+        case .machineFile(_, let path): return NotebookMove(from: movedFrom, to: path)
+        case .folder, .console, .machineFolder: return nil
+        }
+    }
+
     /// Reads `savedFile` again: after the tab shows something else, and
     /// after a save, which replaces the file, so a bookmark to the old one
     /// stops following it. A file that can't be read now keeps the bookmark
-    /// it had.
+    /// it had, as does a restored one whose server isn't verified yet.
     func refreshSavedFile() {
         let next = RestorableTabSet.SavedFile.of(effectiveTarget, pagePlace: pagePlace)
+        if next == nil, savedFile?.names(effectiveTarget) == true { return }
         if let next, next.bookmark == nil, next.path == savedFile?.path { return }
         if next != savedFile { savedFile = next }
     }
@@ -104,6 +115,7 @@ final class PageTabState: Identifiable {
         target = shown
         loaded = shown
         movedFrom = nil
+        savedFile = nil
         let nextPlace = placeResolver(shown)
         loadedPlace = nextPlace
         pagePlace = WorkspacePagePlace(place: nextPlace, root: thisMacRoot(nextPlace)?.path)
@@ -864,7 +876,9 @@ final class WorkspaceTabController {
                 let sidebarRoot = resolvedSidebar(sidebarKey, in: place, fallback: target.folder)
                 // A window's page is loaded for its target routed (#954),
                 // while its own value can still name the unrouted one.
-                if !reusedInitial, let initial = existingInitial,
+                // Not for a moved notebook: a page already loading
+                // wouldn't be told where it was.
+                if !reusedInitial, movedFrom[index] == nil, let initial = existingInitial,
                    initial.effectiveTarget == target || (initial.loaded == target && !initial.pageReported) {
                     reusedInitial = true
                     initial.target = target
@@ -873,7 +887,7 @@ final class WorkspaceTabController {
                     initial.pagePlace = WorkspacePagePlace(place: place, root: thisMacRootResolver(place)?.path)
                     initial.sidebarRoot = sidebarRoot
                     initial.savedFile = file
-                    initial.movedFrom = movedFrom[index]
+                    initial.movedFrom = nil
                     let descriptor = initial.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: initial.id, descriptor: descriptor, payload: .page(initial)))
                 } else {

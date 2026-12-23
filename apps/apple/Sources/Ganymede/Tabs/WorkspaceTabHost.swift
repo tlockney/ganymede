@@ -323,7 +323,7 @@ private struct PageTabContentView: View {
     }
 
     private var pageURL: URL? {
-        model.page(for: tab.loaded, movedFrom: tab.movedFrom)
+        model.page(for: tab.loaded)
     }
 
     private var showsMachineHeader: Bool {
@@ -377,6 +377,8 @@ private struct PageTabContentView: View {
                         onLoad: {
                             tab.readPlace(currentPlace: currentPlace, thisMacRoot: { model.thisMacRoot(for: $0) })
                         },
+                        move: tab.move,
+                        onMoveDelivered: { tab.movedFrom = nil },
                         store: webViewStore
                     )
                     .id(tab.pagePlace)
