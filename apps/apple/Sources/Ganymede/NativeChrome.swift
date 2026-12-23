@@ -1645,7 +1645,18 @@ struct KernelMenu: View {
             ForEach(page?.state.kernels ?? [], id: \.name) { kernel in
                 Button(kernel.pickerName) { page?.run("change-kernel", arg: kernel.name) }
                     .accessibilityLabel(kernel.pickerLabel)
+                if kernel.device == true {
+                    Button {} label: { Text("PA ◆").accessibilityLabel("PA offers") }
+                    Button {} label: { Text("PA2 ◆") }.accessibilityLabel(Text("PA2 offers"))
+                    Toggle(isOn: .constant(false)) { Text("PD ◆").accessibilityLabel("PD offers") }
+                    Picker("P", selection: .constant(0)) {
+                        Text("PP ◆").accessibilityLabel("PP offers").tag(1)
+                    }.pickerStyle(.inline).labelsHidden()
+                    Button("PF1 ◆") {}
+                    Button("PF2 ◆") {}
+                }
             }
+            .onAppear { MenuProbe.start() }
             // A remote that isn't answering (#832), named for this window
             // when it is a machine's (#740).
             if let notAnswering {
@@ -1680,3 +1691,28 @@ struct KernelMenu: View {
     }
 }
 #endif
+
+// PROBE (removed before the PR): which ways of labelling a menu bar item reach accessibility.
+@MainActor
+enum MenuProbe {
+    private static var started = false
+    static func start() {
+        guard !started else { return }
+        started = true
+        for name in [NSMenu.didAddItemNotification, NSMenu.didBeginTrackingNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
+                MainActor.assumeIsolated {
+                    guard let menu = note.object as? NSMenu else { return }
+                    let tag = name == NSMenu.didAddItemNotification ? "PF1" : "PF2"
+                    label(menu, tag)
+                }
+            }
+        }
+    }
+    private static func label(_ menu: NSMenu, _ tag: String) {
+        for item in menu.items {
+            if item.title.hasPrefix(tag) { item.setAccessibilityLabel("\(tag) offers") }
+            if let sub = item.submenu { label(sub, tag) }
+        }
+    }
+}
