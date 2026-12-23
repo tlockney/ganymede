@@ -102,7 +102,11 @@ const seed = (entries: [string, string][]) =>
 const put = (id: string, key: string, at: number) =>
   localStorage.setItem(ITEM + id, JSON.stringify({ key, at }));
 const item = (id: string) =>
-  JSON.parse(localStorage.getItem(ITEM + id) ?? 'null') as { key: string; at: number } | null;
+  JSON.parse(localStorage.getItem(ITEM + id) ?? 'null') as {
+    key: string;
+    at: number;
+    since?: number;
+  } | null;
 /** Every stored item, as `id -> key`. */
 const stored = () =>
   Object.fromEntries(
@@ -175,10 +179,10 @@ describe('agent storage keys (#1226)', () => {
     expect(localStorage).toHaveLength(0);
     const key = openAgentStorageKey(app, 'Io.ipynb', undefined);
     expect(key).toMatch(/^ganymede::Io\.ipynb#[0-9a-f-]{32,36}$/);
-    expect(item('ganymede::Io.ipynb')).toEqual({ key, at: 1000 });
+    expect(item('ganymede::Io.ipynb')).toEqual({ key, at: 1000, since: 1000 });
     vi.spyOn(Date, 'now').mockReturnValue(2000);
     expect(openAgentStorageKey(app, 'Io.ipynb', undefined)).toBe(key);
-    expect(item('ganymede::Io.ipynb')).toEqual({ key, at: 2000 });
+    expect(item('ganymede::Io.ipynb')).toEqual({ key, at: 2000, since: 1000 });
   });
 
   it('leaves other notebooks’ items alone, those another page added included', () => {
@@ -205,8 +209,8 @@ describe('agent storage keys (#1226)', () => {
         ['ganymede::b', 'two'],
       ]);
       expect(mappedAgentStorageKey(app, 'b', undefined)).toBe('two');
-      expect(item('ganymede::a')).toEqual({ key: 'one', at: 0 });
-      expect(item('ganymede::b')).toEqual({ key: 'two', at: 1 });
+      expect(item('ganymede::a')).toEqual({ key: 'one', at: 0, since: 0 });
+      expect(item('ganymede::b')).toEqual({ key: 'two', at: 1, since: 0 });
       expect(localStorage.getItem(OLD_MAP)).toBeNull();
     });
 
@@ -306,12 +310,58 @@ describe('agent storage keys (#1226)', () => {
     expect(openAgentStorageKey(thisMac, 'a/Io.ipynb', undefined)).toBe(key);
     moveAgentStorageKeys(thisMac, 'a', 'b', undefined);
     expect(openAgentStorageKey(thisMac, 'b/Io.ipynb', ROOT)).toBe(key);
-    // Another server's pages learn nothing from it.
-    const other = { ...app, machine: 'mini' };
-    expect(mappedAgentStorageKey(other, 'b/Io.ipynb', undefined)).toBeUndefined();
     // A new root names other files.
     expect(openAgentStorageKey(thisMac, 'b/Io.ipynb', '/Users/me/other')).not.toBe(key);
     expect(mappedAgentStorageKey(thisMac, 'nb/b/Io.ipynb', undefined)).toBeUndefined();
+  });
+
+  it('forgets the root of a saved connection, which may be another computer’s next', () => {
+    const saved: BackendConfig = { ...app, machine: 'b7d1' };
+    const key = openAgentStorageKey(saved, 'x.ipynb', ROOT);
+    expect(stored()).toEqual({ 'ganymede::Users/me/nb/x.ipynb': key });
+    // Its address now names another computer: the page gets no root.
+    moveAgentStorageKeys(saved, 'x.ipynb', null, undefined);
+    expect(openAgentStorageKey(saved, 'x.ipynb', undefined)).not.toBe(key);
+    expect(stored()['ganymede::Users/me/nb/x.ipynb']).toBe(key);
+  });
+
+  describe('a page that runs a move late', () => {
+    const clock = (ms: number) => vi.spyOn(Date, 'now').mockReturnValue(ms);
+
+    it.each<[string, string | null]>([
+      ['rename', 'b'],
+      ['trash', null],
+    ])('leaves the notebook that came after the %s alone', (_name, to) => {
+      clock(100);
+      const old = openAgentStorageKey(app, 'a/U.ipynb', undefined);
+      moveAgentStorageKeys(app, 'a', to, undefined, 200);
+      clock(300);
+      const fresh = openAgentStorageKey(app, 'a/U.ipynb', undefined);
+      moveAgentStorageKeys(app, 'a', to, undefined, 200);
+      expect(stored()).toEqual({
+        'ganymede::a/U.ipynb': fresh,
+        ...(to ? { 'ganymede::b/U.ipynb': old } : {}),
+      });
+    });
+
+    it('and an old notebook moved there since', () => {
+      clock(100);
+      const first = openAgentStorageKey(app, 'a.ipynb', undefined);
+      const other = openAgentStorageKey(app, 'c.ipynb', undefined);
+      moveAgentStorageKeys(app, 'a.ipynb', 'b.ipynb', undefined, 200);
+      moveAgentStorageKeys(app, 'c.ipynb', 'a.ipynb', undefined, 300);
+      moveAgentStorageKeys(app, 'a.ipynb', 'b.ipynb', undefined, 200);
+      expect(stored()).toEqual({ 'ganymede::b.ipynb': first, 'ganymede::a.ipynb': other });
+    });
+
+    it('but moves one whose agent was only opened again since', () => {
+      clock(100);
+      const key = openAgentStorageKey(app, 'a.ipynb', undefined);
+      clock(300);
+      openAgentStorageKey(app, 'a.ipynb', undefined);
+      moveAgentStorageKeys(app, 'a.ipynb', 'b.ipynb', undefined, 200);
+      expect(stored()).toEqual({ 'ganymede::b.ipynb': key });
+    });
   });
 
   it('writes what a move freed the room for', () => {

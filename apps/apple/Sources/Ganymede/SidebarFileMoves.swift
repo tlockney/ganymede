@@ -10,14 +10,17 @@ struct SidebarFileMoves {
     let place: Place
     /// The sidebar's window first.
     let controllers: [WorkspaceTabController]
+    /// When the file moved, for a page that hears of it late.
+    var at = Date()
 
     static func everyWindow(first: WorkspaceTabController) -> [WorkspaceTabController] {
         [first] + WorkspaceTabs.allControllers.map(\.controller).filter { $0 !== first }
     }
 
     enum Rename {
-        /// A page shows the notebook: its own `rename` saves its edits first
-        /// and keeps its kernel.
+        /// A page shows the notebook and can rename it: it saves its edits
+        /// first and keeps its kernel. One that is read-only, or whose
+        /// notebook hasn't opened, would refuse without a word.
         case throughPage(PageModel)
         /// A page would save its unsaved edits back to the old path.
         case blocked
@@ -27,20 +30,27 @@ struct SidebarFileMoves {
 
     func renaming(_ entry: FolderEntry) -> Rename {
         if entry.isNotebook,
-           let shower = tabs.first(where: { $0.tab.page.state.path == entry.serverPath }) {
+           let shower = tabs.first(where: {
+               let state = $0.tab.page.state
+               return state.path == entry.serverPath && state.notebookHasOpened && state.canRename
+           }) {
             return .throughPage(shower.tab.page)
         }
         return openState(of: entry.serverPath).dirty ? .blocked : .direct
     }
 
     /// Whether a page shows `path` or something in it, whether one of those
-    /// has unsaved edits, and whether all of them are in other windows.
-    func openState(of path: String) -> (holdsOpen: Bool, dirty: Bool, otherWindow: Bool) {
-        let holders = tabs.filter { FolderEntry.path(shownPath($0.tab), isAt: path) }
+    /// has unsaved edits, whether all of them are in other windows, and
+    /// whether all are DuckDB consoles.
+    func openState(of path: String) -> (holdsOpen: Bool, dirty: Bool, otherWindow: Bool, console: Bool) {
+        let holders = tabs.filter {
+            FolderEntry.path(shownPath($0.tab) ?? consoleFolder($0.tab), isAt: path)
+        }
         return (
             !holders.isEmpty,
             holders.contains { $0.tab.page.state.dirty },
-            !holders.isEmpty && !holders.contains { $0.controller === controllers.first }
+            !holders.isEmpty && !holders.contains { $0.controller === controllers.first },
+            !holders.isEmpty && holders.allSatisfy { shownPath($0.tab) == nil }
         )
     }
 
@@ -52,7 +62,17 @@ struct SidebarFileMoves {
             let moved = FolderEntry.path(shownPath(tab), movedFrom: from, to: to)
             let hydrated = tab.page.webView != nil
             // Before the `open`, which would find nothing kept for the new path.
-            if hydrated { tab.page.fileMoved(from: from, to: to, in: place) }
+            if hydrated { tab.page.fileMoved(from: from, to: to, in: place, at: at) }
+            // A console tab's page moves its own folder along.
+            if case .console(let folder, let id) = tab.effectiveTarget {
+                if let moved = FolderEntry.path(FolderEntry.serverPath(folder), movedFrom: from, to: to) {
+                    let target = WindowTarget.console(
+                        folder: URL(fileURLWithPath: "/" + moved, isDirectory: true), id: id)
+                    tab.target = target
+                    if !hydrated { tab.loaded = target }
+                }
+                continue
+            }
             guard let moved else { continue }
             if let target = WindowTarget.file(serverPath: moved, in: place) {
                 tab.target = target
@@ -64,12 +84,24 @@ struct SidebarFileMoves {
 
     /// Tells each page of a trash, and closes the file in those that show it.
     /// A tab whose web view isn't made yet is closed, unless it is its
-    /// window's last.
+    /// window's last. So is a console's, whose page has nothing else to show;
+    /// a window's last shows the folder that held the trashed one.
     func trashed(_ path: String) {
         for (controller, tab) in tabs {
+            if case .console(let folder, _) = tab.effectiveTarget {
+                if tab.page.webView != nil { tab.page.fileMoved(from: path, to: nil, in: place, at: at) }
+                guard FolderEntry.path(FolderEntry.serverPath(folder), isAt: path) else { continue }
+                if !controller.removeSession(tab.id) {
+                    let trashed = URL(fileURLWithPath: "/" + path, isDirectory: true)
+                    let holder = WindowTarget.folder(trashed.deletingLastPathComponent())
+                    tab.target = holder
+                    tab.loaded = holder
+                }
+                continue
+            }
             let holds = FolderEntry.path(shownPath(tab), isAt: path)
             if tab.page.webView != nil {
-                tab.page.fileMoved(from: path, to: nil, in: place)
+                tab.page.fileMoved(from: path, to: nil, in: place, at: at)
                 if holds { tab.page.run("close") }
             } else if holds, !controller.removeSession(tab.id) {
                 tab.page.run("close")
@@ -86,6 +118,15 @@ struct SidebarFileMoves {
                 .filter { ($0.loadedPlace ?? $0.effectiveTarget.place) == place }
                 .map { (controller: controller, tab: $0) }
         }
+    }
+
+    /// The folder of the DuckDB console the tab's page shows, in a tab of its
+    /// own or not.
+    private func consoleFolder(_ tab: PageTabState) -> String? {
+        if case .console(let folder, _) = tab.effectiveTarget { return FolderEntry.serverPath(folder) }
+        let state = tab.page.state
+        guard state.path == nil, let shown = state.console else { return nil }
+        return state.consoles?.first { $0.id == shown.id }?.folder
     }
 
     /// The server path the tab's page shows, or will once it has loaded.

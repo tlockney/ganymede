@@ -285,9 +285,9 @@ final class PageModel {
     /// or folder, so what it keeps by path, agent sessions above all, follows
     /// (#1226). Server paths of `place`; a machine's page is not told, as its
     /// files are not this Mac's.
-    func fileMoved(from: String, to: String?, in place: Place) {
+    func fileMoved(from: String, to: String?, in place: Place, at: Date = Date()) {
         guard place.indexesLocally else { return }
-        run("file-moved", arg: PageState.fileMoved(from: from, to: to))
+        run("file-moved", arg: PageState.fileMoved(from: from, to: to, at: at))
     }
 
     /// Runs a command that acts on the open notebook, such as the reference's
@@ -324,7 +324,7 @@ final class PageModel {
     }
 
     /// Runs one of the page's commands now and answers whether it took it.
-    private func command(_ id: String, arg: String?) async -> Bool {
+    func command(_ id: String, arg: String?) async -> Bool {
         if let commandCall { return await commandCall(id, arg) }
         guard ready, let webView else { return false }
         // The completion-handler form: the async one traps on a null answer.

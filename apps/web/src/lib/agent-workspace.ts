@@ -23,13 +23,20 @@ const OLD_MAP_KEY = 'ganymede-ui:agent-keys';
 const MAX_STORED_KEYS = 5000;
 /** The scope of the app's own server, rooted at `/`. */
 const APP_SCOPE = recentsKey({ kind: 'ganymede', url: '', token: '' });
-/** The root a server of this Mac last had, by its machine id. */
-const ROOT_PREFIX = 'ganymede-ui:agent-root:';
+/** The Mac app's background server: a machine id no other server can have. */
+const BACKGROUND_SERVER = 'this-mac';
+/** The root the background server last had. */
+const ROOT_KEY = 'ganymede-ui:agent-background-root';
 
 interface Entry {
   key: string;
   /** When the notebook's agent was last opened, in ms. */
   at: number;
+  /**
+   * When the notebook came to this name, in ms: its key was minted or its
+   * file was moved here. 0 for an entry of the latest release.
+   */
+  since: number;
 }
 
 /**
@@ -71,22 +78,24 @@ export function isThisMacPage(config: BackendConfig, localRoot: string | undefin
 }
 
 /**
- * The root that names this page's notebooks. A server of this Mac may load
- * before the app has verified it, or after an update left it at another
- * version, and the page then gets no root: its last one still names the same
- * conversations. It names them only, and grants nothing (`isThisMacPage`).
+ * The root that names this page's notebooks. The background server may load
+ * before the app has verified it, and its page then gets no root: its last one
+ * still names the same conversations. Not so for a saved connection, whose id
+ * stays when its address is changed to another computer's.
  */
 function namingRoot(config: BackendConfig, localRoot: string | undefined): string | undefined {
-  if (config.kind !== 'ganymede' || config.url !== '' || !config.machine) return undefined;
-  const name = ROOT_PREFIX + config.machine;
+  const given = isThisMacPage(config, localRoot) ? localRoot : undefined;
+  if (config.kind !== 'ganymede' || config.url !== '' || config.machine !== BACKGROUND_SERVER) {
+    return given;
+  }
   try {
-    const last = localStorage.getItem(name) ?? undefined;
-    if (!isThisMacPage(config, localRoot)) return agentLocalRoot({ ganymedeLocalRoot: last });
-    if (last !== localRoot) localStorage.setItem(name, localRoot!);
+    const last = localStorage.getItem(ROOT_KEY) ?? undefined;
+    if (!given) return agentLocalRoot({ ganymedeLocalRoot: last });
+    if (last !== given) localStorage.setItem(ROOT_KEY, given);
   } catch {
     // Storage full or blocked: only the root given.
   }
-  return isThisMacPage(config, localRoot) ? localRoot : undefined;
+  return given;
 }
 
 /** `path` under `root`, as the app's own server (rooted at `/`) names it. */
@@ -131,7 +140,10 @@ function readEntry(id: string): Entry | undefined {
     const item = parseJson(localStorage.getItem(ITEM_PREFIX + id));
     const key = item?.key;
     const at = item?.at;
-    return typeof key === 'string' && key && typeof at === 'number' ? { key, at } : undefined;
+    const since = item?.since;
+    return typeof key === 'string' && key && typeof at === 'number'
+      ? { key, at, since: typeof since === 'number' ? since : 0 }
+      : undefined;
   } catch {
     return undefined;
   }
@@ -188,7 +200,7 @@ function syncStorage(): void {
     // Its order is by first open or last move; an index is older than any time.
     Object.entries(map).forEach(([id, key], at) => {
       if (typeof key !== 'string' || !key) return;
-      if (!readEntry(id)) writeEntry(id, { key, at });
+      if (!readEntry(id)) writeEntry(id, { key, at, since: 0 });
       if (pending.has(id)) stored = false;
     });
     // Only once every entry is an item: until then it is the one stored copy.
@@ -246,9 +258,12 @@ export function openAgentStorageKey(
   const entry = readEntry(id);
   const key = entry?.key ?? `${id}#${newRunId()}`;
   const unstored = pending.has(id);
+  const now = Date.now();
   // A refused new time alone isn't worth holding: written later, it would
   // bring back an entry another page had since removed.
-  if (!writeEntry(id, { key, at: Date.now() }) && entry && !unstored) pending.delete(id);
+  if (!writeEntry(id, { key, at: now, since: entry?.since ?? now }) && entry && !unstored) {
+    pending.delete(id);
+  }
   evictOldest(id);
   return key;
 }
@@ -266,14 +281,16 @@ export function mappedAgentStorageKey(
 /**
  * Updates remembered agent storage keys when a file or folder moves from `from`
  * to `to` (or is deleted when `to === null`), under both of a notebook's names
- * on a page that has two (#1226). Every page told of one move may call this:
- * after the first, nothing is left at `from`.
+ * on a page that has two (#1226). Every page told of one move calls this, and
+ * one still loading does so late: `movedAt`, when the file moved, keeps it off
+ * a notebook that has come to `from` since.
  */
 export function moveAgentStorageKeys(
   config: BackendConfig,
   from: string,
   to: string | null,
   localRoot: string | undefined,
+  movedAt: number = Date.now(),
 ): void {
   if (!from || from === to) return;
   syncStorage();
@@ -292,10 +309,13 @@ export function moveAgentStorageKeys(
       if (!id.startsWith(move.prefix)) continue;
       const path = id.slice(move.prefix.length);
       const entry = within(path, move.from) ? readEntry(id) : undefined;
-      if (!entry) continue;
+      if (!entry || entry.since > movedAt) continue;
       // The new item first: another page never sees the key under neither.
       if (move.to !== null) {
-        writeEntry(move.prefix + move.to + path.slice(move.from.length), entry);
+        writeEntry(move.prefix + move.to + path.slice(move.from.length), {
+          ...entry,
+          since: movedAt,
+        });
       }
       writeEntry(id, null);
     }
@@ -310,9 +330,7 @@ export function resetAgentStorageKeysForTests(): void {
   try {
     localStorage.removeItem(OLD_MAP_KEY);
     for (const id of entryIds()) localStorage.removeItem(ITEM_PREFIX + id);
-    for (const name of Object.keys(localStorage)) {
-      if (name.startsWith(ROOT_PREFIX)) localStorage.removeItem(name);
-    }
+    localStorage.removeItem(ROOT_KEY);
   } catch {
     // Nothing to clear.
   }

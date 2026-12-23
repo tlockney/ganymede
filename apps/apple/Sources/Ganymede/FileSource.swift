@@ -568,16 +568,19 @@ struct RemoveAction: Equatable {
     /// The alert's message and detail, or nil when nothing needs asking.
     /// `holdsOpen`: the item is or holds the window's open notebook, which
     /// closes; `dirty`: that notebook has unsaved changes. `otherWindow`:
-    /// only another window shows it (#1226).
+    /// only another window shows it (#1226). `console`: what closes is a
+    /// DuckDB console on the folder, and no notebook.
     func question(
-        for entry: FolderEntry, holdsOpen: Bool, dirty: Bool, otherWindow: Bool = false
+        for entry: FolderEntry, holdsOpen: Bool, dirty: Bool, otherWindow: Bool = false,
+        console: Bool = false
     ) -> (message: String, detail: String)? {
         guard alwaysAsks || holdsOpen else { return nil }
         let name = entry.isDirectory ? entry.name : entry.title
         let message: String
         if holdsOpen {
             let window = otherWindow ? "another window" : "this window"
-            message = entry.isDirectory ? "“\(name)” holds the open notebook." : "“\(name)” is open in \(window)."
+            let held = console ? "is the folder of an open DuckDB console" : "holds the open notebook"
+            message = entry.isDirectory ? "“\(name)” \(held)." : "“\(name)” is open in \(window)."
         } else {
             message = "Delete “\(name)”?"
         }
@@ -589,7 +592,7 @@ struct RemoveAction: Equatable {
         }
         if holdsOpen {
             let verb = alwaysAsks ? "Delete" : "Move it to the Trash"
-            detail.append(dirty ? "It has unsaved changes. \(verb) and close it without saving?" : "\(verb) and close it?")
+            detail.append(dirty ? "It has unsaved changes. \(verb) and close it without saving?" : "\(verb) and close \(console ? "the console" : "it")?")
         }
         return (message, detail.joined(separator: " "))
     }

@@ -365,27 +365,38 @@ export function App() {
    * A move of the console's folder, or one it is in, keeps the console and
    * moves it along; a delete closes it, as it closes an open data file.
    */
-  const followFolder = useCallback((from: string, to: string | null, unlinked = false) => {
-    // The view chosen for a notebook goes with it.
-    const b = backendRef.current;
-    if (b) {
-      const scope = recentsKey(b.config);
-      moveChosenViews(scope, from, to);
-      movePositions(scope, from, to);
-      moveNotifyFinished(scope, from, to);
-      // The recent consoles in it follow, as the one shown does (#735).
-      moveConsoleFolders(scope, from, to);
-      // A folder unlinked from the app can come back, and its notebooks'
-      // conversations with it (#1226): their keys stay.
-      if (!unlinked) moveAgentStorageKeys(b.config, from, to, agentLocalRoot());
-      const localRecovery = getLocalRecoveryStore();
-      if (to === null) void localRecovery.removeUnder(scope, from);
-      else void localRecovery.moveUnder(scope, from, to);
-    }
-    setDuckFolder(f =>
-      f === undefined || !within(f, from) ? f : to === null ? undefined : to + f.slice(from.length),
-    );
-  }, []);
+  const followFolder = useCallback(
+    (
+      from: string,
+      to: string | null,
+      { unlinked = false, at }: { unlinked?: boolean; at?: number } = {},
+    ) => {
+      // The view chosen for a notebook goes with it.
+      const b = backendRef.current;
+      if (b) {
+        const scope = recentsKey(b.config);
+        moveChosenViews(scope, from, to);
+        movePositions(scope, from, to);
+        moveNotifyFinished(scope, from, to);
+        // The recent consoles in it follow, as the one shown does (#735).
+        moveConsoleFolders(scope, from, to);
+        // A folder unlinked from the app can come back, and its notebooks'
+        // conversations with it (#1226): their keys stay.
+        if (!unlinked) moveAgentStorageKeys(b.config, from, to, agentLocalRoot(), at);
+        const localRecovery = getLocalRecoveryStore();
+        if (to === null) void localRecovery.removeUnder(scope, from);
+        else void localRecovery.moveUnder(scope, from, to);
+      }
+      setDuckFolder(f =>
+        f === undefined || !within(f, from)
+          ? f
+          : to === null
+            ? undefined
+            : to + f.slice(from.length),
+      );
+    },
+    [],
+  );
   const [mountEvents, setMountEvents] = useState<Array<{ seq: number; event: MountEvent }>>([]);
   const mounts = useMounts(backend, event => {
     setMountEvents(prev => {
@@ -399,7 +410,7 @@ export function App() {
         controllerRef.current?.discard();
         setOpenPath(undefined);
       }
-      followFolder(event.name, null, true);
+      followFolder(event.name, null, { unlinked: true });
       setFolder(f => (within(f, event.name) ? '' : f));
       setSidebarRoot(r => (within(r, event.name) ? '' : r));
       setRunFor(r => (r && within(r.path, event.name) ? undefined : r));
@@ -1289,7 +1300,7 @@ export function App() {
         const thisMac = isThisMacPage(backend.config, agentLocalRoot());
         if (!thisMac && !isAppServer(backend.config)) return false;
         const key = recentsKey(backend.config);
-        followFolder(move.from, move.to);
+        followFolder(move.from, move.to, { at: move.at });
         if (move.to === null) {
           forgetRecent(key, move.from);
           if (!thisMac) reportDeleted(move.from);

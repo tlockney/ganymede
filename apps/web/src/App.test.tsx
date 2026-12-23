@@ -6285,6 +6285,11 @@ describe('multi-root mounts (#465)', () => {
     /** The Apple app's page on `search`, with `path`'s folder listed. */
     async function openPage(config: BackendConfig, search: string, dir: string) {
       saveAgentSettings({ ...DEFAULT_SETTINGS, enabled: true });
+      mocks.loadHostGrants.mockResolvedValue({
+        path: 'a/Io.ipynb',
+        grant: {},
+        defaults: { read: [''], edit_self: true, run: [] },
+      });
       mocks.createAgentSession.mockReturnValue({
         snapshot: {
           enabled: true,
@@ -6393,6 +6398,15 @@ describe('multi-root mounts (#465)', () => {
       await act(() => window.ganymede!.command('agent-open', 'off'));
       await act(() => window.ganymede!.command('agent-open', 'on'));
       expect(mocks.createAgentSession).toHaveBeenCalledTimes(sessions);
+    });
+
+    it('leaves a newer notebook’s key alone when it hears of a move late', async () => {
+      await openPage(app, '/?kernels=server&open=a/Io.ipynb', 'a');
+      const before = Date.now() - 1000;
+      const key = await openAgent();
+      const late = JSON.stringify({ from: 'a', to: 'b', at: before });
+      expect(await act(() => window.ganymede!.command('file-moved', late))).toBe(true);
+      expect(stored()['ganymede::a/Io.ipynb']).toBe(key);
     });
 
     it('refuses file-moved in a machine’s window', async () => {

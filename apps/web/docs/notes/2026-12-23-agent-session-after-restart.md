@@ -24,9 +24,14 @@ the usual one is taken, and any free port when both are.
 `/`, gives it. The Mac app sets `window.ganymedeLocalRoot` in every window on
 this Mac that isn't on that server, and tells every page of a place of the
 renames made in its sidebar. Keys are minted when the agent first opens, and
-renames move the entry. The page keeps the server's last root, for names only,
-since a server can load before the app has verified it or after an update left
-it at another version, and the page then isn't given one.
+renames move the entry. The page keeps the background server's last root,
+since that server can load before the app has verified it, and its page then
+isn't given one. A saved connection's isn't kept: its address can change to
+another computer's under the same id.
+
+**Late moves.** A page that is still loading runs `file-moved` late, so the
+command says when the file moved and an entry says since when it has its name:
+one that came later stays.
 
 **Storage.** One local storage item per notebook (`ganymede-ui:agent-session:<id>`,
 with the key and when its agent was last opened), so two web processes can't
@@ -51,6 +56,11 @@ Removing a folder from the iPad app keeps its entries.
 - A trash in the Mac sidebar when no page of that server is open: a new notebook
   at that path shows the old conversation.
 - Two notebooks the latest release already gave one key (cause 3) keep sharing it.
+- A saved connection to a server of this Mac has another conversation while the
+  app can't verify it, as after an update left it at another version.
+- The other conversation where both names of the latest release had one: no
+  window finds it.
+- A dropped entry's database stays in IndexedDB, and nothing can name it.
 - Trash then Put Back starts empty.
 - An iPad folder removed before this update and added back after it.
 - Entries the latest release saved for the background server are found by the

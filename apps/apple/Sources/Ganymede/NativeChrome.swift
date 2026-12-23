@@ -264,7 +264,13 @@ struct FolderSidebar: View {
                 if shower !== page {
                     WorkspaceTabs.selectTab(owning: shower)?.makeKeyAndOrderFront(nil)
                 }
-                shower.run("rename", arg: name)
+                Task {
+                    guard await shower.command("rename", arg: name) else { return }
+                    // Another tab's or window's page: nothing else tells this
+                    // sidebar that its row has a new name.
+                    dropSelection(at: entry)
+                    generation += 1
+                }
             }
             return
         case .blocked:
@@ -314,7 +320,8 @@ struct FolderSidebar: View {
         let shown = fileMoves.openState(of: entry.serverPath)
         let action = RemoveAction(place: place)
         if let question = action.question(
-            for: entry, holdsOpen: shown.holdsOpen, dirty: shown.dirty, otherWindow: shown.otherWindow
+            for: entry, holdsOpen: shown.holdsOpen, dirty: shown.dirty, otherWindow: shown.otherWindow,
+            console: shown.console
         ) {
             let alert = NSAlert()
             alert.messageText = question.message
