@@ -181,6 +181,167 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
                 ).firstMatch.exists
         }
     }
+    // MARK: - Reopen at launch (#1224)
+
+    /// Two notebook tabs in one window and a third in another, ⌘Q, a
+    /// relaunch: both windows are back with their tabs, and the same tab is
+    /// selected. Only on CI: the saved window state is shared with an
+    /// installed app on a developer's Mac.
+    func testQuitAndRelaunchReopensTheTabs() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["CI"]?.isEmpty == false,
+            "writes the app's saved window state, which an installed app shares")
+        for name in ["alpha", "beta", "gamma"] {
+            try writeNotebook(relativePath: "\(name).ipynb", cells: [codeCell("console.log('\(name)-ready');")])
+        }
+
+        forgetSavedWindows()
+        launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
+        waitForNotebookOpen(timeout: 30)
+        for (count, name) in [(2, "beta"), (3, "gamma")] {
+            app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
+            XCTAssertTrue(waitUntil(timeout: 10) { elements("workspace-tab").count == count })
+            let sidebar = waitFor(element("folder-sidebar"), timeout: 10)
+            waitFor(sidebarRow("\(name).ipynb", in: sidebar), timeout: 10).click()
+            waitForTextInWebView("\(name)-ready", timeout: 25)
+        }
+        // gamma to a window of its own.
+        waitFor(app.menuBars.menuBarItems["Window"].menuItems["Move Tab to New Window"], timeout: 5).click()
+        let alpha = app.windows.matching(NSPredicate(format: "title CONTAINS 'alpha' OR title CONTAINS 'beta'")).firstMatch
+        let gamma = notebookWindow("gamma")
+        waitFor(gamma, timeout: 15)
+        XCTAssertTrue(waitUntil(timeout: 15) { self.tabCount(in: gamma) == 1 && self.tabCount(in: alpha) == 2 })
+        // Back to the first window, and its first tab, so the selected tab
+        // isn't the last one.
+        bringToFront(alpha)
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertTrue(waitUntil(timeout: 15) { self.frontWindowTitle().contains("alpha") })
+
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
+
+        launchApp(windowSize: "1000x700", keepState: true, restoresWindows: true)
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { elements("workspace-tab").count == 3 },
+            "all the tabs are back, not \(elements("workspace-tab").count)")
+        // The first window's title is its selected tab's.
+        let first = notebookWindow("alpha")
+        let second = notebookWindow("gamma")
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { self.tabCount(in: first) == 2 && self.tabCount(in: second) == 1 },
+            "both windows are back: \(app.windows.allElementsBoundByIndex.map(\.title))")
+        bringToFront(first)
+        waitForTextInWebView("alpha-ready", timeout: 30)
+        app.typeKey("2", modifierFlags: .command)
+        waitForTextInWebView("beta-ready", timeout: 30)
+    }
+
+    /// Quit in Zen mode with the bottom panel open (#1224): the window comes
+    /// back out of Zen mode, with its tabs and the panel. What says so is
+    /// saved with the window and arrives after it appears.
+    func testQuitInZenModeReopensTheLayout() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["CI"]?.isEmpty == false,
+            "writes the app's saved window state, which an installed app shares")
+        for name in ["alpha", "beta"] {
+            try writeNotebook(relativePath: "\(name).ipynb", cells: [codeCell("console.log('\(name)-ready');")])
+        }
+
+        forgetSavedWindows()
+        launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
+        waitForNotebookOpen(timeout: 30)
+        setSidebarVisible(true)
+        app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { elements("workspace-tab").count == 2 },
+            "New Tab makes a second tab, not \(elements("workspace-tab").count)")
+        let files = waitFor(element("folder-sidebar"), timeout: 10)
+        waitFor(sidebarRow("beta.ipynb", in: files), timeout: 10).click()
+        waitForTextInWebView("beta-ready", timeout: 25)
+
+        let sidebar = element("navigator-sidebar")
+        let panel = element("bottom-panel")
+        app.typeKey("z", modifierFlags: [.control, .command])
+        waitForDisappear(sidebar, timeout: 10)
+        app.typeKey("`", modifierFlags: .control)
+        waitFor(panel, timeout: 10)
+
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
+
+        launchApp(windowSize: "1000x700", keepState: true, restoresWindows: true)
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { elements("workspace-tab").count == 2 },
+            "both tabs are back, not \(elements("workspace-tab").count)")
+        waitFor(sidebar, timeout: 15)
+        waitFor(panel, timeout: 15)
+        app.menuBars.menuBarItems["View"].click()
+        XCTAssertTrue(
+            app.menuBars.menuBarItems["View"].menuItems["Enter Zen Mode"].waitForExistence(timeout: 5),
+            "Zen mode is off")
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
+    /// With Settings › General's toggle off, two windows open at Quit don't
+    /// come back. The choice is kept in the test's own defaults.
+    func testReopenTurnedOffReopensNothing() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["CI"]?.isEmpty == false,
+            "writes the app's saved window state, which an installed app shares")
+        for name in ["alpha", "beta"] {
+            try writeNotebook(relativePath: "\(name).ipynb", cells: [codeCell("console.log('\(name)-ready');")])
+        }
+
+        forgetSavedWindows()
+        launchApp(openPath: "alpha.ipynb", windowSize: "1000x700", restoresWindows: true)
+        waitForNotebookOpen(timeout: 30)
+        app.menuBars.menuBarItems["File"].menuItems["New Tab"].click()
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { elements("workspace-tab").count == 2 },
+            "New Tab makes a second tab, not \(elements("workspace-tab").count)")
+        let sidebar = waitFor(element("folder-sidebar"), timeout: 10)
+        waitFor(sidebarRow("beta.ipynb", in: sidebar), timeout: 10).click()
+        waitForTextInWebView("beta-ready", timeout: 25)
+        waitFor(app.menuBars.menuBarItems["Window"].menuItems["Move Tab to New Window"], timeout: 5).click()
+        waitFor(notebookWindow("beta"), timeout: 15)
+
+        app.typeKey(",", modifierFlags: .command)
+        let toggle = waitFor(element("settings-reopen-windows"), timeout: 15)
+        toggle.click()
+        XCTAssertTrue(waitUntil(timeout: 5) { "\(toggle.value ?? "")" == "0" }, "the toggle is off")
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
+
+        launchApp(windowSize: "1000x700", keepState: true, restoresWindows: true)
+        waitFor(element("workspace-tab"), timeout: 30)
+        // Past the moment restored values would have arrived.
+        RunLoop.current.run(until: Date().addingTimeInterval(5))
+        XCTAssertEqual(elements("workspace-tab").count, 1, "one new window")
+        XCTAssertFalse(notebookWindow("alpha").exists)
+        XCTAssertFalse(notebookWindow("beta").exists)
+    }
+
+    /// Leaves no windows for the next launch to restore: an earlier test's
+    /// last launch was ended with its windows open, and macOS keeps them
+    /// where the harness can't clear them. With the setting off they come
+    /// down to one start window, and quitting with that closed leaves none.
+    private func forgetSavedWindows() {
+        launchApp(keepState: true, restoresWindows: true, extraArguments: ["--uitest-reopen-off"])
+        waitFor(element("workspace-tab"), timeout: 30)
+        // Past the moment restored values arrive.
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(
+            waitUntil(timeout: 10) { elements("workspace-tab").count == 0 },
+            "one window was left, and is closed")
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "⌘Q quits the app")
+    }
+
+    private func tabCount(in window: XCUIElement) -> Int {
+        window.descendants(matching: .any).matching(identifier: "workspace-tab").count
+    }
+
     // MARK: - Reference window Insert (#1211)
 
     /// Help › API Reference with no notebook window open has its own window,

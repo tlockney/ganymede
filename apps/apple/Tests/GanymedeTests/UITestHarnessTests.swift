@@ -20,6 +20,7 @@ final class UITestHarnessTests: XCTestCase {
                 "--uitest-open", "fremont/bridge.ipynb",
                 "--uitest-window-size", "1280x820",
                 "--uitest-keep-state",
+                "--uitest-reopen-off",
                 "--uitest-examples",
                 "--uitest-max-live-webviews", "1",
                 "--uitest-mute-this-device", "Lab",
@@ -39,6 +40,7 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(parsed?.openPath, "fremont/bridge.ipynb")
         XCTAssertEqual(parsed?.windowSize, CGSize(width: 1280, height: 820))
         XCTAssertEqual(parsed?.keepState, true)
+        XCTAssertEqual(parsed?.reopenOff, true)
         XCTAssertEqual(parsed?.includeExamples, true)
         XCTAssertEqual(parsed?.maxLiveWebViews, 1)
         XCTAssertEqual(parsed?.muteThisDevice, "Lab")
@@ -65,6 +67,7 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertNil(config?.appearance)
         XCTAssertNil(config?.windowSize)
         XCTAssertEqual(config?.keepState, false)
+        XCTAssertEqual(config?.reopenOff, false)
         XCTAssertEqual(config?.includeExamples, false)
         XCTAssertNil(config?.maxLiveWebViews)
         XCTAssertNil(config?.muteThisDevice)

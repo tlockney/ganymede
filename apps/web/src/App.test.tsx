@@ -26,7 +26,7 @@ import {
   savePosition,
 } from './lib/journal';
 import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
-import { loadRecents, recentsKey } from './lib/recents';
+import { addRecent, loadRecents, recentsKey } from './lib/recents';
 import { appKeyboardUp, resetAppKeyboardForTests } from './lib/on-screen-keyboard';
 import { resetWindowActiveForTests, windowActive } from './lib/window-activity';
 import {
@@ -48,7 +48,11 @@ import { resetUpdateNoticeForTests, UPDATE_NOTICE_KEY } from './lib/update-notic
 import { saveAgentSettings, DEFAULT_SETTINGS } from '@ganymede-ui/agent/settings';
 import type { AgentSnapshot, EditDecision, PendingEdit } from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
-import { resetAgentStorageKeysForTests, resolveAgentStorageKey } from './lib/agent-workspace';
+import {
+  rememberAgentStorageKey,
+  resetAgentStorageKeysForTests,
+  resolveAgentStorageKey,
+} from './lib/agent-workspace';
 
 // The shell's wiring: which backend it connects to, the sheet, and new
 // notebooks. The backends and the notebook pane are tested on their own.
@@ -61,6 +65,8 @@ const mocks = vi.hoisted(() => ({
   controller: undefined as
     undefined | ({ dirty: boolean; save: () => Promise<boolean> } & Record<string, unknown>),
   loadHostGrants: vi.fn(),
+  /** Called on each pane render, when a test sets it (#1224). */
+  onPaneRender: undefined as undefined | (() => void),
   /** The path of every pane render since a test last emptied it. */
   panePaths: [] as string[],
   /** The last pane's `onRenamed`. */
@@ -249,6 +255,7 @@ vi.mock('./components/NotebookPane', async () => {
           });
         }
       }, [path, onController]);
+      mocks.onPaneRender?.();
       return <div data-testid="pane">{path}</div>;
     },
   };
@@ -265,6 +272,7 @@ beforeEach(() => {
   mocks.createAgentSession.mockReset();
   mocks.onLoadError = undefined;
   mocks.loadError = false;
+  mocks.onPaneRender = undefined;
   mocks.findQuery = undefined;
   mocks.copyExamples = undefined;
   mocks.addExamples = undefined;
@@ -8206,5 +8214,293 @@ describe('a backend that arrives while the first one still serves the page (#122
       await waitFor(() => expect(screen.queryByTestId('duck-console')).toBeNull());
       expect(screen.queryByTestId('pane')).toBeNull();
     });
+  });
+});
+
+describe('a machine that doesn’t answer yet (#1224)', () => {
+  const url = '/?machine=mini-1&machine_name=m4mini&open=work%2FIo.ipynb';
+  let actual: typeof import('./lib/backends');
+
+  /**
+   * Each try takes the next answer: a status or an error goes through the
+   * real `connect` against a stubbed `fetch`, which says what counts as not
+   * answering; with none left it connects.
+   */
+  function answers(...list: (number | Error)[]) {
+    mocks.connect.mockReset().mockImplementation(async c => {
+      const next = list.shift();
+      if (next === undefined) return fakeBackend(fakeServices({ '': [] }).services, c);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          if (next instanceof Error) throw next;
+          return new Response('', { status: next });
+        }),
+      );
+      return actual.connect(c);
+    });
+  }
+
+  async function open(search = url) {
+    history.replaceState(null, '', search);
+    const view = render(<App />);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    return view;
+  }
+
+  const wait = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+  beforeEach(async () => {
+    actual = await vi.importActual('./lib/backends');
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['a 502', 502],
+    ['a 404', 404],
+    ['a 504', 504],
+    ['a network error', new TypeError('Failed to fetch')],
+  ])('opens the notebook with no click after %s', async (_, first) => {
+    answers(first);
+    await open();
+    const status = screen.getByRole('status', { name: '' });
+    expect(status).toHaveTextContent('Couldn’t reach m4mini.');
+    expect(status).toHaveTextContent('Io.ipynb opens when it answers.');
+    expect(screen.queryByText('Where should kernels run?')).toBeNull();
+    expect(new URLSearchParams(window.location.search).get('open')).toBe('work/Io.ipynb');
+    await wait(1_000);
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+    expect(screen.queryByText('Couldn’t reach m4mini.')).toBeNull();
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('backs off between tries, without the connecting screen', async () => {
+    answers(502, 502, 502);
+    await open();
+    await wait(1_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Connecting…')).toBeNull();
+    await wait(1_999);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    await wait(1);
+    expect(mocks.connect).toHaveBeenCalledTimes(3);
+    await wait(4_000);
+    expect(screen.getByTestId('pane')).toBeInTheDocument();
+  });
+
+  it('says it is reconnecting when no notebook waits', async () => {
+    answers(502);
+    await open('/?machine=mini-1&machine_name=m4mini');
+    expect(screen.getByText('Reconnecting when it answers.')).toBeInTheDocument();
+  });
+
+  it('tries at once on Retry, and leaves one timer', async () => {
+    answers(502, 502, 502, 502);
+    await open();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // Two failures: the next try is 2 s on. The first wait's timer is gone.
+    await wait(1_999);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    await wait(1);
+    expect(mocks.connect).toHaveBeenCalledTimes(3);
+  });
+
+  it('takes no command to open something while it waits', async () => {
+    answers(502);
+    await open();
+    await act(async () => {
+      expect(await window.ganymede!.command('open', 'other.ipynb')).toBe(false);
+    });
+    await wait(1_000);
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+  });
+
+  it('opens a waiting console once the machine answers', async () => {
+    answers(502);
+    await open('/?machine=mini-1&machine_name=m4mini&console=duckdb&dir=work');
+    expect(screen.getByText('Reconnecting when it answers.')).toBeInTheDocument();
+    await wait(1_000);
+    expect(screen.getByTestId('duck-console')).toHaveAttribute('data-folder', 'work');
+  });
+
+  it('opens the sheet for a refusal, and doesn’t try again', async () => {
+    answers(403);
+    await open();
+    expect(screen.getByText('Where should kernels run?')).toBeInTheDocument();
+    expect(screen.queryByText('Couldn’t reach m4mini.')).toBeNull();
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops trying once the page is gone', async () => {
+    answers(502, 502);
+    const view = await open();
+    view.unmount();
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+  });
+
+  /** Holds every try after the first `list` until the test answers it. */
+  function holds(...list: number[]) {
+    const held: { reject(e: unknown): void }[] = [];
+    answers(...list);
+    const next = mocks.connect.getMockImplementation()!;
+    let tries = 0;
+    mocks.connect.mockImplementation(c =>
+      ++tries > list.length ? new Promise((_, reject) => held.push({ reject })) : next(c),
+    );
+    return held;
+  }
+
+  it('starts no second try on Retry while one is out', async () => {
+    holds(502);
+    await open();
+    for (let press = 0; press < 2; press++) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts no timer for a try that fails after the page is gone', async () => {
+    const held = holds(502);
+    const view = await open();
+    await wait(1_000);
+    view.unmount();
+    await act(async () => held[0].reject(new actual.NotAnswering('late')));
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens the sheet, and no longer waits, when a later try is refused', async () => {
+    answers(502, 403);
+    await open();
+    await wait(1_000);
+    expect(screen.getByText('Where should kernels run?')).toBeInTheDocument();
+    expect(screen.queryByText('Couldn’t reach m4mini.')).toBeNull();
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('says the machine may not be connected after a minute of 404s, and keeps trying', async () => {
+    answers(...Array<number>(30).fill(404));
+    await open();
+    await wait(30_000);
+    expect(screen.getByText('Couldn’t reach m4mini.')).toBeInTheDocument();
+    await wait(60_000);
+    expect(screen.getByRole('status', { name: '' })).toHaveTextContent(
+      'm4mini isn’t connected in Settings, or its connection hasn’t come up.',
+    );
+    const tries = mocks.connect.mock.calls.length;
+    await wait(60_000);
+    expect(mocks.connect.mock.calls.length).toBeGreaterThan(tries);
+  });
+
+  it('still says it couldn’t reach the machine after more than a minute of 502s', async () => {
+    answers(...Array<number>(30).fill(502));
+    await open();
+    await wait(90_000);
+    expect(screen.getByRole('status', { name: '' })).toHaveTextContent('Couldn’t reach m4mini.');
+    expect(screen.queryByText(/isn’t connected in Settings/)).toBeNull();
+  });
+
+  it('shows no waiting message when the notebook closes after it recovered', async () => {
+    answers(502);
+    await open();
+    await wait(1_000);
+    expect(screen.getByTestId('pane')).toBeInTheDocument();
+    await act(async () => {
+      expect(await window.ganymede!.command('close')).toBe(true);
+    });
+    expect(screen.queryByTestId('pane')).toBeNull();
+    expect(screen.queryByText('Couldn’t reach m4mini.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  describe('a notebook that moved while the app was closed', () => {
+    afterEach(() => delete window.ganymedeMoved);
+
+    /** What is kept for `work/Old.ipynb` on `config`'s server. */
+    function keep(config: BackendConfig) {
+      const key = recentsKey(config);
+      addRecent(key, 'work/Old.ipynb');
+      rememberAgentStorageKey(key, 'work/Old.ipynb', 'kept-conversation');
+      return key;
+    }
+    const app: BackendConfig = { kind: 'ganymede', url: '', token: 't' };
+    const plain = '/?token=t&open=work%2FIo.ipynb';
+    const relay: unknown[] = [];
+
+    beforeEach(() => {
+      relay.length = 0;
+      vi.stubGlobal('webkit', {
+        messageHandlers: {
+          state: { postMessage: () => {} },
+          kernelRelay: { postMessage: (m: unknown) => relay.push(m) },
+        },
+      });
+      answers();
+    });
+
+    it('takes what is kept along before it opens', async () => {
+      const key = keep(app);
+      let atOpen: string[] | undefined;
+      mocks.onPaneRender = () => (atOpen ??= loadRecents(key));
+      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb' };
+      await open(plain);
+      expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+      expect(atOpen).toEqual(['work/Io.ipynb']);
+      expect(resolveAgentStorageKey(key, 'work/Io.ipynb')).toBe('kept-conversation');
+      expect(relay).toContainEqual({ op: 'moved', from: 'work/Old.ipynb', to: 'work/Io.ipynb' });
+    });
+
+    it.each([
+      ['the URL names it', `${plain}&moved_from=work%2FOld.ipynb`, undefined],
+      ['another notebook opens', plain, { from: '/work/Old.ipynb', to: '/work/Other.ipynb' }],
+    ])('moves nothing when %s', async (_, search, moved) => {
+      const key = keep(app);
+      // The server has both, so neither recent is dropped as gone.
+      const tree = {
+        work: ['Old.ipynb', 'Io.ipynb'].map(name => ({ name, type: 'notebook' as const })),
+      };
+      mocks.connect.mockImplementation(async c => fakeBackend(fakeServices(tree).services, c));
+      window.ganymedeMoved = moved;
+      await open(search);
+      expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+      expect(loadRecents(key)).toContain('work/Old.ipynb');
+      expect(resolveAgentStorageKey(key, 'work/Old.ipynb')).toBe('kept-conversation');
+      expect(relay).not.toContainEqual(expect.objectContaining({ op: 'moved' }));
+    });
+
+    it('waits for the machine with the move', async () => {
+      const key = keep({ kind: 'ganymede', url: '', token: '', machine: 'mini-1' });
+      answers(502);
+      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb' };
+      await open();
+      expect(loadRecents(key)).toEqual(['work/Old.ipynb']);
+      await wait(1_000);
+      expect(loadRecents(key)).toEqual(['work/Io.ipynb']);
+      expect(resolveAgentStorageKey(key, 'work/Io.ipynb')).toBe('kept-conversation');
+    });
+  });
+
+  it('leaves a server that isn’t a machine as before', async () => {
+    mocks.signedInHere.mockResolvedValue(true);
+    answers(502);
+    await open('/?open=work%2FIo.ipynb');
+    expect(screen.getByText('The server answered 502.')).toBeInTheDocument();
+    await wait(60_000);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
   });
 });

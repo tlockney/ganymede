@@ -109,6 +109,10 @@ struct GanymedeApp: App {
         }
         .defaultSize(width: 960, height: 720)
         .handlesExternalEvents(matching: [])
+        // Never brought back by macOS (#1224): only a notebook window checks
+        // "Reopen notebooks when Ganymede starts". The same for the Terminal
+        // and Editor scenes below.
+        .restorationBehavior(.disabled)
         // Terminals and text files open as tabs of the front window (#247).
         WindowGroup("Terminal", for: TerminalRequest.self) { $request in
             TerminalWindow(target: request?.target ?? .local(folder: nil), handoff: request?.id)
@@ -119,6 +123,7 @@ struct GanymedeApp: App {
                 .uitestEnvironment()
         }
         .handlesExternalEvents(matching: [])
+        .restorationBehavior(.disabled)
         // Text files opened from a notebook window's sidebar (#122).
         WindowGroup("Editor", for: EditorRequest.self) { $request in
             if let request {
@@ -130,6 +135,7 @@ struct GanymedeApp: App {
             }
         }
         .handlesExternalEvents(matching: [])
+        .restorationBehavior(.disabled)
         // File > Close, Save, Rename, Download, Export As and Publish
         // (#622). With more than one WindowGroup, SwiftUI on macOS takes the
         // `.saveItem` group from the last one: on the first it is dropped
@@ -317,6 +323,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Custom tab strip owns all workspace tabs; prevent AppKit from
         // automatically grouping or restoring a native window tab bar (#905).
         NSWindow.allowsAutomaticWindowTabbing = false
+        // Before any window appears: a restored one waits for its saved
+        // tabs until restoring has finished (#1224).
+        WindowRestoration.shared.observe()
         kernelMenuLabels = KernelMenuLabels()
         AppModel.shared.adoptLoginShellPath()
         // A page's Settings, Keyboard Shortcuts or Connect (#332).
@@ -415,11 +424,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Under `-ApplePersistenceIgnoreState YES` (set by XCUITest), SwiftUI
                 // does not open a default window for a typed `WindowGroup`. Wait
                 // briefly for `NewCommands` to register `openByID`, then open one.
-                for _ in 0..<200 {
+                // A test of restoration (#1224) gives the system two seconds
+                // to show its own windows before one is opened.
+                let restores = UserDefaults.standard.bool(forKey: ReopenWindows.systemKey)
+                for attempt in 0..<400 {
                     if WorkspaceTabs.anyOpen || !AppModel.shared.openRequests.pending.isEmpty {
                         return
                     }
-                    if let openByID = WorkspaceTabs.openByID {
+                    if !restores || attempt >= 200, let openByID = WorkspaceTabs.openByID {
                         NSApp.activate()
                         openByID(WorkspaceTabs.sceneID)
                         return

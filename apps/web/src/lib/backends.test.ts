@@ -27,12 +27,14 @@ const sockets = vi.hoisted(() => {
   return { opened };
 });
 
-import { ServerConnection, type ServiceManager } from '@jupyterlab/services';
+import { ServerConnection, ServiceManager } from '@jupyterlab/services';
 import { fakeBackend, fakeServices } from '../test/fakes';
 import { NotebookRoom } from './room';
 import {
   type Backend,
   connect,
+  NotAnswering,
+  type BackendConfig,
   isMachineId,
   loadConfig,
   machineFromSearch,
@@ -628,4 +630,124 @@ describe('settingsFor: XSRF refresh (#1418)', () => {
       make().fetch(new Request(`${origin()}/api/x`, { method: 'POST' })),
     ).rejects.toThrow(/outside the machine/);
   });
+});
+
+describe('a machine that isn’t answering (#1224)', () => {
+  const machine = { kind: 'ganymede', url: '', token: '', machine: 'mini-1' } as const;
+  afterEach(() => vi.unstubAllGlobals());
+
+  const failure = async (config: BackendConfig, answer: number | Error) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (answer instanceof Error) throw answer;
+        return new Response('', { status: answer });
+      }),
+    );
+    return connect(config).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+  };
+
+  it.each([404, 502, 504, new TypeError('Failed to fetch')])('is %s', async answer => {
+    expect(await failure(machine, answer)).toBeInstanceOf(NotAnswering);
+  });
+
+  /** `api/status` answers, then every other request does `later`. */
+  const startup = async (later: number | Error, kernels?: 'both') => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('api/status')) return new Response('{}', { status: 200 });
+        if (later instanceof Error) throw later;
+        return new Response('', { status: later });
+      }),
+    );
+    return connect({ ...machine, ...(kernels ? { kernels } : {}) }).then(
+      b => b,
+      (e: unknown) => e,
+    );
+  };
+
+  it.each([502, 504, new TypeError('Failed to fetch')])(
+    'is %s while the services start, and they are disposed',
+    async later => {
+      const dispose = vi.spyOn(ServiceManager.prototype, 'dispose');
+      expect(await startup(later)).toBeInstanceOf(NotAnswering);
+      expect(dispose).toHaveBeenCalled();
+      dispose.mockRestore();
+    },
+  );
+
+  it('is a 502 while services with kernels in the page too start', async () => {
+    expect(await startup(502, 'both')).toBeInstanceOf(NotAnswering);
+  });
+
+  /** `api/kernelspecs` answers 404, and `api/status` `statuses` in turn. */
+  const withoutSpecs = async (...statuses: number[]) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const status = url.includes('api/status') ? (statuses.shift() ?? 404) : 404;
+        return new Response('{}', { status });
+      }),
+    );
+    return connect(machine).then(
+      b => b,
+      (e: unknown) => e,
+    );
+  };
+
+  it('is a mount that goes while the services start (404)', async () => {
+    const e = await withoutSpecs(200);
+    expect(e).toBeInstanceOf(NotAnswering);
+    expect((e as NotAnswering).status).toBe(404);
+  });
+
+  it('is not a server without kernel specs', async () => {
+    const backend = (await withoutSpecs(200, 200)) as Backend;
+    expect(backend).not.toBeInstanceOf(Error);
+    backend.services.dispose();
+  });
+
+  it('asks a machine that answers for its kernel specs once', async () => {
+    const { seen } = fakeServer();
+    const backend = keep(await connect(machine));
+    expect(backend.services.kernelspecs.specs?.default).toBe('python3');
+    expect(seen.filter(r => r.url.includes('/api/kernelspecs'))).toHaveLength(1);
+  });
+
+  it('leaves a server that is no machine alone when its kernel specs answer 502', async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return new Response('{}', { status: url.includes('api/kernelspecs') ? 502 : 200 });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const backend = keep(await connect({ kind: 'ganymede', url: '', token: 'x' }));
+    expect(backend.label).toBe('Ganymede');
+  });
+
+  it('is not a 500 while the services start', async () => {
+    const backend = (await startup(500)) as Backend;
+    expect(backend).not.toBeInstanceOf(Error);
+    backend.services.dispose();
+  });
+
+  it.each([401, 403, 500])('is not %s', async status => {
+    const e = await failure(machine, status);
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(NotAnswering);
+  });
+
+  it.each([404, 502, new TypeError('Failed to fetch')])(
+    'is never a server that is no machine (%s)',
+    async answer => {
+      const e = await failure({ kind: 'ganymede', url: '', token: 'x' }, answer);
+      expect(e).toBeInstanceOf(Error);
+      expect(e).not.toBeInstanceOf(NotAnswering);
+    },
+  );
 });

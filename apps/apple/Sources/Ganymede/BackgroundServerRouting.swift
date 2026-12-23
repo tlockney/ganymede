@@ -32,6 +32,13 @@ enum BackgroundServerRouting {
         }
     }
 
+    /// Whether saved tabs on the background server's mount are reopened
+    /// (#1224): whenever it is turned on, verified yet or not, since the
+    /// page waits for the mount and retries.
+    static func keepsBackgroundTabs(_ status: SMAppService.Status) -> Bool {
+        status == .enabled
+    }
+
     /// Picks the verified background server to mount for local routing:
     /// prefers the server covering `preferredRoot` with the deepest root path,
     /// else falls back to the verified server with the broadest root.

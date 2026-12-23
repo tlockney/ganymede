@@ -377,6 +377,7 @@ private struct PageTabContentView: View {
                         onLoad: {
                             tab.readPlace(currentPlace: currentPlace, thisMacRoot: { model.thisMacRoot(for: $0) })
                         },
+                        move: tab.move,
                         store: webViewStore
                     )
                     .id(tab.pagePlace)
@@ -402,6 +403,20 @@ private struct PageTabContentView: View {
         }
         .onChange(of: tab.target) { _, _ in
             onSyncDescriptor(place, machineName)
+        }
+        // The page applied a moved notebook's move before it opened (#1224).
+        .onChange(of: tab.page.state.path, initial: true) { _, path in
+            tab.pageOpened(path)
+        }
+        // What the tab is saved as (#1224).
+        .onChange(of: tab.effectiveTarget, initial: true) { _, _ in
+            tab.refreshSavedFile()
+        }
+        .onChange(of: tab.pagePlace) { _, _ in
+            tab.refreshSavedFile()
+        }
+        .onChange(of: tab.document.dirty) { _, dirty in
+            if !dirty { tab.refreshSavedFile(saved: true) }
         }
         .onChange(of: place) { _, _ in
             onSyncDescriptor(place, machineName)
