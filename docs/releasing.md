@@ -153,10 +153,9 @@ docker run --rm ghcr.io/tlockney/ganymede:X.Y.Z ganymede --version
 ```
 
 The landing page's Mac download button finds the newest
-`Ganymede-macOS-X.Y.Z.zip` in this repository's latest release by itself,
-falling back to ganymede-ui's latest until #1197 drops that; without an
-answer it stays a link to this repository's release page. After a release
-that changes how the apps look, re-shoot the app screenshots
+`Ganymede-macOS-X.Y.Z.zip` in this repository's latest release by itself;
+without an answer it stays a link to this repository's release page. After a
+release that changes how the apps look, re-shoot the app screenshots
 ([Development](development.md#app-screenshots)).
 
 ### Manual runs
@@ -364,18 +363,13 @@ never offers it. Every install defaults to **Release channel: Releases**
 switches the updater to `releases/download/main-build/appcast.xml`.
 
 Sparkle compares build numbers part by part, so a main build is numbered
-`<base>.<run number>` (for example `47.474`), where `<base>` is the
-`sparkle:version` of the latest release's `appcast.xml`: this repository's or,
-only while this repository's latest release has none (the download 404s; any
-other failure fails the build), ganymede-ui's. Dropping that fallback after the
-first app release is #1197. The main build is above the release (`47`), so it
-isn't offered that release; above the main builds before it; and below the
-next release (`<base>` is then a run number of `release.yml`'s, in the
-hundreds, such as `474`), which is offered when switching back to
-**Releases**. Macs on **Bleeding edge** run ganymede-ui's main builds, the
-last of which is `46.502`; the base from ganymede-ui's latest release, `47`, is
-above `46`, so every `47.N` sorts above it, and ganymede-ui is frozen. The version the build
-shows is `apps/web/package.json`'s, with the build number appended in
+`<base>.<run number>` (for example `501.52`), where `<base>` is the
+`sparkle:version` of this repository's latest release's `appcast.xml`, a run
+number of `release.yml`'s (`501` for v0.24.0). The build fails if it can't
+download that file or find the number in it. The main build is above that
+release, so it isn't offered it; above the main builds before it; and below the
+next release, which is offered when switching back to **Releases**. The version
+the build shows is `apps/web/package.json`'s, with the build number appended in
 Settings. Release tooling reads `releases/latest` and `v*` tags only, so it
 ignores `main-build`.
 
