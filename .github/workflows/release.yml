@@ -31,7 +31,7 @@ on:
     branches: [main]
     paths-ignore: ["docs/**", "site/**", "**/*.md"]
   pull_request:
-    paths: [.github/workflows/release.yml, scripts/ensure-main-build.sh, release.toml, cliff.toml, apps/web/cliff.toml, scripts/release.sh, scripts/release-apps.sh, Cargo.toml]
+    paths: [.github/workflows/release.yml, scripts/ensure-main-build.sh, release.toml, cliff.toml, apps/web/cliff.toml, scripts/release.sh, scripts/release-apps.sh, scripts/prepend-changelog.sh, Cargo.toml]
   workflow_dispatch:
 
 permissions:

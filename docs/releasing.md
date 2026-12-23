@@ -43,8 +43,8 @@ take as `CFBundleShortVersionString` from the release (`release.yml` passes
 it as `MARKETING_VERSION`; the value in `apps/apple/project.yml` is a
 placeholder, so nothing there is bumped). A round that changes any part
 releases all of it. cdp-kernel keeps its own numbers. Versions through
-0.23 are shared with ganymede-ui's releases of the same number; the next
-is 0.24.0.
+0.23 are shared with ganymede-ui's releases of the same number; 0.24.0 was
+the first from this repository alone.
 
 ## The normal path
 
@@ -58,8 +58,9 @@ is 0.24.0.
    release, and is the release's notes on GitHub.
    `apps/web/CHANGELOG.md` is the apps' release notes: this release's
    section holds the pull requests that changed `apps/` (git-cliff with
-   `--include-path 'apps/**'`), prepended above the sections ganymede-ui's
-   releases wrote. The Mac app's update feed shows it as the notes of
+   `--include-path 'apps/**'`). Each release prepends its section to both
+   files (`scripts/prepend-changelog.sh`), so older sections stay as they
+   were, hand-added lines included. The Mac app's update feed shows it as the notes of
    the update, and falls back to the root section when it has no pull
    requests. TestFlight's "What to Test" notes are made from git history
    instead (below).
