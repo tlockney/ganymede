@@ -9,7 +9,9 @@ user guide, which goes on in the pages listed below;
 ## Install
 
 - **Mac** (macOS 26 or later, Apple silicon): each
-  [release](https://github.com/tlockney/ganymede-ui/releases) since 0.3.0
+  [Ganymede release](https://github.com/tlockney/ganymede/releases) from
+  0.24.0 on (0.3.0 to 0.23, each
+  [ganymede-ui release](https://github.com/tlockney/ganymede-ui/releases))
   attaches `Ganymede-macOS-<version>.zip`, an app signed with a
   Developer ID and notarized. Unzip it, move `Ganymede.app` to
   Applications, and open it.

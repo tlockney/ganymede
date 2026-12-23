@@ -153,11 +153,9 @@ docker run --rm ghcr.io/tlockney/ganymede:X.Y.Z ganymede --version
 ```
 
 The landing page's Mac download button finds the newest
-`Ganymede-macOS-X.Y.Z.zip` by itself: in this repository's latest release,
-else in ganymede-ui's latest, so it works before the first combined release.
-Its static links still name ganymede-ui's releases, with an `Unreleased` marker
-comment in `site/index.html`; after the first combined release, point them
-at this repository's. After a release
+`Ganymede-macOS-X.Y.Z.zip` in this repository's latest release by itself,
+falling back to ganymede-ui's latest until #1197 drops that; without an
+answer it stays a link to this repository's release page. After a release
 that changes how the apps look, re-shoot the app screenshots
 ([Development](development.md#app-screenshots)).
 
