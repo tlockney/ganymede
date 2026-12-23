@@ -393,6 +393,11 @@ final class OpenRequests {
     private(set) var front: WindowTarget?
     /// The notebook windows, by id: whether each shows nothing yet.
     @ObservationIgnored private var windows: [UUID: Bool] = [:]
+    /// Windows still waiting for their saved tabs (#1224). A file asked for
+    /// may be in one of them, so nothing opens until they have them.
+    @ObservationIgnored private var holding: Set<UUID> = []
+    /// Whether any window holds the requests.
+    private(set) var isHeld = false
     /// Opens a notebook window, for requests that come after launch. Set by
     /// the notebook windows.
     @ObservationIgnored var openWindow: ((WindowTarget) -> Void)?
@@ -431,12 +436,19 @@ final class OpenRequests {
         }
         // Once launched, each opens in a window (a new tab, or the window
         // already showing it) at once, without waiting for a window to
-        // notice the queue: nothing is left pending if none does.
-        if !launching, let openWindow = openWindow ?? fallbackOpenWindow {
+        // notice the queue: nothing is left pending if none does. Held
+        // ones wait for `release`.
+        if !launching, holding.isEmpty, let openWindow = openWindow ?? fallbackOpenWindow {
             added.forEach(openWindow)
             return
         }
         pending = added
+    }
+
+    /// A link's machine notebook (#1385): queued while a window waits for its
+    /// saved tabs (#1224), which may have it, else `openNow` shows it.
+    func openLink(_ target: WindowTarget, openNow: (WindowTarget) -> Void) {
+        if isHeld { open(target) } else { openNow(target) }
     }
 
     /// The window `front` named has come forward.
@@ -445,17 +457,42 @@ final class OpenRequests {
     }
 
     /// Ends launch. Files no window took by now (none opened) each get a
-    /// window.
+    /// window. While they are held, `release` does that.
     func finishLaunching() {
         launching = false
-        if !pending.isEmpty, let openWindow = openWindow ?? fallbackOpenWindow {
-            let left = pending
-            pending = []
-            atLaunch = false
-            left.forEach(openWindow)
-        }
+        guard holding.isEmpty else { return }
+        openPending()
         front = firstAtLaunch
         firstAtLaunch = nil
+    }
+
+    /// The window `id` waits for its saved tabs.
+    func hold(_ id: UUID) {
+        holding.insert(id)
+        if !isHeld { isHeld = true }
+    }
+
+    /// The window `id` has its tabs, or closed. After the last one, the
+    /// windows take what is pending; once launch has ended, what none would
+    /// show itself opens here, as `finishLaunching` does.
+    func release(_ id: UUID) {
+        guard holding.remove(id) != nil, holding.isEmpty else { return }
+        isHeld = false
+        guard !launching else { return }
+        if !(atLaunch && windows.values.contains(true)) { openPending() }
+        if let first = firstAtLaunch {
+            front = first
+            firstAtLaunch = nil
+        }
+    }
+
+    /// Opens each pending request in a window, if one can be opened.
+    private func openPending() {
+        guard !pending.isEmpty, let openWindow = openWindow ?? fallbackOpenWindow else { return }
+        let left = pending
+        pending = []
+        atLaunch = false
+        left.forEach(openWindow)
     }
 
     /// The file URLs an Open Documents Apple Event names: a list, or one.
@@ -477,8 +514,9 @@ final class OpenRequests {
     /// Takes every request. A window opened on nothing (`blank`) shows the
     /// first itself if they came at launch; the rest each get a window.
     /// While a blank window waits for them at launch, other windows (ones
-    /// restored with a notebook) take nothing.
+    /// restored with a notebook) take nothing. None take while they are held.
     func take(blank: Bool) -> (shown: WindowTarget?, others: [WindowTarget]) {
+        if !holding.isEmpty { return (nil, []) }
         if atLaunch, !blank, windows.values.contains(true) { return (nil, []) }
         defer {
             pending = []
