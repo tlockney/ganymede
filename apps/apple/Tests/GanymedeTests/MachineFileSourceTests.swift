@@ -351,6 +351,8 @@ final class MachineFileSourceTests: XCTestCase {
         let q = try XCTUnwrap(action.question(for: entry, holdsOpen: true, dirty: false))
         XCTAssertEqual(q.message, "“Io” is open in this window.")
         XCTAssertEqual(q.detail, "Move it to the Trash and close it?")
+        let elsewhere = try XCTUnwrap(action.question(for: entry, holdsOpen: true, dirty: false, otherWindow: true))
+        XCTAssertEqual(elsewhere.message, "“Io” is open in another window.")
     }
 
     // MARK: Words for a machine that doesn't answer (#753)

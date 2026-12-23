@@ -47,7 +47,11 @@ import { resetUpdateNoticeForTests, UPDATE_NOTICE_KEY } from './lib/update-notic
 import { saveAgentSettings, DEFAULT_SETTINGS } from '@ganymede-ui/agent/settings';
 import type { AgentSnapshot, EditDecision, PendingEdit } from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
-import { mappedAgentStorageKey, resetAgentStorageKeysForTests } from './lib/agent-workspace';
+import {
+  mappedAgentStorageKey,
+  moveAgentStorageKeys,
+  resetAgentStorageKeysForTests,
+} from './lib/agent-workspace';
 
 // The shell's wiring: which backend it connects to, the sheet, and new
 // notebooks. The backends and the notebook pane are tested on their own.
@@ -6267,8 +6271,16 @@ describe('multi-root mounts (#465)', () => {
       vi.unstubAllGlobals();
     });
 
+    /** The stored entries, as `id -> key`. */
     const stored = () =>
-      JSON.parse(localStorage.getItem('ganymede-ui:agent-keys') ?? '{}') as Record<string, string>;
+      Object.fromEntries(
+        Object.keys(localStorage)
+          .filter(name => name.startsWith('ganymede-ui:agent-key:'))
+          .map(name => [
+            name.slice('ganymede-ui:agent-key:'.length),
+            (JSON.parse(localStorage.getItem(name)!) as { key: string }).key,
+          ]),
+      );
 
     /** The Apple app's page on `search`, with `path`'s folder listed. */
     async function openPage(config: BackendConfig, search: string, dir: string) {
@@ -6321,7 +6333,7 @@ describe('multi-root mounts (#465)', () => {
 
     it('writes nothing for a notebook whose agent is never opened', async () => {
       await openPage(app, '/?kernels=server&open=a/Io.ipynb', 'a');
-      expect(localStorage.getItem('ganymede-ui:agent-keys')).toBeNull();
+      expect(stored()).toEqual({});
       // The same page does write once it opens, so the check above can fail.
       const key = await openAgent();
       expect(stored()).toEqual({ 'ganymede::a/Io.ipynb': key });
@@ -6364,6 +6376,23 @@ describe('multi-root mounts (#465)', () => {
       expect(await act(() => window.ganymede!.command('file-moved', gone))).toBe(true);
       expect(stored()).toEqual({});
       expect(relay).not.toHaveBeenCalled();
+    });
+
+    it('keeps the session when another page has already moved the key', async () => {
+      window.ganymedeLocalRoot = '/Users/me/nb';
+      await openThisMac();
+      const key = await openAgent();
+      const sessions = mocks.createAgentSession.mock.calls.length;
+      moveAgentStorageKeys(thisMac, 'a', 'b', '/Users/me/nb');
+
+      const moved = JSON.stringify({ from: 'a', to: 'b' });
+      expect(await act(() => window.ganymede!.command('file-moved', moved))).toBe(true);
+      await waitFor(() => expect(screen.getByTestId('pane')).toHaveTextContent('b/Io.ipynb'));
+      expect(stored()).toEqual({ 'ganymede::Users/me/nb/b/Io.ipynb': key });
+      // Hidden and shown again, it is the same conversation.
+      await act(() => window.ganymede!.command('agent-open', 'off'));
+      await act(() => window.ganymede!.command('agent-open', 'on'));
+      expect(mocks.createAgentSession).toHaveBeenCalledTimes(sessions);
     });
 
     it('refuses file-moved in a machine’s window', async () => {

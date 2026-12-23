@@ -567,13 +567,17 @@ struct RemoveAction: Equatable {
 
     /// The alert's message and detail, or nil when nothing needs asking.
     /// `holdsOpen`: the item is or holds the window's open notebook, which
-    /// closes; `dirty`: that notebook has unsaved changes.
-    func question(for entry: FolderEntry, holdsOpen: Bool, dirty: Bool) -> (message: String, detail: String)? {
+    /// closes; `dirty`: that notebook has unsaved changes. `otherWindow`:
+    /// only another window shows it (#1226).
+    func question(
+        for entry: FolderEntry, holdsOpen: Bool, dirty: Bool, otherWindow: Bool = false
+    ) -> (message: String, detail: String)? {
         guard alwaysAsks || holdsOpen else { return nil }
         let name = entry.isDirectory ? entry.name : entry.title
         let message: String
         if holdsOpen {
-            message = entry.isDirectory ? "“\(name)” holds the open notebook." : "“\(name)” is open in this window."
+            let window = otherWindow ? "another window" : "this window"
+            message = entry.isDirectory ? "“\(name)” holds the open notebook." : "“\(name)” is open in \(window)."
         } else {
             message = "Delete “\(name)”?"
         }

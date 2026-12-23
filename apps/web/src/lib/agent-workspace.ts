@@ -6,30 +6,36 @@
  * eagerly without pulling any agent chunks into the main bundle.
  */
 
-import { isAppServer } from './app-config';
 import type { BackendConfig } from './backends';
 import { within } from './file-actions';
 import { recentsKey } from './recents';
 import { newRunId } from './run';
 
-const KEYS_STORAGE_KEY = 'ganymede-ui:agent-keys';
+/** One item per notebook, so no page rewrites another's entries (#1226). */
+const ITEM_PREFIX = 'ganymede-ui:agent-key:';
+/** The one map of the latest release, converted to items on first use. */
+const OLD_MAP_KEY = 'ganymede-ui:agent-keys';
 // A dropped entry loses its conversation for good: keys are minted, so
 // nothing can derive one again (#1226).
 const MAX_STORED_KEYS = 5000;
 /** The scope of the app's own server, rooted at `/`. */
 const APP_SCOPE = recentsKey({ kind: 'ganymede', url: '', token: '' });
-/** The Mac app's mount of its background server (`ThisMacServer.backgroundMountID`). */
-const BACKGROUND_SCOPE = recentsKey({
-  kind: 'ganymede',
-  url: '',
-  token: '',
-  machine: 'this-mac',
-});
+/** The suffix of a minted key (`newRunId`). A path may hold a `#` too. */
+const MINTED = /#(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{32})$/;
 
-/** In-memory mirror used when `localStorage` is unavailable or blocked. */
-const memoryKeys = new Map<string, string>();
-/** The last write failed (a full quota), so what is stored is behind memory. */
-let storeBehind = false;
+interface Entry {
+  key: string;
+  /** When the notebook's agent was last opened, in ms. */
+  at: number;
+}
+
+/**
+ * Changes that storage refused (full or blocked), an entry or a removal
+ * (`null`), kept for the page's life and written when it takes them again.
+ * Only these: an item that is simply missing was removed, maybe by another
+ * page, and must stay so.
+ */
+const pending = new Map<string, Entry | null>();
 
 declare global {
   interface Window {
@@ -83,117 +89,178 @@ export function agentNotebookId(
     : fullKey(recentsKey(config), path);
 }
 
-function readKeyMap(): Map<string, string> {
-  if (storeBehind) return new Map(memoryKeys);
-  try {
-    const raw = localStorage.getItem(KEYS_STORAGE_KEY);
-    if (!raw) return new Map(memoryKeys);
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return new Map(memoryKeys);
-    }
-    const map = new Map<string, string>();
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === 'string' && v) map.set(k, v);
-    }
-    return map;
-  } catch {
-    return new Map(memoryKeys);
-  }
-}
-
-function writeKeyMap(map: Map<string, string>): void {
-  while (map.size > MAX_STORED_KEYS) {
-    const oldest = map.keys().next().value;
-    if (oldest === undefined) break;
-    map.delete(oldest);
-  }
-  memoryKeys.clear();
-  for (const [k, v] of map) memoryKeys.set(k, v);
-  try {
-    if (map.size === 0) localStorage.removeItem(KEYS_STORAGE_KEY);
-    else localStorage.setItem(KEYS_STORAGE_KEY, JSON.stringify(Object.fromEntries(map)));
-    storeBehind = false;
-  } catch {
-    // Private mode / blocked storage: keep in-memory map for this session.
-    storeBehind = true;
-  }
-}
-
 function fullKey(scope: string, path: string): string {
   return `${scope}:${path}`;
 }
 
+function parseJson(raw: string | null): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(raw ?? 'null');
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readEntry(id: string): Entry | undefined {
+  if (pending.has(id)) return pending.get(id) ?? undefined;
+  try {
+    const item = parseJson(localStorage.getItem(ITEM_PREFIX + id));
+    const key = item?.key;
+    const at = item?.at;
+    return typeof key === 'string' && key && typeof at === 'number' ? { key, at } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Takes `id` out of the old map, if still there, so converting it can't bring it back. */
+function forgetInOldMap(id: string): void {
+  const map = parseJson(localStorage.getItem(OLD_MAP_KEY));
+  if (!map || !Object.hasOwn(map, id)) return;
+  delete map[id];
+  localStorage.setItem(OLD_MAP_KEY, JSON.stringify(map));
+}
+
+/** Stores an entry, or removes it (`null`). False if storage refused. */
+function writeEntry(id: string, entry: Entry | null): boolean {
+  try {
+    if (entry) localStorage.setItem(ITEM_PREFIX + id, JSON.stringify(entry));
+    else {
+      forgetInOldMap(id);
+      localStorage.removeItem(ITEM_PREFIX + id);
+    }
+    pending.delete(id);
+    return true;
+  } catch {
+    pending.set(id, entry);
+    return false;
+  }
+}
+
+function entryIds(): string[] {
+  const ids = new Set<string>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const name = localStorage.key(i);
+      if (name?.startsWith(ITEM_PREFIX)) ids.add(name.slice(ITEM_PREFIX.length));
+    }
+  } catch {
+    // Blocked storage: only what this page holds.
+  }
+  for (const [id, entry] of pending) {
+    if (entry) ids.add(id);
+    else ids.delete(id);
+  }
+  return [...ids];
+}
+
+/** Retries refused writes and converts the old map; call before any lookup. */
+function syncStorage(): void {
+  for (const [id, entry] of [...pending]) writeEntry(id, entry);
+  try {
+    const map = parseJson(localStorage.getItem(OLD_MAP_KEY));
+    if (!map) return;
+    let stored = true;
+    // Its order was least recently used first; an index is older than any time.
+    Object.entries(map).forEach(([id, key], at) => {
+      if (typeof key !== 'string' || !key) return;
+      if (!readEntry(id)) writeEntry(id, { key, at });
+      if (pending.has(id)) stored = false;
+    });
+    // Only once every entry is an item: until then it is the one stored copy.
+    if (stored) localStorage.removeItem(OLD_MAP_KEY);
+  } catch {
+    // Blocked storage: nothing to convert.
+  }
+}
+
 /**
- * The entry a session saved under the notebook's other name: its path on the
- * background server, as the latest release keyed it (#1226).
+ * Gives every entry saved under this server's own name the id the app's own
+ * server gives the file, so both find it (#1226). If both names have an entry,
+ * the app's stays, except that of two keys of the latest release the one used
+ * later wins: they swap, so neither conversation's key is lost.
  */
-function otherEntry(
-  map: Map<string, string>,
-  config: BackendConfig,
-  path: string,
-  id: string,
-  localRoot: string | undefined,
-): string | undefined {
-  if (isThisMacPage(config, localRoot)) return fullKey(recentsKey(config), path);
-  // The app's own page doesn't know the background server's root: take an
-  // entry whose path the id ends with, if only one does. Not a bare file
-  // name: that is any new `Untitled.ipynb`, which must start empty.
-  if (map.has(id) || !isAppServer(config)) return undefined;
-  const prefix = `${BACKGROUND_SCOPE}:`;
-  const matches = [...map.keys()].filter(key => {
-    const rel = key.slice(prefix.length);
-    return key.startsWith(prefix) && !!rel && (path === rel || path.endsWith(`/${rel}`));
-  });
-  const only = matches.length === 1 ? matches[0]! : undefined;
-  return only?.slice(prefix.length).includes('/') ? only : undefined;
+function adoptRawEntries(config: BackendConfig, localRoot: string): void {
+  const prefix = `${recentsKey(config)}:`;
+  for (const id of entryIds()) {
+    if (!id.startsWith(prefix)) continue;
+    const raw = readEntry(id);
+    if (!raw) continue;
+    const canonical = fullKey(APP_SCOPE, fromSlash(localRoot, id.slice(prefix.length)));
+    const own = readEntry(canonical);
+    if (!own || own.key === raw.key) {
+      // The old name goes only once the new one is stored.
+      if (own ? !pending.has(canonical) : writeEntry(canonical, raw)) writeEntry(id, null);
+    } else if (
+      !MINTED.test(own.key) &&
+      !MINTED.test(raw.key) &&
+      raw.at > own.at &&
+      !pending.has(canonical) &&
+      !pending.has(id)
+    ) {
+      // Both or neither: with one key under both names, the other would be lost.
+      if (!writeEntry(canonical, raw)) pending.delete(canonical);
+      else if (!writeEntry(id, own)) {
+        pending.delete(id);
+        writeEntry(canonical, own);
+      }
+    }
+  }
+}
+
+/** Drops the least recently opened past the cap, never `keep`. */
+function evictOldest(keep: string): void {
+  const ids = entryIds();
+  if (ids.length <= MAX_STORED_KEYS) return;
+  ids
+    .filter(id => id !== keep)
+    .map(id => [id, readEntry(id)?.at ?? 0] as const)
+    .sort((a, b) => a[1] - b[1])
+    .slice(0, ids.length - MAX_STORED_KEYS)
+    .forEach(([id]) => writeEntry(id, null));
 }
 
 /**
  * The IndexedDB storage key for a notebook whose agent is opening. A notebook
  * seen for the first time gets a key of its own, so a new file at a renamed
- * notebook's old path doesn't share its conversation (#1226). The entry moves
- * to the end of the map: the least recently opened is the first evicted.
+ * notebook's old path doesn't share its conversation (#1226).
  */
 export function openAgentStorageKey(
   config: BackendConfig,
   path: string,
   localRoot: string | undefined,
 ): string {
-  const map = readKeyMap();
+  syncStorage();
+  if (isThisMacPage(config, localRoot)) adoptRawEntries(config, localRoot!);
   const id = agentNotebookId(config, path, localRoot);
-  const other = otherEntry(map, config, path, id, localRoot);
-  let key = map.get(id);
-  let adopted = false;
-  if (other !== undefined && map.has(other)) {
-    // Both names saved a session: the later entry wins. The other's database stays.
-    const order = [...map.keys()];
-    if (key === undefined || order.indexOf(other) > order.indexOf(id)) key = map.get(other);
-    map.delete(other);
-    adopted = true;
-  }
-  key ??= `${id}#${newRunId()}`;
-  if (adopted || map.get(id) !== key || [...map.keys()].at(-1) !== id) {
-    map.delete(id);
-    map.set(id, key);
-    writeKeyMap(map);
-  }
+  const entry = readEntry(id);
+  const key = entry?.key ?? `${id}#${newRunId()}`;
+  const unstored = pending.has(id);
+  // A refused new time alone isn't worth holding: written later, it would
+  // bring back an entry another page had since removed.
+  if (!writeEntry(id, { key, at: Date.now() }) && entry && !unstored) pending.delete(id);
+  evictOldest(id);
   return key;
 }
 
-/** The notebook's storage key if it has one; writes nothing. */
+/** The notebook's storage key if it has one; mints none. */
 export function mappedAgentStorageKey(
   config: BackendConfig,
   path: string,
   localRoot: string | undefined,
 ): string | undefined {
-  return readKeyMap().get(agentNotebookId(config, path, localRoot));
+  syncStorage();
+  return readEntry(agentNotebookId(config, path, localRoot))?.key;
 }
 
 /**
  * Updates remembered agent storage keys when a file or folder moves from `from`
  * to `to` (or is deleted when `to === null`), under both of a notebook's names
- * on a page that has two (#1226). An entry keeps its place in the map.
+ * on a page that has two (#1226). Every page told of one move may call this:
+ * after the first, nothing is left at `from`.
  */
 export function moveAgentStorageKeys(
   config: BackendConfig,
@@ -201,46 +268,40 @@ export function moveAgentStorageKeys(
   to: string | null,
   localRoot: string | undefined,
 ): void {
-  if (!from) return;
+  if (!from || from === to) return;
+  syncStorage();
   const moves = [{ prefix: `${recentsKey(config)}:`, from, to }];
   if (isThisMacPage(config, localRoot)) {
+    adoptRawEntries(config, localRoot!);
     moves.push({
       prefix: `${APP_SCOPE}:`,
       from: fromSlash(localRoot!, from),
       to: to === null ? null : fromSlash(localRoot!, to),
     });
   }
-  const map = readKeyMap();
-  const renamed = new Map<string, string | null>();
-  for (const key of map.keys()) {
+  for (const id of entryIds()) {
     for (const move of moves) {
-      if (!key.startsWith(move.prefix)) continue;
-      const path = key.slice(move.prefix.length);
-      if (!within(path, move.from)) continue;
-      const next = move.to === null ? null : move.prefix + move.to + path.slice(move.from.length);
-      renamed.set(key, next);
+      if (!id.startsWith(move.prefix)) continue;
+      const path = id.slice(move.prefix.length);
+      const entry = within(path, move.from) ? readEntry(id) : undefined;
+      if (!entry) continue;
+      // The new item first: another page never sees the key under neither.
+      if (move.to !== null) {
+        writeEntry(move.prefix + move.to + path.slice(move.from.length), entry);
+      }
+      writeEntry(id, null);
     }
   }
-  if (!renamed.size) return;
-  const taken = new Set(renamed.values());
-  const moved = new Map<string, string>();
-  for (const [key, storageKey] of map) {
-    const next = renamed.get(key);
-    if (next === undefined) {
-      if (!taken.has(key)) moved.set(key, storageKey);
-    } else if (next !== null) {
-      moved.set(next, storageKey);
-    }
-  }
-  writeKeyMap(moved);
+  // A removal may have made room for a write refused just now.
+  syncStorage();
 }
 
 /** Clears stored agent key mappings (tests). */
 export function resetAgentStorageKeysForTests(): void {
-  memoryKeys.clear();
-  storeBehind = false;
+  pending.clear();
   try {
-    localStorage.removeItem(KEYS_STORAGE_KEY);
+    localStorage.removeItem(OLD_MAP_KEY);
+    for (const id of entryIds()) localStorage.removeItem(ITEM_PREFIX + id);
   } catch {
     // Nothing to clear.
   }

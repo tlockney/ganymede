@@ -63,6 +63,7 @@ final class PyodideSettingsTests: XCTestCase {
             loaded: nil,
             place: .thisDevice,
             settings: settings,
+            localRoot: nil,
             pyodideDefaults: store
         )
 
@@ -88,6 +89,7 @@ final class PyodideSettingsTests: XCTestCase {
                 loaded: nil,
                 place: .thisDevice,
                 settings: settings,
+                localRoot: nil,
                 pyodideDefaults: store
             )
             #if os(macOS)

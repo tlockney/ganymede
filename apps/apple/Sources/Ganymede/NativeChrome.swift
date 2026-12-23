@@ -30,9 +30,9 @@ struct FolderSidebar: View {
     var onChangeFolder: (URL) -> Void = { _ in }
     var onMissingStartFolder: (URL, String) -> Void = { _, _ in }
     var page: PageModel?
-    /// The page told of renames and trashes: `page`, or another tab's when the
-    /// selected tab is a terminal or editor (#1226).
-    var fileMovePage: PageModel? = nil
+    /// Every window's tabs, this one's first: a rename or trash reaches each
+    /// page of the place, not only the selected tab's (#1226).
+    let tabControllers: @MainActor () -> [WorkspaceTabController]
     var onOpenNotebook: (String) -> Void = { _ in }
     var onNewNotebook: (String) -> Void = { _ in }
     let openFile: (String) -> Void
@@ -124,6 +124,10 @@ struct FolderSidebar: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             generation += 1
         }
+    }
+
+    private var fileMoves: SidebarFileMoves {
+        SidebarFileMoves(place: place, controllers: tabControllers())
     }
 
     private var canChange: Bool { FileChanges.allowed(place: place, reachable: reachable, busy: busy) }
@@ -253,21 +257,18 @@ struct FolderSidebar: View {
     }
 
     private func rename(_ entry: FolderEntry) {
-        // The open notebook renames through the page, which saves its
-        // edits first and keeps its kernel.
-        if let page, entry.isNotebook, page.state.path == entry.serverPath {
-            if let name = askName(for: entry.name) { page.run("rename", arg: name) }
+        switch fileMoves.renaming(entry) {
+        case .throughPage(let shower):
+            if let name = askName(for: entry.name) { shower.run("rename", arg: name) }
             return
-        }
-        let openPath = page?.state.path
-        let holdsOpen = FolderEntry.path(openPath, isAt: entry.serverPath)
-        // The page would save its edits back to the old path.
-        if holdsOpen && (page?.state.dirty == true) {
+        case .blocked:
             let alert = NSAlert()
             alert.messageText = "Save “\(entry.title)” before renaming its folder."
             alert.informativeText = "The open notebook has unsaved changes."
             alert.runModal()
             return
+        case .direct:
+            break
         }
         guard let name = askName(for: entry.name), name != entry.name, !name.contains("/") else { return }
         exclusively {
@@ -282,15 +283,8 @@ struct FolderSidebar: View {
                 generation += 1
                 // Its row, and any inside it, is gone under the old name.
                 dropSelection(at: entry)
-                // Before the `open`, which would find nothing kept for the
-                // new path (#1226).
-                fileMovePage?.fileMoved(from: entry.serverPath, to: source.serverPath(target), in: place)
-                // From the page's path now, after the move returned.
-                if let page, let moved = FolderEntry.path(
-                    page.state.path, movedFrom: entry.serverPath, to: source.serverPath(target)
-                ) {
-                    page.run("open", arg: moved)
-                }
+                // From each page's path now, after the move returned.
+                fileMoves.moved(from: entry.serverPath, to: source.serverPath(target))
             } catch {
                 show(error)
             }
@@ -309,11 +303,13 @@ struct FolderSidebar: View {
     }
 
     private func trash(_ entry: FolderEntry) {
-        // The page would write the notebook back on its next save, so it
+        // A page would write the notebook back on its next save, so it
         // closes it, after asking. A machine deletes for good: always ask.
-        let holdsOpen = FolderEntry.path(page?.state.path, isAt: entry.serverPath)
+        let shown = fileMoves.openState(of: entry.serverPath)
         let action = RemoveAction(place: place)
-        if let question = action.question(for: entry, holdsOpen: holdsOpen, dirty: page?.state.dirty == true) {
+        if let question = action.question(
+            for: entry, holdsOpen: shown.holdsOpen, dirty: shown.dirty, otherWindow: shown.otherWindow
+        ) {
             let alert = NSAlert()
             alert.messageText = question.message
             alert.informativeText = question.detail
@@ -327,9 +323,8 @@ struct FolderSidebar: View {
                 try await source.delete(entry.url)
                 generation += 1
                 dropSelection(at: entry)
-                fileMovePage?.fileMoved(from: entry.serverPath, to: nil, in: place)
-                // What the page shows now, not when the person confirmed.
-                if let page, FolderEntry.path(page.state.path, isAt: entry.serverPath) { page.run("close") }
+                // What the pages show now, not when the person confirmed.
+                fileMoves.trashed(entry.serverPath)
             } catch {
                 show(error)
             }

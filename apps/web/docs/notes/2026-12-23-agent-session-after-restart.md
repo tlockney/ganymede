@@ -21,21 +21,37 @@ was reported isn't confirmed.
 the usual one is taken, and any free port when both are.
 
 **Identity.** A file of this Mac has the id the app's own server, rooted at
-`/`, gives it. The Mac app sets `window.ganymedeLocalRoot` in a window on
-another server of this Mac. Keys are minted when the agent first opens, and
-renames move the map entry. The latest release's background-server entries are
-adopted: by their path in that server's window, and on the app's own server,
-which doesn't know the root, only when one entry's path, folder included, ends the file's. When
-both names saved a session, the later entry in the map wins and the other
-database is left alone. Entries that already share a key stay shared.
+`/`, gives it. The Mac app sets `window.ganymedeLocalRoot` in every window on
+this Mac that isn't on that server, and tells every page of a place of the
+renames made in its sidebar. Keys are minted when the agent first opens, and
+renames move the entry.
 
-Removing a folder from the iPad app keeps its entries. The map holds 5000,
-least recently opened out first, since a dropped entry can't be made again.
+**Storage.** One local storage item per notebook (`ganymede-ui:agent-key:<id>`,
+with the key and when its agent was last opened), so two web processes can't
+drop each other's new entries, which a whole map rewritten would. The latest
+release's map is converted on first use and removed once every entry is
+stored. Only a refused write is held in memory: a missing item stays missing.
+The store holds 5000, least recently opened out first, since a dropped entry
+can't be made again.
 
-**Not covered.** A notebook moved in Finder or by another program while no page
-sees it. A rename made through the app's own server before the notebook's
-agent is opened there doesn't move a background-server entry the latest release
-saved for it.
+**Entries of the latest release.** A window on this Mac through the background
+server converts all of that server's entries to the file's id when it opens an
+agent or moves files. Where both names have one, the app server's stays, except
+that of two keys of the latest release the one used later wins; the other is
+kept under the old name. Nothing is matched by the end of a path, which could
+give an unrelated notebook the conversation.
+
+Removing a folder from the iPad app keeps its entries.
+
+**Not covered.**
+
+- A notebook moved in Finder or by another program while no page sees it.
+- A rename in the Mac sidebar when no page of that server is open in any window.
+- Trash then Put Back starts empty.
+- An iPad folder removed before this update and added back after it.
+- Entries the latest release saved for the background server are found by the
+  app's own server only after an agent was opened, or files moved, in a
+  background-server window.
 
 **Leftover WebKit folders.** The m4mini's per-port folders under
 `WebsiteData/Default` can hold agent sessions, so they aren't safe to delete

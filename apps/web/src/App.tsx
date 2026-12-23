@@ -1759,8 +1759,8 @@ export function App() {
   const agentNotebookPath = openPath && !dataKind(openPath) && !openFailed ? openPath : undefined;
   const [loadedAgentKey, setLoadedAgentKey] = useState<string>();
   // The key is looked up here, not in render: opening the agent may mint and
-  // store one (#1226). A rename moves the entry first, so the same key comes
-  // back and the session stays.
+  // store one (#1226). A rename moves the entry first, here or in another page
+  // told of it, so the same key comes back and the session stays.
   useEffect(() => {
     const config = backend?.config;
     if (!agentSettings.enabled || !config || !agentNotebookPath) {

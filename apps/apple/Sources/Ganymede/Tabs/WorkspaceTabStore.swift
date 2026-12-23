@@ -536,13 +536,6 @@ final class WorkspaceTabController {
         activeSession?.pageTab
     }
 
-    /// The page to tell of a file the sidebar moved or trashed (#1226): the
-    /// active tab's, else (a terminal or editor tab) any page tab of `place`,
-    /// which shares the storage kept by path.
-    func fileMovePage(in place: Place) -> PageModel? {
-        activePage?.page ?? sessions.compactMap(\.pageTab).first { $0.loadedPlace == place }?.page
-    }
-
     var activeTerminal: TerminalTabState? {
         activeSession?.terminalTab
     }

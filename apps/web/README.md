@@ -549,10 +549,12 @@ per-request auto-run limit (default 8), and a best-effort
 destructive-command pattern check on `shell_run` (auto-run kernel code
 and notebook cells are not parsed and can still modify or delete files
 through kernel APIs). Read-only notebooks refuse mutations and
-execution, and conversations persist per notebook in IndexedDB. A
-conversation follows its notebook through a rename or move made in the
-app, and a new notebook at the old name starts empty. One moved by
-another program while the app isn't looking doesn't bring it along.
+execution, and conversations persist per notebook in IndexedDB. For
+notebooks on this device and this Mac, a conversation follows its
+notebook through a rename or move made in the app, and a new notebook at
+the old name starts empty. One moved by another program while the app
+isn't looking doesn't bring it along, and a folder of a connected machine
+renamed in the Mac sidebar isn't followed.
 
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
   Offline SQL has fetched it, DuckDB's wasm and worker stay in the

@@ -476,7 +476,7 @@ final class AppModel {
             // The page's origin includes the port, and the web app's saved
             // state (local storage, agent sessions) belongs to the origin:
             // ask for the port it has been on (#1226).
-            let ports = ServerPorts.candidates(in: defaults)
+            let ports = ServerPorts.candidates(in: defaults, replacing: old?.url.port)
             // On a Default-QoS queue, not in a task: the call waits on the
             // server's Rust threads, which run at Default, and a
             // user-initiated thread waiting on them is a priority
@@ -572,16 +572,13 @@ final class AppModel {
         }
     }
 
-    /// Starts a server on the first of `ports` that is free, ending with any
-    /// free port (0, `ServerPorts`); the error thrown is that last attempt's.
+    /// Starts a server on the first of `ports` that is free (`ServerPorts`).
     private nonisolated static func launch(
         _ config: [String: any Sendable], _ ports: [Int]
     ) throws -> ServerHost {
-        var saved: ServerHost?
-        for port in ports where port != 0 && saved == nil {
-            saved = try? ServerHost(config: config.merging(["port": port]) { $1 })
+        let host = try ServerPorts.open(onFirstOf: ports) { port in
+            try ServerHost(config: config.merging(["port": port]) { $1 })
         }
-        let host = try saved ?? ServerHost(config: config.merging(["port": 0]) { $1 })
         // A new server has no observer, so each start sets it. The server
         // listens from `ServerHost(config:)`, so a client on the saved port
         // could write before this line: that write isn't reported, and it

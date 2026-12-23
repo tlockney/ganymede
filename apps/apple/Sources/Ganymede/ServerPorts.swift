@@ -10,14 +10,26 @@ enum ServerPorts {
     /// a long time still leaves one stable origin meanwhile.
     static let fallbackKey = "serverFallbackPort"
 
-    /// The ports to try, in order; the last is 0, any free port.
-    static func candidates(in defaults: UserDefaults) -> [Int] {
+    /// The ports to try, in order; the last is 0, any free port. `current`
+    /// is the port of the server a restart replaces, and comes first: the
+    /// open windows' pages are on its origin, and moving them mid-run would
+    /// lose sight of what they stored there.
+    static func candidates(in defaults: UserDefaults, replacing current: Int?) -> [Int] {
+        let saved = [usualKey, fallbackKey].map { defaults.integer(forKey: $0) }
         var ports: [Int] = []
-        for key in [usualKey, fallbackKey] {
-            let port = defaults.integer(forKey: key)
-            if isValid(port), !ports.contains(port) { ports.append(port) }
+        for port in [current ?? 0] + saved where isValid(port) && !ports.contains(port) {
+            ports.append(port)
         }
         return ports + [0]
+    }
+
+    /// What `open` makes on the first of `ports` it succeeds on, ending with
+    /// any free port; the error thrown is that last attempt's.
+    static func open<T>(onFirstOf ports: [Int], _ open: (Int) throws -> T) throws -> T {
+        for port in ports where port != 0 {
+            if let opened = try? open(port) { return opened }
+        }
+        return try open(0)
     }
 
     /// Saves what a server listening on `bound` changes.

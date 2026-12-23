@@ -87,15 +87,39 @@ describe('resolveAgentWorkspaceRoot', () => {
   });
 });
 
-const STORE = 'ganymede-ui:agent-keys';
+const OLD_MAP = 'ganymede-ui:agent-keys';
+const ITEM = 'ganymede-ui:agent-key:';
 const app: BackendConfig = { kind: 'ganymede', url: '', token: '' };
 const thisMac: BackendConfig = { ...app, machine: 'this-mac' };
 const remote: BackendConfig = { kind: 'ganymede', url: 'http://io:8888', token: '' };
 const ROOT = '/Users/me/nb';
 
+/** The latest release's map: the input that is converted on first use. */
 const seed = (entries: [string, string][]) =>
-  localStorage.setItem(STORE, JSON.stringify(Object.fromEntries(entries)));
-const stored = () => JSON.parse(localStorage.getItem(STORE) ?? '{}') as Record<string, string>;
+  localStorage.setItem(OLD_MAP, JSON.stringify(Object.fromEntries(entries)));
+const put = (id: string, key: string, at: number) =>
+  localStorage.setItem(ITEM + id, JSON.stringify({ key, at }));
+const item = (id: string) =>
+  JSON.parse(localStorage.getItem(ITEM + id) ?? 'null') as { key: string; at: number } | null;
+/** Every stored item, as `id -> key`. */
+const stored = () =>
+  Object.fromEntries(
+    Object.keys(localStorage)
+      .filter(name => name.startsWith(ITEM))
+      .map(name => [name.slice(ITEM.length), item(name.slice(ITEM.length))!.key]),
+  );
+/** Storage refuses to write the items `refuses` answers true for. */
+function fillStorage(refuses: (name: string) => boolean = () => true) {
+  const real = Storage.prototype.setItem;
+  return vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    name,
+    value,
+  ) {
+    if (refuses(name)) throw new DOMException('full', 'QuotaExceededError');
+    real.call(this, name, value);
+  });
+}
 
 describe('which notebook a conversation belongs to (#1226)', () => {
   const own = 'ganymede::Users/me/nb/a/Io.ipynb';
@@ -124,16 +148,29 @@ describe('which notebook a conversation belongs to (#1226)', () => {
 describe('agent storage keys (#1226)', () => {
   const id = 'ganymede::Users/me/nb/a/Io.ipynb';
   const raw = 'machine:this-mac:a/Io.ipynb';
+  const minted = (n: number) => `x#00000000-0000-4000-8000-00000000000${n}`;
 
   afterEach(() => vi.restoreAllMocks());
 
   it('mints a key of its own, stores it at once, and reuses it', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1000);
     expect(mappedAgentStorageKey(app, 'Io.ipynb', undefined)).toBeUndefined();
-    expect(localStorage.getItem(STORE)).toBeNull();
+    expect(localStorage).toHaveLength(0);
     const key = openAgentStorageKey(app, 'Io.ipynb', undefined);
     expect(key).toMatch(/^ganymede::Io\.ipynb#[0-9a-f-]{32,36}$/);
-    expect(stored()).toEqual({ 'ganymede::Io.ipynb': key });
+    expect(item('ganymede::Io.ipynb')).toEqual({ key, at: 1000 });
+    vi.spyOn(Date, 'now').mockReturnValue(2000);
     expect(openAgentStorageKey(app, 'Io.ipynb', undefined)).toBe(key);
+    expect(item('ganymede::Io.ipynb')).toEqual({ key, at: 2000 });
+  });
+
+  it('leaves other notebooks’ items alone, those another page added included', () => {
+    openAgentStorageKey(app, 'Io.ipynb', undefined);
+    put('ganymede::other-page.ipynb', 'theirs', 5);
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    openAgentStorageKey(app, 'Europa.ipynb', undefined);
+    expect(write.mock.calls.map(c => c[0])).toEqual([`${ITEM}ganymede::Europa.ipynb`]);
+    expect(item('ganymede::other-page.ipynb')).toEqual({ key: 'theirs', at: 5 });
   });
 
   it('gives a new file at a renamed notebook’s path its own key', () => {
@@ -144,129 +181,236 @@ describe('agent storage keys (#1226)', () => {
     expect(openAgentStorageKey(app, 'Io.ipynb', undefined)).toBe(first);
   });
 
-  it.each<[string, [string, string][], string]>([
-    ['only the background server’s entry', [[raw, 'old-raw']], 'old-raw'],
-    ['only the app’s own entry', [[id, 'old-own']], 'old-own'],
-    [
-      'both, the background server’s later',
-      [
-        [id, 'old-own'],
-        [raw, 'old-raw'],
-      ],
-      'old-raw',
-    ],
-    [
-      'both, the app’s own later',
-      [
-        [raw, 'old-raw'],
-        [id, 'old-own'],
-      ],
-      'old-own',
-    ],
-  ])('on a server of this Mac finds %s', (_name, entries, want) => {
-    seed(entries);
-    expect(openAgentStorageKey(thisMac, 'a/Io.ipynb', ROOT)).toBe(want);
-    expect(stored()).toEqual({ [id]: want });
-  });
+  describe('the latest release’s map', () => {
+    it('becomes one item an entry, in its order, and goes', () => {
+      seed([
+        ['ganymede::a', 'one'],
+        ['ganymede::b', 'two'],
+      ]);
+      expect(mappedAgentStorageKey(app, 'b', undefined)).toBe('two');
+      expect(item('ganymede::a')).toEqual({ key: 'one', at: 0 });
+      expect(item('ganymede::b')).toEqual({ key: 'two', at: 1 });
+      expect(localStorage.getItem(OLD_MAP)).toBeNull();
+    });
 
-  it('on the app’s own server adopts the one background entry the path ends with', () => {
-    seed([
-      [raw, 'old-raw'],
-      ['machine:this-mac:o.ipynb', 'not-a-segment'],
-      ['machine:mini:a/Io.ipynb', 'other-machine'],
-    ]);
-    expect(openAgentStorageKey(app, 'Users/me/nb/a/Io.ipynb', undefined)).toBe('old-raw');
-    expect(stored()).toEqual({
-      'machine:this-mac:o.ipynb': 'not-a-segment',
-      'machine:mini:a/Io.ipynb': 'other-machine',
-      [id]: 'old-raw',
+    it('doesn’t replace an item that exists', () => {
+      put('ganymede::a', 'newer', 50);
+      seed([['ganymede::a', 'old']]);
+      expect(openAgentStorageKey(app, 'a', undefined)).toBe('newer');
+    });
+
+    it('stays until every entry is stored, then goes', () => {
+      seed([
+        ['ganymede::a', 'one'],
+        ['ganymede::b', 'two'],
+      ]);
+      const full = fillStorage(name => name === `${ITEM}ganymede::b`);
+      expect(mappedAgentStorageKey(app, 'b', undefined)).toBe('two');
+      expect(mappedAgentStorageKey(app, 'b', undefined)).toBe('two');
+      expect(localStorage.getItem(OLD_MAP)).not.toBeNull();
+      full.mockRestore();
+      expect(mappedAgentStorageKey(app, 'b', undefined)).toBe('two');
+      expect(stored()).toEqual({ 'ganymede::a': 'one', 'ganymede::b': 'two' });
+      expect(localStorage.getItem(OLD_MAP)).toBeNull();
+    });
+
+    it('doesn’t bring back an entry removed while it stays', () => {
+      seed([
+        ['ganymede::a', 'one'],
+        ['ganymede::b', 'two'],
+      ]);
+      fillStorage(name => name === `${ITEM}ganymede::b`);
+      moveAgentStorageKeys(app, 'a', null, undefined);
+      expect(localStorage.getItem(OLD_MAP)).not.toBeNull();
+      expect(mappedAgentStorageKey(app, 'a', undefined)).toBeUndefined();
+      expect(mappedAgentStorageKey(app, 'b', undefined)).toBe('two');
+    });
+
+    it.each(['not json', '[1]', '"x"', 'null'])('is ignored when it is %s', junk => {
+      localStorage.setItem(OLD_MAP, junk);
+      const key = openAgentStorageKey(app, 'Io.ipynb', undefined);
+      expect(stored()).toEqual({ 'ganymede::Io.ipynb': key });
     });
   });
 
-  it('adopts an entry whose path is the whole path', () => {
-    seed([['machine:this-mac:a/Io.ipynb', 'old-raw']]);
-    expect(openAgentStorageKey(app, 'a/Io.ipynb', undefined)).toBe('old-raw');
-  });
+  it.each(['not json', '[1]', 'null', '{"key":7,"at":1}', '{"key":"","at":1}', '{"key":"k"}'])(
+    'replaces an item that is %s',
+    junk => {
+      localStorage.setItem(`${ITEM}ganymede::Io.ipynb`, junk);
+      seed([['ganymede::Europa.ipynb', 'seeded']]);
+      expect(mappedAgentStorageKey(app, 'Io.ipynb', undefined)).toBeUndefined();
+      expect(openAgentStorageKey(app, 'Io.ipynb', undefined)).toContain('ganymede::Io.ipynb#');
+    },
+  );
 
-  it('leaves a background entry that is a bare file name, which any new notebook could match', () => {
-    seed([['machine:this-mac:Untitled.ipynb', 'old-raw']]);
-    expect(openAgentStorageKey(app, 'Users/me/other/Untitled.ipynb', undefined)).toContain(
-      'ganymede::Users/me/other/Untitled.ipynb#',
-    );
-    expect(stored()['machine:this-mac:Untitled.ipynb']).toBe('old-raw');
-  });
-
-  it('adopts neither of two background entries the path ends with', () => {
+  it('converts every background-server entry, each by its root', () => {
     seed([
-      [raw, 'one'],
-      ['machine:this-mac:Io.ipynb', 'two'],
+      [raw, 'old-raw'],
+      ['machine:this-mac:b/Europa.ipynb', 'old-europa'],
+      ['machine:mini:a/Io.ipynb', 'other-machine'],
     ]);
-    expect(openAgentStorageKey(app, 'Users/me/nb/a/Io.ipynb', undefined)).toContain(`${id}#`);
-    expect(Object.values(stored())).toEqual(['one', 'two', expect.any(String)]);
+    openAgentStorageKey(thisMac, 'new.ipynb', ROOT);
+    expect(stored()).toEqual({
+      [id]: 'old-raw',
+      'ganymede::Users/me/nb/b/Europa.ipynb': 'old-europa',
+      'machine:mini:a/Io.ipynb': 'other-machine',
+      'ganymede::Users/me/nb/new.ipynb': expect.any(String),
+    });
+    // So the app's own server finds them.
+    expect(openAgentStorageKey(app, 'Users/me/nb/b/Europa.ipynb', undefined)).toBe('old-europa');
   });
 
-  it('leaves background entries to a remote server’s page', () => {
+  it('converts them when files move, too', () => {
     seed([[raw, 'old-raw']]);
+    moveAgentStorageKeys(thisMac, 'elsewhere', 'there', ROOT);
+    expect(stored()).toEqual({ [id]: 'old-raw' });
+  });
+
+  it('never takes a background-server entry by the end of a path', () => {
+    seed([[raw, 'old-raw']]);
+    expect(openAgentStorageKey(app, 'Users/me/nb/a/Io.ipynb', undefined)).not.toBe('old-raw');
+    expect(openAgentStorageKey(app, 'a/Io.ipynb', undefined)).not.toBe('old-raw');
     expect(openAgentStorageKey(remote, 'a/Io.ipynb', undefined)).not.toBe('old-raw');
     expect(stored()[raw]).toBe('old-raw');
   });
 
+  // [the app's entry, the background server's, which the file then has]
+  it.each<[string, [string, number], [string, number], string]>([
+    ['the later of two old keys, the background’s', ['own', 1], ['raw', 2], 'raw'],
+    ['the later of two old keys, the app’s', ['own', 2], ['raw', 1], 'own'],
+    ['an old key with a # in its path', ['ganymede::a#1.ipynb', 1], ['raw', 2], 'raw'],
+    ['the app’s over a later minted key', ['own', 1], [minted(2), 2], 'own'],
+    ['the app’s minted key over a later old one', [minted(1), 1], ['raw', 2], minted(1)],
+    ['the app’s of two minted keys', [minted(1), 1], [minted(2), 2], minted(1)],
+  ])('with both names, keeps %s', (_name, own, background, want) => {
+    put(id, ...own);
+    put(raw, ...background);
+    for (let i = 0; i < 3; i++) {
+      expect(openAgentStorageKey(thisMac, 'a/Io.ipynb', ROOT)).toBe(want);
+      // The other is kept, under the other name.
+      expect(item(raw)!.key).toBe(want === own[0] ? background[0] : own[0]);
+    }
+  });
+
+  it.each([
+    ['the app’s', id],
+    ['the background server’s', raw],
+  ])('waits to swap a conflict while %s can’t be written', (_name, refused) => {
+    put(id, 'own', 1);
+    put(raw, 'raw', 2);
+    const full = fillStorage(name => name === ITEM + refused);
+    openAgentStorageKey(thisMac, 'a/Io.ipynb', ROOT);
+    openAgentStorageKey(thisMac, 'a/Io.ipynb', ROOT);
+    // Neither key is under both names.
+    expect([item(id)!.key, item(raw)!.key]).toEqual(['own', 'raw']);
+    full.mockRestore();
+    openAgentStorageKey(thisMac, 'a/Io.ipynb', ROOT);
+    expect([item(id)!.key, item(raw)!.key].sort()).toEqual(['own', 'raw']);
+  });
+
+  it('keeps the old name stored until the new one is', () => {
+    put(raw, 'old-raw', 1);
+    const full = fillStorage(name => name === ITEM + id);
+    expect(openAgentStorageKey(thisMac, 'a/Io.ipynb', ROOT)).toBe('old-raw');
+    expect(item(raw)!.key).toBe('old-raw');
+    full.mockRestore();
+    expect(openAgentStorageKey(thisMac, 'a/Io.ipynb', ROOT)).toBe('old-raw');
+    expect(stored()).toEqual({ [id]: 'old-raw' });
+  });
+
   it('moves both names with a folder, and not a lookalike', () => {
-    seed([
-      ['machine:this-mac:foo/Io.ipynb', 'raw'],
-      ['ganymede::Users/me/nb/foo/Europa.ipynb', 'own'],
-      ['machine:this-mac:foobar/Io.ipynb', 'other-raw'],
-      ['ganymede::Users/me/nb/foobar/Io.ipynb', 'other-own'],
-      ['ganymede::foo/Io.ipynb', 'outside-root'],
-    ]);
+    put('ganymede::Users/me/nb/foo/Io.ipynb', minted(1), 1);
+    put('machine:this-mac:foo/Io.ipynb', 'loser', 2);
+    put('ganymede::Users/me/nb/foobar/Io.ipynb', 'other-own', 3);
+    put('ganymede::foo/Io.ipynb', 'outside-root', 4);
     moveAgentStorageKeys(thisMac, 'foo', 'bar', ROOT);
-    expect(Object.entries(stored())).toEqual([
-      ['machine:this-mac:bar/Io.ipynb', 'raw'],
-      ['ganymede::Users/me/nb/bar/Europa.ipynb', 'own'],
-      ['machine:this-mac:foobar/Io.ipynb', 'other-raw'],
-      ['ganymede::Users/me/nb/foobar/Io.ipynb', 'other-own'],
-      ['ganymede::foo/Io.ipynb', 'outside-root'],
-    ]);
+    const after = {
+      'ganymede::Users/me/nb/bar/Io.ipynb': minted(1),
+      'machine:this-mac:bar/Io.ipynb': 'loser',
+      'ganymede::Users/me/nb/foobar/Io.ipynb': 'other-own',
+      'ganymede::foo/Io.ipynb': 'outside-root',
+    };
+    expect(stored()).toEqual(after);
+    // Each page of the server is told, so it runs again.
+    moveAgentStorageKeys(thisMac, 'foo', 'bar', ROOT);
+    moveAgentStorageKeys(thisMac, 'bar', 'bar', ROOT);
+    expect(stored()).toEqual(after);
+  });
+
+  it('replaces the entry of the path moved onto', () => {
+    put('ganymede::a', 'moving', 1);
+    put('ganymede::b', 'taken', 2);
+    moveAgentStorageKeys(app, 'a', 'b', undefined);
+    expect(stored()).toEqual({ 'ganymede::b': 'moving' });
+    moveAgentStorageKeys(app, 'a', 'b', undefined);
+    expect(stored()).toEqual({ 'ganymede::b': 'moving' });
   });
 
   it('drops both names on a delete', () => {
-    seed([
-      [raw, 'raw'],
-      [id, 'own'],
-      ['ganymede::Users/me/nb/ab.ipynb', 'other'],
-    ]);
+    put(raw, 'raw', 1);
+    put(id, 'own', 2);
+    put('ganymede::Users/me/nb/ab.ipynb', 'other', 3);
     moveAgentStorageKeys(thisMac, 'a', null, ROOT);
     expect(stored()).toEqual({ 'ganymede::Users/me/nb/ab.ipynb': 'other' });
   });
 
-  it('evicts the least recently opened past 5000 notebooks', () => {
-    seed(Array.from({ length: 5000 }, (_, i) => [`ganymede::${i}.ipynb`, `k${i}`]));
-    // Opening the oldest moves it to the end.
-    expect(openAgentStorageKey(app, '0.ipynb', undefined)).toBe('k0');
-    openAgentStorageKey(app, 'new.ipynb', undefined);
-    const map = stored();
-    expect(Object.keys(map)).toHaveLength(5000);
-    expect(map['ganymede::0.ipynb']).toBe('k0');
-    expect(map['ganymede::1.ipynb']).toBeUndefined();
+  it('doesn’t bring back a key another page removed', () => {
+    openAgentStorageKey(app, 'Io.ipynb', undefined);
+    localStorage.removeItem(`${ITEM}ganymede::Io.ipynb`);
+    expect(mappedAgentStorageKey(app, 'Io.ipynb', undefined)).toBeUndefined();
+    openAgentStorageKey(app, 'Europa.ipynb', undefined);
+    expect(Object.keys(stored())).toEqual(['ganymede::Europa.ipynb']);
   });
 
-  it.each(['not json', '[1]', '"x"', 'null'])('starts over from stored %s', junk => {
-    localStorage.setItem(STORE, junk);
-    const key = openAgentStorageKey(app, 'Io.ipynb', undefined);
-    expect(stored()).toEqual({ 'ganymede::Io.ipynb': key });
+  it('nor one whose new time it couldn’t store', () => {
+    openAgentStorageKey(app, 'Io.ipynb', undefined);
+    const full = fillStorage();
+    openAgentStorageKey(app, 'Io.ipynb', undefined);
+    full.mockRestore();
+    localStorage.removeItem(`${ITEM}ganymede::Io.ipynb`);
+    openAgentStorageKey(app, 'Europa.ipynb', undefined);
+    expect(Object.keys(stored())).toEqual(['ganymede::Europa.ipynb']);
   });
 
-  it('skips stored values that aren’t keys', () => {
-    localStorage.setItem(STORE, JSON.stringify({ 'ganymede::Io.ipynb': 7, 'ganymede::b': '' }));
-    expect(openAgentStorageKey(app, 'Io.ipynb', undefined)).toContain('ganymede::Io.ipynb#');
-  });
-
-  it('keeps a key for the page’s life when storage is full', () => {
-    seed([['ganymede::other.ipynb', 'other']]);
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('full', 'QuotaExceededError');
-    });
+  it('holds a key storage refused, and writes it later beside the others', () => {
+    put('ganymede::other.ipynb', 'other', 1);
+    const full = fillStorage();
     const key = openAgentStorageKey(app, 'Io.ipynb', undefined);
     expect(openAgentStorageKey(app, 'Io.ipynb', undefined)).toBe(key);
+    expect(mappedAgentStorageKey(app, 'Io.ipynb', undefined)).toBe(key);
+    full.mockRestore();
+    put('ganymede::other-page.ipynb', 'theirs', 2);
+    openAgentStorageKey(app, 'Europa.ipynb', undefined);
+    expect(stored()).toEqual({
+      'ganymede::other.ipynb': 'other',
+      'ganymede::other-page.ipynb': 'theirs',
+      'ganymede::Io.ipynb': key,
+      'ganymede::Europa.ipynb': expect.any(String),
+    });
+  });
+
+  it('keeps keys for the page’s life when storage is blocked', () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    const key = openAgentStorageKey(app, 'Io.ipynb', undefined);
+    moveAgentStorageKeys(app, 'Io.ipynb', 'Europa.ipynb', undefined);
+    expect(mappedAgentStorageKey(app, 'Io.ipynb', undefined)).toBeUndefined();
+    expect(openAgentStorageKey(app, 'Europa.ipynb', undefined)).toBe(key);
+  });
+
+  it('evicts the least recently opened past 5000 notebooks', () => {
+    for (let i = 0; i < 5000; i++) put(`ganymede::${i}.ipynb`, `k${i}`, 100 + i);
+    // Opening the oldest makes it the latest.
+    vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    expect(openAgentStorageKey(app, '0.ipynb', undefined)).toBe('k0');
+    // The one just opened stays, even if the clock makes it the oldest.
+    vi.spyOn(Date, 'now').mockReturnValue(1);
+    openAgentStorageKey(app, 'new.ipynb', undefined);
+    const ids = Object.keys(stored());
+    expect(ids).toHaveLength(5000);
+    expect(item('ganymede::new.ipynb')).not.toBeNull();
+    expect(item('ganymede::0.ipynb')!.key).toBe('k0');
+    expect(item('ganymede::1.ipynb')).toBeNull();
   });
 });

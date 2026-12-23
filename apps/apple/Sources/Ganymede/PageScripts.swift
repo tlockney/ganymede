@@ -13,7 +13,7 @@ enum PageScripts {
         place: Place,
         settings: PlaceSettings,
         extraScripts: [WKUserScript] = [],
-        localRoot: String? = nil,
+        localRoot: String?,
         pyodideDefaults: UserDefaults = UITestHarness.defaults
     ) {
         let scripts = view.configuration.userContentController

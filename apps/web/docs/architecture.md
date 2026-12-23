@@ -526,15 +526,16 @@ settings button, or a `ganymede:show-settings` window event).
   and the PWA caches them on first use instead of precaching them for
   everyone.
 
-- Each notebook's conversation is its own IndexedDB database. A map in
-  local storage (`ganymede-ui:agent-keys`, `src/lib/agent-workspace.ts`)
-  names it: a key is minted when the notebook's agent first opens, and the
-  entry moves with a rename, so a new file at the old path gets another
-  (ganymede#1226). A notebook's id is its server and path. In a window on
-  another server of this Mac the Mac app gives the page that server's
-  folder (`window.ganymedeLocalRoot`), and the id is the one the app's own
-  server gives the file. Both storages belong to the page's origin, port
-  included, so the app keeps to one port.
+- Each notebook's conversation is its own IndexedDB database. An item in
+  local storage per notebook (`ganymede-ui:agent-key:<id>`,
+  `src/lib/agent-workspace.ts`) names it: a key is minted when the
+  notebook's agent first opens, and the item moves with a rename, so a new
+  file at the old path gets another (ganymede#1226). A notebook's id is its
+  server and path. In a window on this Mac other than through the app's own
+  server, the Mac app gives the page that server's folder
+  (`window.ganymedeLocalRoot`), and the id is the one the app's own server
+  gives the file. Both storages belong to the page's origin, port included,
+  so the app keeps to one port.
 
 - `index.ts` and `tools.ts` are the spike's harness and notebook tools
   (ganymede-ui#124); the agent panel that uses them comes next.
