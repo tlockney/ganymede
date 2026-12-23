@@ -14,6 +14,11 @@ the double blank line git-cliff leaves. A dry run prints the section.
 Older sections are no longer rebuilt, so a change to the commit rules in
 `cliff.toml` applies to new sections only.
 
+The rebuild did have one use: a pull request merged after the release
+branch was cut and before the tag reached the changelog at the next
+release. The script now looks for those in the last tag, by their links,
+and adds them to that release's section.
+
 git-cliff takes the header off the existing file only when it matches the
 configured one, so a change to `header` in `cliff.toml` has to be made in
 `CHANGELOG.md` too.

@@ -19,15 +19,23 @@ cat > "$work/bin/git-cliff" <<'STUB'
 echo "$*" >> "$CALLS"
 # git runs this as `git-cliff cliff ...` or `git-cliff ...`.
 [[ "$1" == cliff ]] && shift
-tag='' prepend='' strip=''
+tag='' prepend='' strip='' range=''
 while [[ $# -gt 0 ]]; do
   case $1 in
     --tag) tag=$2; shift ;;
     --prepend) prepend=$2; shift ;;
     --strip) strip=$2; shift ;;
+    v*..v*) range=$1 ;;
   esac
   shift
 done
+if [[ -n "$range" ]]; then
+  # The last release's pull requests, #3 merged after its branch was cut.
+  [[ "$range $tag" == 'v0.1.0..v0.2.0 v0.2.0' ]] || exit 1
+  link=https://github.com/tlockney/ganymede/pull
+  printf '\n\n## [0.2.0] - 2025-02-01\n\n- Late \\n fix (#9) ([#3](%s/3))\n- Second change ([#22](%s/22))\n\n' "$link" "$link"
+  exit 0
+fi
 header=$'# Changelog\n\nGenerated.'
 section() { printf '\n\n## [%s] - 2026-01-01\n\n- New change\n\n' "${tag#v}"; }
 if [[ -n "$prepend" ]]; then
@@ -47,8 +55,19 @@ fail() {
   exit 1
 }
 
+# A repository whose last release is v0.2.0. Nothing is late yet: the
+# changelog has both links.
+git init -q
+commit() { git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m "$1"; }
+commit one && git tag v0.1.0
+commit two && git tag v0.2.0
+commit three && git tag -f main-build > /dev/null
+
+link=https://github.com/tlockney/ganymede/pull
 printf '%s\n' '# Changelog' '' 'Generated.' '' \
-  '## [0.2.0] - 2025-02-01' '' '- Pick up cdp-kernel 0.2.0' '- Second change' '' \
+  '## [0.3.0-rc.1] - 2025-03-01' '' '- Trial' '' \
+  '## [0.2.0] - 2025-02-01' '' '- Pick up cdp-kernel 0.2.0' \
+  "- Late fix, reworded by hand ([#3]($link/3))" "- Second change ([#22]($link/22))" '' \
   '## [0.1.0] - 2025-01-01' '' '- Pick up cdp-kernel 0.1.0' '- First change' '' > original.md
 printf '%s\n' '# Changelog' '' 'Generated.' '' \
   '## [0.3.0] - 2026-01-01' '' '- New change' '' > expected.md
@@ -71,6 +90,24 @@ grep -q -- '-c other.toml --unreleased --tag v0.3.0' "$CALLS" || fail "arguments
 # A rerun leaves one section and the file as it was.
 "$here/prepend-changelog.sh" CHANGELOG.md 0.3.0
 diff expected.md CHANGELOG.md || fail "a rerun changed the file"
+
+# A pull request in the last tag that the changelog lacks goes on top of
+# that release's section, once, as it is; a dry run only names it.
+late="- Late \\n fix (#9) ([#3]($link/3))"
+grep -v 'Late fix' original.md > late.md
+cp late.md CHANGELOG.md
+DRY_RUN=true "$here/prepend-changelog.sh" CHANGELOG.md 0.3.0 > /dev/null 2> err
+grep -qF -- "$late" err || fail "dry run doesn't name the late pull request"
+cmp late.md CHANGELOG.md || fail "dry run added the late pull request"
+"$here/prepend-changelog.sh" CHANGELOG.md 0.3.0 2> /dev/null
+[[ $(grep -cF -- "$late" CHANGELOG.md) == 1 ]] || fail "late pull request not added once"
+[[ $(grep -A2 '^## \[0.2.0\]' CHANGELOG.md | tail -n 1) == "$late" ]] || fail "late pull request in the wrong place"
+grep -vF -- "$late" CHANGELOG.md > rest.md
+grep -v 'Late fix' expected.md | diff - rest.md || fail "adding it changed something else"
+cp CHANGELOG.md once.md
+"$here/prepend-changelog.sh" CHANGELOG.md 0.3.0 2> /dev/null
+diff once.md CHANGELOG.md || fail "a rerun after adding it changed the file"
+cp expected.md CHANGELOG.md
 
 # Missing arguments fail, and change nothing.
 ! "$here/prepend-changelog.sh" 2> /dev/null || fail "no arguments accepted"

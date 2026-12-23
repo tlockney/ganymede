@@ -5,9 +5,14 @@
 # rebuilding the file from history would drop those. A rerun replaces the
 # version's section.
 #
+# The last release's section was written when its branch was cut, so a pull
+# request merged after that and before the tag is missing from it, and is
+# not "since the last release" either. Those are added to that section
+# first, found by their links (v0.24.0 was tagged on a later fix, #1239).
+#
 #   scripts/prepend-changelog.sh FILE VERSION [git-cliff arguments]
 #
-# DRY_RUN=true prints the new section and writes nothing. Run it from the
+# DRY_RUN=true prints both changes and writes nothing. Run it from the
 # repository root, where git-cliff finds cliff.toml. git-cliff keeps the
 # file's header at the top only while it matches the configured one.
 # Needs git-cliff.
@@ -21,9 +26,34 @@ version=$2
 shift 2
 cliff=(git cliff "$@" --unreleased --tag "v$version")
 
+# Pull requests in the last tag that the changelog has no link to.
+missing=
+last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2> /dev/null || true)
+previous=
+[[ -z "$last" ]] || previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$last^" 2> /dev/null || true)
+if [[ -n "$previous" ]] && grep -qF "## [${last#v}]" "$file"; then
+  tagged=$(git cliff "$@" --tag "$last" --strip header "$previous..$last")
+  while IFS= read -r line; do
+    link=$(grep -o '/pull/[0-9]*)' <<< "$line" | tail -n 1 || true)
+    if [[ "$line" == "- "* && -n "$link" ]] && ! grep -qF "$link" "$file"; then
+      missing+="$line"$'\n'
+    fi
+  done <<< "$tagged"
+fi
+if [[ -n "$missing" ]]; then
+  printf '%s: merged before the %s tag but not in its section, adding:\n%s' "$file" "$last" "$missing" >&2
+fi
+
 if [[ "${DRY_RUN:-}" == true ]]; then
   "${cliff[@]}" --strip header
   exit 0
+fi
+
+if [[ -n "$missing" ]]; then
+  MISSING=$missing LAST=${last#v} awk '
+    { print }
+    index($0, "## [" ENVIRON["LAST"] "]") == 1 { getline; print; printf "%s", ENVIRON["MISSING"] }' "$file" > "$file.new"
+  mv "$file.new" "$file"
 fi
 
 # A rerun finds the section already there: drop it first, so it is

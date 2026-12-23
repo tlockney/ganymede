@@ -560,8 +560,10 @@ for it, nobody can have installed it, so move it: delete it with
 a failed run uploaded stays there; its number is below the next run's,
 so testers get the new one.
 
-The changelog sections stay as `scripts/release.sh` wrote them; the fix
-appears in the next release's notes.
+The release's notes on GitHub stay as `scripts/release.sh` wrote them,
+without the fix. The next `scripts/release.sh` adds the fix, and anything
+else merged before the tag, to this release's section of `CHANGELOG.md`
+(and `apps/web/CHANGELOG.md` if it changed `apps/`).
 
 ### The release was published, but is wrong or incomplete
 
