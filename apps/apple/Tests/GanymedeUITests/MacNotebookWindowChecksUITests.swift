@@ -8,20 +8,10 @@ import XCTest
 /// Notebook | Journal control, Notebook Access's toolbar button, the Share
 /// menu, the Find tab, the command palette's menu commands, and a window
 /// closed down to none. The notebooks are on This Mac's own server, in a
-/// folder the test writes through the test server (see `thisMacFolder`).
+/// folder the test writes through the test server (see `folderOnThisMac`).
 @MainActor
 final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
     // MARK: Helpers
-
-    /// This test's folder on the test server, as This Mac's root: the
-    /// test build can't read the runner's container on every Mac. (The
-    /// #1199 batch adds the same helper to the base class as
-    /// `folderOnThisMac`; this name keeps the two apart until they're
-    /// merged into one.)
-    private func thisMacFolder() throws -> URL {
-        let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
-        return root.appendingPathComponent(folder, isDirectory: true)
-    }
 
     /// A cell that logs `<a>-<b>`, joined at run time so the cell's source
     /// never holds the output a test waits for.
@@ -55,18 +45,6 @@ final class MacNotebookWindowChecksUITests: MacMachineUITestCase {
         expandFolder(showing: name)
         sidebarRow(name, in: element("folder-sidebar")).click()
         waitForNotebookOpen(timeout: 25)
-    }
-
-    /// Opens `name` (in this test's folder) on This Mac, in `appearance`.
-    /// `waitForRun` waits for Run to enable; a journal opening in its
-    /// journal view leaves Run dimmed on macOS 26, so its test waits for
-    /// the view control instead.
-    private func openOnThisMac(_ name: String, appearance: String? = nil, waitForRun: Bool = true) throws {
-        launchApp(
-            root: try thisMacFolder(), appearance: appearance, openPath: name,
-            windowSize: "1000x700")
-        if waitForRun { waitForNotebookOpen(timeout: 30) }
-        ensureForeground()
     }
 
     /// The page's text holds `text` (not counting the cells' sources).

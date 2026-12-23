@@ -9,24 +9,10 @@ import XCTest
 /// notice; the kernel's state across ⌘R and Restart, and a quick quit; and
 /// the kernel kept out of the server's files. The notebooks are on This
 /// Mac's own server, in a folder the test writes through the test server
-/// (see `thisMacFolder`).
+/// (see `folderOnThisMac`).
 @MainActor
 final class MacKernelRunUITests: MacMachineUITestCase {
     // MARK: Helpers
-
-    /// This test's folder on the test server, as This Mac's root: the
-    /// test build can't read the runner's container on every Mac.
-    private func thisMacFolder() throws -> URL {
-        let root = try XCTUnwrap(remote.rootDir, "run-uitests.sh gives the server's root")
-        return root.appendingPathComponent(folder, isDirectory: true)
-    }
-
-    /// Writes a notebook for the in-app TypeScript kernel.
-    private func putInApp(_ path: String, cells: [[String: Any]]) throws {
-        let notebook = notebookJSON(
-            cells: cells, kernelName: "cdp-browser", kernelDisplayName: "TypeScript (cdp-kernel)")
-        try put(inFolder(path), ["type": "notebook", "format": "json", "content": notebook])
-    }
 
     /// Presses `key` in the app under test, brought forward first.
     private func key(_ key: String, _ flags: XCUIElement.KeyModifierFlags = []) {
@@ -43,13 +29,6 @@ final class MacKernelRunUITests: MacMachineUITestCase {
     private func type(_ text: String) {
         ensureForeground()
         app.typeText(text)
-    }
-
-    /// Opens `name` (in this test's folder) on This Mac.
-    private func openOnThisMac(_ name: String) throws {
-        launchApp(root: try thisMacFolder(), openPath: name, windowSize: "1000x700")
-        waitForNotebookOpen(timeout: 30)
-        ensureForeground()
     }
 
     /// The page's text holds `text` (not counting the cells' sources).

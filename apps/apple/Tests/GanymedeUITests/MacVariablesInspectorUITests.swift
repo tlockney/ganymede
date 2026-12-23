@@ -13,13 +13,6 @@ import XCTest
 final class MacVariablesInspectorUITests: MacMachineUITestCase {
     // MARK: Helpers
 
-    /// Writes a notebook for the in-app TypeScript kernel.
-    private func putInApp(_ path: String, cells: [[String: Any]]) throws {
-        let notebook = notebookJSON(
-            cells: cells, kernelName: "cdp-browser", kernelDisplayName: "TypeScript (cdp-kernel)")
-        try put(inFolder(path), ["type": "notebook", "format": "json", "content": notebook])
-    }
-
     private func key(_ key: String, _ flags: XCUIElement.KeyModifierFlags = []) {
         ensureForeground()
         app.typeKey(key, modifierFlags: flags)
@@ -28,13 +21,6 @@ final class MacVariablesInspectorUITests: MacMachineUITestCase {
     private func type(_ text: String) {
         ensureForeground()
         app.typeText(text)
-    }
-
-    /// Opens `name` (in this test's folder) on This Mac.
-    private func openOnThisMac(_ name: String, keepState: Bool = false) throws {
-        launchApp(root: try folderOnThisMac(), openPath: name, windowSize: "1000x700", keepState: keepState)
-        waitForNotebookOpen(timeout: 30)
-        ensureForeground()
     }
 
     /// Runs every cell, and waits for the kernel to settle.
@@ -181,11 +167,8 @@ final class MacVariablesInspectorUITests: MacMachineUITestCase {
         XCTAssertTrue(waitUntil(timeout: 20) { self.inspectorShows("moons") }, "moons lists")
 
         let pasteboard = NSPasteboard.general
-        let saved = pasteboard.string(forType: .string)
-        defer {
-            pasteboard.clearContents()
-            if let saved { pasteboard.setString(saved, forType: .string) }
-        }
+        let saved = savePasteboard()
+        defer { restorePasteboard(saved) }
 
         func menu(_ title: String) {
             row("moons").rightClick()
