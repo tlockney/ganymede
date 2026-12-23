@@ -489,7 +489,9 @@ struct ContentView: View {
             fileExists: { FileManager.default.fileExists(atPath: $0) },
             resolveBookmark: { RestoredTabs.resolveBookmark($0) },
             isKnownMachine: { id in
-                if id == ThisMacServers.backgroundMountID { return model.verifiedBackgroundServer != nil }
+                if id == ThisMacServers.backgroundMountID {
+                    return BackgroundServerRouting.keepsBackgroundTabs(model.backgroundServerStatus)
+                }
                 return model.remotes.contains {
                     $0.hasMachine && $0.id.uuidString.caseInsensitiveCompare(id) == .orderedSame
                 }
@@ -502,7 +504,8 @@ struct ContentView: View {
                 placeResolver: { model.place(for: $0) },
                 machineNameResolver: { $0.machineID.flatMap(model.machineName(_:)) },
                 thisMacRootResolver: { model.thisMacRoot(for: $0) },
-                fallbackRoot: model.root
+                fallbackRoot: model.root,
+                movedFrom: restored.movedFrom
             )
             target = activePage?.target
         } else if let target, restored.droppedTargets.contains(target), let page = activePage {

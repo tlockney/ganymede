@@ -323,7 +323,7 @@ private struct PageTabContentView: View {
     }
 
     private var pageURL: URL? {
-        model.page(for: tab.loaded)
+        model.page(for: tab.loaded, movedFrom: tab.movedFrom)
     }
 
     private var showsMachineHeader: Bool {

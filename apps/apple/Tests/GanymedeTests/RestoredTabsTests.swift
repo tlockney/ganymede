@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import ServiceManagement
+#endif
 import XCTest
 
 /// What a saved tab set restores to (#1224): moved, trashed and missing
@@ -183,6 +186,81 @@ final class RestoredTabsTests: XCTestCase {
         XCTAssertEqual(restore([a, gone, gone, b], selected: 1, in: env).tabSet?.selectedIndex, 0, "the nearer one")
     }
 
+    #if os(macOS)
+    /// Enabled and verified, enabled and not yet, off, awaiting approval:
+    /// only a server turned off loses its folder tab, and only a verified
+    /// one serves a notebook.
+    func testBackgroundTabsAreKeptWhileTheServerIsTurnedOn() throws {
+        let folder = Tab.page(
+            target: try XCTUnwrap(WindowTarget.machine(mount, path: "/sub", isFolder: true)),
+            sidebarRoot: "")
+        let notebook = try backgroundTab(file: File(path: "/nb/a.ipynb", bookmark: bookmark))
+        let cases: [(SMAppService.Status, verified: Bool, keepsFolder: Bool)] = [
+            (.enabled, true, true), (.enabled, false, true),
+            (.notRegistered, false, false), (.requiresApproval, false, false),
+        ]
+        for (status, verified, keepsFolder) in cases {
+            var env = environment(files: ["/nb/a.ipynb"], server: verified ? "/nb" : nil)
+            env.isKnownMachine = { _ in BackgroundServerRouting.keepsBackgroundTabs(status) }
+            XCTAssertEqual(only(folder, in: env) != nil, keepsFolder, "\(status.rawValue) \(verified)")
+            guard case .page(let target, _, _) = try XCTUnwrap(only(notebook, in: env)) else {
+                return XCTFail("no page tab")
+            }
+            let routed = try background("/a.ipynb")
+            XCTAssertEqual(target, verified ? routed : fileTarget("/nb/a.ipynb"))
+        }
+    }
+    #endif
+
+    // MARK: Old paths of moved notebooks
+
+    func testAMovedNotebooksOldPathGoesWithItsTabsNewIndex() {
+        let gone = Tab.editor(request: EditorRequest(path: "/a.py", machine: machine), sidebarRoot: "")
+        let env = environment(files: ["/other/b.ipynb"], moved: "/other/b.ipynb")
+        let restored = restore([gone, saved("/nb/a.ipynb")], selected: 1, in: env)
+        XCTAssertEqual(restored.movedFrom, [0: "/nb/a.ipynb"])
+        XCTAssertEqual(restore([saved("/other/b.ipynb")], in: env).movedFrom, [:], "it didn't move")
+    }
+
+    func testABackgroundNotebooksOldPathIsUnderTheServersRoot() throws {
+        let tab = try backgroundTab(file: File(path: "/nb/a.ipynb", bookmark: bookmark))
+        let env = environment(files: ["/nb/sub/a.ipynb"], moved: "/nb/sub/a.ipynb", server: "/nb")
+        XCTAssertEqual(restore([tab], in: env).movedFrom, [0: "/a.ipynb"])
+        let unmoved = environment(files: ["/nb/a.ipynb"])
+        XCTAssertEqual(restore([tab], in: unmoved).movedFrom, [:], "another server, not a move")
+    }
+
+    func testAnOldPathAcrossServers() throws {
+        // Saved on the app's server, now on the background server: that one
+        // never knew it.
+        let into = environment(files: ["/nb/sub/a.ipynb"], moved: "/nb/sub/a.ipynb", server: "/nb")
+        XCTAssertEqual(restore([saved("/nb/a.ipynb")], in: into).movedFrom, [:])
+        // Saved on the background server, now on the app's: the absolute path.
+        let tab = try backgroundTab(file: File(path: "/nb/a.ipynb", bookmark: bookmark))
+        let off = environment(files: ["/other/a.ipynb"], moved: "/other/a.ipynb")
+        XCTAssertEqual(restore([tab], in: off).movedFrom, [0: "/nb/a.ipynb"])
+    }
+
+    func testANotebookMovedOnAMachineThatIsThisMacHasItsOldPathThere() throws {
+        let tab = Tab.page(
+            target: try XCTUnwrap(WindowTarget.machine(machine, path: "/a.ipynb", isFolder: false)),
+            sidebarRoot: "", file: File(path: "/nb/a.ipynb", bookmark: bookmark))
+        let env = environment(files: ["/nb/sub/a.ipynb"], moved: "/nb/sub/a.ipynb", machines: [machine])
+        XCTAssertEqual(restore([tab], in: env).movedFrom, [0: "/a.ipynb"])
+    }
+
+    func testAPageURLNamesTheOldPathOfANotebookOnly() throws {
+        let server = try XCTUnwrap(URL(string: "http://127.0.0.1:8123/?token=abc"))
+        let url = fileTarget("/nb/b.ipynb").pageURL(
+            server: server, kernels: "server", movedFrom: "/old & new/a+1.ipynb")
+        XCTAssertTrue(
+            url.absoluteString.contains("moved_from=/old%20%26%20new/a%2B1.ipynb"), url.absoluteString)
+        XCTAssertEqual(WindowTarget(page: url), fileTarget("/nb/b.ipynb"))
+        let folder = WindowTarget.folder(URL(fileURLWithPath: "/nb", isDirectory: true))
+            .pageURL(server: server, kernels: "server", movedFrom: "/a.ipynb")
+        XCTAssertFalse(folder.absoluteString.contains("moved_from"))
+    }
+
     // MARK: Saved sets
 
     /// A literal set in the format of the builds before `file`.
@@ -273,6 +351,22 @@ final class RestoredTabsTests: XCTestCase {
             thisMacRootResolver: { _ in nil }, fallbackRoot: root)
         controller.activePage?.refreshSavedFile()
         XCTAssertEqual(controller.restorableTabSet, set)
+    }
+
+    /// The old path stays until the tab loads something else.
+    @MainActor
+    func testARestoredTabKeepsTheOldPathUntilItShowsSomethingElse() throws {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        controller.restore(
+            from: RestorableTabSet(tabs: [saved("/nb/b.ipynb")], selectedIndex: 0),
+            placeResolver: { $0.place }, machineNameResolver: { _ in nil },
+            thisMacRootResolver: { _ in nil }, fallbackRoot: root,
+            movedFrom: [0: "/nb/a.ipynb"])
+        let page = try XCTUnwrap(controller.activePage)
+        XCTAssertEqual(page.movedFrom, "/nb/a.ipynb")
+        page.show(fileTarget("/nb/c.ipynb"), placeResolver: { $0.place }, thisMacRoot: { _ in nil })
+        XCTAssertNil(page.movedFrom)
     }
 
     /// The page a window loaded for the routed target is kept, though the

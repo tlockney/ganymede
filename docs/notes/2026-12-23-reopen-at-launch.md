@@ -22,6 +22,16 @@ defaults. The app never set it.
 - The background server's paths are under its root, which isn't kept. A tab
   on it without a saved file (a folder, or a set saved by an earlier build)
   can't be moved to the app's server, so it is left out while that server is
-  off. The same goes for its text editor tabs.
+  turned off. The same goes for its text editor tabs. While the server is on
+  but not verified yet, they are kept and the page waits for the mount.
+- The page keys the agent conversation, recents, positions and kept device
+  permissions by path. It has to move them before it opens a moved notebook,
+  so a command after load is too late: the tab's URL carries
+  `moved_from=`, and the page applies it, on its first connection, with the
+  same function `file-moved` uses. It leaves the URL only then, so a wait for
+  a machine keeps it and a later reload doesn't apply it again.
+- There is no `moved_from=` when the notebook now opens on another server
+  than it was saved on, except from the background server to the app's own,
+  where the saved absolute path is the old one.
 - Synthesized enum `Codable` decodes an optional associated value with
   `decodeIfPresent`, so sets saved without the new key still decode.

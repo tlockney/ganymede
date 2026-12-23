@@ -33,6 +33,10 @@ final class PageTabState: Identifiable {
     /// The file on this Mac the tab shows, kept for the saved tab set
     /// (#1224), which views read and so must not touch the disk.
     var savedFile: RestorableTabSet.SavedFile?
+    /// The restored notebook's old path when it moved while the app was
+    /// closed (#1224), for the page's URL. Kept until `show` loads something
+    /// else, so the URL doesn't change under a live page and reload it.
+    var movedFrom: String?
     /// One-time notice shown when a machine's start folder wasn't found (#827).
     var startFolderNotice: String? = nil
     /// Whether the page has said what it shows outside its initial load.
@@ -99,6 +103,7 @@ final class PageTabState: Identifiable {
     ) {
         target = shown
         loaded = shown
+        movedFrom = nil
         let nextPlace = placeResolver(shown)
         loadedPlace = nextPlace
         pagePlace = WorkspacePagePlace(place: nextPlace, root: thisMacRoot(nextPlace)?.path)
@@ -829,12 +834,14 @@ final class WorkspaceTabController {
     /// Replaces the controller's sessions with a restored `RestorableTabSet`
     /// across relaunch (#905), reusing an already-created initial blank/matching
     /// `PageTabState` when its target matches so it never loads twice.
+    /// `movedFrom` is `RestoredTabs.Restored.movedFrom`.
     func restore(
         from tabSet: RestorableTabSet,
         placeResolver: (WindowTarget) -> Place,
         machineNameResolver: (Place) -> String?,
         thisMacRootResolver: (Place) -> URL?,
-        fallbackRoot: URL
+        fallbackRoot: URL,
+        movedFrom: [Int: String] = [:]
     ) {
         guard !tabSet.tabs.isEmpty else { return }
         let existingInitial = sessions.count == 1 ? sessions[0].pageTab : nil
@@ -849,7 +856,7 @@ final class WorkspaceTabController {
             return fallback
         }
 
-        for saved in tabSet.tabs {
+        for (index, saved) in tabSet.tabs.enumerated() {
             switch saved {
             case .page(let target, let sidebarKey, let file):
                 let place = placeResolver(target)
@@ -866,6 +873,7 @@ final class WorkspaceTabController {
                     initial.pagePlace = WorkspacePagePlace(place: place, root: thisMacRootResolver(place)?.path)
                     initial.sidebarRoot = sidebarRoot
                     initial.savedFile = file
+                    initial.movedFrom = movedFrom[index]
                     let descriptor = initial.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: initial.id, descriptor: descriptor, payload: .page(initial)))
                 } else {
@@ -878,6 +886,7 @@ final class WorkspaceTabController {
                         document: pageDocumentFactory()
                     )
                     pageTab.savedFile = file
+                    pageTab.movedFrom = movedFrom[index]
                     let descriptor = pageTab.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: pageTab.id, descriptor: descriptor, payload: .page(pageTab)))
                 }

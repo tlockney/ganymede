@@ -63,17 +63,19 @@ links, the command line tool and the background server.
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
   > the latest release. There, tabs come back after Quit only when "Close
   > windows when quitting an application" is off in System Settings.
-  - This happens whatever the System Settings choice. To turn it off, clear
-    Settings > General > "Reopen notebooks when Ganymede starts".
-  - A notebook you moved or renamed on the same volume opens from its new
-    place. One in the Trash, or deleted, keeps its tab, which says it
-    couldn't be opened.
-  - A notebook or folder tab on a machine that doesn't answer yet says so, keeps trying, and
-    opens its notebook once the machine answers.
-  - A tab of a machine you removed from Settings isn't reopened.
-  - A tab on this Mac uses the background server when it is on and verified,
-    else the app's own server. A folder or text editor tab that was on the
-    background server isn't reopened while that server is off.
+  - Ganymede does this whatever the System Settings choice. To turn it off,
+    clear Settings > General > "Reopen notebooks when Ganymede starts".
+  - If you moved or renamed a notebook on the same volume, its tab opens it
+    from the new place. The notebook keeps what the app remembers about it.
+  - If you deleted a notebook or moved it to the Trash, its tab stays and
+    says the notebook couldn't be opened.
+  - A machine might not answer yet. Its notebook or folder tab says so and
+    keeps trying. It opens once the machine answers.
+  - Ganymede doesn't reopen the tabs of a machine you removed from Settings.
+  - A notebook on this Mac opens on the background server when that server is
+    on and verified. Otherwise it opens on the app's own server.
+  - A folder tab or text editor tab on the background server isn't reopened
+    while that server is turned off.
 
 - File > New Notebook (⌘N) makes a notebook in the window's folder — reusing
   an empty start-screen tab or opening a new tab when the current tab already

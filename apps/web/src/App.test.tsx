@@ -26,7 +26,7 @@ import {
   savePosition,
 } from './lib/journal';
 import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
-import { loadRecents, recentsKey } from './lib/recents';
+import { addRecent, loadRecents, recentsKey } from './lib/recents';
 import { resetWindowActiveForTests, windowActive } from './lib/window-activity';
 import {
   notifyFinishedEnabled,
@@ -47,7 +47,11 @@ import { resetUpdateNoticeForTests, UPDATE_NOTICE_KEY } from './lib/update-notic
 import { saveAgentSettings, DEFAULT_SETTINGS } from '@ganymede-ui/agent/settings';
 import type { AgentSnapshot, EditDecision, PendingEdit } from '@ganymede-ui/agent/types';
 import type { AgentSessionHandle } from './lib/agent-runtime';
-import { resetAgentStorageKeysForTests, resolveAgentStorageKey } from './lib/agent-workspace';
+import {
+  rememberAgentStorageKey,
+  resetAgentStorageKeysForTests,
+  resolveAgentStorageKey,
+} from './lib/agent-workspace';
 
 // The shell's wiring: which backend it connects to, the sheet, and new
 // notebooks. The backends and the notebook pane are tested on their own.
@@ -60,6 +64,8 @@ const mocks = vi.hoisted(() => ({
   controller: undefined as
     undefined | ({ dirty: boolean; save: () => Promise<boolean> } & Record<string, unknown>),
   loadHostGrants: vi.fn(),
+  /** Called on each pane render, when a test sets it (#1224). */
+  onPaneRender: undefined as undefined | (() => void),
   /** The path of every pane render since a test last emptied it. */
   panePaths: [] as string[],
   /** The last pane's `onRenamed`. */
@@ -248,6 +254,7 @@ vi.mock('./components/NotebookPane', async () => {
           });
         }
       }, [path, onController]);
+      mocks.onPaneRender?.();
       return <div data-testid="pane">{path}</div>;
     },
   };
@@ -264,6 +271,7 @@ beforeEach(() => {
   mocks.createAgentSession.mockReset();
   mocks.onLoadError = undefined;
   mocks.loadError = false;
+  mocks.onPaneRender = undefined;
   mocks.findQuery = undefined;
   mocks.copyExamples = undefined;
   mocks.addExamples = undefined;
@@ -8300,6 +8308,45 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
     view.unmount();
     await wait(60_000);
     expect(mocks.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves what is kept for a moved notebook before it opens', async () => {
+    const config: BackendConfig = { kind: 'ganymede', url: '', token: 't' };
+    const key = recentsKey(config);
+    addRecent(key, 'work/Old.ipynb');
+    rememberAgentStorageKey(key, 'work/Old.ipynb', 'kept-conversation');
+    let atOpen: string[] | undefined;
+    answers();
+    mocks.onPaneRender = () => (atOpen ??= loadRecents(key));
+    const search = '/?token=t&open=work%2FIo.ipynb&moved_from=%2Fwork%2FOld.ipynb';
+    const view = await open(search);
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+    expect(atOpen).toEqual(['work/Io.ipynb']);
+    expect(resolveAgentStorageKey(key, 'work/Io.ipynb')).toBe('kept-conversation');
+    expect(window.location.search).not.toContain('moved_from');
+
+    // A reload has nothing to apply: what was kept for the old path since stays.
+    view.unmount();
+    rememberAgentStorageKey(key, 'work/Old.ipynb', 'made-since');
+    answers();
+    await open(window.location.pathname + window.location.search);
+    expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+    expect(resolveAgentStorageKey(key, 'work/Old.ipynb')).toBe('made-since');
+  });
+
+  it('keeps the move through the wait for a machine', async () => {
+    const key = recentsKey({ kind: 'ganymede', url: '', token: '', machine: 'mini-1' });
+    addRecent(key, 'work/Old.ipynb');
+    rememberAgentStorageKey(key, 'work/Old.ipynb', 'kept-conversation');
+    answers(502);
+    await open(`${url}&moved_from=%2Fwork%2FOld.ipynb`);
+    expect(loadRecents(key)).toEqual(['work/Old.ipynb']);
+    // Still in the URL, for a reload during the wait.
+    expect(window.location.search).toContain('moved_from');
+    await wait(1_000);
+    expect(loadRecents(key)).toEqual(['work/Io.ipynb']);
+    expect(resolveAgentStorageKey(key, 'work/Io.ipynb')).toBe('kept-conversation');
+    expect(window.location.search).not.toContain('moved_from');
   });
 
   it('leaves a server that isn’t a machine as before', async () => {

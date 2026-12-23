@@ -15,6 +15,16 @@ describe('readLaunch', () => {
     expect(readLaunch('?open=Orbits.ipynb')).toEqual({ open: 'Orbits.ipynb', dir: '' });
   });
 
+  it('reads where a moved notebook was, only beside open (#1224)', () => {
+    expect(readLaunch('?open=b/a.ipynb&moved_from=%2Fold%2Fa.ipynb')).toEqual({
+      open: 'b/a.ipynb',
+      dir: 'b',
+      movedFrom: 'old/a.ipynb',
+    });
+    expect(readLaunch('?moved_from=%2Fold%2Fa.ipynb')).toEqual({ dir: '' });
+    expect(readLaunch('?open=a.ipynb&moved_from=a.ipynb')).toEqual({ open: 'a.ipynb', dir: '' });
+  });
+
   it('reads a console tab’s session, in lower case, only beside console=duckdb (#735)', () => {
     const id = '0F8FAD5B-D9CB-469F-A165-70867728950E';
     expect(readLaunch(`?dir=a&console=duckdb&session=${id}`)).toEqual({

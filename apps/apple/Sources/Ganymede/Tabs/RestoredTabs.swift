@@ -9,7 +9,8 @@ enum RestoredTabs {
         var fileExists: (String) -> Bool
         var resolveBookmark: (Data) -> URL?
         /// Whether a machine is in Settings. For the background server's
-        /// mount, whether that server is on and verified.
+        /// mount, whether that server is turned on
+        /// (`BackgroundServerRouting.keepsBackgroundTabs`).
         var isKnownMachine: (String) -> Bool
         /// `AppModel.routeLocalTarget`.
         var routeLocal: (WindowTarget) -> WindowTarget
@@ -20,10 +21,17 @@ enum RestoredTabs {
         var tabSet: RestorableTabSet?
         /// What the left-out page tabs showed.
         var droppedTargets: [WindowTarget]
+        /// For a page tab whose notebook moved, by its index in `tabSet`:
+        /// the old path on the server the tab now opens on, `/`-led, so the
+        /// page moves what it keeps by path.
+        var movedFrom: [Int: String] = [:]
     }
 
+    /// A tab as it restores, with its notebook's old path when it moved.
+    private typealias Outcome = (tab: RestorableTabSet.SavedTab, movedFrom: String?)
+
     static func restore(_ set: RestorableTabSet, in env: Environment) -> Restored {
-        var kept: [(offset: Int, tab: RestorableTabSet.SavedTab)] = []
+        var kept: [(offset: Int, outcome: Outcome)] = []
         var dropped: [WindowTarget] = []
         for (offset, tab) in set.tabs.enumerated() {
             if let restored = restore(tab, in: env) {
@@ -40,9 +48,14 @@ enum RestoredTabs {
             let da = abs(kept[a].offset - wanted), db = abs(kept[b].offset - wanted)
             return da != db ? da < db : kept[a].offset > kept[b].offset
         } ?? 0
+        var movedFrom: [Int: String] = [:]
+        for (position, entry) in kept.enumerated() {
+            movedFrom[position] = entry.outcome.movedFrom
+        }
         return Restored(
-            tabSet: RestorableTabSet(tabs: kept.map(\.tab), selectedIndex: index),
-            droppedTargets: dropped
+            tabSet: RestorableTabSet(tabs: kept.map { $0.outcome.tab }, selectedIndex: index),
+            droppedTargets: dropped,
+            movedFrom: movedFrom
         )
     }
 
@@ -58,21 +71,24 @@ enum RestoredTabs {
         )
     }
 
+    /// A tab whose notebook the page knows by the same path as before.
+    private static func same(_ tab: RestorableTabSet.SavedTab) -> Outcome { (tab, nil) }
+
     /// Nil leaves the tab out.
     private static func restore(
         _ tab: RestorableTabSet.SavedTab, in env: Environment
-    ) -> RestorableTabSet.SavedTab? {
+    ) -> Outcome? {
         switch tab {
         case .page(let target, let sidebarRoot, let file):
             return page(target, sidebarRoot: sidebarRoot, file: file, in: env)
         case .editor(let request, _):
             if let machine = request.machine, !env.isKnownMachine(machine) { return nil }
-            return tab
+            return same(tab)
         case .terminal(let target, _):
             if case .server(let id, _) = target, !env.isKnownMachine(id.uuidString) { return nil }
-            return tab
+            return same(tab)
         case .reference:
-            return tab
+            return same(tab)
         }
     }
 
@@ -81,16 +97,16 @@ enum RestoredTabs {
         sidebarRoot: String,
         file: RestorableTabSet.SavedFile?,
         in env: Environment
-    ) -> RestorableTabSet.SavedTab? {
+    ) -> Outcome? {
         switch target {
         case .console:
-            return .page(target: target, sidebarRoot: sidebarRoot, file: file)
+            return same(.page(target: target, sidebarRoot: sidebarRoot, file: file))
         case .folder:
-            return .page(target: env.routeLocal(target), sidebarRoot: sidebarRoot)
+            return same(.page(target: env.routeLocal(target), sidebarRoot: sidebarRoot))
         case .file(let url):
             let path = url.standardizedFileURL.path
             guard let file, let moved = movedPath(of: file, in: env) else {
-                return .page(target: env.routeLocal(target), sidebarRoot: sidebarRoot, file: file)
+                return same(.page(target: env.routeLocal(target), sidebarRoot: sidebarRoot, file: file))
             }
             return local(
                 movedTo: moved, from: path, oldTarget: target, sidebarRoot: sidebarRoot,
@@ -99,10 +115,10 @@ enum RestoredTabs {
             if id == ThisMacServer.backgroundMountID {
                 // The background server's paths are under its root, which
                 // only the saved file records: without one, the tab is
-                // kept while that server is here, else left out.
+                // kept while that server is turned on, else left out.
                 guard let file else {
                     return env.isKnownMachine(id)
-                        ? .page(target: target, sidebarRoot: sidebarRoot) : nil
+                        ? same(.page(target: target, sidebarRoot: sidebarRoot)) : nil
                 }
                 if let moved = movedPath(of: file, in: env) {
                     return local(
@@ -110,7 +126,7 @@ enum RestoredTabs {
                         sidebarRoot: sidebarRoot, file: file, in: env)
                 }
                 let url = URL(fileURLWithPath: file.path, isDirectory: false).standardizedFileURL
-                return .page(target: env.routeLocal(.file(url)), sidebarRoot: sidebarRoot, file: file)
+                return same(.page(target: env.routeLocal(.file(url)), sidebarRoot: sidebarRoot, file: file))
             }
             guard env.isKnownMachine(id) else { return nil }
             // A machine in Settings that is this Mac's own server: a file
@@ -119,15 +135,17 @@ enum RestoredTabs {
                 let root = String(file.path.dropLast(machinePath.count))
                 if moved.hasPrefix(root + "/"),
                    let next = WindowTarget.machine(id, path: String(moved.dropFirst(root.count)), isFolder: false) {
-                    return .page(
+                    let tab = RestorableTabSet.SavedTab.page(
                         target: next,
                         sidebarRoot: sidebar(sidebarRoot, old: target, new: next, oldPath: machinePath),
                         file: .init(path: moved, bookmark: file.bookmark))
+                    return (tab, machinePath)
                 }
             }
-            return .page(target: target, sidebarRoot: sidebarRoot, file: file)
+            return same(.page(target: target, sidebarRoot: sidebarRoot, file: file))
         case .machineFolder(let id, _):
-            return env.isKnownMachine(id) ? .page(target: target, sidebarRoot: sidebarRoot) : nil
+            return env.isKnownMachine(id)
+                ? same(.page(target: target, sidebarRoot: sidebarRoot)) : nil
         }
     }
 
@@ -153,12 +171,21 @@ enum RestoredTabs {
         sidebarRoot: String,
         file: RestorableTabSet.SavedFile,
         in env: Environment
-    ) -> RestorableTabSet.SavedTab {
+    ) -> Outcome {
         let next = env.routeLocal(.file(URL(fileURLWithPath: moved, isDirectory: false)))
-        return .page(
+        let tab = RestorableTabSet.SavedTab.page(
             target: next,
             sidebarRoot: sidebar(sidebarRoot, old: oldTarget, new: next, oldPath: oldPath),
             file: .init(path: moved, bookmark: file.bookmark))
+        // The old path as the server the tab now opens on had it: the
+        // app's own serves absolute paths; the background server's are
+        // under its root, known only from a tab that was on it.
+        let movedFrom: String? = switch (oldTarget, next) {
+        case (_, .file): oldPath
+        case (.machineFile(let was, let path), .machineFile(let now, _)) where was == now: path
+        default: nil
+        }
+        return (tab, movedFrom)
     }
 
     /// The new parent folder when the saved sidebar root was the old one,

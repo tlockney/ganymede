@@ -9,7 +9,13 @@
  * in the recent consoles (#735): the tab's own id, so a restored tab comes
  * back as the same console.
  */
-export type Launch = { open?: string; dir: string; console?: 'duckdb'; session?: string };
+export type Launch = {
+  open?: string;
+  dir: string;
+  console?: 'duckdb';
+  session?: string;
+  movedFrom?: string;
+};
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -28,7 +34,11 @@ export const clean = (path: string) =>
 /** The folder a server path is in; '' for the root. */
 export const parentOf = (path: string) => path.split('/').slice(0, -1).join('/');
 
-/** Reads `open`, `dir`, `console` and `session` from a query string. Pure. */
+/**
+ * Reads `open`, `dir`, `console`, `session` and `moved_from` from a query
+ * string. Pure. `moved_from` is the path `open` had before it moved while
+ * the Mac app was closed (#1224); ignored without `open`.
+ */
 export function readLaunch(search: string): Launch {
   const params = new URLSearchParams(search);
   const open = params.get('open');
@@ -36,8 +46,10 @@ export function readLaunch(search: string): Launch {
   const file = open ? clean(open) : '';
   const session = params.get('session');
   const duck = params.get('console') === 'duckdb' && !file;
+  const movedFrom = file ? clean(params.get('moved_from') ?? '') : '';
   return {
     ...(file ? { open: file } : {}),
+    ...(movedFrom && movedFrom !== file ? { movedFrom } : {}),
     // A console has no notebook, so `open` doesn't mix with it.
     ...(duck ? { console: 'duckdb' as const } : {}),
     // Lower case, as the page writes ids; the Mac app's UUIDs are upper case.

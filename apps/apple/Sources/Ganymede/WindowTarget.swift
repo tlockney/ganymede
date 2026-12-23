@@ -328,9 +328,12 @@ enum WindowTarget: Codable, Hashable {
     /// reads it (#129): `open=` a notebook's path, or `dir=` a folder's.
     /// `server` is the URL the server printed (with its token); `kernels`
     /// says where kernels run. With `nativeChrome` the page leaves the
-    /// sidebar and toolbar to the app (`chrome=native`, #205).
+    /// sidebar and toolbar to the app (`chrome=native`, #205). `movedFrom`,
+    /// for a notebook, is the path it had before it moved (`moved_from=`,
+    /// #1224).
     func pageURL(
-        server: URL, kernels: String, nativeChrome: Bool = false, machineName: String? = nil
+        server: URL, kernels: String, nativeChrome: Bool = false, machineName: String? = nil,
+        movedFrom: String? = nil
     ) -> URL {
         guard var parts = URLComponents(url: server, resolvingAgainstBaseURL: false) else {
             return server
@@ -347,6 +350,9 @@ enum WindowTarget: Codable, Hashable {
             case .machineFolder(_, let path): [("kernels", kernels), ("dir", path)]
             }
         }()
+        if let movedFrom, added.contains(where: { $0.0 == "open" }) {
+            added.append(("moved_from", movedFrom))
+        }
         added += place.pageQuery(name: machineName)
         // The window draws the sidebar and toolbar, a machine's too (#740).
         if nativeChrome { added.append(("chrome", "native")) }

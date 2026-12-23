@@ -670,7 +670,8 @@ final class AppModel {
     /// The page a window loads for `target`; nil until the server listens.
     /// A machine's page is the app's own page with `machine=` (#701): the
     /// page reaches the machine through the mount.
-    func page(for target: WindowTarget) -> URL? {
+    /// `movedFrom` is a restored notebook's old path (#1224).
+    func page(for target: WindowTarget, movedFrom: String? = nil) -> URL? {
         guard let serverURL else { return nil }
         // The app draws the sidebar, toolbar and menus (#206, #207) of every
         // window, a machine's too (#740, #758): the Mac's, and the iPad's
@@ -682,7 +683,7 @@ final class AppModel {
         #endif
         return target.pageURL(
             server: serverURL, kernels: kernels, nativeChrome: native,
-            machineName: target.place.machineID.flatMap(machineName(_:)))
+            machineName: target.place.machineID.flatMap(machineName(_:)), movedFrom: movedFrom)
     }
 
     // MARK: Connected machines (#701)

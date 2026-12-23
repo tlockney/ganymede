@@ -217,11 +217,14 @@ function emptyAgentSnapshot(settings: AgentSettings): AgentSnapshot {
   };
 }
 
-/** Keeps the token out of history and the referrer. `open` is kept in step instead. */
-function stripLaunchParams(): void {
+/**
+ * Takes parameters read once out of the URL; by default those that keep the
+ * token out of history and the referrer. `open` is kept in step instead.
+ */
+function stripLaunchParams(names: readonly string[] = LAUNCH_PARAMS): void {
   const params = new URLSearchParams(window.location.search);
-  if (!LAUNCH_PARAMS.some(p => params.has(p))) return;
-  LAUNCH_PARAMS.forEach(p => params.delete(p));
+  if (!names.some(p => params.has(p))) return;
+  names.forEach(p => params.delete(p));
   const rest = params.toString();
   history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : ''));
 }
@@ -304,6 +307,12 @@ export function App() {
    */
   const pendingOpen = useRef(launch.open);
   /**
+   * Where that notebook was before it moved while the app was closed
+   * (#1224), until the first connection moves what is kept by its path. It
+   * stays in the URL until then, so a reload while waiting keeps it.
+   */
+  const pendingMove = useRef(launch.movedFrom);
+  /**
    * The Mac app opens a DuckDB console in a tab of its own (#729): its page
    * is loaded with `console=duckdb`, shows the console for `dir` once
    * connected, and asks the app for a tab to open a notebook or a new
@@ -365,9 +374,8 @@ export function App() {
    * A move of the console's folder, or one it is in, keeps the console and
    * moves it along; a delete closes it, as it closes an open data file.
    */
-  const followFolder = useCallback((from: string, to: string | null) => {
+  const followFolder = useCallback((from: string, to: string | null, b = backendRef.current) => {
     // The view chosen for a notebook goes with it.
-    const b = backendRef.current;
     if (b) {
       const scope = recentsKey(b.config);
       moveChosenViews(scope, from, to);
@@ -514,6 +522,32 @@ export function App() {
       followRun(from, to);
     },
     [followRun, setOpenPath],
+  );
+  /**
+   * Moves what is kept by a file's or folder's path along with a move or
+   * delete (`to` null) the app made on `on`'s server: from its sidebar
+   * (`file-moved`), or while it was closed (`moved_from=`, #1224).
+   */
+  const followMove = useCallback(
+    (on: Backend, move: { from: string; to: string | null }) => {
+      const key = recentsKey(on.config);
+      followFolder(move.from, move.to, on);
+      if (move.to === null) {
+        forgetRecent(key, move.from);
+        reportDeleted(move.from);
+      } else {
+        moveRecent(key, move.from, move.to);
+        // Kept device permissions follow too (#383).
+        reportMoved(move.from, move.to);
+        // The app opens the moved notebook next, in a later task: move
+        // the open path now, so no render between the two sees the
+        // run's sheet on another path and closes it. A run keeps going.
+        const { from, to } = move;
+        setOpenPath(p => (p && within(p, from) ? to + p.slice(from.length) : p));
+        followRun(from, to);
+      }
+    },
+    [followFolder, followRun, setOpenPath],
   );
   const [controller, setController] = useState<NotebookController>();
   const controllerRef = useRef(controller);
@@ -776,7 +810,14 @@ export function App() {
           setBackend(b);
           setSheetOpen(false);
           setWaiting(false);
+          const movedFrom = pendingMove.current;
+          pendingMove.current = undefined;
+          stripLaunchParams(['moved_from']);
           if (pendingOpen.current) {
+            // Before the notebook opens, so it finds what was kept for it.
+            if (movedFrom && isAppOrMountedServer(b.config)) {
+              followMove(b, { from: movedFrom, to: pendingOpen.current });
+            }
             setOpenPath(pendingOpen.current);
             pendingOpen.current = undefined;
           } else {
@@ -834,7 +875,7 @@ export function App() {
       clearTimeout(timer);
       timer = undefined;
     };
-  }, [config, setOpenPath]);
+  }, [config, setOpenPath, followMove]);
 
   // The start screen's pick, once its browser backend is up (#815). An
   // effect on the backend rather than a step of the connection's success
@@ -1309,22 +1350,7 @@ export function App() {
         // Recents follow: a remote one may hold the same path.
         const move = fileMove(arg);
         if (!backend || !move || !isAppServer(backend.config)) return false;
-        const key = recentsKey(backend.config);
-        followFolder(move.from, move.to);
-        if (move.to === null) {
-          forgetRecent(key, move.from);
-          reportDeleted(move.from);
-        } else {
-          moveRecent(key, move.from, move.to);
-          // Kept device permissions follow too (#383).
-          reportMoved(move.from, move.to);
-          // The app opens the moved notebook next, in a later task: move
-          // the open path now, so no render between the two sees the
-          // run's sheet on another path and closes it. A run keeps going.
-          const { from, to } = move;
-          setOpenPath(p => (p && within(p, from) ? to + p.slice(from.length) : p));
-          followRun(from, to);
-        }
+        followMove(backend, move);
         return true;
       }
       case 'show-shortcuts':
