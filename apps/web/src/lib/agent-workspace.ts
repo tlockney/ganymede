@@ -11,8 +11,11 @@ import { within } from './file-actions';
 import { recentsKey } from './recents';
 import { newRunId } from './run';
 
-/** One item per notebook, so no page rewrites another's entries (#1226). */
-const ITEM_PREFIX = 'ganymede-ui:agent-key:';
+/**
+ * One item per notebook, so no page rewrites another's entries (#1226). Not
+ * `ganymede-ui:agent-key:`, whose items Settings takes for saved API keys.
+ */
+const ITEM_PREFIX = 'ganymede-ui:agent-session:';
 /** The one map of the latest release, converted to items on first use. */
 const OLD_MAP_KEY = 'ganymede-ui:agent-keys';
 // A dropped entry loses its conversation for good: keys are minted, so

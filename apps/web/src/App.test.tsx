@@ -6275,9 +6275,9 @@ describe('multi-root mounts (#465)', () => {
     const stored = () =>
       Object.fromEntries(
         Object.keys(localStorage)
-          .filter(name => name.startsWith('ganymede-ui:agent-key:'))
+          .filter(name => name.startsWith('ganymede-ui:agent-session:'))
           .map(name => [
-            name.slice('ganymede-ui:agent-key:'.length),
+            name.slice('ganymede-ui:agent-session:'.length),
             (JSON.parse(localStorage.getItem(name)!) as { key: string }).key,
           ]),
       );

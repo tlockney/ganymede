@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BrowserCredentialStore } from '@ganymede-ui/agent/settings';
 import {
   agentLocalRoot,
   agentNotebookId,
@@ -88,7 +89,7 @@ describe('resolveAgentWorkspaceRoot', () => {
 });
 
 const OLD_MAP = 'ganymede-ui:agent-keys';
-const ITEM = 'ganymede-ui:agent-key:';
+const ITEM = 'ganymede-ui:agent-session:';
 const app: BackendConfig = { kind: 'ganymede', url: '', token: '' };
 const thisMac: BackendConfig = { ...app, machine: 'this-mac' };
 const remote: BackendConfig = { kind: 'ganymede', url: 'http://io:8888', token: '' };
@@ -412,5 +413,16 @@ describe('agent storage keys (#1226)', () => {
     expect(item('ganymede::new.ipynb')).not.toBeNull();
     expect(item('ganymede::0.ipynb')!.key).toBe('k0');
     expect(item('ganymede::1.ipynb')).toBeNull();
+  });
+});
+
+describe('stored items', () => {
+  it('are not taken for saved API keys, which Settings lists and deletes', async () => {
+    const config: BackendConfig = { kind: 'ganymede', url: '', token: '' };
+    const key = openAgentStorageKey(config, 'a.ipynb', undefined);
+    const store = new BrowserCredentialStore();
+    expect(await store.list()).toEqual([]);
+    for (const { providerId } of await store.list()) await store.delete(providerId);
+    expect(mappedAgentStorageKey(config, 'a.ipynb', undefined)).toBe(key);
   });
 });

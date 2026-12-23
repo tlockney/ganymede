@@ -527,7 +527,7 @@ settings button, or a `ganymede:show-settings` window event).
   everyone.
 
 - Each notebook's conversation is its own IndexedDB database. An item in
-  local storage per notebook (`ganymede-ui:agent-key:<id>`,
+  local storage per notebook (`ganymede-ui:agent-session:<id>`,
   `src/lib/agent-workspace.ts`) names it: a key is minted when the
   notebook's agent first opens, and the item moves with a rename, so a new
   file at the old path gets another (ganymede#1226). A notebook's id is its

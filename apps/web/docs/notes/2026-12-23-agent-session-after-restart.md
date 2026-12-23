@@ -26,7 +26,7 @@ this Mac that isn't on that server, and tells every page of a place of the
 renames made in its sidebar. Keys are minted when the agent first opens, and
 renames move the entry.
 
-**Storage.** One local storage item per notebook (`ganymede-ui:agent-key:<id>`,
+**Storage.** One local storage item per notebook (`ganymede-ui:agent-session:<id>`,
 with the key and when its agent was last opened), so two web processes can't
 drop each other's new entries, which a whole map rewritten would. The latest
 release's map is converted on first use and removed once every entry is
