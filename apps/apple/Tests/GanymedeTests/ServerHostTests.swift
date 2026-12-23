@@ -59,6 +59,18 @@ final class ServerHostTests: XCTestCase {
         XCTAssertFalse(accepts(port), "still listening on \(port) after stop()")
     }
 
+    /// A real server refuses a port in use, so the next one is tried (#1226).
+    func testAnOccupiedPortFallsBackToAnother() throws {
+        let first = try ServerHost(config: config())
+        defer { first.stop() }
+        let taken = try XCTUnwrap(first.url.port)
+        let second = try ServerPorts.open(onFirstOf: [taken, 0]) { port in
+            try ServerHost(config: config(["port": port]))
+        }
+        defer { second.stop() }
+        XCTAssertNotEqual(try XCTUnwrap(second.url.port), taken)
+    }
+
     /// Whether 127.0.0.1 accepts a TCP connection on `port`. With nothing
     /// listening, connect fails at once with ECONNREFUSED.
     private func accepts(_ port: Int) -> Bool {

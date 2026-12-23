@@ -246,17 +246,20 @@ export function searchRequest(arg: string | undefined): SearchRequest | null {
 /**
  * The `file-moved` command's argument: a file or folder the app renamed
  * (`to`) or deleted (`to: null`) itself, not through the contents API, so
- * the page's Recents follow it (#240). Null when it isn't one.
+ * the page's Recents follow it (#240). `at` is when, in ms: a page still
+ * loading hears of it late (#1226). Null when it isn't one.
  */
-export function fileMove(arg: string | undefined): { from: string; to: string | null } | null {
+export function fileMove(
+  arg: string | undefined,
+): { from: string; to: string | null; at?: number } | null {
   if (!arg) return null;
   try {
     const value: unknown = JSON.parse(arg);
     if (!value || typeof value !== 'object') return null;
-    const { from, to } = value as Record<string, unknown>;
+    const { from, to, at } = value as Record<string, unknown>;
     if (typeof from !== 'string' || !from) return null;
     if (to !== null && (typeof to !== 'string' || !to)) return null;
-    return { from, to };
+    return typeof at === 'number' ? { from, to, at } : { from, to };
   } catch {
     return null;
   }

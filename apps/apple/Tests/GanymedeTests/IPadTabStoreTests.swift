@@ -400,11 +400,13 @@ final class IPadTabStoreTests: XCTestCase {
 
         // Hydrated rename sends both `file-moved` and `open` and updates `target`.
         let liveTab = store.session(id: first)!.pageTab!
-        store.handleFileMoved(from: "Ganymede/renamed.ipynb", to: "Ganymede/final.ipynb", in: .thisDevice)
+        let at = Date(timeIntervalSince1970: 5)
+        store.handleFileMoved(
+            from: "Ganymede/renamed.ipynb", to: "Ganymede/final.ipynb", in: .thisDevice, at: at)
         XCTAssertEqual(liveTab.target, .notebook(path: "Ganymede/final.ipynb", place: .thisDevice))
         XCTAssertTrue(liveTab.page.pendingCommands.contains(PageCommand.script(
             "file-moved",
-            arg: PageState.fileMoved(from: "Ganymede/renamed.ipynb", to: "Ganymede/final.ipynb")
+            arg: PageState.fileMoved(from: "Ganymede/renamed.ipynb", to: "Ganymede/final.ipynb", at: at)
         )))
         XCTAssertTrue(liveTab.page.pendingCommands.contains(PageCommand.script("open", arg: "Ganymede/final.ipynb")))
 

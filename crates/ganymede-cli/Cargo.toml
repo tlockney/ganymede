@@ -11,12 +11,12 @@ publish.workspace = true
 name = "ganymede"
 path = "src/main.rs"
 
-# Regenerates CHANGELOG.md during `cargo release` (scripts/release.sh), and
-# moves apps/web's version and release notes with it (scripts/release-apps.sh,
-# #1191). The hook lives on one crate so it runs once per release, not once
-# per crate.
+# Adds the release's section to CHANGELOG.md during `cargo release`
+# (scripts/release.sh, scripts/prepend-changelog.sh), and moves apps/web's
+# version and release notes with it (scripts/release-apps.sh, #1191). The
+# hook lives on one crate so it runs once per release, not once per crate.
 [package.metadata.release]
-pre-release-hook = ["sh", "-c", "cd \"$WORKSPACE_ROOT\" && if [ \"$DRY_RUN\" = true ]; then git cliff --tag \"v$NEW_VERSION\" --unreleased; else git cliff --tag \"v$NEW_VERSION\" -o CHANGELOG.md; fi && scripts/release-apps.sh"]
+pre-release-hook = ["sh", "-c", "cd \"$WORKSPACE_ROOT\" && scripts/prepend-changelog.sh CHANGELOG.md \"$NEW_VERSION\" && scripts/release-apps.sh"]
 # Docs that name the current release.
 pre-release-replacements = [
   { file = "../../docs/embedding.md", search = 'tag = "v[0-9][^"]*" \}', replace = 'tag = "v{{version}}" }', exactly = 1 },

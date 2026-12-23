@@ -431,3 +431,45 @@ test('resumes the conversation after a reload, clears it on New, and keeps it th
     await removeFromServer(RENAMED);
   }
 });
+
+test('starts a new notebook at a renamed one’s old name with an empty conversation (#1226)', async ({
+  page,
+}) => {
+  const model = await useMockModel(page, () => ({ text: 'Noted.' }));
+  const RENAMED = 'Agent panel moved.ipynb';
+  try {
+    await openAgent(page);
+    await ask(page, 'the first question');
+    await expect(transcript(page)).toContainText('Noted.', { timeout: 60_000 });
+    const title = page
+      .locator('.toolbar')
+      .getByRole('button', { name: 'Agent panel e2e', exact: true });
+    await title.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('Agent panel moved');
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/Agent(\+|%20)panel(\+|%20)moved\.ipynb/);
+    await expect(transcript(page)).toContainText('the first question');
+
+    writeFileSync(join(ROOT_DIR, FILE), JSON.stringify(notebook()));
+    // A fresh load lists the new file at once.
+    await openAgent(page);
+    await expect(transcript(page)).toContainText('Ask the agent to read, edit, or run cells');
+    // What reaches the model shows the history loaded, which the empty panel may not yet.
+    await ask(page, 'the second question');
+    await expect.poll(() => model.requests.length, { timeout: 60_000 }).toBe(2);
+    const sent = model.requests.at(-1)!.messages.map(contentText).join('\n');
+    expect(sent).toContain('the second question');
+    expect(sent).not.toContain('the first question');
+    await panel(page).getByRole('button', { name: 'New', exact: true }).click();
+    await expect(transcript(page)).not.toContainText('the second question');
+
+    await sidebarItem(page, 'Agent panel moved').click();
+    await expect(page).toHaveURL(/Agent(\+|%20)panel(\+|%20)moved\.ipynb/);
+    await page.reload();
+    await showAgent(page);
+    await expect(transcript(page)).toContainText('the first question', { timeout: 60_000 });
+  } finally {
+    await removeFromServer(RENAMED);
+  }
+});

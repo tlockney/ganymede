@@ -404,8 +404,12 @@ struct PageState: Decodable, Equatable {
 
     /// The `file-moved` command's argument: a file or folder the app
     /// renamed (`to`) or deleted (`to` nil) itself, for the page's Recents.
-    static func fileMoved(from: String, to: String?) -> String {
-        let move: [String: Any] = ["from": from, "to": to ?? NSNull()]
+    /// `at` is when: a page still loading hears of it late, and must leave
+    /// alone what has come to `from` since (#1226).
+    static func fileMoved(from: String, to: String?, at: Date = Date()) -> String {
+        let move: [String: Any] = [
+            "from": from, "to": to ?? NSNull(), "at": Int64(at.timeIntervalSince1970 * 1000),
+        ]
         guard let data = try? JSONSerialization.data(withJSONObject: move, options: [.sortedKeys]) else {
             return "{}"
         }

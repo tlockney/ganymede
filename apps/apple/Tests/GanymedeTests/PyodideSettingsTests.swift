@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 import WebKit
 import XCTest
 
@@ -62,6 +63,7 @@ final class PyodideSettingsTests: XCTestCase {
             loaded: nil,
             place: .thisDevice,
             settings: settings,
+            localRoot: nil,
             pyodideDefaults: store
         )
 
@@ -87,6 +89,7 @@ final class PyodideSettingsTests: XCTestCase {
                 loaded: nil,
                 place: .thisDevice,
                 settings: settings,
+                localRoot: nil,
                 pyodideDefaults: store
             )
             #if os(macOS)
@@ -105,6 +108,36 @@ final class PyodideSettingsTests: XCTestCase {
         let updatedSources = view.configuration.userContentController.userScripts.map(\.source)
         XCTAssertTrue(updatedSources.contains("window.ganymedePyodideInstallPackages = true;"))
         XCTAssertFalse(updatedSources.contains("window.ganymedePyodideInstallPackages = false;"))
+    }
+
+    /// This Mac's own server's window gets its `root_dir`, and no other
+    /// place does, so a notebook's stored state has one key (#1226).
+    @MainActor
+    func testPageScriptsGivesTheLocalRootToThisMacsWindowAlone() throws {
+        let store = try XCTUnwrap(defaults)
+        let view = WKWebView()
+        let root = "/Users/zoë/Note \"books\"\\ </script> 🌘\u{2028}"
+        func rootScripts(_ place: Place, _ localRoot: String?) -> [WKUserScript] {
+            PageScripts.install(
+                on: view, loaded: nil, place: place, settings: PlaceSettings(),
+                localRoot: localRoot, pyodideDefaults: store)
+            return view.configuration.userContentController.userScripts
+                .filter { $0.source.contains("ganymedeLocalRoot") }
+        }
+
+        let script = try XCTUnwrap(rootScripts(.thisMac("this-mac"), root).first)
+        XCTAssertEqual(script.injectionTime, .atDocumentStart)
+        XCTAssertTrue(script.isForMainFrameOnly)
+        let page = try XCTUnwrap(JSContext())
+        page.evaluateScript("var window = {};")
+        page.evaluateScript(script.source)
+        XCTAssertNil(page.exception)
+        XCTAssertEqual(
+            page.objectForKeyedSubscript("window")?.objectForKeyedSubscript("ganymedeLocalRoot")?.toString(), root)
+
+        XCTAssertTrue(rootScripts(.thisMac("this-mac"), nil).isEmpty)
+        XCTAssertTrue(rootScripts(.thisDevice, root).isEmpty)
+        XCTAssertTrue(rootScripts(.machine("this-mac"), root).isEmpty)
     }
 
     #if os(macOS)

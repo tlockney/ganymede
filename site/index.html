@@ -314,29 +314,21 @@ docker run --rm -p 8888:8888 ghcr.io/tlockney/ganymede</code></pre>
     });
   }
   // The Mac app's zip is named after its version (Ganymede-macOS-X.Y.Z.zip),
-  // so the button asks GitHub for this repository's latest release's (the
-  // apps release with Ganymede since 0.24). The site deploys before the
-  // release finishes publishing, so ganymede-ui's latest one stays the
-  // fallback for now (#1197 drops it). Without an answer the button stays a
-  // link to the release page.
+  // so the button asks GitHub for the one in this repository's latest
+  // release. Without an answer or a zip the button stays a link to the
+  // release page.
   const macZip = /^Ganymede-macOS-\d+\.\d+\.\d+\.zip$/;
-  const latestMac = (repo) =>
-    fetch(`https://api.github.com/repos/tlockney/${repo}/releases/latest`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((release) => {
-        const zip = release?.assets?.find((a) => macZip.test(a.name));
-        return zip ? { url: zip.browser_download_url, tag: release.tag_name } : null;
-      })
-      .catch(() => null);
-  latestMac("ganymede")
-    .then((found) => found ?? latestMac("ganymede-ui"))
-    .then((found) => {
-      if (!found) return;
+  fetch("https://api.github.com/repos/tlockney/ganymede/releases/latest")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((release) => {
+      const zip = release?.assets?.find((a) => macZip.test(a.name));
+      if (!zip) return;
       for (const btn of document.querySelectorAll(".mac-download")) {
-        btn.href = found.url;
-        btn.textContent = `Download for Mac (${found.tag})`;
+        btn.href = zip.browser_download_url;
+        btn.textContent = `Download for Mac (${release.tag_name})`;
       }
-    });
+    })
+    .catch(() => {});
 </script>
 </body>
 </html>
