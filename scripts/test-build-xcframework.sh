@@ -96,7 +96,7 @@ run_case "two, one repeated" "$sim $ios $sim" 0 "$cargo $ios $gateway
 $cargo $sim $gateway" "$ios_lib
 $sim_lib"
 run_case "unknown target" "$ios x86_64-apple-ios" 1 "" ""
-# Names the `*` itself: unquoted, it would name the tree's first file.
+# Names the `*` itself: without `set -f`, it would name the tree's first entry.
 run_case "glob is not a target" "*" 1 "" "" "unknown target '*'"
 run_case "whitespace only" "  " 1 "" ""
 
