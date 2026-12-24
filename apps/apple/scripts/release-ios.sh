@@ -2,8 +2,8 @@
 # Builds the iPad and iPhone app for TestFlight: a Release archive of the
 # Ganymede-iOS scheme, signed for App Store distribution, exported as an
 # .ipa and uploaded to App Store Connect for internal testing. Run after
-# bootstrap.sh. release.yml runs it; it also runs on a Mac with the same
-# variables set.
+# bootstrap.sh. release.yml and apple-testflight.yml run it; it also runs
+# on a Mac with the same variables set.
 #
 #   VERSION                     the app's version (CFBundleShortVersionString)
 #   BUILD_NUMBER                CFBundleVersion (default 1); App Store Connect

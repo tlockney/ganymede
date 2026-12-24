@@ -1,7 +1,7 @@
 // Sets the "What to Test" notes of the TestFlight build release-ios.sh
-// just uploaded (release.yml's `ios` job, #466): the changes since the
-// previous TestFlight build that ship in the iPad and iPhone app
-// (#513). Each build's notes end with the
+// just uploaded (release.yml's `ios` job, #466, and
+// apple-testflight.yml): the changes since the previous TestFlight build
+// that ship in the iPad and iPhone app (#513). Each build's notes end with the
 // commit it was built from ("Built from <sha>."), so the next run reads
 // the previous build's notes to know where to start; without one it
 // starts at the last `v*` tag. Nothing else keeps state.

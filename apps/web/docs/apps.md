@@ -18,7 +18,7 @@ user guide, which goes on in the pages listed below;
 - **iPad and iPhone** (iOS 26 or later): on TestFlight, for the team's
   internal testers only. Members of the internal testing group install it
   with the TestFlight app. A TestFlight build expires after 90 days; the
-  next upload replaces it.
+  next upload replaces it. A build can also go there between releases.
 
 On first launch the app asks once whether to send crash reports
 (see [Crash reports](#crash-reports)).

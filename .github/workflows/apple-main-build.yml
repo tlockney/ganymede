@@ -27,8 +27,8 @@ name: Apple main build
 # and doesn't move it.
 #
 # The build number is <base>.<run number>, where base is the latest
-# release's build number: above that release and below the next one (see
-# the version step).
+# release's build number: above that release and below the next one
+# (scripts/apple-build-number.sh).
 
 on:
   push:
@@ -104,27 +104,16 @@ jobs:
         with:
           sentry-sourcemaps: 'true'
           sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      # The base is the sparkle:version in the appcast.xml of this
-      # repository's latest release, a release.yml run number (501 for
-      # v0.24.0). Sparkle compares build numbers component by component, so
-      # base.N (N is this workflow's run number) is above that release,
-      # below the next one, and above base.M for M < N. It is also above
-      # every earlier main build (47.N, and ganymede-ui's 46.N).
+      # <latest release's build number>.<run number>: above that release and
+      # below the next one (scripts/apple-build-number.sh).
       - id: version
         name: Version and build number
         run: |
-          version=$(jq -r .version apps/web/package.json)
-          status=$(curl -sSL --retry 3 -w '%{http_code}' -o "$RUNNER_TEMP/appcast.xml" \
-            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml") || status=curl-failed
-          [[ "$status" == 200 ]] || { echo "::error::$GITHUB_REPOSITORY's latest appcast.xml: HTTP $status"; exit 1; }
-          base=$(sed -n 's:.*<sparkle\:version>\([0-9][0-9]*\)</sparkle\:version>.*:\1:p' "$RUNNER_TEMP/appcast.xml" | head -n 1)
-          [[ -n "$base" ]] || { echo "::error::no sparkle:version in $GITHUB_REPOSITORY's latest appcast.xml"; exit 1; }
-          echo "base build number $base from $GITHUB_REPOSITORY's latest release"
-          build_number="$base.$GITHUB_RUN_NUMBER"
-          {
-            echo "VERSION=$version"
-            echo "BUILD_NUMBER=$build_number"
-          } >> "$GITHUB_ENV"
+          # Assigned first: a failed script fails the step here.
+          numbers=$(scripts/apple-build-number.sh "$GITHUB_RUN_NUMBER")
+          echo "$numbers" >> "$GITHUB_ENV"
+          version=$(sed -n 's/^VERSION=//p' <<< "$numbers")
+          build_number=$(sed -n 's/^BUILD_NUMBER=//p' <<< "$numbers")
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
           echo "Ganymede $version ($build_number) from ${GITHUB_SHA::12}"
       - name: Sign, notarize, and staple
