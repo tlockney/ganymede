@@ -219,6 +219,18 @@ describe('changesSince', () => {
     });
   });
 
+  it('lists a commit with one parent as it is, though titled as a merge of main', () => {
+    repo(({ git, commit, subjects }) => {
+      git('checkout', '-q', '-b', 'x');
+      commit('branch one');
+      commit("Merge branch 'main' into x");
+      commit('branch two');
+      const listed = ['branch two', "Merge branch 'main' into x", 'branch one'];
+      expect(subjects('base')).toEqual(listed);
+      expect(subjects(null)).toEqual([...listed, 'root']);
+    });
+  });
+
   it('keeps a branch without merges as it is', () => {
     repo(({ git, commit, subjects }) => {
       git('checkout', '-q', '-b', 'x');

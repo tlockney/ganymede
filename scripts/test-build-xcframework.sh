@@ -47,12 +47,12 @@ cargo="cargo build --locked --release -p ganymede-ffi --target"
 gateway="--no-default-features --features gateway"
 
 fails=0
-# run_case NAME TARGETS EXPECTED_STATUS EXPECTED_BUILDS EXPECTED_LIBRARIES
+# run_case NAME TARGETS EXPECTED_STATUS EXPECTED_BUILDS EXPECTED_LIBRARIES [EXPECTED_TEXT]
 # TARGETS is GANYMEDE_FFI_TARGETS, or `unset`. EXPECTED_BUILDS is the cargo
 # calls, one per line; EXPECTED_LIBRARIES the -library paths, in order, each
-# of which must be followed by the headers.
+# of which must be followed by the headers; EXPECTED_TEXT is in the output.
 run_case() {
-  local name=$1 targets=$2 want=$3 builds=$4 libraries=$5
+  local name=$1 targets=$2 want=$3 builds=$4 libraries=$5 text=${6-}
   rm -rf "$work/tree/target"
   : > "$work/calls"
   local status=0 set=(GANYMEDE_FFI_TARGETS="$targets")
@@ -68,6 +68,7 @@ run_case() {
     grep -o -- '-library [^ ]* -headers target/xcframework/headers' |
     awk '{print $2}' || true)
   [[ "$got" == "$libraries" ]] || ok=false
+  grep -qF -- "$text" "$work/out" || [[ -z $text ]] || ok=false
   if $ok; then
     echo "ok   $name"
   else
@@ -95,7 +96,8 @@ run_case "two, one repeated" "$sim $ios $sim" 0 "$cargo $ios $gateway
 $cargo $sim $gateway" "$ios_lib
 $sim_lib"
 run_case "unknown target" "$ios x86_64-apple-ios" 1 "" ""
-run_case "glob is not a target" "*" 1 "" ""
+# Names the `*` itself: without `set -f`, it would name the tree's first entry.
+run_case "glob is not a target" "*" 1 "" "" "unknown target '*'"
 run_case "whitespace only" "  " 1 "" ""
 
 exit $((fails > 0))
