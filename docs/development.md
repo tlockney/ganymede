@@ -150,6 +150,12 @@ prompt on known diffs and scores what it catches (on each change to
   Dependabot (`.github/dependabot.yml`) opens weekly grouped bumps for
   Cargo, npm, and the actions; its pull requests are exempt from the
   linked-issue check.
+- **Docs dependency override.** `docs/package.json` overrides
+  VitePress's `vite` to `^6.4.6`. VitePress 1.6.4 asks for `^5.4.14`,
+  and no vite 5 release fixes GHSA-p4f5-76q4-ffq7 or the other dev
+  server advisories (#1284). Drop the override when moving to VitePress 2,
+  which needs a newer vite. After a change there, run `npm audit` in
+  `docs/` and build the site ([This site](#this-site)).
 - **Docs-only changes.** A pull request, or a push to `main`, that
   changes only `docs/`, `site/` (other than `site/install.sh`), or
   Markdown builds nothing: the `changes` job (`scripts/ci-changes.sh`)
