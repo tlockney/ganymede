@@ -1,7 +1,7 @@
 /**
  * Lightweight helpers for built-in agent workspace scoping and IndexedDB key
- * persistence across notebook/folder renames (#123, #249). A conversation's
- * database goes with the last entry naming its key (ganymede#1232).
+ * persistence across notebook/folder renames (#123, #249). A trash or an
+ * eviction deletes the conversation's database too (ganymede#1232).
  *
  * Pure TypeScript with zero Pi runtime imports so `App.tsx` can call these
  * eagerly without pulling any agent chunks into the main bundle.
@@ -45,11 +45,11 @@ interface Entry {
  * Changes that storage refused (full or blocked), an entry or a removal
  * (`null`), kept for the page's life and written when it takes them again.
  * Only these: an item that is simply missing was removed, maybe by another
- * page, and must stay so. `over` is the key the item had when first refused.
+ * page, and must stay so.
  */
-const pending = new Map<string, { entry: Entry | null; over: unknown }>();
+const pending = new Map<string, Entry | null>();
 
-/** Keys an entry has just lost. Their databases go if nothing else names them. */
+/** Keys whose entry was removed. Their databases go if nothing else names them. */
 const dropped = new Set<string>();
 
 declare global {
@@ -140,8 +140,7 @@ function parseJson(raw: string | null): Record<string, unknown> | undefined {
 }
 
 function readEntry(id: string): Entry | undefined {
-  const held = pending.get(id);
-  if (held) return held.entry ?? undefined;
+  if (pending.has(id)) return pending.get(id) ?? undefined;
   try {
     const item = parseJson(localStorage.getItem(ITEM_PREFIX + id));
     const key = item?.key;
@@ -163,21 +162,13 @@ function forgetInOldMap(id: string): void {
   localStorage.setItem(OLD_MAP_KEY, JSON.stringify(map));
 }
 
-/** The key in `id`'s item, whatever `pending` holds for it. */
-function storedKey(id: string): unknown {
-  try {
-    return parseJson(localStorage.getItem(ITEM_PREFIX + id))?.key;
-  } catch {
-    return undefined;
-  }
-}
-
 /** Stores an entry, or removes it (`null`). False if storage refused. */
 function writeEntry(id: string, entry: Entry | null): boolean {
-  const held = pending.get(id);
-  for (const key of [storedKey(id), held?.entry?.key]) {
-    if (typeof key === 'string' && key && key !== entry?.key) dropped.add(key);
-  }
+  // Only a removal: a rename onto a name that has a conversation leaves that
+  // one's database, since nothing here says which of the two is wanted. And
+  // only what this page read, not what another page has stored since.
+  const removed = entry ? undefined : readEntry(id)?.key;
+  if (removed) dropped.add(removed);
   try {
     if (entry) localStorage.setItem(ITEM_PREFIX + id, JSON.stringify(entry));
     else {
@@ -187,7 +178,7 @@ function writeEntry(id: string, entry: Entry | null): boolean {
     pending.delete(id);
     return true;
   } catch {
-    pending.set(id, { entry, over: held ? held.over : storedKey(id) });
+    pending.set(id, entry);
     return false;
   }
 }
@@ -202,7 +193,7 @@ function entryIds(): string[] {
   } catch {
     // Blocked storage: only what this page holds.
   }
-  for (const [id, { entry }] of pending) {
+  for (const [id, entry] of pending) {
     if (entry) ids.add(id);
     else ids.delete(id);
   }
@@ -211,13 +202,7 @@ function entryIds(): string[] {
 
 /** Retries refused writes and converts the old map; call before any lookup. */
 function syncStorage(): void {
-  for (const [id, { entry, over }] of [...pending]) {
-    const now = storedKey(id);
-    // Another page stored the item since the refusal: theirs stays. Neither
-    // database is deleted: an orphan is better than a lost conversation.
-    if (now !== over && now !== entry?.key) pending.delete(id);
-    else writeEntry(id, entry);
-  }
+  for (const [id, entry] of [...pending]) writeEntry(id, entry);
   try {
     const map = parseJson(localStorage.getItem(OLD_MAP_KEY));
     if (!map) return;
@@ -238,31 +223,34 @@ function syncStorage(): void {
 /** Every key named by a stored item, a held entry or the old map. */
 function namedKeys(): Set<unknown> {
   const keys = new Set<unknown>(Object.values(parseJson(localStorage.getItem(OLD_MAP_KEY)) ?? {}));
-  for (const { entry } of pending.values()) keys.add(entry?.key);
+  for (const entry of pending.values()) keys.add(entry?.key);
   for (let i = 0; i < localStorage.length; i++) {
     const name = localStorage.key(i);
-    if (name?.startsWith(ITEM_PREFIX)) keys.add(storedKey(name.slice(ITEM_PREFIX.length)));
+    if (name?.startsWith(ITEM_PREFIX)) keys.add(parseJson(localStorage.getItem(name))?.key);
   }
   return keys;
 }
 
 /**
- * Deletes the databases of dropped keys that nothing names now: a key two
- * notebooks share, or one whose removal storage refused, keeps its database.
- * One still open, here or in another page, goes once it closes.
+ * Deletes the databases of dropped keys that nothing names now. A key two
+ * notebooks share keeps its database, and one whose removal storage refused
+ * keeps it until the removal is stored. One still open, here or in another
+ * page, goes once it closes.
  */
 function deleteDroppedDatabases(): void {
   if (!dropped.size) return;
   try {
     const named = namedKeys();
-    for (const key of dropped) {
+    const held = [...pending.values()].includes(null);
+    for (const key of [...dropped]) {
+      if (named.has(key) && held) continue;
+      dropped.delete(key);
       if (!named.has(key)) indexedDB.deleteDatabase(agentStorageName(key));
     }
   } catch {
     // No IndexedDB or storage (private mode): the database stays, and nothing
     // else depends on it.
   }
-  dropped.clear();
 }
 
 /**
@@ -340,8 +328,7 @@ export function mappedAgentStorageKey(
  * to `to` (or is deleted when `to === null`), under both of a notebook's names
  * on a page that has two (#1226). Every page told of one move calls this, and
  * one still loading does so late: `movedAt`, when the file moved, keeps it off
- * a notebook that has come to `from` since. An entry that has come to the new
- * name since stays too, and the one that would replace it stays at `from`.
+ * a notebook that has come to `from` since.
  */
 export function moveAgentStorageKeys(
   config: BackendConfig,
@@ -368,13 +355,12 @@ export function moveAgentStorageKeys(
       const path = id.slice(move.prefix.length);
       const entry = within(path, move.from) ? readEntry(id) : undefined;
       if (!entry || entry.since > movedAt) continue;
+      // The new item first: another page never sees the key under neither.
       if (move.to !== null) {
-        const next = move.prefix + move.to + path.slice(move.from.length);
-        const there = readEntry(next);
-        // A conversation begun there since the move: neither is deleted.
-        if (there && there.since > movedAt && there.key !== entry.key) continue;
-        // The new item first: another page never sees the key under neither.
-        writeEntry(next, { ...entry, since: movedAt });
+        writeEntry(move.prefix + move.to + path.slice(move.from.length), {
+          ...entry,
+          since: movedAt,
+        });
       }
       writeEntry(id, null);
     }
