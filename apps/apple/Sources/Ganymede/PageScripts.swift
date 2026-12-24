@@ -64,18 +64,27 @@ enum PageScripts {
 }
 
 /// A restored notebook that moved while the app was closed (#1224): the path
-/// it had and the one the page opens. Handed to the page as a global rather
-/// than in its URL, which a link in a notebook's output can choose.
+/// it had, the one the page opens and when its tab was restored. Handed to
+/// the page as a global rather than in its URL, which a link in a notebook's
+/// output can choose.
 struct NotebookMove: Equatable {
     var from: String
     var to: String
+    /// The page leaves alone what has come to `from` since.
+    var at: Date
 
     var pageScriptSource: String {
+        struct Global: Encodable {
+            var from: String
+            var to: String
+            var at: Int64
+        }
         // JSON is a JavaScript literal, U+2028 included (ES2019).
         // Sorted, so the same move is always the same script.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let data = (try? encoder.encode(["from": from, "to": to])) ?? Data("null".utf8)
+        let global = Global(from: from, to: to, at: Int64(at.timeIntervalSince1970 * 1000))
+        let data = (try? encoder.encode(global)) ?? Data("null".utf8)
         return "window.ganymedeMoved = \(String(decoding: data, as: UTF8.self));"
     }
 

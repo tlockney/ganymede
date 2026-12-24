@@ -4342,6 +4342,48 @@ describe('App', () => {
     confirm.mockRestore();
   });
 
+  it('drops a deleted folder’s agent conversations on the server it was on, not one picked since (#1232)', async () => {
+    const other: BackendConfig = { kind: 'ganymede', url: 'http://other', token: '' };
+    const fake = fakeServices({ '': [{ name: 'moons', type: 'directory' }], moons: [] });
+    let finish!: () => void;
+    const remove = vi.fn(() => new Promise<void>(resolve => (finish = resolve)));
+    Object.assign(fake.services.contents, { delete: remove });
+    Object.assign(fake.services, { dispose: vi.fn() });
+    const first = fakeBackend(fake.services);
+    mocks.connect
+      .mockResolvedValueOnce(first)
+      .mockResolvedValue(
+        fakeBackend(fakeServices({ '': [{ name: 'Io.ipynb', type: 'notebook' }] }).services, other),
+      );
+    openAgentStorageKey(first.config, 'moons/Io.ipynb', undefined);
+    const kept = openAgentStorageKey(other, 'moons/Io.ipynb', undefined);
+    history.replaceState(null, '', '/?kernels=server');
+    render(<App />);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await userEvent.click(await screen.findByRole('button', { name: 'Actions for moons' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete…' }));
+    await waitFor(() => expect(remove).toHaveBeenCalled());
+    confirm.mockRestore();
+    fireEvent.keyDown(window, {
+      key: 'P',
+      code: 'KeyP',
+      keyCode: 80,
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    await screen.findByRole('dialog', { name: 'Command palette' });
+    await userEvent.keyboard('Connect to{Enter}');
+    const sheet = await screen.findByRole('dialog', { name: 'Where should kernels run?' });
+    await userEvent.click(within(sheet).getByRole('radio', { name: /Ganymede server/ }));
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Connect' }));
+    await screen.findByText('Io');
+    finish();
+    await waitFor(() =>
+      expect(mappedAgentStorageKey(first.config, 'moons/Io.ipynb', undefined)).toBeUndefined(),
+    );
+    expect(mappedAgentStorageKey(other, 'moons/Io.ipynb', undefined)).toBe(kept);
+  });
+
   it('keeps the DuckDB console open when deleting its folder fails (#679)', async () => {
     const fake = fakeServices({ '': [{ name: 'moons', type: 'directory' }], moons: [] });
     const remove = vi.fn(async () => {
@@ -8699,12 +8741,27 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
       const machine: BackendConfig = { kind: 'ganymede', url: '', token: '', machine: 'mini-1' };
       const { key, agent } = keep(machine);
       answers(502);
-      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb' };
+      // Restored after that conversation came to the path, so it moves (#1232).
+      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb', at: Date.now() + 1 };
       await open();
       expect(loadRecents(key)).toEqual(['work/Old.ipynb']);
       await wait(1_000);
       expect(loadRecents(key)).toEqual(['work/Io.ipynb']);
       expect(mappedAgentStorageKey(machine, 'work/Io.ipynb', undefined)).toBe(agent);
+    });
+
+    it('leaves a conversation begun at the old path since the restore (#1232)', async () => {
+      const machine: BackendConfig = { kind: 'ganymede', url: '', token: '', machine: 'mini-1' };
+      answers(502);
+      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb', at: Date.now() };
+      await open();
+      // A new notebook at the old path, its agent opened while the page waits.
+      await wait(10);
+      const { key, agent } = keep(machine);
+      await wait(1_000);
+      expect(loadRecents(key)).toEqual(['work/Io.ipynb']);
+      expect(mappedAgentStorageKey(machine, 'work/Old.ipynb', undefined)).toBe(agent);
+      expect(mappedAgentStorageKey(machine, 'work/Io.ipynb', undefined)).toBeUndefined();
     });
   });
 

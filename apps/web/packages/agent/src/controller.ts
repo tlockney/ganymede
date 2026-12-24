@@ -38,6 +38,7 @@ import {
   type AgentSettings,
 } from './settings';
 import { openAgent } from './index';
+import { agentStorageName } from './storage-name';
 import { ApprovalPolicy, isModeUpgrade, scopeForTool } from './policy';
 import {
   formatRunCellsSummary,
@@ -59,6 +60,8 @@ import type {
   ReferencePage,
   SafetyValveNotice,
 } from './types';
+
+export { agentStorageName };
 
 export interface AgentSessionControllerOptions {
   /** Stable key for this notebook (e.g. backend scope + notebook path). */
@@ -82,19 +85,6 @@ export interface AgentSessionControllerOptions {
   shellTimeoutMs?: number;
   /** The bundled API reference pages (#1158); the app passes `virtual:reference-docs`. */
   reference?: readonly ReferencePage[];
-}
-
-/** Deterministic, short IndexedDB database name for one notebook's agent session. */
-export function agentStorageName(storageKey: string): string {
-  // Two independent 32-bit FNV-1a passes -> 16-char hex digest.
-  let h1 = 0x811c9dc5;
-  let h2 = 0x01000193;
-  for (let i = 0; i < storageKey.length; i++) {
-    const ch = storageKey.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
-  }
-  return `ganymede-agent:${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
 function formatModelLabel(settings: AgentSettings): string {

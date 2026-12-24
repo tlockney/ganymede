@@ -546,8 +546,18 @@ execution, and conversations persist per notebook in IndexedDB. For
 notebooks on this device and this Mac, a conversation follows its
 notebook through a rename or move made in the app, and a new notebook at
 the old name starts empty. One moved by another program, or in the Mac
-sidebar with no page of its server open, doesn't bring it along, and a folder of a connected machine
-renamed in the Mac sidebar isn't followed.
+sidebar with no page of its server open, doesn't bring it along, unless it
+was open in a window at Quit and is reopened at launch on the same server.
+A folder of a connected machine renamed in the Mac sidebar isn't followed.
+Trashing a notebook in the app, with a page of its server open, deletes its
+conversation.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release. That keeps a conversation through a rename or move
+> made in the page, but a new notebook at the old name, or at a trashed
+> one's, gets the same conversation. There, trashing one leaves it stored,
+> and one moved by another program starts empty even when reopened.
 
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
   Offline SQL has fetched it, DuckDB's wasm and worker stay in the

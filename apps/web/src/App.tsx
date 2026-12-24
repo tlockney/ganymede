@@ -98,7 +98,7 @@ import {
   titleFor,
   withDir,
   withOpen,
-  movedFrom,
+  launchMove,
 } from './lib/launch';
 import {
   agentApprovalArg,
@@ -312,11 +312,11 @@ export function App() {
    */
   const pendingOpen = useRef(launch.open);
   /**
-   * Where that notebook was before it moved while the app was closed
-   * (#1224), as the app said before the page loaded, until the first
+   * That notebook's move while the app was closed (#1224): where it was, and
+   * when, as the app said before the page loaded, until the first
    * connection moves what is kept by its path.
    */
-  const pendingMove = useRef(movedFrom(window.ganymedeMoved, launch.open));
+  const pendingMove = useRef(launchMove(window.ganymedeMoved, launch.open));
   /**
    * The Mac app opens a DuckDB console in a tab of its own (#729): its page
    * is loaded with `console=duckdb`, shows the console for `dir` once
@@ -837,13 +837,13 @@ export function App() {
           setBackend(b);
           setSheetOpen(false);
           setWaiting(false);
-          const from = pendingMove.current;
+          const moved = pendingMove.current;
           pendingMove.current = undefined;
           if (pendingOpen.current) {
             // Before the notebook opens, so it finds what was kept for it.
             // Picking another server drops `pendingOpen` (`switchBackend`),
             // so this is the app's server or its mount.
-            if (from) followMove(b, { from, to: pendingOpen.current });
+            if (moved) followMove(b, { ...moved, to: pendingOpen.current });
             setOpenPath(pendingOpen.current);
             pendingOpen.current = undefined;
           } else {
@@ -2390,7 +2390,8 @@ export function App() {
                 openPath,
                 controller,
                 setOpenPath,
-                onMoved: followFolder,
+                // The person may be on another server by the time it is done.
+                onMoved: (from, to) => followFolder(from, to, { on: backend }),
               })
             }
           />

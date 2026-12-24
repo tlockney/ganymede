@@ -1,11 +1,13 @@
 /**
  * Lightweight helpers for built-in agent workspace scoping and IndexedDB key
- * persistence across notebook/folder renames (#123, #249).
+ * persistence across notebook/folder renames (#123, #249). A trash or an
+ * eviction deletes the conversation's database too (ganymede#1232).
  *
  * Pure TypeScript with zero Pi runtime imports so `App.tsx` can call these
  * eagerly without pulling any agent chunks into the main bundle.
  */
 
+import { agentStorageName } from '@ganymede-ui/agent/storage-name';
 import type { BackendConfig } from './backends';
 import { within } from './file-actions';
 import { recentsKey } from './recents';
@@ -46,6 +48,9 @@ interface Entry {
  * page, and must stay so.
  */
 const pending = new Map<string, Entry | null>();
+
+/** The entries removed, id to key. A key's database goes if nothing else names it. */
+const dropped = new Map<string, string>();
 
 declare global {
   interface Window {
@@ -159,6 +164,11 @@ function forgetInOldMap(id: string): void {
 
 /** Stores an entry, or removes it (`null`). False if storage refused. */
 function writeEntry(id: string, entry: Entry | null): boolean {
+  // Only a removal: a rename onto a name that has a conversation leaves that
+  // one's database, since nothing here says which of the two is wanted. And
+  // only what this page read, not what another page has stored since.
+  const removed = entry ? undefined : readEntry(id)?.key;
+  if (removed) dropped.set(id, removed);
   try {
     if (entry) localStorage.setItem(ITEM_PREFIX + id, JSON.stringify(entry));
     else {
@@ -207,6 +217,41 @@ function syncStorage(): void {
     if (stored) localStorage.removeItem(OLD_MAP_KEY);
   } catch {
     // Blocked storage: nothing to convert.
+  }
+}
+
+/** Every key named by a stored item, a held entry or the old map. */
+function namedKeys(): Set<unknown> {
+  const keys = new Set<unknown>(Object.values(parseJson(localStorage.getItem(OLD_MAP_KEY)) ?? {}));
+  for (const entry of pending.values()) keys.add(entry?.key);
+  for (let i = 0; i < localStorage.length; i++) {
+    const name = localStorage.key(i);
+    if (name?.startsWith(ITEM_PREFIX)) keys.add(parseJson(localStorage.getItem(name))?.key);
+  }
+  return keys;
+}
+
+/**
+ * Deletes the databases of dropped keys that nothing names now. A key two
+ * notebooks share keeps its database, and one whose removal storage refused
+ * keeps it until the removal is stored. One still open, here or in another
+ * page, goes once it closes.
+ */
+function deleteDroppedDatabases(): void {
+  if (!dropped.size) return;
+  try {
+    const named = namedKeys();
+    const gone = new Set<string>();
+    for (const [id, key] of [...dropped]) {
+      // Its removal was refused: the item is still there.
+      if (named.has(key) && pending.get(id) === null) continue;
+      dropped.delete(id);
+      if (!named.has(key)) gone.add(key);
+    }
+    for (const key of gone) indexedDB.deleteDatabase(agentStorageName(key));
+  } catch {
+    // No IndexedDB or storage (private mode): the database stays, and nothing
+    // else depends on it.
   }
 }
 
@@ -265,6 +310,7 @@ export function openAgentStorageKey(
     pending.delete(id);
   }
   evictOldest(id);
+  deleteDroppedDatabases();
   return key;
 }
 
@@ -275,6 +321,7 @@ export function mappedAgentStorageKey(
   localRoot: string | undefined,
 ): string | undefined {
   syncStorage();
+  deleteDroppedDatabases();
   return readEntry(agentNotebookId(config, path, localRoot))?.key;
 }
 
@@ -322,11 +369,13 @@ export function moveAgentStorageKeys(
   }
   // A removal may have made room for a write refused just now.
   syncStorage();
+  deleteDroppedDatabases();
 }
 
 /** Clears stored agent key mappings (tests). */
 export function resetAgentStorageKeysForTests(): void {
   pending.clear();
+  dropped.clear();
   try {
     localStorage.removeItem(OLD_MAP_KEY);
     for (const id of entryIds()) localStorage.removeItem(ITEM_PREFIX + id);

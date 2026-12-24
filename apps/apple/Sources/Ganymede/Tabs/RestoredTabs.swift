@@ -27,14 +27,27 @@ enum RestoredTabs {
         /// What the left-out page tabs showed.
         var droppedTargets: [WindowTarget]
         /// For a page tab whose notebook moved, now or before the page could
-        /// be told, by its index in `tabSet`:
-        /// the old path on the server the tab now opens on, `/`-led, so the
-        /// page moves what it keeps by path.
-        var movedFrom: [Int: String] = [:]
+        /// be told, by its index in `tabSet`.
+        var moves: [Int: Move] = [:]
+        /// Their old paths alone.
+        var movedFrom: [Int: String] { moves.mapValues(\.from) }
     }
 
-    /// A tab as it restores, with its notebook's old path when it moved.
-    private typealias Outcome = (tab: RestorableTabSet.SavedTab, movedFrom: String?)
+    struct Move: Equatable {
+        /// The old path on the server the tab now opens on, `/`-led, so the
+        /// page moves what it keeps by path.
+        var from: String
+        /// When an earlier launch found it; nil when this one did.
+        var at: Date?
+    }
+
+    /// A tab as it restores, with its notebook's move.
+    private typealias Outcome = (tab: RestorableTabSet.SavedTab, move: Move?)
+
+    /// The move saved with the tab, which the page hadn't applied.
+    private static func pending(_ file: RestorableTabSet.SavedFile?) -> Move? {
+        file.flatMap { file in file.movedFrom.map { Move(from: $0, at: file.movedAt) } }
+    }
 
     static func restore(_ set: RestorableTabSet, in env: Environment) -> Restored {
         var kept: [(offset: Int, outcome: Outcome)] = []
@@ -54,14 +67,14 @@ enum RestoredTabs {
             let da = abs(kept[a].offset - wanted), db = abs(kept[b].offset - wanted)
             return da != db ? da < db : kept[a].offset > kept[b].offset
         } ?? 0
-        var movedFrom: [Int: String] = [:]
+        var moves: [Int: Move] = [:]
         for (position, entry) in kept.enumerated() {
-            movedFrom[position] = entry.outcome.movedFrom
+            moves[position] = entry.outcome.move
         }
         return Restored(
             tabSet: RestorableTabSet(tabs: kept.map { $0.outcome.tab }, selectedIndex: index),
             droppedTargets: dropped,
-            movedFrom: movedFrom
+            moves: moves
         )
     }
 
@@ -86,7 +99,7 @@ enum RestoredTabs {
         _ next: WindowTarget, was: WindowTarget, sidebarRoot: String,
         file: RestorableTabSet.SavedFile?
     ) -> Outcome {
-        (.page(target: next, sidebarRoot: sidebarRoot, file: file), next == was ? file?.movedFrom : nil)
+        (.page(target: next, sidebarRoot: sidebarRoot, file: file), next == was ? pending(file) : nil)
     }
 
     /// Nil leaves the tab out.
@@ -165,7 +178,7 @@ enum RestoredTabs {
                         file: .init(path: moved, bookmark: file.bookmark))
                     // Moved again before the page was told: from the
                     // path it knows.
-                    return (tab, file.movedFrom ?? machinePath)
+                    return (tab, pending(file) ?? Move(from: machinePath))
                 }
             }
             return unmoved(target, was: target, sidebarRoot: sidebarRoot, file: file)
@@ -208,14 +221,14 @@ enum RestoredTabs {
         // under its root, known only from a tab that was on it.
         // A move still pending there is the older, and the one the page
         // hasn't applied.
-        let movedFrom: String? = switch (oldTarget, next) {
-        case (.file, .file): file.movedFrom ?? oldPath
-        case (_, .file): oldPath
+        let move: Move? = switch (oldTarget, next) {
+        case (.file, .file): pending(file) ?? Move(from: oldPath)
+        case (_, .file): Move(from: oldPath)
         case (.machineFile(let was, let path), .machineFile(let now, _)) where was == now:
-            file.movedFrom ?? path
+            pending(file) ?? Move(from: path)
         default: nil
         }
-        return (tab, movedFrom)
+        return (tab, move)
     }
 
     /// The new parent folder when the saved sidebar root was the old one,

@@ -322,6 +322,56 @@ final class RestoredTabsTests: XCTestCase {
 
     // MARK: Saved sets
 
+    /// A move saved with its time keeps it, however the file is found next.
+    func testAPendingMoveKeepsItsTime() throws {
+        let at = Date(timeIntervalSince1970: 1_766_000_000.123)
+        let file = File(path: "/nb/b.ipynb", bookmark: bookmark, movedFrom: "/nb/a.ipynb", movedAt: at)
+        let set = RestorableTabSet(
+            tabs: [.page(target: fileTarget("/nb/b.ipynb"), sidebarRoot: "/nb", file: file)],
+            selectedIndex: 0)
+        let saved = try XCTUnwrap(RestorableTabSet(saved: set.encoded()))
+        for env in [
+            environment(files: ["/nb/b.ipynb"]),
+            environment(files: ["/nb/c.ipynb"], moved: "/nb/c.ipynb"),
+        ] {
+            XCTAssertEqual(restore(saved.tabs, in: env).moves, [0: .init(from: "/nb/a.ipynb", at: at)])
+        }
+        // A move this launch finds has no time yet.
+        let moved = environment(files: ["/nb/c.ipynb"], moved: "/nb/c.ipynb")
+        XCTAssertEqual(
+            restore([self.saved("/nb/a.ipynb")], in: moved).moves, [0: .init(from: "/nb/a.ipynb")])
+    }
+
+    /// A set saved before the time was kept.
+    func testAPendingMoveSavedWithoutATimeStillDecodes() throws {
+        let json = #"{"tabs":[{"page":{"target":{"file":{"_0":"file:\/\/\/nb\/b.ipynb"}},"sidebarRoot":"\/nb","file":{"path":"\/nb\/b.ipynb","movedFrom":"\/nb\/a.ipynb"}}}],"selectedIndex":0}"#
+        let set = try XCTUnwrap(RestorableTabSet(saved: json))
+        let restored = restore(set.tabs, in: environment(files: ["/nb/b.ipynb"]))
+        XCTAssertEqual(restored.moves, [0: .init(from: "/nb/a.ipynb")])
+    }
+
+    #if os(macOS)
+    /// Quit while the page still waits, twice: the move keeps the time of the
+    /// launch that found it, and a saved one without a time gets the launch's.
+    @MainActor
+    func testAPendingMovesTimeIsSavedWithTheTab() throws {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let first = Date(timeIntervalSince1970: 1_766_000_000)
+        let later = Date(timeIntervalSince1970: 1_766_000_900)
+        for (saved, kept) in [(nil, later), (first, first)] as [(Date?, Date)] {
+            let controller = WorkspaceTabController(target: .folder(root), root: root)
+            controller.restore(
+                from: RestorableTabSet(tabs: [self.saved("/nb/b.ipynb")], selectedIndex: 0),
+                placeResolver: { $0.place }, machineNameResolver: { _ in nil },
+                thisMacRootResolver: { _ in nil }, fallbackRoot: root,
+                moves: [0: .init(from: "/nb/a.ipynb", at: saved)], movedAt: later)
+            let quit = try XCTUnwrap(RestorableTabSet(saved: controller.restorableTabSet.encoded()))
+            let next = restore(quit.tabs, in: environment(files: ["/nb/b.ipynb"]))
+            XCTAssertEqual(next.moves, [0: .init(from: "/nb/a.ipynb", at: kept)])
+        }
+    }
+    #endif
+
     /// A literal set in the format of the builds before `file`.
     func testASetSavedWithoutFilesStillDecodes() throws {
         let json = #"{"tabs":[{"page":{"target":{"file":{"_0":"file:\/\/\/nb\/a.ipynb"}},"sidebarRoot":"\/nb"}}],"selectedIndex":0}"#
@@ -422,7 +472,7 @@ final class RestoredTabsTests: XCTestCase {
             from: RestorableTabSet(tabs: [saved("/nb/b.ipynb")], selectedIndex: 0),
             placeResolver: { $0.place }, machineNameResolver: { _ in nil },
             thisMacRootResolver: { _ in nil }, fallbackRoot: root,
-            movedFrom: [0: "/nb/a.ipynb"])
+            moves: [0: .init(from: "/nb/a.ipynb")])
         let quit = try XCTUnwrap(RestorableTabSet(saved: controller.restorableTabSet.encoded()))
         let next = restore(quit.tabs, in: environment(files: ["/nb/b.ipynb"]))
         XCTAssertEqual(next.movedFrom, [0: "/nb/a.ipynb"])
@@ -474,13 +524,16 @@ final class RestoredTabsTests: XCTestCase {
         let target = fileTarget("/nb/b.ipynb")
         let controller = WorkspaceTabController(target: target, root: root)
         let initial = controller.activePage
+        let at = Date(timeIntervalSince1970: 1_766_000_000)
         controller.restore(
             from: RestorableTabSet(tabs: [saved("/nb/b.ipynb")], selectedIndex: 0),
             placeResolver: { $0.place }, machineNameResolver: { _ in nil },
             thisMacRootResolver: { _ in nil }, fallbackRoot: root,
-            movedFrom: [0: "/nb/a.ipynb"])
+            moves: [0: .init(from: "/nb/a.ipynb")], movedAt: at)
         XCTAssertFalse(controller.activePage === initial)
-        XCTAssertEqual(controller.activePage?.move, NotebookMove(from: "/nb/a.ipynb", to: "/nb/b.ipynb"))
+        XCTAssertEqual(
+            controller.activePage?.move,
+            NotebookMove(from: "/nb/a.ipynb", to: "/nb/b.ipynb", at: at))
     }
 
     /// The old path stays until the tab loads something else.
@@ -492,11 +545,12 @@ final class RestoredTabsTests: XCTestCase {
             from: RestorableTabSet(tabs: [saved("/nb/b.ipynb")], selectedIndex: 0),
             placeResolver: { $0.place }, machineNameResolver: { _ in nil },
             thisMacRootResolver: { _ in nil }, fallbackRoot: root,
-            movedFrom: [0: "/nb/a.ipynb"])
+            moves: [0: .init(from: "/nb/a.ipynb")])
         let page = try XCTUnwrap(controller.activePage)
         XCTAssertEqual(page.movedFrom, "/nb/a.ipynb")
         page.show(fileTarget("/nb/c.ipynb"), placeResolver: { $0.place }, thisMacRoot: { _ in nil })
         XCTAssertNil(page.movedFrom)
+        XCTAssertNil(page.move, "its time goes with it")
     }
 
     /// Tabs opened while the window waited for its set stay, after the
