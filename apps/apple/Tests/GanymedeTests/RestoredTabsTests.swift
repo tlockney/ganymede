@@ -573,6 +573,30 @@ final class RestoredTabsTests: XCTestCase {
         XCTAssertNil(controller.onlyUnusedPage)
     }
 
+    /// A second tab open means the window is in use, though the page on
+    /// screen is unused (#1238).
+    @MainActor
+    func testAWindowWithTwoTabsDoesNotLoadSomethingElse() throws {
+        let root = URL(fileURLWithPath: "/nb", isDirectory: true)
+        let controller = WorkspaceTabController(target: .folder(root), root: root)
+        let first = try XCTUnwrap(controller.activePage)
+        XCTAssertTrue(controller.onlyUnusedPage === first)
+        controller.addPageTab(
+            target: fileTarget("/nb/b.ipynb"), place: .thisDevice, machineName: nil,
+            reuseExisting: false)
+        XCTAssertEqual(controller.sessions.count, 2)
+        let second = try XCTUnwrap(controller.activePage)
+        XCTAssertFalse(second === first)
+        XCTAssertFalse(second.pageReported)
+        XCTAssertFalse(second.page.usedByPerson)
+        XCTAssertNil(controller.onlyUnusedPage)
+        controller.select(first.id)
+        XCTAssertTrue(controller.activePage === first)
+        XCTAssertFalse(first.pageReported)
+        XCTAssertFalse(first.page.usedByPerson)
+        XCTAssertNil(controller.onlyUnusedPage)
+    }
+
     @MainActor
     func testAPageThatReportedDoesNotLoadSomethingElse() throws {
         let root = URL(fileURLWithPath: "/nb", isDirectory: true)
