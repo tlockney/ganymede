@@ -650,6 +650,8 @@ final class AppKernels: NSObject {
         switch event {
         case .start(let kernel, let serverRun, let launch):
             if maxLostRestarts >= 0, recentLosses(for: kernel, at: now()).count > maxLostRestarts {
+                let what = KernelTrace.describe(op: "start", kernel: kernel, run: nil, channel: nil, json: nil)
+                tracePage("restart limit, refused: \(what)")
                 server.ended(kernel, run: serverRun, reason: "lost")
                 onLostRestartLimit?(kernel)
                 return
@@ -692,7 +694,7 @@ final class AppKernels: NSObject {
         case .send(let kernel, let channel, let message):
             let send: [String: Any] = ["kernel": kernel, "op": "send", "channel": channel, "json": message]
             guard runs[kernel]?.server === server else {
-                if let what = traced(send) { trace("dropped", what) }
+                if let what = traced(send, owned: false) { trace("dropped", what) }
                 return
             }
             toPage(send)
@@ -891,14 +893,15 @@ final class AppKernels: NSObject {
     }
 
     /// A message to the page as its trace lines name it; nil when no one
-    /// would see them.
-    private func traced(_ message: [String: Any]) -> String? {
+    /// would see them. One that isn't from the kernel's server (`owned`)
+    /// names no run, as the current one isn't its.
+    private func traced(_ message: [String: Any], owned: Bool = true) -> String? {
         guard KernelTrace.wantsMessages(hook: onTrace) else { return nil }
         let kernel = message["kernel"] as? String ?? ""
         return KernelTrace.describe(
             op: message["op"] as? String ?? "",
             kernel: kernel,
-            run: message["run"] as? Int ?? runs[kernel]?.number,
+            run: message["run"] as? Int ?? (owned ? runs[kernel]?.number : nil),
             channel: message["channel"] as? String,
             json: KernelTrace.wantsType(hook: onTrace) ? message["json"] as? String : nil)
     }
@@ -975,6 +978,8 @@ final class AppKernels: NSObject {
             else { return }
             let what = traced(received: body)
             let taken = run.server.deliver(kernel, run: run.serverRun, channel: channel, message: json)
+            // A background server's `true` means only that the message is
+            // queued for its socket.
             if let what { trace(taken ? "answered" : "server refused", what) }
         case "closed":
             // Ended without the server asking (cdp-kernel ends a kernel

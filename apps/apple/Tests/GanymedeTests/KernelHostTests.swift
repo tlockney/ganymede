@@ -304,9 +304,9 @@ final class KernelHostTests: XCTestCase {
     }
 
     /// The trace says when a message goes no further: the server refuses a
-    /// reply, a reply is from a run that isn't current, or a request is from
-    /// a server that doesn't own the kernel. A kernel that closes itself is
-    /// traced too.
+    /// reply, a reply is from a run that isn't current, a request is from a
+    /// server that doesn't own the kernel, or the page has no host or throws.
+    /// It notes a web view in no window, and a kernel that closes itself.
     @MainActor
     func testTheTraceSaysWhereAMessageStopped() async throws {
         let server = try server()
@@ -325,13 +325,18 @@ final class KernelHostTests: XCTestCase {
         let request = #"{"header": {"msg_id": "1", "msg_type": "kernel_info_request", "session": "s", "username": "", "version": "5.3"}, "parent_header": {}, "metadata": {}, "content": {}}"#
         kernels.handle(.start(kernel: "k1", run: 41, launch: "{}"), from: sink)
         kernels.handle(.send(kernel: "k1", channel: "shell", message: request), from: sink)
+        // The queued lines are written with the web view in the host window.
+        XCTAssertTrue(lines.contains("queued: start kernel=k1 run=1"), lines.joined(separator: "\n"))
+        kernels.webView.removeFromSuperview()
         let refused = "server refused: message kernel=k1 run=1 channel=shell type=kernel_info_reply"
         try await eventually("the refused reply") { lines.contains(refused) }
         XCTAssertFalse(lines.contains { $0.hasPrefix("answered: ") }, lines.joined(separator: "\n"))
+        XCTAssertTrue(
+            lines.contains("sent: start kernel=k1 run=1, web view in no window"), lines.joined(separator: "\n"))
 
         kernels.handle(.send(kernel: "k1", channel: "control", message: request), from: RecordingSink())
         XCTAssertTrue(
-            lines.contains { $0.hasPrefix("dropped: send kernel=k1") && $0.contains("channel=control") },
+            lines.contains("dropped: send kernel=k1 channel=control type=kernel_info_request"),
             lines.joined(separator: "\n"))
 
         _ = try await eval(kernels.webView, """
@@ -341,6 +346,17 @@ final class KernelHostTests: XCTestCase {
             """)
         try await eventually("the stale run's message") {
             lines.contains("dropped: message kernel=k1 run=999 channel=shell")
+        }
+
+        _ = try await eval(kernels.webView, "window.ganymedeKernelHost = { deliver() { throw new Error('x'); } }; true")
+        kernels.handle(.send(kernel: "k1", channel: "shell", message: request), from: sink)
+        try await eventually("the page's error") {
+            lines.contains { $0.hasPrefix("failed: ") && $0.contains(": send kernel=k1 run=1") }
+        }
+        _ = try await eval(kernels.webView, "delete window.ganymedeKernelHost; true")
+        kernels.handle(.send(kernel: "k1", channel: "shell", message: request), from: sink)
+        try await eventually("the page without a host") {
+            lines.contains { $0.hasPrefix("no kernel host in the page: send kernel=k1 run=1") }
         }
 
         _ = try await eval(kernels.webView, """
@@ -1174,6 +1190,8 @@ final class KernelHostTests: XCTestCase {
             guard limited.contains(id), !server.kernels.isLive(id) else { return false }
             return try await self.request(server, "GET", "/api/kernels/\(id)").0 == 404
         }
+        XCTAssertTrue(
+            lines.contains("restart limit, refused: start kernel=\(id)"), lines.joined(separator: "\n"))
 
         // Losses outside `lostRestartWindow` expire cleanly: a new session starts.
         current = current.addingTimeInterval(301)

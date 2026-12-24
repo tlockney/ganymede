@@ -6,9 +6,11 @@ request, the kernel page or the reply stopped. The cause is still unknown.
 **Changed.**
 
 - The app logs the in-app kernel page (load, commit, ready, unload, end,
-  load failure, a kernel that closes itself) and each message (queued, sent,
-  whether the page took it, answered or refused by the server, dropped), in
-  the unified log, category `kernel`. Message lines are at debug level.
+  load failure, a kernel that closes itself, a start past the restart limit)
+  and each message (queued, sent, whether the page took it, answered or
+  refused by the server, dropped), in the unified log, category `kernel`.
+  Message lines are at debug level. For a background server "answered" means
+  the message is queued for its socket.
 - A line names the step, kernel, run and channel, never content. The message
   type is only in the UI tests' file and the unit tests' hook, because it
   takes parsing the JSON.
