@@ -2390,7 +2390,8 @@ export function App() {
                 openPath,
                 controller,
                 setOpenPath,
-                onMoved: followFolder,
+                // The person may be on another server by the time it is done.
+                onMoved: (from, to) => followFolder(from, to, { on: backend }),
               })
             }
           />

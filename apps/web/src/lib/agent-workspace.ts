@@ -49,8 +49,8 @@ interface Entry {
  */
 const pending = new Map<string, Entry | null>();
 
-/** Keys whose entry was removed. Their databases go if nothing else names them. */
-const dropped = new Set<string>();
+/** The entries removed, id to key. A key's database goes if nothing else names it. */
+const dropped = new Map<string, string>();
 
 declare global {
   interface Window {
@@ -168,7 +168,7 @@ function writeEntry(id: string, entry: Entry | null): boolean {
   // one's database, since nothing here says which of the two is wanted. And
   // only what this page read, not what another page has stored since.
   const removed = entry ? undefined : readEntry(id)?.key;
-  if (removed) dropped.add(removed);
+  if (removed) dropped.set(id, removed);
   try {
     if (entry) localStorage.setItem(ITEM_PREFIX + id, JSON.stringify(entry));
     else {
@@ -241,12 +241,14 @@ function deleteDroppedDatabases(): void {
   if (!dropped.size) return;
   try {
     const named = namedKeys();
-    const held = [...pending.values()].includes(null);
-    for (const key of [...dropped]) {
-      if (named.has(key) && held) continue;
-      dropped.delete(key);
-      if (!named.has(key)) indexedDB.deleteDatabase(agentStorageName(key));
+    const gone = new Set<string>();
+    for (const [id, key] of [...dropped]) {
+      // Its removal was refused: the item is still there.
+      if (named.has(key) && pending.get(id) === null) continue;
+      dropped.delete(id);
+      if (!named.has(key)) gone.add(key);
     }
+    for (const key of gone) indexedDB.deleteDatabase(agentStorageName(key));
   } catch {
     // No IndexedDB or storage (private mode): the database stays, and nothing
     // else depends on it.

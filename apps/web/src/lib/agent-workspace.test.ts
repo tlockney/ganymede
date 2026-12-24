@@ -563,6 +563,32 @@ describe('a conversation’s database (#1232)', () => {
     expect(names()).toEqual([agentStorageName(key)]);
   });
 
+  it('stays when it was itself renamed before, then replaced', () => {
+    put('ganymede::a', 'first', 1);
+    put('ganymede::c', 'second', 2);
+    moveAgentStorageKeys(app, 'a', 'b', undefined);
+    moveAgentStorageKeys(app, 'c', 'b', undefined);
+    mappedAgentStorageKey(app, 'b', undefined);
+    expect(stored()).toEqual({ 'ganymede::b': 'second' });
+    expect(names()).toEqual([]);
+  });
+
+  it('isn’t held up, or let go, by another notebook’s refused removal', () => {
+    for (const [i, name] of ['stuck', 'a', 'c', 'gone'].entries())
+      put(`ganymede::${name}`, name, i);
+    const real = Storage.prototype.removeItem;
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, name) {
+      if (name === `${ITEM}ganymede::stuck`) throw new DOMException('blocked', 'SecurityError');
+      real.call(this, name);
+    });
+    moveAgentStorageKeys(app, 'stuck', null, undefined);
+    moveAgentStorageKeys(app, 'gone', null, undefined);
+    expect(names()).toEqual([agentStorageName('gone')]);
+    moveAgentStorageKeys(app, 'a', 'b', undefined);
+    moveAgentStorageKeys(app, 'c', 'b', undefined);
+    expect(names()).toEqual([agentStorageName('gone')]);
+  });
+
   it('stays when another page stored it over a write this page had refused', () => {
     const full = fillStorage();
     openAgentStorageKey(app, 'Io.ipynb', undefined);
