@@ -114,7 +114,8 @@ testers (`release.yml`'s `ios` job, set up as
 [docs/releasing.md](../../docs/releasing.md#the-ipad-and-iphone-app-testflight)
 says). Members of the team's internal testing group install it with the
 TestFlight app. TestFlight builds expire after 90 days; the next upload
-replaces them.
+replaces them. A build can also be uploaded
+[without a release](../../docs/releasing.md#testflight-builds-without-a-release).
 
 ## Build
 

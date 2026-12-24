@@ -13,6 +13,8 @@
 #                              the tree
 #     (none of them)           builds it in this repository's root
 #                              (needs Rust (rustup) and Xcode's iOS SDKs)
+#                            A build makes the slices GANYMEDE_FFI_TARGETS
+#                            names (scripts/build-xcframework.sh; default all)
 #   cli/ganymede             the `ganymede` command line tool the Mac app
 #                            bundles in Contents/Helpers and links from
 #                            Settings (#686), from the first that applies:
@@ -83,7 +85,8 @@ build_xcframework() {
     fi
   done
 
-  rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+  # shellcheck disable=SC2086 # one target per word
+  rustup target add ${GANYMEDE_FFI_TARGETS:-aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim}
   (cd "$ganymede" && scripts/build-xcframework.sh)
   rm -rf "$apple/build/GanymedeFFI.xcframework"
   cp -R "$ganymede/target/xcframework/GanymedeFFI.xcframework" "$apple/build/"

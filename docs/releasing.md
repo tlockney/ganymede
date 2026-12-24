@@ -4,9 +4,10 @@ How a release is cut, what it publishes, and what to do when it fails
 partway through. One release publishes everything this repository ships,
 under one version: the `ganymede` command line tool and server, the web
 app (`ganymede-ui-X.Y.Z`), the Mac app, and the iPad and iPhone app on
-TestFlight (#1191). Before v0.24.0 the apps released separately from
-ganymede-ui, as v0.1.0 to v0.23.0; those releases and their
-`ganymede ui install --version` downloads stay where they are.
+TestFlight (#1191). The iPad and iPhone app can also go to TestFlight [by
+itself](#testflight-builds-without-a-release). Before v0.24.0 the apps
+released separately from ganymede-ui, as v0.1.0 to v0.23.0; those releases
+and their `ganymede ui install --version` downloads stay where they are.
 
 ## Order across the repositories
 
@@ -421,7 +422,8 @@ whose title starts with "Mac" (not "Mac and ...") are left out; with
 nothing left the notes say "No changes to the app." The notes end with
 `Built from <commit>.`; the next run reads that line from the newest
 earlier build to know where to start, and without one starts at the
-last `v*` tag. To preview the notes for your
+last `v*` tag. On a branch, a merge of `main` is replaced by the changes of
+`main` that it brought in. To preview the notes for your
 checkout, run `node apps/web/scripts/testflight-notes.mjs --print [<since>]`.
 
 If only that step fails, the build is on TestFlight without notes: the
@@ -477,6 +479,56 @@ publishing run uploads; App Store Connect rejects a build number it already
 has for the version, and a rerun keeps its run number, so if the `ios` job
 uploaded and a later step or job failed, rerunning the job fails at the
 upload (below).
+
+### TestFlight builds without a release
+
+To put the current `main`, or a branch, on TestFlight by itself, run the
+"TestFlight build" workflow (`apple-testflight.yml`): Actions › TestFlight
+build › Run workflow, or
+
+```sh
+gh workflow run apple-testflight.yml --repo tlockney/ganymede
+gh workflow run apple-testflight.yml --repo tlockney/ganymede --ref <branch>
+gh workflow run apple-testflight.yml --repo tlockney/ganymede -f upload=false
+```
+
+It builds the iPad and iPhone app from that ref as the `ios` job does, but
+with only the XCFramework's device slice, signs it, uploads it for internal
+testing, and sets its "What to Test" notes from a second job on Linux. With
+`upload=false` it builds and signs the `.ipa`, then discards it, with no
+upload and no notes: enough to check the signing or the workflow. It makes
+no version bump, tag, GitHub release, changelog entry or other artifact. It
+uses the `release` environment and the secrets above, so a required reviewer
+or a limit on deployment branches there applies to it too. It doesn't check
+CI: look at the ref's checks before starting it. A branch cut before this
+workflow was added needs `main` merged into it first.
+
+The app's version is `apps/web/package.json`'s, and the build number is
+`<base>.<run number>`, where `<base>` is the latest release's build number,
+as for [Mac main builds](#mac-main-builds) (`scripts/apple-build-number.sh`;
+the run number is this workflow's own). That is above the release's upload
+and every earlier build from this workflow. The next release has a new
+version, so these numbers can't make its upload fail.
+
+It refuses to run unless the tree's version is the latest release's: a
+release is in progress or unfinished, or the branch is behind `main`. Wait
+for the release, or update the branch. Otherwise a build could take a number
+under a version that the release is about to upload.
+
+To retry a build job that failed, even after its upload, rerun it: a rerun
+adds the attempt to the number (`501.3.2`). App Store Connect rejects it if
+a later run has uploaded since, so start a new run then. If only the notes
+job failed, "Re-run failed jobs" sets the notes of the same build. Runs go
+one at a time, and GitHub keeps only the newest of those waiting.
+
+The next release's TestFlight notes start at the last such build of a
+commit on `main` whose notes were set, so they list only what came after it.
+A branch's build is replaced for testers by the next build from `main` or
+the next release.
+
+If a failed release run had uploaded a higher build number than the run that
+finally published, every build from this workflow is rejected as too low
+until the next release. Cut a patch release.
 
 ## When it fails
 

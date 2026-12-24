@@ -1,7 +1,7 @@
 // Sets the "What to Test" notes of the TestFlight build release-ios.sh
-// just uploaded (release.yml's `ios` job, #466): the changes since the
-// previous TestFlight build that ship in the iPad and iPhone app
-// (#513). Each build's notes end with the
+// just uploaded (release.yml's `ios` job, #466, and
+// apple-testflight.yml): the changes since the previous TestFlight build
+// that ship in the iPad and iPhone app (#513). Each build's notes end with the
 // commit it was built from ("Built from <sha>."), so the next run reads
 // the previous build's notes to know where to start; without one it
 // starts at the last `v*` tag. Nothing else keeps state.
@@ -171,12 +171,40 @@ export function changedFiles(sha, cwd) {
   }
 }
 
-/** Changes from `base` (exclusive) to HEAD, newest first; the last 30 without a base. */
-function changesSince(base) {
-  const range = base ? [`${base}..HEAD`] : ['-30', 'HEAD'];
-  return parseLog(git(['log', '--first-parent', '--format=%H%x1f%s%x1f%b%x1e', ...range])).map(
-    c => ({ subject: c.subject, files: changedFiles(c.sha) }),
-  );
+// A merge of main into a branch, as git words it. "Merge pull request"
+// entries don't match.
+const MAIN_MERGE = /^Merge (branch 'main'|remote-tracking branch 'origin\/main')(?= |$)/;
+
+/**
+ * Changes from `base` (exclusive) to HEAD, newest first; the last 30
+ * without a base. A merge of main into a branch is replaced by main's own
+ * first-parent changes that it brought in, so a branch build's notes name
+ * them; each commit is listed once.
+ */
+export function changesSince(base, cwd) {
+  const limit = base ? [] : ['-30'];
+  const log = range =>
+    parseLog(
+      git(['log', '--first-parent', '--format=%H%x1f%s%x1f%b%x1e', ...limit, ...range], cwd),
+    );
+  const isMerge = sha => git(['rev-list', '--parents', '-1', sha], cwd).split(' ').length > 2;
+  const seen = new Set();
+  const changes = [];
+  const add = commits => {
+    for (const { sha, subject } of commits) {
+      if (seen.has(sha)) continue;
+      seen.add(sha);
+      if (MAIN_MERGE.test(subject) && isMerge(sha)) {
+        // Without a base, only what the merge brought in: main's older
+        // commits are reached below it.
+        add(log([`${base ?? `${sha}^1`}..${sha}^2`]));
+      } else {
+        changes.push({ subject, files: changedFiles(sha, cwd) });
+      }
+    }
+  };
+  add(log([base ? `${base}..HEAD` : 'HEAD']));
+  return base ? changes : changes.slice(0, 30);
 }
 
 /**

@@ -564,11 +564,17 @@ jobs:
         run: |
           shellcheck -s sh site/install.sh scripts/test-install.sh scripts/test-workstation.sh validation/nb-cli.sh scripts/ci-changes.sh scripts/test-ci-changes.sh scripts/apps-ci-changes.sh
           shellcheck scripts/ensure-main-build.sh scripts/test-ensure-main-build.sh
+          shellcheck scripts/apple-build-number.sh scripts/test-apple-build-number.sh
+          shellcheck scripts/build-xcframework.sh scripts/test-build-xcframework.sh
           shellcheck scripts/prepend-changelog.sh scripts/test-prepend-changelog.sh
       - if: needs.changes.outputs.code != 'false'
         run: scripts/test-ci-changes.sh
       - if: needs.changes.outputs.code != 'false'
         run: scripts/test-ensure-main-build.sh
+      - if: needs.changes.outputs.code != 'false'
+        run: scripts/test-apple-build-number.sh
+      - if: needs.changes.outputs.code != 'false'
+        run: scripts/test-build-xcframework.sh
       - if: needs.changes.outputs.code != 'false'
         run: scripts/test-prepend-changelog.sh
       - if: needs.changes.outputs.code != 'false'

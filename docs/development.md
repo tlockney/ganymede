@@ -184,6 +184,9 @@ prompt on known diffs and scores what it catches (on each change to
   (`macos` or `macos_cli` from `scripts/apps-ci-changes.sh`) and puts it
   on the `main-build` prerelease ([Mac main builds](releasing.md#mac-main-builds));
   `apple-ui-tests.yml` runs the XCUITests nightly and by hand;
+  `apple-testflight.yml` uploads the iPad and iPhone app to TestFlight by
+  hand, without a release
+  ([TestFlight builds](releasing.md#testflight-builds-without-a-release));
   `web-e2e-webkit.yml` runs the WebKit e2e projects nightly on macOS;
   `web-e2e-repeat.yml` repeats one Chromium spec by hand (a flake fix's
   proof); `web-e2e-cdp-kernel-main.yml` runs the e2e suite weekly against
