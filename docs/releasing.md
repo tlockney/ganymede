@@ -495,13 +495,15 @@ gh workflow run apple-testflight.yml --repo tlockney/ganymede -f upload=false
 It builds the iPad and iPhone app from that ref as the `ios` job does, but
 with only the XCFramework's device slice, signs it, uploads it for internal
 testing, and sets its "What to Test" notes from a second job on Linux. With
-`upload=false` it builds and signs the `.ipa`, then discards it, with no
-upload and no notes: enough to check the signing or the workflow. It makes
-no version bump, tag, GitHub release, changelog entry or other artifact. It
-uses the `release` environment and the secrets above, so a required reviewer
-or a limit on deployment branches there applies to it too. It doesn't check
-CI: look at the ref's checks before starting it. A branch cut before this
-workflow was added needs `main` merged into it first.
+`upload=false` it builds and signs the `.ipa`, then discards it: nothing
+goes to TestFlight and no notes are set, but the build's debug symbols and
+source maps still go to Sentry. That is enough to check the signing or the
+workflow. It makes no version bump, tag, GitHub release, changelog entry or
+other artifact. It uses the `release` environment and the secrets above, so
+a required reviewer or a limit on deployment branches there applies to it
+too. It doesn't check CI: look at the ref's checks before starting it. A
+branch cut before this workflow was added needs `main` merged into it
+first.
 
 The app's version is `apps/web/package.json`'s, and the build number is
 `<base>.<run number>`, where `<base>` is the latest release's build number,
