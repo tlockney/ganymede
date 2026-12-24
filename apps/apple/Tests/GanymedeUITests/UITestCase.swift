@@ -12,6 +12,10 @@ class GanymedeUITestCase: XCTestCase {
     /// The app's kernel log for this test (KernelTrace.swift), outside
     /// `rootDir` so the sidebar doesn't list it.
     private var kernelLog: URL?
+    /// What that log holds so far; empty when nothing wrote one.
+    var kernelLogText: String {
+        kernelLog.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    }
 
     #if os(macOS)
     nonisolated static let defaultKernelName = "cdp-node"
@@ -38,8 +42,8 @@ class GanymedeUITestCase: XCTestCase {
             if failed { printKeyLog(rootDir) }
             try? FileManager.default.removeItem(at: rootDir)
         }
+        if failed { printKernelLog() }
         if let kernelLog {
-            if failed { printKernelLog(kernelLog) }
             try? FileManager.default.removeItem(at: kernelLog)
         }
         try super.tearDownWithError()
@@ -57,8 +61,13 @@ class GanymedeUITestCase: XCTestCase {
 
     /// What passed between the app and its in-app kernels (#1249), printed
     /// when a test fails.
-    private func printKernelLog(_ file: URL) {
-        guard let log = try? String(contentsOf: file, encoding: .utf8) else { return }
+    private func printKernelLog() {
+        let log = kernelLogText
+        guard !log.isEmpty else {
+            // Not every test starts an in-app kernel.
+            print("==== KERNEL LOG: no kernel log was written")
+            return
+        }
         print("==== KERNEL LOG BEGIN\n\(log)==== KERNEL LOG END")
     }
 

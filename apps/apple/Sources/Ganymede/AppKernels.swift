@@ -690,8 +690,12 @@ final class AppKernels: NSObject {
             }
             toPage(start)
         case .send(let kernel, let channel, let message):
-            guard runs[kernel]?.server === server else { return }
-            toPage(["kernel": kernel, "op": "send", "channel": channel, "json": message])
+            let send: [String: Any] = ["kernel": kernel, "op": "send", "channel": channel, "json": message]
+            guard runs[kernel]?.server === server else {
+                if let what = traced(send) { trace("dropped", what) }
+                return
+            }
+            toPage(send)
         case .stop(let kernel):
             guard runs[kernel]?.server === server else { return }
             losses[kernel] = nil
@@ -969,14 +973,17 @@ final class AppKernels: NSObject {
             guard let kernel = body["kernel"] as? String, let run = current(kernel, body),
                   let channel = body["channel"] as? String, let json = body["json"] as? String
             else { return }
-            if let what = traced(received: body) { trace("answered", what) }
-            run.server.deliver(kernel, run: run.serverRun, channel: channel, message: json)
+            let what = traced(received: body)
+            let taken = run.server.deliver(kernel, run: run.serverRun, channel: channel, message: json)
+            if let what { trace(taken ? "answered" : "server refused", what) }
         case "closed":
             // Ended without the server asking (cdp-kernel ends a kernel
             // only on a shutdown_request, so not today): a crash, which
             // counts toward the restart limit.
             guard let kernel = body["kernel"] as? String, let run = current(kernel, body) else { return }
-            if let what = traced(received: body) { tracePage("kernel closed: \(what)") }
+            // Not `traced`, which is nil when only the unified log listens.
+            let what = KernelTrace.describe(op: "closed", kernel: kernel, run: run.number, channel: nil, json: nil)
+            tracePage("kernel closed: \(what)")
             runs[kernel] = nil
             owners[kernel] = nil
             updateActivity()

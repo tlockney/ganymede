@@ -161,6 +161,12 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitFor(element("ipad-tab-strip"), timeout: 10)
         element("run-button").tap()
         waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 30)
+        // The app wrote the kernel log a failed test prints (#1249).
+        XCTAssertTrue(
+            waitUntil(timeout: 10) {
+                kernelLogText.contains("page ready") && kernelLogText.contains("answered: message")
+            },
+            "kernel log: \(kernelLogText)")
 
         for name in ["hide-beta", "hide-gamma"] {
             let row = app.descendants(matching: .any)

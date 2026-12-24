@@ -40,9 +40,11 @@ private final class SilentPresenter: DialogPresenter {
 private final class RecordingSink: KernelSink, @unchecked Sendable {
     /// Main actor only, as `AppKernels` calls it.
     var delivered: [(run: Int, channel: String, message: String)] = []
+    /// What `deliver` answers; false is a server that refuses the message.
+    var accepts = true
     func deliver(_ id: String, run: Int, channel: String, message: String) -> Bool {
         delivered.append((run, channel, message))
-        return true
+        return accepts
     }
     func ended(_ id: String, run: Int, reason: String) {}
 }
@@ -288,7 +290,10 @@ final class KernelHostTests: XCTestCase {
 
         let start = "start kernel=k1 run=1"
         let send = "send kernel=k1 run=1 channel=shell type=kernel_info_request"
-        let steps = ["queued: \(start)", "queued: \(send)", "page ready, 2 queued", "sent: \(start)", "sent: \(send)"]
+        let steps = [
+            "page load started", "queued: \(start)", "queued: \(send)", "navigation committed",
+            "page ready, 2 queued", "sent: \(start)", "sent: \(send)",
+        ]
         let found = lines.compactMap { line in steps.first { line.hasPrefix($0) } }
         XCTAssertEqual(found, steps, lines.joined(separator: "\n"))
         XCTAssertTrue(
@@ -296,6 +301,110 @@ final class KernelHostTests: XCTestCase {
             lines.joined(separator: "\n"))
         XCTAssertFalse(lines.contains { $0.contains("MARKER") }, lines.joined(separator: "\n"))
         kernels.handle(.stop(kernel: "k1"), from: sink)
+    }
+
+    /// The trace says when a message goes no further: the server refuses a
+    /// reply, a reply is from a run that isn't current, or a request is from
+    /// a server that doesn't own the kernel. A kernel that closes itself is
+    /// traced too.
+    @MainActor
+    func testTheTraceSaysWhereAMessageStopped() async throws {
+        let server = try server()
+        defer { server.stop() }
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let kernels = AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger))
+        kernels.notebookRoot = dir
+        var lines: [String] = []
+        kernels.onTrace = { lines.append($0) }
+        try kernels.serve(server)
+        let ui = uiView()
+        kernels.lend(ui)
+
+        let sink = RecordingSink()
+        sink.accepts = false
+        let request = #"{"header": {"msg_id": "1", "msg_type": "kernel_info_request", "session": "s", "username": "", "version": "5.3"}, "parent_header": {}, "metadata": {}, "content": {}}"#
+        kernels.handle(.start(kernel: "k1", run: 41, launch: "{}"), from: sink)
+        kernels.handle(.send(kernel: "k1", channel: "shell", message: request), from: sink)
+        let refused = "server refused: message kernel=k1 run=1 channel=shell type=kernel_info_reply"
+        try await eventually("the refused reply") { lines.contains(refused) }
+        XCTAssertFalse(lines.contains { $0.hasPrefix("answered: ") }, lines.joined(separator: "\n"))
+
+        kernels.handle(.send(kernel: "k1", channel: "control", message: request), from: RecordingSink())
+        XCTAssertTrue(
+            lines.contains { $0.hasPrefix("dropped: send kernel=k1") && $0.contains("channel=control") },
+            lines.joined(separator: "\n"))
+
+        _ = try await eval(kernels.webView, """
+            webkit.messageHandlers.kernelHost.postMessage(
+              { kernel: 'k1', run: 999, op: 'message', channel: 'shell', json: '{}' });
+            true
+            """)
+        try await eventually("the stale run's message") {
+            lines.contains("dropped: message kernel=k1 run=999 channel=shell")
+        }
+
+        _ = try await eval(kernels.webView, """
+            webkit.messageHandlers.kernelHost.postMessage({ kernel: 'k1', run: 1, op: 'closed' });
+            true
+            """)
+        try await eventually("the closed kernel") { lines.contains("kernel closed: closed kernel=k1 run=1") }
+    }
+
+    /// The trace says when a server on another port unloads the kernel page.
+    @MainActor
+    func testTheTraceSaysWhenTheKernelPageIsUnloaded() async throws {
+        let first = try server()
+        defer { first.stop() }
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let kernels = AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger))
+        var lines: [String] = []
+        kernels.onTrace = { lines.append($0) }
+        try kernels.serve(first)
+        let ui = uiView()
+        kernels.lend(ui)
+        kernels.handle(.start(kernel: "k1", run: 1, launch: "{}"), from: RecordingSink())
+        try await eventually("the page") { lines.contains { $0.hasPrefix("page ready") } }
+        XCTAssertFalse(lines.contains("page unloaded"))
+
+        let second = try server()
+        defer { second.stop() }
+        try kernels.serve(second)
+        XCTAssertTrue(lines.contains("page unloaded"), lines.joined(separator: "\n"))
+    }
+
+    /// The trace says why a kernel page that didn't load was given up on.
+    @MainActor
+    func testTheTraceSaysWhenTheKernelPageFailsToLoad() throws {
+        let server = try server()
+        defer { server.stop() }
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let kernels = AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger))
+        var lines: [String] = []
+        kernels.onTrace = { lines.append($0) }
+        try kernels.serve(server)
+        kernels.handle(.start(kernel: "k1", run: 1, launch: "{}"), from: RecordingSink())
+
+        // As WebKit reports it, before the load above can finish.
+        kernels.webView.navigationDelegate?.webView?(
+            kernels.webView, didFailProvisionalNavigation: nil, withError: URLError(.cannotConnectToHost))
+        XCTAssertTrue(lines.contains("load failed: NSURLErrorDomain -1004"), lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.contains { $0.hasPrefix("page ended: failed") }, lines.joined(separator: "\n"))
+    }
+
+    /// The UI tests' log file gets each line, and a second writer on it (a
+    /// relaunch) appends.
+    func testTheTraceFileAppendsAcrossWriters() throws {
+        let url = dir.appendingPathComponent("kernel-log.txt")
+        let first = try XCTUnwrap(KernelTraceFile(url: url))
+        first.write("one")
+        first.write("two")
+        let second = try XCTUnwrap(KernelTraceFile(url: url))
+        second.write("three")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        // Each line is a time stamp, a space, then what was written.
+        XCTAssertEqual(
+            text.split(separator: "\n").map { String($0.drop { $0 != " " }.dropFirst()) },
+            ["one", "two", "three"])
     }
 
     /// A trace line takes only the type from a message, as one word.
@@ -1028,6 +1137,8 @@ final class KernelHostTests: XCTestCase {
             now: { current }
         )
         kernels.onLostRestartLimit = { limited.append($0) }
+        var lines: [String] = []
+        kernels.onTrace = { lines.append($0) }
         kernels.notebookRoot = dir
         try kernels.serve(server)
         let ui = uiView()
@@ -1055,6 +1166,7 @@ final class KernelHostTests: XCTestCase {
             try await eventually("restart \(n)", idle)
         }
         XCTAssertEqual(limited, [])
+        XCTAssertTrue(lines.contains("page ended: lost, 1 runs lost"), lines.joined(separator: "\n"))
 
         current = current.addingTimeInterval(65)
         kernels.kernelPageEnded(reason: "lost")

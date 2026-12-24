@@ -1,11 +1,35 @@
 import Foundation
 import os
 
+/// The UI tests' log file. It appends, so a relaunch keeps the lines from
+/// before it.
+final class KernelTraceFile {
+    private let handle: FileHandle
+
+    /// Nil when `url` can't be created or opened.
+    init?(url: URL) {
+        if !FileManager.default.fileExists(atPath: url.path) {
+            _ = FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return nil }
+        _ = try? handle.seekToEnd()
+        self.handle = handle
+    }
+
+    func write(_ line: String) {
+        let stamp = String(format: "%.3f", Date().timeIntervalSince1970)
+        // Test diagnostics only, so a failed write is ignored.
+        try? handle.write(contentsOf: Data("\(stamp) \(line)\n".utf8))
+    }
+}
+
 /// What happens between `AppKernels` and its kernel page, so a cell that
 /// stays running shows which step stopped (#1249): in the unified log
 /// (category `kernel`), and under `-UITesting` in the file
-/// `--uitest-kernel-log` names. A line names steps, kernels and message
-/// types, never content, code, output, parameters, paths or tokens.
+/// `--uitest-kernel-log` names. A line names steps and kernels, never
+/// content, code, output, parameters, paths or tokens. A message's line
+/// also names its type in that file and in `onTrace`, not in the unified
+/// log alone (`wantsType`).
 @MainActor
 enum KernelTrace {
     private static let osLog = OSLog(subsystem: "com.ganymede-server.Ganymede", category: "kernel")
@@ -13,17 +37,11 @@ enum KernelTrace {
 
     #if DEBUG
     /// The UI tests' log, kept open; nil outside `-UITesting`.
-    private static let file: FileHandle? = {
-        guard let url = UITestHarness.active?.kernelLog else { return nil }
-        if !FileManager.default.fileExists(atPath: url.path) {
-            _ = FileManager.default.createFile(atPath: url.path, contents: nil)
-        }
-        let handle = try? FileHandle(forWritingTo: url)
-        _ = try? handle?.seekToEnd()
-        return handle
-    }()
+    private static let file: KernelTraceFile? = UITestHarness.active?.kernelLog.flatMap {
+        KernelTraceFile(url: $0)
+    }
     #else
-    private static let file: FileHandle? = nil
+    private static let file: KernelTraceFile? = nil
     #endif
 
     /// A step of the page's life. `hook` is `AppKernels.onTrace`.
@@ -75,9 +93,6 @@ enum KernelTrace {
     }
 
     private static func write(_ line: String) {
-        guard let file else { return }
-        let stamp = String(format: "%.3f", Date().timeIntervalSince1970)
-        // Test diagnostics only, so a failed write is ignored.
-        try? file.write(contentsOf: Data("\(stamp) \(line)\n".utf8))
+        file?.write(line)
     }
 }
