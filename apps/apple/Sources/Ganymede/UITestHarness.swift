@@ -51,6 +51,9 @@ enum UITestHarness {
         /// starts muted under that name (`KernelHost.mutes`,
         /// ganymede-ui#1222), so a test finds its Unmute buttons.
         let muteThisDevice: String?
+        /// `--uitest-kernel-log <path>`: `KernelTrace` also appends its lines
+        /// to this file, outside the root so it isn't in the sidebar (#1249).
+        let kernelLog: URL?
         /// `--uitest-no-focused-menu-values`: the iPad scene publishes no
         /// focused page, Zen toggles or tab commands to the menus, as after a
         /// first launch (#1348, #1456), so a test runs the menu's fallbacks
@@ -125,6 +128,7 @@ enum UITestHarness {
             // person would have set in Settings › Shortcuts.
             userMenuKeys: UserMenuKeys.decode(value(after: "--uitest-menu-keys").map { Data($0.utf8) }),
             muteThisDevice: value(after: "--uitest-mute-this-device"),
+            kernelLog: value(after: "--uitest-kernel-log").map { URL(fileURLWithPath: $0, isDirectory: false) },
             withholdsFocusedMenuValues: arguments.contains("--uitest-no-focused-menu-values"),
             dropsSceneTabs: arguments.contains("--uitest-drop-scene-tabs"),
             suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"

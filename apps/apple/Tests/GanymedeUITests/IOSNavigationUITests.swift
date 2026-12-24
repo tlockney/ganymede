@@ -141,6 +141,11 @@ final class IOSNavigationUITests: GanymedeUITestCase {
     func testIPadHiddenTabsWebViewsStayOutOfTheAccessibilityTree() throws {
         try XCTSkipUnless(isPad, "iPad-only multi-WebView tab test")
 
+        // Each step that opens a page starts a web content process. On a busy
+        // CI runner the kernel's page took 17 s to load, and in another run
+        // hadn't after 33 s (#1249). A page that never loads still fails.
+        let newPageTimeout: TimeInterval = 90
+
         try writeNotebook(
             relativePath: "hide-alpha.ipynb",
             cells: [codeCell("console.log('HIDE_ALPHA_LIVE_' + (40 + 2));"), markdownCell("# Hide Alpha")]
@@ -156,11 +161,17 @@ final class IOSNavigationUITests: GanymedeUITestCase {
 
         XCUIDevice.shared.orientation = .landscapeLeft
         launchApp(openPath: "hide-alpha.ipynb")
-        waitForNotebookOpen(timeout: 35)
-        waitForPageText("Hide Alpha", timeout: 25)
+        waitForNotebookOpen(timeout: newPageTimeout)
+        waitForPageText("Hide Alpha", timeout: newPageTimeout)
         waitFor(element("ipad-tab-strip"), timeout: 10)
         element("run-button").tap()
-        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 30)
+        waitForPageText("HIDE_ALPHA_LIVE_42", timeout: newPageTimeout)
+        // The app wrote the kernel log a failed test prints (#1249).
+        XCTAssertTrue(
+            waitUntil(timeout: 10) {
+                kernelLogText.contains("page ready") && kernelLogText.contains("answered: message")
+            },
+            "kernel log: \(kernelLogText)")
 
         for name in ["hide-beta", "hide-gamma"] {
             let row = app.descendants(matching: .any)
@@ -168,7 +179,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
                 .firstMatch
             waitFor(row, timeout: 15)
             row.tap()
-            waitForPageText("Hide \(name.dropFirst(5).capitalized)", timeout: 25)
+            waitForPageText("Hide \(name.dropFirst(5).capitalized)", timeout: newPageTimeout)
         }
 
         let tabs = elements("ipad-tab")
@@ -197,7 +208,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         // The heading of the entry it opened at, `jupyter.display(obj, options?)`.
         let referenceText = app.webViews.staticTexts
             .containing(NSPredicate(format: "label CONTAINS 'display(obj'")).firstMatch
-        XCTAssertTrue(waitUntil(timeout: 15) { referenceText.exists }, "the reference page is in the tree")
+        XCTAssertTrue(waitUntil(timeout: newPageTimeout) { referenceText.exists }, "the reference page is in the tree")
         alphaTab.tap()
         waitForPageText("HIDE_ALPHA_LIVE_42", timeout: 15)
         assertReachablePages(["hide-alpha"], of: notebooks, "back on Alpha")

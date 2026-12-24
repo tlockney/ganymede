@@ -175,6 +175,8 @@ final class AppKernels: NSObject {
     private var losses: [String: [Date]] = [:]
     /// Called on the main actor when `maxLostRestarts` stops a restart.
     var onLostRestartLimit: ((String) -> Void)?
+    /// Also given every `KernelTrace` line, for unit tests.
+    var onTrace: ((String) -> Void)?
     /// Whether newly started Pyodide kernels may install packages from the
     /// internet (#294); overridable in unit tests.
     var allowPackageInstalls: @MainActor () -> Bool = { PyodideSettings.allowPackageInstalls() }
@@ -307,8 +309,7 @@ final class AppKernels: NSObject {
             }
         }
         if !pending.isEmpty && !loaded {
-            loaded = true
-            webView.load(Self.kernelPageRequest(server.url))
+            load(server.url)
         }
     }
 
@@ -649,6 +650,8 @@ final class AppKernels: NSObject {
         switch event {
         case .start(let kernel, let serverRun, let launch):
             if maxLostRestarts >= 0, recentLosses(for: kernel, at: now()).count > maxLostRestarts {
+                let what = KernelTrace.describe(op: "start", kernel: kernel, run: nil, channel: nil, json: nil)
+                tracePage("restart limit, refused: \(what)")
                 server.ended(kernel, run: serverRun, reason: "lost")
                 onLostRestartLimit?(kernel)
                 return
@@ -689,8 +692,12 @@ final class AppKernels: NSObject {
             }
             toPage(start)
         case .send(let kernel, let channel, let message):
-            guard runs[kernel]?.server === server else { return }
-            toPage(["kernel": kernel, "op": "send", "channel": channel, "json": message])
+            let send: [String: Any] = ["kernel": kernel, "op": "send", "channel": channel, "json": message]
+            guard runs[kernel]?.server === server else {
+                if let what = traced(send, owned: false) { trace("dropped", what) }
+                return
+            }
+            toPage(send)
         case .stop(let kernel):
             guard runs[kernel]?.server === server else { return }
             losses[kernel] = nil
@@ -847,19 +854,80 @@ final class AppKernels: NSObject {
     private func toPage(_ message: [String: Any]) {
         keepInWindow()
         if !loaded, let url = serverURL {
-            loaded = true
-            webView.load(Self.kernelPageRequest(url))
+            load(url)
         }
         if ready {
             deliver(message)
         } else {
             pending.append(message)
+            if let what = traced(message) { trace("queued", what + windowNote) }
         }
     }
 
+    private func load(_ server: URL) {
+        loaded = true
+        tracePage("page load started")
+        webView.load(Self.kernelPageRequest(server))
+    }
+
     private func deliver(_ message: [String: Any]) {
+        let what = traced(message)
+        if let what { trace("sent", what + windowNote) }
+        // Not awaited, so queued messages keep their order. The result only
+        // says in the trace whether the page had its host.
         webView.callAsyncJavaScript(
-            "window.ganymedeKernelHost?.deliver(m)", arguments: ["m": message], in: nil, in: .page)
+            "if (!window.ganymedeKernelHost) return false; window.ganymedeKernelHost.deliver(m); return true",
+            arguments: ["m": message], in: nil, in: .page
+        ) { [weak self] result in
+            guard let what else { return }
+            let outcome: String
+            switch result {
+            case .success(let value):
+                outcome = value as? Bool == true ? "page took it" : "no kernel host in the page"
+            case .failure(let error):
+                let error = error as NSError
+                outcome = "failed: \(error.domain) \(error.code)"
+            }
+            self?.trace(outcome, what)
+        }
+    }
+
+    /// A message to the page as its trace lines name it; nil when no one
+    /// would see them. One that isn't from the kernel's server (`owned`)
+    /// names no run, as the current one isn't its.
+    private func traced(_ message: [String: Any], owned: Bool = true) -> String? {
+        guard KernelTrace.wantsMessages(hook: onTrace) else { return nil }
+        let kernel = message["kernel"] as? String ?? ""
+        return KernelTrace.describe(
+            op: message["op"] as? String ?? "",
+            kernel: kernel,
+            run: message["run"] as? Int ?? (owned ? runs[kernel]?.number : nil),
+            channel: message["channel"] as? String,
+            json: KernelTrace.wantsType(hook: onTrace) ? message["json"] as? String : nil)
+    }
+
+    /// The same for a message from the page.
+    private func traced(received body: [String: Any]) -> String? {
+        guard KernelTrace.wantsMessages(hook: onTrace) else { return nil }
+        return KernelTrace.describe(
+            op: body["op"] as? String ?? "",
+            kernel: body["kernel"] as? String ?? "",
+            run: body["run"] as? Int,
+            channel: body["channel"] as? String,
+            json: KernelTrace.wantsType(hook: onTrace) ? body["json"] as? String : nil)
+    }
+
+    private func trace(_ step: String, _ what: String) {
+        KernelTrace.message("\(step): \(what)", hook: onTrace)
+    }
+
+    private func tracePage(_ line: String) {
+        KernelTrace.page(line, hook: onTrace)
+    }
+
+    /// WebKit suspends a web view in no window.
+    private var windowNote: String {
+        webView.window == nil ? ", web view in no window" : ""
     }
 
     /// kernel.html on the server, with no query. Loading without the token is
@@ -896,6 +964,7 @@ final class AppKernels: NSObject {
         switch body["op"] as? String {
         case "ready":
             ready = true
+            tracePage("page ready, \(pending.count) queued")
             for message in pending { deliver(message) }
             pending = []
         case "owner":
@@ -907,12 +976,19 @@ final class AppKernels: NSObject {
             guard let kernel = body["kernel"] as? String, let run = current(kernel, body),
                   let channel = body["channel"] as? String, let json = body["json"] as? String
             else { return }
-            run.server.deliver(kernel, run: run.serverRun, channel: channel, message: json)
+            let what = traced(received: body)
+            let taken = run.server.deliver(kernel, run: run.serverRun, channel: channel, message: json)
+            // A background server's `true` means only that the message is
+            // queued for its socket.
+            if let what { trace(taken ? "answered" : "server refused", what) }
         case "closed":
             // Ended without the server asking (cdp-kernel ends a kernel
             // only on a shutdown_request, so not today): a crash, which
             // counts toward the restart limit.
             guard let kernel = body["kernel"] as? String, let run = current(kernel, body) else { return }
+            // Not `traced`, which is nil when only the unified log listens.
+            let what = KernelTrace.describe(op: "closed", kernel: kernel, run: run.number, channel: nil, json: nil)
+            tracePage("kernel closed: \(what)")
             runs[kernel] = nil
             owners[kernel] = nil
             updateActivity()
@@ -924,7 +1000,10 @@ final class AppKernels: NSObject {
 
     /// The run `body` names, if it is still kernel `kernel`'s.
     private func current(_ kernel: String, _ body: [String: Any]) -> Run? {
-        guard let run = runs[kernel], body["run"] as? Int == run.number else { return nil }
+        guard let run = runs[kernel], body["run"] as? Int == run.number else {
+            if let what = traced(received: body) { trace("dropped", what) }
+            return nil
+        }
         return run
     }
 
@@ -936,6 +1015,7 @@ final class AppKernels: NSObject {
     func kernelPageEnded(reason: String = "lost") {
         device.dropPage()
         let lost = runs
+        tracePage("page ended: \(reason), \(lost.count) runs lost")
         runs = [:]
         owners = [:]
         loaded = false
@@ -960,6 +1040,7 @@ final class AppKernels: NSObject {
         loaded = false
         ready = false
         pending = []
+        tracePage("page unloaded")
         webView.load(URLRequest(url: URL(string: "about:blank")!))
     }
 
@@ -1048,6 +1129,7 @@ extension AppKernels: WKNavigationDelegate {
     /// Again at commit: the old page ran until now, and a call it made
     /// after the navigation started would otherwise outlive it.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        tracePage("navigation committed")
         device.dropPage()
         owners = [:]
     }
@@ -1072,6 +1154,7 @@ extension AppKernels: WKNavigationDelegate {
     private func loadFailed(_ error: Error) {
         let error = error as NSError
         guard loaded, !ready, !(error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled) else { return }
+        tracePage("load failed: \(error.domain) \(error.code)")
         kernelPageEnded(reason: "failed")
     }
 }

@@ -9,6 +9,13 @@ import UIKit
 class GanymedeUITestCase: XCTestCase {
     var rootDir: URL!
     var app: XCUIApplication!
+    /// The app's kernel log for this test (KernelTrace.swift), outside
+    /// `rootDir` so the sidebar doesn't list it.
+    private var kernelLog: URL?
+    /// What that log holds so far; empty when nothing wrote one.
+    var kernelLogText: String {
+        kernelLog.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    }
 
     #if os(macOS)
     nonisolated static let defaultKernelName = "cdp-node"
@@ -24,15 +31,20 @@ class GanymedeUITestCase: XCTestCase {
         rootDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ganymede-xcuitest-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        kernelLog = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ganymede-kernel-log-\(UUID().uuidString).txt", isDirectory: false)
     }
 
     override func tearDownWithError() throws {
         app?.terminate()
+        let failed = testRun.map { $0.failureCount + $0.unexpectedExceptionCount > 0 } ?? false
         if let rootDir {
-            if let run = testRun, run.failureCount + run.unexpectedExceptionCount > 0 {
-                printKeyLog(rootDir)
-            }
+            if failed { printKeyLog(rootDir) }
             try? FileManager.default.removeItem(at: rootDir)
+        }
+        if failed { printKernelLog() }
+        if let kernelLog {
+            try? FileManager.default.removeItem(at: kernelLog)
         }
         try super.tearDownWithError()
     }
@@ -45,6 +57,18 @@ class GanymedeUITestCase: XCTestCase {
         let file = rootDir.appendingPathComponent("key-log.txt")
         guard let log = try? String(contentsOf: file, encoding: .utf8) else { return }
         print("==== KEY LOG BEGIN\n\(log)==== KEY LOG END")
+    }
+
+    /// What passed between the app and its in-app kernels (#1249), printed
+    /// when a test fails.
+    private func printKernelLog() {
+        let log = kernelLogText
+        guard !log.isEmpty else {
+            // Not every test starts an in-app kernel.
+            print("==== KERNEL LOG: no kernel log was written")
+            return
+        }
+        print("==== KERNEL LOG BEGIN\n\(log)==== KERNEL LOG END")
     }
 
     // MARK: - Launch
@@ -88,6 +112,9 @@ class GanymedeUITestCase: XCTestCase {
         }
         if remoteAllowDevice {
             args.append("--uitest-remote-allow-device")
+        }
+        if let kernelLog {
+            args += ["--uitest-kernel-log", kernelLog.path]
         }
         if let windowSize {
             args += ["--uitest-window-size", windowSize]
