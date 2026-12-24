@@ -33,11 +33,19 @@ final class PageTabState: Identifiable {
     /// The file on this Mac the tab shows, kept for the saved tab set
     /// (#1224), which views read and so must not touch the disk.
     var savedFile: RestorableTabSet.SavedFile?
-    /// The restored notebook's old path when it moved while the app was
-    /// closed (#1224), for the page (`move`), and saved with the tab. Kept
-    /// until the page has a notebook open (`pageOpened`), or `show` loads
-    /// something else.
-    var movedFrom: String?
+    /// The restored notebook's move while the app was closed (#1224), for
+    /// the page (`move`). Kept until the page has a notebook open
+    /// (`pageOpened`), or `show` loads something else.
+    var pendingMove: PendingMove?
+    /// Its old path, saved with the tab. The time is not: a later launch
+    /// gives the move its own.
+    var movedFrom: String? { pendingMove?.from }
+
+    struct PendingMove: Equatable {
+        var from: String
+        /// When the tab was restored.
+        var at: Date
+    }
     /// One-time notice shown when a machine's start folder wasn't found (#827).
     var startFolderNotice: String? = nil
     /// Whether the page has said what it shows outside its initial load.
@@ -80,10 +88,11 @@ final class PageTabState: Identifiable {
 
     /// What the page is told before it loads: nil unless the notebook moved.
     var move: NotebookMove? {
-        guard let movedFrom else { return nil }
+        guard let pendingMove else { return nil }
+        let (from, at) = (pendingMove.from, pendingMove.at)
         switch loaded {
-        case .file(let url): return NotebookMove(from: movedFrom, to: url.path)
-        case .machineFile(_, let path): return NotebookMove(from: movedFrom, to: path)
+        case .file(let url): return NotebookMove(from: from, to: url.path, at: at)
+        case .machineFile(_, let path): return NotebookMove(from: from, to: path, at: at)
         case .folder, .console, .machineFolder: return nil
         }
     }
@@ -91,7 +100,7 @@ final class PageTabState: Identifiable {
     /// What the page says it has open. It moves what it keeps by path before
     /// it opens a notebook (App.tsx), so with one open the move is done.
     func pageOpened(_ path: String?) {
-        if path != nil, movedFrom != nil { movedFrom = nil }
+        if path != nil, pendingMove != nil { pendingMove = nil }
     }
 
     /// Reads `savedFile` again: after the tab shows something else, and
@@ -125,7 +134,7 @@ final class PageTabState: Identifiable {
     ) {
         target = shown
         loaded = shown
-        movedFrom = nil
+        pendingMove = nil
         savedFile = nil
         let nextPlace = placeResolver(shown)
         loadedPlace = nextPlace
@@ -877,14 +886,16 @@ final class WorkspaceTabController {
     /// opened while the window waited for the set (#1224), and a first page
     /// that by then shows something else, are kept after the restored ones,
     /// one of them selected.
-    /// `movedFrom` is `RestoredTabs.Restored.movedFrom`.
+    /// `movedFrom` is `RestoredTabs.Restored.movedFrom`, and `movedAt` the
+    /// time of those moves.
     func restore(
         from tabSet: RestorableTabSet,
         placeResolver: (WindowTarget) -> Place,
         machineNameResolver: (Place) -> String?,
         thisMacRootResolver: (Place) -> URL?,
         fallbackRoot: URL,
-        movedFrom: [Int: String] = [:]
+        movedFrom: [Int: String] = [:],
+        movedAt: Date = Date()
     ) {
         guard !tabSet.tabs.isEmpty else { return }
         let existingInitial = untouchedInitialPage
@@ -918,7 +929,7 @@ final class WorkspaceTabController {
                     initial.pagePlace = WorkspacePagePlace(place: place, root: thisMacRootResolver(place)?.path)
                     initial.sidebarRoot = sidebarRoot
                     initial.savedFile = file
-                    initial.movedFrom = nil
+                    initial.pendingMove = nil
                     let descriptor = initial.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: initial.id, descriptor: descriptor, payload: .page(initial)))
                 } else {
@@ -931,7 +942,7 @@ final class WorkspaceTabController {
                         document: pageDocumentFactory()
                     )
                     pageTab.savedFile = file
-                    pageTab.movedFrom = movedFrom[index]
+                    pageTab.pendingMove = movedFrom[index].map { .init(from: $0, at: movedAt) }
                     let descriptor = pageTab.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: pageTab.id, descriptor: descriptor, payload: .page(pageTab)))
                 }

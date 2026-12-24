@@ -1,11 +1,13 @@
 /**
  * Lightweight helpers for built-in agent workspace scoping and IndexedDB key
- * persistence across notebook/folder renames (#123, #249).
+ * persistence across notebook/folder renames (#123, #249). A conversation's
+ * database goes with the last entry naming its key (ganymede#1232).
  *
  * Pure TypeScript with zero Pi runtime imports so `App.tsx` can call these
  * eagerly without pulling any agent chunks into the main bundle.
  */
 
+import { agentStorageName } from '@ganymede-ui/agent/storage-name';
 import type { BackendConfig } from './backends';
 import { within } from './file-actions';
 import { recentsKey } from './recents';
@@ -46,6 +48,9 @@ interface Entry {
  * page, and must stay so.
  */
 const pending = new Map<string, Entry | null>();
+
+/** Keys an entry has just lost. Their databases go if nothing else names them. */
+const dropped = new Set<string>();
 
 declare global {
   interface Window {
@@ -157,8 +162,20 @@ function forgetInOldMap(id: string): void {
   localStorage.setItem(OLD_MAP_KEY, JSON.stringify(map));
 }
 
+/** The key in `id`'s item, whatever `pending` holds for it. */
+function storedKey(id: string): unknown {
+  try {
+    return parseJson(localStorage.getItem(ITEM_PREFIX + id))?.key;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Stores an entry, or removes it (`null`). False if storage refused. */
 function writeEntry(id: string, entry: Entry | null): boolean {
+  for (const key of [storedKey(id), pending.get(id)?.key]) {
+    if (typeof key === 'string' && key && key !== entry?.key) dropped.add(key);
+  }
   try {
     if (entry) localStorage.setItem(ITEM_PREFIX + id, JSON.stringify(entry));
     else {
@@ -208,6 +225,36 @@ function syncStorage(): void {
   } catch {
     // Blocked storage: nothing to convert.
   }
+}
+
+/** Every key named by a stored item, a held entry or the old map. */
+function namedKeys(): Set<unknown> {
+  const keys = new Set<unknown>(Object.values(parseJson(localStorage.getItem(OLD_MAP_KEY)) ?? {}));
+  for (const entry of pending.values()) keys.add(entry?.key);
+  for (let i = 0; i < localStorage.length; i++) {
+    const name = localStorage.key(i);
+    if (name?.startsWith(ITEM_PREFIX)) keys.add(storedKey(name.slice(ITEM_PREFIX.length)));
+  }
+  return keys;
+}
+
+/**
+ * Deletes the databases of dropped keys that nothing names now: a key two
+ * notebooks share, or one whose removal storage refused, keeps its database.
+ * One still open, here or in another page, goes once it closes.
+ */
+function deleteDroppedDatabases(): void {
+  if (!dropped.size) return;
+  try {
+    const named = namedKeys();
+    for (const key of dropped) {
+      if (!named.has(key)) indexedDB.deleteDatabase(agentStorageName(key));
+    }
+  } catch {
+    // No IndexedDB or storage (private mode): the database stays, and nothing
+    // else depends on it.
+  }
+  dropped.clear();
 }
 
 /**
@@ -265,6 +312,7 @@ export function openAgentStorageKey(
     pending.delete(id);
   }
   evictOldest(id);
+  deleteDroppedDatabases();
   return key;
 }
 
@@ -275,6 +323,7 @@ export function mappedAgentStorageKey(
   localRoot: string | undefined,
 ): string | undefined {
   syncStorage();
+  deleteDroppedDatabases();
   return readEntry(agentNotebookId(config, path, localRoot))?.key;
 }
 
@@ -322,11 +371,13 @@ export function moveAgentStorageKeys(
   }
   // A removal may have made room for a write refused just now.
   syncStorage();
+  deleteDroppedDatabases();
 }
 
 /** Clears stored agent key mappings (tests). */
 export function resetAgentStorageKeysForTests(): void {
   pending.clear();
+  dropped.clear();
   try {
     localStorage.removeItem(OLD_MAP_KEY);
     for (const id of entryIds()) localStorage.removeItem(ITEM_PREFIX + id);

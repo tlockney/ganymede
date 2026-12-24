@@ -474,13 +474,16 @@ final class RestoredTabsTests: XCTestCase {
         let target = fileTarget("/nb/b.ipynb")
         let controller = WorkspaceTabController(target: target, root: root)
         let initial = controller.activePage
+        let at = Date(timeIntervalSince1970: 1_766_000_000)
         controller.restore(
             from: RestorableTabSet(tabs: [saved("/nb/b.ipynb")], selectedIndex: 0),
             placeResolver: { $0.place }, machineNameResolver: { _ in nil },
             thisMacRootResolver: { _ in nil }, fallbackRoot: root,
-            movedFrom: [0: "/nb/a.ipynb"])
+            movedFrom: [0: "/nb/a.ipynb"], movedAt: at)
         XCTAssertFalse(controller.activePage === initial)
-        XCTAssertEqual(controller.activePage?.move, NotebookMove(from: "/nb/a.ipynb", to: "/nb/b.ipynb"))
+        XCTAssertEqual(
+            controller.activePage?.move,
+            NotebookMove(from: "/nb/a.ipynb", to: "/nb/b.ipynb", at: at))
     }
 
     /// The old path stays until the tab loads something else.
@@ -497,6 +500,7 @@ final class RestoredTabsTests: XCTestCase {
         XCTAssertEqual(page.movedFrom, "/nb/a.ipynb")
         page.show(fileTarget("/nb/c.ipynb"), placeResolver: { $0.place }, thisMacRoot: { _ in nil })
         XCTAssertNil(page.movedFrom)
+        XCTAssertNil(page.move, "its time goes with it")
     }
 
     /// Tabs opened while the window waited for its set stay, after the

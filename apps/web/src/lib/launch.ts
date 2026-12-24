@@ -118,12 +118,17 @@ export function isReload(): boolean {
 }
 
 /**
- * The path the notebook this launch opens had before (`window.ganymedeMoved`,
- * `{from, to}`); nothing unless `to` is exactly `open`. Pure.
+ * The move of the notebook this launch opens (`window.ganymedeMoved`,
+ * `{from, to, at}`): the path it had before and, if given, when; nothing
+ * unless `to` is exactly `open`. Pure.
  */
-export function movedFrom(moved: unknown, open: string | undefined): string | undefined {
-  const { from, to } = (moved ?? {}) as { from?: unknown; to?: unknown };
+export function launchMove(
+  moved: unknown,
+  open: string | undefined,
+): { from: string; at?: number } | undefined {
+  const { from, to, at } = (moved ?? {}) as { from?: unknown; to?: unknown; at?: unknown };
   if (!open || typeof from !== 'string' || typeof to !== 'string') return undefined;
   const path = clean(from);
-  return clean(to) === open && path !== open ? path || undefined : undefined;
+  if (clean(to) !== open || !path || path === open) return undefined;
+  return Number.isFinite(at) ? { from: path, at: at as number } : { from: path };
 }

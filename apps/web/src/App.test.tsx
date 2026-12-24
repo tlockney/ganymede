@@ -8699,12 +8699,27 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
       const machine: BackendConfig = { kind: 'ganymede', url: '', token: '', machine: 'mini-1' };
       const { key, agent } = keep(machine);
       answers(502);
-      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb' };
+      // Restored after that conversation came to the path, so it moves (#1232).
+      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb', at: Date.now() + 1 };
       await open();
       expect(loadRecents(key)).toEqual(['work/Old.ipynb']);
       await wait(1_000);
       expect(loadRecents(key)).toEqual(['work/Io.ipynb']);
       expect(mappedAgentStorageKey(machine, 'work/Io.ipynb', undefined)).toBe(agent);
+    });
+
+    it('leaves a conversation begun at the old path since the restore (#1232)', async () => {
+      const machine: BackendConfig = { kind: 'ganymede', url: '', token: '', machine: 'mini-1' };
+      answers(502);
+      window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb', at: Date.now() };
+      await open();
+      // A new notebook at the old path, its agent opened while the page waits.
+      await wait(10);
+      const { key, agent } = keep(machine);
+      await wait(1_000);
+      expect(loadRecents(key)).toEqual(['work/Io.ipynb']);
+      expect(mappedAgentStorageKey(machine, 'work/Old.ipynb', undefined)).toBe(agent);
+      expect(mappedAgentStorageKey(machine, 'work/Io.ipynb', undefined)).toBeUndefined();
     });
   });
 

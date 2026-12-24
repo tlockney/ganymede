@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import viteConfig, { agentChunkFileName, isAgentModule, onlyForAgent } from '../vite.config.ts';
 
 describe('vite.config.ts built-in agent chunking & Workbox precache exclusion', () => {
-  it('classifies Pi, packages/agent (except settings.ts), AgentPanel, and agent-runtime as agent modules', () => {
+  it('classifies Pi, packages/agent (except settings.ts and storage-name.ts), AgentPanel, and agent-runtime as agent modules', () => {
     expect(isAgentModule('/repo/node_modules/@earendil-works/pi-durable/dist/index.js')).toBe(true);
     expect(isAgentModule('/repo/node_modules/@earendil-works/pi-ai/dist/index.js')).toBe(true);
     expect(isAgentModule('/repo/packages/agent/src/controller.ts')).toBe(true);
@@ -18,6 +18,7 @@ describe('vite.config.ts built-in agent chunking & Workbox precache exclusion', 
 
     // Settings, types-only helpers, and main app stay outside agent chunks.
     expect(isAgentModule('/repo/packages/agent/src/settings.ts')).toBe(false);
+    expect(isAgentModule('/repo/packages/agent/src/storage-name.ts')).toBe(false);
     expect(isAgentModule('/repo/src/lib/agent-workspace.ts')).toBe(false);
     expect(isAgentModule('/repo/src/App.tsx')).toBe(false);
   });

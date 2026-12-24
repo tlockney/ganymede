@@ -42,11 +42,12 @@ const OTHER_PAGES = Object.values(PAGES)
 // `ganymede serve --port 8888 --token <token>`.
 const GANYMEDE = process.env.GANYMEDE_URL ?? 'http://127.0.0.1:8888';
 
-// The optional agent's code: Pi, packages/agent (except settings.ts, which the
-// app imports up front with no Pi runtime), and the lazy agent panel/runtime.
+// The optional agent's code: Pi, packages/agent (except settings.ts and
+// storage-name.ts, which the app imports up front with no Pi runtime), and the
+// lazy agent panel/runtime.
 export function isAgentModule(id: string): boolean {
   if (id.includes('/@earendil-works/')) return true;
-  if (id.includes('/packages/agent/src/') && !id.endsWith('/packages/agent/src/settings.ts')) {
+  if (id.includes('/packages/agent/src/') && !/\/(settings|storage-name)\.ts$/.test(id)) {
     return true;
   }
   return id.endsWith('/src/components/AgentPanel.tsx') || id.endsWith('/src/lib/agent-runtime.ts');

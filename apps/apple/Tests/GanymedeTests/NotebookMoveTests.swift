@@ -5,7 +5,9 @@ import XCTest
 /// How a restored notebook's move reaches its page (#1224): as a global set
 /// by a document-start script, until the page has a notebook open.
 final class NotebookMoveTests: XCTestCase {
-    private let move = NotebookMove(from: "/nb/a.ipynb", to: "/nb/b.ipynb")
+    private let move = NotebookMove(
+        from: "/nb/a.ipynb", to: "/nb/b.ipynb",
+        at: Date(timeIntervalSince1970: 1_766_000_000.125))
 
     /// The script's source, run, gives back exactly the names it was made of.
     func testTheScriptSetsOddNamesAsTheyAre() throws {
@@ -18,11 +20,24 @@ final class NotebookMoveTests: XCTestCase {
         for name in names {
             let context = try XCTUnwrap(JSContext())
             context.evaluateScript("var window = {};")
-            context.evaluateScript(NotebookMove(from: name, to: name + ".new").pageScriptSource)
+            context.evaluateScript(
+                NotebookMove(from: name, to: name + ".new", at: move.at).pageScriptSource)
             XCTAssertNil(context.exception, name)
             XCTAssertEqual(context.evaluateScript("window.ganymedeMoved.from")?.toString(), name)
             XCTAssertEqual(context.evaluateScript("window.ganymedeMoved.to")?.toString(), name + ".new")
         }
+    }
+
+    /// `at` is a whole number of ms, exact.
+    func testTheScriptCarriesTheTime() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("var window = {};")
+        context.evaluateScript(move.pageScriptSource)
+        XCTAssertEqual(
+            context.evaluateScript("window.ganymedeMoved.at === 1766000000125")?.toBool(), true)
+        XCTAssertEqual(
+            move.pageScriptSource,
+            #"window.ganymedeMoved = {"at":1766000000125,"from":"\/nb\/a.ipynb","to":"\/nb\/b.ipynb"};"#)
     }
 
     @MainActor
@@ -69,7 +84,7 @@ final class NotebookMoveTests: XCTestCase {
             target: target, loaded: target, loadedPlace: .thisDevice,
             pagePlace: WorkspacePagePlace(place: .thisDevice, root: nil),
             sidebarRoot: URL(fileURLWithPath: "/nb", isDirectory: true))
-        tab.movedFrom = move.from
+        tab.pendingMove = .init(from: move.from, at: move.at)
         return tab
     }
     #endif

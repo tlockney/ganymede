@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./settings": "./src/settings.ts",
+    "./storage-name": "./src/storage-name.ts",
     "./models": "./src/models.ts",
     "./controller": "./src/controller.ts",
     "./types": "./src/types.ts"

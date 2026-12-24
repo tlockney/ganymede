@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { BrowserCredentialStore } from '@ganymede-ui/agent/settings';
+import { agentStorageName } from '@ganymede-ui/agent/storage-name';
 import {
   agentLocalRoot,
   agentNotebookId,
@@ -489,6 +491,127 @@ describe('agent storage keys (#1226)', () => {
     expect(item('ganymede::new.ipynb')).not.toBeNull();
     expect(item('ganymede::0.ipynb')!.key).toBe('k0');
     expect(item('ganymede::1.ipynb')).toBeNull();
+  });
+});
+
+describe('a conversation’s database (#1232)', () => {
+  let deleted: MockInstance<IDBFactory['deleteDatabase']>;
+  const names = () => deleted.mock.calls.map(([name]) => name);
+
+  beforeEach(() => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    deleted = vi.spyOn(indexedDB, 'deleteDatabase');
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const open = (name: string) =>
+    new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(name);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  const databases = async () => (await indexedDB.databases()).map(db => db.name);
+
+  it('goes when its notebook is trashed, once no page has it open', async () => {
+    const key = openAgentStorageKey(app, 'Io.ipynb', undefined);
+    const session = await open(agentStorageName(key));
+    moveAgentStorageKeys(app, 'Io.ipynb', null, undefined);
+    expect(names()).toEqual([agentStorageName(key)]);
+    expect(await databases()).toEqual([agentStorageName(key)]);
+    session.close();
+    await vi.waitFor(async () => expect(await databases()).toEqual([]));
+  });
+
+  it('goes for each notebook of a trashed folder, under both of its names', () => {
+    put('ganymede::Users/me/nb/a/Io.ipynb', 'own', 1);
+    put('machine:this-mac:a/Europa.ipynb', 'raw', 2);
+    put('ganymede::Users/me/nb/b.ipynb', 'other', 3);
+    moveAgentStorageKeys(thisMac, 'a', null, ROOT);
+    expect(names().sort()).toEqual([agentStorageName('own'), agentStorageName('raw')].sort());
+  });
+
+  it('stays while another notebook shares its key', () => {
+    put('ganymede::a', 'shared', 1);
+    put('ganymede::b', 'shared', 2);
+    moveAgentStorageKeys(app, 'a', null, undefined);
+    expect(names()).toEqual([]);
+    moveAgentStorageKeys(app, 'b', null, undefined);
+    expect(names()).toEqual([agentStorageName('shared')]);
+  });
+
+  it('goes when its entry is evicted', () => {
+    for (let i = 0; i < 5000; i++) put(`ganymede::${i}.ipynb`, `k${i}`, 100 + i);
+    openAgentStorageKey(app, 'new.ipynb', undefined);
+    expect(names()).toEqual([agentStorageName('k0')]);
+  });
+
+  it('goes when a rename replaces its entry, and the moved one stays', () => {
+    put('ganymede::a', 'moving', 1);
+    put('ganymede::b', 'taken', 2);
+    moveAgentStorageKeys(app, 'a', 'b', undefined);
+    expect(names()).toEqual([agentStorageName('taken')]);
+  });
+
+  it('stays through a rename', () => {
+    put('ganymede::a/Io.ipynb', 'moving', 1);
+    moveAgentStorageKeys(app, 'a', 'b', undefined);
+    expect(names()).toEqual([]);
+  });
+
+  it('stays when a rename’s new name couldn’t be stored', () => {
+    put('ganymede::a', 'moving', 1);
+    const full = fillStorage();
+    moveAgentStorageKeys(app, 'a', 'b', undefined);
+    full.mockRestore();
+    expect(mappedAgentStorageKey(app, 'b', undefined)).toBe('moving');
+    expect(names()).toEqual([]);
+  });
+
+  it('goes only once a refused removal is stored', () => {
+    put('ganymede::a', 'gone', 1);
+    const full = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    moveAgentStorageKeys(app, 'a', null, undefined);
+    expect(mappedAgentStorageKey(app, 'a', undefined)).toBeUndefined();
+    expect(names()).toEqual([]);
+    full.mockRestore();
+    mappedAgentStorageKey(app, 'a', undefined);
+    expect(names()).toEqual([agentStorageName('gone')]);
+  });
+
+  it('stays while the old map still has its key', () => {
+    // The map stays while one of its entries can't become an item. Its `kept`
+    // has another key than the item, so only the map names `k`.
+    seed([
+      ['ganymede::kept', 'k'],
+      ['ganymede::stuck', 's'],
+    ]);
+    put('ganymede::kept', 'newer', 1);
+    put('ganymede::a', 'k', 1);
+    fillStorage(name => name === `${ITEM}ganymede::stuck`);
+    moveAgentStorageKeys(app, 'a', null, undefined);
+    expect(item('ganymede::a')).toBeNull();
+    expect(names()).toEqual([]);
+  });
+
+  it.each([
+    ['missing', () => vi.stubGlobal('indexedDB', undefined)],
+    [
+      'refusing',
+      () =>
+        deleted.mockImplementation(() => {
+          throw new DOMException('private', 'InvalidStateError');
+        }),
+    ],
+  ])('is left when IndexedDB is %s', (_, broken) => {
+    put('ganymede::a', 'k', 1);
+    broken();
+    moveAgentStorageKeys(app, 'a', null, undefined);
+    expect(stored()).toEqual({});
   });
 });
 
