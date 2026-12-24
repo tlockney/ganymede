@@ -24,6 +24,7 @@ final class UITestHarnessTests: XCTestCase {
                 "--uitest-examples",
                 "--uitest-max-live-webviews", "1",
                 "--uitest-mute-this-device", "Lab",
+                "--uitest-kernel-log", "/tmp/kernel-log.txt",
             ],
             temporaryDirectory: tmp,
             processIdentifier: 42
@@ -44,6 +45,7 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(parsed?.includeExamples, true)
         XCTAssertEqual(parsed?.maxLiveWebViews, 1)
         XCTAssertEqual(parsed?.muteThisDevice, "Lab")
+        XCTAssertEqual(parsed?.kernelLog?.path, "/tmp/kernel-log.txt")
         XCTAssertTrue(parsed?.suiteName.hasPrefix("com.ganymede-server.Ganymede.uitesting.") ?? false)
         XCTAssertTrue(parsed?.stateDirectory.path.hasPrefix(tmp.path) ?? false)
     }
@@ -71,6 +73,7 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(config?.includeExamples, false)
         XCTAssertNil(config?.maxLiveWebViews)
         XCTAssertNil(config?.muteThisDevice)
+        XCTAssertNil(config?.kernelLog)
         XCTAssertEqual(config?.userMenuKeys, [:])
         XCTAssertEqual(config?.withholdsFocusedMenuValues, false)
     }

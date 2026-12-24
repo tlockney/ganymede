@@ -36,6 +36,17 @@ private final class SilentPresenter: DialogPresenter {
     }
 }
 
+/// A kernel's server that keeps what it is given.
+private final class RecordingSink: KernelSink, @unchecked Sendable {
+    /// Main actor only, as `AppKernels` calls it.
+    var delivered: [(run: Int, channel: String, message: String)] = []
+    func deliver(_ id: String, run: Int, channel: String, message: String) -> Bool {
+        delivered.append((run, channel, message))
+        return true
+    }
+    func ended(_ id: String, run: Int, reason: String) {}
+}
+
 /// The app's kernels on a real server (ganymede#266), and a notebook page's
 /// side of them: a stand-in kernel.html answers as a kernel would, and the
 /// server starts, messages, restarts and stops it like any kernel. The
@@ -239,6 +250,63 @@ final class KernelHostTests: XCTestCase {
         XCTAssertEqual(deleted, 204)
         try await waitFor(kernels.webView, "window.log.includes('stop:\(id)')")
         XCTAssertFalse(server.kernels.isLive(id))
+    }
+
+    /// A request sent before the kernel page is ready waits, then reaches it
+    /// once, after its start (#1249); the trace says so and carries none of
+    /// the message's content.
+    @MainActor
+    func testARequestSentBeforeTheKernelPageIsReadyReachesItOnceAfterItsStart() async throws {
+        let server = try server()
+        defer { server.stop() }
+        let ledger = PermissionLedger(store: MemoryLedgerStore())
+        let kernels = AppKernels(device: DeviceBridge(presenter: SilentPresenter(), ledger: ledger))
+        kernels.notebookRoot = dir
+        var lines: [String] = []
+        kernels.onTrace = { lines.append($0) }
+        try kernels.serve(server)
+        let ui = uiView()
+        kernels.lend(ui)
+
+        // Both in one turn of the main actor, so the page can't be ready yet.
+        let sink = RecordingSink()
+        let launch = #"{"env": {"JPY_SESSION_NAME": "MARKER-path.ipynb", "GANYMEDE_PARAMS": "{\"a\": \"MARKER-param\"}"}}"#
+        let request = #"{"header": {"msg_id": "1", "msg_type": "kernel_info_request", "session": "s", "username": "", "version": "5.3"}, "parent_header": {}, "metadata": {}, "content": {"code": "MARKER-code"}}"#
+        kernels.handle(.start(kernel: "k1", run: 41, launch: launch), from: sink)
+        kernels.handle(.send(kernel: "k1", channel: "shell", message: request), from: sink)
+
+        // The stand-in page answers with busy, the reply and idle.
+        try await eventually("the reply") { sink.delivered.count >= 3 }
+        try await eventually("the page took both") {
+            lines.filter { $0.hasPrefix("page took it: ") }.count >= 2
+        }
+        let log = try await eval(kernels.webView, "window.log.join()") as? String
+        XCTAssertEqual(log, "start:k1,send:k1")
+        let reply = try XCTUnwrap(sink.delivered.first { $0.channel == "shell" })
+        XCTAssertEqual(reply.run, 41)
+        XCTAssertTrue(reply.message.contains("kernel_info_reply"), reply.message)
+
+        let start = "start kernel=k1 run=1"
+        let send = "send kernel=k1 run=1 channel=shell type=kernel_info_request"
+        let steps = ["queued: \(start)", "queued: \(send)", "page ready, 2 queued", "sent: \(start)", "sent: \(send)"]
+        let found = lines.compactMap { line in steps.first { line.hasPrefix($0) } }
+        XCTAssertEqual(found, steps, lines.joined(separator: "\n"))
+        XCTAssertTrue(
+            lines.contains("answered: message kernel=k1 run=1 channel=shell type=kernel_info_reply"),
+            lines.joined(separator: "\n"))
+        XCTAssertFalse(lines.contains { $0.contains("MARKER") }, lines.joined(separator: "\n"))
+        kernels.handle(.stop(kernel: "k1"), from: sink)
+    }
+
+    /// A trace line takes only the type from a message, as one word.
+    func testATraceLineNamesAMessageByItsTypeAlone() {
+        let json = #"{"header": {"msg_type": "execute_request\nforged line"}, "content": {"code": "MARKER"}}"#
+        XCTAssertEqual(
+            KernelTrace.describe(op: "send", kernel: "k1", run: 2, channel: "shell", json: json),
+            "send kernel=k1 run=2 channel=shell type=execute_requestforgedline")
+        XCTAssertEqual(
+            KernelTrace.describe(op: "stop", kernel: "k1", run: nil, channel: nil, json: nil),
+            "stop kernel=k1")
     }
 
     /// Cells in the kernel page can't use the notebook pages' login
