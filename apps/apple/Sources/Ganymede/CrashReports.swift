@@ -63,8 +63,10 @@ final class CrashReports {
             options.releaseName = "ganymede-apple@\(version)+\(build)"
             #if DEBUG
             options.environment = "development"
+            #elseif os(iOS)
+            options.environment = CrashEnvironment.name(build: build, iOS: true)
             #else
-            options.environment = CrashEnvironment.name(build: build)
+            options.environment = CrashEnvironment.name(build: build, iOS: false)
             #endif
             options.sendDefaultPii = false
             // Crashes and errors only.

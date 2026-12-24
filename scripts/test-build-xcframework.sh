@@ -49,7 +49,8 @@ gateway="--no-default-features --features gateway"
 fails=0
 # run_case NAME TARGETS EXPECTED_STATUS EXPECTED_BUILDS EXPECTED_LIBRARIES
 # TARGETS is GANYMEDE_FFI_TARGETS, or `unset`. EXPECTED_BUILDS is the cargo
-# calls, one per line; EXPECTED_LIBRARIES the -library paths, in order.
+# calls, one per line; EXPECTED_LIBRARIES the -library paths, in order, each
+# of which must be followed by the headers.
 run_case() {
   local name=$1 targets=$2 want=$3 builds=$4 libraries=$5
   rm -rf "$work/tree/target"
@@ -62,6 +63,10 @@ run_case() {
   [[ $status == "$want" ]] || ok=false
   [[ "$(grep '^cargo ' "$work/calls" || true)" == "$builds" ]] || ok=false
   got=$(grep '^xcodebuild ' "$work/calls" | grep -o -- '-library [^ ]*' | sed 's/^-library //' || true)
+  [[ "$got" == "$libraries" ]] || ok=false
+  got=$(grep '^xcodebuild ' "$work/calls" |
+    grep -o -- '-library [^ ]* -headers target/xcframework/headers' |
+    awk '{print $2}' || true)
   [[ "$got" == "$libraries" ]] || ok=false
   if $ok; then
     echo "ok   $name"

@@ -58,10 +58,11 @@ run_case() {
   shift 6
   printf '{"version": "%s"}\n' "$tree" > "$work/tree/apps/web/package.json"
   : > "$work/calls"
-  local status=0
+  local status=0 repo=(GITHUB_REPOSITORY=o/r)
+  [[ $env != no-repository ]] || { repo=() env=""; }
   # shellcheck disable=SC2086 # $env is a list of assignments
-  env PATH="$work/bin:$PATH" CALLS="$work/calls" FEED="$work/feed.xml" \
-    GITHUB_REPOSITORY=o/r $env \
+  env -u GITHUB_REPOSITORY PATH="$work/bin:$PATH" CALLS="$work/calls" FEED="$work/feed.xml" \
+    "${repo[@]}" $env \
     "$work/tree/scripts/apple-build-number.sh" "$@" > "$work/out" 2> "$work/err" || status=$?
   local ok=true
   [[ $status == "$want" ]] || ok=false
@@ -87,6 +88,8 @@ for bad in "" 1.2.3 x 7. .7; do
 done
 run_case "no suffix" 1.2.3 "" 1 "" "::error::usage"
 run_case "extra argument" 1.2.3 "" 1 "" "::error::usage" 7 8
+run_case "GITHUB_REPOSITORY unset" 1.2.3 no-repository 1 "" \
+  "::error::GITHUB_REPOSITORY is not set" 7
 run_case "404" 1.2.3 "STATUS=404" 1 "" "::error::.*HTTP 404" 7
 run_case "curl fails" 1.2.3 "CURL_EXIT=7" 1 "" "::error::.*HTTP curl-failed" 7
 run_case "no sparkle:version" 1.2.3 "FEED=$work/no-version.xml" 1 "" \

@@ -17,3 +17,7 @@ does nothing else ([Releasing](../releasing.md#testflight-builds-without-a-relea
 - The workflow refuses when the tree's version isn't the latest release's:
   a number uploaded under an unreleased version could be above the one the
   release then uploads.
+- On a branch, the TestFlight notes replace a merge of `main` with the
+  changes it brought in, instead of listing "Merge branch 'main'".
+- A dotted build number on iPad or iPhone now reports crashes to Sentry's
+  `testflight` environment, not `main`: it may be a branch's build.

@@ -5,9 +5,9 @@ partway through. One release publishes everything this repository ships,
 under one version: the `ganymede` command line tool and server, the web
 app (`ganymede-ui-X.Y.Z`), the Mac app, and the iPad and iPhone app on
 TestFlight (#1191). The iPad and iPhone app can also go to TestFlight [by
-itself](#testflight-builds-without-a-release). Before v0.24.0 the apps released separately from
-ganymede-ui, as v0.1.0 to v0.23.0; those releases and their
-`ganymede ui install --version` downloads stay where they are.
+itself](#testflight-builds-without-a-release). Before v0.24.0 the apps
+released separately from ganymede-ui, as v0.1.0 to v0.23.0; those releases
+and their `ganymede ui install --version` downloads stay where they are.
 
 ## Order across the repositories
 
@@ -422,7 +422,8 @@ whose title starts with "Mac" (not "Mac and ...") are left out; with
 nothing left the notes say "No changes to the app." The notes end with
 `Built from <commit>.`; the next run reads that line from the newest
 earlier build to know where to start, and without one starts at the
-last `v*` tag. To preview the notes for your
+last `v*` tag. On a branch, a merge of `main` is replaced by the changes of
+`main` that it brought in. To preview the notes for your
 checkout, run `node apps/web/scripts/testflight-notes.mjs --print [<since>]`.
 
 If only that step fails, the build is on TestFlight without notes: the
@@ -524,6 +525,10 @@ The next release's TestFlight notes start at the last such build of a
 commit on `main` whose notes were set, so they list only what came after it.
 A branch's build is replaced for testers by the next build from `main` or
 the next release.
+
+If a failed release run had uploaded a higher build number than the run that
+finally published, every build from this workflow is rejected as too low
+until the next release. Cut a patch release.
 
 ## When it fails
 

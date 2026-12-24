@@ -43,12 +43,14 @@ enum CrashScrub {
     }
 }
 
-/// The Sentry environment of a Release build: `main` for a build of
-/// `main` (apple-main-build.yml, #539), whose build number is the latest
-/// release's plus `.<run>`; `production` for a release, whose build
-/// number is a whole number.
+/// The Sentry environment of a Release build: `production` for a release,
+/// whose build number is a whole number. A dotted one is the latest
+/// release's plus a run number: on the Mac a build of `main`
+/// (apple-main-build.yml, #539), and on iPad and iPhone a TestFlight build
+/// from any branch (apple-testflight.yml, #1287).
 enum CrashEnvironment {
-    static func name(build: String) -> String {
-        build.contains(".") ? "main" : "production"
+    static func name(build: String, iOS: Bool) -> String {
+        guard build.contains(".") else { return "production" }
+        return iOS ? "testflight" : "main"
     }
 }
