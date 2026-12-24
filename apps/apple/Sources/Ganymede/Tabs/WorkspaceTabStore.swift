@@ -37,13 +37,12 @@ final class PageTabState: Identifiable {
     /// the page (`move`). Kept until the page has a notebook open
     /// (`pageOpened`), or `show` loads something else.
     var pendingMove: PendingMove?
-    /// Its old path, saved with the tab. The time is not: a later launch
-    /// gives the move its own.
+    /// Its old path.
     var movedFrom: String? { pendingMove?.from }
 
     struct PendingMove: Equatable {
         var from: String
-        /// When the tab was restored.
+        /// When the tab was first restored with the move.
         var at: Date
     }
     /// One-time notice shown when a machine's start folder wasn't found (#827).
@@ -855,7 +854,8 @@ final class WorkspaceTabController {
                     file: tab.savedFile.flatMap { saved -> RestorableTabSet.SavedFile? in
                         guard saved.names(target) else { return nil }
                         var file = saved
-                        file.movedFrom = tab.movedFrom
+                        file.movedFrom = tab.pendingMove?.from
+                        file.movedAt = tab.pendingMove?.at
                         return file
                     }
                 )
@@ -886,15 +886,15 @@ final class WorkspaceTabController {
     /// opened while the window waited for the set (#1224), and a first page
     /// that by then shows something else, are kept after the restored ones,
     /// one of them selected.
-    /// `movedFrom` is `RestoredTabs.Restored.movedFrom`, and `movedAt` the
-    /// time of those moves.
+    /// `moves` is `RestoredTabs.Restored.moves`, and `movedAt` the time of
+    /// those this launch found.
     func restore(
         from tabSet: RestorableTabSet,
         placeResolver: (WindowTarget) -> Place,
         machineNameResolver: (Place) -> String?,
         thisMacRootResolver: (Place) -> URL?,
         fallbackRoot: URL,
-        movedFrom: [Int: String] = [:],
+        moves: [Int: RestoredTabs.Move] = [:],
         movedAt: Date = Date()
     ) {
         guard !tabSet.tabs.isEmpty else { return }
@@ -920,7 +920,7 @@ final class WorkspaceTabController {
                 // while its own value can still name the unrouted one.
                 // Not for a moved notebook: a page already loading
                 // wouldn't be told where it was.
-                if !reusedInitial, movedFrom[index] == nil, let initial = existingInitial,
+                if !reusedInitial, moves[index] == nil, let initial = existingInitial,
                    initial.effectiveTarget == target || (initial.loaded == target && !initial.pageReported) {
                     reusedInitial = true
                     initial.target = target
@@ -942,7 +942,7 @@ final class WorkspaceTabController {
                         document: pageDocumentFactory()
                     )
                     pageTab.savedFile = file
-                    pageTab.pendingMove = movedFrom[index].map { .init(from: $0, at: movedAt) }
+                    pageTab.pendingMove = moves[index].map { .init(from: $0.from, at: $0.at ?? movedAt) }
                     let descriptor = pageTab.descriptor(place: place, machineName: machineName)
                     restored.append(Session(id: pageTab.id, descriptor: descriptor, payload: .page(pageTab)))
                 }

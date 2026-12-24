@@ -45,9 +45,9 @@ interface Entry {
  * Changes that storage refused (full or blocked), an entry or a removal
  * (`null`), kept for the page's life and written when it takes them again.
  * Only these: an item that is simply missing was removed, maybe by another
- * page, and must stay so.
+ * page, and must stay so. `over` is the key the item had when first refused.
  */
-const pending = new Map<string, Entry | null>();
+const pending = new Map<string, { entry: Entry | null; over: unknown }>();
 
 /** Keys an entry has just lost. Their databases go if nothing else names them. */
 const dropped = new Set<string>();
@@ -140,7 +140,8 @@ function parseJson(raw: string | null): Record<string, unknown> | undefined {
 }
 
 function readEntry(id: string): Entry | undefined {
-  if (pending.has(id)) return pending.get(id) ?? undefined;
+  const held = pending.get(id);
+  if (held) return held.entry ?? undefined;
   try {
     const item = parseJson(localStorage.getItem(ITEM_PREFIX + id));
     const key = item?.key;
@@ -173,7 +174,8 @@ function storedKey(id: string): unknown {
 
 /** Stores an entry, or removes it (`null`). False if storage refused. */
 function writeEntry(id: string, entry: Entry | null): boolean {
-  for (const key of [storedKey(id), pending.get(id)?.key]) {
+  const held = pending.get(id);
+  for (const key of [storedKey(id), held?.entry?.key]) {
     if (typeof key === 'string' && key && key !== entry?.key) dropped.add(key);
   }
   try {
@@ -185,7 +187,7 @@ function writeEntry(id: string, entry: Entry | null): boolean {
     pending.delete(id);
     return true;
   } catch {
-    pending.set(id, entry);
+    pending.set(id, { entry, over: held ? held.over : storedKey(id) });
     return false;
   }
 }
@@ -200,7 +202,7 @@ function entryIds(): string[] {
   } catch {
     // Blocked storage: only what this page holds.
   }
-  for (const [id, entry] of pending) {
+  for (const [id, { entry }] of pending) {
     if (entry) ids.add(id);
     else ids.delete(id);
   }
@@ -209,7 +211,13 @@ function entryIds(): string[] {
 
 /** Retries refused writes and converts the old map; call before any lookup. */
 function syncStorage(): void {
-  for (const [id, entry] of [...pending]) writeEntry(id, entry);
+  for (const [id, { entry, over }] of [...pending]) {
+    const now = storedKey(id);
+    // Another page stored the item since the refusal: theirs stays. Neither
+    // database is deleted: an orphan is better than a lost conversation.
+    if (now !== over && now !== entry?.key) pending.delete(id);
+    else writeEntry(id, entry);
+  }
   try {
     const map = parseJson(localStorage.getItem(OLD_MAP_KEY));
     if (!map) return;
@@ -230,7 +238,7 @@ function syncStorage(): void {
 /** Every key named by a stored item, a held entry or the old map. */
 function namedKeys(): Set<unknown> {
   const keys = new Set<unknown>(Object.values(parseJson(localStorage.getItem(OLD_MAP_KEY)) ?? {}));
-  for (const entry of pending.values()) keys.add(entry?.key);
+  for (const { entry } of pending.values()) keys.add(entry?.key);
   for (let i = 0; i < localStorage.length; i++) {
     const name = localStorage.key(i);
     if (name?.startsWith(ITEM_PREFIX)) keys.add(storedKey(name.slice(ITEM_PREFIX.length)));
@@ -332,7 +340,8 @@ export function mappedAgentStorageKey(
  * to `to` (or is deleted when `to === null`), under both of a notebook's names
  * on a page that has two (#1226). Every page told of one move calls this, and
  * one still loading does so late: `movedAt`, when the file moved, keeps it off
- * a notebook that has come to `from` since.
+ * a notebook that has come to `from` since. An entry that has come to the new
+ * name since stays too, and the one that would replace it stays at `from`.
  */
 export function moveAgentStorageKeys(
   config: BackendConfig,
@@ -359,12 +368,13 @@ export function moveAgentStorageKeys(
       const path = id.slice(move.prefix.length);
       const entry = within(path, move.from) ? readEntry(id) : undefined;
       if (!entry || entry.since > movedAt) continue;
-      // The new item first: another page never sees the key under neither.
       if (move.to !== null) {
-        writeEntry(move.prefix + move.to + path.slice(move.from.length), {
-          ...entry,
-          since: movedAt,
-        });
+        const next = move.prefix + move.to + path.slice(move.from.length);
+        const there = readEntry(next);
+        // A conversation begun there since the move: neither is deleted.
+        if (there && there.since > movedAt && there.key !== entry.key) continue;
+        // The new item first: another page never sees the key under neither.
+        writeEntry(next, { ...entry, since: movedAt });
       }
       writeEntry(id, null);
     }

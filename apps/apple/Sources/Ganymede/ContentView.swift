@@ -691,7 +691,7 @@ struct ContentView: View {
                 machineNameResolver: { $0.machineID.flatMap(model.machineName(_:)) },
                 thisMacRootResolver: { model.thisMacRoot(for: $0) },
                 fallbackRoot: model.root,
-                movedFrom: restored.movedFrom
+                moves: restored.moves
             )
             target = activePage?.target
             return true

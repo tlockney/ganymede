@@ -26,6 +26,9 @@ struct RestorableTabSet: Codable, Equatable {
         /// A move the page hasn't applied yet: the notebook's old path on
         /// the server the tab opens on (`PageTabState.movedFrom`).
         var movedFrom: String? = nil
+        /// When that move was found. Absent too in sets saved before it was
+        /// kept.
+        var movedAt: Date? = nil
 
         /// The file `target` shows in a page made for `pagePlace`: a
         /// notebook or data file on this Mac, else nil. Reads the disk.

@@ -554,8 +554,10 @@ conversation.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where a reopened notebook moved by another program
-> starts empty and trashing one leaves its conversation stored.
+> the latest release. That keeps a conversation through a rename or move
+> made in the page, but a new notebook at the old name, or at a trashed
+> one's, gets the same conversation. There, trashing one leaves it stored,
+> and one moved by another program starts empty even when reopened.
 
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
   Offline SQL has fetched it, DuckDB's wasm and worker stay in the

@@ -555,6 +555,69 @@ describe('a conversation’s database (#1232)', () => {
     expect(names()).toEqual([agentStorageName('taken')]);
   });
 
+  it('and the moved one both stay when the new name’s was begun after the move', () => {
+    put('ganymede::a/Io.ipynb', 'moving', 1);
+    put('ganymede::a/Europa.ipynb', 'moving-too', 1);
+    localStorage.setItem(
+      `${ITEM}ganymede::b/Io.ipynb`,
+      JSON.stringify({ key: 'begun', at: 300, since: 300 }),
+    );
+    moveAgentStorageKeys(app, 'a', 'b', undefined, 200);
+    expect(stored()).toEqual({
+      'ganymede::a/Io.ipynb': 'moving',
+      'ganymede::b/Io.ipynb': 'begun',
+      'ganymede::b/Europa.ipynb': 'moving-too',
+    });
+    expect(names()).toEqual([]);
+  });
+
+  it('goes when its entry was never stored and its notebook is trashed', () => {
+    fillStorage();
+    const key = openAgentStorageKey(app, 'Io.ipynb', undefined);
+    moveAgentStorageKeys(app, 'Io.ipynb', null, undefined);
+    expect(names()).toEqual([agentStorageName(key)]);
+  });
+
+  describe('a refused write replayed', () => {
+    const refuseRemoval = () =>
+      vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+        throw new DOMException('blocked', 'SecurityError');
+      });
+
+    it('leaves the item another page stored since, not the held entry', () => {
+      const full = fillStorage();
+      openAgentStorageKey(app, 'Io.ipynb', undefined);
+      full.mockRestore();
+      put('ganymede::Io.ipynb', 'theirs', 5);
+      expect(mappedAgentStorageKey(app, 'Io.ipynb', undefined)).toBe('theirs');
+      expect(stored()).toEqual({ 'ganymede::Io.ipynb': 'theirs' });
+      expect(names()).toEqual([]);
+    });
+
+    it('nor removes it', () => {
+      put('ganymede::a', 'gone', 1);
+      const full = refuseRemoval();
+      moveAgentStorageKeys(app, 'a', null, undefined);
+      full.mockRestore();
+      put('ganymede::a', 'theirs', 5);
+      expect(mappedAgentStorageKey(app, 'a', undefined)).toBe('theirs');
+      expect(stored()).toEqual({ 'ganymede::a': 'theirs' });
+      expect(names()).toEqual([]);
+    });
+
+    it('still replaces the entry it was renamed onto', () => {
+      put('ganymede::a', 'moving', 1);
+      put('ganymede::b', 'taken', 2);
+      const full = fillStorage(name => name === `${ITEM}ganymede::b`);
+      moveAgentStorageKeys(app, 'a', 'b', undefined);
+      expect(names()).toEqual([]);
+      full.mockRestore();
+      expect(mappedAgentStorageKey(app, 'b', undefined)).toBe('moving');
+      expect(stored()).toEqual({ 'ganymede::b': 'moving' });
+      expect(names()).toEqual([agentStorageName('taken')]);
+    });
+  });
+
   it('stays through a rename', () => {
     put('ganymede::a/Io.ipynb', 'moving', 1);
     moveAgentStorageKeys(app, 'a', 'b', undefined);

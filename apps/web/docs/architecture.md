@@ -533,10 +533,10 @@ settings button, or a `ganymede:show-settings` window event).
   file at the old path gets another (ganymede#1226). A notebook's id is its
   server and path. The database is deleted with the last item naming it, on
   a trash, an eviction or a rename onto another item (ganymede#1232). In a
-  window on this Mac other than through the app's own server, the Mac app gives the page that server's folder
-  (`window.ganymedeLocalRoot`), and the id is the one the app's own server
-  gives the file. Both storages belong to the page's origin, port included,
-  so the app keeps to one port.
+  window on this Mac other than through the app's own server, the Mac app
+  gives the page that server's folder (`window.ganymedeLocalRoot`), and the
+  id is the one the app's own server gives the file. Both storages belong to
+  the page's origin, port included, so the app keeps to one port.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
