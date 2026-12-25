@@ -246,7 +246,6 @@ struct WebView: UIViewRepresentable {
         // A screen SwiftUI rebuilt under the reference may have found the page
         // still parked when it appeared; put it back once nothing covers it
         // (#1209).
-        store?.rehostIfUncovered()
         context.coordinator.update(place: place, pageRoot: pageRoot, sharesName: sharesName)
         context.coordinator.page = page
         context.coordinator.onOpenFile = onOpenFile
