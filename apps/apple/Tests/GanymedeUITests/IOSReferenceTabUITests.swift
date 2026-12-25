@@ -646,13 +646,15 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
     /// The covered flag must clear on Back (#1209): the notebook goes back
     /// to the list, and straight into the notebook again, after a reference
     /// covered it. Popping the notebook screen dismantles its web view, which
-    /// parks the page plainly at once and again 0.6 s later
+    /// parks the page plainly at once and again later
     /// (`WebView.dismantleUIView`), and the list's `onAppear` parks it too.
-    /// Reopening at once puts the notebook on screen when that late plain
-    /// park lands. Without `cover.rehost()` the flag stays set from the
-    /// reference, `park()` takes the plain park for a covered one, and parks
-    /// the visible page: the notebook goes blank and gets no more ticks.
-    /// With it cleared, a plain park leaves a page that is in a window alone.
+    /// The later park normally runs 0.6 s after the pop;
+    /// `--uitest-late-park` makes it 20 s, so it lands on the reopened
+    /// notebook however slow the runner is (#1274), and records that it ran.
+    /// Without `cover.rehost()` the flag stays set from the reference,
+    /// `park()` takes the plain park for a covered one, and parks the visible
+    /// page: the notebook goes blank. With it cleared, a plain park leaves a
+    /// page that is in a window alone.
     /// (The third root's sheet has no test: it only shows on an idiom that is
     /// neither phone nor pad, and no target runs on one.)
     func testPhoneNotebookStaysVisibleAfterAReferenceAndAQuickReopen() throws {
@@ -660,9 +662,11 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
 
         try writeNotebook(
             relativePath: "reopen.ipynb",
-            cells: [codeCell(Self.tickingCell)]
+            // Four minutes of ticks, so the run is still going after the
+            // late park on a slow runner.
+            cells: [codeCell(Self.ticking(480))]
         )
-        launchApp(openPath: "reopen.ipynb")
+        launchApp(openPath: "reopen.ipynb", extraArguments: ["--uitest-late-park", "20"])
         waitForNotebookOpen(timeout: 40)
         waitForTextInWebView("gan-tick-", timeout: 30)
         waitFor(element("run-button"), timeout: 15).tap()
@@ -679,24 +683,67 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
         app.navigationBars["API Reference"].buttons.element(boundBy: 0).tap()
         waitFor(element("phone-bottom-bar"), timeout: 20)
 
-        // Back to the list and in again without pausing, so the dismantle's
-        // delayed plain park lands on the visible notebook.
+        // Back to the list and in again, before the late park.
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let list = app.collectionViews["navigator-sidebar"]
         let notebookRow = sidebarRow("reopen.ipynb", in: list)
         waitFor(notebookRow, timeout: 20).tap()
         waitFor(element("phone-bottom-bar"), timeout: 20)
+        let marker = rootDir.appendingPathComponent("late-park.txt")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: marker.path),
+            "the notebook reopened before the late park")
 
-        // Later ticks show only on a page that is still running in a window.
-        waitForTextInWebView("gan-tick-200.", timeout: 110)
+        XCTAssertTrue(
+            waitUntil(timeout: 30) { FileManager.default.fileExists(atPath: marker.path) },
+            "the late park ran")
+        XCTAssertEqual(
+            try String(contentsOf: marker, encoding: .utf8), "shown",
+            "the late park left the reopened notebook's page on screen")
+
+        // And the page on screen is still running: it shows a tick ten (5 s)
+        // past the latest one it showed after the park.
+        var latest: Int?
+        XCTAssertTrue(
+            waitUntil(timeout: 20) {
+                latest = self.latestTick()
+                return latest != nil
+            },
+            "the notebook shows ticks after the late park")
+        let parked = try XCTUnwrap(latest)
+        XCTAssertTrue(
+            waitUntil(timeout: 40) { (self.latestTick() ?? 0) >= parked + 10 },
+            "a tick later than gan-tick-\(parked). after the late park")
         add(screenshot("iphone-notebook-ticks-after-reopen.png"))
     }
 
-    /// Logs `gan-tick-N.` every half second for two minutes. The trailing
+    /// The highest `gan-tick-N.` on screen, read from one snapshot of the
+    /// app's accessibility tree; `nil` if none shows.
+    private func latestTick() -> Int? {
+        guard let root = try? app.snapshot() else { return nil }
+        var nodes: [any XCUIElementSnapshot] = [root]
+        var latest: Int?
+        while let node = nodes.popLast() {
+            nodes.append(contentsOf: node.children)
+            for text in [node.label, node.value as? String ?? ""] {
+                for match in text.matches(of: #/gan-tick-([0-9]+)\./#) {
+                    guard let tick = Int(match.1) else { continue }
+                    latest = max(latest ?? tick, tick)
+                }
+            }
+        }
+        return latest
+    }
+
+    /// Logs `gan-tick-N.` every half second, `count` times. The trailing
     /// `.` keeps `gan-tick-20.` from matching `gan-tick-200.`, and the source
     /// holds no literal tick a test waits for.
-    private static let tickingCell =
-        "for (let i = 1; i <= 240; i++) {\n  console.log('gan-tick-' + i + '.');\n  await new Promise(r => setTimeout(r, 500));\n}"
+    private static func ticking(_ count: Int) -> String {
+        "for (let i = 1; i <= \(count); i++) {\n  console.log('gan-tick-' + i + '.');\n  await new Promise(r => setTimeout(r, 500));\n}"
+    }
+
+    /// Two minutes of ticks.
+    private static let tickingCell = ticking(240)
 
     /// Opens Settings from the notebook screen's ⋯ menu (#1185). The menu's
     /// first tap can be lost to its animation, the sheet takes a moment, and

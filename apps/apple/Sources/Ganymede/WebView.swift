@@ -220,10 +220,20 @@ struct WebView: UIViewRepresentable {
             coordinator.detach()
         }
         // After SwiftUI has taken the screen's views out of the window, and
-        // again once a pop's animation is surely over; the list's
-        // `onAppear` parks it too.
+        // again once a pop's animation is surely over (0.6 s); the list's
+        // `onAppear` parks it too. A UI test makes the second park later
+        // with `--uitest-late-park`, and it then records that it ran and
+        // whether the page is still on screen: in a window, and not in the
+        // invisible `WebViewStore.parking` (#1274).
         DispatchQueue.main.async { coordinator.park?() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { coordinator.park?() }
+        let latePark = UITestHarness.latePark
+        DispatchQueue.main.asyncAfter(deadline: .now() + (latePark ?? 0.6)) { [weak view] in
+            guard let park = coordinator.park else { return }
+            park()
+            if latePark != nil {
+                UITestHarness.recordLatePark(shown: view?.window != nil && (view?.superview?.alpha ?? 0) > 0)
+            }
+        }
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
