@@ -10,4 +10,11 @@ there when the notebook reopens, waits for it, expects `shown`, and waits
 for a tick later than the ones on screen then. Its cell ticks for four
 minutes, so the run outlasts a slow runner.
 
-RESULT_PLACEHOLDER
+On CI's iPhone simulator it passed [3 of 3 times](https://github.com/tlockney/ganymede/actions/runs/51704934638), and with
+`cover.rehost()` deleted it [failed](https://github.com/tlockney/ganymede/actions/runs/51704936660) because the late park
+hid the page.
+
+It doesn't cover the other two calls #1274 names. It still passes [without
+`cover.park(...)`](https://github.com/tlockney/ganymede/actions/runs/51704939079) in `WebViewStore.park` and [without
+`rehostIfUncovered()`](https://github.com/tlockney/ganymede/actions/runs/51704941315) in `updateUIView`, so #1274 stays
+open for those.
