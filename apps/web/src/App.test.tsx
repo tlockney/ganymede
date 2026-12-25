@@ -39,6 +39,7 @@ import {
   createMemoryLocalRecoveryStore,
   getLocalRecoveryStore,
   setLocalRecoveryStoreForTests,
+  resetLocalRecoveryStoreForTests,
 } from './lib/local-recovery';
 import { loadConsoles, saveConsole } from './lib/console-recents';
 import { handOff, handedOff, pendingHandoffs, shownHandoff } from './lib/rename';
@@ -5630,6 +5631,35 @@ describe('closing a notebook with unsaved edits (#808)', () => {
     expect(discard).toHaveBeenCalledTimes(1);
   });
 
+  it('moves a draft and position saved after a file-moved command’s time (#1232)', async () => {
+    const store = createMemoryLocalRecoveryStore();
+    setLocalRecoveryStoreForTests(store);
+    const scope = recentsKey({ kind: 'ganymede', url: '', token: '' });
+    const place = { cell: 'c1', offset: 4, cells: 3 };
+    try {
+      await openOnServer({ dirty: false, save: vi.fn(async () => true), discard: vi.fn() });
+      const at = Date.now() - 1_000;
+      await store.save({
+        scope,
+        path: 'work/Orbits.ipynb',
+        content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+        reason: 'unsaved_edits',
+      });
+      savePosition(scope, 'work/Orbits.ipynb', place);
+      const move = { from: 'work/Orbits.ipynb', to: 'work/Kepler.ipynb', at };
+      await act(async () => {
+        expect(await window.ganymede!.command('file-moved', JSON.stringify(move))).toBe(true);
+      });
+      expect(await store.get(scope, 'work/Kepler.ipynb')).toBeDefined();
+      expect(await store.get(scope, 'work/Orbits.ipynb')).toBeUndefined();
+      expect(readPosition(scope, 'work/Kepler.ipynb')).toEqual(place);
+      expect(readPosition(scope, 'work/Orbits.ipynb')).toBeUndefined();
+    } finally {
+      resetLocalRecoveryStoreForTests();
+      forgetPositions();
+    }
+  });
+
   it('moves and removes local recovery copies when notebooks are renamed or deleted', async () => {
     const store = createMemoryLocalRecoveryStore();
     setLocalRecoveryStoreForTests(store);
@@ -8762,6 +8792,46 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
       expect(loadRecents(key)).toEqual(['work/Io.ipynb']);
       expect(mappedAgentStorageKey(machine, 'work/Old.ipynb', undefined)).toBe(agent);
       expect(mappedAgentStorageKey(machine, 'work/Io.ipynb', undefined)).toBeUndefined();
+    });
+
+    it.each([
+      ['leaves a draft and position saved at the old path since the restore', false],
+      ['takes along a draft and position saved before the restore', true],
+    ])('%s (#1232)', async (_, before) => {
+      const machine: BackendConfig = { kind: 'ganymede', url: '', token: '', machine: 'mini-1' };
+      const scope = recentsKey(machine);
+      const store = createMemoryLocalRecoveryStore();
+      setLocalRecoveryStoreForTests(store);
+      const place = { cell: 'c1', offset: 4, cells: 3 };
+      const keepThem = async () => {
+        await store.save({
+          scope,
+          path: 'work/Old.ipynb',
+          content: { nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] },
+          reason: 'unsaved_edits',
+        });
+        savePosition(scope, 'work/Old.ipynb', place);
+      };
+      try {
+        answers(502);
+        if (before) await keepThem();
+        await vi.advanceTimersByTimeAsync(10);
+        window.ganymedeMoved = { from: '/work/Old.ipynb', to: '/work/Io.ipynb', at: Date.now() };
+        await open();
+        // A new notebook at the old path, used while the page waits.
+        await wait(10);
+        if (!before) await keepThem();
+        await wait(1_000);
+        expect(screen.getByTestId('pane')).toHaveTextContent('work/Io.ipynb');
+        const [there, gone] = before ? ['Io', 'Old'] : ['Old', 'Io'];
+        expect(await store.get(scope, `work/${there}.ipynb`)).toBeDefined();
+        expect(await store.get(scope, `work/${gone}.ipynb`)).toBeUndefined();
+        expect(readPosition(scope, `work/${there}.ipynb`)).toEqual(place);
+        expect(readPosition(scope, `work/${gone}.ipynb`)).toBeUndefined();
+      } finally {
+        resetLocalRecoveryStoreForTests();
+        forgetPositions();
+      }
     });
   });
 

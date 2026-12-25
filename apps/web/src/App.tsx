@@ -386,14 +386,15 @@ export function App() {
       {
         unlinked = false,
         at,
+        keptSince,
         on: b = backendRef.current,
-      }: { unlinked?: boolean; at?: number; on?: Backend } = {},
+      }: { unlinked?: boolean; at?: number; keptSince?: number; on?: Backend } = {},
     ) => {
       // The view chosen for a notebook goes with it.
       if (b) {
         const scope = recentsKey(b.config);
         moveChosenViews(scope, from, to);
-        movePositions(scope, from, to);
+        movePositions(scope, from, to, keptSince);
         moveNotifyFinished(scope, from, to);
         // The recent consoles in it follow, as the one shown does (#735).
         moveConsoleFolders(scope, from, to);
@@ -402,7 +403,7 @@ export function App() {
         if (!unlinked) moveAgentStorageKeys(b.config, from, to, agentLocalRoot(), at);
         const localRecovery = getLocalRecoveryStore();
         if (to === null) void localRecovery.removeUnder(scope, from);
-        else void localRecovery.moveUnder(scope, from, to);
+        else void localRecovery.moveUnder(scope, from, to, keptSince);
       }
       setDuckFolder(f =>
         f === undefined || !within(f, from)
@@ -553,11 +554,21 @@ export function App() {
    * delete (`to` null) the app made on `on`'s server: from its sidebar
    * (`file-moved`), or while it was closed (`ganymedeMoved`, #1224).
    * `report`: whether the app's device ledger still has to hear of it.
+   * `atLaunch`: the move was made while the app was closed, so drafts and
+   * reading positions saved at the old path after `at` stay there, of a
+   * notebook made since (#1232). Not for `file-moved`: a page with the moved
+   * notebook open may save one under the old path after the move, before it
+   * hears.
    */
   const followMove = useCallback(
-    (on: Backend, move: { from: string; to: string | null; at?: number }, report = true) => {
+    (
+      on: Backend,
+      move: { from: string; to: string | null; at?: number },
+      { report = true, atLaunch = false }: { report?: boolean; atLaunch?: boolean } = {},
+    ) => {
       const key = recentsKey(on.config);
-      followFolder(move.from, move.to, { at: move.at, on });
+      const keptSince = atLaunch ? move.at : undefined;
+      followFolder(move.from, move.to, { at: move.at, keptSince, on });
       if (move.to === null) {
         forgetRecent(key, move.from);
         if (report) reportDeleted(move.from);
@@ -843,7 +854,7 @@ export function App() {
             // Before the notebook opens, so it finds what was kept for it.
             // Picking another server drops `pendingOpen` (`switchBackend`),
             // so this is the app's server or its mount.
-            if (moved) followMove(b, { ...moved, to: pendingOpen.current });
+            if (moved) followMove(b, { ...moved, to: pendingOpen.current }, { atLaunch: true });
             setOpenPath(pendingOpen.current);
             pendingOpen.current = undefined;
           } else {
@@ -1383,7 +1394,7 @@ export function App() {
         if (!backend || !move) return false;
         const thisMac = isThisMacPage(backend.config, agentLocalRoot());
         if (!thisMac && !isAppServer(backend.config)) return false;
-        followMove(backend, move, !thisMac);
+        followMove(backend, move, { report: !thisMac });
         return true;
       }
       case 'show-shortcuts':
