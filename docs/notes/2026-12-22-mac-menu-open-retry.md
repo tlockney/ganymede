@@ -11,3 +11,10 @@ and opened no menu; the previous night's run passed the same test.
 item, and opens the menu again (up to three times) when the item isn't
 there. The SSH-only test uses it for File and View; other tests keep
 `openMenu(_:)` until they show the same failure.
+
+On 2026-12-25 the nightly (614671b) failed the same way in
+`MacAccessibilityAndLayoutUITests.testZenModeInFullScreen`: the click on View
+came right after "Unable to monitor event loop", and its Enter Full Screen
+item, found by its `toggleFullScreen:` identifier, never showed.
+`openMenu(_:showing:named:)` takes an item found that way, and the Zen test
+now opens View with it, going into full screen and coming out.

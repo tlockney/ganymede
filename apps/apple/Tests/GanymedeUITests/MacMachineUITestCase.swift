@@ -412,13 +412,21 @@ class MacMachineUITestCase: GanymedeUITestCase {
     /// is busy (XCTest logs "Unable to monitor event loop") and open nothing.
     @discardableResult
     func openMenu(_ menu: String, showing title: String, timeout: TimeInterval = 5) -> XCUIElement {
-        let item = menuItem(menu, title)
+        openMenu(menu, showing: menuItem(menu, title), named: title, timeout: timeout)
+    }
+
+    /// Opens `menu` and waits for `item`, as the title form does, for an
+    /// item found another way, such as by its action's identifier.
+    @discardableResult
+    func openMenu(
+        _ menu: String, showing item: XCUIElement, named name: String, timeout: TimeInterval = 5
+    ) -> XCUIElement {
         for _ in 0..<3 {
             openMenu(menu)
             if item.waitForExistence(timeout: timeout) { return item }
             closeMenus()
         }
-        XCTFail("\(menu) › \(title) never showed")
+        XCTFail("\(menu) › \(name) never showed")
         return item
     }
 

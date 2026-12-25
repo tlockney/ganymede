@@ -323,9 +323,8 @@ final class MacAccessibilityAndLayoutUITests: MacMachineUITestCase {
         waitFor(statusBar, timeout: 10)
         waitFor(sidebar, timeout: 10)
 
-        app.menuBars.menuBarItems["View"].click()
         let fullScreen = app.menuBars.menuItems.matching(identifier: "toggleFullScreen:").firstMatch
-        waitFor(fullScreen, timeout: 5).click()
+        openMenu("View", showing: fullScreen, named: "Enter Full Screen").click()
         let window = app.windows.firstMatch
         let screen = try XCTUnwrap(NSScreenFrame.main)
         XCTAssertTrue(waitUntil(timeout: 10) { window.frame.width >= screen.width - 1 }, "The window goes full screen")
@@ -350,8 +349,7 @@ final class MacAccessibilityAndLayoutUITests: MacMachineUITestCase {
         // full screen there. Hovering at the top of the screen shows it.
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).hover()
         pause(1.5)
-        app.menuBars.menuBarItems["View"].click()
-        waitFor(app.menuBars.menuItems.matching(identifier: "toggleFullScreen:").firstMatch, timeout: 5).click()
+        openMenu("View", showing: fullScreen, named: "Exit Full Screen").click()
         XCTAssertTrue(waitUntil(timeout: 10) { window.frame.width < screen.width - 1 }, "The window leaves full screen")
         pause(1.5)
 
