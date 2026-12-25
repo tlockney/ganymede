@@ -649,8 +649,9 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
     /// parks the page plainly at once and again later
     /// (`WebView.dismantleUIView`), and the list's `onAppear` parks it too.
     /// The later park normally runs 0.6 s after the pop;
-    /// `--uitest-late-park` makes it 20 s, so it lands on the reopened
-    /// notebook however slow the runner is (#1274), and records that it ran.
+    /// `--uitest-late-park` makes it 45 s, so it lands on the reopened
+    /// notebook (#1274), and records that it ran. A reopen slower than that
+    /// fails the test rather than passing it untested.
     /// Without `cover.rehost()` the flag stays set from the reference,
     /// `park()` takes the plain park for a covered one, and parks the visible
     /// page: the notebook goes blank. With it cleared, a plain park leaves a
@@ -666,7 +667,7 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
             // late park on a slow runner.
             cells: [codeCell(Self.ticking(480))]
         )
-        launchApp(openPath: "reopen.ipynb", extraArguments: ["--uitest-late-park", "20"])
+        launchApp(openPath: "reopen.ipynb", extraArguments: ["--uitest-late-park", "45"])
         waitForNotebookOpen(timeout: 40)
         waitForTextInWebView("gan-tick-", timeout: 30)
         waitFor(element("run-button"), timeout: 15).tap()
@@ -695,7 +696,7 @@ final class IOSReferenceTabUITests: GanymedeUITestCase {
             "the notebook reopened before the late park")
 
         XCTAssertTrue(
-            waitUntil(timeout: 30) { FileManager.default.fileExists(atPath: marker.path) },
+            waitUntil(timeout: 60) { FileManager.default.fileExists(atPath: marker.path) },
             "the late park ran")
         XCTAssertEqual(
             try String(contentsOf: marker, encoding: .utf8), "shown",
