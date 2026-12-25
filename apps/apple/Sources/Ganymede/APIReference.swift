@@ -917,8 +917,8 @@ struct APIReferenceView: View {
     /// the view already shows.
     var token: Int = 0
     /// Where Insert into notebook goes (#1186): the page that takes the
-    /// example's cell, or nil when no open notebook can. A second iPad
-    /// scene's sheet has none, and Insert stays disabled there (#1211); the
+    /// example's cell, or nil when no open notebook can. `APIReferenceSheet`
+    /// has none, and Insert stays disabled there (#1211); the
     /// Mac's reference window goes to a notebook window, and the iPhone's to
     /// the list's notebook.
     var insertTarget: (() -> PageModel?)? = nil
