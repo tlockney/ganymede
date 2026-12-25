@@ -1551,10 +1551,9 @@ final class SSHTunnelTests: XCTestCase {
     }
 
     @MainActor
-    func testIPadAuxiliarySceneLifecycleTransitionsAndMultiSceneCoordination() async {
+    func testIPadMultiSceneBackgroundSaveCoordination() async {
         let clock = FakeClock()
         let remote = Remote(name: "gpu", ssh: .init(host: "gpu.local", user: "me"), sshTunnel: .init())
-        let serverURL = URL(string: "http://127.0.0.1:8888/")!
 
         let connector = FakeConnector { _, attempt in
             FakeSession(
@@ -1571,19 +1570,15 @@ final class SSHTunnelTests: XCTestCase {
             )
         }
 
-        var mainActive = false
-        var auxActive = false
+        // Two main iPad windows: `first` and `second`.
+        var firstActive = true
+        var secondActive = true
         var scheduledDrains: [@MainActor () -> Void] = []
-        var serverRunning = false
-        var serverAlive = true
-        var startCalls = 0
-        var startsRequested = 0
-        var restarts = 0
 
         let tunnels = SSHTunnelManager(connector: connector, clock: clock, initiallyPaused: true)
         let lifecycle = IOSTunnelLifecycle(
             tunnels: tunnels,
-            hasActiveScene: { mainActive || auxActive },
+            hasActiveScene: { firstActive || secondActive },
             scheduleDrain: { work in scheduledDrains.append(work) }
         )
 
@@ -1593,188 +1588,119 @@ final class SSHTunnelTests: XCTestCase {
             }
         }
 
-        func driveAuxiliaryPhase(from oldPhase: ScenePhase, to newPhase: ScenePhase) {
-            AuxiliarySceneTunnelLifecycleModifier.handlePhaseChange(
-                from: oldPhase,
-                to: newPhase,
-                onBecomeActive: {
-                    lifecycle.auxiliarySceneBecameActive(
-                        startServerIfNeeded: {
-                            if !serverRunning {
-                                startCalls += 1
-                                startsRequested += 1
-                                serverRunning = true
-                                serverAlive = true
-                                tunnels.sync(remotes: [remote])
-                            }
-                        },
-                        resumeServerIfNeeded: {
-                            await lifecycle.resumeServerIfNeeded(
-                                serverURL: { serverRunning ? serverURL : nil },
-                                startsRequested: { startsRequested },
-                                isIdle: { true },
-                                probe: { _ in serverAlive },
-                                restart: {
-                                    restarts += 1
-                                    startsRequested += 1
-                                    serverAlive = true
-                                    tunnels.sync(remotes: [remote])
-                                }
-                            )
-                        }
-                    )
-                },
-                onEnterBackground: {
-                    lifecycle.sceneEnteredBackground()
-                }
-            )
+        /// A window's background save pass with nothing left to write.
+        func saveAndFinish() {
+            lifecycle.beginBackgroundSave()
+            lifecycle.endBackgroundSave()
         }
 
-        // 1. Cold background mount of an auxiliary scene (oldPhase == .background,
-        // newPhase == .background) must NOT resume tunnels, start the server, or
-        // schedule a spurious background suspend.
         tunnels.sync(remotes: [remote])
-        driveAuxiliaryPhase(from: .background, to: .background)
-        XCTAssertTrue(tunnels.isPaused)
-        XCTAssertEqual(startCalls, 0)
-        XCTAssertTrue(scheduledDrains.isEmpty)
-
-        // 2. Cold launch directly into an auxiliary TerminalScene / EditorScene
-        // becoming `.active`: starts the server if needed, resumes SSH tunnels,
-        // and mounts the endpoint.
-        auxActive = true
-        driveAuxiliaryPhase(from: .active, to: .active)
-        XCTAssertEqual(startCalls, 1, "Cold auxiliary scene activation must call startServerIfNeeded")
-        XCTAssertFalse(tunnels.isPaused)
+        lifecycle.sceneBecameActive()
         let firstUp = await waitUntil { tunnels.endpoint(for: remote.id)?.localPort == 58101 }
         XCTAssertTrue(firstUp)
-        XCTAssertEqual(connector.openAttempts.count, 1)
 
-        // 3. Main scene enters `.background` while auxiliary scene stays `.active`:
+        // 1. One window enters `.background` while the other stays `.active`:
         // tunnels MUST NOT pause.
-        mainActive = true
-        mainActive = false
-        lifecycle.beginBackgroundSave()
-        lifecycle.endBackgroundSave()
+        firstActive = false
+        saveAndFinish()
         drainAll()
-        XCTAssertFalse(tunnels.isPaused, "Tunnels must stay up while an auxiliary scene remains active")
+        XCTAssertFalse(tunnels.isPaused, "Tunnels must stay up while another scene remains active")
         XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58101)
 
-        // 4. Auxiliary scene entering `.inactive` (Control Center / App Switcher)
-        // must NOT pause tunnels.
-        auxActive = false
-        driveAuxiliaryPhase(from: .active, to: .inactive)
+        // 2. The last window enters `.background`: tunnels pause on the next drain.
+        secondActive = false
+        saveAndFinish()
+        XCTAssertFalse(scheduledDrains.isEmpty, "The last scene entering .background must schedule a drain")
         drainAll()
-        XCTAssertFalse(tunnels.isPaused, "Inactive auxiliary scene must not suspend tunnels")
-        XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58101)
-
-        // 5. Auxiliary scene is the last scene to enter `.background`: tunnels pause
-        // cleanly on the next drain without hanging waiting on a notebook save.
-        driveAuxiliaryPhase(from: .inactive, to: .background)
-        XCTAssertFalse(scheduledDrains.isEmpty, "Auxiliary scene entering .background must schedule drain")
-        drainAll()
-        XCTAssertTrue(tunnels.isPaused, "Last auxiliary scene entering .background must pause tunnels")
+        XCTAssertTrue(tunnels.isPaused, "The last scene entering .background must pause tunnels")
         XCTAssertNil(tunnels.endpoint(for: remote.id))
         XCTAssertEqual(tunnels.status(for: remote.id), .paused)
 
-        // 6. App resumes from background directly into an auxiliary scene while the
-        // embedded server's socket died in background: resumes SSH tunnels AND
-        // restarts the dead local server.
-        serverAlive = false
-        auxActive = true
-        driveAuxiliaryPhase(from: .background, to: .active)
-        XCTAssertFalse(tunnels.isPaused)
-        let secondUp = await waitUntil {
-            tunnels.endpoint(for: remote.id)?.localPort == 58102 && restarts == 1
-        }
-        XCTAssertTrue(secondUp, "Auxiliary scene returning to .active must resume tunnels and restart dead server")
+        // 3. Activation cancels pending background suspension even if the scene
+        // then turns `.foregroundInactive` (`hasActiveScene() == false`) before
+        // the other window's save finishes.
+        secondActive = true
+        lifecycle.sceneBecameActive()
+        let secondUp = await waitUntil { tunnels.endpoint(for: remote.id)?.localPort == 58102 }
+        XCTAssertTrue(secondUp)
 
-        // 7. Auxiliary scene activation cancels pending background suspension even
-        // if the scene then transitions to `.foregroundInactive` (`hasActiveScene() == false`)
-        // before the main scene's background save finishes draining.
-        mainActive = false
-        auxActive = false
+        secondActive = false
         lifecycle.beginBackgroundSave()
-        auxActive = true
-        driveAuxiliaryPhase(from: .inactive, to: .active)
-        auxActive = false
+        secondActive = true
+        lifecycle.sceneBecameActive()
+        secondActive = false
         lifecycle.endBackgroundSave()
         drainAll()
         XCTAssertFalse(
             tunnels.isPaused,
-            "Auxiliary scene becoming active must clear pending suspend even if later .foregroundInactive"
+            "A scene becoming active must clear pending suspend even if later .foregroundInactive"
         )
         XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58102)
 
-        // 8a. Main scene backgrounds while saving AND auxiliary scene backgrounds
-        // before save finishes: tunnels pause ONLY after the save completes.
-        mainActive = true
-        auxActive = true
-        mainActive = false
+        // 4a. The first window is still saving when the second backgrounds:
+        // tunnels pause ONLY after the first save completes.
         lifecycle.beginBackgroundSave()
-        auxActive = false
-        driveAuxiliaryPhase(from: .active, to: .background)
+        saveAndFinish()
         drainAll()
-        XCTAssertFalse(tunnels.isPaused, "Must NOT pause while main scene's notebook save is still in flight")
+        XCTAssertFalse(tunnels.isPaused, "Must NOT pause while the first scene's save is still in flight")
         XCTAssertEqual(tunnels.endpoint(for: remote.id)?.localPort, 58102)
 
         lifecycle.endBackgroundSave()
         drainAll()
-        XCTAssertTrue(tunnels.isPaused, "Must pause once main scene's save completes and no scene is active")
+        XCTAssertTrue(tunnels.isPaused, "Must pause once the last save completes and no scene is active")
         XCTAssertNil(tunnels.endpoint(for: remote.id))
 
-        // 8b. Same-turn reverse order: auxiliary scene backgrounds FIRST in the
-        // runloop pass (scheduling drain), then main scene calls beginBackgroundSave()
-        // in the same pass before the drain runs.
-        mainActive = true
-        auxActive = true
-        driveAuxiliaryPhase(from: .background, to: .active)
+        // 4b. Same-turn reverse order: the second window finishes its save FIRST
+        // (scheduling a drain), then the first calls beginBackgroundSave() in the
+        // same pass before the drain runs.
+        firstActive = true
+        secondActive = true
+        lifecycle.sceneBecameActive()
         let thirdUp = await waitUntil { tunnels.endpoint(for: remote.id)?.localPort == 58103 }
         XCTAssertTrue(thirdUp)
 
-        auxActive = false
-        driveAuxiliaryPhase(from: .active, to: .background)
-        mainActive = false
+        secondActive = false
+        saveAndFinish()
+        firstActive = false
         lifecycle.beginBackgroundSave()
         drainAll()
         XCTAssertFalse(
             tunnels.isPaused,
-            "Drain scheduled by auxiliary scene must defer when main scene registers a save in the same turn"
+            "A scheduled drain must defer when another scene registers a save in the same turn"
         )
         lifecycle.endBackgroundSave()
         drainAll()
         XCTAssertTrue(tunnels.isPaused)
         XCTAssertNil(tunnels.endpoint(for: remote.id))
 
-        // 8c. Main starts saving, auxiliary becomes active (clearing suspendRequested),
-        // then auxiliary backgrounds BEFORE main's save finishes: sceneEnteredBackground()
-        // must re-arm suspendRequested so tunnels still pause once main finishes saving.
-        mainActive = true
-        auxActive = false
+        // 4c. The first window is saving, the second becomes active (clearing
+        // suspendRequested), then backgrounds BEFORE the first save finishes: its
+        // save pass must re-arm suspendRequested so tunnels still pause.
+        firstActive = true
         lifecycle.sceneBecameActive()
         let fourthUp = await waitUntil { tunnels.endpoint(for: remote.id)?.localPort == 58104 }
         XCTAssertTrue(fourthUp)
 
-        mainActive = false
+        firstActive = false
         lifecycle.beginBackgroundSave()
-        auxActive = true
-        driveAuxiliaryPhase(from: .inactive, to: .active)
-        auxActive = false
-        driveAuxiliaryPhase(from: .active, to: .background)
+        secondActive = true
+        lifecycle.sceneBecameActive()
+        secondActive = false
+        saveAndFinish()
         drainAll()
-        XCTAssertFalse(tunnels.isPaused, "Must wait for in-flight main save before pausing")
+        XCTAssertFalse(tunnels.isPaused, "Must wait for the in-flight save before pausing")
         lifecycle.endBackgroundSave()
         drainAll()
         XCTAssertTrue(
             tunnels.isPaused,
-            "Auxiliary backgrounding after activation must re-arm suspension once in-flight save completes"
+            "Backgrounding after activation must re-arm suspension once the in-flight save completes"
         )
 
         tunnels.stopAll()
     }
 
     @MainActor
-    func testAuxiliarySceneDirtyEditorBackgroundSaveDefersSuspendAndRespectsTimeoutAndExpiry() async {
+    func testDirtyEditorBackgroundSaveDefersSuspendAndRespectsTimeoutAndExpiry() async {
         let clock = FakeClock()
         let remote = Remote(name: "gpu", ssh: .init(host: "gpu.local", user: "me"), sshTunnel: .init())
 
@@ -1814,10 +1740,11 @@ final class SSHTunnelTests: XCTestCase {
         XCTAssertTrue(firstUp)
 
         // 1. Dirty EditorWindow save completes over the still-open SSH tunnel
-        // even when EditorScene called sceneEnteredBackground() earlier in the same turn,
-        // and cancels the pending timeout task immediately on completion.
+        // even when another scene's finished save scheduled a drain earlier in the
+        // same turn, and cancels the pending timeout task immediately on completion.
         active = false
-        lifecycle.sceneEnteredBackground()
+        lifecycle.beginBackgroundSave()
+        lifecycle.endBackgroundSave()
 
         var saveContinuation: CheckedContinuation<Void, Never>?
         var endTaskCount = 0
@@ -1885,7 +1812,6 @@ final class SSHTunnelTests: XCTestCase {
         var stalledSaveReturned = false
         var timeoutEndTaskCount = 0
         lifecycle.beginBackgroundSave() // Concurrent sibling scene save (`pendingSaves == 1`)
-        lifecycle.sceneEnteredBackground()
         lifecycle.runBackgroundSave(
             timeout: .milliseconds(30),
             beginTask: { _ in { timeoutEndTaskCount += 1 } },
@@ -1938,7 +1864,6 @@ final class SSHTunnelTests: XCTestCase {
         var expireHandler: (@MainActor () -> Void)?
         var expiryEndTaskCount = 0
         lifecycle.beginBackgroundSave() // Concurrent sibling scene save (`pendingSaves == 1`)
-        lifecycle.sceneEnteredBackground()
         lifecycle.runBackgroundSave(
             timeout: .seconds(5),
             beginTask: { onExpire in
@@ -2115,7 +2040,7 @@ final class SSHTunnelTests: XCTestCase {
     // UIWindowScene, while the platform-neutral transition logic itself is
     // covered cross-platform above.
     @MainActor
-    func testAuxiliarySceneTunnelLifecycleModifierDrivesLiveSwiftUIScenePhaseTransitions() async {
+    func testEditorBackgroundSaveModifierDrivesLiveSwiftUIScenePhaseTransitions() async {
         @MainActor
         func mount<V: View>(_ view: V) -> () -> Void {
             let window = NSWindow(
@@ -2135,54 +2060,9 @@ final class SSHTunnelTests: XCTestCase {
             }
         }
 
-        // 1. Live SwiftUI view starting `.active`: `initial: true` fires onBecomeActive,
-        // `.inactive` is ignored, `.background` fires onEnterBackground, and returning
-        // to `.active` fires onBecomeActive again.
-        let activeDriver = AuxiliaryPhaseDriver(.active)
-        var events: [String] = []
-        let teardownActive = mount(HostedAuxiliaryProbe(
-            driver: activeDriver,
-            onBecomeActive: { events.append("active") },
-            onEnterBackground: { events.append("background") }
-        ))
-        defer { teardownActive() }
-
-        let gotInitialActive = await waitUntil { events == ["active"] }
-        XCTAssertTrue(gotInitialActive, "initial: true must fire onBecomeActive on mount when scene is .active; got \(events)")
-
-        activeDriver.phase = .inactive
-        try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(events, ["active"], ".inactive must not trigger active or background callbacks")
-
-        activeDriver.phase = .background
-        let gotBackground = await waitUntil { events == ["active", "background"] }
-        XCTAssertTrue(gotBackground, "Transition to .background must fire onEnterBackground; got \(events)")
-
-        activeDriver.phase = .active
-        let gotSecondActive = await waitUntil { events == ["active", "background", "active"] }
-        XCTAssertTrue(gotSecondActive, "Transition back to .active must fire onBecomeActive; got \(events)")
-
-        // 2. Live SwiftUI view mounting initially in `.background` (`oldPhase == .background,
-        // newPhase == .background`): must NOT trigger onEnterBackground or onBecomeActive.
-        let backgroundDriver = AuxiliaryPhaseDriver(.background)
-        var bgEvents: [String] = []
-        let teardownBg = mount(HostedAuxiliaryProbe(
-            driver: backgroundDriver,
-            onBecomeActive: { bgEvents.append("active") },
-            onEnterBackground: { bgEvents.append("background") }
-        ))
-        defer { teardownBg() }
-
-        try? await Task.sleep(for: .milliseconds(60))
-        XCTAssertEqual(bgEvents, [], "Initial mount in .background must not fire onEnterBackground or onBecomeActive")
-
-        backgroundDriver.phase = .active
-        let bgBecameActive = await waitUntil { bgEvents == ["active"] }
-        XCTAssertTrue(bgBecameActive, "Transition from initial .background to .active must fire onBecomeActive; got \(bgEvents)")
-
-        // 3. Live SwiftUI `EditorBackgroundSaveModifier`: dirty document triggers
-        // `runBackgroundSave` on `.active -> .background` transition, clean does not.
-        let editorDriver = AuxiliaryPhaseDriver(.active)
+        // A dirty document triggers `runBackgroundSave` on `.active -> .background`,
+        // a clean one does not.
+        let editorDriver = ScenePhaseDriver(.active)
         let editorDoc = EditorDocument(EditorRequest(path: "live.txt"), local: { nil })
         var editorSaveTriggers = 0
         let teardownEditor = mount(HostedEditorSaveProbe(
@@ -2205,10 +2085,9 @@ final class SSHTunnelTests: XCTestCase {
     }
     #endif
 
-    /// Verifies that production iPad auxiliary scenes (`TerminalScene`, `EditorScene`),
-    /// `EditorWindow`, `ContentView.iOSEditorCover`, `GanymedeApp`, and `AppModel`
-    /// actually wire the shared lifecycle modifiers and `.environment(model)` (#1066).
-    func testTerminalSceneEditorSceneAndGanymedeAppWireAuxiliarySceneLifecycle() throws {
+    /// Verifies that `EditorWindow`, `ContentView.iOSEditorCover` and `AppModel`
+    /// actually wire the shared background-save modifier (#1066).
+    func testEditorWindowAndAppModelWireBackgroundSave() throws {
         let sourcesDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // GanymedeTests
             .deletingLastPathComponent() // Tests
@@ -2242,34 +2121,10 @@ final class SSHTunnelTests: XCTestCase {
             return ""
         }
 
-        let terminalSource = try String(
-            contentsOf: sourcesDir.appendingPathComponent("Terminal/TerminalWindow.swift"),
-            encoding: .utf8
-        )
-        let terminalScene = try extractBraceBlock(startingAt: "struct TerminalScene: View", in: terminalSource)
-        XCTAssertTrue(
-            terminalScene.contains("@Environment(AppModel.self) private var model"),
-            "TerminalScene must read AppModel from environment"
-        )
-        XCTAssertTrue(
-            terminalScene.contains(".auxiliarySceneTunnelLifecycle(model: model)"),
-            "TerminalScene must wire auxiliarySceneTunnelLifecycle(model: model)"
-        )
-
         let editorSource = try String(
             contentsOf: sourcesDir.appendingPathComponent("Editor/EditorWindow.swift"),
             encoding: .utf8
         )
-        let editorScene = try extractBraceBlock(startingAt: "struct EditorScene: View", in: editorSource)
-        XCTAssertTrue(
-            editorScene.contains("@Environment(AppModel.self) private var model"),
-            "EditorScene must read AppModel from environment"
-        )
-        XCTAssertTrue(
-            editorScene.contains(".auxiliarySceneTunnelLifecycle(model: model)"),
-            "EditorScene must wire auxiliarySceneTunnelLifecycle(model: model)"
-        )
-
         let editorWindow = try extractBraceBlock(startingAt: "struct EditorWindow: View", in: editorSource)
         XCTAssertTrue(
             editorWindow.contains("@Environment(AppModel.self) private var model"),
@@ -2293,39 +2148,10 @@ final class SSHTunnelTests: XCTestCase {
             "ContentView.iOSEditorCover must inject .environment(model) for EditorWindow"
         )
 
-        let appSource = try String(
-            contentsOf: sourcesDir.appendingPathComponent("GanymedeApp.swift"),
-            encoding: .utf8
-        )
-        let terminalSceneGroup = try extractBraceBlock(
-            startingAt: "WindowGroup(\"Terminal\", for: TerminalRequest.self) { $request in\n            TerminalScene(request: request)",
-            in: appSource
-        )
-        XCTAssertTrue(
-            terminalSceneGroup.contains(".environment(model)"),
-            "GanymedeApp must inject .environment(model) into TerminalScene"
-        )
-        let editorSceneGroup = try extractBraceBlock(
-            startingAt: "WindowGroup(\"Editor\", for: EditorRequest.self) { $request in\n            EditorScene(request: request)",
-            in: appSource
-        )
-        XCTAssertTrue(
-            editorSceneGroup.contains(".environment(model)"),
-            "GanymedeApp must inject .environment(model) into EditorScene"
-        )
-
         let appModelSource = try String(
             contentsOf: sourcesDir.appendingPathComponent("AppModel.swift"),
             encoding: .utf8
         )
-        let auxActiveFunc = try extractBraceBlock(startingAt: "func auxiliarySceneBecameActive()", in: appModelSource)
-        XCTAssertTrue(auxActiveFunc.contains("tunnelLifecycle.auxiliarySceneBecameActive("))
-        XCTAssertTrue(auxActiveFunc.contains("startIfNeeded()"))
-        XCTAssertTrue(auxActiveFunc.contains("resumeServerIfNeeded()"))
-
-        let auxBackgroundFunc = try extractBraceBlock(startingAt: "func sceneEnteredBackground()", in: appModelSource)
-        XCTAssertTrue(auxBackgroundFunc.contains("tunnelLifecycle.sceneEnteredBackground()"))
-
         let runBackgroundSaveFunc = try extractBraceBlock(startingAt: "func runBackgroundSave(", in: appModelSource)
         XCTAssertTrue(
             runBackgroundSaveFunc.contains("tunnelLifecycle.runBackgroundSave("),
@@ -2352,13 +2178,6 @@ final class SSHTunnelTests: XCTestCase {
             contentsOf: sourcesDir.appendingPathComponent("SSHTunnel.swift"),
             encoding: .utf8
         )
-        let viewModifierHelper = try extractBraceBlock(
-            startingAt: "func auxiliarySceneTunnelLifecycle(model: AppModel) -> some View",
-            in: tunnelSource
-        )
-        XCTAssertTrue(viewModifierHelper.contains("model.auxiliarySceneBecameActive()"))
-        XCTAssertTrue(viewModifierHelper.contains("model.sceneEnteredBackground()"))
-
         let editorSaveHelper = try extractBraceBlock(
             startingAt: "func editorBackgroundSave(document: EditorDocument, model: AppModel) -> some View",
             in: tunnelSource
@@ -3526,29 +3345,13 @@ final class SSHTunnelTests: XCTestCase {
 #if os(macOS)
 @MainActor
 @Observable
-private final class AuxiliaryPhaseDriver {
+private final class ScenePhaseDriver {
     var phase: ScenePhase
     init(_ phase: ScenePhase) { self.phase = phase }
 }
 
-private struct HostedAuxiliaryProbe: View {
-    let driver: AuxiliaryPhaseDriver
-    let onBecomeActive: @MainActor () -> Void
-    let onEnterBackground: @MainActor () -> Void
-
-    var body: some View {
-        Color.clear
-            .frame(width: 20, height: 20)
-            .auxiliarySceneTunnelLifecycle(
-                onBecomeActive: onBecomeActive,
-                onEnterBackground: onEnterBackground
-            )
-            .environment(\.scenePhase, driver.phase)
-    }
-}
-
 private struct HostedEditorSaveProbe: View {
-    let driver: AuxiliaryPhaseDriver
+    let driver: ScenePhaseDriver
     let document: EditorDocument
     let runBackgroundSave: (@escaping @MainActor () async -> Void) -> Void
 

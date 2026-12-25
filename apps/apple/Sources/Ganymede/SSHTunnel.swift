@@ -1298,17 +1298,6 @@ final class BackgroundTunnelSuspendCoordinator {
         scheduleDrainIfReady()
     }
 
-    /// Requests suspending shared SSH tunnels when a scene without its own
-    /// notebook save pass (such as an iPad auxiliary `TerminalScene` or
-    /// `EditorScene`) enters `.background` (#1066). Defers to the next runloop
-    /// turn so sibling scenes entering `.background` in the same pass (or a
-    /// dirty `EditorWindow` save in the same scene) can register their saves
-    /// first, and waits if any save is already in flight.
-    func sceneEnteredBackground() {
-        suspendRequested = true
-        scheduleDrainIfReady()
-    }
-
     /// Cancels any pending tunnel suspension when any scene returns to `.active`.
     func sceneBecameActive() {
         suspendRequested = false
@@ -1376,13 +1365,6 @@ final class IOSTunnelLifecycle {
         suspendCoordinator.endBackgroundSave()
     }
 
-    /// Requests pausing shared SSH tunnels when a scene without a notebook save
-    /// pass (such as an iPad auxiliary `TerminalScene` or `EditorScene`) enters
-    /// `.background` (#1066).
-    func sceneEnteredBackground() {
-        suspendCoordinator.sceneEnteredBackground()
-    }
-
     /// Foreground scene activation (`scenePhase == .active`): cancels any
     /// pending background tunnel suspension and resumes paused SSH tunnels.
     func sceneBecameActive() {
@@ -1390,29 +1372,13 @@ final class IOSTunnelLifecycle {
         tunnels.resumeAll()
     }
 
-    /// Foreground activation for an auxiliary iPad scene (`TerminalScene`,
-    /// `EditorScene`): cancels pending background tunnel suspension, resumes
-    /// paused SSH tunnels, ensures the local server is started if cold-launched
-    /// directly into an auxiliary scene, and probes/restarts the local server if
-    /// iOS closed its socket while suspended (#707, #1002, #1035, #1066).
-    func auxiliarySceneBecameActive(
-        startServerIfNeeded: @MainActor () -> Void,
-        resumeServerIfNeeded: @escaping @MainActor () async -> Void
-    ) {
-        sceneBecameActive()
-        startServerIfNeeded()
-        Task { @MainActor in
-            await resumeServerIfNeeded()
-        }
-    }
-
     /// Runs an asynchronous background save (such as a dirty `EditorWindow`
     /// document) while holding off shared SSH tunnel suspension until the save
     /// completes, times out, or its background task expires (#707, #1066).
     ///
     /// Calls `beginBackgroundSave()` synchronously before returning so a
-    /// sibling or enclosing scene's `sceneEnteredBackground()` drain scheduled
-    /// in the same runloop turn always observes the in-flight save.
+    /// drain that a sibling scene's save scheduled earlier in the same runloop
+    /// turn always observes the in-flight save.
     func runBackgroundSave(
         timeout: Duration = .seconds(4),
         beginTask: (@escaping @MainActor () -> Void) -> (@MainActor () -> Void) = { _ in {} },
@@ -1480,75 +1446,6 @@ final class IOSTunnelLifecycle {
             restart: restart
         )
     }
-}
-
-/// Observes `scenePhase` on auxiliary iPad scenes (`TerminalScene`,
-/// `EditorScene`) that share the app's SSH tunnels and embedded server without
-/// owning notebook background saves (#1066).
-///
-/// Kept platform-neutral so `GanymedeTests` exercises the exact SwiftUI
-/// `ViewModifier` and `.onChange(of: phase, initial: true)` transition logic
-/// on macOS as well as iOS.
-struct AuxiliarySceneTunnelLifecycleModifier: ViewModifier {
-    @Environment(\.scenePhase) private var phase
-    let onBecomeActive: @MainActor () -> Void
-    let onEnterBackground: @MainActor () -> Void
-
-    func body(content: Content) -> some View {
-        content.onChange(of: phase, initial: true) { oldPhase, newPhase in
-            Self.handlePhaseChange(
-                from: oldPhase,
-                to: newPhase,
-                onBecomeActive: onBecomeActive,
-                onEnterBackground: onEnterBackground
-            )
-        }
-    }
-
-    @MainActor
-    static func handlePhaseChange(
-        from oldPhase: ScenePhase,
-        to newPhase: ScenePhase,
-        onBecomeActive: @MainActor () -> Void,
-        onEnterBackground: @MainActor () -> Void
-    ) {
-        if newPhase == .background, oldPhase != .background {
-            onEnterBackground()
-        }
-        if newPhase == .active {
-            onBecomeActive()
-        }
-    }
-}
-
-extension View {
-    /// Observes `scenePhase` on an auxiliary scene using explicit lifecycle
-    /// callbacks (shared by production iPad scenes and unit tests, #1066).
-    func auxiliarySceneTunnelLifecycle(
-        onBecomeActive: @escaping @MainActor () -> Void,
-        onEnterBackground: @escaping @MainActor () -> Void
-    ) -> some View {
-        modifier(AuxiliarySceneTunnelLifecycleModifier(
-            onBecomeActive: onBecomeActive,
-            onEnterBackground: onEnterBackground
-        ))
-    }
-
-    #if os(iOS) && !GANYMEDE_TESTS
-    /// Observes `scenePhase` on auxiliary iPad scenes (`TerminalScene`,
-    /// `EditorScene`) so SSH tunnels and the local server stay synchronized
-    /// when only an auxiliary window is foregrounded or last to background (#1066).
-    func auxiliarySceneTunnelLifecycle(model: AppModel) -> some View {
-        auxiliarySceneTunnelLifecycle(
-            onBecomeActive: {
-                model.auxiliarySceneBecameActive()
-            },
-            onEnterBackground: {
-                model.sceneEnteredBackground()
-            }
-        )
-    }
-    #endif
 }
 
 /// Observes `scenePhase` on `EditorWindow` to save a dirty `EditorDocument`

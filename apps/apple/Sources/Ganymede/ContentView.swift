@@ -1287,7 +1287,7 @@ struct ContentView: View {
                 // Neither pad nor phone (no other idiom in this target, whose
                 // family is iPhone and iPad): this stack has no reference
                 // screen to push onto, so Help and Settings › Help show the
-                // reference as a sheet, as a secondary scene's do (#1209).
+                // reference as a sheet (#1209).
                 NavigationStack { notebook }
                     .sheet(isPresented: $referenceSheetShown) {
                         APIReferenceSheet { referenceSheetShown = false }

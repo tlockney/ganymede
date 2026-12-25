@@ -395,25 +395,6 @@ struct TerminalMenu: View {
         .disabled(newTerminal == nil && remotes.isEmpty)
     }
 }
-
-/// A terminal scene of its own on iPad.
-struct TerminalScene: View {
-    @Environment(AppModel.self) private var model
-    let request: TerminalRequest?
-
-    var body: some View {
-        NavigationStack {
-            if let request {
-                TerminalWindow(target: request.target)
-                    .navigationBarTitleDisplayMode(.inline)
-            } else {
-                Text("This terminal was closed.")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .auxiliarySceneTunnelLifecycle(model: model)
-    }
-}
 #endif
 
 #if os(macOS)
