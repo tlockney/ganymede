@@ -443,7 +443,6 @@ final class WebViewStore {
     /// SwiftUI gave it, which `updateUIView` recorded before the reference
     /// covered the screen.
     func rehost() {
-        cover.rehost()
         guard let view = made, view.superview === parking, let host = hostContainer else { return }
         view.frame = host.bounds
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
