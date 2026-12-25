@@ -422,7 +422,6 @@ final class WebViewStore {
     /// suspends a web view in no window: the page waits in `parking`, which is
     /// kept in a window of its own, so going Back finds it running.
     func park(coveredByReference: Bool = false) {
-        cover.park(coveredByReference: coveredByReference)
         let covered = cover.covered
         guard phonePageShouldPark(hostedCount: coordinator.hostedCount, coveredByReference: covered)
         else { return }
