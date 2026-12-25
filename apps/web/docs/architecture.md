@@ -808,8 +808,7 @@ so there `SSHTerminalTransport` speaks SSH in the app with Apple's
 and shell on one session channel, signed in with the app's ed25519 key
 (`SSHKey.swift`, in the keychain), and host keys trusted on first use per
 remote (`HostKeyStore`). On iPad, terminals open in a bottom panel under the
-notebook (`IPadPanel.swift`, using the same `PanelController`) or as a
-standalone scene (`WindowGroup(for: TerminalRequest.self)`); SwiftTerm's
+notebook (`IPadPanel.swift`, using the same `PanelController`); SwiftTerm's
 key row gives Esc, Ctrl, Tab and arrows on the software keyboard.
 
 `Editor/` is the text editor (#122). In the apps the page registers no
@@ -817,8 +816,7 @@ editor of its own: its sidebar enables files that aren't notebooks when
 the app has an `openFile` message handler and the page uses the app's own
 server or its mount of a connected machine (#855), and posts the file's
 path there. The app opens an
-`EditorWindow` (`WindowGroup(for: EditorRequest.self)`; a full-screen
-cover on iPhone). `EditorDocument` reads and saves the file with
+`EditorWindow`: a tab on the Mac and iPad, a full-screen cover on iPhone. `EditorDocument` reads and saves the file with
 `TextFileClient`, through `/api/contents` with `format=text`, and polls
 its `last_modified` every few seconds: a change on disk reloads the file,
 or, with unsaved edits, shows a bar to keep either version. A save sends

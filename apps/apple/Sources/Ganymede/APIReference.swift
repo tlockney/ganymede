@@ -365,8 +365,8 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             pushInsertEnabled()
         }
     }
-    /// True when this view has no notebook to insert into at all (a second
-    /// iPad scene's sheet), so the page
+    /// True when this view has no notebook to insert into at all
+    /// (`APIReferenceSheet`), so the page
     /// says Insert isn't available here rather than asking for a notebook.
     var insertUnavailable = false {
         didSet {
