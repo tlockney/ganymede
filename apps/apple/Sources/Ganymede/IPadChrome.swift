@@ -2281,7 +2281,7 @@ private struct IPadNewNotebook: View {
         // are nil (#1348). The key scene's tab commands stand in for a nil
         // focused value when pressed (#1456).
         Button("New Notebook") {
-            if let resolved = KeyScene.tabCommands(focused: tabs) {
+            if let resolved = tabs {
                 resolved.newNotebook()
             } else {
                 KeyScene.page(focused: page)?.run("new-notebook", arg: defaultFolder)
