@@ -17,11 +17,11 @@ result_dir=${UITEST_RESULT_DIR:-"$apple/build/uitest-results"}
 
 usage() {
   cat <<'EOF'
-Usage: apple/scripts/run-uitests.sh [all|macos|ipad|iphone|ios]
+Usage: apps/apple/scripts/run-uitests.sh [all|macos|ipad|iphone|ios]
 
 Environment:
-  DERIVED_DATA       Xcode DerivedData path (default: apple/build/DerivedData)
-  UITEST_RESULT_DIR  Directory for .xcresult bundles (default: apple/build/uitest-results)
+  DERIVED_DATA       Xcode DerivedData path (default: apps/apple/build/DerivedData)
+  UITEST_RESULT_DIR  Directory for .xcresult bundles (default: apps/apple/build/uitest-results)
   UITEST_GAN_CLI     Path to ganymede CLI for test servers
   IPAD_UDID          Specific iPad Simulator UDID (default: newest iPad Pro)
   IPHONE_UDID        Specific iPhone Simulator UDID (default: newest iPhone Pro)
@@ -105,7 +105,7 @@ find_cli() {
       return
     fi
   done
-  echo "error: could not locate ganymede CLI (set UITEST_GAN_CLI or run apple/scripts/bootstrap.sh)" >&2
+  echo "error: could not locate ganymede CLI (set UITEST_GAN_CLI or run apps/apple/scripts/bootstrap.sh)" >&2
   exit 1
 }
 

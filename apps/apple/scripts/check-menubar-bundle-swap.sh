@@ -5,7 +5,7 @@
 # CoreUI reopen the replaced bundle's catalog on every redraw. apple-ui-tests.yml
 # runs this on the macOS build; it needs a macOS login session for `log show`.
 #
-#   apple/scripts/check-menubar-bundle-swap.sh path/to/GanymedeMenuBar.app
+#   apps/apple/scripts/check-menubar-bundle-swap.sh path/to/GanymedeMenuBar.app
 #
 # Two helpers are watched: one started before the swap and kept running
 # across it, and one started from the new bundle copy right after it (the

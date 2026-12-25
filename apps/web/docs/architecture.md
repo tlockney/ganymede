@@ -586,7 +586,7 @@ own process and shows this web app in a `WKWebView`:
   delegate's `application(_:open:)`, which queues them in `OpenRequests`;
   opening an already-open notebook focuses its tab.
 - Two sandboxed app extensions give notebooks a Quick Look preview and a
-  Finder thumbnail (`apple/Sources/QuickLook`). The preview shows
+  Finder thumbnail (`apps/apple/Sources/QuickLook`). The preview shows
   `preview.html`, a page of its own (`vite build --mode quicklook`, about
   5 MB) that renders the file with this app's notebook view and
   rendermime, read-only and with every output untrusted, in a web view
@@ -784,7 +784,7 @@ comm.
 The in-app TypeScript kernel stays on WebKit's Worker (the ganymede#646
 engine decision, 2026-11-20); the apps link no V8. Experimental headless
 runners (Share Sheet, Shortcuts' Run Script on Device, and Widgets) use
-JavaScriptCore (`apple/Sources/Ganymede/Runner/`).
+JavaScriptCore (`apps/apple/Sources/Ganymede/Runner/`).
 
 `Terminal/` holds the built-in terminal's pieces (#117): `TerminalSurface`,
 a SwiftUI view over [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)'s
@@ -848,9 +848,9 @@ Chromium in PR CI (against `npm run build:e2e`, the app plus test hooks
 that production builds lack, #1174), and `npm run e2e:webkit` runs
 desktop WebKit plus iPad and iPhone viewports
 (`.github/workflows/web-e2e-webkit.yml`, #918). Swift unit tests live in
-`apple/Tests/GanymedeTests/`, and native XCUITest suites
+`apps/apple/Tests/GanymedeTests/`, and native XCUITest suites
 (`GanymedeUITests` on macOS, `GanymedeUITests-iOS` on iPad and iPhone
 Simulators) plus automated dark/light Fremont Bridge screenshot capture
-live in `apple/Tests/GanymedeUITests/` (`.github/workflows/apple-ui-tests.yml`,
+live in `apps/apple/Tests/GanymedeUITests/` (`.github/workflows/apple-ui-tests.yml`,
 #919). See [CONTRIBUTING.md](../CONTRIBUTING.md) and
 [apple/README.md](../../apple/README.md#build) for the commands.
