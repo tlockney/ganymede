@@ -37,7 +37,7 @@ x-callback-url links (#303, #586) and `shortcuts run` AppIntents (#302, #472).
 
 Prerequisites (for live execution; not required for --dry-run):
   1. macOS 26+ GUI session with a built Ganymede.app:
-       GANYMEDE_REF=v0.17.0 apps/apple/scripts/bootstrap.sh
+       apps/apple/scripts/bootstrap.sh
        xcodebuild build -project apps/apple/Ganymede.xcodeproj -scheme Ganymede \
          -destination platform=macOS -derivedDataPath apps/apple/build/DerivedData \
          -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile \

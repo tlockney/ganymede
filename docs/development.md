@@ -371,7 +371,8 @@ Once `apps/apple` is bootstrapped, pass `--skip-bootstrap` or invoke
 `apps/apple/scripts/capture-screenshots.sh docs/images/apps` directly. The
 wrapper's `--only mac|ipad|iphone|ios` captures a subset.
 
-It needs macOS with Xcode, the iOS Simulator runtime, Node, and XcodeGen.
+It needs macOS with Xcode, the iOS Simulator runtime, Node, XcodeGen, and
+Rust (rustup) for what is built from this tree.
 `capture-screenshots.sh` boots the largest 13-inch iPad Pro (landscape)
 and newest iPhone Pro (portrait) simulators with the status bar at 9:41,
 runs `ScreenshotUITests` and `ScreenshotUITests-iOS` in both light and

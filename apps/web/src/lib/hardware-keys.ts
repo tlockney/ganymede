@@ -5,7 +5,7 @@
  * is active, so in command mode (focus on a cell, not in an editor) the
  * notebook's own keys (A, B, M, J, K, `?`, H, Shift+Enter) never reach it.
  * The app does get the press, and calls `window.__ganymedeHardwareKey` with
- * it (`HardwareKey`, apple/Sources/Ganymede/HardwareKeys.swift). This
+ * it (`HardwareKey`, apps/apple/Sources/Ganymede/HardwareKeys.swift). This
  * dispatches it as a `keydown` where the page would have got it.
  *
  * The app passes every press that reaches its web view, and WebKit sometimes

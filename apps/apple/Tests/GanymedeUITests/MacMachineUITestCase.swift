@@ -3,7 +3,7 @@ import AppKit
 import XCTest
 
 /// What the Mac's machine-window tests (#1199) share: the test server that
-/// `apple/scripts/run-uitests.sh` starts outside the runner's sandbox (the
+/// `apps/apple/scripts/run-uitests.sh` starts outside the runner's sandbox (the
 /// runner can't bind a port), its files through the contents API, and
 /// stopping and starting it through the script's control folder.
 ///
@@ -286,7 +286,7 @@ class MacMachineUITestCase: GanymedeUITestCase {
               let token = env["UITEST_SERVER_CONTROL_TOKEN"], !token.isEmpty,
               let url = URL(string: "\(control)/\(action)")
         else {
-            throw XCTSkip("Run through apple/scripts/run-uitests.sh to stop and start the machine's server")
+            throw XCTSkip("Run through apps/apple/scripts/run-uitests.sh to stop and start the machine's server")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

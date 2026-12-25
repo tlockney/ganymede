@@ -4,7 +4,7 @@
 // so the same code runs under Node in tests. A spike (#69, phase 4): just
 // enough for share-sheet, Shortcuts and widget scripts.
 
-/** The host functions Swift defines in the context (apple/.../ScriptRunner.swift). */
+/** The host functions Swift defines in the context (apps/apple/.../ScriptRunner.swift). */
 export interface RunnerHost {
   /** Starts a timer; Swift calls `__ganymedeFire(id)` after `ms`. */
   __ganymedeSetTimer?: (id: number, ms: number) => void;

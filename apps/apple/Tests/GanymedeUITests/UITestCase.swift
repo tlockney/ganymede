@@ -281,7 +281,7 @@ class GanymedeUITestCase: XCTestCase {
         return false
     }
 
-    /// Asks `apple/scripts/run-uitests.sh`, outside the Simulator, to sample
+    /// Asks `apps/apple/scripts/run-uitests.sh`, outside the Simulator, to sample
     /// the app's and WebKit's processes (#1230), and waits for it: what a
     /// hang's main thread is doing, in the CI log and the results folder.
     /// Does nothing when the tests run without that script.
@@ -714,7 +714,7 @@ struct RemoteTestConfig {
 
     static func fromEnvironment() throws -> RemoteTestConfig {
         guard let config = fromEnvironmentIfPresent() else {
-            throw XCTSkip("Set UITEST_REMOTE_URL/TOKEN (via apple/scripts/run-uitests.sh) to run connected-machine UI tests")
+            throw XCTSkip("Set UITEST_REMOTE_URL/TOKEN (via apps/apple/scripts/run-uitests.sh) to run connected-machine UI tests")
         }
         return config
     }

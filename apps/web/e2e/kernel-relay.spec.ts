@@ -164,7 +164,7 @@ function makeControlMessage(msgType: string, content: Record<string, unknown>): 
 
 /**
  * Starts a local proxy to `GANYMEDE_URL` that adds the headers of
- * `AppKernels.staticHeaders` (apple/Sources/Ganymede/AppKernels.swift):
+ * `AppKernels.staticHeaders` (apps/apple/Sources/Ganymede/AppKernels.swift):
  * COOP + COEP on `/kernel.html`, COEP on `/assets/*`. Returns its origin.
  */
 async function startIsolatingProxy(): Promise<{ origin: string; close: () => Promise<void> }> {

@@ -108,7 +108,7 @@ final class ShareInputTests: XCTestCase {
     func testMemoryGuardCutsOffAndCancelsRealScriptRunnerRun() async throws {
         let engine = try XCTUnwrap(
             ScriptRunner.bundledEngine(in: Bundle(for: Self.self)),
-            "build/runner/engine.js is missing: run apple/scripts/bootstrap.sh"
+            "build/runner/engine.js is missing: run apps/apple/scripts/bootstrap.sh"
         )
         let clipboard = CountingClipboard()
         let lowTriggered = LockedFlag()
@@ -194,7 +194,7 @@ final class ShareInputTests: XCTestCase {
     func testShareModelRunRoutesThroughMemoryGuardAndSurfacesOutput() async throws {
         let engine = try XCTUnwrap(
             ScriptRunner.bundledEngine(in: Bundle(for: Self.self)),
-            "build/runner/engine.js is missing: run apple/scripts/bootstrap.sh"
+            "build/runner/engine.js is missing: run apps/apple/scripts/bootstrap.sh"
         )
         let store = ShareNotebooks(folder: folder.appendingPathComponent("Share"))
         let hangFile = folder.appendingPathComponent("Hang.ipynb")

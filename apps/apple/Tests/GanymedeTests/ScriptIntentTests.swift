@@ -37,7 +37,7 @@ final class ScriptIntentTests: XCTestCase {
     private func engine() throws -> String {
         try XCTUnwrap(
             ScriptRunner.bundledEngine(in: Bundle(for: Self.self)),
-            "build/runner/engine.js is missing: run apple/scripts/bootstrap.sh"
+            "build/runner/engine.js is missing: run apps/apple/scripts/bootstrap.sh"
         )
     }
 

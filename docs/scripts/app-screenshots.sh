@@ -28,12 +28,13 @@
 #   GANYMEDE_REF          download that release tag's XCFramework and CLI
 #   GANYMEDE_CLI          copy this CLI binary, or "none" to bundle none
 #
-# Needs macOS with Xcode, the iOS Simulator runtime, Node, and XcodeGen.
+# Needs macOS with Xcode, the iOS Simulator runtime, Node, XcodeGen, and Rust
+# (rustup) for what is built from source.
 # See docs/development.md, "App screenshots".
 set -euo pipefail
 
 usage() {
-  sed -n '2,32p' "$0"
+  sed -n '2,33p' "$0"
 }
 
 skip_bootstrap=0
