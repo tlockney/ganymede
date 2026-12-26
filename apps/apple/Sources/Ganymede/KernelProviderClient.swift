@@ -57,6 +57,60 @@ enum KernelProviderReservation {
         }
         return ["kernel_providers": table]
     }
+
+    /// Whether a server started with `config` (`ganymede.toml` as read) opens
+    /// the provider socket: `enabled = true`, with auth on.
+    static func opensSocket(_ config: [String: Any]) -> Bool {
+        let table = config["kernel_providers"] as? [String: Any]
+        return GanymedeConfig.boolValue(table?["enabled"]) == true && config["token"] as? String != ""
+    }
+
+    /// The patch that adds what kernel providers still need in `config`
+    /// (`ganymede.toml` as read), or nil when the app writes nothing
+    /// (ganymede#1302):
+    /// - With no `enabled` key, `enabled = true` and the `reserve` entries.
+    /// - With `enabled = true`, only the `reserve` entries missing for
+    ///   `kernelNames`, in a signed build.
+    /// - Nothing when `enabled` is `false` (the person's choice) or not a
+    ///   boolean, when `kernel_providers` or its `reserve` isn't a table (the
+    ///   server reports those), or when `token` is `""`: with auth off the
+    ///   server never opens the socket.
+    ///
+    /// A name already in `reserve`, in any case (the server lowercases them),
+    /// keeps its own requirement. `identity` is asked only when something may
+    /// be missing.
+    static func missingPatch(
+        in config: [String: Any],
+        kernelNames: [String] = AppKernels.inAppKernelNames,
+        identity: () -> AppIdentity?
+    ) -> [String: Any]? {
+        if config["token"] as? String == "" { return nil }
+        var enabled = false
+        var reserved: Set<String> = []
+        if let value = config["kernel_providers"] {
+            guard let table = value as? [String: Any] else { return nil }
+            if let value = table["enabled"] {
+                // Strictly: `as? Bool` alone takes the numbers 0 and 1 too.
+                guard GanymedeConfig.boolValue(value) == true else { return nil }
+                enabled = true
+            }
+            if let reserve = table["reserve"] {
+                guard let reserve = reserve as? [String: Any] else { return nil }
+                reserved = Set(reserve.keys.map { $0.lowercased() })
+            }
+        }
+        let missing = kernelNames.filter { !reserved.contains($0.lowercased()) }
+        if enabled, missing.isEmpty { return nil }
+        var patch = configPatch(enabled: true, kernelNames: missing, identity: identity())
+        if enabled {
+            // Already on: the reservations alone, which only a signed build has.
+            guard var table = patch["kernel_providers"] as? [String: Any], table["reserve"] != nil
+            else { return nil }
+            table["enabled"] = nil
+            patch["kernel_providers"] = table
+        }
+        return patch
+    }
 }
 
 // MARK: - Wire Framing (tlockney/ganymede docs/kernel-provider.md)

@@ -398,13 +398,18 @@ who may register matters more than who may call the API. The channel is
 a Unix socket, not a route, because the API's token reaches browsers and
 a loopback check doesn't exclude a proxy:
 
-- Off by default: `[kernel_providers] enabled = true` opens it. A server
-  started by hand has no provider. From ganymede-ui 0.19.0 on, the Mac
-  app's optional background server turns it on (with a macOS
-  code-signature reservation in signed builds) so the app can register
-  its in-app TypeScript kernel over the socket. From 0.20.0 on it also
-  registers its in-app Python kernel (`python`, Pyodide) over a second
-  provider connection.
+- Off by default: `[kernel_providers] enabled = true` opens it. For its
+  optional background server, the Mac app writes that to `ganymede.toml`
+  (with a macOS code-signature reservation in signed builds) so it can
+  register its in-app TypeScript and Python (`python`, Pyodide) kernels
+  over the socket, one connection each. `enabled = false` is left alone;
+  with `enabled = true` a signed build adds the `reserve` entries missing
+  for those names. A server started by hand reads the same file, so
+  once the setting is there it opens the socket too.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the app doesn't write the setting.
 
 - Unix only. On Windows the server doesn't open the socket; with
   `enabled` set it warns and serves as usual.

@@ -47,6 +47,13 @@ final class ThisMacChecksTests: XCTestCase {
         /// and how many times a check asked.
         var stale: StaleBackgroundServerCheck = .notStale(jobPID: nil)
         var staleAsked = 0
+        /// What a check that wants the kernel providers is answered instead
+        /// of `stale`, as for a server with no provider socket
+        /// (ganymede#1302), and what each check asked.
+        var providersOff: StaleBackgroundServerCheck?
+        var staleWants: [Bool] = []
+        var staleHeld = false
+        var staleGates: [CheckedContinuation<Void, Never>] = []
         /// Explicit scan result override for failure-notice tests (#887).
         var scanResult: ThisMacScanResult?
         /// The runtime directory's `jpserver-*.json` files and their dates.
@@ -78,8 +85,11 @@ final class ThisMacChecksTests: XCTestCase {
             return scanResult ?? ThisMacScanResult(verified: now, mismatched: mismatched)
         }
 
-        func staleBackgroundServer() async -> StaleBackgroundServerCheck {
+        func staleBackgroundServer(wantsKernelProviders: Bool) async -> StaleBackgroundServerCheck {
             staleAsked += 1
+            staleWants.append(wantsKernelProviders)
+            if staleHeld { await withCheckedContinuation { staleGates.append($0) } }
+            if wantsKernelProviders, let providersOff { return providersOff }
             return stale
         }
 
@@ -473,8 +483,10 @@ final class ThisMacChecksTests: XCTestCase {
     }
 
     @MainActor
-    private func staleChecks(_ world: FakeWorld, _ log: StaleLog) -> ThisMacChecks {
-        let checks = ThisMacChecks(world: world)
+    private func staleChecks(
+        _ world: FakeWorld, _ log: StaleLog, restart: KernelProviderRestart? = nil
+    ) -> ThisMacChecks {
+        let checks = ThisMacChecks(world: world, providerRestart: restart)
         checks.kernelCount = { stale in
             log.kernelAsks.append(stale.pid)
             return log.kernels
@@ -831,6 +843,399 @@ final class ThisMacChecksTests: XCTestCase {
         XCTAssertTrue(code.contains { $0.hasPrefix("thisMacChecks.configureStaleServerHandling") })
         XCTAssertTrue(code.contains { $0.contains("mcpSettings.restartForUpdate(") })
         XCTAssertTrue(code.contains { $0.hasPrefix("assert(thisMacChecks.isStaleServerHandlingConfigured") })
+    }
+
+    // MARK: A background server with no kernel provider socket (ganymede#1302)
+
+    private func providerlessServer(pid: Int32 = 5151) -> StaleBackgroundServer {
+        var stale = staleServer(pid: pid)
+        stale.runningVersion = "0.21.0"
+        stale.reason = .kernelProvidersOff
+        return stale
+    }
+
+    /// The job's server is current and has no provider socket.
+    @MainActor
+    private func providerlessWorld() -> FakeWorld {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = .notStale(jobPID: 5151)
+        world.providersOff = .stale(providerlessServer())
+        return world
+    }
+
+    @MainActor
+    private func check(_ checks: ThisMacChecks, times: Int = 1) async {
+        for _ in 0..<times {
+            checks.refresh()
+            await checks.waitForChecks()
+        }
+    }
+
+    @MainActor
+    func testAServerWithNoProviderSocketIsLeftAloneWhenNoRestartIsOwed() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+
+        await check(checks)
+        XCTAssertEqual(world.staleWants, [false])
+        XCTAssertEqual(log.restarts, 0)
+    }
+
+    @MainActor
+    func testAnOwedRestartHappensAtOnceWithNoKernelsAndOnlyOnce() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        // The new server can't open the socket either.
+        checks.restartBackgroundServer = { stillNeeded in
+            guard await stillNeeded() else { return false }
+            log.restarts += 1
+            world.stale = .notStale(jobPID: 6262)
+            world.providersOff = .stale(self.providerlessServer(pid: 6262))
+            return true
+        }
+        checks.providerRestart.owe()
+
+        await check(checks, times: 3)
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertTrue(log.prompts.isEmpty)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+        XCTAssertEqual(world.staleWants.last, false)
+    }
+
+    @MainActor
+    func testAServerWithKernelsIsAskedAboutAndLaterSettlesTheRestart() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 2
+        log.answer = false
+        let checks = staleChecks(world, log)
+        checks.providerRestart.owe()
+
+        await check(checks, times: 3)
+        XCTAssertEqual(log.prompts.map { $0.pid }, [5151])
+        XCTAssertEqual(log.restarts, 0)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+    }
+
+    @MainActor
+    func testAYesChecksAgainAsTheFirstCheckAskedWhateverIsOwedByThen() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 2
+        let checks = staleChecks(world, log)
+        checks.askToRestart = { _, _ in
+            checks.providerRestart.settle()
+            return true
+        }
+        checks.providerRestart.owe()
+
+        await check(checks)
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertEqual(Array(world.staleWants.prefix(2)), [true, true])
+    }
+
+    @MainActor
+    func testACheckThatCouldntTellKeepsTheRestartOwed() async {
+        let world = providerlessWorld()
+        world.providersOff = .unknown
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        checks.providerRestart.owe()
+
+        await check(checks)
+        XCTAssertTrue(checks.providerRestart.isOwed)
+        XCTAssertEqual(log.restarts, 0)
+
+        world.providersOff = .stale(providerlessServer())
+        await check(checks)
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+    }
+
+    @MainActor
+    func testARecheckThatCouldntTellTriesTheSameProcessAgainAtTheNextCheck() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        var recheckFails = true
+        checks.restartBackgroundServer = { stillNeeded in
+            if recheckFails { world.providersOff = .unknown }
+            guard await stillNeeded() else { return false }
+            log.restarts += 1
+            return true
+        }
+        checks.providerRestart.owe()
+
+        await check(checks)
+        XCTAssertEqual(log.restarts, 0)
+        XCTAssertTrue(checks.providerRestart.isOwed)
+        XCTAssertTrue(checks.handledStalePIDs.isEmpty)
+        // The check and its recheck: no other is asked for on the spot.
+        XCTAssertEqual(world.staleAsked, 2)
+
+        recheckFails = false
+        world.providersOff = .stale(providerlessServer())
+        await check(checks)
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+    }
+
+    @MainActor
+    func testARestartAlreadyQueuedCoversTheOwedOne() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        // Refused without asking whether it is still needed.
+        checks.restartBackgroundServer = { _ in false }
+        checks.providerRestart.owe()
+
+        await check(checks)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+    }
+
+    @MainActor
+    func testARecheckThatFindsNoRunningJobKeepsTheRestartOwed() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        checks.restartBackgroundServer = { stillNeeded in
+            world.providersOff = .notStale(jobPID: nil)
+            return await stillNeeded()
+        }
+        checks.providerRestart.owe()
+
+        await check(checks)
+        XCTAssertTrue(checks.providerRestart.isOwed)
+    }
+
+    @MainActor
+    func testOnlyACheckThatSeesTheJobsSocketSettlesTheRestart() async {
+        let world = providerlessWorld()
+        let checks = staleChecks(world, StaleLog())
+        checks.providerRestart.owe()
+
+        // No running job, then a job with no socket that isn't this app's.
+        for answer: StaleBackgroundServerCheck in [.notStale(jobPID: nil), .notStale(jobPID: 5151)] {
+            world.providersOff = answer
+            await check(checks)
+            XCTAssertTrue(checks.providerRestart.isOwed, "\(answer)")
+        }
+        world.providersOff = .notStale(jobPID: 5151, hasKernelProvidersSocket: true)
+        await check(checks)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+    }
+
+    @MainActor
+    func testAnUpdatesRestartOrLaterSettlesTheOwedOne() async {
+        for answer in [true, false] {
+            let world = FakeWorld()
+            world.isBackgroundServerEnabled = true
+            world.stale = .stale(staleServer())
+            let log = StaleLog()
+            log.kernels = 2
+            log.answer = answer
+            let checks = staleChecks(world, log)
+            checks.providerRestart.owe()
+
+            await check(checks)
+            XCTAssertEqual(log.restarts, answer ? 1 : 0)
+            XCTAssertFalse(checks.providerRestart.isOwed, "\(answer)")
+        }
+    }
+
+    private func restartDefaults() throws -> UserDefaults {
+        let suite = "this-mac-checks-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    @MainActor
+    func testARestartOwedSurvivesAQuitWhileThePersonIsAsked() async throws {
+        let defaults = try restartDefaults()
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 2
+        let checks = staleChecks(world, log, restart: KernelProviderRestart(defaults: defaults))
+        var question: CheckedContinuation<Bool, Never>?
+        checks.askToRestart = { _, _ in await withCheckedContinuation { question = $0 } }
+        checks.providerRestart.owe()
+        checks.refresh()
+        await eventually("the question") { question != nil }
+        XCTAssertTrue(KernelProviderRestart(defaults: defaults).isOwed)
+
+        // The next launch, the question never answered: asked again.
+        let relaunched = StaleLog()
+        relaunched.kernels = 2
+        relaunched.answer = true
+        let again = staleChecks(world, relaunched, restart: KernelProviderRestart(defaults: defaults))
+        await check(again)
+        XCTAssertEqual(relaunched.prompts.count, 1)
+        XCTAssertEqual(relaunched.restarts, 1)
+
+        question?.resume(returning: false)
+        await checks.waitForChecks()
+    }
+
+    @MainActor
+    func testARestartedServerWithNoSocketIsNotRestartedAgainAfterARelaunch() async throws {
+        let defaults = try restartDefaults()
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log, restart: KernelProviderRestart(defaults: defaults))
+        checks.providerRestart.owe()
+        await check(checks)
+        XCTAssertEqual(log.restarts, 1)
+
+        world.stale = .notStale(jobPID: 6262)
+        world.providersOff = .stale(providerlessServer(pid: 6262))
+        let relaunched = staleChecks(world, log, restart: KernelProviderRestart(defaults: defaults))
+        await check(relaunched, times: 2)
+        XCTAssertEqual(log.restarts, 1)
+    }
+
+    @MainActor
+    func testARestartOwedWhileACheckIsOutGetsACheckOfItsOwn() async {
+        let world = providerlessWorld()
+        world.staleHeld = true
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        checks.refresh()
+        await eventually("the stale check to reach the world") { world.staleGates.count == 1 }
+
+        // Owed now: the check that is out asked without it. No other scan is
+        // asked for.
+        checks.providerRestart.owe()
+        world.staleHeld = false
+        world.staleGates.removeFirst().resume()
+        await checks.waitForChecks()
+
+        XCTAssertEqual(Array(world.staleWants.prefix(2)), [false, true])
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+    }
+
+    /// The restart's own status callback can write the setting and owe a
+    /// restart: settling the one that ran must not drop it.
+    @MainActor
+    func testARestartOwedDuringAnotherRestartGetsACheckOfItsOwn() async {
+        let world = providerlessWorld()
+        world.stale = .stale(staleServer())
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        checks.restartBackgroundServer = { stillNeeded in
+            guard await stillNeeded() else { return false }
+            log.restarts += 1
+            if log.restarts == 1 {
+                world.stale = .notStale(jobPID: 6262)
+                world.providersOff = .stale(self.providerlessServer(pid: 6262))
+                checks.providerRestart.owe()
+            } else {
+                world.providersOff = .notStale(jobPID: 7373, hasKernelProvidersSocket: true)
+            }
+            return true
+        }
+
+        await check(checks)
+        XCTAssertEqual(log.restarts, 2)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+    }
+
+    @MainActor
+    func testTheBackgroundServerBeingOffSettlesTheRestart() async {
+        let world = providerlessWorld()
+        world.isBackgroundServerEnabled = false
+        let log = StaleLog()
+        let checks = staleChecks(world, log)
+        checks.providerRestart.owe()
+
+        await check(checks)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+        XCTAssertEqual(world.staleAsked, 0)
+    }
+
+    func testThePromptForTheKernelProvidersDoesNotSpeakOfAnUpdate() {
+        let stale = providerlessServer()
+        let title = StaleServerPrompt.title(for: stale)
+        let message = StaleServerPrompt.message(for: stale, kernelCount: 1)
+        XCTAssertEqual(title, "Restart the background server to offer the in-app kernels?")
+        XCTAssertEqual(
+            message,
+            "The background server started before Ganymede turned on the in-app kernels "
+                + "(TypeScript and Python) in ganymede.toml. 1 kernel is running on it; restarting "
+                + "stops it and clears its variables. Saved notebooks are not affected.")
+        XCTAssertFalse((title + message).localizedCaseInsensitiveContains("updat"))
+        XCTAssertEqual(
+            StaleServerPrompt.title(for: staleServer()),
+            "Restart the background server to finish updating?")
+    }
+
+    /// `AppModel` and Settings aren't in the test target: their wiring is read
+    /// from the source (ganymede#1302). What the calls do is tested in
+    /// `KernelProviderSettingsTests`.
+    func testTheAppForwardsToTheKernelProviderSettings() throws {
+        func code(_ file: String) throws -> [String] {
+            let source = try String(
+                contentsOf: URL(fileURLWithPath: #filePath)
+                    .deletingLastPathComponent() // GanymedeTests
+                    .deletingLastPathComponent() // Tests
+                    .deletingLastPathComponent() // apple
+                    .appendingPathComponent("Sources/Ganymede/\(file)"),
+                encoding: .utf8)
+            // Comments don't count, `//` lines or `/* ... */` spans.
+            return source
+                .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.hasPrefix("//") }
+        }
+        /// Whether `lines` has `block` in one piece.
+        func has(_ lines: [String], _ block: [String]) -> Bool {
+            lines.indices.contains { lines[$0...].starts(with: block) }
+        }
+        let model = try code("AppModel.swift")
+        XCTAssertTrue(has(model, [
+            "func prepareBackgroundServer() {",
+            "kernelProviderSettings.serverTurningOn()",
+            "}",
+        ]))
+        XCTAssertTrue(model.contains("kernelProviderSettings.serverStatusChanged(backgroundServerStatus)"))
+        XCTAssertTrue(has(model, [
+            "kernelProviderSettings.serverStatusChanged(updated)",
+            "refreshThisMac()",
+        ]))
+        XCTAssertTrue(has(model, [
+            "kernelProviderSettings = KernelProviderSettings(",
+            "store: configStore, restart: thisMacChecks.providerRestart)",
+        ]))
+        XCTAssertTrue(has(model, [
+            "@ObservationIgnored private let thisMacChecks = ThisMacChecks(",
+            "providerRestart: KernelProviderRestart(defaults: UITestHarness.defaults))",
+        ]))
+
+        let settings = try code("SettingsWindow.swift")
+        let prepare = try XCTUnwrap(settings.firstIndex(of: "if $0 { model.prepareBackgroundServer() }"))
+        let enable = try XCTUnwrap(settings.firstIndex(of: "controller.setEnabled($0)"))
+        XCTAssertLessThan(prepare, enable)
+        XCTAssertTrue(has(settings, [
+            "if controller.isEnabled, let error = model.kernelProviderError {",
+            #"Text("Ganymede couldn’t set up the in-app kernels in ganymede.toml: \(error)")"#,
+        ]))
+        // The restart's error, under Background Server and under MCP.
+        XCTAssertEqual(
+            settings.filter { $0 == "if let error = model.backgroundRestartError {" }.count, 2)
     }
 
     func testRestartOrAskFollowsTheKernelCount() {

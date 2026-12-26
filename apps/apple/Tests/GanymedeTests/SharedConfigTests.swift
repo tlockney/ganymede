@@ -1,4 +1,7 @@
 import XCTest
+#if os(macOS)
+import ServiceManagement
+#endif
 
 /// Tests for `GanymedeConfig` (`ganymede_config_read` / `ganymede_config_set`)
 /// and `SharedConfig` (#902): round-tripping settings through `ganymede.toml`,
@@ -718,3 +721,241 @@ final class SharedConfigTests: XCTestCase {
     }
     #endif
 }
+
+#if os(macOS)
+/// `KernelProviderSettings` (ganymede#1302): what the app writes for the
+/// background server's kernel provider socket, and when it owes a restart.
+@MainActor
+final class KernelProviderSettingsTests: XCTestCase {
+    private final class Store: GanymedeConfigStore, @unchecked Sendable {
+        var config: [String: Any] = [:]
+        var readError: String?
+        var setError: String?
+        var patches: [[String: Any]] = []
+
+        func read() throws -> [String: Any] {
+            if let readError { throw GanymedeConfig.ConfigError(message: readError) }
+            return config
+        }
+
+        func set(_ patch: [String: Any]) throws {
+            if let setError { throw GanymedeConfig.ConfigError(message: setError) }
+            patches.append(patch)
+            config = Self.merged(config, patch)
+        }
+
+        /// Tables merge, as `ganymede_config_set` merges them.
+        private static func merged(_ into: [String: Any], _ patch: [String: Any]) -> [String: Any] {
+            into.merging(patch) { old, new in
+                guard let old = old as? [String: Any], let new = new as? [String: Any] else { return new }
+                return merged(old, new)
+            }
+        }
+    }
+
+    private let signed = KernelProviderReservation.AppIdentity(
+        bundleIdentifier: "com.ganymede-server.Ganymede", teamIdentifier: "ABCDE12345")
+
+    private func makeSettings(
+        _ store: any GanymedeConfigStore, _ restart: KernelProviderRestart
+    ) -> KernelProviderSettings {
+        KernelProviderSettings(store: store, restart: restart, identity: { self.signed })
+    }
+
+    func testTurningTheServerOnWritesAndOwesNoRestart() {
+        let store = Store()
+        let restart = KernelProviderRestart()
+        makeSettings(store, restart).serverTurningOn()
+        XCTAssertEqual(store.patches.count, 1)
+        XCTAssertFalse(restart.isOwed)
+        XCTAssertEqual(restart.writes, 0)
+    }
+
+    func testAStatusOtherThanEnabledWritesNothing() {
+        let store = Store()
+        let restart = KernelProviderRestart()
+        let settings = makeSettings(store, restart)
+        for status: SMAppService.Status in [.notRegistered, .requiresApproval, .notFound] {
+            settings.serverStatusChanged(status)
+        }
+        XCTAssertTrue(store.patches.isEmpty)
+        XCTAssertFalse(restart.isOwed)
+    }
+
+    func testAServerThatIsOnGetsOneWriteAndIsOwedARestart() {
+        let store = Store()
+        let restart = KernelProviderRestart()
+        let settings = makeSettings(store, restart)
+        settings.serverStatusChanged(.enabled)
+        settings.serverStatusChanged(.enabled)
+        XCTAssertEqual(store.patches.count, 1)
+        XCTAssertTrue(restart.isOwed)
+        XCTAssertEqual(restart.writes, 1)
+        XCTAssertNil(settings.error)
+    }
+
+    /// Written, not restarted yet, then turned off in the file: a restart
+    /// would open no socket.
+    func testTurningTheProvidersOffInTheFileSettlesAnOwedRestart() {
+        for config: [String: Any] in [
+            ["kernel_providers": ["enabled": false]],
+            ["kernel_providers": ["enabled": true], "token": ""],
+        ] {
+            let store = Store()
+            let restart = KernelProviderRestart()
+            let settings = makeSettings(store, restart)
+            settings.serverStatusChanged(.enabled)
+            XCTAssertTrue(restart.isOwed)
+
+            store.config = config
+            settings.serverStatusChanged(.enabled)
+            XCTAssertFalse(restart.isOwed)
+            XCTAssertEqual(store.patches.count, 1)
+        }
+    }
+
+    func testAFileThatCannotBeReadKeepsAnOwedRestart() {
+        let store = Store()
+        let restart = KernelProviderRestart()
+        let settings = makeSettings(store, restart)
+        settings.serverStatusChanged(.enabled)
+        store.readError = "cannot read"
+        settings.serverStatusChanged(.enabled)
+        XCTAssertTrue(restart.isOwed)
+    }
+
+    func testAddingOnlyTheReservationsOwesARestartToo() throws {
+        let store = Store()
+        store.config = ["kernel_providers": ["enabled": true]]
+        let restart = KernelProviderRestart()
+        makeSettings(store, restart).serverStatusChanged(.enabled)
+        let table = try XCTUnwrap(store.patches.first?["kernel_providers"] as? [String: Any])
+        XCTAssertNil(table["enabled"])
+        XCTAssertNotNil(table["reserve"])
+        XCTAssertTrue(restart.isOwed)
+    }
+
+    func testNothingToWriteOwesNothing() {
+        let configs: [[String: Any]] = [
+            ["kernel_providers": ["enabled": false]],
+            ["kernel_providers": ["enabled": 1]],
+            ["token": ""],
+        ]
+        for config in configs {
+            let store = Store()
+            store.config = config
+            let restart = KernelProviderRestart()
+            let settings = makeSettings(store, restart)
+            settings.serverTurningOn()
+            settings.serverStatusChanged(.enabled)
+            XCTAssertTrue(store.patches.isEmpty, "\(config)")
+            XCTAssertFalse(restart.isOwed, "\(config)")
+            XCTAssertNil(settings.error)
+        }
+    }
+
+    func testAnUnsignedBuildLeavesAnEnabledFileAlone() {
+        let store = Store()
+        store.config = ["kernel_providers": ["enabled": true]]
+        let restart = KernelProviderRestart()
+        KernelProviderSettings(store: store, restart: restart, identity: { nil })
+            .serverStatusChanged(.enabled)
+        XCTAssertTrue(store.patches.isEmpty)
+        XCTAssertFalse(restart.isOwed)
+    }
+
+    func testItAsksWhoItIsOnlyWhileNamesAreMissing() {
+        let store = Store()
+        var asked = 0
+        let settings = KernelProviderSettings(
+            store: store, restart: KernelProviderRestart(),
+            identity: {
+                asked += 1
+                return self.signed
+            })
+        for _ in 0..<3 { settings.serverStatusChanged(.enabled) }
+        XCTAssertEqual(asked, 1)
+    }
+
+    func testAReadErrorIsKeptAndClearedOnceTheFileReads() {
+        let store = Store()
+        store.readError = "cannot read"
+        let restart = KernelProviderRestart()
+        let settings = makeSettings(store, restart)
+        settings.serverStatusChanged(.enabled)
+        XCTAssertEqual(settings.error, "cannot read")
+        XCTAssertTrue(store.patches.isEmpty)
+        XCTAssertFalse(restart.isOwed)
+
+        // Nothing to write clears it too.
+        store.readError = nil
+        store.config = ["kernel_providers": ["enabled": false]]
+        settings.serverStatusChanged(.enabled)
+        XCTAssertNil(settings.error)
+    }
+
+    func testAWriteThatFailedAsTheServerWasTurnedOnIsMadeAndOwedOnceItIsOn() {
+        let store = Store()
+        store.setError = "read-only"
+        let restart = KernelProviderRestart()
+        let settings = makeSettings(store, restart)
+        settings.serverTurningOn()
+        XCTAssertEqual(settings.error, "read-only")
+        XCTAssertFalse(restart.isOwed)
+
+        store.setError = nil
+        settings.serverStatusChanged(.enabled)
+        XCTAssertNil(settings.error)
+        XCTAssertTrue(restart.isOwed)
+    }
+
+    func testTheRestartOwedIsKeptInItsDefaults() throws {
+        let suite = "ganymede-kp-restart-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        KernelProviderRestart(defaults: defaults).owe()
+        let again = KernelProviderRestart(defaults: defaults)
+        XCTAssertTrue(again.isOwed)
+        again.settle()
+        XCTAssertFalse(KernelProviderRestart(defaults: defaults).isOwed)
+    }
+
+    func testTheRealStoreKeepsCommentsAndOtherKeys() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ganymede-kp-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ganymede.toml")
+        // Already enabled, so only the missing reservation is added.
+        try """
+            # my settings
+            mcp_images = true
+
+            [kernel_providers]
+            # mine
+            enabled = true
+            reserve = { "CDP-Browser" = "always" }
+            """.write(to: file, atomically: true, encoding: .utf8)
+        let store = SystemGanymedeConfigStore(directory: dir.path)
+        let restart = KernelProviderRestart()
+        let settings = makeSettings(store, restart)
+
+        settings.serverStatusChanged(.enabled)
+        XCTAssertNil(settings.error)
+        XCTAssertTrue(restart.isOwed)
+
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(text.contains("# my settings"))
+        XCTAssertTrue(text.contains("# mine"))
+        let read = try store.read()
+        XCTAssertEqual(GanymedeConfig.boolValue(read["mcp_images"]), true)
+        let table = try XCTUnwrap(read["kernel_providers"] as? [String: Any])
+        XCTAssertEqual(GanymedeConfig.boolValue(table["enabled"]), true)
+        let reserve = try XCTUnwrap(table["reserve"] as? [String: String])
+        XCTAssertEqual(reserve["CDP-Browser"], "always")
+        XCTAssertEqual(Set(reserve.keys), ["CDP-Browser", AppKernels.pyodideKernelName])
+        settings.serverStatusChanged(.enabled)
+        XCTAssertEqual(restart.writes, 1)
+    }
+}
+#endif

@@ -338,6 +338,8 @@ private struct BackgroundServerSettings: View {
                 Toggle("Keep Ganymede running in the background", isOn: Binding(
                     get: { controller.isEnabled },
                     set: {
+                        // Before the server starts, so it reads the setting.
+                        if $0 { model.prepareBackgroundServer() }
                         controller.setEnabled($0)
                         if !UITestHarness.isActive {
                             ServiceControlCLI.postStatusChangedNotification()
@@ -361,6 +363,18 @@ private struct BackgroundServerSettings: View {
                 }
                 if let error = controller.error {
                     Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                if controller.isEnabled, let error = model.kernelProviderError {
+                    Text("Ganymede couldn’t set up the in-app kernels in ganymede.toml: \(error)")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                // Also under MCP. Not gated on the toggle: a failed restart can
+                // leave the server off.
+                if let error = model.backgroundRestartError {
+                    Text("Could not restart the background server: \(error)")
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
@@ -539,7 +553,7 @@ private struct MCPSettings: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
-            if let error = model.mcpRestartError {
+            if let error = model.backgroundRestartError {
                 Text("Could not restart the background server: \(error)")
                     .font(.caption)
                     .foregroundStyle(.red)

@@ -234,7 +234,9 @@ final class BackgroundServerTests: XCTestCase {
         func infoFileDates() -> [String: Date] { AppMCP.infoFileDates(in: directory) }
         var debounce: Duration { .milliseconds(500) }
         var isBackgroundServerEnabled: Bool { service.status == .enabled }
-        func staleBackgroundServer() async -> StaleBackgroundServerCheck { .notStale(jobPID: nil) }
+        func staleBackgroundServer(wantsKernelProviders: Bool) async -> StaleBackgroundServerCheck {
+            .notStale(jobPID: nil)
+        }
     }
 
     @discardableResult

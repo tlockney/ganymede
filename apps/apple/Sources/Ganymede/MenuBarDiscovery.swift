@@ -251,7 +251,9 @@ struct MenuBarServerDiscovery: Sendable {
     }
 
     /// The background server's process when it predates the installed app
-    /// (#1424), from the job's own `jpserver-<pid>.json` rather than a scan:
+    /// (#1424), or has no kernel provider socket when `wantsKernelProviders`
+    /// (ganymede#1302), from the job's own `jpserver-<pid>.json` rather than a
+    /// scan:
     /// the main app asks this off the main thread. The file gets the same
     /// hygiene checks as a scan's, and the server must be running and
     /// listening on a trusted loopback address, so its token goes nowhere
@@ -261,7 +263,8 @@ struct MenuBarServerDiscovery: Sendable {
     /// failed or timed out, or the job's file or live server didn't pass
     /// (#1441).
     func staleBackgroundServer(
-        in directory: URL = AppMCP.runtimeDirectory()
+        in directory: URL = AppMCP.runtimeDirectory(),
+        wantsKernelProviders: Bool
     ) -> StaleBackgroundServerCheck {
         guard let helperPath = staleHelperPath else { return .notStale(jobPID: nil) }
         let jobPID: Int32
@@ -275,10 +278,14 @@ struct MenuBarServerDiscovery: Sendable {
               case .success(let candidate) = parseCandidate(data: data, file: file),
               validateLiveLoopback(candidate) == nil
         else { return .unknown }
-        if let stale = evaluateStale(jobPID: jobPID, helperPath: helperPath, candidates: [candidate]) {
+        if let stale = evaluateStale(
+            jobPID: jobPID, helperPath: helperPath, candidates: [candidate],
+            wantsKernelProviders: wantsKernelProviders
+        ) {
             return .stale(stale)
         }
-        return .notStale(jobPID: jobPID)
+        return .notStale(
+            jobPID: jobPID, hasKernelProvidersSocket: candidate.hasKernelProvidersSocket)
     }
 
     /// This app's own helper path when the app has a team identifier and
@@ -295,7 +302,8 @@ struct MenuBarServerDiscovery: Sendable {
     /// it is one of `candidates` (`helperPath` and the team identifier were
     /// checked by the caller). Its paths are read only then.
     private func evaluateStale(
-        jobPID: Int32, helperPath: String, candidates: [ParsedCandidate]
+        jobPID: Int32, helperPath: String, candidates: [ParsedCandidate],
+        wantsKernelProviders: Bool
     ) -> StaleBackgroundServer? {
         guard candidates.contains(where: { $0.pid == jobPID }) else { return nil }
         return BackgroundServerStaleness.evaluate(
@@ -305,7 +313,8 @@ struct MenuBarServerDiscovery: Sendable {
             helperPath: helperPath,
             hasTeam: true,
             launchedPath: jobProbe.launchedPath(of: jobPID),
-            livePath: jobProbe.livePath(of: jobPID))
+            livePath: jobProbe.livePath(of: jobPID),
+            wantsKernelProviders: wantsKernelProviders)
     }
 
     func scan(
@@ -375,7 +384,10 @@ struct MenuBarServerDiscovery: Sendable {
         if primaryKey == nil, !liveValidated.isEmpty, let helperPath = staleHelperPath,
            case .running(let jobPID) = jobProbe.jobState()
         {
-            staleServer = evaluateStale(jobPID: jobPID, helperPath: helperPath, candidates: liveValidated)
+            // The menu bar offers a restart for an update only.
+            staleServer = evaluateStale(
+                jobPID: jobPID, helperPath: helperPath, candidates: liveValidated,
+                wantsKernelProviders: false)
             if let staleServer, let match = liveValidated.first(where: { $0.pid == staleServer.pid }) {
                 staleKey = ServerKey(pid: match.pid, url: match.url)
             }
@@ -450,12 +462,14 @@ struct MenuBarServerDiscovery: Sendable {
         var root: URL
         var version: String
         var role: String?
+        var hasKernelProvidersSocket: Bool
     }
 
     private func staleCandidate(_ candidate: ParsedCandidate) -> BackgroundServerStaleCandidate {
         BackgroundServerStaleCandidate(
             pid: candidate.pid, url: candidate.url, token: candidate.token,
-            root: candidate.root, version: candidate.version)
+            root: candidate.root, version: candidate.version,
+            hasKernelProvidersSocket: candidate.hasKernelProvidersSocket)
     }
 
     private func parseCandidate(data: Data, file: URL) -> Result<ParsedCandidate, MenuBarInfoFileRejection> {
@@ -498,6 +512,8 @@ struct MenuBarServerDiscovery: Sendable {
         let token = fields["token"] as? String ?? ""
         let role = (fields["role"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let root = URL(fileURLWithPath: rootPath, isDirectory: true)
+        // As `ThisMacVerifier` reads it: an empty string is no socket.
+        let hasKernelProvidersSocket = (fields["kernel_providers_socket"] as? String)?.isEmpty == false
 
         return .success(ParsedCandidate(
             file: file,
@@ -508,7 +524,8 @@ struct MenuBarServerDiscovery: Sendable {
             token: token,
             root: root,
             version: version,
-            role: role
+            role: role,
+            hasKernelProvidersSocket: hasKernelProvidersSocket
         ))
     }
 
