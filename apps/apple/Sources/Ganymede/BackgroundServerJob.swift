@@ -154,10 +154,13 @@ struct BackgroundServerStaleCandidate: Equatable, Sendable {
     var token: String
     var root: URL
     var version: String
+    /// Whether its info file names a `kernel_providers_socket`.
+    var hasKernelProvidersSocket: Bool
 }
 
 /// The background server's process when it predates the installed app
-/// (#1424).
+/// (#1424), or the setting that opens its kernel provider socket
+/// (ganymede#1302).
 struct StaleBackgroundServer: Equatable, Sendable {
     enum Reason: Equatable, Sendable {
         /// The server's version differs from the bundled tool's.
@@ -166,6 +169,9 @@ struct StaleBackgroundServer: Equatable, Sendable {
         /// bundled tool's path: an update or rebuild moved it aside or
         /// replaced it.
         case helperReplaced
+        /// The process is current but has no kernel provider socket, and the
+        /// app has just turned `[kernel_providers]` on (ganymede#1302).
+        case kernelProvidersOff
     }
 
     var pid: Int32
@@ -180,10 +186,18 @@ struct StaleBackgroundServer: Equatable, Sendable {
     /// or `Restart to Update` when the versions don't tell the person
     /// anything.
     var restartTitle: String {
-        if reason == .versionChanged, let bundledVersion, !bundledVersion.isEmpty {
-            return "Restart to Update (v\(runningVersion) → v\(bundledVersion))"
+        switch reason {
+        case .versionChanged:
+            if let bundledVersion, !bundledVersion.isEmpty {
+                return "Restart to Update (v\(runningVersion) → v\(bundledVersion))"
+            }
+            return "Restart to Update"
+        case .helperReplaced:
+            return "Restart to Update"
+        // The menu bar's own scan never gives this reason.
+        case .kernelProvidersOff:
+            return "Restart Server"
         }
-        return "Restart to Update"
     }
 }
 
@@ -216,8 +230,9 @@ enum BackgroundServerStaleness {
     /// differs from the candidate's, else `.helperReplaced` when the file the
     /// process runs now is not at `helperPath` (`livePath` differs or is nil:
     /// the update or rebuild moved the old binary aside or unlinked it),
-    /// else nil. An unknown bundled version never makes a server stale by
-    /// itself.
+    /// else `.kernelProvidersOff` when `wantsKernelProviders` and the
+    /// candidate has no provider socket, else nil. An unknown bundled version
+    /// never makes a server stale by itself.
     static func evaluate(
         jobPID: Int32?,
         candidates: [BackgroundServerStaleCandidate],
@@ -225,7 +240,8 @@ enum BackgroundServerStaleness {
         helperPath: String?,
         hasTeam: Bool,
         launchedPath: String?,
-        livePath: String?
+        livePath: String?,
+        wantsKernelProviders: Bool
     ) -> StaleBackgroundServer? {
         guard hasTeam, let helperPath, !helperPath.isEmpty,
               let jobPID, let candidate = candidates.first(where: { $0.pid == jobPID }),
@@ -238,6 +254,8 @@ enum BackgroundServerStaleness {
             reason = .versionChanged
         } else if livePath != helperPath {
             reason = .helperReplaced
+        } else if wantsKernelProviders, !candidate.hasKernelProvidersSocket {
+            reason = .kernelProvidersOff
         } else {
             return nil
         }

@@ -79,10 +79,16 @@ the longer of the two.
 ### Who may connect
 
 - **Off by default.** `[kernel_providers] enabled = true` in the server's
-  config makes the server open the socket. The background server the Mac
-  app starts turns it on; a `ganymede serve` started by hand doesn't. With
-  auth off (`token = ""`) the socket stays closed: anyone who can reach
-  the port can run code already, so a provider check adds nothing.
+  config makes the server open the socket. The Mac app writes it to
+  `ganymede.toml` for its background server, unless an `enabled` value is
+  there already. A `ganymede serve` started by hand opens the socket only
+  if its config has the setting, as it does when it reads that same file.
+  With auth off (`token = ""`) the socket stays closed: anyone who can
+  reach the port can run code already, so a provider check adds nothing.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the app doesn't write the setting.
 - **This user only**, by the file modes above. The server also checks the
   peer's user id (`SO_PEERCRED` on Linux, `getpeereid` on macOS) and
   closes a connection from any other user.

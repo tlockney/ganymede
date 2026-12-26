@@ -503,6 +503,51 @@ enum SharedConfig {
     }
 }
 
+/// Turns `[kernel_providers]` on in `ganymede.toml` for the background
+/// server, which opens the socket the in-app kernels register over only with
+/// it (ganymede#1302). The caller decides when: only as the background server
+/// is turned on, or while it is.
+@MainActor
+@Observable
+final class KernelProviderSettings {
+    /// Why the last `ensureEnabled` couldn't read or write the file.
+    private(set) var error: String?
+    @ObservationIgnored private let store: any GanymedeConfigStore
+    @ObservationIgnored private let identity: () -> KernelProviderReservation.AppIdentity?
+
+    init(
+        store: any GanymedeConfigStore,
+        identity: @escaping () -> KernelProviderReservation.AppIdentity? = {
+            KernelProviderReservation.currentIdentity()
+        }
+    ) {
+        self.store = store
+        self.identity = identity
+    }
+
+    /// Writes what `KernelProviderReservation.missingPatch` says is missing,
+    /// and whether it wrote. `identity` is asked only when there is something
+    /// to write.
+    @discardableResult
+    func ensureEnabled() -> Bool {
+        do {
+            let config = try store.read()
+            guard KernelProviderReservation.missingPatch(in: config, identity: nil) != nil,
+                  let patch = KernelProviderReservation.missingPatch(in: config, identity: identity())
+            else {
+                error = nil
+                return false
+            }
+            try store.set(patch)
+            error = nil
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+}
+
 /// Records a change of the MCP mode in `ganymede.toml` and restarts the
 /// background server for it (#1297): the decision `AppModel.setMCP` makes,
 /// apart from the model so tests drive the real code path with a fake config

@@ -294,6 +294,29 @@ down cleanly on quit and reconnect automatically when the background
 server restarts, while the embedded server's in-process registration
 continues unchanged when the background server is off.
 
+The app writes that setting itself. Turning the background server on in
+Settings writes `[kernel_providers] enabled = true`, with the `reserve`
+entries in a signed build, before the server starts. A Mac where it is
+already on gets the setting when the app starts, or when the app hears
+that the menu bar helper turned it on or that you approved it in Login
+Items. A server that was running without it restarts to pick it up: at
+once when no kernels run on it, else the app asks (**Restart Now** or
+**Later**; restarting stops the kernels). It does that at most once for
+each time it writes the setting, so a server that can't open the socket
+isn't restarted again and again. Nothing is written while the background
+server is off. An `enabled` value already in the file, `true` or `false`,
+is left alone, as are existing `reserve` entries: set `enabled = false`
+to keep the in-app kernels off the background server. A hand-run
+`ganymede serve` reads the same `ganymede.toml`, so it opens the socket
+too, and the app registers its kernels only with its own verified
+servers. If the file can't be read or written, Settings says so under
+**Background Server**.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, where the app doesn't write `[kernel_providers]`:
+> add `enabled = true` to it yourself and restart the background server.
+
 When the background server is enabled and verified as a This Mac server,
 local folders and notebooks under its root open through the background
 server as a This Mac place — keeping full local capabilities (permission

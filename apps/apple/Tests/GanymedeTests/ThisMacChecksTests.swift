@@ -47,6 +47,13 @@ final class ThisMacChecksTests: XCTestCase {
         /// and how many times a check asked.
         var stale: StaleBackgroundServerCheck = .notStale(jobPID: nil)
         var staleAsked = 0
+        /// What a check that wants the kernel providers is answered instead
+        /// of `stale`, as for a server with no provider socket
+        /// (ganymede#1302), and what each check asked.
+        var providersOff: StaleBackgroundServerCheck?
+        var staleWants: [Bool] = []
+        var staleHeld = false
+        var staleGates: [CheckedContinuation<Void, Never>] = []
         /// Explicit scan result override for failure-notice tests (#887).
         var scanResult: ThisMacScanResult?
         /// The runtime directory's `jpserver-*.json` files and their dates.
@@ -78,8 +85,11 @@ final class ThisMacChecksTests: XCTestCase {
             return scanResult ?? ThisMacScanResult(verified: now, mismatched: mismatched)
         }
 
-        func staleBackgroundServer() async -> StaleBackgroundServerCheck {
+        func staleBackgroundServer(wantsKernelProviders: Bool) async -> StaleBackgroundServerCheck {
             staleAsked += 1
+            staleWants.append(wantsKernelProviders)
+            if staleHeld { await withCheckedContinuation { staleGates.append($0) } }
+            if wantsKernelProviders, let providersOff { return providersOff }
             return stale
         }
 
@@ -831,6 +841,195 @@ final class ThisMacChecksTests: XCTestCase {
         XCTAssertTrue(code.contains { $0.hasPrefix("thisMacChecks.configureStaleServerHandling") })
         XCTAssertTrue(code.contains { $0.contains("mcpSettings.restartForUpdate(") })
         XCTAssertTrue(code.contains { $0.hasPrefix("assert(thisMacChecks.isStaleServerHandlingConfigured") })
+    }
+
+    // MARK: A background server with no kernel provider socket (ganymede#1302)
+
+    private func providerlessServer(pid: Int32 = 5151) -> StaleBackgroundServer {
+        var stale = staleServer(pid: pid)
+        stale.runningVersion = "0.21.0"
+        stale.reason = .kernelProvidersOff
+        return stale
+    }
+
+    /// The job's server is current and has no provider socket.
+    @MainActor
+    private func providerlessWorld() -> FakeWorld {
+        let world = FakeWorld()
+        world.isBackgroundServerEnabled = true
+        world.stale = .notStale(jobPID: 5151)
+        world.providersOff = .stale(providerlessServer())
+        return world
+    }
+
+    @MainActor
+    private func check(_ checks: ThisMacChecks, times: Int = 1) async {
+        for _ in 0..<times {
+            checks.refresh()
+            await checks.waitForChecks()
+        }
+    }
+
+    @MainActor
+    func testAServerWithNoProviderSocketIsLeftAloneUntilTheSettingIsWritten() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+
+        await check(checks)
+        XCTAssertEqual(world.staleWants, [false])
+        XCTAssertEqual(log.restarts, 0)
+    }
+
+    @MainActor
+    func testAWrittenSettingRestartsAServerWithNoKernelsAtOnceAndOnlyOnce() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        // The new server can't open the socket either.
+        checks.restartBackgroundServer = { stillNeeded in
+            guard await stillNeeded() else { return false }
+            log.restarts += 1
+            world.stale = .notStale(jobPID: 6262)
+            world.providersOff = .stale(self.providerlessServer(pid: 6262))
+            return true
+        }
+        checks.kernelProvidersJustEnabled = true
+
+        await check(checks, times: 3)
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertTrue(log.prompts.isEmpty)
+        XCTAssertFalse(checks.kernelProvidersJustEnabled)
+        XCTAssertEqual(world.staleWants.last, false)
+    }
+
+    @MainActor
+    func testAServerWithKernelsIsAskedAboutAndLaterDoesntAskAgain() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 2
+        log.answer = false
+        let checks = staleChecks(world, log)
+        checks.kernelProvidersJustEnabled = true
+
+        await check(checks, times: 3)
+        XCTAssertEqual(log.prompts.map { $0.pid }, [5151])
+        XCTAssertEqual(log.restarts, 0)
+        XCTAssertFalse(checks.kernelProvidersJustEnabled)
+    }
+
+    @MainActor
+    func testAYesChecksAgainAsTheFirstCheckAskedWhateverTheFlagSaysByThen() async {
+        let world = providerlessWorld()
+        let log = StaleLog()
+        log.kernels = 2
+        let checks = staleChecks(world, log)
+        checks.askToRestart = { _, _ in
+            checks.kernelProvidersJustEnabled = false
+            return true
+        }
+        checks.kernelProvidersJustEnabled = true
+
+        await check(checks)
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertEqual(Array(world.staleWants.prefix(2)), [true, true])
+    }
+
+    @MainActor
+    func testACheckThatCouldntTellKeepsTheWrittenSettingForTheNextOne() async {
+        let world = providerlessWorld()
+        world.providersOff = .unknown
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        checks.kernelProvidersJustEnabled = true
+
+        await check(checks)
+        XCTAssertTrue(checks.kernelProvidersJustEnabled)
+        XCTAssertEqual(log.restarts, 0)
+
+        world.providersOff = .stale(providerlessServer())
+        await check(checks)
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertFalse(checks.kernelProvidersJustEnabled)
+    }
+
+    @MainActor
+    func testASettingWrittenWhileACheckIsOutGetsACheckOfItsOwn() async {
+        let world = providerlessWorld()
+        world.staleHeld = true
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        checks.refresh()
+        await eventually("the stale check to reach the world") { world.staleGates.count == 1 }
+
+        // Written now: the check that is out asked without it. No other scan
+        // is asked for.
+        checks.kernelProvidersJustEnabled = true
+        world.staleHeld = false
+        world.staleGates.removeFirst().resume()
+        await checks.waitForChecks()
+
+        XCTAssertEqual(Array(world.staleWants.prefix(2)), [false, true])
+        XCTAssertEqual(log.restarts, 1)
+        XCTAssertFalse(checks.kernelProvidersJustEnabled)
+    }
+
+    @MainActor
+    func testTurningTheBackgroundServerOffDropsTheWrittenSetting() async {
+        let world = providerlessWorld()
+        world.isBackgroundServerEnabled = false
+        let log = StaleLog()
+        let checks = staleChecks(world, log)
+        checks.kernelProvidersJustEnabled = true
+
+        await check(checks)
+        XCTAssertFalse(checks.kernelProvidersJustEnabled)
+        XCTAssertEqual(world.staleAsked, 0)
+    }
+
+    func testThePromptForTheKernelProvidersDoesNotSpeakOfAnUpdate() {
+        let stale = providerlessServer()
+        let title = StaleServerPrompt.title(for: stale)
+        let message = StaleServerPrompt.message(for: stale, kernelCount: 1)
+        XCTAssertEqual(title, "Restart the background server to offer the in-app kernels?")
+        XCTAssertEqual(
+            message,
+            "The background server started before Ganymede turned on the in-app kernels "
+                + "(TypeScript and Python) in ganymede.toml. 1 kernel is running on it; restarting "
+                + "stops it and clears its variables. Saved notebooks are not affected.")
+        XCTAssertFalse((title + message).localizedCaseInsensitiveContains("updat"))
+        XCTAssertEqual(
+            StaleServerPrompt.title(for: staleServer()),
+            "Restart the background server to finish updating?")
+    }
+
+    /// `AppModel` and Settings aren't in the test target: their wiring is read
+    /// from the source (ganymede#1302).
+    func testTheAppWritesTheKernelProviderSettingWhereTheServerIsTurnedOn() throws {
+        func code(_ file: String) throws -> [String] {
+            let source = try String(
+                contentsOf: URL(fileURLWithPath: #filePath)
+                    .deletingLastPathComponent() // GanymedeTests
+                    .deletingLastPathComponent() // Tests
+                    .deletingLastPathComponent() // apple
+                    .appendingPathComponent("Sources/Ganymede/\(file)"),
+                encoding: .utf8)
+            return source.split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.hasPrefix("//") }
+        }
+        let model = try code("AppModel.swift")
+        XCTAssertTrue(model.contains("if backgroundServerStatus == .enabled { enableKernelProviders() }"))
+        XCTAssertTrue(model.contains("if updated == .enabled { enableKernelProviders() }"))
+        XCTAssertTrue(model.contains("thisMacChecks.kernelProvidersJustEnabled = true"))
+        let settings = try code("SettingsWindow.swift")
+        let prepare = try XCTUnwrap(settings.firstIndex(of: "if $0 { model.prepareBackgroundServer() }"))
+        let enable = try XCTUnwrap(settings.firstIndex(of: "controller.setEnabled($0)"))
+        XCTAssertLessThan(prepare, enable)
     }
 
     func testRestartOrAskFollowsTheKernelCount() {

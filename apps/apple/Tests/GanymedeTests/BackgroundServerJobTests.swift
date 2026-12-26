@@ -76,11 +76,12 @@ final class BackgroundServerJobTests: XCTestCase {
     // MARK: Staleness
 
     private func candidate(
-        pid: Int32 = 100, version: String = "0.20.0"
+        pid: Int32 = 100, version: String = "0.20.0", socket: Bool = false
     ) -> BackgroundServerStaleCandidate {
         BackgroundServerStaleCandidate(
             pid: pid, url: URL(string: "http://127.0.0.1:62026/")!, token: "tok",
-            root: URL(fileURLWithPath: "/Users/me", isDirectory: true), version: version)
+            root: URL(fileURLWithPath: "/Users/me", isDirectory: true), version: version,
+            hasKernelProvidersSocket: socket)
     }
 
     private let helperPath = "/Applications/Ganymede.app/Contents/Helpers/ganymede"
@@ -95,11 +96,13 @@ final class BackgroundServerJobTests: XCTestCase {
         candidates: [BackgroundServerStaleCandidate]? = nil,
         bundled: String? = "0.21.0",
         launched: String? = "/Applications/Ganymede.app/Contents/Helpers/ganymede",
-        live: String? = "/private/var/folders/x/T/Ganymede.app/Contents/Helpers/ganymede"
+        live: String? = "/private/var/folders/x/T/Ganymede.app/Contents/Helpers/ganymede",
+        wants: Bool = false
     ) -> StaleBackgroundServer? {
         BackgroundServerStaleness.evaluate(
             jobPID: jobPID, candidates: candidates ?? [candidate()], bundledVersion: bundled,
-            helperPath: helper, hasTeam: hasTeam, launchedPath: launched, livePath: live)
+            helperPath: helper, hasTeam: hasTeam, launchedPath: launched, livePath: live,
+            wantsKernelProviders: wants)
     }
 
     func testAJobLaunchedFromAnotherPathIsNeverStale() {
@@ -128,6 +131,30 @@ final class BackgroundServerJobTests: XCTestCase {
         XCTAssertNil(evaluate(candidates: []))
         // Another server of the old version is not the job's.
         XCTAssertNil(evaluate(candidates: [candidate(pid: 101)]))
+    }
+
+    // MARK: No kernel provider socket (ganymede#1302)
+
+    func testACurrentServerWithNoProviderSocketIsStaleOnlyWhenTheProvidersAreWanted() {
+        let stale = evaluate(bundled: "0.20.0", live: helperPath, wants: true)
+        XCTAssertEqual(stale?.reason, .kernelProvidersOff)
+        XCTAssertEqual(stale?.pid, 100)
+        XCTAssertEqual(stale?.restartTitle, "Restart Server")
+        XCTAssertNil(evaluate(bundled: "0.20.0", live: helperPath, wants: false))
+        XCTAssertNil(evaluate(
+            candidates: [candidate(socket: true)], bundled: "0.20.0", live: helperPath, wants: true))
+    }
+
+    func testAnUpdateWinsOverAMissingProviderSocket() {
+        XCTAssertEqual(evaluate(live: helperPath, wants: true)?.reason, .versionChanged)
+        XCTAssertEqual(evaluate(bundled: "0.20.0", live: nil, wants: true)?.reason, .helperReplaced)
+    }
+
+    func testAMissingProviderSocketKeepsTheOtherGuards() {
+        XCTAssertNil(evaluate(hasTeam: false, bundled: "0.20.0", live: helperPath, wants: true))
+        XCTAssertNil(evaluate(
+            bundled: "0.20.0", launched: "/opt/homebrew/bin/ganymede", live: helperPath, wants: true))
+        XCTAssertNil(evaluate(jobPID: 200, bundled: "0.20.0", live: helperPath, wants: true))
     }
 
     func testAnotherVersionThanTheBundledToolsIsStale() {

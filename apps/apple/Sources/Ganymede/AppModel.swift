@@ -142,6 +142,12 @@ final class AppModel {
     /// background server. Until a choice is recorded, Settings shows the
     /// default, and picking any mode writes it.
     @ObservationIgnored private let mcpSettings: MCPSettingsController
+    /// Turns `[kernel_providers]` on for the background server
+    /// (ganymede#1302).
+    @ObservationIgnored private let kernelProviderSettings: KernelProviderSettings
+    /// Why that setting couldn't be read or written, shown in Settings ›
+    /// General under Background Server.
+    var kernelProviderError: String? { kernelProviderSettings.error }
     /// Error saving `[tailscale] allow` to `ganymede.toml`, shown in Settings › Tailnet.
     private(set) var tailnetConfigError: String?
     /// What agents outside the app may do through the server's `/mcp`
@@ -259,6 +265,7 @@ final class AppModel {
             backgroundStatus: { backgroundService.status },
             backend: SystemServiceControlBackend()
         )
+        kernelProviderSettings = KernelProviderSettings(store: configStore)
         tailnetAllow = loadedConfig.settings.tailnetAllow
         configError = loadedConfig.error
         tailnetShare = defaults.bool(forKey: AppTailnet.shareKey)
@@ -325,6 +332,9 @@ final class AppModel {
             await self?.restartBackgroundServerForUpdate(stillNeeded: stillNeeded) ?? false
         }
         assert(thisMacChecks.isStaleServerHandlingConfigured, "stale background server handling not configured (#1441)")
+        // Already on: it may have started without the setting. Before the
+        // first check, which then restarts it (ganymede#1302).
+        if backgroundServerStatus == .enabled { enableKernelProviders() }
         #else
         modelBox.model = self
         loadInitialMounts(appFolder: appFolder)
@@ -744,6 +754,21 @@ final class AppModel {
         ).target
     }
 
+    /// Writes `[kernel_providers]` before Settings turns the background server
+    /// on, so the server starts with it and needs no restart (ganymede#1302).
+    /// A failure shows in Settings and the server is turned on all the same.
+    func prepareBackgroundServer() {
+        kernelProviderSettings.ensureEnabled()
+    }
+
+    /// Writes the setting for a background server that is on, and when it did,
+    /// has the next check restart one with no provider socket.
+    private func enableKernelProviders() {
+        if kernelProviderSettings.ensureEnabled() {
+            thisMacChecks.kernelProvidersJustEnabled = true
+        }
+    }
+
     /// Re-reads the background LaunchAgent status after Settings toggles,
     /// helper notifications, or app activation (#954, #1092): updates routing
     /// status, refreshes This Mac checks and the background mount, and restarts
@@ -755,6 +780,9 @@ final class AppModel {
         let updated = backgroundServerStatus
         // Off or awaiting approval, there is no restart to have failed.
         if updated != .enabled, previous != updated { mcpSettings.clearRestartError() }
+        // Before the check, so it restarts a server that started without the
+        // setting (the menu bar helper turned it on, or it was just approved).
+        if updated == .enabled { enableKernelProviders() }
         refreshThisMac()
         syncMachines(refreshTrust: false)
         if BackgroundServerRouting.shouldRestartEmbeddedForTailnetTransition(
@@ -1527,7 +1555,8 @@ final class AppModel {
         }
     }
 
-    /// Restarts a background server left over from before an update, through
+    /// Restarts a background server left over from before an update, or one
+    /// started without `[kernel_providers]` (ganymede#1302), through
     /// the same gate as the MCP settings' restart (#1424) unless
     /// `stillNeeded` says no when its turn comes, and whether it did. False
     /// when the server isn't enabled or a restart is already waiting, which

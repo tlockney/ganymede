@@ -718,3 +718,105 @@ final class SharedConfigTests: XCTestCase {
     }
     #endif
 }
+
+#if os(macOS)
+/// `KernelProviderSettings` (ganymede#1302): what the app writes for the
+/// background server's kernel provider socket.
+@MainActor
+final class KernelProviderSettingsTests: XCTestCase {
+    private final class Store: GanymedeConfigStore, @unchecked Sendable {
+        var config: [String: Any] = [:]
+        var readError: String?
+        var setError: String?
+        var patches: [[String: Any]] = []
+
+        func read() throws -> [String: Any] {
+            if let readError { throw GanymedeConfig.ConfigError(message: readError) }
+            return config
+        }
+
+        func set(_ patch: [String: Any]) throws {
+            if let setError { throw GanymedeConfig.ConfigError(message: setError) }
+            patches.append(patch)
+            config.merge(patch) { $1 }
+        }
+    }
+
+    private let signed = KernelProviderReservation.AppIdentity(
+        bundleIdentifier: "com.ganymede-server.Ganymede", teamIdentifier: "ABCDE12345")
+
+    func testItWritesOnceAndAsksWhoItIsOnlyThen() {
+        let store = Store()
+        var asked = 0
+        let settings = KernelProviderSettings(store: store, identity: {
+            asked += 1
+            return self.signed
+        })
+        XCTAssertTrue(settings.ensureEnabled())
+        XCTAssertFalse(settings.ensureEnabled())
+        XCTAssertEqual(store.patches.count, 1)
+        XCTAssertEqual(asked, 1)
+        XCTAssertNil(settings.error)
+    }
+
+    func testAReadErrorIsKeptAndClearedOnceTheFileReads() {
+        let store = Store()
+        store.readError = "cannot read"
+        let settings = KernelProviderSettings(store: store, identity: { nil })
+        XCTAssertFalse(settings.ensureEnabled())
+        XCTAssertEqual(settings.error, "cannot read")
+        XCTAssertTrue(store.patches.isEmpty)
+
+        // Nothing to write clears it too.
+        store.readError = nil
+        store.config = ["kernel_providers": ["enabled": false]]
+        XCTAssertFalse(settings.ensureEnabled())
+        XCTAssertNil(settings.error)
+    }
+
+    func testAWriteErrorIsKeptAndClearedOnceTheWriteWorks() {
+        let store = Store()
+        store.setError = "read-only"
+        let settings = KernelProviderSettings(store: store, identity: { nil })
+        XCTAssertFalse(settings.ensureEnabled())
+        XCTAssertEqual(settings.error, "read-only")
+
+        store.setError = nil
+        XCTAssertTrue(settings.ensureEnabled())
+        XCTAssertNil(settings.error)
+    }
+
+    func testTheRealStoreKeepsCommentsAndOtherKeys() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ganymede-kp-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ganymede.toml")
+        try """
+            # my settings
+            mcp_images = true
+
+            [kernel_providers]
+            # mine
+            reserve = { "CDP-Browser" = "always" }
+            """.write(to: file, atomically: true, encoding: .utf8)
+        let store = SystemGanymedeConfigStore(directory: dir.path)
+        let settings = KernelProviderSettings(store: store, identity: { self.signed })
+
+        XCTAssertTrue(settings.ensureEnabled())
+        XCTAssertNil(settings.error)
+
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(text.contains("# my settings"))
+        XCTAssertTrue(text.contains("# mine"))
+        let read = try store.read()
+        XCTAssertEqual(GanymedeConfig.boolValue(read["mcp_images"]), true)
+        let table = try XCTUnwrap(read["kernel_providers"] as? [String: Any])
+        XCTAssertEqual(GanymedeConfig.boolValue(table["enabled"]), true)
+        let reserve = try XCTUnwrap(table["reserve"] as? [String: String])
+        XCTAssertEqual(reserve["CDP-Browser"], "always")
+        XCTAssertEqual(Set(reserve.keys), ["CDP-Browser", AppKernels.pyodideKernelName])
+        XCTAssertFalse(settings.ensureEnabled())
+    }
+}
+#endif

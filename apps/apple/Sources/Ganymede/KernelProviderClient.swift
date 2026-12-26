@@ -57,6 +57,31 @@ enum KernelProviderReservation {
         }
         return ["kernel_providers": table]
     }
+
+    /// The patch that turns kernel providers on in `config` (`ganymede.toml`
+    /// as read), or nil when the app writes nothing (ganymede#1302):
+    /// `[kernel_providers]` has an `enabled` key, `true` or `false`, which is
+    /// the person's choice; or `kernel_providers` or its `reserve` isn't a
+    /// table, which the server reports. A name already in `reserve`, in any
+    /// case (the server lowercases them), keeps its own requirement.
+    static func missingPatch(
+        in config: [String: Any],
+        kernelNames: [String] = AppKernels.inAppKernelNames,
+        identity: AppIdentity?
+    ) -> [String: Any]? {
+        var reserved: Set<String> = []
+        if let value = config["kernel_providers"] {
+            guard let table = value as? [String: Any], table["enabled"] == nil else { return nil }
+            if let reserve = table["reserve"] {
+                guard let reserve = reserve as? [String: Any] else { return nil }
+                reserved = Set(reserve.keys.map { $0.lowercased() })
+            }
+        }
+        return configPatch(
+            enabled: true,
+            kernelNames: kernelNames.filter { !reserved.contains($0.lowercased()) },
+            identity: identity)
+    }
 }
 
 // MARK: - Wire Framing (tlockney/ganymede docs/kernel-provider.md)

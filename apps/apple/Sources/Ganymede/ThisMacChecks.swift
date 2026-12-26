@@ -46,9 +46,11 @@ protocol ThisMacCheckWorld {
     /// version differs from the bundled tool's or the update replaced its
     /// binary. `.notStale` is a completed check, `.unknown` one that couldn't
     /// tell (`launchctl` timed out, the job's info file was unreadable): the
-    /// caller must not take it for "not stale" (#1441). Read off the main
-    /// thread, since it runs `launchctl` and the bundled tool.
-    func staleBackgroundServer() async -> StaleBackgroundServerCheck
+    /// caller must not take it for "not stale" (#1441). With
+    /// `wantsKernelProviders`, a current process with no kernel provider
+    /// socket is stale too (ganymede#1302). Read off the main thread, since it
+    /// runs `launchctl` and the bundled tool.
+    func staleBackgroundServer(wantsKernelProviders: Bool) async -> StaleBackgroundServerCheck
 }
 
 /// The system's answers (#883, #912): `ThisMacVerifier` for the files and the
@@ -84,11 +86,11 @@ final class SystemThisMacCheckWorld: ThisMacCheckWorld {
 
     var isBackgroundServerEnabled: Bool { service.status == .enabled }
 
-    func staleBackgroundServer() async -> StaleBackgroundServerCheck {
+    func staleBackgroundServer(wantsKernelProviders: Bool) async -> StaleBackgroundServerCheck {
         let discovery = discovery
         let directory = directory
         return await Task.detached(priority: .utility) {
-            discovery.staleBackgroundServer(in: directory)
+            discovery.staleBackgroundServer(in: directory, wantsKernelProviders: wantsKernelProviders)
         }.value
     }
 
@@ -211,6 +213,17 @@ final class ThisMacChecks {
     /// job pid, or none, or the process is current); a check that couldn't
     /// tell leaves the set alone (#1441).
     @ObservationIgnored private(set) var handledStalePIDs: Set<Int32> = []
+    /// Set when the app has just written `[kernel_providers] enabled` while
+    /// the background server is on, so a server with no provider socket is
+    /// restarted once to pick it up (ganymede#1302). Cleared by the completed
+    /// check that asked with it, so a server that can't open the socket is
+    /// never restarted again for it.
+    @ObservationIgnored var kernelProvidersJustEnabled = false {
+        didSet { if kernelProvidersJustEnabled { kernelProvidersWrites += 1 } }
+    }
+    /// How many times it was set: a check that was out when it was set asked
+    /// without it, so its answer doesn't clear it and another check follows.
+    @ObservationIgnored private var kernelProvidersWrites = 0
     /// How many kernels run on a stale background server, nil when they
     /// can't be listed (#1424). The default's request runs off the main
     /// thread.
@@ -350,14 +363,23 @@ final class ThisMacChecks {
     private func checkStaleBackgroundServer() {
         guard world.isBackgroundServerEnabled else {
             handledStalePIDs.removeAll()
+            // A server started later reads the setting as it starts.
+            kernelProvidersJustEnabled = false
             return
         }
         guard staleCheck == nil else { return }
+        let wants = kernelProvidersJustEnabled
+        let writes = kernelProvidersWrites
         staleCheck = Task { [weak self, world] in
-            let check = await world.staleBackgroundServer()
+            let check = await world.staleBackgroundServer(wantsKernelProviders: wants)
             guard let self else { return }
-            await self.handle(check)
+            await self.handle(check, wantsKernelProviders: wants)
             self.staleCheck = nil
+            if writes != self.kernelProvidersWrites {
+                self.checkStaleBackgroundServer()
+            } else if check != .unknown {
+                self.kernelProvidersJustEnabled = false
+            }
         }
     }
 
@@ -367,7 +389,7 @@ final class ThisMacChecks {
     /// and the background server is still enabled, checked again when the
     /// restart's turn comes: the person may have taken minutes to answer, and
     /// a restart may be ahead of it.
-    private func handle(_ check: StaleBackgroundServerCheck) async {
+    private func handle(_ check: StaleBackgroundServerCheck, wantsKernelProviders: Bool) async {
         let stale: StaleBackgroundServer
         switch check {
         case .unknown:
@@ -392,7 +414,9 @@ final class ThisMacChecks {
         guard world.isBackgroundServerEnabled, let restartBackgroundServer else { return }
         let world = world
         _ = await restartBackgroundServer {
-            await world.staleBackgroundServer().stale?.pid == stale.pid && world.isBackgroundServerEnabled
+            // Asked as the first check was, whatever the flag says by now.
+            await world.staleBackgroundServer(wantsKernelProviders: wantsKernelProviders)
+                .stale?.pid == stale.pid && world.isBackgroundServerEnabled
         }
         refresh()
     }
@@ -550,17 +574,29 @@ enum StaleBackgroundServerKernels {
 /// The alert that asks whether to restart a stale background server that may
 /// have kernels running (#1424).
 enum StaleServerPrompt {
-    static let title = "Restart the background server to finish updating?"
+    static func title(for stale: StaleBackgroundServer) -> String {
+        switch stale.reason {
+        case .versionChanged, .helperReplaced:
+            "Restart the background server to finish updating?"
+        case .kernelProvidersOff:
+            "Restart the background server to offer the in-app kernels?"
+        }
+    }
     static let restartButton = "Restart Now"
     static let laterButton = "Later"
 
     /// The alert's text. `kernelCount` is nil when the kernels couldn't be
     /// listed.
     static func message(for stale: StaleBackgroundServer, kernelCount: Int?) -> String {
-        let running: String
+        let why: String
         switch stale.reason {
-        case .versionChanged: running = "Ganymede \(stale.runningVersion)"
-        case .helperReplaced: running = "an earlier build"
+        case .versionChanged:
+            why = "The background server is still running Ganymede \(stale.runningVersion) from before the update."
+        case .helperReplaced:
+            why = "The background server is still running an earlier build from before the update."
+        case .kernelProvidersOff:
+            why = "The background server started before Ganymede turned on the in-app kernels "
+                + "(TypeScript and Python) in ganymede.toml."
         }
         let kernels: String
         switch kernelCount {
@@ -571,8 +607,7 @@ enum StaleServerPrompt {
         case let count?:
             kernels = "\(count) kernels are running on it; restarting stops them and clears their variables."
         }
-        return "The background server is still running \(running) from before the update. "
-            + kernels + " Saved notebooks are not affected."
+        return why + " " + kernels + " Saved notebooks are not affected."
     }
 
     /// Shows the alert and answers whether to restart now. UI tests answer
@@ -582,7 +617,7 @@ enum StaleServerPrompt {
         if UITestHarness.isActive { return false }
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = title
+        alert.messageText = title(for: stale)
         alert.informativeText = message(for: stale, kernelCount: kernelCount)
         alert.addButton(withTitle: restartButton)
         alert.addButton(withTitle: laterButton)

@@ -694,7 +694,9 @@ final class KernelProviderClientTests: XCTestCase {
                 DummyWatch()
             }
             func infoFileDates() -> [String: Date] { [:] }
-            func staleBackgroundServer() async -> StaleBackgroundServerCheck { .notStale(jobPID: nil) }
+            func staleBackgroundServer(wantsKernelProviders: Bool) async -> StaleBackgroundServerCheck {
+                .notStale(jobPID: nil)
+            }
         }
         @MainActor final class DummyWatch: ThisMacWatch { func cancel() {} }
 
@@ -1013,6 +1015,59 @@ final class KernelProviderClientTests: XCTestCase {
         XCTAssertEqual(connectNames.filter { $0 == "python" }.count, 2)
 
         manager.disconnectAll(synchronous: true)
+    }
+
+    // MARK: What the app writes to ganymede.toml (ganymede#1302)
+
+    private let signed = KernelProviderReservation.AppIdentity(
+        bundleIdentifier: "com.ganymede-server.Ganymede", teamIdentifier: "ABCDE12345")
+
+    private func missingTable(
+        _ config: [String: Any], identity: KernelProviderReservation.AppIdentity?
+    ) -> [String: Any]? {
+        KernelProviderReservation.missingPatch(in: config, identity: identity)?["kernel_providers"]
+            as? [String: Any]
+    }
+
+    func testMissingPatchTurnsProvidersOnAndReservesTheInAppNames() throws {
+        for config: [String: Any] in [[:], ["mcp_enabled": true], ["kernel_providers": [String: Any]()]] {
+            let table = try XCTUnwrap(missingTable(config, identity: signed))
+            XCTAssertEqual(table["enabled"] as? Bool, true)
+            let reserve = try XCTUnwrap(table["reserve"] as? [String: String])
+            XCTAssertEqual(Set(reserve.keys), Set(AppKernels.inAppKernelNames))
+        }
+    }
+
+    func testMissingPatchLeavesAnEnabledValueAlone() {
+        for enabled in [true, false] {
+            XCTAssertNil(KernelProviderReservation.missingPatch(
+                in: ["kernel_providers": ["enabled": enabled]], identity: signed))
+        }
+    }
+
+    func testMissingPatchKeepsExistingReservationsWhateverTheirCase() throws {
+        let one = ["kernel_providers": ["reserve": ["CDP-Browser": "mine"]]]
+        let table = try XCTUnwrap(missingTable(one, identity: signed))
+        let reserve = try XCTUnwrap(table["reserve"] as? [String: String])
+        XCTAssertEqual(Set(reserve.keys), [AppKernels.pyodideKernelName])
+
+        let all = ["kernel_providers": ["reserve": ["Cdp-Browser": "a", "PYTHON": "b"]]]
+        let rest = try XCTUnwrap(missingTable(all, identity: signed))
+        XCTAssertEqual(rest["enabled"] as? Bool, true)
+        XCTAssertNil(rest["reserve"])
+    }
+
+    func testMissingPatchReservesNothingInAnUnsignedBuild() throws {
+        let table = try XCTUnwrap(missingTable([:], identity: nil))
+        XCTAssertEqual(table["enabled"] as? Bool, true)
+        XCTAssertNil(table["reserve"])
+    }
+
+    func testMissingPatchWritesNothingOverAValueThatIsNotATable() {
+        XCTAssertNil(KernelProviderReservation.missingPatch(
+            in: ["kernel_providers": true], identity: signed))
+        XCTAssertNil(KernelProviderReservation.missingPatch(
+            in: ["kernel_providers": ["reserve": "cdp-browser"]], identity: signed))
     }
 
     func testReservationRejectsMissingOrUnsafeIdentifiersAndOmitsReserveWhenUnsigned() throws {

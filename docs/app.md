@@ -112,6 +112,21 @@ the app registers its in-app kernels, TypeScript and Python (Pyodide,
 `python`), over the server's Unix provider socket (`[kernel_providers]`),
 one connection each. The LaunchAgent also passes `--role background`.
 
+The app turns that socket on: it writes `[kernel_providers] enabled =
+true` (with `reserve` for its kernel names in a signed build) to
+`ganymede.toml` when you turn the background server on, or, where it is
+already on, when the app starts or hears of the change. A server running
+without the setting restarts, at once with no kernels running and after
+asking otherwise, at most once for each write. An `enabled` value you set
+is left alone, so `enabled = false` keeps the in-app kernels off the
+background server. A hand-run `ganymede serve` reads the same file and
+opens the socket too.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, where the app doesn't write `[kernel_providers]`
+> and you add it yourself.
+
 The menu bar item is a persistent standalone helper (`GanymedeMenuBar.app`,
 `com.ganymede-server.Ganymede.menubar` LaunchAgent), on by default and
 toggled in Settings › General › **Show Ganymede in the menu bar**. It stays
