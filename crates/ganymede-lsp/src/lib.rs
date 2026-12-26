@@ -202,6 +202,7 @@ impl LspManager {
                     spec,
                     state: Mutex::new(State::default()),
                     documents: tokio::sync::Mutex::new((0, documents::Documents::default())),
+                    processes: tokio::sync::watch::channel(0).0,
                 });
                 (name, s)
             })
@@ -291,6 +292,18 @@ impl LspManager {
             s.stop();
         }
     }
+
+    /// [`Self::shutdown_all`], then waits for the processes to exit and be
+    /// reaped, five seconds at most: for a host about to `exec`.
+    pub async fn shutdown_all_and_wait(&self) {
+        self.shutdown_all();
+        let ended = async {
+            for s in self.sessions.values() {
+                let _ = s.processes.subscribe().wait_for(|n| *n == 0).await;
+            }
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ended).await;
+    }
 }
 
 impl Drop for LspManager {
@@ -325,6 +338,8 @@ struct Session {
     /// Held while a document message is written to disk and sent, so
     /// clients' changes reach the disk and the server in one order.
     documents: tokio::sync::Mutex<(u64, documents::Documents)>,
+    /// Processes not yet ended and reaped, stopped ones included.
+    processes: tokio::sync::watch::Sender<usize>,
 }
 
 #[derive(Default)]
@@ -758,6 +773,8 @@ mod process {
         });
         let name = session.name.clone();
         let pid = child.id();
+        session.processes.send_modify(|n| *n += 1);
+        let counted = session.clone();
         tokio::spawn(async move {
             tokio::select! {
                 _ = killed => {
@@ -784,6 +801,7 @@ mod process {
             if let Some(job) = job {
                 let _ = job.terminate();
             }
+            counted.processes.send_modify(|n| *n -= 1);
         });
         Ok(Running { to_server, kill })
     }

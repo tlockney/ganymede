@@ -62,8 +62,8 @@ async fn run(mut socket: WebSocket, mut client: ClientConnection, mut guard: Con
     );
     loop {
         tokio::select! {
-            () = guard.stopping() => {
-                go_away(&mut socket, GO_AWAY_WAIT).await;
+            reason = guard.stopping() => {
+                go_away(&mut socket, reason, GO_AWAY_WAIT).await;
                 break;
             }
             incoming = socket.recv() => {
@@ -170,8 +170,8 @@ async fn run_events<S, E>(
     let mut mounts_closed = false;
     loop {
         let frame = tokio::select! {
-            () = guard.stopping() => {
-                go_away(&mut socket, send_wait.min(GO_AWAY_WAIT)).await;
+            reason = guard.stopping() => {
+                go_away(&mut socket, reason, send_wait.min(GO_AWAY_WAIT)).await;
                 break;
             }
             incoming = socket.next() => match incoming {
@@ -292,8 +292,8 @@ async fn run_terminal(
     }
     loop {
         tokio::select! {
-            () = guard.stopping() => {
-                go_away(&mut socket, GO_AWAY_WAIT).await;
+            reason = guard.stopping() => {
+                go_away(&mut socket, reason, GO_AWAY_WAIT).await;
                 break;
             }
             incoming = socket.recv() => {
@@ -370,8 +370,8 @@ async fn run_language_server(
 ) {
     loop {
         tokio::select! {
-            () = guard.stopping() => {
-                go_away(&mut socket, GO_AWAY_WAIT).await;
+            reason = guard.stopping() => {
+                go_away(&mut socket, reason, GO_AWAY_WAIT).await;
                 break;
             }
             incoming = socket.recv() => match incoming {

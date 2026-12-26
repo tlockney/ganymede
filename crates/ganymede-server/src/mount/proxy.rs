@@ -202,7 +202,7 @@ async fn pump(socket: WebSocket, upstream: Upstream, mut guard: crate::connectio
         () = to_machine => None,
         () = to_page => None,
         () = removed.wait() => Some("machine removed"),
-        () = guard.stopping() => Some(crate::connections::SHUTTING_DOWN),
+        reason = guard.stopping() => Some(reason),
     };
     // Best effort: either side may be gone already.
     if let Some(reason) = gone {

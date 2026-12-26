@@ -515,6 +515,7 @@ mod tests {
                 page: "",
                 kernel_providers_socket: None,
                 role: None,
+                restart_in_place: false,
             },
         ));
         let info_path = runtime

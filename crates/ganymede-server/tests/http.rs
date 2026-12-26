@@ -135,6 +135,7 @@ fn state_specs(
         registered: None,
         update: Default::default(),
         conns: Default::default(),
+        restart: Default::default(),
     }
 }
 
@@ -168,6 +169,26 @@ async fn call(
             .unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into()))
     };
     (status, value)
+}
+
+/// Only `ganymede serve` restarts in place: any other server says so, to a
+/// signed-in caller, and tells anyone else nothing.
+#[tokio::test]
+async fn a_server_that_cannot_restart_in_place_says_so() {
+    let root = tempfile::tempdir().unwrap();
+    let app = build_router(state(root.path()));
+    let post = |auth: Option<String>| {
+        let mut r = Request::post("/api/server/restart");
+        if let Some(auth) = auth {
+            r = r.header(header::AUTHORIZATION, auth);
+        }
+        r.body(Body::empty()).unwrap()
+    };
+    let (status, _, _) = send(&app, post(None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, body) = send(&app, post(Some(format!("token {TOKEN}")))).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert!(body.contains("restart"), "{body}");
 }
 
 #[tokio::test]

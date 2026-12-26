@@ -654,6 +654,14 @@ pub struct Startup {
     /// app's server, or `ganymede mcp`'s — is this crate's version, which
     /// is what a release build has.
     pub running_version: Option<String>,
+    /// How to restart this process in place (#1307), which `ganymede
+    /// serve` alone gives. `None`: `POST /api/server/restart` answers 501.
+    pub restart: Option<crate::restart::InPlace>,
+    /// What the image before this one's `exec` handed on
+    /// ([`crate::restart::resume_from_env`]): kernels to adopt, and the
+    /// token and listening socket to go on with.
+    #[cfg(all(unix, feature = "subprocess"))]
+    pub resume: Option<crate::restart::Resume>,
 }
 
 #[cfg(feature = "subprocess")]
@@ -891,6 +899,7 @@ impl LocalHost {
             // `ganymede grant`'s host API asks no one anything.
             update: Default::default(),
             conns: Default::default(),
+            restart: Default::default(),
         };
         let api = Arc::new(crate::host::HostApi::new(state.clone(), &cfg.host));
         let responder: Arc<dyn ganymede_host::Responder> = api.clone();
@@ -1115,31 +1124,29 @@ impl ganymede_terminals::TerminalRootResolver for MultiRootResolver {
     }
 }
 
-/// [`run`], adjusted by `startup`.
-pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
+/// Where the contents come from.
+enum RootMode {
+    Single { root_dir: PathBuf },
+    Multi { multi: Arc<MultiRootContents> },
+}
+
+/// What [`preflight`] found.
+struct Preflight {
+    /// [`check_tailscale`]'s answer.
+    whois_own: Option<std::net::IpAddr>,
+    root_mode: RootMode,
+    static_headers: Vec<crate::static_headers::StaticHeaders>,
+    frame_ancestors: axum::http::HeaderValue,
+    static_dir: Option<PathBuf>,
+}
+
+/// The start-up checks that change nothing, which [`run_with`] makes before
+/// anything else and [`check_startup`] makes without starting.
+fn preflight(cfg: &Config, fs_options: &FsOptions) -> Result<Preflight> {
     if cfg.root_dir_explicit && cfg.mounts.is_some() {
         anyhow::bail!("cannot set both root_dir and mounts");
     }
-    let whois_own = check_tailscale(&cfg)?;
-    // Clients may name the server by its tailnet address, so the Host
-    // check accepts it.
-    if let Some(ip) = whois_own {
-        cfg.local_hostnames.push(ip.to_string());
-    }
-    let token = match cfg.token.clone() {
-        Some(t) if t.is_empty() => None,
-        Some(t) => Some(t),
-        None => Some(uuid::Uuid::new_v4().simple().to_string()),
-    };
-    let fs_options = FsOptions {
-        checkpoint_dir: cfg.checkpoint_dir.clone(),
-        notary: Some(Arc::new(notary(cfg.notary_dir.clone()))),
-        ..Default::default()
-    };
-    enum RootMode {
-        Single { root_dir: PathBuf },
-        Multi { multi: Arc<MultiRootContents> },
-    }
+    let whois_own = check_tailscale(cfg)?;
     let root_mode = match &cfg.mounts {
         None => {
             let root_dir = cfg
@@ -1153,6 +1160,87 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
             RootMode::Multi { multi }
         }
     };
+    let static_headers = crate::static_headers::StaticHeaders::parse(&cfg.static_headers)?;
+    let frame_ancestors = crate::frame_ancestors_directive(&cfg.frame_ancestors)?;
+    let static_dir = match &cfg.static_dir {
+        Some(d) => Some(d.clone()),
+        None => installed_lab(cfg.lab_version.as_deref())?,
+    };
+    Ok(Preflight {
+        whois_own,
+        root_mode,
+        static_headers,
+        frame_ancestors,
+        static_dir,
+    })
+}
+
+/// Whether a server would start with `cfg`, as far as that can be told
+/// without starting it or writing anything: how a new program answers for
+/// taking over from a running one (#1307).
+pub fn check_startup(cfg: &Config) -> Result<()> {
+    let fs_options = FsOptions {
+        checkpoint_dir: cfg.checkpoint_dir.clone(),
+        ..Default::default()
+    };
+    preflight(cfg, &fs_options)?;
+    #[cfg(feature = "gateway")]
+    if let Some(url) = cfg
+        .gateway_url
+        .as_deref()
+        .filter(|_| gateway_configured(cfg))
+    {
+        ganymede_gateway::Gateway::new(url, cfg.gateway_token.clone())?;
+    }
+    #[cfg(not(feature = "gateway"))]
+    if gateway_configured(cfg) {
+        anyhow::bail!("gateway_url is set, but this build has no `gateway` feature");
+    }
+    Ok(())
+}
+
+/// [`run`], adjusted by `startup`.
+pub async fn run_with(
+    mut cfg: Config,
+    #[cfg_attr(not(all(unix, feature = "subprocess")), allow(unused_mut))] mut startup: Startup,
+) -> Result<()> {
+    let embedded = startup.stop.is_some();
+    #[cfg(all(unix, feature = "subprocess"))]
+    let mut resume = startup.resume.take();
+    // A restart in place takes the signal handlers first: the old image's
+    // went with the `exec`, and until these a signal ends the process.
+    #[cfg(all(unix, feature = "subprocess"))]
+    let early_stop = match &resume {
+        Some(_) if !embedded => Some(stop_signals()?),
+        _ => None,
+    };
+    #[cfg(not(all(unix, feature = "subprocess")))]
+    let early_stop: Option<tokio::sync::mpsc::Receiver<()>> = None;
+    let fs_options = FsOptions {
+        checkpoint_dir: cfg.checkpoint_dir.clone(),
+        notary: Some(Arc::new(notary(cfg.notary_dir.clone()))),
+        ..Default::default()
+    };
+    let Preflight {
+        whois_own,
+        root_mode,
+        static_headers,
+        frame_ancestors,
+        static_dir,
+    } = preflight(&cfg, &fs_options)?;
+    // Clients may name the server by its tailnet address, so the Host
+    // check accepts it.
+    if let Some(ip) = whois_own {
+        cfg.local_hostnames.push(ip.to_string());
+    }
+    #[cfg(all(unix, feature = "subprocess"))]
+    let kept_token = resume.as_ref().and_then(|r| r.token().map(str::to_string));
+    #[cfg(not(all(unix, feature = "subprocess")))]
+    let kept_token: Option<String> = None;
+    let (token, generated_token) = server_token(cfg.token.as_deref(), kept_token);
+    // Only a restart in place keeps it.
+    #[cfg(not(all(unix, feature = "subprocess")))]
+    let _ = generated_token;
 
     let base = normalize_base_url(&cfg.base_url);
     let base_url = format!("{base}/");
@@ -1160,12 +1248,6 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         .config_dir
         .clone()
         .unwrap_or_else(ganymede_kernel_host::kernelspec::jupyter_config_dir);
-    let static_headers = crate::static_headers::StaticHeaders::parse(&cfg.static_headers)?;
-    let frame_ancestors = crate::frame_ancestors_directive(&cfg.frame_ancestors)?;
-    let static_dir = match &cfg.static_dir {
-        Some(d) => Some(d.clone()),
-        None => installed_lab(cfg.lab_version.as_deref())?,
-    };
     let lab = static_dir.as_ref().and_then(|dir| {
         let mut ext_dirs = cfg.labextensions_paths.clone();
         ext_dirs.extend(crate::lab::extensions_dir());
@@ -1392,6 +1474,24 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         startup.update_check.clone(),
     ));
     let mounts_registry = startup.mounts.clone().unwrap_or_default();
+    let in_place = startup.restart.filter(|_| !embedded);
+    let secrets = [
+        token.clone(),
+        cfg.gateway_token.clone(),
+        cfg.mcp_token.clone(),
+        std::env::var("JUPYTER_GATEWAY_AUTH_TOKEN").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let (restart_control, restarts) = crate::restart::Control::new(in_place.clone(), secrets);
+    let restart_control = Arc::new(restart_control);
+    let restart_in_place = restart_control.supported();
+    #[cfg_attr(
+        not(all(unix, feature = "subprocess")),
+        allow(unused_mut, unused_variables)
+    )]
+    let mut restarts = restarts;
     let state = AppState {
         kernels: kernels.clone(),
         sessions: sessions.clone(),
@@ -1437,6 +1537,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         registered: Some(registered),
         update: update.clone(),
         conns: conns.clone(),
+        restart: restart_control,
     };
 
     // Kept here for as long as the server runs: the manager holds it
@@ -1468,7 +1569,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
         ),
     );
 
-    if cfg.cull_idle_secs > 0 {
+    let culling = (cfg.cull_idle_secs > 0).then(|| {
         let k = kernels.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -1476,15 +1577,39 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
                 tick.tick().await;
                 k.cull_idle().await;
             }
-        });
-    }
+        })
+    });
 
-    let embedded = startup.stop.is_some();
-    let mut stop = match startup.stop {
+    let mut stop = match startup.stop.or(early_stop) {
         Some(stop) => stop,
         None => stop_signals()?,
     };
-    let listener = bind(&cfg.ip, cfg.port, startup.port_retries).await?;
+    // The socket from before a restart in place, which connections have
+    // been queueing on.
+    #[cfg(all(unix, feature = "subprocess"))]
+    let inherited = resume
+        .as_mut()
+        .and_then(|r| r.take_listener(&cfg.ip, cfg.port));
+    #[cfg(not(all(unix, feature = "subprocess")))]
+    let inherited: Option<std::net::TcpListener> = None;
+    let listener = match inherited {
+        Some(inherited) => {
+            inherited.set_nonblocking(true)?;
+            tokio::net::TcpListener::from_std(inherited)?
+        }
+        None => bind(&cfg.ip, cfg.port, startup.port_retries).await?,
+    };
+    // A second handle on the socket, so it goes on listening when the
+    // server stops serving for a restart.
+    #[cfg(unix)]
+    let mut kept_listener: Option<std::os::fd::OwnedFd> = if restart_in_place {
+        use std::os::fd::AsFd;
+        Some(listener.as_fd().try_clone_to_owned()?)
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let mut kept_listener: Option<()> = None;
     let addr = listener.local_addr()?;
     let page = if startup.require_lab { "lab" } else { "" };
     let url = match &token {
@@ -1569,6 +1694,7 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
                 #[cfg(not(unix))]
                 kernel_providers_socket: None,
                 role: cfg.role.as_deref(),
+                restart_in_place,
             },
         ))
     });
@@ -1585,7 +1711,21 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
             handle: tokio::runtime::Handle::current(),
         }),
     }
-    if !embedded {
+    // Before anything is served, and before anything starts a process:
+    // the pipes kept across the `exec` are inherited until adopted.
+    #[cfg(all(unix, feature = "subprocess"))]
+    let resumed = match resume.take() {
+        Some(resume) => {
+            let kept = resume.adopt(&kernels, &sessions).await;
+            tracing::info!("restarted in place: kept {kept} kernel(s)");
+            true
+        }
+        None => false,
+    };
+    #[cfg(not(all(unix, feature = "subprocess")))]
+    let resumed = false;
+    // Whoever read the URL has it, and may have closed the pipe since.
+    if !embedded && !resumed {
         println!("{url}");
     }
     if let Some(f) = startup.on_listening {
@@ -1602,41 +1742,127 @@ pub async fn run_with(mut cfg: Config, startup: Startup) -> Result<()> {
     // with a twenty-second limit, so that wait is short.
     let update_task = update.start();
 
-    serve_until(listener, app, &mut stop, DRAIN_TIMEOUT, || {
-        // Before anything is stopped: the clients are told first, then the
-        // server drains, then the kernels go (below).
-        if !embedded {
-            eprintln!(
-                "{}",
-                crate::connections::stopping_message(conns.open_count(), kernels.list().len())
-            );
-        }
-        conns.begin_shutdown();
-    })
+    let restart = serve_until(
+        listener,
+        app,
+        &mut stop,
+        &mut restarts,
+        DRAIN_TIMEOUT,
+        |restart| {
+            // Before anything is stopped: the clients are told first, then
+            // the server drains, then the kernels go (below).
+            match restart {
+                Some(request) => {
+                    if !embedded {
+                        eprintln!(
+                            "{}",
+                            crate::connections::restarting_message(
+                                conns.open_count(),
+                                request.kept,
+                                request.ended
+                            )
+                        );
+                    }
+                    conns.begin_restart();
+                }
+                None => {
+                    // Nothing is to go on listening.
+                    kept_listener.take();
+                    if !embedded {
+                        eprintln!(
+                            "{}",
+                            crate::connections::stopping_message(
+                                conns.open_count(),
+                                kernels.list().len()
+                            )
+                        );
+                    }
+                    conns.begin_shutdown();
+                }
+            }
+        },
+    )
     .await?;
+    #[cfg_attr(
+        not(all(unix, feature = "subprocess")),
+        allow(unused_mut, unused_variables)
+    )]
+    let mut restart = restart;
     // The handlers write their close frames on their own tasks, and the
     // process may exit as soon as this returns: wait for them (a second
-    // stop signal cuts it short).
+    // stop signal cuts it short, and makes a restart a stop).
     tokio::select! {
         () = conns.wait_closed(crate::connections::CLOSE_WAIT) => {}
-        Some(()) = stop.recv() => {}
+        Some(()) = stop.recv() => restart = None,
     }
     mounts_registry.unbind();
     if let Some(task) = update_task {
         task.abort();
     }
+    if let Some(task) = culling {
+        task.abort();
+    }
     state_collab.flush_all().await;
+    // For a restart, waited for: the `exec` would otherwise leave them
+    // running, or unreaped.
     if let Some(t) = &terminals {
-        t.shutdown_all();
+        match restart {
+            Some(_) => t.shutdown_all_and_wait().await,
+            None => t.shutdown_all(),
+        }
     }
     if let Some(l) = &lsp {
-        l.shutdown_all();
+        match restart {
+            Some(_) => l.shutdown_all_and_wait().await,
+            None => l.shutdown_all(),
+        }
     }
     #[cfg(unix)]
     drop(kernel_providers);
+    #[cfg(all(unix, feature = "subprocess"))]
+    if let (Some(request), Some(program)) = (restart, &in_place) {
+        // Returns only if the restart doesn't happen.
+        crate::restart::hand_over(
+            crate::restart::Handover {
+                program,
+                kernels: &kernels,
+                sessions: &sessions,
+                token: generated_token,
+                ip: &cfg.ip,
+                port: cfg.port,
+                listener: kept_listener.take(),
+                info_files,
+            },
+            request,
+            &mut stop,
+        )
+        .await?;
+        if !embedded {
+            eprintln!("Stopping instead of restarting.");
+        }
+    }
+    #[cfg(all(unix, feature = "subprocess"))]
+    drop(kept_listener);
     kernels.shutdown_all().await;
     drop(host);
     Ok(())
+}
+
+/// The token the server asks for, and, again, when it made it up: the one
+/// configured (an empty one turns auth off), else `kept` from before a
+/// restart in place, else a new one.
+fn server_token(
+    configured: Option<&str>,
+    kept: Option<String>,
+) -> (Option<String>, Option<String>) {
+    match configured {
+        Some("") => (None, None),
+        Some(t) => (Some(t.to_string()), None),
+        None => {
+            let made = kept.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+            (Some(made.clone()), Some(made))
+        }
+    }
 }
 
 /// How long open requests get to finish after the first stop signal.
@@ -1648,13 +1874,18 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 /// one unfinished request kept Ctrl-C from stopping the server (#125).
 /// `on_stop` runs once, at the first message and before the server stops
 /// taking connections: it tells the websocket clients (#1135).
-async fn serve_until(
+///
+/// A message on `restarts` stops the server the same way, is given to
+/// `on_stop`, and is returned, unless one on `stop` follows while requests
+/// finish. After a stop, `restarts` takes nothing.
+async fn serve_until<R>(
     listener: tokio::net::TcpListener,
     app: axum::Router,
     stop: &mut tokio::sync::mpsc::Receiver<()>,
+    restarts: &mut tokio::sync::mpsc::Receiver<R>,
     drain: Duration,
-    on_stop: impl FnOnce(),
-) -> std::io::Result<()> {
+    on_stop: impl FnOnce(Option<&R>),
+) -> std::io::Result<Option<R>> {
     let stopping = Arc::new(tokio::sync::Notify::new());
     let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     let server = axum::serve(listener, app)
@@ -1664,24 +1895,31 @@ async fn serve_until(
         })
         .into_future();
     tokio::pin!(server);
-    tokio::select! {
-        r = &mut server => return r,
-        Some(()) = stop.recv() => {}
+    let mut restart = tokio::select! {
+        r = &mut server => return r.map(|()| None),
+        Some(()) = stop.recv() => None,
+        Some(restart) = restarts.recv() => Some(restart),
+    };
+    match &restart {
+        Some(_) => tracing::info!("restarting in place"),
+        None => {
+            restarts.close();
+            tracing::info!("shutting down kernels");
+        }
     }
-    tracing::info!("shutting down kernels");
-    on_stop();
+    on_stop(restart.as_ref());
     stopping.notify_one();
     tokio::select! {
-        r = server => r,
+        r = server => r?,
         () = tokio::time::sleep(drain) => {
             tracing::info!("closing connections still open after {drain:?}");
-            Ok(())
         }
         Some(()) = stop.recv() => {
             tracing::info!("stopping without waiting for open connections");
-            Ok(())
+            restart = None;
         }
     }
+    Ok(restart)
 }
 
 /// A listener on `port`, or on the first free one of the `retries` after
@@ -1763,6 +2001,77 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
+
+    /// A server that is never restarted.
+    fn no_restarts() -> tokio::sync::mpsc::Receiver<()> {
+        tokio::sync::mpsc::channel(1).1
+    }
+
+    #[test]
+    fn a_configured_token_wins_over_the_one_kept_across_a_restart() {
+        let kept = Some("kept".to_string());
+        let token = |configured, kept| super::server_token(configured, kept);
+        let given = |t: &str| Some(t.to_string());
+        assert_eq!(token(Some("set"), kept.clone()), (given("set"), None));
+        assert_eq!(token(Some(""), kept.clone()), (None, None));
+        assert_eq!(token(None, kept), (given("kept"), given("kept")));
+        let (made, generated) = token(None, None);
+        assert_eq!(made, generated);
+        assert_eq!(made.map(|t| t.len()), Some(32));
+    }
+
+    /// A restart stops serving and is returned; a stop signal while
+    /// requests finish makes it a stop; after a stop none is taken.
+    #[tokio::test]
+    async fn a_restart_is_returned_unless_a_stop_follows() {
+        use tokio::sync::mpsc;
+        for stop_too in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (stop_tx, mut stop) = mpsc::channel(4);
+            let (restart_tx, mut restarts) = mpsc::channel(1);
+            let (told_tx, told) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+                serve_until(
+                    listener,
+                    app,
+                    &mut stop,
+                    &mut restarts,
+                    Duration::from_millis(500),
+                    |r| told_tx.send(r.copied()).unwrap(),
+                )
+                .await
+            });
+            // A request left unfinished keeps the drain open.
+            let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+            conn.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            restart_tx.send(7).await.unwrap();
+            assert_eq!(told.await.unwrap(), Some(7));
+            if stop_too {
+                stop_tx.send(()).await.unwrap();
+            }
+            let got = server.await.unwrap().unwrap();
+            assert_eq!(got, (!stop_too).then_some(7));
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (stop_tx, mut stop) = mpsc::channel(4);
+        let (restart_tx, mut restarts) = mpsc::channel::<u8>(1);
+        stop_tx.send(()).await.unwrap();
+        let got = serve_until(
+            listener,
+            axum::Router::new(),
+            &mut stop,
+            &mut restarts,
+            Duration::from_millis(100),
+            |r| assert!(r.is_none()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got, None);
+        assert!(restart_tx.try_send(1).is_err(), "closed once stopping");
+    }
 
     fn config_file(text: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -2267,7 +2576,7 @@ mod tests {
     async fn stuck_server(
         drain: Duration,
     ) -> (
-        tokio::task::JoinHandle<std::io::Result<()>>,
+        tokio::task::JoinHandle<std::io::Result<Option<()>>>,
         tokio::sync::mpsc::Sender<()>,
         tokio::net::TcpStream,
     ) {
@@ -2277,7 +2586,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let server = tokio::spawn(async move {
             let mut rx = rx;
-            serve_until(listener, app, &mut rx, drain, || {}).await
+            serve_until(listener, app, &mut rx, &mut no_restarts(), drain, |_| {}).await
         });
         let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         // Headers without the blank line that ends them.
@@ -2304,7 +2613,15 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let server = tokio::spawn(async move {
             let mut rx = rx;
-            serve_until(listener, app, &mut rx, Duration::from_millis(100), || {}).await
+            serve_until(
+                listener,
+                app,
+                &mut rx,
+                &mut no_restarts(),
+                Duration::from_millis(100),
+                |_| {},
+            )
+            .await
         });
         let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
@@ -2356,8 +2673,9 @@ mod tests {
                 listener,
                 axum::Router::new(),
                 &mut rx,
+                &mut no_restarts(),
                 Duration::from_secs(3600),
-                || {},
+                |_| {},
             )
             .await
         });

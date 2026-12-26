@@ -299,6 +299,46 @@ kernels still start. The server retries every 15 seconds while the
 gateway is down, so the remote kernels come back on their own once it
 answers again.
 
+## Restart the server and keep kernels
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+An update or a change to `ganymede.toml` takes effect only when the server
+starts again, and a stop ends every kernel. On Linux and macOS, `ganymede
+serve` can instead run its program again in the same process and keep its
+kernels, with their variables:
+
+```sh
+ganymede update
+ganymede restart
+```
+
+`ganymede restart` asks the running server, waits until it is back and
+says how many kernels it kept. With several servers running it lists them;
+name one with `--pid`. It uses
+[`POST /api/server/restart`](api.md#restart-the-server).
+
+The server starts again with the arguments it was started with, at the
+same path, so it runs whatever program is there now. Kernel and session
+ids, the port and the token stay, unless the config file changes the
+address or the token. Before it stops anything, it asks that program
+whether it can start with those arguments and the config as it is now; if
+not, nothing changes. Clients' websockets close and they connect again, and
+open rooms are saved first.
+
+- It is refused while a cell is running or a kernel is starting.
+- Terminals and language servers stop.
+- Kernels on a [gateway](#kernels-on-another-server) or a kernel provider
+  can't be carried over: it is refused unless you pass `--end-kernels`.
+- A cell's `jupyter.host()` client from before the restart is closed; call
+  `jupyter.host()` again.
+- Only `ganymede serve` does this, not `lab`, `ui`, `mcp` or the apps, and
+  not on Windows.
+
+If the new server can't start after all, its kernels end with it.
+
 ## More kernels
 
 Each kernel below ships its own kernelspec. Ganymede is tested on

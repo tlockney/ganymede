@@ -2175,8 +2175,9 @@ async fn serve_socket(
     let mut last_heard = Instant::now();
     loop {
         tokio::select! {
-            () = guard.stopping() => {
-                crate::connections::go_away(&mut socket, crate::connections::GO_AWAY_WAIT).await;
+            reason = guard.stopping() => {
+                crate::connections::go_away(&mut socket, reason, crate::connections::GO_AWAY_WAIT)
+                    .await;
                 break;
             }
             incoming = socket.recv() => {

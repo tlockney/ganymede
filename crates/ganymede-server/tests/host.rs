@@ -125,6 +125,7 @@ fn state_with(
         registered: None,
         update: Default::default(),
         conns: Default::default(),
+        restart: Default::default(),
     }
 }
 

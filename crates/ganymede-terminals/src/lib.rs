@@ -229,6 +229,25 @@ impl TerminalManager {
         }
     }
 
+    /// [`Self::shutdown_all`], then waits for the shells to exit and be
+    /// reaped, five seconds each at most: for a host about to `exec`.
+    pub async fn shutdown_all_and_wait(&self) {
+        let terms = std::mem::take(&mut *self.inner.terminals.lock().unwrap());
+        let waiters: Vec<_> = terms
+            .values()
+            .map(|t| {
+                let rx = t.exited.subscribe();
+                t.kill();
+                rx
+            })
+            .collect();
+        for mut rx in waiters {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(|done| *done))
+                    .await;
+        }
+    }
+
     /// Ends every terminal whose `server_root` or initial `cwd` lies inside
     /// `root` and waits for their shells to exit so no child process holds a
     /// working-directory descriptor inside an unmounted folder.

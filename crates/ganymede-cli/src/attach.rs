@@ -371,6 +371,69 @@ pub fn discover_in(
     }
 }
 
+/// A running Ganymede server, as `ganymede restart` sees it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ListedServer {
+    pub pid: u32,
+    /// Normalized loopback base URL, ending in `/`, with no token.
+    pub url: String,
+    /// Its root directory, or its mounts' names.
+    pub serves: String,
+    pub token: Option<String>,
+    /// Its info file says it can restart in place.
+    pub restart_in_place: bool,
+}
+
+/// The Ganymede servers with an info file in `runtime_dir` that are
+/// running and answer, by pid: the same checks as discovery makes of a
+/// file, its URL and its process.
+pub fn running_servers(runtime_dir: &Path) -> Vec<ListedServer> {
+    let Ok(entries) = std::fs::read_dir(runtime_dir) else {
+        return Vec::new();
+    };
+    let agent = probe_agent();
+    let mut servers: Vec<ListedServer> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if !(name.starts_with("jpserver-") && name.ends_with(".json")) {
+                return None;
+            }
+            let (info, _) = read_private_info_file(&entry.path())?;
+            non_empty_str(&info["ganymede_version"])?;
+            let pid = u32::try_from(info["pid"].as_u64()?).ok()?;
+            if !pid_is_alive(pid) {
+                return None;
+            }
+            let url = validate_loopback_url(non_empty_str(&info["url"])?)?;
+            if !probe_api_alive(&agent, &url) {
+                return None;
+            }
+            let serves = match non_empty_str(&info["root_dir"]) {
+                Some(root) => root.to_string(),
+                None => info["mounts"]
+                    .as_array()
+                    .map(|m| {
+                        let names: Vec<&str> =
+                            m.iter().filter_map(|m| m["name"].as_str()).collect();
+                        format!("mounts {}", names.join(", "))
+                    })
+                    .unwrap_or_default(),
+            };
+            Some(ListedServer {
+                pid,
+                url,
+                serves,
+                token: non_empty_str(&info["token"]).map(str::to_string),
+                restart_in_place: info["restart_in_place"].as_bool() == Some(true),
+            })
+        })
+        .collect();
+    servers.sort_by_key(|s| s.pid);
+    servers
+}
+
 /// Human-readable message written to stderr when a CLI command attaches to an
 /// existing running server. Never includes tokens.
 pub fn attached_message(command: &str, server: &RunningServer) -> String {

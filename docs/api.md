@@ -699,6 +699,40 @@ latest main build, and that is only known once it is downloaded.
 downloaded or installed; a person runs `ganymede update`.
 [Security](security.md#update-check) has what the request carries.
 
+## Restart the server
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+`ganymede serve` on Linux and macOS runs its program again and keeps its
+kernels ([Restart the server and keep
+kernels](kernels.md#restart-the-server-and-keep-kernels)). It takes the
+same authentication, `Origin` and XSRF checks as other requests that
+change state.
+
+```http
+POST /api/server/restart
+Authorization: token ***
+Content-Type: application/json
+
+{"end_kernels": false}
+```
+
+The body is optional. A caller chooses neither the program nor its
+arguments: they are the ones the server was started with.
+
+| Status | Meaning |
+| --- | --- |
+| `202` | `{"kept": [ids], "ended": [ids]}`. The restart follows. |
+| `409` | `{"message", "reason", "kernels"}`. `reason` is `busy` (`kernels` are running a cell or starting; `end_kernels` doesn't override it), `would_end` (`kernels` can't be carried over and `end_kernels` isn't `true`) or `restarting` (a restart or stop is under way). |
+| `422` | `{"message"}`: the program at the server's path refused its arguments or config, failed, or took more than 10 seconds. |
+| `501` | `{"message"}`: this server can't restart in place. |
+
+After a `202`, websockets close with code 1001 and the reason `server
+restarting`. `GET /api/status` gives a different `started` once the new
+server answers.
+
 ## Every route
 
 What `ganymede serve` answers, beyond the examples above:
@@ -731,6 +765,7 @@ What `ganymede serve` answers, beyond the examples above:
   `/api/collaboration/recovery`, which lists, returns and discards the
   copies of edits a room could not save ([Saving and
   recovery](rooms.md#saving-and-recovery)),
+  `/api/server/restart` ([Restart the server](#restart-the-server)),
   `/api/host/grants/{path}` ([Grant a notebook access](#grant-a-notebook-access),
   [The host API](reference.md#the-host-api)),
   and `/mcp` with `--mcp` ([Agents over MCP](mcp.md)).

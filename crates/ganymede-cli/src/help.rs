@@ -23,7 +23,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         &["run", "console", "execute", "kernel", "attach"],
     ),
     ("Notebooks", &["nb", "trust", "grant"]),
-    ("Servers", &["serve", "lab", "ui", "mcp"]),
+    ("Servers", &["serve", "restart", "lab", "ui", "mcp"]),
     ("Setup", &["kernelspec", "info", "update", "completions"]),
 ];
 

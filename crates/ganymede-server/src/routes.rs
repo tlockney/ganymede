@@ -74,6 +74,7 @@ pub const JUPYTER_SERVER_VERSION: &str = "2.21.1";
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/status", get(status))
+        .route("/api/server/restart", post(crate::restart::route))
         .route("/api/mounts", get(list_mounts))
         .route("/api/update", get(update_status))
         .route("/api/me", get(me))

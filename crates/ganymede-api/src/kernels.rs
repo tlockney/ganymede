@@ -708,6 +708,66 @@ impl Drop for LaunchHold {
     }
 }
 
+/// A restart under way: [`RunningKernel::booting`] set, under the lifecycle
+/// lock. A restart future dropped part way would leave the flag set, so
+/// [`KernelManager::busy`] would name the kernel for good, with no kernel
+/// behind it or one that was never waited for. Dropped before
+/// [`Self::done`], this hands the lock to a task that boots whatever session
+/// the kernel has, launching again if it is dead, as the restart would have.
+/// A death while `booting` was set was not reported; the boot sees to that.
+struct Booting {
+    held: Option<BootingKernel>,
+}
+
+/// The kernel, its manager, [`RunningKernel::abandon_boot`] as it was, and
+/// the kernel's lock.
+type BootingKernel = (
+    Arc<RunningKernel>,
+    Arc<Core>,
+    u64,
+    tokio::sync::OwnedMutexGuard<()>,
+);
+
+impl Booting {
+    fn new(
+        kernel: Arc<RunningKernel>,
+        core: Arc<Core>,
+        since: u64,
+        lock: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Self {
+        kernel.booting.store(true, Ordering::SeqCst);
+        Booting {
+            held: Some((kernel, core, since, lock)),
+        }
+    }
+
+    /// The restart came to its end: clear the flag and let go of the lock.
+    fn done(mut self) {
+        if let Some((kernel, ..)) = self.held.take() {
+            kernel.booting.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for Booting {
+    fn drop(&mut self) {
+        let Some((kernel, core, since, lock)) = self.held.take() else {
+            return;
+        };
+        // Outside a runtime there is nothing left to boot the kernel for.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            kernel.booting.store(false, Ordering::SeqCst);
+            return;
+        };
+        runtime.spawn(async move {
+            let _lock = lock;
+            if core.ensure_listed(&kernel).is_ok() {
+                let _ = core.boot(&kernel, since).await;
+            }
+        });
+    }
+}
+
 /// Logs kept for kernels that have been shut down or left dead.
 const ENDED_LOGS: usize = 32;
 
@@ -884,6 +944,33 @@ impl KernelManager {
     pub fn hold_launches(&self) -> LaunchHold {
         self.core.gate.lock().holds += 1;
         LaunchHold(self.core.gate.clone())
+    }
+
+    /// Close every kernel's host comm and its subshell
+    /// ([`ganymede_host::HostLink::close`]), all at once, waiting at most
+    /// `limit`. No comm is opened again until a kernel is launched or
+    /// adopted: for a host about to hand its kernels to a new image.
+    pub async fn close_host_comms(&self, limit: Duration) {
+        let kernels: Vec<_> = self
+            .core
+            .kernels
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        // Each link stays where it is, so the pump goes on keeping the
+        // comm's traffic from clients.
+        let closing: Vec<_> = kernels
+            .iter()
+            .filter_map(|k| k.host.lock().unwrap().as_ref().map(|h| h.close()))
+            .collect();
+        if tokio::time::timeout(limit, futures::future::join_all(closing))
+            .await
+            .is_err()
+        {
+            tracing::warn!("some kernels did not close the host comm within {limit:?}");
+        }
     }
 
     /// Report `status` as the gateway's in `/api/kernelspecs`, beside the
@@ -1298,7 +1385,7 @@ impl KernelManager {
         // restart replaces that kernel anyway. The value is taken as this
         // queues, not once the lock is held, so a shutdown or restart that
         // queues behind this one still stops this one's boot.
-        let (since, _guard) = kernel.lock_abandoning().await;
+        let (since, guard) = kernel.lock_abandoning().await;
         self.core.ensure_listed(&kernel)?;
         // A shutdown or restart queued meanwhile replaces this one: don't
         // launch a kernel only for its boot to stop at once.
@@ -1308,7 +1395,9 @@ impl KernelManager {
                 format!("kernel {id} was shut down or restarted while restarting"),
             ));
         }
-        kernel.booting.store(true, Ordering::SeqCst);
+        // Cleared by the boot below. Dropped before then, as when the
+        // client goes away, it is finished by a task of its own.
+        let booting = Booting::new(kernel.clone(), self.core.clone(), since, guard);
         kernel.log.host("restarting at a client's request");
         kernel.announce(
             "status",
@@ -1323,11 +1412,13 @@ impl KernelManager {
         kernel.launched.lock().unwrap().take();
         if let Err(e) = self.core.relaunch(&kernel, &launching).await {
             tracing::warn!(kernel = %id, "kernel failed to restart: {e}");
-            kernel.booting.store(false, Ordering::SeqCst);
             kernel.remove_dead(&self.core, None);
+            booting.done();
             return Err(e);
         }
-        self.core.boot(&kernel, since).await?;
+        let booted = self.core.boot(&kernel, since).await;
+        booting.done();
+        booted?;
         kernel.touch();
         Ok(kernel.model())
     }

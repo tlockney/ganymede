@@ -245,6 +245,113 @@ impl Drop for Unadopted<'_> {
     }
 }
 
+/// End a kernel the previous image handed off that will not be adopted, as
+/// when the new image fails to start: nothing else would end it (on macOS it
+/// would be left running). A running child of this process is killed with
+/// its group and reaped; a process that is not a child of this one is not
+/// signalled. The connection file is removed either way. An adopted kernel,
+/// or an impossible pid, is left alone.
+pub fn end_unadopted(handoff: &KernelHandoff) {
+    let pid = handoff.process.pid;
+    if pid <= 1 || i32::try_from(pid).is_err() {
+        return;
+    }
+    // Held so no `adopt` takes the process meanwhile.
+    let running = adopted();
+    if running.contains(&pid) {
+        return;
+    }
+    match try_wait(pid) {
+        // Running: ended as an adoption that fails ends it.
+        Ok(None) => drop(Unadopted {
+            pid,
+            connection_file: &handoff.connection_file,
+        }),
+        // Exited, and reaped now: what is left of its group goes too.
+        Ok(Some(_)) => {
+            process::kill_group(pid);
+            let _ = std::fs::remove_file(&handoff.connection_file);
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&handoff.connection_file);
+        }
+    }
+}
+
+/// Take back a listening TCP socket that the image before this one's
+/// [`exec`] passed, and make it close-on-exec again. `fd` must be an
+/// inherited one (not close-on-exec, which every fd this image opened is).
+/// A socket that is not a listening TCP socket is closed, and is an error.
+/// Anything else is an error and is left open.
+pub fn take_listener(fd: RawFd) -> std::io::Result<std::net::TcpListener> {
+    let not =
+        |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("fd {fd} {why}"));
+    // Held, as by `adopt`, so two calls can't both own one fd.
+    let _taking = adopted();
+    inherited_socket(fd).map_err(not)?;
+    let owned = take(fd)?;
+    if !is_listening_tcp(&owned) {
+        return Err(not("is not a listening TCP socket"));
+    }
+    Ok(owned.into())
+}
+
+/// Check that `fd` is a socket this process inherited.
+fn inherited_socket(fd: RawFd) -> std::result::Result<(), &'static str> {
+    inherited_pipe(fd)?;
+    // SAFETY: an all-zero `stat` is a valid place for `fstat` to write.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `stat` is valid for writes; `fstat` checks `fd` itself.
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 || stat.st_mode & libc::S_IFMT != libc::S_IFSOCK {
+        return Err("is not a socket");
+    }
+    Ok(())
+}
+
+fn is_listening_tcp(fd: &OwnedFd) -> bool {
+    let option = |name: libc::c_int| {
+        let mut value: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: `value` and `len` are valid for writes, and `len` is
+        // `value`'s size.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                name,
+                std::ptr::addr_of_mut!(value).cast(),
+                &mut len,
+            )
+        };
+        (rc == 0).then_some(value)
+    };
+    // SAFETY: an all-zero `sockaddr_storage` is a valid place to write an
+    // address.
+    let mut addr: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    // SAFETY: `addr` and `len` are valid for writes, and `len` is `addr`'s
+    // size.
+    let named = unsafe {
+        libc::getsockname(
+            fd.as_raw_fd(),
+            std::ptr::addr_of_mut!(addr).cast(),
+            &mut len,
+        )
+    } == 0;
+    let family = libc::c_int::from(addr.ss_family);
+    named
+        && (family == libc::AF_INET || family == libc::AF_INET6)
+        && option(libc::SO_TYPE) == Some(libc::SOCK_STREAM)
+        && option(libc::SO_ACCEPTCONN).is_some_and(|v| v != 0)
+}
+
+/// The user this process runs as (its effective uid), to check that a file
+/// it reads back is its own.
+pub fn user_id() -> u32 {
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
 /// `waitpid` without blocking: the status of an exited child, reaping it,
 /// `None` for one still running, or an error (`ECHILD`) for a process that
 /// is not this one's child.
@@ -420,5 +527,133 @@ pub fn host_kernels_on_this_thread<T: Send>(f: impl FnOnce() -> T + Send) -> std
     #[cfg(not(target_os = "linux"))]
     {
         Ok(f())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::IntoRawFd;
+
+    /// `fd` as an `exec` would leave it: open and not close-on-exec.
+    fn inheritable(fd: impl Into<OwnedFd>) -> RawFd {
+        let fd = fd.into().into_raw_fd();
+        set_cloexec(fd, false).unwrap();
+        fd
+    }
+
+    fn is_open(fd: RawFd) -> bool {
+        // SAFETY: F_GETFD only reads the fd's flags.
+        unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+    }
+
+    #[test]
+    fn take_listener_takes_only_an_inherited_listening_tcp_socket() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Opened here, so close-on-exec: refused, and left open.
+        let ours = listener.as_raw_fd();
+        assert!(take_listener(ours).is_err());
+        assert!(is_open(ours));
+
+        let fd = inheritable(listener);
+        let taken = take_listener(fd).unwrap();
+        assert_eq!(taken.local_addr().unwrap(), addr);
+        assert!(is_cloexec(taken.as_raw_fd()), "made close-on-exec");
+        // Taken once: it is close-on-exec now.
+        assert!(take_listener(fd).is_err());
+
+        // A connected TCP socket and a Unix listener are sockets, but not
+        // what was asked for: closed.
+        let client = std::net::TcpStream::connect(addr).unwrap();
+        let fd = inheritable(client);
+        assert!(take_listener(fd).is_err());
+        assert!(!is_open(fd));
+        let dir = tempfile::tempdir().unwrap();
+        let unix = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
+        let fd = inheritable(unix);
+        assert!(take_listener(fd).is_err());
+        assert!(!is_open(fd));
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let fd = inheritable(udp);
+        assert!(take_listener(fd).is_err());
+
+        // Not a socket: left open.
+        let file = std::fs::File::create(dir.path().join("f")).unwrap();
+        let fd = inheritable(file);
+        assert!(take_listener(fd).is_err());
+        assert!(is_open(fd));
+        // SAFETY: `fd` is open and owned by nothing else.
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+        assert!(take_listener(0).is_err());
+    }
+
+    fn handoff(pid: u32, connection_file: &Path) -> KernelHandoff {
+        KernelHandoff {
+            process: ProcessHandoff {
+                pid,
+                stdout: None,
+                stderr: None,
+            },
+            connection_file: connection_file.to_path_buf(),
+            interrupt_mode: InterruptMode::default(),
+        }
+    }
+
+    fn exists(pid: u32) -> bool {
+        // SAFETY: signal 0 sends nothing.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    #[test]
+    // The function under test reaps the child.
+    #[allow(clippy::zombie_processes)]
+    fn end_unadopted_ends_a_child_with_its_group_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("kernel.json");
+
+        // A child in its own group, with a child of its own.
+        std::fs::write(&file, "{}").unwrap();
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "sleep 60 & echo $!; wait"])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        let grandchild: u32 = line.trim().parse().unwrap();
+        end_unadopted(&handoff(child.id(), &file));
+        assert!(!file.exists());
+        // Reaped here: `std` finds nothing to wait for.
+        assert!(try_wait(child.id()).is_err());
+        // The grandchild is reaped by `init`, in its own time.
+        let running = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| !s.contains(") Z "))
+                .unwrap_or_else(|_| cfg!(not(target_os = "linux")) && exists(pid))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while running(grandchild) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!running(grandchild), "the group was killed");
+
+        // Not a child of this process: not signalled.
+        std::fs::write(&file, "{}").unwrap();
+        let parent = std::os::unix::process::parent_id();
+        end_unadopted(&handoff(parent, &file));
+        assert!(!file.exists());
+        assert!(exists(parent));
+
+        // Impossible pids are not signalled, and nothing is removed.
+        std::fs::write(&file, "{}").unwrap();
+        for pid in [0, 1, u32::MAX] {
+            end_unadopted(&handoff(pid, &file));
+        }
+        assert!(file.exists());
     }
 }

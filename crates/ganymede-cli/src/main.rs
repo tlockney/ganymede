@@ -13,6 +13,7 @@ mod mcp;
 #[cfg(test)]
 mod reference;
 mod render;
+mod restart;
 mod ui;
 mod update;
 
@@ -247,6 +248,25 @@ enum Cmd {
     /// covers the target folder, reports it instead of starting another
     /// unless `--own-server` is passed.
     Serve(Box<ServeCmdArgs>),
+    /// Restart a running `ganymede serve` in place, keeping its kernels.
+    ///
+    /// The server runs its program again, so an update or a change to its
+    /// config takes effect, while notebooks keep their kernels and state.
+    /// It refuses while a cell runs. Terminals and language servers stop.
+    /// Linux and macOS only.
+    Restart(restart::RestartArgs),
+    /// Check that this program can take over from a server.
+    ///
+    /// What the server asks it before a restart in place.
+    #[command(name = "restart-check", hide = true)]
+    RestartCheck {
+        /// The state file format the server writes.
+        #[arg(long)]
+        format: u32,
+        /// The server's arguments.
+        #[arg(last = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Show versions and every directory Ganymede uses.
     ///
     /// Prints build details; Jupyter's runtime, config, and data dirs;
@@ -621,9 +641,41 @@ impl Dest {
 }
 
 fn main() -> ExitCode {
+    // First, before any thread starts: it reads and removes a variable no
+    // kernel may inherit. Dropped on any way out below, it ends the kernels
+    // a restart in place handed on.
+    #[cfg(unix)]
+    let resume = match ganymede_server::restart::resume_from_env() {
+        Ok(resume) => resume,
+        Err(e) => {
+            eprintln!("ganymede: {}", error_chain(&e));
+            return ExitCode::FAILURE;
+        }
+    };
+    #[cfg(unix)]
+    let resuming = resume.is_some();
+    #[cfg(not(unix))]
+    let resuming = false;
     let cli = {
         use clap::FromArgMatches;
-        Cli::from_arg_matches(&help::command().get_matches()).unwrap_or_else(|e| e.exit())
+        let parsed = help::command()
+            .try_get_matches()
+            .and_then(|m| Cli::from_arg_matches(&m));
+        match parsed {
+            Ok(cli) => cli,
+            Err(e) => {
+                // `exit` runs no destructors.
+                #[cfg(unix)]
+                drop(resume);
+                e.exit()
+            }
+        }
+    };
+    // Fixed now, before the login shell's `PATH` can change what a bare
+    // name finds.
+    let in_place = match &cli.cmd {
+        Cmd::Serve(_) => in_place(),
+        _ => None,
     };
     let config = crash::config_text(cli.serve_args().and_then(|a| a.config.as_deref()));
     let opted_in = crash::opted_in(std::env::var_os(crash::ENV).as_deref(), config.as_deref());
@@ -635,7 +687,9 @@ fn main() -> ExitCode {
     // Before any thread starts (including Sentry's transport thread and
     // Tokio's worker pool): adopt the login shell's PATH (#999) while the
     // process is single-threaded, and log the outcome once tracing is up.
-    let login_path = cli.serve_args().map(|args| {
+    // A restart in place has the `PATH` the server took already, and may
+    // start no process before it has its kernels back.
+    let login_path = cli.serve_args().filter(|_| !resuming).map(|args| {
         ganymede_server::login_path::adopt_login_shell_path(login_shell_path_enabled(
             args,
             config.as_deref(),
@@ -676,21 +730,95 @@ fn main() -> ExitCode {
         },
         None => None,
     };
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
-    match rt.block_on(dispatch(cli, server_cfg)) {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("ganymede: {}", error_chain(&e));
-            if e.is::<Usage>() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::FAILURE
+    #[cfg(unix)]
+    let serves_in_place = matches!(cli.cmd, Cmd::Serve(_));
+    let serve = Serving {
+        in_place,
+        #[cfg(unix)]
+        resume,
+    };
+    let run = move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        match rt.block_on(dispatch(cli, server_cfg, serve)) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("ganymede: {}", error_chain(&e));
+                if e.is::<Usage>() {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::FAILURE
+                }
             }
         }
+    };
+    // A server that can restart in place forks its kernels from this
+    // thread, so on Linux they live through every `exec` it makes.
+    #[cfg(unix)]
+    if serves_in_place {
+        return match ganymede_engine::host::handoff::host_kernels_on_this_thread(run) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("ganymede: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
+    run()
+}
+
+/// What only `ganymede serve` gives the server.
+struct Serving {
+    in_place: Option<ganymede_server::restart::InPlace>,
+    /// What a restart in place handed on.
+    #[cfg(unix)]
+    resume: Option<ganymede_server::restart::Resume>,
+}
+
+/// How this process would be run again. `None`, with a note on stderr, when
+/// its program can't be told, and on Windows, which has no `exec`.
+fn in_place() -> Option<ganymede_server::restart::InPlace> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let mut args = std::env::args_os();
+    let argv0 = args.next();
+    match ganymede_server::restart::program_path(argv0.as_deref()) {
+        Ok(program) => Some(ganymede_server::restart::InPlace {
+            program,
+            args: args.collect(),
+        }),
+        Err(e) => {
+            eprintln!("ganymede: can't restart in place: {e}");
+            None
+        }
+    }
+}
+
+/// The hidden `restart-check`: fails when this build can't take over from a
+/// server that writes state `format` and was started with `args`. It changes
+/// nothing.
+fn restart_check(format: u32, args: &[std::ffi::OsString]) -> Result<()> {
+    use clap::FromArgMatches;
+    let reads = ganymede_server::restart::STATE_FORMAT;
+    if format != reads {
+        bail!("the server writes state format {format}, and this build reads {reads}");
+    }
+    let argv = std::iter::once(std::ffi::OsString::from("ganymede")).chain(args.iter().cloned());
+    let matches = help::command().try_get_matches_from(argv)?;
+    let cli = Cli::from_arg_matches(&matches)?;
+    let Cmd::Serve(serve) = &cli.cmd else {
+        bail!("the server's arguments don't run `serve`");
+    };
+    let cfg = server_config(
+        serve.serve.clone(),
+        &cli.kernelspec_root,
+        cli.startup_timeout,
+        cli.quiet,
+    )?;
+    ganymede_server::serve::check_startup(&cfg)
 }
 
 /// Whether the pre-runtime login-shell PATH step should run: the CLI flag
@@ -737,6 +865,7 @@ fn error_chain(e: &anyhow::Error) -> String {
 async fn dispatch(
     cli: Cli,
     server_cfg: Option<ganymede_server::config::Config>,
+    serving: Serving,
 ) -> Result<ExitCode> {
     let mut b = Engine::builder()
         .quiet(cli.quiet)
@@ -912,7 +1041,12 @@ async fn dispatch(
             let own_server = args.own_server;
             let cfg = server_cfg.expect("server config prepared for serve");
             let require_mcp = cfg.mcp_enabled;
-            if !own_server && cfg.mounts.is_none() {
+            #[cfg(unix)]
+            let resuming = serving.resume.is_some();
+            #[cfg(not(unix))]
+            let resuming = false;
+            // A restart in place would find its own info file.
+            if !own_server && !resuming && cfg.mounts.is_none() {
                 if let Ok(target) = cfg.root_dir.canonicalize() {
                     match tokio::task::spawn_blocking(move || {
                         attach::discover_api(&target, require_mcp)
@@ -935,7 +1069,18 @@ async fn dispatch(
             }
             // The update check is `check_for_updates`' to turn on (#956);
             // the server only gets a way to make it.
-            ganymede_server::serve::run_with(cfg, update::server_startup()).await?;
+            let startup = ganymede_server::serve::Startup {
+                restart: serving.in_place,
+                #[cfg(unix)]
+                resume: serving.resume,
+                ..update::server_startup()
+            };
+            ganymede_server::serve::run_with(cfg, startup).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Restart(args) => tokio::task::spawn_blocking(move || restart::run(args)).await?,
+        Cmd::RestartCheck { format, args } => {
+            restart_check(format, &args)?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Mcp(args) => {

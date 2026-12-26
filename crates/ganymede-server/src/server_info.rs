@@ -41,6 +41,10 @@ pub struct ServerInfo<'a> {
     /// Optional server role tag (`--role`, e.g. `"background"`, #1059).
     /// Left out of the file when `None`.
     pub role: Option<&'a str>,
+    /// Written as `"restart_in_place": true` when the server can restart in
+    /// place (#1307), which `ganymede restart` looks for. Left out when
+    /// false.
+    pub restart_in_place: bool,
 }
 
 impl ServerInfo<'_> {
@@ -85,6 +89,9 @@ impl ServerInfo<'_> {
         }
         if let Some(role) = self.role {
             v["role"] = role.into();
+        }
+        if self.restart_in_place {
+            v["restart_in_place"] = true.into();
         }
         v
     }
@@ -260,6 +267,7 @@ mod tests {
             page: "lab",
             kernel_providers_socket: None,
             role: None,
+            restart_in_place: false,
         }
     }
 
@@ -321,6 +329,7 @@ mod tests {
             page: "",
             kernel_providers_socket: None,
             role: None,
+            restart_in_place: false,
         };
         let v = i.to_json();
         assert!(v.get("root_dir").is_none());
@@ -431,6 +440,7 @@ mod tests {
                 page: "",
                 kernel_providers_socket: None,
                 role: None,
+                restart_in_place: false,
             },
         );
         let updated = [
