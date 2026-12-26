@@ -9,9 +9,9 @@ on:
     branches: [main]
     paths: [site/**, docs/**, examples/journals/**, apps/web/docs/**, apps/web/examples/**, apps/web/packages/device/docs/**, .github/workflows/pages.yml]
   # Builds without deploying, so a broken docs page or dead link fails the PR
-  # rather than the deploy. README.md is here for the unreleased-note check.
+  # rather than the deploy. The READMEs are here for the unreleased-note check.
   pull_request:
-    paths: [site/**, docs/**, examples/journals/**, apps/web/docs/**, apps/web/examples/**, apps/web/packages/device/docs/**, README.md, .github/workflows/pages.yml]
+    paths: [site/**, docs/**, examples/journals/**, apps/web/docs/**, apps/web/examples/**, apps/web/packages/device/docs/**, README.md, clients/python/README.md, .github/workflows/pages.yml]
   workflow_dispatch:
     inputs:
       ref:

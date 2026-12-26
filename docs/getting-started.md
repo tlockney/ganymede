@@ -115,6 +115,13 @@ display({"application/vnd.ganymede.result+json": {"name": "weekday_drop", "value
          "text/plain": "weekday_drop = -0.19"}, raw=True)
 ```
 
+[The Python client](python-client.md) does the same with
+`ganymede.params()` and `ganymede.result()`.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
 [Parameters and named results](reference.md#parameters-and-named-results)
 has the formats, and [Notebooks as programs](programs.md) runs the same
 notebook from HTTP, a link, a Shortcut and another notebook.

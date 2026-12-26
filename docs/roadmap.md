@@ -149,7 +149,7 @@ pull request with a GitHub issue, and records what it learned in the
   [Attaching to a running server](reference.md#attaching-to-a-running-server)).
   Code work under [#965](https://github.com/tlockney/ganymede/issues/965)
   is merged; signed-build by-hand checks remain in
-  [ganymede-ui#399](https://github.com/tlockney/ganymede-ui/issues/399).
+  [#1258](https://github.com/tlockney/ganymede/issues/1258).
 - **Multi-root named mounts (server side).** One server serving several
   folders under a virtual read-only `/` with per-mount rooms, file IDs,
   recovery, grants, kernels, terminals, MCP discovery, `GET /api/mounts`,
@@ -174,55 +174,64 @@ pull request with a GitHub issue, and records what it learned in the
 
 ## Next
 
-In order of priority.
+In order of priority. The larger pieces are proposals from the Ganymede 1.0
+outlook, and [#1055](https://github.com/tlockney/ganymede/issues/1055) lists
+their issues in the order they can be built. Smaller ideas that wait for
+something else are on the parked list,
+[#1325](https://github.com/tlockney/ganymede/issues/1325).
 
-1. **The notebook as a program.** A notebook takes parameters, returns
-   named results, and runs from the CLI, the server API, app links,
-   Shortcuts and other notebooks, through one run contract. Grants are
-   per notebook and only narrow; `ganymede execute --grant` and
-   `save: "copy"` are done. Later, on the same channel and grants: a run
-   ledger, a secrets store, and editing other notebooks
+1. **The notebook as a program.** A notebook takes parameters, returns named
+   results, and runs from the CLI, the server API, app links, Shortcuts and
+   other notebooks, through one run contract, under per-notebook grants that
+   only narrow (done, above). Next:
+   - a run ledger, a record of every run that can be searched later
+     ([#1303](https://github.com/tlockney/ganymede/issues/1303)), then a
+     notebook's runs in the apps
+     ([#1315](https://github.com/tlockney/ganymede/issues/1315));
+   - a parameter schema that runs check
+     ([#1314](https://github.com/tlockney/ganymede/issues/1314)), then typed
+     parameters in the apps and Shortcuts
+     ([#1321](https://github.com/tlockney/ganymede/issues/1321));
+   - scheduled runs from `ganymede.toml`
+     ([#1316](https://github.com/tlockney/ganymede/issues/1316));
+   - named secrets for server kernels, granted per notebook
+     ([#1318](https://github.com/tlockney/ganymede/issues/1318),
+     [#1319](https://github.com/tlockney/ganymede/issues/1319));
+   - a record of which notebooks use which
+     ([#1327](https://github.com/tlockney/ganymede/issues/1327)).
+
+   Later: editing other notebooks
    ([What this leaves out](host-api.md#what-this-leaves-out)).
-2. **The apps as a full runtime.** The apps run notebooks in-process
-   (or, on the Mac, optionally through the background `ganymede serve`),
-   with no external server. The in-app kernel stays on the web view's
-   Worker: jitless V8 was measured in `spikes/v8-engine/` and not adopted
-   ([ganymede-ui#765](https://github.com/tlockney/ganymede-ui/issues/765)).
-   Python runs in the apps through Pyodide, a kernel the page loads, so
-   Python stays out of the product (ganymede-ui 0.20.0,
-   [ganymede-ui#258](https://github.com/tlockney/ganymede-ui/issues/258)).
-   Next:
-   - device APIs ([`apps/web/packages/device`](https://github.com/tlockney/ganymede/tree/main/apps/web/packages/device));
-   - automation: Shortcuts, links, MCP from the Mac app, Spotlight
-     ([ganymede-ui#301](https://github.com/tlockney/ganymede-ui/issues/301));
-   - remaining iPad/iPhone unsaved-edit and backgrounding follow-ups
-     ([ganymede-ui#808](https://github.com/tlockney/ganymede-ui/issues/808))
-     and signed-build by-hand checks for the background server
-     ([#965](https://github.com/tlockney/ganymede/issues/965),
-     [ganymede-ui#399](https://github.com/tlockney/ganymede-ui/issues/399)).
-3. **A person and an agent in one live notebook.** Rooms in the apps,
-   the journal view and connected machines have shipped (done, above),
-   with follow-ups tracked in
-   [ganymede-ui#697](https://github.com/tlockney/ganymede-ui/issues/697)
-   (connecting to standard Jupyter servers and SSH tunnels, offline
-   behavior). Journal sessions get evals
-   ([#316](https://github.com/tlockney/ganymede/issues/316)). The agent
-   learns of a person's edits and requests (done, above); whether
-   `ganymede mcp watch --edits` stays a spike, becomes the default or
-   goes is [#795](https://github.com/tlockney/ganymede/issues/795).
+2. **The apps as a full runtime.** The apps run notebooks in-process (or, on
+   the Mac, optionally through the background `ganymede serve`), with no
+   external server, in TypeScript and, through Pyodide, Python. Next:
+   - keeping running kernels when the background server restarts for an
+     update ([#1149](https://github.com/tlockney/ganymede/issues/1149));
+   - more device APIs: Music
+     ([#1270](https://github.com/tlockney/ganymede/issues/1270)), Messages
+     ([#1271](https://github.com/tlockney/ganymede/issues/1271)) and Notes
+     ([#1272](https://github.com/tlockney/ganymede/issues/1272));
+   - a Controls view, which shows a notebook's parameters and outputs
+     without its code
+     ([#1323](https://github.com/tlockney/ganymede/issues/1323)).
+3. **A person and an agent in one live notebook.** Rooms in the apps, the
+   journal view, connected machines, the Ask the agent box and notifications
+   for an open journal have shipped. Next:
+   - asking the agent from a cell, and seeing which cell it is on
+     ([#1140](https://github.com/tlockney/ganymede/issues/1140));
+   - notifications for journals that aren't open
+     ([#1275](https://github.com/tlockney/ganymede/issues/1275));
+   - cell-by-cell differences between two notebooks
+     ([#1313](https://github.com/tlockney/ganymede/issues/1313)), then a
+     view of them in the apps, against git, an earlier version of a cell or
+     another run
+     ([#1326](https://github.com/tlockney/ganymede/issues/1326)).
 4. **TypeScript notebooks for TypeScript developers.**
-   [cdp-kernel](https://github.com/tlockney/cdp-kernel) is the
-   first-class kernel, on Node and Deno first. Tables, charts, SQL,
-   data-file loading in the in-app and browser kernels, and TypeScript
-   language help (including package types in the browser kernel,
-   cdp-kernel 0.17.0) have shipped (done, above). Remaining editing
-   follow-ups: live Markdown preview edge cases
-   ([ganymede-ui#673](https://github.com/tlockney/ganymede-ui/issues/673)),
-   connecting the Mac text editor and non-TypeScript notebooks to
-   Ganymede's LSP relay
-   ([ganymede-ui#663](https://github.com/tlockney/ganymede-ui/issues/663)),
-   and remaining data-view follow-ups
-   ([ganymede-ui#678](https://github.com/tlockney/ganymede-ui/issues/678)).
+   [cdp-kernel](https://github.com/tlockney/cdp-kernel) is the first-class
+   kernel, on Node and Deno first. Tables, charts, SQL, data files and
+   TypeScript language help have shipped (done, above). Next: exploring an
+   API or an MCP server from a notebook
+   ([#1329](https://github.com/tlockney/ganymede/issues/1329)).
 
 ## Not now
 

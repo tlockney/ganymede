@@ -77,7 +77,8 @@ the first from this repository alone.
    ```sh
    grep -rn 'Unreleased\.' README.md docs/*.md site/index.html \
      apps/web/README.md apps/apple/README.md apps/web/docs/*.md \
-     apps/web/packages/*/README.md apps/web/packages/*/docs/*.md
+     apps/web/packages/*/README.md apps/web/packages/*/docs/*.md \
+     clients/python/README.md
    ```
 
    The script prints each pin it moved, and the commit message and pull

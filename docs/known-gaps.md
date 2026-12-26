@@ -65,6 +65,15 @@ covers problems with the install itself.
   through to the kernel untouched. A conformance test stops at a
   breakpoint on kernels that announce one, but JupyterLab's debugger
   panel itself is untested.
+- [The Python client](python-client.md) has no host API and no device
+  API: a Python cell can't ask the server or the app for anything
+  ([tlockney/ganymede#1097](https://github.com/tlockney/ganymede/issues/1097)).
+  The apps' Python kernel (Pyodide) doesn't bundle the client
+  ([tlockney/ganymede#1096](https://github.com/tlockney/ganymede/issues/1096)).
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
 
 ## Notebooks
 

@@ -292,7 +292,12 @@ kernel is cdp-kernel.
 ## Compared with Python
 
 What a Python notebook gives for the same jobs, and what this design
-takes from it.
+takes from it. A Python notebook can write this same table output with
+[the Python client](python-client.md).
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
 
 | Job | Python | This design |
 | --- | --- | --- |
