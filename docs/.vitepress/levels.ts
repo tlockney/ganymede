@@ -112,7 +112,10 @@ export function groups(has: (name: string) => boolean = () => true, examples: Pa
     {
       text: "Notebooks as programs",
       level: "guide",
-      items: [{ text: "Parameters, results and runs", link: "/programs" }],
+      items: [
+        { text: "Parameters, results and runs", link: "/programs" },
+        { text: "The Python client", link: "/python-client" },
+      ],
     },
     {
       text: "Work with an agent",

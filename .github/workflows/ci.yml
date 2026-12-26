@@ -234,6 +234,8 @@ jobs:
           # shellcheck disable=SC2086
           python -m pip install $E2E_PYTHON_PACKAGES
           python -m pip list | grep -Ei '^(ipykernel|nbclient|jupyter.server|jupyter.ydoc|pycrdt|websockets) '
+          # The Python client, which conformance.rs runs on this kernel.
+          python -m pip install ./clients/python
           python -m ipykernel install --user --name python3
           echo "GANYMEDE_E2E_JUPYTER=$(command -v jupyter)" >> "$GITHUB_ENV"
           # The Python that has the rooms oracle; collab.rs fails if it can't
@@ -295,6 +297,8 @@ jobs:
           cdp-kernel install --runtime node
           # shellcheck disable=SC2086
           python -m pip install $E2E_PYTHON_PACKAGES
+          # The Python client, which conformance.rs runs on this kernel.
+          python -m pip install ./clients/python
           python -m ipykernel install --user --name python3
           echo "GANYMEDE_E2E_JUPYTER=$(command -v jupyter)" >> "$GITHUB_ENV"
           # The Python that has the rooms oracle; collab.rs fails if it can't
@@ -316,6 +320,42 @@ jobs:
           # Word splitting is wanted: one argument per changed path.
           # shellcheck disable=SC2086
           node scripts/coverage-summary.mjs "$RUNNER_TEMP/cov.json" $changed >> "$GITHUB_STEP_SUMMARY"
+
+  # The Python client (clients/python): its tests against the built wheel,
+  # on the oldest Python it supports and a current one. The weekly run
+  # takes the latest releases of what it tests with.
+  python-client:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.10"
+            packages: ipython==8.39.0 numpy==2.2.6 pandas==2.3.3 polars==2.2.0 pyarrow==25.0.1 pytest==9.2.0
+          - python: "3.13"
+            packages: ipython==9.19.1 numpy==2.5.5 pandas==3.1.2 polars==2.2.0 pyarrow==27.0.0 pytest==9.2.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PACKAGES: ${{ github.event_name == 'schedule' && 'ipython numpy pandas polars pyarrow pytest' || matrix.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: .github/workflows/ci.yml
+      - name: Build the wheel
+        run: python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/dist" ./clients/python
+      - name: pytest on the wheel
+        run: |
+          # Word splitting is wanted: a list of requirements.
+          # shellcheck disable=SC2086
+          python -m pip install "$RUNNER_TEMP"/dist/*.whl $PACKAGES
+          python -m pytest clients/python
 
   # cdp-kernel's main branch instead of a release, weekly and on request,
   # so a change on either side shows up before cdp-kernel releases it:
@@ -894,7 +934,7 @@ jobs:
   # A job that times out ends as cancelled, so that counts too. Add every
   # new job to `needs`, or its failures go unreported.
   report:
-    needs: [changes, rust, msrv, audit, e2e, coverage, e2e-cdp-kernel-main, pins, portability, ffi, install-script, actionlint, image, plugin, linux-release, lsp, workstation, workstation-macos]
+    needs: [changes, rust, msrv, audit, e2e, coverage, python-client, e2e-cdp-kernel-main, pins, portability, ffi, install-script, actionlint, image, plugin, linux-release, lsp, workstation, workstation-macos]
     if: ${{ github.event_name == 'schedule' && (failure() || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

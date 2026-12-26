@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ganymede-client"
+# The workspace version (Cargo.toml). cargo-release moves it with the
+# others (crates/ganymede-cli/Cargo.toml), and a test checks they match.
+version = "0.24.0"
+description = "Ganymede's kernel protocols for Python: run parameters, named results and paged tables."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["comm"]
+classifiers = ["Framework :: Jupyter", "Typing :: Typed"]
+
+[project.urls]
+Documentation = "https://ganymede-server.com/docs/python-client"
+Source = "https://github.com/tlockney/ganymede/tree/main/clients/python"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ganymede"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

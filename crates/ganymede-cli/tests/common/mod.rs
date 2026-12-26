@@ -95,6 +95,11 @@ fn required() -> Vec<String> {
         .collect()
 }
 
+/// True when `GANYMEDE_E2E_KERNELS` names the kernel.
+pub fn kernel_required(name: &str) -> bool {
+    required().iter().any(|k| k == name)
+}
+
 /// True when the kernelspec is installed. Panics when it is required and
 /// missing; otherwise prints why the caller skips.
 pub fn have_kernel(name: &str) -> bool {
