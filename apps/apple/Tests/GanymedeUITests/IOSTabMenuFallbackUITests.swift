@@ -48,18 +48,42 @@ final class IOSTabMenuFallbackUITests: GanymedeUITestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    /// ⌘N on the blank start tab opens a notebook.
+    /// ⌘N on the API reference tab opens a notebook in a tab of its own. The
+    /// scene has no page there, so New Notebook's page fallback does nothing
+    /// and only the tab commands can open it. (From a notebook's tab, the
+    /// page's `new-notebook` opens a tab too, so it wouldn't tell them apart.)
     func testIPadCommandNOpensANotebookWithoutFocusedMenuValues() throws {
         try XCTSkipUnless(isPad, "iPad-only tab key test")
 
+        try writeNotebook(relativePath: "new-key.ipynb", cells: [codeCell("console.log('new-key');")])
         XCUIDevice.shared.orientation = .landscapeLeft
-        launchApp(extraArguments: ["--uitest-no-focused-menu-values"])
+        launchApp(openPath: "new-key.ipynb", extraArguments: ["--uitest-no-focused-menu-values"])
+        waitForNotebookOpen(timeout: 35)
+        waitForTextInWebView("new-key")
 
-        let runButton = element("run-button")
-        // Only an open notebook has an enabled Run button.
-        let opened = typeShortcut("n", modifierFlags: .command, retries: 12) { runButton.exists && runButton.isEnabled }
-        XCTAssertTrue(opened, "⌘N opens a notebook from the blank start tab with no focused tab commands (#1456, #1218)")
-        if opened { waitForNotebookOpen(timeout: 35) }
+        waitFor(element("sidebar-tab-reference"), timeout: 15).tap()
+        let entry = app.buttons
+            .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
+            .firstMatch
+        waitFor(entry, timeout: 20).tap()
+        waitFor(element("api-reference-view"), timeout: 25)
+        // Only a notebook's tab has a Run button.
+        XCTAssertTrue(waitUntil(timeout: 10) { !element("run-button").exists }, "the reference tab is selected")
+        let tabs = elements("ipad-tab")
+        XCTAssertEqual(tabs.count, 2, "the notebook's tab and the reference's")
+
+        // At least three, so a slow open isn't pressed again past the count.
+        let opened = typeShortcut("n", modifierFlags: .command, retries: 12) { tabs.count >= 3 }
+        XCTAssertTrue(opened, "⌘N opens a tab from the reference tab with no focused tab commands (#1456, #1269)")
+        guard opened else { return }
+        waitForNotebookOpen(timeout: 35)
+        XCTAssertEqual(tabs.count, 3, "one new tab")
+        XCTAssertFalse(notebookTextShown("new-key"), "the new tab has a notebook of its own")
+
+        // The first notebook is still in its tab.
+        let first = tabs.matching(NSPredicate(format: "label CONTAINS 'new-key'")).firstMatch
+        waitFor(first, timeout: 10).tap()
+        XCTAssertTrue(waitUntil(timeout: 20) { notebookTextShown("new-key") }, "the first notebook is in its own tab")
         XCTAssertEqual(app.state, .runningForeground)
     }
 }

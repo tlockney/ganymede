@@ -165,32 +165,14 @@ struct GanymedeApp: App {
                 .crashReportsPrompt()
                 .appTheme()
                 .uitestEnvironment()
-                // A link goes to the window that shows, not a new one
-                // (#640); the Terminal and Editor scenes don't take it.
+                // A link goes to the window that shows, not a new one (#640).
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         // URLs (Shortcuts callbacks, ganymede-device#40, and `open` links,
-        // #640) go to a main window, whose `onOpenURL` handles them, never
-        // a Terminal or Editor window.
+        // #640) go to a main window, whose `onOpenURL` handles them.
         .handlesExternalEvents(matching: ["*"])
         // Holding ⌘ lists them, and the iPadOS menu bar shows them (#208).
         .commands { IPadCommands() }
-        WindowGroup("Terminal", for: TerminalRequest.self) { $request in
-            TerminalScene(request: request)
-                .environment(model)
-                .apiReferencePresenter()
-                .appTheme()
-                .uitestEnvironment()
-        }
-        .handlesExternalEvents(matching: [])
-        WindowGroup("Editor", for: EditorRequest.self) { $request in
-            EditorScene(request: request)
-                .environment(model)
-                .apiReferencePresenter()
-                .appTheme()
-                .uitestEnvironment()
-        }
-        .handlesExternalEvents(matching: [])
     }
     #endif
 }

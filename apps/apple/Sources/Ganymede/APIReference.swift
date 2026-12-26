@@ -365,8 +365,8 @@ final class APIReferenceWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             pushInsertEnabled()
         }
     }
-    /// True when this view has no notebook to insert into at all (a second
-    /// iPad scene's sheet), so the page
+    /// True when this view has no notebook to insert into at all
+    /// (`APIReferenceSheet`), so the page
     /// says Insert isn't available here rather than asking for a notebook.
     var insertUnavailable = false {
         didSet {
@@ -917,8 +917,8 @@ struct APIReferenceView: View {
     /// the view already shows.
     var token: Int = 0
     /// Where Insert into notebook goes (#1186): the page that takes the
-    /// example's cell, or nil when no open notebook can. A second iPad
-    /// scene's sheet has none, and Insert stays disabled there (#1211); the
+    /// example's cell, or nil when no open notebook can. `APIReferenceSheet`
+    /// has none, and Insert stays disabled there (#1211); the
     /// Mac's reference window goes to a notebook window, and the iPhone's to
     /// the list's notebook.
     var insertTarget: (() -> PageModel?)? = nil
@@ -1040,7 +1040,7 @@ struct APIReferenceWindow: View {
 #else
 /// The iPhone's pushed reference screens (#1185): the theme's window
 /// background behind the index or the page, and the navigation bar drawn in
-/// it, as `APIReferenceScreen` does for a secondary scene's sheet, so both
+/// it, as `APIReferenceScreen` does for its sheet, so both
 /// follow the app theme in light and dark.
 struct PhoneReferenceChrome: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
@@ -1054,9 +1054,9 @@ struct PhoneReferenceChrome: ViewModifier {
     }
 }
 
-/// Offline API reference screen inside a secondary iOS scene's sheet (#423).
-/// The main window's reference is the iPad's tab or the iPhone's pushed
-/// screens (#1160, #1185), not this.
+/// Offline API reference screen inside `APIReferenceSheet` (#423). The iPad's
+/// reference is its tab and the iPhone's its pushed screens (#1160, #1185),
+/// not this.
 struct APIReferenceScreen: View {
     let done: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -1076,8 +1076,7 @@ struct APIReferenceScreen: View {
     }
 }
 
-/// Offline API reference presented as a page-sized sheet from a secondary iOS
-/// scene's menu bar Help › API Reference item (#423), and from the main
+/// Offline API reference presented as a page-sized sheet from the main
 /// window's third iOS root (neither pad nor phone), which has no tab or
 /// screen to show it in (#1209). The iPad tab and iPhone screens don't use it
 /// (#1160, #1185).
@@ -1090,27 +1089,6 @@ struct APIReferenceSheet: View {
         }
         .presentationSizing(.page)
         .appTheme()
-    }
-}
-
-/// Exposes Help › API Reference presentation to secondary iOS scenes
-/// (`TerminalScene`, `EditorScene`) so the iPadOS menu bar works everywhere (#423).
-private struct APIReferencePresenterModifier: ViewModifier {
-    @State private var shown = false
-    @State private var actionID = UUID()
-
-    func body(content: Content) -> some View {
-        content
-            .focusedSceneValue(\.showAPIReference, APIReferenceAction(id: actionID) { shown = true })
-            .sheet(isPresented: $shown) {
-                APIReferenceSheet { shown = false }
-            }
-    }
-}
-
-extension View {
-    func apiReferencePresenter() -> some View {
-        modifier(APIReferencePresenterModifier())
     }
 }
 #endif

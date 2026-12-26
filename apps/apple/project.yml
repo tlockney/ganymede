@@ -640,7 +640,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UIApplicationSceneManifest:
-          # Terminals open in their own scene beside the notebook on iPad.
+          # More than one window of the app on iPad.
           UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

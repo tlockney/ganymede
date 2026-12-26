@@ -1926,25 +1926,6 @@ final class AppModel {
         tunnelLifecycle.sceneBecameActive()
     }
 
-    /// Foreground activation for auxiliary iPad scenes (`TerminalScene`,
-    /// `EditorScene`): cancels pending background tunnel teardown, resumes
-    /// paused SSH tunnels, ensures the local server is started if cold-launched
-    /// directly into an auxiliary scene, and probes/restarts the local server if
-    /// iOS closed its socket while suspended (#707, #1002, #1035, #1066).
-    func auxiliarySceneBecameActive() {
-        tunnelLifecycle.auxiliarySceneBecameActive(
-            startServerIfNeeded: { [self] in startIfNeeded() },
-            resumeServerIfNeeded: { [self] in await resumeServerIfNeeded() }
-        )
-    }
-
-    /// Requests pausing shared SSH tunnels when a scene without a notebook save
-    /// pass (such as an iPad auxiliary `TerminalScene` or `EditorScene`) enters
-    /// `.background` (#1066).
-    func sceneEnteredBackground() {
-        tunnelLifecycle.sceneEnteredBackground()
-    }
-
     /// Runs an asynchronous background save (such as a dirty `EditorWindow`
     /// document) while holding off shared SSH tunnel suspension until it
     /// completes, times out, or iOS expires the background task (#707, #1066).

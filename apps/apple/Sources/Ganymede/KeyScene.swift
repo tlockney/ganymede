@@ -39,9 +39,9 @@ enum KeyScene {
     /// value is nil.
     ///
     /// Unlike `keyProbe` (Zen and page commands), this never stands in the
-    /// lone probe for a key window that has none: an iPad Terminal or Editor
-    /// `WindowGroup` scene has no probe, and ⌘T, ⌘W or ⌃Tab there must not
-    /// act on the main scene's tabs (#1456 review). The scene whose window is
+    /// lone probe for a key window that has none, such as a second main
+    /// window whose probe isn't in place yet: ⌘T, ⌘W or ⌃Tab there must not
+    /// act on the first window's tabs (#1456 review). The scene whose window is
     /// key answers; the only live probe answers only when no window of the
     /// app is key at all.
     static func tabCommands(focused: IPadTabCommands?) -> IPadTabCommands? {

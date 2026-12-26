@@ -215,26 +215,4 @@ private struct IOSEditorChrome: ViewModifier {
         }
     }
 }
-
-/// An editor in its own scene, beside the notebook on iPad.
-struct EditorScene: View {
-    @Environment(AppModel.self) private var model
-    let request: EditorRequest?
-    /// This window, in `OpenTextFiles` (#640).
-    @State private var windowID = UUID()
-
-    var body: some View {
-        NavigationStack {
-            if let request {
-                EditorWindow(request: request)
-            } else {
-                Text("No file is open.")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .onAppear { OpenTextFiles.shared.set(request?.thisDevicePath.map { [$0] } ?? [], for: windowID) }
-        .onDisappear { OpenTextFiles.shared.set([], for: windowID) }
-        .auxiliarySceneTunnelLifecycle(model: model)
-    }
-}
 #endif
