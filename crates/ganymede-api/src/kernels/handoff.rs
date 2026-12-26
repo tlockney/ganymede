@@ -780,6 +780,9 @@ mod tests {
         let kernel = started(&old.m).await;
         *kernel.last_activity.lock().unwrap() = "2001-01-01T00:00:00.000000Z".into();
         kernel.asked_to_exit();
+        old.m
+            .set_notebook(&kernel.id, Some("nb.ipynb".into()))
+            .unwrap();
         let state = old.m.hand_off().kernels.pop().unwrap();
         // As the new image reads it: `spec` leaves some of itself out.
         let state: KernelState =
@@ -796,6 +799,7 @@ mod tests {
             "2001-01-01T00:00:00.000000Z"
         );
         assert!(adopted.asked_to_exit.load(Ordering::SeqCst));
+        assert_eq!(adopted.notebook().as_deref(), Some("nb.ipynb"));
         assert!(adopted.spec.gateway);
         assert_eq!(adopted.spec.name, "fake");
         assert_eq!(adopted.spec.resource_dir, PathBuf::from("/spec"));
