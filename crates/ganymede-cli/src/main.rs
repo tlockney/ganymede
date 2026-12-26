@@ -1075,7 +1075,9 @@ async fn dispatch(
             let resuming = serving.resume.is_some();
             #[cfg(not(unix))]
             let resuming = false;
-            // A restart in place would find its own info file.
+            // Not after a restart in place: another server covering the
+            // folder may have started since, and attaching to it would end
+            // this one, and its kernels.
             if !own_server && !resuming && cfg.mounts.is_none() {
                 if let Ok(target) = cfg.root_dir.canonicalize() {
                     match tokio::task::spawn_blocking(move || {

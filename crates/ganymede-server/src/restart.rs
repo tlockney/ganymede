@@ -832,8 +832,8 @@ pub(crate) mod testing {
     use ganymede_api::{KernelManager, KernelManagerConfig, SessionManager};
     use ganymede_kernel_host::testing::{FakeKernel, ReplyOrder};
     use ganymede_kernel_host::{
-        in_process, in_process_pair, KernelTransport, Kernelspec, LaunchOptions, LaunchedKernel,
-        Provisioner, TransportFactory,
+        in_process, in_process_pair, KernelProcess, KernelTransport, Kernelspec, LaunchOptions,
+        LaunchedKernel, Provisioner, TransportFactory,
     };
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -845,6 +845,38 @@ pub(crate) mod testing {
     pub(crate) struct Kernels {
         pub open: Semaphore,
         pub launched: AtomicUsize,
+        /// Each shutdown of a kernel needs a permit to finish.
+        pub ends: Arc<Semaphore>,
+        /// The shutdowns that got that far.
+        pub ending: Arc<AtomicUsize>,
+    }
+
+    /// An in-process kernel whose shutdown waits for [`Kernels::ends`].
+    struct Ends {
+        kernel: Arc<dyn KernelProcess>,
+        ends: Arc<Semaphore>,
+        ending: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl KernelProcess for Ends {
+        fn pid(&self) -> Option<u32> {
+            None
+        }
+        async fn interrupt(&self) -> ganymede_kernel_host::Result<()> {
+            self.kernel.interrupt().await
+        }
+        async fn kill(&self) -> ganymede_kernel_host::Result<()> {
+            self.ending.fetch_add(1, Ordering::SeqCst);
+            self.ends.acquire().await.unwrap().forget();
+            self.kernel.kill().await
+        }
+        async fn wait(&self) -> Option<i32> {
+            self.kernel.wait().await
+        }
+        fn is_alive(&self) -> bool {
+            self.kernel.is_alive()
+        }
     }
 
     #[async_trait]
@@ -856,7 +888,13 @@ pub(crate) mod testing {
         ) -> ganymede_kernel_host::Result<LaunchedKernel> {
             self.launched.fetch_add(1, Ordering::SeqCst);
             self.open.acquire().await.unwrap().forget();
-            Ok(in_process())
+            let mut launched = in_process();
+            launched.process = Arc::new(Ends {
+                kernel: launched.process.clone(),
+                ends: self.ends.clone(),
+                ending: self.ending.clone(),
+            });
+            Ok(launched)
         }
     }
 
@@ -894,11 +932,15 @@ pub(crate) mod testing {
             let kernels = Arc::new(Kernels {
                 open: Semaphore::new(100),
                 launched: AtomicUsize::new(0),
+                ends: Arc::new(Semaphore::new(100)),
+                ending: Arc::default(),
             });
             let config = KernelManagerConfig {
                 default_kernel: Some("fake".into()),
                 shutdown_grace: Duration::from_secs(60),
                 startup_timeout: Duration::from_secs(60),
+                // Culls nothing by itself: a test calls for it.
+                cull_idle: Some(Duration::from_millis(1)),
                 ..Default::default()
             };
             let manager = Arc::new(KernelManager::new(

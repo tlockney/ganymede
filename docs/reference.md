@@ -777,7 +777,9 @@ access-denied page; `--no-redirect-file` opens the URL itself instead, as
 
 A `serve` that can [restart in
 place](kernels.md#restart-the-server-and-keep-kernels) also writes
-`"restart_in_place": true`; the key is absent otherwise.
+`"restart_in_place": true`, and `"ganymede_started"`: the `started` of its
+`GET /api/status`, which changes with each restart. Both keys are absent
+otherwise.
 
 ### Attaching to a running server
 

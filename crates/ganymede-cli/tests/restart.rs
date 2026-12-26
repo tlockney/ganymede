@@ -51,6 +51,8 @@ fn kernels() -> impl Iterator<Item = &'static Code> {
 struct Dirs {
     root: tempfile::TempDir,
     state: tempfile::TempDir,
+    /// Another server's runtime directory, to run beside it.
+    runtime: Option<PathBuf>,
 }
 
 impl Dirs {
@@ -58,11 +60,14 @@ impl Dirs {
         Dirs {
             root: tempfile::tempdir().unwrap(),
             state: tempfile::tempdir().unwrap(),
+            runtime: None,
         }
     }
 
     fn runtime(&self) -> PathBuf {
-        self.state.path().join("runtime")
+        self.runtime
+            .clone()
+            .unwrap_or_else(|| self.state.path().join("runtime"))
     }
 
     fn log(&self) -> PathBuf {
@@ -1075,6 +1080,139 @@ fn a_root() -> tempfile::TempDir {
     root
 }
 
+/// Replace `program` with one that passes the check, then gives `config` the
+/// root directory `root` and runs `real`.
+fn change_root_after_the_check(program: &Path, real: &Path, config: &Path, root: &Path) {
+    replace_with(
+        program,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = restart-check ]; then exit 0; fi\n\
+             printf 'port = 0\\nroot_dir = \"%s\"\\n' '{}' > '{}'\nexec '{}' \"$@\"\n",
+            root.display(),
+            config.display(),
+            real.display()
+        ),
+    );
+}
+
+/// A kernel kept across a changed root is no longer its notebook's: what it
+/// runs is not recorded under a path that now names another file.
+#[test]
+fn a_changed_root_clears_a_kept_kernels_notebook() {
+    let rt = runtime();
+    for c in kernels().take(1) {
+        let (old, new) = (a_root(), a_root());
+        let (_config_dir, config) =
+            config_file(&format!("port = 0\nroot_dir = {:?}\n", old.path()));
+        let (dir, program) = installed_copy();
+        let real = dir.path().join("real");
+        copy_program(bin().as_ref(), &real);
+        let s = Server::configured(Some(&program), &config, &[]);
+        rt.block_on(async {
+            let (_, kernel) = s.session("a.ipynb", c.kernel).await;
+            let newest = format!("api/kernels/{kernel}/executions");
+            s.printed(&kernel, c.set).await;
+            let runs = s.get(&newest).await;
+            assert_eq!(runs[0]["notebook"], "a.ipynb", "{runs}");
+            change_root_after_the_check(&program, &real, &config, new.path());
+            s.restart(json!({})).await;
+            s.printed(&kernel, c.read).await;
+            let runs = s.get(&newest).await;
+            assert_eq!(runs[0]["notebook"], Value::Null, "{runs}");
+        });
+    }
+}
+
+/// Another server started meanwhile over the folder is not attached to by
+/// the new image, which would leave the kernels behind.
+#[test]
+fn a_restart_attaches_to_no_other_server() {
+    let rt = runtime();
+    for c in kernels().take(1) {
+        let dirs = Dirs::new();
+        let root = dirs.root.path().to_path_buf();
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let args = ["--root-dir", sub.to_str().unwrap()];
+        let a = Server::spawn(dirs, None, &["--port", "0"], &args, &[], false);
+        let beside = Dirs {
+            runtime: Some(a.dirs.runtime()),
+            ..Dirs::new()
+        };
+        let args = ["--own-server", "--root-dir", root.to_str().unwrap()];
+        let _b = Server::spawn(beside, None, &["--port", "0"], &args, &[], false);
+        rt.block_on(async {
+            let (_, kernel) = a.session("nb.ipynb", c.kernel).await;
+            a.printed(&kernel, c.set).await;
+            let started = a.started().await;
+            let pid = a.child.id().to_string();
+            let out = cli(&a.dirs, &["restart", "--pid", &pid]);
+            assert!(out.status.success(), "{}\n{}", stderr(&out), a.log());
+            assert_ne!(a.started().await, started);
+            assert_eq!(a.kernel_ids().await, std::slice::from_ref(&kernel));
+            assert_eq!(a.printed(&kernel, c.read).await, "state");
+        });
+    }
+}
+
+/// A refusal repeats neither the MCP token nor the gateway's, whatever the
+/// new program prints.
+#[test]
+fn a_refusal_repeats_no_configured_token() {
+    let rt = runtime();
+    let (mcp, gateway) = ("mcp-5ecret-value", "gw-5ecret-value");
+    let (_config_dir, config) = config_file(&format!(
+        "mcp_token = \"{mcp}\"\ngateway_token = \"{gateway}\"\n"
+    ));
+    let (_dir, program) = installed_copy();
+    let s = Server::start(Some(&program), &["--config", config.to_str().unwrap()]);
+    rt.block_on(async {
+        replace_with(
+            &program,
+            &format!("#!/bin/sh\necho \"boom {mcp} {gateway}\" >&2\nexit 1\n"),
+        );
+        let (status, refused) = s.post("api/server/restart", json!({})).await;
+        assert_eq!(status, 422, "{refused}");
+        let message = refused["message"].as_str().unwrap();
+        assert!(message.contains("boom [token] [token]"), "{message}");
+    });
+}
+
+/// A new server that exits on its arguments ends the kernels handed to it.
+#[test]
+fn a_new_server_that_rejects_its_arguments_ends_its_kernels() {
+    let rt = runtime();
+    for c in kernels().take(1) {
+        let (dir, program) = installed_copy();
+        let real = dir.path().join("real");
+        copy_program(bin().as_ref(), &real);
+        let mut s = Server::start(Some(&program), &[]);
+        let pid = rt.block_on(async {
+            let (_, kernel) = s.session("nb.ipynb", c.kernel).await;
+            let pid = s.printed(&kernel, c.pid).await;
+            replace_with(
+                &program,
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = restart-check ]; then exit 0; fi\n\
+                     exec '{}' \"$@\" --no-such-flag\n",
+                    real.display()
+                ),
+            );
+            let (status, answer) = s.post("api/server/restart", json!({})).await;
+            assert_eq!(status, 202, "{answer}");
+            pid
+        });
+        assert_eq!(s.exited().code(), Some(2), "{}", s.log());
+        assert!(gone(&pid), "the kernel outlived the server");
+        assert_eq!(
+            s.dirs.runtime_files("kernel-"),
+            Vec::<String>::new(),
+            "{}",
+            s.log()
+        );
+    }
+}
+
 /// A new configuration with another root directory is refused; one that
 /// changes between the check and the `exec` keeps the kernels, without
 /// their sessions or any grant, also across a later restart.
@@ -1109,16 +1247,7 @@ fn a_restart_keeps_the_root() {
 
         // The check passes, then the config changes under the new server.
         std::fs::write(&config, text(old.path())).unwrap();
-        replace_with(
-            &program,
-            &format!(
-                "#!/bin/sh\nif [ \"$1\" = restart-check ]; then exit 0; fi\n\
-                 printf 'port = 0\\nroot_dir = \"%s\"\\n' '{}' > '{}'\nexec '{}' \"$@\"\n",
-                new.path().display(),
-                config.display(),
-                real.display()
-            ),
-        );
+        change_root_after_the_check(&program, &real, &config, new.path());
         s.restart(json!({})).await;
         assert_eq!(s.kernel_ids().await, std::slice::from_ref(&kernel));
         assert_eq!(s.get("api/sessions").await, json!([]), "{}", s.log());

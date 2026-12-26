@@ -330,7 +330,9 @@ address or the token. Before it stops anything, it asks that program
 whether it can start with those arguments and the config as it is now,
 open its log file and, for a changed `ip` or `port`, listen there; if not,
 nothing changes. Clients' websockets close and they connect again, and
-open rooms are saved first.
+open rooms are saved first. A cell sent on a websocket still open just
+after the restart is accepted isn't refused: the server waits up to 5
+seconds for it, then restarts, and output it sends meanwhile may be lost.
 
 - It is refused while a cell is running, a kernel is starting, or cells are
   queued or a run is under way (run all, `notebooks.run`,

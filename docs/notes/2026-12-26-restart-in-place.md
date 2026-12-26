@@ -55,5 +55,6 @@ from #1306. Decisions worth knowing:
   the `exec`ing thread stays pending there has not been tried.
 
 Left open: a Ganymede server used as another's gateway never delivers the
-reply to a cell (seen on the branch before this change too), which leaves
-such a kernel busy and so blocks a restart.
+reply to a cell (#1337, seen on the branch before this change too), which
+leaves such a kernel busy and so blocks a restart. And a terminal shell
+that ignores SIGHUP outlives the restart, as it does a normal stop.

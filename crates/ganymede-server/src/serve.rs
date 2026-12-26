@@ -1333,15 +1333,6 @@ pub async fn run_with(
     let embedded = startup.stop.is_some();
     #[cfg(all(unix, feature = "subprocess"))]
     let mut resume = startup.resume.take();
-    // A restart in place takes the signal handlers first: the old image's
-    // went with the `exec`, and until these a signal ends the process.
-    #[cfg(all(unix, feature = "subprocess"))]
-    let early_stop = match &resume {
-        Some(_) if !embedded => Some(stop_signals()?),
-        _ => None,
-    };
-    #[cfg(not(all(unix, feature = "subprocess")))]
-    let early_stop: Option<tokio::sync::mpsc::Receiver<()>> = None;
     let fs_options = FsOptions {
         checkpoint_dir: cfg.checkpoint_dir.clone(),
         notary: Some(Arc::new(notary(cfg.notary_dir.clone()))),
@@ -1701,17 +1692,12 @@ pub async fn run_with(
         ),
     );
 
-    let culling = (cfg.cull_idle_secs > 0).then(|| {
-        let k = kernels.clone();
-        Rounds::start(Duration::from_secs(60), move |stopping| {
-            let k = k.clone();
-            async move {
-                k.cull_idle_unless(|| stopping.load(Ordering::SeqCst)).await;
-            }
-        })
-    });
+    let culling =
+        (cfg.cull_idle_secs > 0).then(|| culling_rounds(kernels.clone(), Duration::from_secs(60)));
 
-    let mut stop = match startup.stop.or(early_stop) {
+    // After a restart in place, one that came before these handlers was
+    // noted by `resume_from_env`'s, and `stop_signals` sends it.
+    let mut stop = match startup.stop {
         Some(stop) => stop,
         None => stop_signals()?,
     };
@@ -1887,42 +1873,14 @@ pub async fn run_with(
         &mut restarts,
         DRAIN_TIMEOUT,
         |restart| {
-            // Before anything is stopped: the clients are told first, then
-            // the server drains, then the kernels go (below).
-            match restart {
-                Some(request) => {
-                    if !embedded {
-                        eprintln!(
-                            "{}",
-                            crate::connections::restarting_message(
-                                conns.open_count(),
-                                request.kept,
-                                request.ended
-                            )
-                        );
-                    }
-                    // Before the websockets close: that would leave their
-                    // kernels looking unused.
-                    if let Some(culling) = &culling {
-                        culling.ask_to_stop();
-                    }
-                    conns.begin_restart();
-                }
-                None => {
-                    // Nothing is to go on listening.
-                    kept_listener.take();
-                    if !embedded {
-                        eprintln!(
-                            "{}",
-                            crate::connections::stopping_message(
-                                conns.open_count(),
-                                kernels.list().len()
-                            )
-                        );
-                    }
-                    conns.begin_shutdown();
-                }
-            }
+            before_drain(
+                restart.map(|r| (r.kept, r.ended)),
+                &conns,
+                culling.as_ref(),
+                &mut kept_listener,
+                &kernels,
+                embedded,
+            )
         },
     )
     .await?;
@@ -2000,6 +1958,60 @@ pub async fn run_with(
     kernels.shutdown_all().await;
     drop(host);
     Ok(())
+}
+
+/// What [`run_with`] does as it stops serving, before anything is stopped:
+/// the clients are told first, then the server drains, then the kernels go.
+/// `restart` is how many kernels an accepted restart keeps and ends, or
+/// `None` for a stop.
+fn before_drain<L>(
+    restart: Option<(usize, usize)>,
+    conns: &crate::connections::Connections,
+    culling: Option<&Rounds>,
+    kept_listener: &mut Option<L>,
+    kernels: &KernelManager,
+    embedded: bool,
+) {
+    match restart {
+        Some((kept, ended)) => {
+            if !embedded {
+                eprintln!(
+                    "{}",
+                    crate::connections::restarting_message(conns.open_count(), kept, ended)
+                );
+            }
+            // Before the websockets close: that would leave their kernels
+            // looking unused.
+            if let Some(culling) = culling {
+                culling.ask_to_stop();
+            }
+            conns.begin_restart();
+        }
+        None => {
+            // Nothing is to go on listening.
+            kept_listener.take();
+            if !embedded {
+                eprintln!(
+                    "{}",
+                    crate::connections::stopping_message(conns.open_count(), kernels.list().len())
+                );
+            }
+            conns.begin_shutdown();
+        }
+    }
+}
+
+/// Culls idle kernels at once and then every `period`. Once asked to stop, a
+/// round under way culls no further kernel.
+fn culling_rounds(kernels: Arc<KernelManager>, period: Duration) -> Rounds {
+    Rounds::start(period, move |stopping| {
+        let kernels = kernels.clone();
+        async move {
+            kernels
+                .cull_idle_unless(|| stopping.load(Ordering::SeqCst))
+                .await;
+        }
+    })
 }
 
 /// Work done at once and then every `period`, such as culling idle kernels,
@@ -2305,6 +2317,76 @@ mod tests {
         go.add_permits(10);
         finished.await.unwrap();
         assert_eq!(*ran.lock().unwrap(), ["done"]);
+    }
+
+    /// A restart, as it stops serving, lets a cull under way end the kernel
+    /// it is on and no other.
+    #[cfg(all(unix, feature = "subprocess"))]
+    #[tokio::test]
+    async fn a_restart_starts_no_further_cull() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::restart::testing::Fake::new(dir.path());
+        let kernels = &fake.state.kernels;
+        for _ in 0..2 {
+            let id = kernels.start(Some("fake"), None).await.unwrap().id;
+            kernels.wait_started(&id).await.unwrap();
+        }
+        // Longer than `cull_idle`.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // The first cull stays under way.
+        let ends = &fake.kernels.ends;
+        ends.forget_permits(100);
+        let culling = super::culling_rounds(kernels.clone(), Duration::from_secs(3600));
+        let ending = &fake.kernels.ending;
+        crate::restart::testing::until(|| ending.load(std::sync::atomic::Ordering::SeqCst) == 1)
+            .await;
+        let conns = crate::connections::Connections::default();
+        let mut listener = Some(());
+        let restart = Some((2, 0));
+        super::before_drain(
+            restart,
+            &conns,
+            Some(&culling),
+            &mut listener,
+            kernels,
+            true,
+        );
+        assert!(listener.is_some(), "the listener goes on for a restart");
+        ends.add_permits(100);
+        tokio::time::timeout(Duration::from_secs(10), culling.finished())
+            .await
+            .expect("the rounds were asked to stop");
+        assert_eq!(kernels.list().len(), 1, "the other was not culled");
+    }
+
+    /// A stop closes the listener kept for a restart before it drains, so
+    /// no connection queues on it.
+    #[cfg(all(unix, feature = "subprocess"))]
+    #[tokio::test]
+    async fn a_stop_closes_the_kept_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::restart::testing::Fake::new(dir.path());
+        let conns = crate::connections::Connections::default();
+        let kept = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = kept.local_addr().unwrap();
+        let mut kept = Some(kept);
+        super::before_drain(None, &conns, None, &mut kept, &fake.state.kernels, true);
+        assert!(kept.is_none());
+        std::net::TcpListener::bind(addr).unwrap();
+    }
+
+    /// The check refuses a gateway URL the server couldn't start with.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_bad_gateway_url_fails_the_startup_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = super::Config {
+            root_dir: dir.path().into(),
+            ..Default::default()
+        };
+        super::check_startup(&cfg).unwrap();
+        cfg.gateway_url = Some("not a url".into());
+        assert!(super::check_startup(&cfg).is_err());
     }
 
     /// A restart in place keeps what is served: a mount renamed, moved,

@@ -623,6 +623,162 @@ mod tests {
 
     use crate::restart::testing::Fake;
 
+    /// Set in a test run again as a process of its own.
+    const AS_CHILD: &str = "GANYMEDE_TEST_RESTART_CHILD";
+
+    /// Run the test `name` of this module by itself in `command`, which
+    /// runs this test program, and see it pass.
+    fn run_alone(mut command: std::process::Command, name: &str) {
+        let out = command
+            .args(["--exact", &format!("restart::state::tests::{name}")])
+            .arg("--nocapture")
+            .env(AS_CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{}\n{said}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The listener's fd number is not used when a kernel's state names it
+    /// as a pipe: the fd stays the kernel's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kernels_pipe_is_not_taken_for_the_listener() {
+        const FD: RawFd = 9;
+        if std::env::var_os(AS_CHILD).is_none() {
+            // The shell passes its stdin, a listening socket, on as `FD`,
+            // inherited as a restart's is.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut shell = std::process::Command::new("sh");
+            shell
+                .args(["-c", "exec 9<&0 </dev/null; exec \"$0\" \"$@\""])
+                .arg(std::env::current_exe().unwrap())
+                .stdin(OwnedFd::from(listener));
+            run_alone(shell, "a_kernels_pipe_is_not_taken_for_the_listener");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let resumed = |kernels| {
+            let mut left = state("n");
+            left.listener = Some(FD);
+            left.kernels = kernels;
+            write(dir.path(), 7, &left).unwrap();
+            resume(Some("n".into()), dir.path(), 7).unwrap().unwrap()
+        };
+        let mut kernel = kernel_state(u32::MAX / 2, &dir.path().join("kernel.json"));
+        kernel.process.process.stdout = Some(FD);
+        assert!(resumed(vec![kernel]).listener.is_none());
+        assert!(Path::new("/proc/self/fd/9").exists(), "left open");
+        assert!(resumed(Vec::new()).listener.is_some(), "one to take");
+    }
+
+    /// What [`hand_over`] is given by a server on `fake`'s kernels.
+    async fn hand_over_on(fake: &Fake, program: &str, stop: &mut mpsc::Receiver<()>) -> Result<()> {
+        let s = &fake.state;
+        let program = InPlace {
+            program: program.into(),
+            args: Vec::new(),
+            kernel_env: None,
+        };
+        let host = HostApi::new(s.clone(), &crate::host::HostConfig::default());
+        let request = Request {
+            kept: 0,
+            ended: 0,
+            _hold: s.kernels.hold_launches(),
+            _work: s.restart.work.hold().0,
+            _flag: crate::restart::Control::default().take().unwrap(),
+        };
+        let over = Handover {
+            program: &program,
+            kernels: &s.kernels,
+            sessions: &s.sessions,
+            host: &host,
+            token: None,
+            ip: "127.0.0.1",
+            port: 0,
+            listener: None,
+            info_files: None,
+            collab: &s.collab,
+            served: &Vec::new(),
+        };
+        hand_over(over, request, stop).await
+    }
+
+    /// What a room got after it was saved as the server stopped serving is
+    /// saved again before the state is taken.
+    #[tokio::test]
+    async fn the_hand_over_saves_the_rooms_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new(dir.path());
+        crate::restart::testing::notebook(dir.path(), "nb.ipynb", "1");
+        let s = &fake.state;
+        let id = s.collab.index("nb.ipynb").await.0;
+        let room = format!("json:notebook:{id}");
+        // As `run_with` does, before what a kernel adds while it is busy.
+        crate::collab::with_notebook(&s.collab, &s.contents, &room, |_| {
+            ((), ganymede_documents::Effects::default())
+        })
+        .await
+        .unwrap();
+        s.collab.flush_all().await;
+        crate::collab::with_notebook(&s.collab, &s.contents, &room, |room| {
+            room.edit(|txn, roots| {
+                let cell = serde_json::json!({
+                    "cell_type": "markdown", "id": "late", "source": "added late",
+                    "metadata": {},
+                });
+                ganymede_documents::schema::insert_cell(txn, &roots.cells, 0, cell);
+            })
+        })
+        .await
+        .unwrap();
+        let file = dir.path().join("nb.ipynb");
+        let saved = || std::fs::read_to_string(&file).unwrap();
+        assert!(!saved().contains("added late"), "not saved yet");
+        // A stop signal, so it returns instead of `exec`ing.
+        let (tx, mut stop) = mpsc::channel(1);
+        tx.send(()).await.unwrap();
+        hand_over_on(&fake, "/nonexistent", &mut stop)
+            .await
+            .unwrap();
+        assert!(saved().contains("added late"), "{}", saved());
+    }
+
+    /// An `exec` given up for a stop signal is a stop, not a failed restart.
+    #[test]
+    fn a_stop_signal_at_the_exec_stops_without_an_error() {
+        let name = "a_stop_signal_at_the_exec_stops_without_an_error";
+        if std::env::var_os(AS_CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.env("JUPYTER_RUNTIME_DIR", dir.path());
+            run_alone(child, name);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            return;
+        }
+        handoff::catch_stop_signals().unwrap();
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &std::process::id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            crate::restart::testing::until(handoff::stop_signal_seen).await;
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Fake::new(dir.path());
+            // None is waiting on the channel: only the `exec` sees it.
+            let (_keep, mut stop) = mpsc::channel(1);
+            // Should it run, this process fails with its status.
+            hand_over_on(&fake, "/bin/false", &mut stop).await.unwrap();
+        });
+    }
+
     /// A kernel busy when the restart starts is waited for, and the rooms
     /// are saved after that.
     #[tokio::test]
