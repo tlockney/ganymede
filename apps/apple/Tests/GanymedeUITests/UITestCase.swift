@@ -392,6 +392,48 @@ class GanymedeUITestCase: XCTestCase {
         UIDevice.current.userInterfaceIdiom == .pad
     }
 
+    /// Whether a screenshot's image has to be redrawn to be upright in
+    /// landscape.
+    func needsUprightRedraw(_ image: UIImage) -> Bool {
+        let rawWidth = image.cgImage?.width ?? Int(image.size.width)
+        let rawHeight = image.cgImage?.height ?? Int(image.size.height)
+        return image.imageOrientation != .up || rawWidth < rawHeight
+    }
+
+    /// A landscape iPad's screenshot, upright. `XCUIScreen.main.screenshot()`
+    /// on landscape iPad simulators returns a portrait framebuffer (with
+    /// non-.up `imageOrientation` or portrait CGImage); this redraws it into
+    /// landscape pixels.
+    func uprightImage(_ screenshot: XCUIScreenshot) -> UIImage {
+        let image = screenshot.image
+        guard needsUprightRedraw(image) else { return image }
+        let targetSize: CGSize
+        let needsManualRotate: Bool
+        if image.imageOrientation != .up, image.size.width > image.size.height {
+            targetSize = image.size
+            needsManualRotate = false
+        } else {
+            targetSize = CGSize(
+                width: max(image.size.width, image.size.height),
+                height: min(image.size.width, image.size.height)
+            )
+            needsManualRotate = true
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: targetSize, format: format).image { context in
+            if needsManualRotate {
+                let cg = context.cgContext
+                cg.translateBy(x: 0, y: min(image.size.width, image.size.height))
+                cg.rotate(by: -.pi / 2)
+                image.draw(in: CGRect(origin: .zero, size: image.size))
+            } else {
+                image.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+        }
+    }
+
     /// Closes the text editor that is open. iPhone keeps its own Close
     /// button (`editor-close-button`); since #1072 an iPad editor opens as a
     /// tab, closed with the selected tab's `×` (`ipad-tab-close`). A dirty
