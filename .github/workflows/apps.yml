@@ -164,7 +164,7 @@ jobs:
     timeout-minutes: 45
     env:
       # What this job installs, in one place.
-      CDP_KERNEL_VERSION: 0.20.0
+      CDP_KERNEL_VERSION: 0.20.1
     defaults:
       run:
         working-directory: apps/web
