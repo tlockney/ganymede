@@ -46,21 +46,29 @@ fn open(fd: RawFd) -> bool {
     unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
 }
 
-/// What `fd` names, to tell later whether anything still holds it.
-fn name(fd: RawFd) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()
+/// What `fd` is open on, to tell later whether anything still holds it: a
+/// number may have been reused since.
+fn name(fd: RawFd) -> Option<(u64, u64)> {
+    // SAFETY: an all-zero `stat` is a valid place for `fstat` to write, and
+    // `fstat` checks `fd` itself.
+    let stat = unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        (libc::fstat(fd, &mut stat) == 0).then_some(stat)
+    }?;
+    Some((stat.st_dev as u64, stat.st_ino as u64))
 }
 
-/// Whether this process holds no fd for the pipe `fd` was. A number alone
-/// may have been reused by a test running beside this one.
-fn closed(fd: RawFd, was: &Option<PathBuf>) -> bool {
-    let Some(was) = was else {
-        return !open(fd);
-    };
-    std::fs::read_dir("/proc/self/fd")
-        .unwrap()
-        .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
-        .all(|held| held != *was)
+/// Whether this process holds no fd for what [`name`] named.
+fn closed(was: Option<(u64, u64)>) -> bool {
+    assert!(was.is_some());
+    (0..1024).all(|fd| name(fd) != was)
+}
+
+/// One test at a time: macOS names a pipe by its address, which another
+/// test's new pipe could have as soon as this one's is closed.
+async fn alone() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    LOCK.lock().await
 }
 
 /// Whether the child has been reaped, so `waitpid` no longer knows it.
@@ -138,6 +146,7 @@ impl Kernel {
 
 #[tokio::test]
 async fn a_process_that_is_not_our_child_is_refused_and_never_signalled() {
+    let _alone = alone().await;
     let kernel = Kernel::start("exec sleep 60");
     for pid in [0, 1, u32::MAX, i32::MAX as u32 + 1] {
         let why = kernel.refused(kernel.handoff(pid, None, None)).await;
@@ -162,7 +171,7 @@ async fn a_process_that_is_not_our_child_is_refused_and_never_signalled() {
     assert!(why.contains("not a child"), "{why}");
     assert!(alive(other), "a refused process was signalled");
     // The handoff is spent all the same.
-    assert!(closed(kernel.stdout, &pipe));
+    assert!(closed(pipe));
     assert!(!kernel.connection_file().exists());
     // SAFETY: `kill` takes no pointers; both processes are this test's.
     unsafe {
@@ -173,6 +182,7 @@ async fn a_process_that_is_not_our_child_is_refused_and_never_signalled() {
 
 #[tokio::test]
 async fn a_close_on_exec_fd_is_refused_and_nothing_is_touched() {
+    let _alone = alone().await;
     let kernel = Kernel::start("exec sleep 60");
     // As a pipe this process opened itself is.
     let why = kernel
@@ -188,6 +198,7 @@ async fn a_close_on_exec_fd_is_refused_and_nothing_is_touched() {
 /// Nothing else would ever end a child that can't be taken over.
 #[tokio::test]
 async fn a_child_that_cannot_be_adopted_is_ended() {
+    let _alone = alone().await;
     let file = std::fs::File::open("/dev/null").unwrap();
     let file = inherit(file.into_raw_fd());
     for (case, stderr, expected) in [
@@ -212,7 +223,7 @@ async fn a_child_that_cannot_be_adopted_is_ended() {
             .await;
         assert!(why.contains(expected), "{case}: {why}");
         assert!(reaped(kernel.pid), "{case}: not ended and reaped");
-        assert!(closed(kernel.stdout, &pipe), "{case}: the pipe is open");
+        assert!(closed(pipe), "{case}: the pipe is open");
         assert!(!kernel.connection_file().exists(), "{case}");
     }
     // Not a pipe, so not this handoff's to close.
@@ -223,6 +234,7 @@ async fn a_child_that_cannot_be_adopted_is_ended() {
 /// run on with nothing to end it.
 #[tokio::test]
 async fn ending_a_child_that_cannot_be_adopted_ends_its_group() {
+    let _alone = alone().await;
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
     let kernel = Kernel::start(&format!(
@@ -252,6 +264,7 @@ async fn ending_a_child_that_cannot_be_adopted_ends_its_group() {
 /// process's: it is not handed off again, or signalled.
 #[tokio::test]
 async fn an_adopted_kernel_that_exited_is_not_handed_off() {
+    let _alone = alone().await;
     let kernel = Kernel::start("exec sleep 60");
     inherit(kernel.stdout);
     let handoff = kernel.handoff(kernel.pid, Some(kernel.stdout), None);
@@ -272,6 +285,7 @@ async fn an_adopted_kernel_that_exited_is_not_handed_off() {
 /// Exited, and not yet reaped: `adopt` reaps it and ends what it left.
 #[tokio::test]
 async fn an_exited_child_has_its_group_killed_and_pipes_closed() {
+    let _alone = alone().await;
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
     let kernel = Kernel::start(&format!(
@@ -293,12 +307,13 @@ async fn an_exited_child_has_its_group_killed_and_pipes_closed() {
     assert!(why.contains("kernel died"), "{why}");
     assert!(reaped(kernel.pid));
     until_gone(left).await;
-    assert!(closed(kernel.stdout, &pipe));
+    assert!(closed(pipe));
     assert!(!kernel.connection_file().exists());
 }
 
 #[tokio::test]
 async fn an_inherited_pipe_is_adopted_once() {
+    let _alone = alone().await;
     let kernel = Kernel::start("exec sleep 60");
     let pid = kernel.pid;
     inherit(kernel.stdout);
@@ -336,6 +351,7 @@ async fn an_inherited_pipe_is_adopted_once() {
 /// with no exec between, is refused.
 #[tokio::test]
 async fn a_kernel_this_image_launched_is_not_adopted() {
+    let _alone = alone().await;
     use ganymede_kernel_host::{Kernelspec, Provisioner, SubprocessProvisioner};
     let dir = tempfile::tempdir().unwrap();
     let spec: Kernelspec =
