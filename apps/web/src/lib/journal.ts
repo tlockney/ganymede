@@ -360,7 +360,8 @@ const POSITIONS_KEY = 'ganymede.journal.positions';
 /** How many journals' positions are kept; the oldest go first. */
 export const MAX_POSITIONS = 200;
 
-type StoredPosition = ReadingPosition & { server: string; path: string };
+/** `at`: when it was saved (ms); positions from earlier versions have none. */
+type StoredPosition = ReadingPosition & { server: string; path: string; at?: number };
 
 /** The stored positions, oldest first; none when unreadable. */
 function loadPositions(): StoredPosition[] {
@@ -376,7 +377,16 @@ function loadPositions(): StoredPosition[] {
       Number.isFinite(e.offset) &&
       typeof e.cells === 'number' &&
       Number.isFinite(e.cells)
-        ? [{ server: e.server, path: e.path, cell: e.cell, offset: e.offset, cells: e.cells }]
+        ? [
+            {
+              server: e.server,
+              path: e.path,
+              cell: e.cell,
+              offset: e.offset,
+              cells: e.cells,
+              ...(typeof e.at === 'number' && Number.isFinite(e.at) ? { at: e.at } : {}),
+            },
+          ]
         : [],
     );
   } catch {
@@ -406,7 +416,8 @@ export function readPosition(server: string, path: string): ReadingPosition | un
  */
 export function savePosition(server: string, path: string, pos: ReadingPosition): boolean {
   const list = loadPositions().filter(p => !(p.server === server && p.path === path));
-  list.push({ server, path, cell: pos.cell, offset: pos.offset, cells: pos.cells });
+  const { cell, offset, cells } = pos;
+  list.push({ server, path, cell, offset, cells, at: Date.now() });
   return storePositions(list);
 }
 
@@ -433,15 +444,23 @@ export function claimPosition(server: string, path: string): void {
 /**
  * The positions follow a file or folder moved from `from` to `to`, or go
  * when it was deleted (`to` null). A view still open on the old path
- * doesn't write its position back there ({@link positionRetired}).
+ * doesn't write its position back there ({@link positionRetired}). With
+ * `keptSince` (ms), a position saved after it stays: it is of another file
+ * that has taken the old path since.
  */
-export function movePositions(server: string, from: string, to: string | null): void {
+export function movePositions(
+  server: string,
+  from: string,
+  to: string | null,
+  keptSince?: number,
+): void {
   retired.push({ server, from });
   if (retired.length > 50) retired.shift();
   const list = loadPositions();
   let changed = false;
   const next = list.flatMap(p => {
-    if (p.server !== server || (p.path !== from && !p.path.startsWith(`${from}/`))) return [p];
+    if (p.server !== server || !covers(from, p.path)) return [p];
+    if (keptSince !== undefined && p.at !== undefined && p.at > keptSince) return [p];
     changed = true;
     return to === null ? [] : [{ ...p, path: to + p.path.slice(from.length) }];
   });

@@ -727,6 +727,50 @@ describe('the stored reading positions', () => {
   });
 });
 
+describe('a move that keeps what was saved since (#1232)', () => {
+  const pos = { cell: 'c1', offset: 12, cells: 5 };
+  beforeEach(() => {
+    forgetPositions();
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+  const saveAt = (path: string, at: number) => {
+    vi.setSystemTime(at);
+    savePosition('a', path, pos);
+  };
+
+  it('leaves a position saved after it, and moves one saved at or before it', () => {
+    saveAt('dir/before.ipynb', 99);
+    saveAt('dir/at.ipynb', 100);
+    saveAt('dir/after.ipynb', 101);
+    movePositions('a', 'dir', 'to', 100);
+    expect(readPosition('a', 'to/before.ipynb')).toEqual(pos);
+    expect(readPosition('a', 'to/at.ipynb')).toEqual(pos);
+    expect(readPosition('a', 'to/after.ipynb')).toBeUndefined();
+    // The time is stored, not part of what is read.
+    expect(readPosition('a', 'dir/after.ipynb')).toStrictEqual(pos);
+  });
+
+  it('moves a position an earlier version saved, without a time', () => {
+    localStorage.setItem(
+      'ganymede.journal.positions',
+      JSON.stringify([{ server: 'a', path: 'x.ipynb', ...pos }]),
+    );
+    movePositions('a', 'x.ipynb', 'y.ipynb', 100);
+    expect(readPosition('a', 'y.ipynb')).toEqual(pos);
+  });
+
+  it('keeps the time of a position it moves', () => {
+    saveAt('x.ipynb', 100);
+    movePositions('a', 'x.ipynb', 'y.ipynb');
+    vi.setSystemTime(500);
+    movePositions('a', 'y.ipynb', 'z.ipynb', 99);
+    expect(readPosition('a', 'y.ipynb')).toEqual(pos);
+    movePositions('a', 'y.ipynb', 'z.ipynb', 100);
+    expect(readPosition('a', 'z.ipynb')).toEqual(pos);
+  });
+});
+
 describe('a moved or deleted path', () => {
   beforeEach(forgetPositions);
 

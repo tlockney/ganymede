@@ -549,15 +549,17 @@ the old name starts empty. One moved by another program, or in the Mac
 sidebar with no page of its server open, doesn't bring it along, unless it
 was open in a window at Quit and is reopened at launch on the same server.
 A folder of a connected machine renamed in the Mac sidebar isn't followed.
-Trashing a notebook in the app, with a page of its server open, deletes its
-conversation.
+Trashing a notebook, with a page of its server open, deletes its conversation:
+in the app's own sidebar only for one on this device or this Mac, in the web
+page's sidebar for one on any server.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
 > the latest release. That keeps a conversation through a rename or move
-> made in the page, but a new notebook at the old name, or at a trashed
-> one's, gets the same conversation. There, trashing one leaves it stored,
-> and one moved by another program starts empty even when reopened.
+> made in the page, or in the iPad and iPhone sidebar for files on the
+> device, but a new notebook at the old name, or at a trashed one's, gets
+> the same conversation. There, trashing one leaves it stored, and one moved
+> by another program starts empty even when reopened.
 
 - **DuckDB:** once SQL, the DuckDB console, a Parquet file or Settings >
   Offline SQL has fetched it, DuckDB's wasm and worker stay in the
