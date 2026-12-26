@@ -504,37 +504,11 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         let row = sidebarRow("strip-row-08.txt", in: list)
         waitFor(row, timeout: 25)
 
-        // The section under the header can be "Ganymede" too: the header's
-        // own title is the highest one that ends above the tabs.
-        let title = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == 'Ganymede'"))
-            .allElementsBoundByIndex
-            .map { $0.frame }
-            .filter { $0.height > 0 && $0.maxY <= picker.frame.minY && $0.maxX <= list.frame.maxX }
-            .min { $0.minY < $1.minY }
-        let top = try XCTUnwrap(title, "no header title above the tabs").minY
+        // Found by identifier: the section under the header can be labelled
+        // "Ganymede" too.
+        let top = waitFor(element("ipad-sidebar-title"), timeout: 10).frame.minY
         let strip = CGRect(x: 0, y: top, width: list.frame.maxX, height: picker.frame.maxY - top)
-
-        let atRest = try settledStrip(strip)
-        let before = row.frame
-
-        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-        start.press(
-            forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -200)),
-            withVelocity: .slow, thenHoldForDuration: 0.3)
-
-        let scrolled = try settledStrip(strip)
-        XCTAssertTrue(
-            row.frame.minY < before.minY - 50 || row.frame.minX < before.minX - 50,
-            "the list did not scroll: row was at \(before), is at \(row.frame)")
-
-        add(attachment(atRest, "header strip at rest, \(appearance)"))
-        add(attachment(scrolled, "header strip scrolled, \(appearance)"))
-        add(screenshot("sidebar scrolled, \(appearance)"))
-        let differing = try differingFraction(atRest, scrolled)
-        XCTAssertLessThan(
-            differing, 0.002,
-            "rows show through the header: \(String(format: "%.4f", differing)) of its pixels changed")
+        try checkStripStaysStill(strip, scrolling: list, watching: row, name: "files, \(appearance)")
 
         for name in ["files", "find", "running", "journals", "recents", "reference"] {
             waitFor(element("sidebar-tab-\(name)"), timeout: 10).tap()
@@ -543,7 +517,49 @@ final class IOSNavigationUITests: GanymedeUITestCase {
                 waitUntil(timeout: 10) { pane.frame.minY >= picker.frame.maxY - 1 },
                 "\(name): the list at \(pane.frame) starts above the tabs' bottom, \(picker.frame.maxY)")
             add(screenshot("\(name) tab, \(appearance)"))
+
+            // Reference has its own list, below its filter field: the header
+            // and the field are compared too. The field isn't focused, so no
+            // caret blinks in the strip.
+            if name == "reference" {
+                let entry = app.buttons
+                    .containing(NSPredicate(format: "label CONTAINS 'jupyter.display'"))
+                    .firstMatch
+                waitFor(entry, timeout: 20)
+                let above = CGRect(x: 0, y: top, width: pane.frame.maxX, height: pane.frame.minY - top)
+                try checkStripStaysStill(above, scrolling: pane, watching: entry, name: "\(name), \(appearance)")
+            }
         }
+    }
+
+    /// Scrolls `list` and expects the pixels of `strip`, above it, to stay as
+    /// they were. `row`, one of the list's, shows that it did scroll: it
+    /// moved, or left the accessibility tree.
+    private func checkStripStaysStill(
+        _ strip: CGRect, scrolling list: XCUIElement, watching row: XCUIElement, name: String
+    ) throws {
+        let atRest = try settledStrip(strip)
+        let before = try row.snapshot().frame
+
+        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        start.press(
+            forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -200)),
+            withVelocity: .slow, thenHoldForDuration: 0.3)
+
+        let scrolled = try settledStrip(strip)
+        if let after = (try? row.snapshot())?.frame {
+            XCTAssertTrue(
+                after.minY < before.minY - 50 || after.minX < before.minX - 50,
+                "\(name): the list did not scroll: row was at \(before), is at \(after)")
+        }
+
+        add(attachment(atRest, "header strip at rest, \(name)"))
+        add(attachment(scrolled, "header strip scrolled, \(name)"))
+        add(screenshot("sidebar scrolled, \(name)"))
+        let differing = try differingFraction(atRest, scrolled)
+        XCTAssertLessThan(
+            differing, 0.002,
+            "\(name): rows show through the header: \(String(format: "%.4f", differing)) of its pixels changed")
     }
 
     /// `rect` of the app (in points) once two successive screenshots agree.

@@ -28,6 +28,7 @@ struct IPadSidebarHeader: View {
             .padding(.top, 8)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("ipad-sidebar-title")
 
             capsule
                 .padding(.horizontal, 12)
