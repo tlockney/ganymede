@@ -62,6 +62,10 @@ enum UITestHarness {
         /// `--uitest-drop-scene-tabs`: the iPad scene ignores its own saved
         /// tabs, as after the app was swiped away (#1225).
         var dropsSceneTabs = false
+        /// `--uitest-late-park <seconds>`: how long after a notebook screen
+        /// is dismantled the iPhone's second park of its page runs, in place
+        /// of 0.6 s, so a test reopens the notebook before it (#1274).
+        var latePark: TimeInterval?
         let suiteName: String
 
         var configDirectory: URL {
@@ -110,6 +114,10 @@ enum UITestHarness {
         let appearance = value(after: "--uitest-appearance")
             .flatMap { Appearance(rawValue: $0.lowercased()) }
 
+        let latePark = value(after: "--uitest-late-park")
+            .flatMap { TimeInterval($0) }
+            .flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+
         return Config(
             root: root,
             stateDirectory: stateURL,
@@ -131,6 +139,7 @@ enum UITestHarness {
             kernelLog: value(after: "--uitest-kernel-log").map { URL(fileURLWithPath: $0, isDirectory: false) },
             withholdsFocusedMenuValues: arguments.contains("--uitest-no-focused-menu-values"),
             dropsSceneTabs: arguments.contains("--uitest-drop-scene-tabs"),
+            latePark: latePark,
             suiteName: "com.ganymede-server.Ganymede.uitesting.\(digest)"
         )
     }
@@ -140,6 +149,20 @@ enum UITestHarness {
 
     /// Whether the iPad scene ignores its own saved tabs (#1225).
     static var dropsSceneTabs: Bool { active?.dropsSceneTabs == true }
+
+    /// The delay of the iPhone's late park under `--uitest-late-park`
+    /// (#1274); `nil` without it.
+    static var latePark: TimeInterval? { active?.latePark }
+
+    /// Writes `late-park.txt` in the test's root once the late park has run
+    /// under `--uitest-late-park`: `shown` if it left the page on screen,
+    /// else `hidden` (#1274). The test waits for the file, so a failed write
+    /// fails it.
+    static func recordLatePark(shown: Bool) {
+        guard let root = active?.root else { return }
+        try? Data((shown ? "shown" : "hidden").utf8).write(
+            to: root.appendingPathComponent("late-park.txt", isDirectory: false), options: .atomic)
+    }
 
     /// Under `-UITesting`, appends `line` to `menu-commands.log` in the
     /// test's root, which the simulator shares with the test: what a menu

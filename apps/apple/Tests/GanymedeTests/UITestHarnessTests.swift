@@ -93,6 +93,20 @@ final class UITestHarnessTests: XCTestCase {
         XCTAssertEqual(config?.withholdsFocusedMenuValues, true)
     }
 
+    /// `--uitest-late-park` takes a positive number of seconds (#1274).
+    func testParseLatePark() {
+        func latePark(_ value: String...) -> TimeInterval? {
+            UITestHarness.parse(arguments: ["-UITesting", "--uitest-late-park"] + value)?.latePark
+        }
+        XCTAssertEqual(latePark("20"), 20)
+        XCTAssertEqual(latePark("1.5"), 1.5)
+        for bad in ["0", "-1", "inf", "nan", "soon"] {
+            XCTAssertNil(latePark(bad), bad)
+        }
+        XCTAssertNil(latePark())
+        XCTAssertNil(UITestHarness.parse(arguments: ["-UITesting"])?.latePark)
+    }
+
     /// `--uitest-menu-keys` seeds the keys of the app's commands (#1169).
     func testParseMenuKeys() {
         let config = UITestHarness.parse(
