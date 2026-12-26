@@ -9047,6 +9047,14 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
       expect(screen.getByTestId('pane')).toHaveTextContent('b.ipynb');
     });
 
+    it('leaves a conversation opened again after a trash', async () => {
+      const { agents } = keep(app, 'a.ipynb');
+      await send(['a.ipynb', null]);
+      openAgentStorageKey(app, 'a.ipynb', undefined);
+      await open(appUrl);
+      expect(agentAt(app, 'a.ipynb')).toBe(agents[0]);
+    });
+
     it('deletes a trashed notebook’s conversation opened before the page heard', async () => {
       keep(app, 'a.ipynb');
       await vi.advanceTimersByTimeAsync(10);
