@@ -527,7 +527,10 @@ final class KernelProviderRestart {
         writes += 1
     }
 
-    func settle() {
+    /// Nothing is owed any more. `writes` is the count when the caller began:
+    /// a restart owed since then stays owed.
+    func settle(ifWrites writes: Int? = nil) {
+        if let writes, writes != self.writes { return }
         set(false)
     }
 
@@ -566,7 +569,7 @@ final class KernelProviderSettings {
     /// starts with the setting and no restart is owed. A failure stays in
     /// `error`, and the server is turned on all the same.
     func serverTurningOn() {
-        write()
+        _ = write()
     }
 
     /// At app start and when the background server's status is read again:
@@ -585,6 +588,8 @@ final class KernelProviderSettings {
             guard let patch = KernelProviderReservation.missingPatch(in: config, identity: identity)
             else {
                 error = nil
+                // Turned off since: a restart would open no socket.
+                if !KernelProviderReservation.opensSocket(config) { restart.settle() }
                 return false
             }
             try store.set(patch)

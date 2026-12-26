@@ -1126,6 +1126,33 @@ final class ThisMacChecksTests: XCTestCase {
         XCTAssertFalse(checks.providerRestart.isOwed)
     }
 
+    /// The restart's own status callback can write the setting and owe a
+    /// restart: settling the one that ran must not drop it.
+    @MainActor
+    func testARestartOwedDuringAnotherRestartGetsACheckOfItsOwn() async {
+        let world = providerlessWorld()
+        world.stale = .stale(staleServer())
+        let log = StaleLog()
+        log.kernels = 0
+        let checks = staleChecks(world, log)
+        checks.restartBackgroundServer = { stillNeeded in
+            guard await stillNeeded() else { return false }
+            log.restarts += 1
+            if log.restarts == 1 {
+                world.stale = .notStale(jobPID: 6262)
+                world.providersOff = .stale(self.providerlessServer(pid: 6262))
+                checks.providerRestart.owe()
+            } else {
+                world.providersOff = .notStale(jobPID: 7373, hasKernelProvidersSocket: true)
+            }
+            return true
+        }
+
+        await check(checks)
+        XCTAssertEqual(log.restarts, 2)
+        XCTAssertFalse(checks.providerRestart.isOwed)
+    }
+
     @MainActor
     func testTheBackgroundServerBeingOffSettlesTheRestart() async {
         let world = providerlessWorld()

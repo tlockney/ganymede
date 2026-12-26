@@ -14,9 +14,11 @@
   one left over from an update: at once with no kernels, else after asking.
 - The restart owed is kept in the app's defaults, so it survives a quit. It
   is cleared when a restart runs or fails (or one already queued covers it),
-  on **Later**, when a check sees the server's socket, and when the server is
-  off. A check that can't tell keeps it. So a server that can't open the
+  on **Later**, when a check sees the server's socket, and when the server or
+  the setting is off. A check that can't tell keeps it. So a server that can't open the
   socket isn't restarted twice.
+- Added `reserve` entries alone don't restart a server that has its socket:
+  it reads them at its next restart.
 - A server already asked about for an update in the same run isn't asked
   again for the setting until the next launch.
 - A failed restart now shows under Background Server too, not only under MCP.

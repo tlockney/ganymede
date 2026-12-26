@@ -373,7 +373,7 @@ final class ThisMacChecks {
         staleCheck = Task { [weak self, world] in
             let check = await world.staleBackgroundServer(wantsKernelProviders: wants)
             guard let self else { return }
-            await self.handle(check, wantsKernelProviders: wants)
+            await self.handle(check, wantsKernelProviders: wants, writes: writes)
             self.staleCheck = nil
             // Owed since this check was asked: it asked without it.
             if writes != self.providerRestart.writes {
@@ -397,14 +397,18 @@ final class ThisMacChecks {
     /// and the background server is still enabled, checked again when the
     /// restart's turn comes: the person may have taken minutes to answer, and
     /// a restart may be ahead of it.
-    private func handle(_ check: StaleBackgroundServerCheck, wantsKernelProviders: Bool) async {
+    /// `writes` is `providerRestart.writes` from when the check began: a
+    /// restart owed since then isn't settled by this one.
+    private func handle(
+        _ check: StaleBackgroundServerCheck, wantsKernelProviders: Bool, writes: Int
+    ) async {
         let stale: StaleBackgroundServer
         switch check {
         case .unknown:
             return
         case .notStale(let jobPID, let hasKernelProvidersSocket):
             handledStalePIDs.formIntersection(jobPID.map { [$0] } ?? [])
-            if hasKernelProvidersSocket { providerRestart.settle() }
+            if hasKernelProvidersSocket { providerRestart.settle(ifWrites: writes) }
             return
         case .stale(let server):
             stale = server
@@ -420,7 +424,7 @@ final class ThisMacChecks {
         case .ask:
             guard let askToRestart else { return }
             guard await askToRestart(stale, count) else {
-                providerRestart.settle()
+                providerRestart.settle(ifWrites: writes)
                 return
             }
         }
@@ -444,14 +448,14 @@ final class ThisMacChecks {
                 handledStalePIDs.remove(stale.pid)
                 return
             case .notStale(_, let hasKernelProvidersSocket):
-                if hasKernelProvidersSocket { providerRestart.settle() }
+                if hasKernelProvidersSocket { providerRestart.settle(ifWrites: writes) }
             case .stale:
                 // Another process, or the server was turned off: the check
                 // that follows handles it.
                 break
             }
         } else {
-            providerRestart.settle()
+            providerRestart.settle(ifWrites: writes)
         }
         refresh()
     }

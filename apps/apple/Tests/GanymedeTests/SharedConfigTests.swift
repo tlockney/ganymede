@@ -794,6 +794,36 @@ final class KernelProviderSettingsTests: XCTestCase {
         XCTAssertNil(settings.error)
     }
 
+    /// Written, not restarted yet, then turned off in the file: a restart
+    /// would open no socket.
+    func testTurningTheProvidersOffInTheFileSettlesAnOwedRestart() {
+        for config: [String: Any] in [
+            ["kernel_providers": ["enabled": false]],
+            ["kernel_providers": ["enabled": true], "token": ""],
+        ] {
+            let store = Store()
+            let restart = KernelProviderRestart()
+            let settings = makeSettings(store, restart)
+            settings.serverStatusChanged(.enabled)
+            XCTAssertTrue(restart.isOwed)
+
+            store.config = config
+            settings.serverStatusChanged(.enabled)
+            XCTAssertFalse(restart.isOwed)
+            XCTAssertEqual(store.patches.count, 1)
+        }
+    }
+
+    func testAFileThatCannotBeReadKeepsAnOwedRestart() {
+        let store = Store()
+        let restart = KernelProviderRestart()
+        let settings = makeSettings(store, restart)
+        settings.serverStatusChanged(.enabled)
+        store.readError = "cannot read"
+        settings.serverStatusChanged(.enabled)
+        XCTAssertTrue(restart.isOwed)
+    }
+
     func testAddingOnlyTheReservationsOwesARestartToo() throws {
         let store = Store()
         store.config = ["kernel_providers": ["enabled": true]]

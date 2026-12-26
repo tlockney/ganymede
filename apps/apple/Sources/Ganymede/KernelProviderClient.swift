@@ -58,6 +58,13 @@ enum KernelProviderReservation {
         return ["kernel_providers": table]
     }
 
+    /// Whether a server started with `config` (`ganymede.toml` as read) opens
+    /// the provider socket: `enabled = true`, with auth on.
+    static func opensSocket(_ config: [String: Any]) -> Bool {
+        let table = config["kernel_providers"] as? [String: Any]
+        return GanymedeConfig.boolValue(table?["enabled"]) == true && config["token"] as? String != ""
+    }
+
     /// The patch that adds what kernel providers still need in `config`
     /// (`ganymede.toml` as read), or nil when the app writes nothing
     /// (ganymede#1302):

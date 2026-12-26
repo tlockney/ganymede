@@ -772,8 +772,9 @@ final class AppModel {
         let previous = backgroundServerStatus
         backgroundServerStatus = backgroundServerService.status
         let updated = backgroundServerStatus
-        // Off or awaiting approval, there is no restart to have failed.
-        if updated != .enabled, previous != updated { mcpSettings.clearRestartError() }
+        // Off or awaiting approval, there is no restart to have failed; and
+        // one that left the server off is over once it is on again.
+        if previous != updated { mcpSettings.clearRestartError() }
         // Before the check, so it restarts a server that started without the
         // setting (the menu bar helper turned it on, or it was just approved).
         kernelProviderSettings.serverStatusChanged(updated)

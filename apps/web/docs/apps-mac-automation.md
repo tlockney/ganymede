@@ -306,13 +306,16 @@ appear at the server's next restart (**Restart Server** in the menu
 bar). The app restarts a server for this once, so one that can't open the
 socket isn't restarted again and again. If you quit before answering, or
 the app can't tell whether the server needs the restart, it tries again.
+A restart that fails shows its error under **Background Server** and isn't
+tried again; use **Restart Server**.
 
 Nothing is written while the background server is off; if turning it on
 fails, the setting written just before stays. With `enabled = false`
 nothing is written, so set that to keep the in-app kernels off the
 background server. With `enabled = true`, a signed build adds only the
 `reserve` entries missing for its kernel names, and leaves the others as
-they are. With `token = ""` nothing is written either: with auth off the
+they are; a server that has its socket open already reads them at its next
+restart. With `token = ""` nothing is written either: with auth off the
 server never opens the socket. A hand-run `ganymede serve` reads the same
 `ganymede.toml`, so it opens the socket too, and the app registers its
 kernels only with its own verified servers. `ganymede` 0.18.0 and earlier
