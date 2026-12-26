@@ -57,7 +57,7 @@ final class NotebookMoveTests: XCTestCase {
             PageScripts.install(
                 on: view, loaded: nil, place: .thisDevice,
                 settings: PlaceSettings(sharesName: false, usesDevice: false), move: tab.move,
-                localRoot: nil)
+                unheard: [], localRoot: nil)
             return view.configuration.userContentController.userScripts.map(\.source)
         }
         XCTAssertTrue(install().contains(move.pageScriptSource))

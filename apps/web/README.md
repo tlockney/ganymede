@@ -543,15 +543,28 @@ destructive-command pattern check on `shell_run` (auto-run kernel code
 and notebook cells are not parsed and can still modify or delete files
 through kernel APIs). Read-only notebooks refuse mutations and
 execution, and conversations persist per notebook in IndexedDB. For
-notebooks on this device and this Mac, a conversation follows its
-notebook through a rename or move made in the app, and a new notebook at
-the old name starts empty. One moved by another program, or in the Mac
-sidebar with no page of its server open, doesn't bring it along, unless it
-was open in a window at Quit and is reopened at launch on the same server.
-A folder of a connected machine renamed in the Mac sidebar isn't followed.
-Trashing a notebook, with a page of its server open, deletes its conversation:
-in the app's own sidebar only for one on this device or this Mac, in the web
-page's sidebar for one on any server.
+notebooks on this device and this Mac, a conversation follows its notebook
+through a rename or move made in the app, and a new notebook at the old
+name starts empty. Trashing a notebook deletes its conversation: in the
+app's own sidebar only for one on this device or this Mac, in the web
+page's sidebar for one on any server. The app saves each rename, move and
+trash made in the Mac sidebar until a page of that server has applied it,
+so one made with no such page open is applied when the next one loads; for
+a server of this Mac other than the app's own, only while its root folder
+is the same. It saves at most 500. One moved by another program doesn't
+bring its conversation along, unless it was open in a window at Quit and is
+reopened at launch on the same server. A folder of a connected machine
+renamed in the Mac sidebar isn't followed. Nor are these handled: the same
+notebook open in two pages and renamed through one of them; two notebooks
+that v0.23.0 gave one conversation, or one notebook with a conversation
+under both the app's own server and the background server; and a saved
+connection to a server of this Mac while the app can't verify it. A launch
+where the app had to use another port applies the saved moves to that
+port's data only, since its pages keep their data per port, and they aren't
+applied again on the usual one. The app's own server and the background
+server share one conversation for each file, but a saved move is applied
+only by pages of the server whose sidebar made it: until one loads, a page
+of the other still finds the conversation at the old name.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

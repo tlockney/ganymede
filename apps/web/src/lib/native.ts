@@ -247,19 +247,25 @@ export function searchRequest(arg: string | undefined): SearchRequest | null {
  * The `file-moved` command's argument: a file or folder the app renamed
  * (`to`) or deleted (`to: null`) itself, not through the contents API, so
  * the page's Recents follow it (#240). `at` is when, in ms: a page still
- * loading hears of it late (#1226). Null when it isn't one.
+ * loading hears of it late (#1226). `id`, from the Mac app, is what the page
+ * confirms once it has applied it (#1232). Null when it isn't one.
  */
 export function fileMove(
   arg: string | undefined,
-): { from: string; to: string | null; at?: number } | null {
+): { from: string; to: string | null; at?: number; id?: string } | null {
   if (!arg) return null;
   try {
     const value: unknown = JSON.parse(arg);
     if (!value || typeof value !== 'object') return null;
-    const { from, to, at } = value as Record<string, unknown>;
+    const { from, to, at, id } = value as Record<string, unknown>;
     if (typeof from !== 'string' || !from) return null;
     if (to !== null && (typeof to !== 'string' || !to)) return null;
-    return typeof at === 'number' ? { from, to, at } : { from, to };
+    return {
+      from,
+      to,
+      ...(typeof at === 'number' ? { at } : {}),
+      ...(typeof id === 'string' && id ? { id } : {}),
+    };
   } catch {
     return null;
   }
@@ -486,6 +492,11 @@ export type PageState = {
   notebookFind: NotebookFind | null;
   /** The kernel's variables while the app's inspector shows them (#249), or null. */
   variables: PageVariables | null;
+  /**
+   * The ids of the sidebar moves this page has applied, or found applied
+   * (#1232): the app then forgets them. Left out when there are none.
+   */
+  heardMoves?: string[];
 };
 
 /** Pagination state for an expanded or focused container in `PageState.variables` (#1085). */

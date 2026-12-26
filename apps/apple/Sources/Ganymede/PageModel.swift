@@ -435,10 +435,10 @@ final class PageModel {
     /// Tells the page that the app renamed (`to`) or deleted (`to` nil) a file
     /// or folder, so what it keeps by path, agent sessions above all, follows
     /// (#1226). Server paths of `place`; a machine's page is not told, as its
-    /// files are not this Mac's.
-    func fileMoved(from: String, to: String?, in place: Place, at: Date = Date()) {
+    /// files are not this Mac's. `id` is what the page confirms (#1232).
+    func fileMoved(from: String, to: String?, in place: Place, at: Date = Date(), id: String? = nil) {
         guard place.indexesLocally else { return }
-        run("file-moved", arg: PageState.fileMoved(from: from, to: to, at: at))
+        run("file-moved", arg: PageState.fileMoved(from: from, to: to, at: at, id: id))
     }
 
     /// Runs a command that acts on the open notebook, such as the reference's

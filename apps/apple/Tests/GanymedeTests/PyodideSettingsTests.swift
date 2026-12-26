@@ -63,6 +63,7 @@ final class PyodideSettingsTests: XCTestCase {
             loaded: nil,
             place: .thisDevice,
             settings: settings,
+            unheard: [],
             localRoot: nil,
             pyodideDefaults: store
         )
@@ -89,6 +90,7 @@ final class PyodideSettingsTests: XCTestCase {
                 loaded: nil,
                 place: .thisDevice,
                 settings: settings,
+                unheard: [],
                 localRoot: nil,
                 pyodideDefaults: store
             )
@@ -120,7 +122,7 @@ final class PyodideSettingsTests: XCTestCase {
         func rootScripts(_ place: Place, _ localRoot: String?) -> [WKUserScript] {
             PageScripts.install(
                 on: view, loaded: nil, place: place, settings: PlaceSettings(),
-                localRoot: localRoot, pyodideDefaults: store)
+                unheard: [], localRoot: localRoot, pyodideDefaults: store)
             return view.configuration.userContentController.userScripts
                 .filter { $0.source.contains("ganymedeLocalRoot") }
         }

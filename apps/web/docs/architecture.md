@@ -536,11 +536,19 @@ settings button, or a `ganymede:show-settings` window event).
   window on this Mac other than through the app's own server, the Mac app
   gives the page that server's folder (`window.ganymedeLocalRoot`), and the
   id is the one the app's own server gives the file. Both storages belong to
-  the page's origin, port included, so the app keeps to one port.
+  the page's origin, port included, so the app keeps to one port. The app
+  keeps each rename, move and trash of the Mac sidebar, under an id, until a
+  page confirms it: an open page is told the id with the command, and each
+  page of that server the app loads is given those still unconfirmed
+  (`window.ganymedeUnheardMoves`), which it applies before it opens anything.
+  The pages of one origin note the ids applied in local storage, so what is
+  kept by path moves once at a load; each page posts the ids back as `heardMoves`, and
+  the app forgets them.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in
-  > the latest release, which leaves the database behind.
+  > the latest release, which leaves the database behind and doesn't keep
+  > such a move.
 
 - `index.ts` and `tools.ts` are the spike's harness and notebook tools
   (ganymede-ui#124); the agent panel that uses them comes next.
