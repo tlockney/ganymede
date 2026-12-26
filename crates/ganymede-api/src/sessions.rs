@@ -1192,6 +1192,8 @@ mod tests {
         let busy = started(&m, Some("fake"), None).await.unwrap();
         let _c = m.connect_client(&busy.id).unwrap();
         tokio::time::sleep(Duration::from_millis(120)).await;
+        // Told to stop, it starts no cull.
+        assert!(m.cull_idle_unless(|| true).await.is_empty());
         assert_eq!(m.cull_idle().await, vec![k.id.clone()]);
         assert_eq!(m.list().len(), 1);
     }

@@ -714,6 +714,41 @@ mod tests {
         assert!(!logged(&kernel, "restarting it"));
     }
 
+    /// A restart whose caller goes away (a request dropped part way) still
+    /// finishes: the kernel is not left counted as starting for good, which
+    /// would refuse every restart of the server.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_restart_leaves_no_kernel_starting() {
+        // Dropped while the launch waits.
+        let f = fake_with(in_process, 1, KernelManagerConfig::default());
+        let kernel = started(&f.m).await;
+        let (m, id) = (f.m.clone(), kernel.id.clone());
+        let restart = tokio::spawn(async move { m.restart(&id).await });
+        until("the relaunch", || {
+            f.launcher.launches.load(Ordering::SeqCst) == 2
+        })
+        .await;
+        restart.abort();
+        assert!(restart.await.unwrap_err().is_cancelled());
+        f.launcher.open.add_permits(100);
+        until("the kernel to settle", || f.m.busy().is_empty()).await;
+        assert!(kernel.session().is_alive());
+
+        // Dropped while the new process has yet to answer.
+        f.transports.silent.store(1, Ordering::SeqCst);
+        let (m, id) = (f.m.clone(), kernel.id.clone());
+        let launches = f.launcher.launches.load(Ordering::SeqCst);
+        let restart = tokio::spawn(async move { m.restart(&id).await });
+        until("the silent process", || {
+            f.launcher.launches.load(Ordering::SeqCst) > launches
+                && f.transports.silent.load(Ordering::SeqCst) == 0
+        })
+        .await;
+        restart.abort();
+        assert!(restart.await.unwrap_err().is_cancelled());
+        until("the kernel to settle", || f.m.busy().is_empty()).await;
+    }
+
     /// A kernel that is busy starting finishes, retries included.
     #[tokio::test(start_paused = true)]
     async fn a_start_under_way_retries_during_a_hold() {

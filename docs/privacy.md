@@ -100,3 +100,13 @@ When crash reporting is on for the server, kernels it starts get
 `CDP_KERNEL_CRASH_REPORTS=1` in their environment, and cdp-kernel
 reports its own crashes only then. cdp-kernel's own documentation says
 what it sends.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+A [restart in place](kernels.md#restart-the-server-and-keep-kernels)
+reads the setting again. Kernels started after it follow the change. A
+kernel kept across it has the environment it was started with, so it
+follows the change once it is restarted. A `CDP_KERNEL_CRASH_REPORTS` you
+set yourself stays when the server's setting is off.

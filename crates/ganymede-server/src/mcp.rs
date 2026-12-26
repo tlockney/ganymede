@@ -1528,6 +1528,13 @@ impl Notebooks {
         self.can_execute()?;
         let path = self.path(a.path)?;
         let (kernel_id, kernel_name) = self.kernel_for(&path, None).await?;
+        // Under way from before the kernel restart, not only once queued.
+        let _work = self
+            .state
+            .restart
+            .work
+            .begin(Some(&kernel_id))
+            .ok_or_else(|| err(crate::execute::RESTARTING))?;
         let restart = a.restart.unwrap_or(true);
         if restart {
             self.state
@@ -3503,6 +3510,12 @@ impl Notebooks {
         source: String,
         timeout: Duration,
     ) -> Result<CallToolResult, McpError> {
+        let _work = self
+            .state
+            .restart
+            .work
+            .begin(Some(kernel_id))
+            .ok_or_else(|| err(crate::execute::RESTARTING))?;
         self.state
             .kernels
             .wait_started(kernel_id)
@@ -4990,5 +5003,51 @@ mod tests {
         assert_eq!(&bytes[..4], b"\x89PNG");
         assert!(bytes.len() > 8, "a whole PNG, not the second output's");
         assert_eq!(image(&blocks[1]), ("image/png".to_string(), png));
+    }
+
+    /// Scratch runs and "run all" are refused while a restart is being
+    /// decided, "run all" before it restarts the kernel.
+    #[tokio::test]
+    async fn runs_are_refused_while_a_restart_holds_them() {
+        use crate::restart::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = testing::Fake::new(dir.path());
+        testing::notebook(dir.path(), "nb.ipynb", "echo");
+        let tools = Notebooks::new(
+            fake.state.clone(),
+            Arc::new(McpOptions {
+                read_only: false,
+                no_execute: false,
+                images: false,
+                not_joined: None,
+                outputs_dir: None,
+            }),
+            Default::default(),
+        );
+        let run_all = || {
+            let args = serde_json::from_value(serde_json::json!({"path": "nb.ipynb"})).unwrap();
+            tools.notebook_run_all(Parameters(args))
+        };
+        run_all().await.unwrap();
+        let kernel = fake.state.kernels.list()[0].id.clone();
+        let launched = || fake.kernels.launched.load(Ordering::SeqCst);
+        let before = launched();
+
+        let hold = fake.state.restart.work.hold();
+        let refused = |e: McpError| assert!(e.message.contains("restarting"), "{e:?}");
+        refused(run_all().await.unwrap_err());
+        assert_eq!(launched(), before, "the kernel was restarted");
+        let timeout = Duration::from_secs(5);
+        refused(
+            tools
+                .scratch(&kernel, "echo".into(), timeout)
+                .await
+                .unwrap_err(),
+        );
+        drop(hold);
+        tools
+            .scratch(&kernel, "echo".into(), timeout)
+            .await
+            .unwrap();
     }
 }

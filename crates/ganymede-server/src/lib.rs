@@ -26,6 +26,7 @@ pub mod mount;
 pub mod mounts;
 mod path_locks;
 pub(crate) mod recovery;
+pub mod restart;
 pub(crate) mod room_lock;
 mod room_ops;
 pub mod routes;
@@ -138,6 +139,9 @@ pub struct AppState {
     pub update: Arc<update::Update>,
     /// Open websockets, and the stop signal sent to them ([`connections`]).
     pub conns: Arc<connections::Connections>,
+    /// `POST /api/server/restart` ([`restart`]). The default answers 501,
+    /// as an embedded server does.
+    pub restart: Arc<restart::Control>,
 }
 
 /// The API router, login pages, and JupyterLab or generic static assets

@@ -100,6 +100,7 @@ pub trait Responder: Send + Sync + 'static {
 pub struct HostLink {
     shared: Arc<Shared>,
     task: AbortHandle,
+    session: KernelSession,
 }
 
 struct Shared {
@@ -116,6 +117,10 @@ struct Shared {
     live: AtomicBool,
     /// Calls in flight, by the kernel's id for them.
     calls: Mutex<HashMap<String, AbortHandle>>,
+    /// The kernel subshell the driver made, once it has one.
+    subshell: Mutex<Option<String>>,
+    /// The comm calls are answered on, if one is open.
+    current: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -141,6 +146,57 @@ impl Drop for HostLink {
 }
 
 impl HostLink {
+    /// Stop answering, close the open host comm in the kernel and delete
+    /// the subshell made for it, so code still running in the kernel can't
+    /// call on the old comm. The returned future borrows nothing: keep the
+    /// link until it is done, so the kernel's answers stay out of what
+    /// clients get. It waits for the kernel without limit: bound it.
+    pub fn close(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let (shared, task, session) =
+            (self.shared.clone(), self.task.clone(), self.session.clone());
+        async move {
+            task.abort();
+            // So the driver can't send an open after the close below.
+            while !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            shared.live.store(false, Ordering::SeqCst);
+            shared.abort_calls();
+            let subshell = shared.subshell.lock().unwrap().take();
+            let current = shared.current.lock().unwrap().take();
+            let Some(subshell) = subshell else { return };
+            let message = |msg_type: &str, content: Value| {
+                Message::new(msg_type, &shared.tag, "ganymede", &content)
+            };
+            if let Some(comm_id) = current {
+                let data = json!({"error": "the server is restarting"});
+                let mut close = message("comm_close", json!({"comm_id": comm_id, "data": data}));
+                close.header.subshell_id = Some(subshell.clone());
+                if let Err(e) = session.send(Channel::Shell, close).await {
+                    tracing::debug!("host comm not closed: {e}");
+                    return;
+                }
+                // A `comm_close` has no reply: a request behind it on the
+                // same subshell is answered once it has been handled.
+                let mut info = message("kernel_info_request", json!({}));
+                info.header.subshell_id = Some(subshell.clone());
+                if let Err(e) = session
+                    .request(Channel::Shell, info, false, Duration::MAX)
+                    .await
+                {
+                    tracing::debug!("host comm close not confirmed: {e}");
+                }
+            }
+            let delete = message("delete_subshell_request", json!({"subshell_id": subshell}));
+            if let Err(e) = session
+                .request(Channel::Control, delete, false, Duration::MAX)
+                .await
+            {
+                tracing::debug!("host subshell not deleted: {e}");
+            }
+        }
+    }
+
     /// Whether a message from the kernel belongs to the host comm, and so
     /// stays out of what other clients get: replies and statuses for the
     /// host's own messages, the comm's traffic, and a kernel's open of
@@ -188,6 +244,8 @@ pub fn attach(
         comm_ids: Mutex::default(),
         live: AtomicBool::new(false),
         calls: Mutex::default(),
+        subshell: Mutex::default(),
+        current: Mutex::default(),
     });
     // Subscribed before anything is sent, so nothing is missed.
     let rx = session.subscribe_lossless();
@@ -198,10 +256,13 @@ pub fn attach(
         responder,
         version: version.to_string(),
         subshell: String::new(),
-        current: Mutex::new(None),
     };
     let task = tokio::spawn(driver.run(rx)).abort_handle();
-    HostLink { shared, task }
+    HostLink {
+        shared,
+        task,
+        session: session.clone(),
+    }
 }
 
 struct Driver {
@@ -211,8 +272,6 @@ struct Driver {
     responder: Arc<dyn Responder>,
     version: String,
     subshell: String,
-    /// The comm calls are answered on, if one is open.
-    current: Mutex<Option<String>>,
 }
 
 /// Marks the driver gone, however it ends.
@@ -235,12 +294,15 @@ impl Driver {
             return;
         }
         match self.create_subshell().await {
-            Some(id) => self.subshell = id,
+            Some(id) => {
+                *self.shared.subshell.lock().unwrap() = Some(id.clone());
+                self.subshell = id;
+            }
             None => return,
         }
         let comm_id = uuid::Uuid::new_v4().simple().to_string();
         self.shared.comm_ids.lock().unwrap().insert(comm_id.clone());
-        *self.current.lock().unwrap() = Some(comm_id.clone());
+        *self.shared.current.lock().unwrap() = Some(comm_id.clone());
         self.shared.live.store(true, Ordering::SeqCst);
         let _live = Live(self.shared.clone());
         let hello = self.hello().await;
@@ -257,7 +319,7 @@ impl Driver {
                 "comm_close" if self.is_ours(&msg) => {
                     // No target in the kernel, or the client closed it. A
                     // client may still open one later.
-                    *self.current.lock().unwrap() = None;
+                    *self.shared.current.lock().unwrap() = None;
                     self.shared.abort_calls();
                 }
                 "comm_msg" if self.is_ours(&msg) => self.message(&msg),
@@ -268,7 +330,7 @@ impl Driver {
 
     fn is_ours(&self, msg: &Message) -> bool {
         let id = msg.content["comm_id"].as_str();
-        id.is_some() && self.current.lock().unwrap().as_deref() == id
+        id.is_some() && self.shared.current.lock().unwrap().as_deref() == id
     }
 
     async fn create_subshell(&self) -> Option<String> {
@@ -310,7 +372,7 @@ impl Driver {
         };
         self.shared.comm_ids.lock().unwrap().insert(id.to_string());
         let taken = {
-            let mut current = self.current.lock().unwrap();
+            let mut current = self.shared.current.lock().unwrap();
             if current.is_some() {
                 true
             } else {

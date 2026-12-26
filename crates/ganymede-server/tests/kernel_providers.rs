@@ -338,6 +338,7 @@ fn state(
         registered: Some(registered.clone()),
         update: Default::default(),
         conns: Default::default(),
+        restart: Default::default(),
     }
 }
 
@@ -533,6 +534,8 @@ async fn the_socket_is_named_in_the_info_file() {
         page: "",
         kernel_providers_socket: Some(&path),
         role: None,
+        restart_in_place: false,
+        started: "",
     };
     assert_eq!(
         info.to_json()["kernel_providers_socket"],

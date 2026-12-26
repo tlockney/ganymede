@@ -360,3 +360,24 @@ async fn dropping_the_link_ends_its_calls() {
     }
     panic!("the call outlived the link");
 }
+
+/// `close` ends the comm in the kernel, so code holding it is told at once,
+/// and keeps what the kernel says about that out of clients' sight.
+#[tokio::test]
+async fn closing_the_link_closes_the_comm_in_the_kernel() {
+    let s = boot(true).await;
+    let link = link(&s);
+    opened(&s).await;
+    let mut rx = s.subscribe();
+    tokio::time::timeout(T, link.close()).await.expect("closed");
+    assert_eq!(run(&s, "host-hello").await, "no host\n");
+    let mut deleted = false;
+    while let Ok((channel, m)) = rx.try_recv() {
+        let parent = m.parent_header.as_ref().map(|h| h.msg_type.as_str());
+        if parent == Some("delete_subshell_request") {
+            deleted = true;
+            assert!(link.is_host_message(channel, &m), "{m:?}");
+        }
+    }
+    assert!(deleted, "the subshell was not deleted");
+}

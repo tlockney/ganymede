@@ -22,6 +22,9 @@ pub const GOING_AWAY: u16 = 1001;
 /// The close reason clients can show or match on. Part of the contract
 /// with the apps.
 pub const SHUTTING_DOWN: &str = "server shutting down";
+/// The close reason when the server restarts in place (#1307): a client
+/// reconnects as after any dropped connection.
+pub const RESTARTING: &str = "server restarting";
 
 /// How long [`go_away`] waits to send its close frame, and again to hear
 /// the client's answer, so a slow client never holds the server up.
@@ -37,7 +40,8 @@ pub const CLOSE_WAIT: Duration = Duration::from_secs(2);
 pub struct Connections {
     open: AtomicUsize,
     remote: AtomicUsize,
-    stopping: watch::Sender<bool>,
+    /// The close reason, once the server is stopping.
+    stopping: watch::Sender<Option<&'static str>>,
     /// Woken each time a connection ends: [`Connections::wait_closed`].
     ended: Notify,
 }
@@ -47,7 +51,7 @@ impl Default for Connections {
         Self {
             open: AtomicUsize::new(0),
             remote: AtomicUsize::new(0),
-            stopping: watch::channel(false).0,
+            stopping: watch::channel(None).0,
             ended: Notify::new(),
         }
     }
@@ -81,7 +85,12 @@ impl Connections {
     /// Tells every open websocket, and any that opens later, to close
     /// with 1001 `server shutting down`.
     pub fn begin_shutdown(&self) {
-        self.stopping.send_replace(true);
+        self.stopping.send_replace(Some(SHUTTING_DOWN));
+    }
+
+    /// [`Self::begin_shutdown`], with the reason `server restarting`.
+    pub fn begin_restart(&self) {
+        self.stopping.send_replace(Some(RESTARTING));
     }
 
     /// Resolves once no websocket is open, or after `limit`. A handler's
@@ -110,14 +119,18 @@ impl Connections {
 pub struct ConnGuard {
     conns: Arc<Connections>,
     remote: bool,
-    stop: watch::Receiver<bool>,
+    stop: watch::Receiver<Option<&'static str>>,
 }
 
 impl ConnGuard {
-    /// Resolves when the server begins to stop. Cancel-safe.
-    pub async fn stopping(&mut self) {
+    /// Resolves when the server begins to stop, with the close reason to
+    /// give. Cancel-safe.
+    pub async fn stopping(&mut self) -> &'static str {
         // The sender lives as long as `conns`, which the guard holds.
-        let _ = self.stop.wait_for(|stopping| *stopping).await;
+        match self.stop.wait_for(Option::is_some).await {
+            Ok(reason) => reason.unwrap_or(SHUTTING_DOWN),
+            Err(_) => SHUTTING_DOWN,
+        }
     }
 }
 
@@ -131,17 +144,17 @@ impl Drop for ConnGuard {
     }
 }
 
-/// Closes `socket` as the server stops: a 1001 close frame with
-/// [`SHUTTING_DOWN`], then a short wait for the client's own close, so the
+/// Closes `socket` as the server stops: a 1001 close frame with `reason`
+/// ([`SHUTTING_DOWN`] or [`RESTARTING`]), then a short wait for the client's own close, so the
 /// frame isn't lost to a reset when the socket is dropped with data
 /// unread. Each of the two waits lasts at most `wait`.
-pub async fn go_away<S, E>(socket: &mut S, wait: Duration)
+pub async fn go_away<S, E>(socket: &mut S, reason: &'static str, wait: Duration)
 where
     S: Stream<Item = Result<Message, E>> + Sink<Message> + Unpin,
 {
     let frame = Message::Close(Some(CloseFrame {
         code: GOING_AWAY,
-        reason: SHUTTING_DOWN.into(),
+        reason: reason.into(),
     }));
     if !matches!(
         tokio::time::timeout(wait, socket.send(frame)).await,
@@ -240,6 +253,26 @@ pub fn request_is_remote(ext: &Extensions, headers: &HeaderMap, trust_xheaders: 
         headers,
         trust_xheaders,
     )
+}
+
+/// What `ganymede serve` prints to stderr when it restarts in place:
+/// `ended` are the kernels that can't be kept.
+pub fn restarting_message(connections: usize, kept: usize, ended: usize) -> String {
+    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let mut parts = vec![format!("keeping {}", count(kept, "kernel"))];
+    if ended > 0 {
+        parts.push(format!(
+            "ending {} that can't be kept",
+            count(ended, "kernel")
+        ));
+    }
+    if connections > 0 {
+        parts.push(format!(
+            "closing {}",
+            count(connections, "client connection")
+        ));
+    }
+    format!("Restarting: {}.", parts.join(", "))
 }
 
 /// What `ganymede serve` prints to stderr when it is stopped.
@@ -429,9 +462,12 @@ mod tests {
             sent: vec![],
         };
         let start = std::time::Instant::now();
-        tokio::time::timeout(Duration::from_secs(5), go_away(&mut silent, wait))
-            .await
-            .expect("bounded");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            go_away(&mut silent, SHUTTING_DOWN, wait),
+        )
+        .await
+        .expect("bounded");
         assert!(start.elapsed() >= wait);
         assert_eq!(
             silent.sent,
@@ -445,9 +481,12 @@ mod tests {
             stuck: true,
             sent: vec![],
         };
-        tokio::time::timeout(Duration::from_secs(5), go_away(&mut stuck, wait))
-            .await
-            .expect("bounded");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            go_away(&mut stuck, SHUTTING_DOWN, wait),
+        )
+        .await
+        .expect("bounded");
         assert!(stuck.sent.is_empty());
     }
 
@@ -546,6 +585,20 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), late.stopping())
             .await
             .expect("a guard opened after shutdown began is told at once");
+    }
+
+    #[tokio::test]
+    async fn a_restart_gives_its_own_reason() {
+        let conns = Arc::new(Connections::default());
+        let mut guard = conns.open(false);
+        conns.begin_restart();
+        assert_eq!(guard.stopping().await, "server restarting");
+        assert_eq!(restarting_message(0, 1, 0), "Restarting: keeping 1 kernel.");
+        assert_eq!(
+            restarting_message(2, 0, 1),
+            "Restarting: keeping 0 kernels, ending 1 kernel that can't be kept, \
+             closing 2 client connections."
+        );
     }
 
     #[test]

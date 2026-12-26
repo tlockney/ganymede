@@ -53,6 +53,7 @@
 //! off).
 
 use crate::collab::{send_to_notebook_room, Cmd};
+use crate::restart::Running;
 use crate::room_ops;
 use crate::routes::{HttpError, LenientJson};
 use crate::AppState;
@@ -81,6 +82,8 @@ const MAX_REMEMBERED_CELLS: usize = 256;
 const MAX_QUEUED_IDS: usize = 10_000;
 /// The longest `wait` a request may ask for.
 const MAX_WAIT: Duration = Duration::from_secs(3600);
+/// What a run is told while a restart is under way.
+pub(crate) const RESTARTING: &str = "the server is restarting";
 /// Who a run is credited to when a REST request names no one.
 pub(crate) const API_CLIENT: &str = "an API client";
 
@@ -147,6 +150,9 @@ pub(crate) type OnCellDone = Arc<dyn Fn(Option<&str>, &str, u64) + Send + Sync>;
 pub(crate) enum RoomCmd {
     /// Check and queue a batch.
     Enqueue {
+        /// The batch's place among the runs under way (#1307), which the
+        /// worker lets go once its cells are done.
+        work: Running,
         kernels: Arc<KernelManager>,
         kernel_id: String,
         cells: Vec<Selector>,
@@ -251,6 +257,7 @@ struct Batch {
     cells: Vec<Queued>,
     finished: Option<oneshot::Sender<BatchEnd>>,
     on_cell_done: Option<OnCellDone>,
+    work: Running,
 }
 
 /// A room's side of execution: its queue and how many cells are pending.
@@ -404,6 +411,7 @@ impl RoomExec {
     ) -> Effects {
         match cmd {
             RoomCmd::Enqueue {
+                work,
                 kernels,
                 kernel_id,
                 cells,
@@ -442,6 +450,7 @@ impl RoomExec {
                     cells: queued,
                     finished,
                     on_cell_done,
+                    work,
                 });
                 let _ = reply.send(Ok(ids));
                 fx
@@ -692,6 +701,8 @@ async fn run_worker(room: mpsc::UnboundedSender<Cmd>, mut rx: mpsc::UnboundedRec
                 },
             )));
         }
+        // Under way until here: no further cell of it is sent.
+        drop(batch.work);
     }
 }
 
@@ -1200,7 +1211,14 @@ pub async fn execute(
         }
         None => (None, None),
     };
+    // Under way from here: a restart either sees it or has it refused.
+    let work = state
+        .restart
+        .work
+        .begin(Some(&kernel_id))
+        .ok_or_else(|| HttpError(503, RESTARTING.into()))?;
     let cmd = Cmd::Exec(RoomCmd::Enqueue {
+        work,
         kernels: state.kernels.clone(),
         kernel_id,
         cells,
@@ -1311,7 +1329,13 @@ pub(crate) async fn run_and_wait(
 ) -> Result<RunEnd, String> {
     let (reply, answer) = oneshot::channel();
     let (finished, done) = oneshot::channel();
+    let work = state
+        .restart
+        .work
+        .begin(Some(kernel_id))
+        .ok_or(RESTARTING)?;
     let cmd = Cmd::Exec(RoomCmd::Enqueue {
+        work,
         kernels: state.kernels.clone(),
         kernel_id: kernel_id.to_string(),
         cells: cells.into_iter().map(|c| Selector::Id(c, None)).collect(),
@@ -2187,6 +2211,7 @@ mod request_tests {
             &mut room,
             Some("a.ipynb"),
             RoomCmd::Enqueue {
+                work: crate::restart::Work::default().begin(None).unwrap(),
                 kernels: kernels.clone(),
                 kernel_id: "k".into(),
                 cells: vec![id("a"), id("c")],
@@ -2236,6 +2261,7 @@ mod request_tests {
             &mut room,
             Some("a.ipynb"),
             RoomCmd::Enqueue {
+                work: crate::restart::Work::default().begin(None).unwrap(),
                 kernels: kernels.clone(),
                 kernel_id: "k".into(),
                 cells: vec![id("a")],
@@ -2268,6 +2294,7 @@ mod request_tests {
             &mut room,
             Some("a.ipynb"),
             RoomCmd::Enqueue {
+                work: crate::restart::Work::default().begin(None).unwrap(),
                 kernels: kernels.clone(),
                 kernel_id: "k".into(),
                 cells: Vec::new(),
@@ -2286,6 +2313,7 @@ mod request_tests {
             &mut room,
             Some("a.ipynb"),
             RoomCmd::Enqueue {
+                work: crate::restart::Work::default().begin(None).unwrap(),
                 kernels,
                 kernel_id: "k".into(),
                 cells: vec![id("missing")],

@@ -7,7 +7,8 @@
 //! version and the OS; everything else is dropped in `enabled::scrub` before a
 //! report leaves the machine.
 
-use std::ffi::OsStr;
+use ganymede_server::restart::Replaced;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 /// Overrides the config file: `1` (or `true`, `yes`, `on`) turns reporting
@@ -18,6 +19,25 @@ pub const ENV: &str = "GANYMEDE_CRASH_REPORTING";
 /// (cdp-kernel#423) may report its own crashes; unset, it sends nothing.
 /// It names a kernel, not a language, and lives in the CLI, not the host.
 pub const KERNEL_ENV: &str = "CDP_KERNEL_CRASH_REPORTS";
+
+/// What to do to [`KERNEL_ENV`], which `current` holds: `Some(Some(v))` to
+/// set it, `Some(None)` to remove it, `None` to leave it. And, when the
+/// server's own setting is what kernels then inherit, what it replaced.
+/// `carried` is that, from before a restart in place: without opting in it is
+/// put back, so a variable the user set stays and one the server set goes.
+pub fn kernel_env(
+    opted_in: bool,
+    carried: Option<Replaced>,
+    current: Option<OsString>,
+) -> (Option<Option<OsString>>, Option<Replaced>) {
+    if opted_in {
+        let replaced = carried.unwrap_or_else(|| Replaced {
+            before: current.map(|v| v.to_string_lossy().into_owned()),
+        });
+        return (Some(Some("1".into())), Some(replaced));
+    }
+    (carried.map(|c| c.before.map(OsString::from)), None)
+}
 
 /// Whether the user opted in: [`ENV`] when it is set to a value it knows,
 /// else `crash_reporting` in `config` (the config file's text, if any).
@@ -256,6 +276,40 @@ mod enabled {
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[test]
+    fn kernels_keep_the_users_variable_and_lose_the_servers() {
+        let was = |v: Option<&str>| Replaced {
+            before: v.map(String::from),
+        };
+        let os = |v: &str| Some(OsString::from(v));
+        // Not opted in: nothing is touched.
+        assert_eq!(kernel_env(false, None, os("mine")), (None, None));
+        // Opted in: set, noting what was there.
+        assert_eq!(
+            kernel_env(true, None, None),
+            (Some(os("1")), Some(was(None)))
+        );
+        assert_eq!(
+            kernel_env(true, None, os("0")),
+            (Some(os("1")), Some(was(Some("0"))))
+        );
+        // Still opted in after a restart: what the server set is not taken
+        // for the user's.
+        assert_eq!(
+            kernel_env(true, Some(was(None)), os("1")),
+            (Some(os("1")), Some(was(None)))
+        );
+        // No longer: the server's is removed, the user's put back.
+        assert_eq!(
+            kernel_env(false, Some(was(None)), os("1")),
+            (Some(None), None)
+        );
+        assert_eq!(
+            kernel_env(false, Some(was(Some("0"))), os("1")),
+            (Some(os("0")), None)
+        );
+    }
 
     #[test]
     fn env_wins_over_the_config_file() {

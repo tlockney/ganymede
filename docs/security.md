@@ -101,6 +101,30 @@ But any local user, and any process on the machine, can connect. Use it
 only where the port is reachable by you alone, such as inside a container
 whose port isn't published. The server logs a warning at start.
 
+## Restarting in place
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+Anyone who can change things on the server (with its token or login
+cookie) can ask it to [restart in
+place](kernels.md#restart-the-server-and-keep-kernels), as they can already
+run code. They can't choose what runs: the program is the path the server
+was started from, fixed at startup, and it gets the same arguments.
+Whoever can replace that file decides what the restarted server is, as
+with any restart. A refusal repeats the last lines of the new program's
+errors, with tokens taken out.
+
+To carry kernels over, the server writes `ganymede-restart-<pid>.json` in
+the Jupyter runtime directory. It holds the kernels' state, including the
+environment variables each was started with, which notebook's grant each
+has, the root directory or mounts, and a token the server generated
+itself. It is created readable only by you (mode 0600), never
+through a symlink, and the new server deletes it as soon as it has read it.
+The new server reads it only when told to by the server before it, and
+only if it is yours, private and carries that restart's random value.
+
 ## Listening beyond loopback
 
 `--ip 0.0.0.0` (or `::`, or a LAN address) listens on every interface,

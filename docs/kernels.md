@@ -299,6 +299,69 @@ kernels still start. The server retries every 15 seconds while the
 gateway is down, so the remote kernels come back on their own once it
 answers again.
 
+## Restart the server and keep kernels
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+An update or a change to `ganymede.toml` takes effect only when the server
+starts again, and a stop ends every kernel. On Linux and macOS, `ganymede
+serve` can instead run its program again in the same process and keep its
+kernels, with their variables:
+
+```sh
+ganymede update
+ganymede restart
+```
+
+`ganymede restart` asks the running server, waits until it is back and
+says how many kernels it kept. With several servers running it lists them;
+name one with `--pid`. It finds only servers reachable on loopback: one that
+listens on another address alone is restarted through
+[`POST /api/server/restart`](api.md#restart-the-server), which it uses.
+When the restart itself moves the server off loopback, the command reports
+the new address and exits without asking it what it kept.
+
+The server starts again with the arguments it was started with, at the
+same path, so it runs whatever program is there now. Kernel and session
+ids, the port and the token stay, unless the config file changes the
+address or the token. Before it stops anything, it asks that program
+whether it can start with those arguments and the config as it is now,
+open its log file and, for a changed `ip` or `port`, listen there; if not,
+nothing changes. Clients' websockets close and they connect again, and
+open rooms are saved first. A cell sent on a websocket still open just
+after the restart is accepted isn't refused: the server waits up to 5
+seconds for it, then restarts, and output it sends meanwhile may be lost.
+
+- It is refused while a cell is running, a kernel is starting, or cells are
+  queued or a run is under way (run all, `notebooks.run`,
+  `POST /api/notebooks/run`, an agent's run). Once it is accepted, new
+  runs are refused.
+- The root directory, or the mounts with their names and folders, stay as
+  they are: sessions and grants are paths under them. A config that changes
+  them is refused, and takes effect with a full restart (stop the server,
+  then start it). If the config changes between that check and the restart
+  itself, the kernels are kept but lose their sessions, their notebook and
+  every [host API grant](reference.md#the-host-api), for as long as they
+  run.
+- Crash reporting follows the config as it is now; a kept kernel follows a
+  change once it is restarted ([Privacy](privacy.md#cdp-kernel)).
+- `path_from_login_shell` is not read again: the server keeps the `PATH` it
+  has, so turning it on or off takes a full restart.
+- Terminals and language servers stop.
+- A kernel that notebooks share keeps the [grant](reference.md#the-host-api)
+  it had.
+- Kernels on a [gateway](#kernels-on-another-server) or a kernel provider
+  can't be carried over: it is refused unless you pass `--end-kernels`.
+- A cell's `jupyter.host()` client from before the restart is closed; call
+  `jupyter.host()` again.
+- Only `ganymede serve` does this, not `lab`, `ui`, `mcp` or the apps, and
+  not on Windows.
+
+A Ctrl-C or SIGTERM during a restart stops the server, kernels and all. If
+the new server can't start after all, its kernels end with it.
+
 ## More kernels
 
 Each kernel below ships its own kernelspec. Ganymede is tested on

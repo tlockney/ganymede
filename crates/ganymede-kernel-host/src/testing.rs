@@ -256,6 +256,11 @@ impl FakeKernel {
                     self.reply(channel, &msg, "create_subshell_reply", &reply)
                         .await;
                 }
+                (Channel::Control, "delete_subshell_request") if self.host => {
+                    let reply = serde_json::json!({"status": "ok"});
+                    self.reply(channel, &msg, "delete_subshell_reply", &reply)
+                        .await;
+                }
                 (Channel::Control, "usage_request") if self.usage => {
                     self.reply(channel, &msg, "usage_reply", &fake_usage())
                         .await;

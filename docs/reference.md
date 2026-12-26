@@ -21,6 +21,7 @@ same flags. The guides show them in use:
 | `kernel` | Start a kernel and print its connection file, as `jupyter kernel` |
 | `attach` | Run code on a running kernel by its connection file |
 | `serve` | Serve the Jupyter REST and websocket API |
+| `restart` | Restart a running `serve` in place, keeping its kernels; see [Restart the server and keep kernels](kernels.md#restart-the-server-and-keep-kernels) |
 | `lab` | `serve` with JupyterLab, opened in the browser |
 | `lab install`, `list`, `remove`, `clean`, `uninstall` | Manage JupyterLab bundles |
 | `lab extension install`, `list`, `enable`, `disable`, `remove` | Manage prebuilt JupyterLab extensions |
@@ -95,6 +96,10 @@ serves MCP only with `--mcp` or `mcp_enabled = true`.
 `serve` prints the URL, with its token, as the only line on stdout.
 [Security](security.md) covers what `--ip 0.0.0.0` and `--token ""`
 expose.
+
+> [!NOTE]
+> **Unreleased.** `restart` is available only from a build of `main`
+> (HEAD), not in the latest release.
 
 ## Command flags
 
@@ -317,6 +322,13 @@ And `mcp`'s flags.
 | `--edits` | Also print a line when a person's edits to a notebook settle (a spike, off by default). |
 
 And `mcp`'s flags.
+
+### `restart`
+
+| Flag | Effect |
+| --- | --- |
+| `--pid <PID>` | The server's process id, when several are running. |
+| `--end-kernels` | Restart although some kernels can't be kept (on a gateway or a kernel provider), ending them. |
 
 ### `info`
 
@@ -758,6 +770,16 @@ arguments. Snap and Flatpak browsers, the default Firefox and Chromium on
 Ubuntu 22.04 and later, can't read the runtime dir and show an
 access-denied page; `--no-redirect-file` opens the URL itself instead, as
 `jupyter_server`'s `use_redirect_file = False` does.
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release.
+
+A `serve` that can [restart in
+place](kernels.md#restart-the-server-and-keep-kernels) also writes
+`"restart_in_place": true`, and `"ganymede_started"`: the `started` of its
+`GET /api/status`, which changes with each restart. Both keys are absent
+otherwise.
 
 ### Attaching to a running server
 
