@@ -26,7 +26,7 @@ import {
   readPosition,
   savePosition,
 } from './lib/journal';
-import { markMoveApplied, resetAppliedMovesForTests } from './lib/applied-moves';
+import { resetAppliedMovesForTests } from './lib/applied-moves';
 import { MOUNTS_EVENT_SCHEMA } from './lib/mounts';
 import { addRecent, loadRecents, recentsKey } from './lib/recents';
 import { appKeyboardUp, resetAppKeyboardForTests } from './lib/on-screen-keyboard';
@@ -9003,7 +9003,8 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
         await open(`${appUrl}&open=a.ipynb`);
         const at = Date.now();
         await vi.advanceTimersByTimeAsync(10);
-        markMoveApplied('m1');
+        // Another page's mark: only the storage they share has it.
+        localStorage.setItem('ganymede-ui:applied-moves', '["m1"]');
         await getLocalRecoveryStore().save({
           scope: recentsKey(app),
           path: 'a.ipynb',
@@ -9015,6 +9016,29 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
         expect(await keptAt('b.ipynb')).toMatchObject({ draft: 'late' });
         expect(heard()).toEqual(['m1']);
       });
+    });
+
+    it('applies a move once when its command, still queued, follows the list (#1232)', async () => {
+      const { key, agents } = keep(app, 'a.ipynb');
+      await send(['d.ipynb', null], ['a.ipynb', 'd.ipynb']);
+      const moves = window.ganymedeUnheardMoves as object[];
+      await open(appUrl);
+      for (const move of moves) expect(await fileMoved(move)).toBe(true);
+      expect(agentAt(app, 'd.ipynb')).toBe(agents[0]);
+      expect(loadRecents(key)).toContain('d.ipynb');
+      expect(heard()).toEqual(['m1', 'm2']);
+    });
+
+    it('leaves the sidebar’s moves to its own server’s pages', async () => {
+      const { agents } = keep(app, 'a.ipynb');
+      await send(['a.ipynb', 'b.ipynb']);
+      // A window of this Mac's server, showing the app's own.
+      vi.stubGlobal('ganymedeLocalRoot', '/Users/me');
+      await open(appUrl);
+      const at = Date.now();
+      expect(await fileMoved({ from: 'a.ipynb', to: 'c.ipynb', at, id: 'live' })).toBe(false);
+      expect(agentAt(app, 'a.ipynb')).toBe(agents[0]);
+      expect(states.every(s => !('heardMoves' in s))).toBe(true);
     });
 
     it('takes a `file-moved` with an id before the connection, and applies it in order', async () => {

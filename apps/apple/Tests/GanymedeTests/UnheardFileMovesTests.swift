@@ -164,6 +164,37 @@ final class UnheardFileMovesTests: XCTestCase {
         XCTAssertTrue(installed(store.moves(for: .thisDevice, root: nil)))
     }
 
+    /// The hops between the store, the sidebar and the web view, which the
+    /// unit tests don't compile. Each is one line that could go with every
+    /// behaviour test still passing, so the sources are checked for them.
+    func testTheWebViewAndTheSidebarUseTheStore() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Ganymede", isDirectory: true)
+        func source(_ path: String) throws -> String {
+            try String(contentsOf: sources.appendingPathComponent(path), encoding: .utf8)
+        }
+        let webView = try source("WebView.swift")
+        // The load takes the moves before it installs the scripts.
+        XCTAssertTrue(webView.contains("""
+                unheard = UnheardFileMoves.shared.moves(
+                    for: place, root: AppModel.shared.thisMacRoot(for: place)?.path)
+                // The person's name, for this server's origin only (#606).
+                installPageScripts(on: view, loaded: url, place: place, settings: settings)
+        """))
+        XCTAssertTrue(webView.contains("unheard: unheard,"))
+        XCTAssertTrue(webView.contains("if let ids = state.heardMoves { UnheardFileMoves.shared.heard(ids) }"))
+        // A window that lost this Mac's trust reinstalls them without.
+        XCTAssertTrue(webView.contains("""
+                unheard = []
+                installPageScripts(on: view, loaded: loaded, place: place, settings: settings)
+        """))
+        XCTAssertTrue(try source("NativeChrome.swift").contains(
+            "SidebarFileMoves(place: place, root: thisMacRoot, controllers: tabControllers(), store: .shared)"))
+    }
+
     func testReadsTheIDsThePageApplied() {
         var body: [String: Any] = [
             "dirty": false, "kernelMissing": false, "trusted": true, "kernels": [Any](),

@@ -8,7 +8,7 @@ const KEY = 'ganymede-ui:applied-moves';
 /** More than the app keeps (500), so no move it can still send is forgotten. */
 export const MAX_APPLIED_MOVES = 1000;
 
-/** This page's own, for when storage is refused. */
+/** This page's own, also for when storage is refused. */
 const mine = new Set<string>();
 
 /** Read each time: another page may have added to it. */
@@ -23,6 +23,11 @@ function stored(): string[] {
 
 export function isMoveApplied(id: string): boolean {
   return mine.has(id) || stored().includes(id);
+}
+
+/** Whether this page itself has marked it. */
+export function isMoveAppliedHere(id: string): boolean {
+  return mine.has(id);
 }
 
 export function markMoveApplied(id: string): void {

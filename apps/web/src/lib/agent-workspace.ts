@@ -330,7 +330,9 @@ export function mappedAgentStorageKey(
  * to `to` (or is deleted when `to === null`), under both of a notebook's names
  * on a page that has two (#1226). Every page told of one move calls this, and
  * one still loading does so late: `movedAt`, when the file moved, keeps it off
- * a notebook that has come to `from` since.
+ * a notebook that has come to `from` since. A page of this Mac's other server
+ * may have used the conversation since, under the same name (#1232): one a
+ * notebook got at `to` stays, and one opened after a trash isn't deleted.
  */
 export function moveAgentStorageKeys(
   config: BackendConfig,
@@ -357,12 +359,13 @@ export function moveAgentStorageKeys(
       const path = id.slice(move.prefix.length);
       const entry = within(path, move.from) ? readEntry(id) : undefined;
       if (!entry || entry.since > movedAt) continue;
-      // The new item first: another page never sees the key under neither.
-      if (move.to !== null) {
-        writeEntry(move.prefix + move.to + path.slice(move.from.length), {
-          ...entry,
-          since: movedAt,
-        });
+      if (move.to === null) {
+        if (entry.at > movedAt) continue;
+      } else {
+        const target = move.prefix + move.to + path.slice(move.from.length);
+        if ((readEntry(target)?.since ?? 0) > movedAt) continue;
+        // The new item first: another page never sees the key under neither.
+        writeEntry(target, { ...entry, since: movedAt });
       }
       writeEntry(id, null);
     }

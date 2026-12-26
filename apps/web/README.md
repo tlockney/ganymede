@@ -563,8 +563,10 @@ where the app had to use another port applies the saved moves to that
 port's data only, since its pages keep their data per port, and they aren't
 applied again on the usual one. The app's own server and the background
 server share one conversation for each file, but a saved move is applied
-only by pages of the server whose sidebar made it: until one loads, a page
-of the other still finds the conversation at the old name.
+only by pages of the server whose sidebar made it. Until one loads, a page
+of the other still finds the conversation at the old name, even for a new
+notebook made there; a trash applied after that leaves the conversation, and
+a rename leaves one started at the new name.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in

@@ -13,6 +13,14 @@
   One that finds it marked moves only what it shows itself (the console's
   folder) and confirms it. A connected page always follows `file-moved`, as
   it may have saved a draft at the old path after another page applied it.
+- The app's command queue outlives a reload, so a page can get a move in its
+  list and as a command. It skips a command for an id it has applied itself.
+- A page takes moves only while it shows the server its window's sidebar
+  lists; a page switched to the app's own server leaves them unconfirmed.
+- This Mac's two servers share conversations, so a move can come after the
+  other server's page has used one. A late rename doesn't replace a
+  conversation started at the new path since, and a late trash doesn't
+  delete one opened since.
 - The mark is not a lock. Two pages that apply one move at the same instant,
   before either sees the other's mark, can both apply it.
 - A quit can still strand a draft: a page marks a move, and confirms it,

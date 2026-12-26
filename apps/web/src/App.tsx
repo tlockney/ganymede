@@ -142,7 +142,7 @@ import { fileActions, within } from './lib/file-actions';
 import { nextCheckDelay } from './lib/places';
 import { moveChosenViews, movePositions } from './lib/journal';
 import { moveNotifyFinished } from './lib/journal-notify-settings';
-import { MAX_APPLIED_MOVES, isMoveApplied, markMoveApplied } from './lib/applied-moves';
+import { isMoveApplied, isMoveAppliedHere, markMoveApplied } from './lib/applied-moves';
 import { setAppKeyboardUp } from './lib/on-screen-keyboard';
 import { setWindowActive } from './lib/window-activity';
 import { getLocalRecoveryStore } from './lib/local-recovery';
@@ -285,6 +285,15 @@ const KEEPS_REFERENCE = new Set([
 
 /** Keys the page notices for failed last saves (#1289), one per save. */
 let nextSwitchSaveError = 0;
+
+/**
+ * Whether `config` is the server whose files the app's sidebar beside this
+ * page lists: one of this Mac where the app gave its root, else the app's own.
+ */
+function isSidebarServer(config: BackendConfig): boolean {
+  const root = agentLocalRoot();
+  return root ? isThisMacPage(config, root) : isAppServer(config);
+}
 
 export function App() {
   const scheme = useColorScheme();
@@ -619,7 +628,7 @@ export function App() {
   /** Marks a move applied, for the other pages of this origin and the app (#1232). */
   const confirmMove = useCallback((id: string) => {
     markMoveApplied(id);
-    setHeardMoves(ids => (ids.includes(id) ? ids : [...ids, id].slice(-MAX_APPLIED_MOVES)));
+    setHeardMoves(ids => [...ids, id]);
   }, []);
   const [controller, setController] = useState<NotebookController>();
   const controllerRef = useRef(controller);
@@ -885,12 +894,8 @@ export function App() {
           setWaiting(false);
           const moved = pendingMove.current;
           pendingMove.current = undefined;
-          // The app's paths, so only for its own server or one of this Mac,
-          // as with `file-moved`.
-          const unheard =
-            isThisMacPage(b.config, agentLocalRoot()) || isAppServer(b.config)
-              ? pendingUnheard.current.splice(0)
-              : [];
+          // The sidebar's paths, so only for its server, as with `file-moved`.
+          const unheard = isSidebarServer(b.config) ? pendingUnheard.current.splice(0) : [];
           // `report: false`: the app told its ledger when it moved each file,
           // and a report now has no time, so it could take the permissions of
           // a newer notebook at the old path away (#1232).
@@ -1457,11 +1462,13 @@ export function App() {
           pendingUnheard.current.push(...unheardMoves([{ at: Date.now(), ...move }]));
           return true;
         }
-        const thisMac = isThisMacPage(backend.config, agentLocalRoot());
-        if (!thisMac && !isAppServer(backend.config)) return false;
+        if (!isSidebarServer(backend.config)) return false;
+        // The page applied it as it connected, and the command waited in the
+        // app's queue: a second time could undo a later move (#1232).
+        if (move.id && isMoveAppliedHere(move.id)) return true;
         // Also when another page has applied it: this one may have saved a
         // draft at the old path since.
-        followMove(backend, move, { report: !thisMac });
+        followMove(backend, move, { report: isAppServer(backend.config) });
         if (move.id) confirmMove(move.id);
         return true;
       }
