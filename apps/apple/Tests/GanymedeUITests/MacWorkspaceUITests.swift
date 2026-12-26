@@ -275,10 +275,9 @@ final class MacWorkspaceUITests: GanymedeUITestCase {
             "both tabs are back, not \(elements("workspace-tab").count)")
         waitFor(sidebar, timeout: 15)
         waitFor(panel, timeout: 15)
-        app.menuBars.menuBarItems["View"].click()
-        XCTAssertTrue(
-            app.menuBars.menuBarItems["View"].menuItems["Enter Zen Mode"].waitForExistence(timeout: 5),
-            "Zen mode is off")
+        // Fails, with the menu's name, if Enter Zen Mode never shows: Zen
+        // mode came back on.
+        openMenu("View", showing: "Enter Zen Mode")
         app.typeKey(.escape, modifierFlags: [])
     }
 

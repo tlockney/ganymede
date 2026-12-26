@@ -330,15 +330,6 @@ class MacMachineUITestCase: GanymedeUITestCase {
         return application
     }
 
-    /// Brings the app under test forward if another app took the front:
-    /// its menus need it there.
-    func ensureForeground() {
-        if app.state != .runningForeground {
-            app.activate()
-            _ = app.wait(for: .runningForeground, timeout: 5)
-        }
-    }
-
     /// The place menu of the window in front.
     var placeMenu: XCUIElement { element("place-menu") }
 
@@ -446,6 +437,51 @@ class MacMachineUITestCase: GanymedeUITestCase {
         !textSnapshots(text, in: root, exact: exact).isEmpty
     }
 
+    /// Adds a remote in Settings › Remotes, open in `settings`: its name,
+    /// server URL and token, as a person types them.
+    func addRemote(in settings: XCUIElement, name: String, url: String, token: String) {
+        settings.buttons["Add Remote…"].click()
+        // The editor's fields go by their placeholders: Name, then URL.
+        let sheet = settings.sheets.firstMatch
+        let nameField = sheet.textFields.element(boundBy: 0)
+        waitFor(nameField, timeout: 10)
+        nameField.click()
+        nameField.typeText(name)
+        let address = sheet.textFields.element(boundBy: 1)
+        address.click()
+        address.typeText(url)
+        let secret = sheet.secureTextFields.firstMatch
+        if secret.exists {
+            secret.click()
+            secret.typeText(token)
+        }
+        let add = sheet.buttons["Add"].firstMatch
+        waitForEnabled(add, timeout: 5)
+        add.click()
+        waitForDisappear(nameField, timeout: 15)
+    }
+
+    /// The Settings window, opened with ⌘, on `pane`.
+    @discardableResult
+    func openSettings(_ pane: String) -> XCUIElement {
+        app.typeKey(",", modifierFlags: .command)
+        let window = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        waitFor(window, timeout: 10)
+        window.toolbars.buttons[pane].firstMatch.click()
+        return window
+    }
+}
+/// Menu bar helpers, for every macOS UI test.
+extension GanymedeUITestCase {
+    /// Brings the app under test forward if another app took the front:
+    /// its menus need it there.
+    func ensureForeground() {
+        if app.state != .runningForeground {
+            app.activate()
+            _ = app.wait(for: .runningForeground, timeout: 5)
+        }
+    }
+
     /// A menu bar menu's item, by title.
     func menuItem(_ menu: String, _ title: String) -> XCUIElement {
         app.menuBars.menuBarItems[menu].menuItems[title].firstMatch
@@ -484,39 +520,6 @@ class MacMachineUITestCase: GanymedeUITestCase {
         app.typeKey(.escape, modifierFlags: [])
         app.typeKey(.escape, modifierFlags: [])
     }
-
-    /// Adds a remote in Settings › Remotes, open in `settings`: its name,
-    /// server URL and token, as a person types them.
-    func addRemote(in settings: XCUIElement, name: String, url: String, token: String) {
-        settings.buttons["Add Remote…"].click()
-        // The editor's fields go by their placeholders: Name, then URL.
-        let sheet = settings.sheets.firstMatch
-        let nameField = sheet.textFields.element(boundBy: 0)
-        waitFor(nameField, timeout: 10)
-        nameField.click()
-        nameField.typeText(name)
-        let address = sheet.textFields.element(boundBy: 1)
-        address.click()
-        address.typeText(url)
-        let secret = sheet.secureTextFields.firstMatch
-        if secret.exists {
-            secret.click()
-            secret.typeText(token)
-        }
-        let add = sheet.buttons["Add"].firstMatch
-        waitForEnabled(add, timeout: 5)
-        add.click()
-        waitForDisappear(nameField, timeout: 15)
-    }
-
-    /// The Settings window, opened with ⌘, on `pane`.
-    @discardableResult
-    func openSettings(_ pane: String) -> XCUIElement {
-        app.typeKey(",", modifierFlags: .command)
-        let window = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
-        waitFor(window, timeout: 10)
-        window.toolbars.buttons[pane].firstMatch.click()
-        return window
-    }
 }
+
 #endif

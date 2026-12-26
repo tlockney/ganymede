@@ -18,3 +18,11 @@ came right after "Unable to monitor event loop", and its Enter Full Screen
 item, found by its `toggleFullScreen:` identifier, never showed.
 `openMenu(_:showing:named:)` takes an item found that way, and the Zen test
 now opens View with it, going into full screen and coming out.
+
+On 2026-12-26 the nightly (824cf5d) failed
+`MacWorkspaceUITests.testQuitInZenModeReopensTheLayout` the same way: View
+opened nothing after the relaunch, so Enter Zen Mode never showed and the test
+read it as Zen mode still on. That class isn't a `MacMachineUITestCase`, so
+the menu helpers (`ensureForeground`, `menuItem`, `openMenu`, `closeMenus`)
+move to an extension of `GanymedeUITestCase`, for every macOS UI test, and
+the test opens View with `openMenu(_:showing:)`.
