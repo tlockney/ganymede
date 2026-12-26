@@ -208,15 +208,15 @@ The [device API](device.md) (`device`) is for TypeScript cells only.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where the in-app Python has no kernel subshells: what the page
-> or server sends waits for the cell to end, and Interrupt can't stop an
-> `await` until it finishes.
+> the latest release, where the in-app Python has no kernel subshells:
+> what the page or server sends waits for the cell to end.
 
 Python runs one cell at a time, on one event loop. While a cell waits at
 an `await`, the loop is free, and comm messages reach it: a widget's
 callback runs, and a reply the cell is waiting for arrives. The next cell
-still waits its turn. A cell that computes without awaiting blocks
-everything until it ends.
+still waits its turn. `time.sleep` and `run_sync` free the loop too, in a
+browser with WebAssembly stack switching (JSPI). A cell that computes
+without waiting blocks everything until it ends.
 
 ```python
 import asyncio, ipywidgets
@@ -240,8 +240,14 @@ closed with `{"error": "taken"}`; open it again.
 
 ## Interrupt and restart
 
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, where Interrupt can't stop an `await` until it
+> finishes, and interrupting `time.sleep` can leave the cell running.
+
 **Interrupt** stops the running cell with `KeyboardInterrupt` and keeps
-your variables, whether the cell is computing or awaiting. That needs cross-origin isolation with `SharedArrayBuffer`
+your variables, whether the cell is computing, at an `await` or in
+`time.sleep`. That needs cross-origin isolation with `SharedArrayBuffer`
 available:
 
 - In the apps, it always works.

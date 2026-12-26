@@ -249,7 +249,26 @@ Three kernels are registered:
   isolation, `lite.ts` waits briefly for the service worker before starting the
   Comlink Worker for `input()` and DriveFS `open()`, and interrupting Python
   falls back to restarting the kernel with a `state-reset` notice explaining
-  why. On each start and restart, `lite.ts` reads
+  why.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release.
+
+  The kernel has subshells (JEP 91), so a waiting cell gets comm messages.
+  There is no second thread: `GanymedePyodideKernel` answers the subshell
+  requests, and comm, `comm_info` and `kernel_info` messages on a subshell
+  enter the Worker beside the running cell, whose parent header and `busy`
+  status are restored after each. A cell holds JupyterLite's per-kernel
+  lock, so `lite.ts` wraps the server end of the kernel's fake websocket
+  and hands those messages straight to the kernel. The interrupt buffer is
+  only read by running Python, so `interrupt()` also posts a message to the
+  Worker, where
+  [`src/lib/pyodide-subshells.worker.ts`](../src/lib/pyodide-subshells.worker.ts)
+  cancels the cell's asyncio task, or what it waits on in `run_sync` (which
+  `time.sleep` uses).
+
+  On each start and restart, `lite.ts` reads
   [`src/lib/pyodide-settings.ts`](../src/lib/pyodide-settings.ts)
   (`ganymede-ui:pyodide`, toggled in `SettingsSheet`): no request goes to
   jsDelivr or PyPI during startup or when importing bundled packages; when

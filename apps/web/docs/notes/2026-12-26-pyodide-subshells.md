@@ -24,6 +24,18 @@
   cell never stopped, whatever it awaited. `interrupt()` now also posts to
   the Worker, which takes the signal out of the buffer and cancels the
   cell's task, reported as `KeyboardInterrupt`.
+- With JSPI, `time.sleep` is `run_sync(asyncio.sleep(t))`: the stack is
+  suspended, the Worker's loop is free, and the task still counts as
+  running, so `task.cancel()` waits for the next `await`. `run_sync` is
+  wrapped to remember what each task waits on, and that is cancelled.
+  `coro.cr_running` tells the two states apart.
+- A background task or comm handler can take the signal first. A SIGINT
+  handler records whether the cell's own stack got it; if not, the
+  message still ends the cell.
+- Clients and the server take any `idle` with a `comm_msg` parent as the
+  kernel's, and a sender's future needs that `idle`. So beside a running
+  cell each subshell `idle` is followed by `busy` for the cell. An
+  `input_reply` still sends its own `idle` mid-cell, as before.
 - A non-isolated interrupt restarts the kernel and forgets its subshells.
   The server doesn't see that restart, so its host comm stays stale until
   a real one. The apps' `kernel.html` is isolated.

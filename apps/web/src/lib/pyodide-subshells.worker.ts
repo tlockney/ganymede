@@ -10,21 +10,63 @@
  * - A comm message entering Python beside a running cell makes itself the
  *   kernel's parent, so the last cell's parent is put back afterwards: what
  *   the cell prints after its `await` is still the cell's.
- * - A cell that is awaiting runs no Python, so `SIGINT` in the interrupt
- *   buffer never fires. The page also posts a message, and the cell's asyncio
- *   task is cancelled and reported as `KeyboardInterrupt`.
+ * - A cell that is waiting runs no Python, so `SIGINT` in the interrupt
+ *   buffer never fires. The page also posts a message. A cell parked at an
+ *   `await` has its asyncio task cancelled. A cell in `time.sleep` or
+ *   `run_sync` has its Python stack suspended (JSPI), where a cancel only
+ *   lands at the next `await`: the wait itself is cancelled instead. Both
+ *   report `KeyboardInterrupt`.
+ * - Some other Python (a background task, a comm handler) may take the
+ *   signal first. Unless the cell got it, the message still ends the cell.
  */
 import { PYODIDE_INTERRUPT_KEY } from './pyodide-subshells';
 
-/** Returns Python's `interrupt()`: whether there was a cell to cancel. */
+/**
+ * Returns Python's `interrupt(taken)`: `taken` says this side took the signal
+ * out of the buffer, so no Python saw it. False when there is nothing it can
+ * end.
+ */
 export const PYODIDE_SUBSHELL_BOOTSTRAP = `
 def _ganymede_setup_subshells():
     import asyncio
     import functools
+    import signal
     import sys
+    from pyodide import ffi, webloop
     from pyodide_kernel import kernel_instance as kernel
 
-    cell = {"task": None, "parent": None, "interrupted": False}
+    cell = {
+        "task": None,
+        "parent": None,
+        "interrupted": False,
+        # The cell's own Python got SIGINT.
+        "signalled": False,
+        # Raise KeyboardInterrupt when the cell's run_sync returns.
+        "stop": False,
+    }
+    # What each task is suspended on in run_sync, which time.sleep uses.
+    waits = {}
+    run_sync = ffi.run_sync
+
+    def interruptible_run_sync(awaitable):
+        task = asyncio.current_task()
+        if task is None or not ffi.can_run_sync():
+            return run_sync(awaitable)
+        waits[task] = future = asyncio.ensure_future(awaitable)
+        try:
+            result = run_sync(future)
+        except asyncio.CancelledError:
+            if not (task is cell["task"] and cell["stop"]):
+                raise
+        else:
+            if not (task is cell["task"] and cell["stop"]):
+                return result
+        finally:
+            waits.pop(task, None)
+        cell["stop"] = False
+        raise KeyboardInterrupt
+
+    ffi.run_sync = webloop.run_sync = interruptible_run_sync
 
     def keeping_cell_parent(handle):
         @functools.wraps(handle)
@@ -60,11 +102,12 @@ def _ganymede_setup_subshells():
 
     async def run_in_task(code):
         task = asyncio.current_task()
-        cell.update(task=task, interrupted=False)
+        cell.update(task=task, interrupted=False, signalled=False, stop=False)
         try:
             result = await run_cell(code)
         except asyncio.CancelledError as cancelled:
-            # Cancelled before IPython ran the cell, in a %pip line.
+            # Cancelled before IPython ran the cell, while a package it
+            # imports was loading.
             if not cell["interrupted"]:
                 raise
             result = {"payload": []}
@@ -74,16 +117,40 @@ def _ganymede_setup_subshells():
                 result.update(as_keyboard_interrupt(sys.last_value.__traceback__))
         finally:
             cell["task"] = None
-            if cell["interrupted"] and hasattr(task, "uncancel"):
-                task.uncancel()
         return result
 
-    def interrupt():
+    def on_sigint(signum, frame):
+        caller = frame
+        while caller is not None:
+            if caller.f_code is run_in_task.__code__:
+                cell["signalled"] = True
+                break
+            caller = caller.f_back
+        signal.default_int_handler(signum, frame)
+
+    signal.signal(signal.SIGINT, on_sigint)
+
+    def interrupt(taken):
         task = cell["task"]
         if task is None or task.done():
             return False
-        cell["interrupted"] = True
-        task.cancel()
+        if not taken and cell["signalled"]:
+            cell["signalled"] = False
+            return True
+        if task.get_coro().cr_running:
+            # Suspended under run_sync, where a cancel would not be seen.
+            future = waits.get(task)
+            if future is None:
+                return False
+            cell.update(interrupted=True, stop=True)
+            future.cancel()
+        else:
+            cell["interrupted"] = True
+            task.cancel()
+        # Tasks the cancel reached that are themselves in time.sleep.
+        for other, future in list(waits.items()):
+            if other.cancelling():
+                future.cancel()
         return True
 
     kernel.run = run
@@ -112,16 +179,25 @@ export function attachPyodideSubshells(
   scope: Pick<typeof globalThis, 'addEventListener'> = globalThis,
 ): void {
   let buffer: Int32Array | undefined;
-  let interrupt: (() => boolean) | undefined;
+  let interrupt: ((taken: boolean) => boolean) | undefined;
+  // `setup` delivered an interrupt whose message is still to come.
+  let early = false;
 
   // Takes the `SIGINT` out of the buffer first: left there, it would raise in
-  // whatever Python runs next, the cancel itself or a comm handler. A buffer
-  // already at 0 means the cell was running Python and got it. With no cell
-  // to cancel, it goes back.
-  const deliverInterrupt = () => {
+  // whatever Python runs next, the cancel itself or a comm handler. With no
+  // cell to end, it goes back. `posted` is the page's message, which ends the
+  // cell even when other Python has taken the signal.
+  const deliverInterrupt = (posted: boolean) => {
     if (!buffer || !interrupt) return;
-    if (Atomics.compareExchange(buffer, 0, SIGINT, 0) !== SIGINT) return;
-    if (!interrupt()) Atomics.store(buffer, 0, SIGINT);
+    const taken = Atomics.compareExchange(buffer, 0, SIGINT, 0) === SIGINT;
+    if (posted && early) {
+      early = false;
+      if (!taken) return;
+    }
+    if (!posted && !taken) return;
+    const ended = interrupt(taken);
+    if (!ended && taken) Atomics.store(buffer, 0, SIGINT);
+    if (!posted && ended) early = true;
   };
 
   const baseInitGlobals = proto.initGlobals;
@@ -129,20 +205,20 @@ export function attachPyodideSubshells(
     await baseInitGlobals.call(this, options);
     buffer = (options as { interruptBuffer?: Int32Array } | undefined)?.interruptBuffer;
     const entry = this._pyodide?.runPython?.(PYODIDE_SUBSHELL_BOOTSTRAP);
-    if (typeof entry === 'function') interrupt = entry as () => boolean;
+    if (typeof entry === 'function') interrupt = entry as (taken: boolean) => boolean;
   };
 
   const baseSetup = proto.setup;
   if (baseSetup) {
     // A comm message posted before the interrupt's own can get here first.
     proto.setup = async function (this: SubshellKernelHost, parent: unknown) {
-      deliverInterrupt();
+      deliverInterrupt(false);
       return await baseSetup.call(this, parent);
     };
   }
 
   scope.addEventListener('message', (ev: Event) => {
     const data = (ev as MessageEvent).data as Record<string, unknown> | null | undefined;
-    if (data?.[PYODIDE_INTERRUPT_KEY]) deliverInterrupt();
+    if (data?.[PYODIDE_INTERRUPT_KEY]) deliverInterrupt(true);
   });
 }

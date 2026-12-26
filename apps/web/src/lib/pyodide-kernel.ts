@@ -578,6 +578,8 @@ export class GanymedePyodideKernel extends PyodideKernel {
   private _policyReady: Promise<void>;
   private _interruptBuffer: Int32Array | undefined;
   private _executing = false;
+  // The running cell's header, for the status after a subshell's (#1277).
+  private _cellHeader?: KernelMessage.IHeader;
   private _startupComplete = false;
   private _pendingStdin?: (value: string | undefined) => void;
   private _onWaitingForReady?: () => void;
@@ -832,17 +834,22 @@ export class GanymedePyodideKernel extends PyodideKernel {
   override async executeRequest(
     content: KernelMessage.IExecuteRequestMsg['content'],
   ): Promise<KernelMessage.IExecuteReplyMsg['content']> {
-    await this.ready;
-    if (this.isDisposed) {
-      return { status: 'abort', execution_count: this.executionCount };
-    }
-    this._clearInterrupt();
-    this._executing = true;
+    this._cellHeader = this.parentHeader;
     try {
-      return await super.executeRequest(content);
-    } finally {
-      this._executing = false;
+      await this.ready;
+      if (this.isDisposed) {
+        return { status: 'abort', execution_count: this.executionCount };
+      }
       this._clearInterrupt();
+      this._executing = true;
+      try {
+        return await super.executeRequest(content);
+      } finally {
+        this._executing = false;
+        this._clearInterrupt();
+      }
+    } finally {
+      this._cellHeader = undefined;
     }
   }
 
@@ -937,17 +944,25 @@ export class GanymedePyodideKernel extends PyodideKernel {
     return msg.header.subshell_id ? msg : (this.parent as KernelMessage.IMessage);
   }
 
+  /**
+   * The statuses around a subshell's messages. Clients take each as the
+   * kernel's own state (the server does for `comm_msg`'s), so beside a running
+   * cell the `idle` a sender waits for is followed by the cell's `busy` again.
+   */
   private _sendStatus(msg: KernelMessage.IMessage, executionState: 'busy' | 'idle'): void {
     if (this.isDisposed) return;
-    this._send(
-      KernelMessage.createMessage({
-        channel: 'iopub',
-        msgType: 'status',
-        session: msg.header.session,
-        parentHeader: msg.header,
-        content: { execution_state: executionState },
-      }),
-    );
+    const send = (parent: KernelMessage.IHeader, state: 'busy' | 'idle') =>
+      this._send(
+        KernelMessage.createMessage({
+          channel: 'iopub',
+          msgType: 'status',
+          session: parent.session,
+          parentHeader: parent,
+          content: { execution_state: state },
+        }),
+      );
+    send(msg.header, executionState);
+    if (executionState === 'idle' && this._cellHeader) send(this._cellHeader, 'busy');
   }
 
   private _sendReply(
@@ -1001,7 +1016,6 @@ export class GanymedePyodideKernel extends PyodideKernel {
     this._sendStatus(msg, 'busy');
     try {
       await this.ready;
-      if (this.isDisposed) return;
       switch (msg.header.msg_type) {
         case 'comm_open':
           await this.commOpen(msg as KernelMessage.ICommOpenMsg);

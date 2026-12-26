@@ -2135,6 +2135,7 @@ describe.each([
       ['comm_info_reply', 'error', 'SubshellNotFound'],
       ['execute_reply', 'error', 'SubshellNotFound'],
     ]);
+    expect(replies[1]!.content.execution_count).toBe(kernel.executionCount);
     expect(sent.filter(m => m.content.execution_state === 'idle')).toHaveLength(3);
     expect(remote.commMsg).not.toHaveBeenCalled();
     expect(remote.execute).not.toHaveBeenCalled();
@@ -2179,6 +2180,59 @@ describe.each([
       // Not isolated: the caller terminates the Worker instead.
       expect(posted.slice(before)).toEqual([]);
     }
+    finish();
+    await done;
+  });
+
+  it('says busy for the cell again after each idle beside it', async () => {
+    const { kernel, sent, create, runCell } = start();
+    const id = await create();
+    const { cell, done, finish } = await runCell();
+    for (const msg of [
+      message('comm_msg', { comm_id: 'c' }, id),
+      message('kernel_info_request', {}, id),
+      message('create_subshell_request', {}, undefined, 'control'),
+      message('comm_msg', {}, 'nope'),
+    ]) {
+      const from = sent.length;
+      await kernel.handleMessage(msg);
+      const statuses = sent
+        .slice(from)
+        .filter(m => m.header.msg_type === 'status')
+        .map(m => [m.content.execution_state, m.parent_header]);
+      expect(statuses).toEqual([
+        ['busy', msg.header],
+        ['idle', msg.header],
+        ['busy', cell.header],
+      ]);
+    }
+    finish();
+    await done;
+    const from = sent.length;
+    await kernel.handleMessage(message('comm_msg', { comm_id: 'c' }, id));
+    expect(sent.slice(from).map(m => m.content.execution_state)).toEqual(['busy', 'idle']);
+  });
+
+  it("holds a subshell's comm message until Python is ready", async () => {
+    const { kernel, remote, create } = start();
+    const id = await create();
+    let ready!: () => void;
+    Object.assign(kernel, { _policyReady: new Promise<void>(resolve => (ready = resolve)) });
+    const done = kernel.handleMessage(message('comm_msg', { comm_id: 'c' }, id));
+    await Promise.resolve();
+    expect(remote.commMsg).not.toHaveBeenCalled();
+    ready();
+    await done;
+    expect(remote.commMsg).toHaveBeenCalled();
+  });
+
+  it('tells the Worker about an interrupt only while a cell runs', async () => {
+    const { kernel, posted, runCell } = start();
+    kernel.interrupt();
+    expect(posted).not.toContainEqual({ _ganymedeInterrupt: true });
+    const { done, finish } = await runCell();
+    kernel.interrupt();
+    if (isolated) expect(posted).toContainEqual({ _ganymedeInterrupt: true });
     finish();
     await done;
   });

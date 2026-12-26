@@ -216,6 +216,62 @@ test("a Python cell calls the server's host API and awaits the answer", async ({
     .map(m => m.content.text)
     .join('');
   expect(printed).toContain('read own.ipynb Callisto');
+  // Messages on a subshell, as widgets' and the server's are, send their own
+  // busy and idle beside a running cell: the server must still call the kernel
+  // busy, and what the cell prints afterwards must still be its own.
+  const sendOn = (
+    channel: string,
+    id: string,
+    type: string,
+    content: unknown,
+    subshell?: string,
+  ) => {
+    const header = {
+      msg_id: id,
+      msg_type: type,
+      session: 'e2e',
+      username: '',
+      date: new Date().toISOString(),
+      version: '5.5',
+      ...(subshell ? { subshell_id: subshell } : {}),
+    };
+    ws.send(JSON.stringify({ channel, header, parent_header: {}, metadata: {}, content }));
+  };
+  const got = (id: string, type: string, state?: string) =>
+    until(
+      () =>
+        mine(id).find(
+          m => m.header.msg_type === type && (!state || m.content.execution_state === state),
+        ),
+      `${type} for ${id}`,
+    );
+  const busy = execute('busy', 'print("waiting")\nawait asyncio.sleep(10)\nprint("after")');
+  await until(() => mine('busy').find(m => m.header.msg_type === 'stream'), 'the wait');
+  const executionState = async () => (await api(`kernels/${kernelId}`)).execution_state;
+  sendOn('control', 'subshell', 'create_subshell_request', {});
+  await got('subshell', 'status', 'idle');
+  const subshell = (await got('subshell', 'create_subshell_reply')).content.subshell_id as string;
+  await expect.poll(executionState, { timeout: 3_000 }).toBe('busy');
+  const beside: [string, unknown][] = [
+    ['comm_msg', { comm_id: 'none', data: {} }],
+    ['comm_info_request', {}],
+    ['kernel_info_request', {}],
+  ];
+  for (const [type, content] of beside) {
+    sendOn('shell', type, type, content, subshell);
+    await got(type, 'status', 'idle');
+    await expect.poll(executionState, { message: type, timeout: 3_000 }).toBe('busy');
+  }
+  expect(mine('busy').filter(m => m.header.msg_type === 'execute_reply')).toEqual([]);
+  await busy;
+  expect(
+    mine('busy')
+      .filter(m => m.header.msg_type === 'stream')
+      .map(m => m.content.text)
+      .join(''),
+  ).toContain('after');
+  await expect.poll(executionState).toBe('idle');
+
   // The server's interrupt ends a cell that awaits, and the kernel lives on.
   const waiting = execute('waiting', 'print("waiting")\nawait asyncio.sleep(600)', {
     status: 'error',
@@ -231,6 +287,6 @@ test("a Python cell calls the server's host API and awaits the answer", async ({
   await execute('after', 'assert hello["notebook"] == "own.ipynb"');
 
   // The server keeps the host comm to itself.
-  expect(received.filter(m => m.header.msg_type.startsWith('comm_'))).toEqual([]);
+  expect(received.filter(m => /^comm_(open|msg|close)$/.test(m.header.msg_type))).toEqual([]);
   ws.close();
 });

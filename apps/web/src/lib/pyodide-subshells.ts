@@ -11,7 +11,7 @@ import type { KernelMessage } from '@jupyterlab/services';
 /** The `supported_features` entry that tells clients the kernel has subshells. */
 export const SUBSHELL_FEATURE = 'kernel subshells';
 
-/** The Worker message that asks it to end a cell that is awaiting. */
+/** The Worker message that asks it to end a cell that is waiting. */
 export const PYODIDE_INTERRUPT_KEY = '_ganymedeInterrupt';
 
 export const SUBSHELL_CONTROL_TYPES: ReadonlySet<string> = new Set([

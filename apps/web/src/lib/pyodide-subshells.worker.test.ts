@@ -4,7 +4,7 @@ import { attachPyodideSubshells, PYODIDE_SUBSHELL_BOOTSTRAP } from './pyodide-su
 /** A patched Worker kernel whose Python `interrupt()` reports whether a cell ran. */
 async function start(options: { cellRunning: boolean; isolated?: boolean }) {
   const buffer = options.isolated === false ? undefined : new Int32Array(1);
-  const interrupt = vi.fn(() => options.cellRunning);
+  const interrupt = vi.fn((_taken: boolean) => options.cellRunning);
   const runPython = vi.fn(() => interrupt);
   const setup = vi.fn(async (_parent: unknown) => {});
   const scope = new EventTarget();
@@ -26,14 +26,32 @@ describe('pyodide-subshells.worker (#1277)', () => {
       return true;
     });
     post({ _ganymedeInterrupt: true });
+    expect(interrupt).toHaveBeenCalledWith(true);
     expect(seen).toBe(0);
     expect(buffer[0]).toBe(0);
   });
 
-  it('leaves a cell alone when Python already took the signal', async () => {
+  it('still asks Python when something else there took the signal', async () => {
     const { interrupt, post } = await start({ cellRunning: true });
-    post({ _ganymedeInterrupt: true });
     post({ other: true });
+    expect(interrupt).not.toHaveBeenCalled();
+    post({ _ganymedeInterrupt: true });
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it('cancels once when a comm message delivered the interrupt first', async () => {
+    const { proto, buffer, interrupt, post } = await start({ cellRunning: true });
+    buffer[0] = 2;
+    await proto.setup.call(proto, {});
+    post({ _ganymedeInterrupt: true });
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith(true);
+    post({ _ganymedeInterrupt: true });
+    expect(interrupt).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not ask Python when a comm message finds no signal', async () => {
+    const { proto, interrupt } = await start({ cellRunning: true });
+    await proto.setup.call(proto, {});
     expect(interrupt).not.toHaveBeenCalled();
   });
 
