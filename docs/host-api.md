@@ -465,9 +465,13 @@ Thomas settled the four open questions on 2026-11-10:
 - **Grants are kept by file id**, so they follow a notebook that moves.
   `ganymede grant --list` and `--revoke` show and remove them, in place
   of editing a file by hand.
-- **Kernels without subshells get no host API.** cdp-kernel and
-  ipykernel 7 have subshells. A second, callback-style way to call
-  waits until a kernel that needs it comes up.
+- **Kernels without subshells get no host API.** cdp-kernel, ipykernel 7
+  and the apps' in-app Python (Pyodide) kernel have subshells. A second,
+  callback-style way to call waits until a kernel that needs it comes up.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the in-app Python kernel has no subshells.
 - **A notebook may edit itself** through the `self.*` calls, granted by
   default, as the step after the read calls. Editing other notebooks
   stays for later.

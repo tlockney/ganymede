@@ -102,7 +102,8 @@ describe('pyodide-coincident.worker prototype hooks (#292, #295, #1119)', () => 
       await kernel.initGlobals({ interruptBuffer: buf });
       expect(runPython).toHaveBeenCalledWith(PYODIDE_INSPECTOR_BOOTSTRAP);
       expect(setInterruptBuffer).toHaveBeenCalledWith(buf);
-      expect(callOrder).toEqual(['runPython', 'setInterruptBuffer']);
+      // The inspector, then the subshell interrupt hook (#1277), then SIGINT.
+      expect(callOrder).toEqual(['runPython', 'runPython', 'setInterruptBuffer']);
 
       // Debug requests on Worker `message` channel bypass coincident and dispatch to Python.
       globalThis.dispatchEvent(

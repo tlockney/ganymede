@@ -10,9 +10,16 @@
  */
 import { PyodideComlinkKernel } from '@jupyterlite/pyodide-kernel/lib/comlink.worker';
 import { attachPyodideInspector } from './pyodide-inspector';
+import {
+  attachPyodideSubshells,
+  type SubshellPatchablePrototype,
+} from './pyodide-subshells.worker';
 
 const proto = PyodideComlinkKernel.prototype as unknown as {
   initGlobals(options: unknown): Promise<void>;
 };
 
 attachPyodideInspector(proto);
+// Comm messages beside a running cell keep its output its own (#1277). This
+// Worker has no interrupt buffer: an interrupt terminates it.
+attachPyodideSubshells(proto as unknown as SubshellPatchablePrototype);

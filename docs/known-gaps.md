@@ -50,6 +50,17 @@ covers problems with the install itself.
   `$JUPYTER_PATH`, not under a Python `sys.prefix`. For a kernel installed
   into a conda or virtual environment, add its prefix with
   `--kernelspec-root`; see [Protocol and kernel host](protocol.md).
+- The **in-app Python (Pyodide) kernel** has subshells but only one
+  event loop: comm messages, such as a host API reply or a widget's
+  callback, reach a cell only while it waits, and a cell run on a subshell
+  queues behind the running one. A cell calls the host API over the comm
+  itself
+  ([Python](https://ganymede-server.com/docs/ganymede-ui/python#while-a-cell-is-awaiting)).
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where this kernel has no subshells, so it gets no
+  > host API.
 - The **debugger** (`debug_request` on the control channel) is passed
   through to the kernel untouched. A conformance test stops at a
   breakpoint on kernels that announce one, but JupyterLab's debugger

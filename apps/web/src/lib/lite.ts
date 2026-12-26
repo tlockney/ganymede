@@ -16,6 +16,8 @@ import {
   LiteKernelSpecClient,
   LiteSessionClient,
 } from '@jupyterlite/services';
+import { deserialize } from '@jupyterlab/services/lib/kernel/serialize';
+import { supportedKernelWebSocketProtocols } from '@jupyterlab/services/lib/kernel/messages';
 import { JavaScriptKernel } from '@jupyterlite/javascript-kernel';
 import { Signal, Stream } from '@lumino/signaling';
 import localforage from 'localforage';
@@ -29,6 +31,7 @@ import {
   PYODIDE_KERNEL_SPEC,
   wrapDriveContents,
 } from './pyodide-kernel';
+import { skipsKernelQueue } from './pyodide-subshells';
 import { loadPyodideSettings } from './pyodide-settings';
 import { UNISOLATED_INTERRUPT_REASON } from './state-reset';
 
@@ -288,9 +291,17 @@ async function browserContents(serverSettings: ServerConnection.ISettings) {
  * - Pyodide gets `SIGINT` (2) via `SharedArrayBuffer` when cross-origin
  *   isolated, or falls back to restarting the kernel with a `status` notice
  *   explaining why when the page isn't isolated (#295).
+ *
+ * It also lets Pyodide's subshell messages past JupyterLite's per-kernel lock,
+ * which a running cell holds, as `input_reply` already is (#1277).
  */
 class CdpAwareKernelClient extends LiteKernelClient {
   private _interruptRestarting = new Set<string>();
+
+  constructor(options: LiteKernelClient.IOptions) {
+    super(options);
+    skipLockForSubshells(this);
+  }
 
   async interrupt(kernelId: string): Promise<void> {
     const kernel = runningKernels(this).get(kernelId);
@@ -354,6 +365,50 @@ class CdpAwareKernelClient extends LiteKernelClient {
     }
     return super.interrupt(kernelId);
   }
+}
+
+/** The server end of a kernel's fake websocket, as mock-socket proxies it. */
+type ServerSocket = {
+  url: string;
+  target: { addEventListener(type: string, listener: (data: unknown) => void): void };
+};
+
+/**
+ * `LiteKernelClient` handles one message per kernel at a time, inside a
+ * closure in `startNew` with no seam. It records each client's socket in
+ * `_clients` just before `socket.on('message', …)`, which mock-socket turns
+ * into `target.addEventListener('server::message', …)`, so that listener is
+ * wrapped. Wrapping at this end keeps the socket's own delivery order.
+ */
+function skipLockForSubshells(client: LiteKernelClient): void {
+  const clients = (client as unknown as { _clients: Map<string, ServerSocket> })._clients;
+  const set = clients.set.bind(clients);
+  clients.set = (clientId, socket) => {
+    const { target } = socket;
+    const add = target.addEventListener.bind(target);
+    target.addEventListener = (type, listener) =>
+      add(
+        type,
+        type !== 'server::message'
+          ? listener
+          : data => {
+              if (!deliverPastLock(client, socket.url, data)) listener(data);
+            },
+      );
+    return set(clientId, socket);
+  };
+}
+
+/** Hands a Pyodide subshell message to its kernel; false for any other. */
+function deliverPastLock(client: LiteKernelClient, url: string, data: unknown): boolean {
+  if (!(data instanceof ArrayBuffer)) return false;
+  const id = decodeURIComponent(/\/api\/kernels\/([^/]+)\/channels/.exec(url)?.[1] ?? '');
+  const kernel = runningKernels(client).get(id);
+  if (!(kernel instanceof GanymedePyodideKernel)) return false;
+  const msg = deserialize(data, supportedKernelWebSocketProtocols.v1KernelWebsocketJupyterOrg);
+  if (!skipsKernelQueue(msg)) return false;
+  void kernel.handleMessage(msg).catch(err => console.warn('Python subshell message failed', err));
+  return true;
 }
 
 /**

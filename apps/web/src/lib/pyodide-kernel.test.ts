@@ -1643,7 +1643,7 @@ describe('pyodide-kernel', () => {
         supported_features?: string[];
       };
       expect(info.debugger).toBe(false);
-      expect(info.supported_features).toEqual(['variable_inspector']);
+      expect(info.supported_features).toEqual(['variable_inspector', 'kernel subshells']);
       expect(
         await canListVariables({
           info: Promise.resolve(info as unknown as KernelMessage.IInfoReply),
@@ -2008,5 +2008,243 @@ describe('pyodide-kernel', () => {
     kernel2.dispose();
     await pendingOnDispose;
     expect(sentMessages.length).toBe(countBeforeDispose);
+  });
+});
+
+describe.each([
+  ['coincident (isolated)', true],
+  ['Comlink', false],
+])('kernel subshells (#1277), %s', (_path, isolated) => {
+  type Sent = KernelMessage.IMessage & { content: Record<string, unknown> };
+
+  function message(
+    msgType: string,
+    content: Record<string, unknown> = {},
+    subshellId?: string,
+    channel = 'shell',
+  ): KernelMessage.IMessage {
+    return {
+      channel,
+      header: {
+        msg_id: crypto.randomUUID(),
+        msg_type: msgType,
+        session: 'sess-1',
+        username: '',
+        date: '',
+        version: '5.5',
+        ...(subshellId ? { subshell_id: subshellId } : {}),
+      },
+      parent_header: {},
+      metadata: {},
+      content,
+    } as unknown as KernelMessage.IMessage;
+  }
+
+  /** A started kernel whose Worker calls are fakes; `execute` hangs until `finish()`. */
+  function start() {
+    const posted: unknown[] = [];
+    vi.stubGlobal(
+      'Worker',
+      class extends EventTarget {
+        postMessage(data: unknown) {
+          posted.push(data);
+        }
+        terminate() {}
+      },
+    );
+    vi.stubGlobal('crossOriginIsolated', false);
+    const sent: Sent[] = [];
+    const kernel = createPyodideKernel({
+      id: 'k-sub',
+      name: 'python',
+      location: '',
+      sendMessage: msg => sent.push(msg as Sent),
+      contentsManager: {} as Contents.IManager,
+      mountDrive: false,
+    });
+    let finish!: () => void;
+    const remote = {
+      execute: vi.fn(
+        () =>
+          new Promise(resolve => {
+            finish = () => resolve({ status: 'ok', payload: [], user_expressions: {} });
+          }),
+      ),
+      commOpen: vi.fn(async () => {}),
+      commMsg: vi.fn(async () => {}),
+      commClose: vi.fn(async () => {}),
+      commInfo: vi.fn(async () => ({ status: 'ok', comms: {} })),
+    };
+    const buffer = isolated ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
+    Object.assign(kernel, {
+      _remote: remote,
+      _remoteKernel: remote,
+      _interruptBuffer: buffer,
+      _policyReady: Promise.resolve(),
+      _startupComplete: true,
+    });
+    const ask = async (type: string, content: Record<string, unknown> = {}) => {
+      const request = message(type, content, undefined, 'control');
+      await kernel.handleMessage(request);
+      return sent.filter(
+        m => (m.parent_header as { msg_id?: string }).msg_id === request.header.msg_id,
+      );
+    };
+    const create = async () =>
+      (await ask('create_subshell_request'))[1]!.content.subshell_id as string;
+    const runCell = async () => {
+      const cell = message('execute_request', { code: 'await x', store_history: true });
+      const done = kernel.handleMessage(cell);
+      await vi.waitFor(() => expect(remote.execute).toHaveBeenCalled());
+      return { cell, done, finish: () => finish() };
+    };
+    return { kernel, remote, sent, posted, buffer, ask, create, runCell };
+  }
+
+  it('creates, lists and deletes subshells on control, each with busy and idle', async () => {
+    const { ask, create } = start();
+    const replies = await ask('create_subshell_request');
+    expect(replies.map(m => [m.channel, m.header.msg_type])).toEqual([
+      ['iopub', 'status'],
+      ['control', 'create_subshell_reply'],
+      ['iopub', 'status'],
+    ]);
+    expect(replies.map(m => m.content.execution_state)).toEqual(['busy', undefined, 'idle']);
+    const first = replies[1]!.content.subshell_id as string;
+    const second = await create();
+    expect((await ask('list_subshell_request'))[1]!.content).toEqual({
+      status: 'ok',
+      subshell_id: [first, second],
+    });
+    expect((await ask('delete_subshell_request', { subshell_id: first }))[1]!.content).toEqual({
+      status: 'ok',
+    });
+    expect(
+      (await ask('delete_subshell_request', { subshell_id: first }))[1]!.content,
+    ).toMatchObject({ status: 'error', ename: 'SubshellNotFound' });
+    expect((await ask('list_subshell_request'))[1]!.content.subshell_id).toEqual([second]);
+  });
+
+  it('answers a request on an unknown subshell with an error, and drops a comm message', async () => {
+    const { kernel, remote, sent } = start();
+    for (const type of ['comm_info_request', 'execute_request', 'comm_msg']) {
+      await kernel.handleMessage(message(type, {}, 'nope'));
+    }
+    const replies = sent.filter(m => m.channel === 'shell');
+    expect(replies.map(m => [m.header.msg_type, m.content.status, m.content.ename])).toEqual([
+      ['comm_info_reply', 'error', 'SubshellNotFound'],
+      ['execute_reply', 'error', 'SubshellNotFound'],
+    ]);
+    expect(replies[1]!.content.execution_count).toBe(kernel.executionCount);
+    expect(sent.filter(m => m.content.execution_state === 'idle')).toHaveLength(3);
+    expect(remote.commMsg).not.toHaveBeenCalled();
+    expect(remote.execute).not.toHaveBeenCalled();
+  });
+
+  it("handles a subshell's comm messages beside a cell, leaving the cell its parent", async () => {
+    const { kernel, remote, sent, create, runCell } = start();
+    const id = await create();
+    const { cell, done, finish } = await runCell();
+    for (const type of ['comm_open', 'comm_msg', 'comm_close']) {
+      const msg = message(type, { comm_id: 'c' }, id);
+      await kernel.handleMessage(msg);
+      const method = type.replace(/_(\w)/, (_, c: string) => c.toUpperCase()) as 'commMsg';
+      // The message itself is its parent, in the Worker only.
+      expect(remote[method]).toHaveBeenCalledWith(msg, msg);
+      expect(kernel.parent).toBe(cell);
+      expect(kernel.parentHeader).toBe(cell.header);
+    }
+    await kernel.handleMessage(message('comm_info_request', {}, id));
+    await kernel.handleMessage(message('kernel_info_request', {}, id));
+    expect(sent.map(m => m.header.msg_type)).toEqual(
+      expect.arrayContaining(['comm_info_reply', 'kernel_info_reply']),
+    );
+    finish();
+    await done;
+    const reply = sent.find(m => m.header.msg_type === 'execute_reply')!;
+    expect(reply.parent_header).toBe(cell.header);
+  });
+
+  it('keeps an interrupt of the running cell when a subshell message arrives', async () => {
+    const { kernel, buffer, posted, create, runCell } = start();
+    const id = await create();
+    const { done, finish } = await runCell();
+    const before = posted.length;
+    expect(kernel.interrupt()).toBe(isolated);
+    await kernel.handleMessage(message('comm_msg', { comm_id: 'c' }, id));
+    if (isolated) {
+      expect(buffer![0]).toBe(PYODIDE_SIGINT);
+      // An awaiting cell sees no signal, so the Worker is told too.
+      expect(posted.slice(before)).toContainEqual({ _ganymedeInterrupt: true });
+    } else {
+      // Not isolated: the caller terminates the Worker instead.
+      expect(posted.slice(before)).toEqual([]);
+    }
+    finish();
+    await done;
+  });
+
+  it('says busy for the cell again after each idle beside it', async () => {
+    const { kernel, sent, create, runCell } = start();
+    const id = await create();
+    const { cell, done, finish } = await runCell();
+    for (const msg of [
+      message('comm_msg', { comm_id: 'c' }, id),
+      message('kernel_info_request', {}, id),
+      message('create_subshell_request', {}, undefined, 'control'),
+      message('comm_msg', {}, 'nope'),
+    ]) {
+      const from = sent.length;
+      await kernel.handleMessage(msg);
+      const statuses = sent
+        .slice(from)
+        .filter(m => m.header.msg_type === 'status')
+        .map(m => [m.content.execution_state, m.parent_header]);
+      expect(statuses).toEqual([
+        ['busy', msg.header],
+        ['idle', msg.header],
+        ['busy', cell.header],
+      ]);
+    }
+    finish();
+    await done;
+    const from = sent.length;
+    await kernel.handleMessage(message('comm_msg', { comm_id: 'c' }, id));
+    expect(sent.slice(from).map(m => m.content.execution_state)).toEqual(['busy', 'idle']);
+  });
+
+  it("holds a subshell's comm message until Python is ready", async () => {
+    const { kernel, remote, create } = start();
+    const id = await create();
+    let ready!: () => void;
+    Object.assign(kernel, { _policyReady: new Promise<void>(resolve => (ready = resolve)) });
+    const done = kernel.handleMessage(message('comm_msg', { comm_id: 'c' }, id));
+    await Promise.resolve();
+    expect(remote.commMsg).not.toHaveBeenCalled();
+    ready();
+    await done;
+    expect(remote.commMsg).toHaveBeenCalled();
+  });
+
+  it('tells the Worker about an interrupt only while a cell runs', async () => {
+    const { kernel, posted, runCell } = start();
+    kernel.interrupt();
+    expect(posted).not.toContainEqual({ _ganymedeInterrupt: true });
+    const { done, finish } = await runCell();
+    kernel.interrupt();
+    if (isolated) expect(posted).toContainEqual({ _ganymedeInterrupt: true });
+    finish();
+    await done;
+  });
+
+  it('lists kernel subshells in kernel_info, and a new kernel knows no old one', async () => {
+    const { kernel, create } = start();
+    expect(await kernel.kernelInfoRequest()).toMatchObject({
+      supported_features: expect.arrayContaining(['kernel subshells']),
+    });
+    const id = await create();
+    const restarted = start();
+    await restarted.kernel.handleMessage(message('comm_msg', {}, id));
+    expect(restarted.remote.commMsg).not.toHaveBeenCalled();
   });
 });
