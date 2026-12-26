@@ -15,6 +15,9 @@
 //! busy/idle tracking, reply routing by parent id, the two-part completion
 //! rule (reply and idle), fan-out to many clients, interrupt and shutdown.
 //!
+//! On Unix with `subprocess`, [`handoff`] keeps launched kernels running
+//! while the host `exec`s a new image of itself.
+//!
 //! The host knows no language. Nothing here reads `language` except to
 //! report it.
 //!
@@ -23,6 +26,8 @@
 //! the in-process transport, and kernelspec parsing, which build for
 //! targets that have neither, such as wasm.
 
+#[cfg(all(feature = "subprocess", unix))]
+pub mod handoff;
 pub mod kernelspec;
 pub mod process;
 pub mod registered;

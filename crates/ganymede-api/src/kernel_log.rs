@@ -92,6 +92,18 @@ impl KernelLog {
         }
     }
 
+    /// A log that goes on from `lines` and `last_seq`, as another image
+    /// of the host read them.
+    #[cfg(all(feature = "subprocess", unix))]
+    pub(crate) fn restore(lines: Vec<KernelLogLine>, last_seq: u64) -> KernelLog {
+        let last_seq = last_seq.max(lines.last().map_or(0, |l| l.seq));
+        KernelLog(Mutex::new(Lines {
+            bytes: lines.iter().map(|l| l.text.len()).sum(),
+            lines: lines.into(),
+            last_seq,
+        }))
+    }
+
     /// A line from the host about the kernel's process.
     pub fn host(&self, text: &str) {
         self.push(OutputSource::Host, text)
@@ -152,6 +164,23 @@ mod tests {
         assert!(lines.iter().map(|l| l.text.len()).sum::<usize>() <= LOG_BYTES);
         assert!(lines[0].text.ends_with('…'));
         assert!(lines[0].text.len() <= LINE_BYTES + '…'.len_utf8());
+    }
+
+    /// The bytes of the lines another image read count against the bound.
+    #[cfg(all(feature = "subprocess", unix))]
+    #[test]
+    fn a_restored_log_stays_within_its_bounds() {
+        let log = KernelLog::default();
+        let line = "x".repeat(LINE_BYTES);
+        for _ in 0..LOG_BYTES / LINE_BYTES {
+            log.host(&line);
+        }
+        let (lines, last) = log.read(None, usize::MAX);
+        let log = KernelLog::restore(lines, last);
+        log.host(&line);
+        let (lines, _) = log.read(None, usize::MAX);
+        assert_eq!(lines.len(), LOG_BYTES / LINE_BYTES);
+        assert_eq!(lines[0].seq, 2);
     }
 
     #[test]

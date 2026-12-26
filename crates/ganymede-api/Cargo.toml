@@ -29,4 +29,17 @@ futures.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+# tests/handoff.rs, whose kernel is this test binary.
+zeromq.workspace = true
+bytes.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+# Its own `main`: it re-execs itself, and forks kernels from the main thread.
+[[test]]
+name = "handoff"
+harness = false
+required-features = ["zmq", "subprocess"]

@@ -1341,6 +1341,24 @@ mod tests {
         }
     }
 
+    /// A launch the app didn't register, such as a kernel adopted after an
+    /// exec (#1306), connects through the fallback.
+    #[tokio::test]
+    async fn an_unknown_launch_connects_through_the_fallback() {
+        let host = RegisteredKernels::default();
+        host.set_fallback(
+            Arc::new(StaticSpecs(vec![])),
+            Arc::new(Never),
+            Arc::new(Never),
+        );
+        let adopted = crate::attach(ganymede_protocol::ConnectionInfo::new_tcp(
+            "127.0.0.1",
+            [1, 2, 3, 4, 5],
+        ));
+        let e = host.connect(&adopted).await.err().unwrap();
+        assert!(matches!(e, Error::Unsupported("never")), "{e}");
+    }
+
     struct Never;
 
     #[async_trait]

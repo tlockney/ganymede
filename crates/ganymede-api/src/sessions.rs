@@ -49,6 +49,20 @@ pub struct SessionPatch {
     pub kernel: Option<KernelRef>,
 }
 
+/// A session, as [`SessionManager::hand_off`] gives it to a new image of
+/// the host.
+#[cfg(all(feature = "subprocess", unix))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionState {
+    pub id: String,
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, rename = "type")]
+    pub type_: String,
+    pub kernel_id: String,
+}
+
 #[derive(Default)]
 struct InFlightSessions {
     next_id: AtomicU64,
@@ -195,6 +209,67 @@ impl SessionManager {
 
     pub fn kernels(&self) -> &Arc<KernelManager> {
         &self.kernels
+    }
+
+    /// Every session, for [`Self::adopt`] in a new image of the host.
+    /// Changes nothing.
+    #[cfg(all(feature = "subprocess", unix))]
+    pub fn hand_off(&self) -> Vec<SessionState> {
+        let mut states: Vec<_> = self
+            .sessions
+            .read()
+            .unwrap()
+            .values()
+            .map(|s| SessionState {
+                id: s.id.clone(),
+                path: s.path.clone(),
+                name: s.name.clone(),
+                type_: s.type_.clone(),
+                kernel_id: s.kernel_id.clone(),
+            })
+            .collect();
+        states.sort_by(|a, b| a.id.cmp(&b.id));
+        states
+    }
+
+    /// Take over the sessions whose kernels [`KernelManager::adopt`] has
+    /// adopted, under the same ids, and return those ids. A session whose
+    /// id or path is taken already is left out.
+    #[cfg(all(feature = "subprocess", unix))]
+    pub fn adopt(&self, states: Vec<SessionState>) -> Vec<String> {
+        let mut sessions = self.sessions.write().unwrap();
+        let mut adopted = Vec::new();
+        for s in states {
+            if self.kernels.get(&s.kernel_id).is_err()
+                || sessions.contains_key(&s.id)
+                || sessions.values().any(|other| other.path == s.path)
+            {
+                continue;
+            }
+            // The kernel's state names its notebook, which may be another
+            // session's when several share the kernel.
+            let named = self
+                .kernels
+                .get(&s.kernel_id)
+                .is_ok_and(|k| k.notebook().is_some());
+            if s.type_ == "notebook" && !named {
+                let _ = self
+                    .kernels
+                    .set_notebook(&s.kernel_id, Some(s.path.clone()));
+            }
+            adopted.push(s.id.clone());
+            sessions.insert(
+                s.id.clone(),
+                Session {
+                    id: s.id,
+                    path: s.path,
+                    name: s.name,
+                    type_: s.type_,
+                    kernel_id: s.kernel_id,
+                },
+            );
+        }
+        adopted
     }
 
     fn model(&self, s: &Session) -> Result<SessionModel> {

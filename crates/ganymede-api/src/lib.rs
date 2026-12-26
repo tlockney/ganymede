@@ -18,10 +18,14 @@ pub use kernel_log::{KernelLogLine, KernelLogModel};
 #[cfg(feature = "zmq")]
 pub use kernels::ZmqTransportFactory;
 pub use kernels::{
-    GatewayStatus, KernelManager, KernelManagerConfig, KernelRootResolver, RunningKernel,
-    StaticKernelspecs, TransportFactory,
+    GatewayStatus, KernelManager, KernelManagerConfig, KernelRootResolver, LaunchHold,
+    RunningKernel, StaticKernelspecs, TransportFactory,
 };
+#[cfg(all(feature = "subprocess", unix))]
+pub use kernels::{HandOff, KernelState};
 pub use models::*;
+#[cfg(all(feature = "subprocess", unix))]
+pub use sessions::SessionState;
 pub use sessions::{SessionCreate, SessionManager, SessionPatch};
 
 /// An API error with the HTTP status `jupyter_server` would use.

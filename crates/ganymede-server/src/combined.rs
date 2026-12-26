@@ -150,6 +150,10 @@ impl TransportFactory for Combined {
         match side {
             Some(Side::Gateway) => self.gateway.2.connect(launched).await,
             Some(Side::Local) => self.local.2.connect(launched).await,
+            // A kernel adopted after an exec (#1306) was launched by
+            // neither side here; only this machine's kernels are kept, and
+            // they have sockets.
+            None if launched.connection.is_some() => self.local.2.connect(launched).await,
             None => Err(Error::Unsupported(
                 "connect: not a kernel either side launched",
             )),
@@ -300,5 +304,23 @@ mod tests {
             .unwrap();
         assert_eq!(gateway_launcher.0.load(Ordering::SeqCst), 1);
         assert_eq!(local_launcher.0.load(Ordering::SeqCst), 0);
+    }
+
+    /// A kernel adopted after an exec (#1306) was launched by neither side:
+    /// one with sockets is this machine's.
+    #[tokio::test]
+    async fn an_adopted_kernel_connects_on_this_machine() {
+        let (both, _, _) = combined(vec!["python3"], vec!["deno"]);
+        let adopted = ganymede_kernel_host::attach(
+            ganymede_kernel_host::protocol::ConnectionInfo::new_tcp("127.0.0.1", [1, 2, 3, 4, 5]),
+        );
+        let e = both.connect(&adopted).await.err().unwrap();
+        assert!(e.to_string().contains("local"), "{e}");
+        // Without sockets it is still nobody's.
+        let e = both
+            .connect(&ganymede_kernel_host::in_process())
+            .await
+            .err();
+        assert!(e.unwrap().to_string().contains("either side"));
     }
 }
