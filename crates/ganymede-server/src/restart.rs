@@ -76,6 +76,9 @@ struct Supported {
     /// To `run_with`, which does the restart.
     #[cfg_attr(not(all(unix, feature = "subprocess")), allow(dead_code))]
     requests: mpsc::Sender<Request>,
+    /// `--ip` and `--port` as configured, for the check.
+    #[cfg_attr(not(all(unix, feature = "subprocess")), allow(dead_code))]
+    listening: (String, u16),
     /// Kept out of what a refusal repeats.
     #[cfg_attr(not(all(unix, feature = "subprocess")), allow(dead_code))]
     secrets: Vec<String>,
@@ -87,6 +90,7 @@ impl Control {
     /// gets one.
     pub(crate) fn new(
         program: Option<InPlace>,
+        listening: (String, u16),
         secrets: Vec<String>,
     ) -> (Self, mpsc::Receiver<Request>) {
         let (requests, received) = mpsc::channel(1);
@@ -95,6 +99,7 @@ impl Control {
             in_place: program.map(|program| Supported {
                 program,
                 requests,
+                listening,
                 secrets,
             }),
             under_way: Arc::default(),
@@ -195,7 +200,8 @@ pub(crate) async fn route(
     let Some(flag) = s.restart.take() else {
         return restarting();
     };
-    if let Err(why) = check(&supported.program, &supported.secrets).await {
+    let checked = check(&supported.program, &supported.listening, &supported.secrets);
+    if let Err(why) = checked.await {
         return refuse(StatusCode::UNPROCESSABLE_ENTITY, None, why, None);
     }
     let hold = s.kernels.hold_launches();
@@ -242,15 +248,21 @@ pub(crate) async fn route(
 }
 
 /// Ask the program whether it can take over from this one: whether it reads
-/// this state format and accepts these arguments. Its own checks have no
-/// side effects.
+/// this state format, accepts these arguments, and could open its log file
+/// and, if it is to listen somewhere else than `listening`, bind that. It
+/// leaves nothing changed.
 #[cfg_attr(not(all(unix, feature = "subprocess")), allow(dead_code))]
-async fn check(program: &InPlace, secrets: &[String]) -> Result<(), String> {
-    check_within(program, secrets, CHECK_LIMIT).await
+async fn check(
+    program: &InPlace,
+    listening: &(String, u16),
+    secrets: &[String],
+) -> Result<(), String> {
+    check_within(program, listening, secrets, CHECK_LIMIT).await
 }
 
 async fn check_within(
     program: &InPlace,
+    (ip, port): &(String, u16),
     secrets: &[String],
     limit: Duration,
 ) -> Result<(), String> {
@@ -260,6 +272,8 @@ async fn check_within(
         .arg(CHECK_COMMAND)
         .arg("--format")
         .arg(STATE_FORMAT.to_string())
+        .arg(format!("--ip={ip}"))
+        .arg(format!("--port={port}"))
         .arg("--")
         .args(&program.args)
         .stdin(std::process::Stdio::null())
@@ -505,7 +519,8 @@ mod tests {
             program: "/nonexistent/ganymede".into(),
             args: Vec::new(),
         };
-        let why = check(&missing, &[]).await.unwrap_err();
+        let here = ("127.0.0.1".to_string(), 0);
+        let why = check(&missing, &here, &[]).await.unwrap_err();
         assert!(why.contains("could not run"), "{why}");
 
         let dir = tempfile::tempdir().unwrap();
@@ -519,12 +534,14 @@ mod tests {
                 args: sh("x").args,
             }
         };
-        check(&script("exit 0"), &[]).await.unwrap();
-        let why = check(&script("echo no-such-format >&2; exit 1"), &[])
+        // Where the server listens goes with the question.
+        let told = r#"[ "$4 $5" = "--ip=127.0.0.1 --port=0" ]"#;
+        check(&script(told), &here, &[]).await.unwrap();
+        let why = check(&script("echo no-such-format >&2; exit 1"), &here, &[])
             .await
             .unwrap_err();
         assert!(why.contains("no-such-format"), "{why}");
-        let why = check_within(&script("sleep 30"), &[], Duration::from_millis(200))
+        let why = check_within(&script("sleep 30"), &here, &[], Duration::from_millis(200))
             .await
             .unwrap_err();
         assert!(why.contains("did not answer"), "{why}");

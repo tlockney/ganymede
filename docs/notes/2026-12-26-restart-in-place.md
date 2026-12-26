@@ -7,9 +7,10 @@ from #1306. Decisions worth knowing:
 - **The new program is asked first.** `restart-check --format N -- <args>`
   runs the start-up checks that have no side effects (`serve::preflight`,
   shared with `run_with`), so a bad update or config is a 422 while
-  everything still works. It does not open the log file or bind the
-  address, so a new image can still fail on those, and then its kernels
-  end with it.
+  everything still works. It opens the log file if there is one (else looks
+  at the directory), and binds the address only when it differs from the
+  running server's, letting an "in use" that the running server itself may
+  cause go by.
 - **The listener is passed through the `exec`.** axum drops its listener on
   graceful shutdown; a duplicate keeps the port and queues connections
   until the new image accepts them.
@@ -24,8 +25,18 @@ from #1306. Decisions worth knowing:
 - A restart dropped part way used to leave a kernel counted as booting,
   which `busy()` would report for good; `Booting` now finishes the boot.
 
-Left open: a SIGTERM that lands between the last check for one and the
-`exec` is lost, and one before the new image installs its handlers kills it
-without a clean shutdown. A Ganymede server used as another's gateway
-never delivers the reply to a cell (seen on the branch before this change
-too), which leaves such a kernel busy and so blocks a restart.
+- **Whose grant a kernel has is in the state file.** `HostApi` remembers the
+  session a kernel was started for; without it a shared kernel would go to
+  the lowest session id, perhaps another notebook's grant. While kernels and
+  sessions are adopted the carried owners are the only answer.
+- **No stop signal is lost to the `exec`** (`handoff`): std leaves the
+  signal mask alone, so SIGINT and SIGTERM are blocked on the `exec`ing
+  thread, a handler sends it those other threads receive, and the `exec` is
+  given up if one came already. `main` unblocks them in the new image before
+  any thread starts, with a handler that notes them for `run_with`. A signal
+  taken by a thread that the `exec` ends before its handler's first
+  instruction could still be lost.
+
+Left open: a Ganymede server used as another's gateway never delivers the
+reply to a cell (seen on the branch before this change too), which leaves
+such a kernel busy and so blocks a restart.

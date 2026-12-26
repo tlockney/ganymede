@@ -254,6 +254,27 @@ impl Drop for RunEntry<'_> {
     }
 }
 
+/// Whose grant a kernel has, as a restart in place carries it (#1307).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[doc(hidden)]
+pub struct Owner {
+    pub kernel_id: String,
+    /// The notebook session the kernel answers for, and its path.
+    pub session_id: String,
+    pub path: String,
+}
+
+#[derive(Default)]
+struct Owners {
+    /// Each kernel's notebook session id; `None` for a kernel that must
+    /// have no notebook, its session not having been carried over.
+    seen: std::collections::HashMap<String, Option<String>>,
+    /// While kernels and sessions are being adopted: the carried owners, the
+    /// only answer until [`HostApi::adopted`]. The sessions that would say
+    /// otherwise are not all there yet.
+    adopting: Option<std::collections::HashMap<String, Owner>>,
+}
+
 pub struct HostApi {
     state: AppState,
     read: Vec<String>,
@@ -266,7 +287,7 @@ pub struct HostApi {
     /// Each kernel's notebook session, as first seen: `hello` at kernel
     /// start sees the session the kernel was started for, and a notebook
     /// that joins the kernel later doesn't take its place.
-    sessions: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    sessions: std::sync::Mutex<Owners>,
     /// Kernels the server didn't start, with their notebooks:
     /// `ganymede execute`'s ([`HostApi::pin`]).
     pinned: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
@@ -321,6 +342,46 @@ impl HostApi {
             || self.pinned.lock().unwrap().contains_key(kernel_id)
     }
 
+    /// The owner of each of `kernel_ids` that has a notebook, to carry
+    /// across a restart in place.
+    #[cfg(all(unix, feature = "subprocess"))]
+    pub(crate) fn owners<'a>(&self, kernel_ids: impl Iterator<Item = &'a str>) -> Vec<Owner> {
+        kernel_ids
+            .filter_map(|kernel_id| {
+                // What the kernel would be answered now, remembered.
+                let path = self.notebook(kernel_id)?;
+                let session_id = self.sessions.lock().unwrap().seen.get(kernel_id)?.clone()?;
+                Some(Owner {
+                    kernel_id: kernel_id.to_string(),
+                    session_id,
+                    path,
+                })
+            })
+            .collect()
+    }
+
+    /// Answer from `owners` alone until [`HostApi::adopted`]. A kernel not
+    /// in it has no notebook meanwhile.
+    #[doc(hidden)]
+    pub fn begin_adopting(&self, owners: Vec<Owner>) {
+        let owners = owners.into_iter().map(|o| (o.kernel_id.clone(), o));
+        self.sessions.lock().unwrap().adopting = Some(owners.collect());
+    }
+
+    /// The sessions are there: go by them again, keeping each carried
+    /// owner. One whose session is not leaves its kernel no notebook, not
+    /// another session's.
+    #[doc(hidden)]
+    pub fn adopted(&self) {
+        let mut owners = self.sessions.lock().unwrap();
+        for (kernel_id, owner) in owners.adopting.take().unwrap_or_default() {
+            let there = self.state.sessions.notebook_path(&owner.session_id);
+            owners
+                .seen
+                .insert(kernel_id, there.map(|_| owner.session_id));
+        }
+    }
+
     /// The API path of the notebook `kernel_id` was started for: its
     /// first notebook session's.
     fn notebook(&self, kernel_id: &str) -> Option<String> {
@@ -328,17 +389,25 @@ impl HostApi {
             return notebook.clone();
         }
         let sessions = &self.state.sessions;
-        let mut seen = self.sessions.lock().unwrap();
+        let mut owners = self.sessions.lock().unwrap();
+        if let Some(adopting) = &owners.adopting {
+            let owner = adopting.get(kernel_id)?;
+            return Some(ganymede_contents::normalize_api_path(&owner.path));
+        }
+        let seen = &mut owners.seen;
+        let known = seen.get(kernel_id);
+        if let Some(None) = known {
+            return None;
+        }
         // The session it was started for, renamed or not, while it lasts.
-        let path = seen
-            .get(kernel_id)
-            .and_then(|id| sessions.notebook_path(id))
+        let path = known
+            .and_then(|id| sessions.notebook_path(id.as_deref()?))
             .or_else(|| {
                 // Forget kernels that are gone, so the map stays as small
                 // as the set of running kernels.
                 seen.retain(|k, _| self.state.kernels.get(k).is_ok());
                 let (id, path) = sessions.notebook_of_kernel(kernel_id)?;
-                seen.insert(kernel_id.to_string(), id);
+                seen.insert(kernel_id.to_string(), Some(id));
                 Some(path)
             })?;
         Some(ganymede_contents::normalize_api_path(&path))

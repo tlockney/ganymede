@@ -22,8 +22,8 @@ use std::collections::BTreeSet;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tokio::sync::{oneshot, watch};
 
 /// A kernel process: its id and the fd numbers of the read ends of the
@@ -443,6 +443,170 @@ fn set_cloexec(fd: RawFd, on: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+// ----- stop signals --------------------------------------------------------
+//
+// A stop signal must not be lost to an `exec`. One handled by a thread of the
+// old image goes with that image, and one that arrives before the new image
+// has a handler kills it. So [`exec`], once [`catch_stop_signals`] was
+// called, blocks them on the thread that calls `execvp`, sends it any that
+// another thread receives, and gives up if one was received already. A signal
+// blocked and pending stays so across the `exec`, until the new image calls
+// [`unblock_stop_signals`].
+
+const STOP_SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
+
+/// A stop signal has arrived.
+static STOP_SEEN: AtomicBool = AtomicBool::new(false);
+/// The thread about to `execvp` (a `pthread_t`), or 0.
+static EXEC_THREAD: AtomicUsize = AtomicUsize::new(0);
+/// Whether [`on_stop_signal`] is installed.
+static CATCHING: Mutex<bool> = Mutex::new(false);
+/// The actions [`on_stop_signal`] replaced, in the order of `STOP_SIGNALS`.
+static REPLACED: [OnceLock<libc::sigaction>; 2] = [OnceLock::new(), OnceLock::new()];
+
+/// Note every SIGINT and SIGTERM from now on, then do what was done before.
+/// A signal that would have ended the process only gets noted: ask
+/// [`stop_signal_seen`]. Handlers installed later must call this one, as
+/// tokio's do.
+pub fn catch_stop_signals() -> std::io::Result<()> {
+    let mut catching = CATCHING.lock().unwrap_or_else(|e| e.into_inner());
+    if *catching {
+        return Ok(());
+    }
+    for (signal, replaced) in STOP_SIGNALS.into_iter().zip(&REPLACED) {
+        // SAFETY: an all-zero `sigaction` is a valid place to write one.
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: a null new action only reads the current one into `old`.
+        if unsafe { libc::sigaction(signal, std::ptr::null(), &mut old) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Before the handler that reads it is installed.
+        let _ = replaced.set(old);
+        // SAFETY: an all-zero `sigaction` is one with no flags and an empty
+        // mask.
+        let mut new: libc::sigaction = unsafe { std::mem::zeroed() };
+        let handler: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) =
+            on_stop_signal;
+        new.sa_sigaction = handler as usize;
+        new.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+        // SAFETY: `new` is initialized, and its handler only does what is
+        // async-signal-safe.
+        if unsafe { libc::sigaction(signal, &new, std::ptr::null_mut()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    *catching = true;
+    Ok(())
+}
+
+/// Async-signal-safe: atomics, `pthread_self`, `pthread_equal` and
+/// `pthread_kill`, then the handler that was there, which was written to be
+/// one.
+extern "C" fn on_stop_signal(
+    signal: libc::c_int,
+    info: *mut libc::siginfo_t,
+    context: *mut libc::c_void,
+) {
+    // `SeqCst`, as in `hold_stop_signals`: either this sees the thread that
+    // is about to `exec`, or that thread sees the signal.
+    STOP_SEEN.store(true, Ordering::SeqCst);
+    let exec = EXEC_THREAD.load(Ordering::SeqCst);
+    if exec != 0 {
+        let exec = exec as libc::pthread_t;
+        // SAFETY: `exec` blocks stop signals and lives until it has taken
+        // its id out of `EXEC_THREAD`; neither call takes a pointer.
+        unsafe {
+            if libc::pthread_equal(libc::pthread_self(), exec) == 0 {
+                libc::pthread_kill(exec, signal);
+                return;
+            }
+        }
+    }
+    let replaced = STOP_SIGNALS
+        .iter()
+        .position(|s| *s == signal)
+        .and_then(|i| REPLACED[i].get());
+    let Some(replaced) = replaced else { return };
+    let action = replaced.sa_sigaction;
+    if action == libc::SIG_DFL || action == libc::SIG_IGN {
+        return;
+    }
+    // SAFETY: an action that is neither of those is a handler's address, of
+    // the signature its `SA_SIGINFO` flag says.
+    unsafe {
+        if replaced.sa_flags & libc::SA_SIGINFO != 0 {
+            let f: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) =
+                std::mem::transmute(action);
+            f(signal, info, context);
+        } else {
+            let f: extern "C" fn(libc::c_int) = std::mem::transmute(action);
+            f(signal);
+        }
+    }
+}
+
+/// Whether a stop signal has arrived since [`catch_stop_signals`].
+pub fn stop_signal_seen() -> bool {
+    STOP_SEEN.load(Ordering::SeqCst)
+}
+
+/// Let stop signals reach the calling thread, and every thread it starts from
+/// now on: call it once handlers are there, before any thread starts. The
+/// image that called [`exec`] left them blocked.
+pub fn unblock_stop_signals() -> std::io::Result<()> {
+    change_mask(libc::SIG_UNBLOCK).map(drop)
+}
+
+/// The stop signals as a set. Async-signal-safe.
+fn stop_set() -> libc::sigset_t {
+    // SAFETY: an all-zero `sigset_t` is a valid place for `sigemptyset` to
+    // write, and the signals are valid ones.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for signal in STOP_SIGNALS {
+            libc::sigaddset(&mut set, signal);
+        }
+        set
+    }
+}
+
+/// `pthread_sigmask` with the stop signals, answering the mask there was.
+fn change_mask(how: libc::c_int) -> std::io::Result<libc::sigset_t> {
+    let set = stop_set();
+    // SAFETY: an all-zero `sigset_t` is a valid place to write one.
+    let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: both point to sets that live through the call.
+    match unsafe { libc::pthread_sigmask(how, &set, &mut old) } {
+        0 => Ok(old),
+        e => Err(std::io::Error::from_raw_os_error(e)),
+    }
+}
+
+/// Before an `execvp` on this thread: block the stop signals and have any
+/// that another thread receives sent here. Fails if one already arrived.
+fn hold_stop_signals() -> std::io::Result<()> {
+    change_mask(libc::SIG_BLOCK)?;
+    // SAFETY: `pthread_self` has no preconditions.
+    let this = unsafe { libc::pthread_self() };
+    EXEC_THREAD.store(this as usize, Ordering::SeqCst);
+    if STOP_SEEN.load(Ordering::SeqCst) {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+/// Whether the calling process may make a file in `dir`, as far as `access`
+/// can tell.
+pub fn can_create_in(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(dir) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `dir` is a NUL-terminated string that lives through the call.
+    unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
 /// Replace this process's program with `cmd`, same process id, keeping
 /// `pipes` open: pass what [`LaunchedKernel::hand_off`] gave with every
 /// handoff. Owning them is what keeps their numbers, which the handoffs
@@ -452,6 +616,11 @@ fn set_cloexec(fd: RawFd, on: bool) -> std::io::Result<()> {
 ///
 /// Nothing is dropped or flushed. `cmd` should not redirect stdio, which
 /// would be replaced even if the `exec` then failed.
+///
+/// After [`catch_stop_signals`], the new program starts with SIGINT and
+/// SIGTERM blocked, so that none is lost, and must call
+/// [`unblock_stop_signals`]. It fails, with [`stop_signal_seen`] true, when
+/// one arrived before.
 ///
 /// On Linux it fails, leaving everything running, when an adopted kernel
 /// would not survive it: see [`host_kernels_on_this_thread`].
@@ -473,16 +642,29 @@ pub async fn exec(cmd: std::process::Command, pipes: Vec<OwnedFd>) -> std::io::E
 /// [`exec`], on the calling thread.
 pub(crate) fn exec_here(mut cmd: std::process::Command, pipes: Vec<OwnedFd>) -> std::io::Error {
     let inherit: Vec<RawFd> = pipes.iter().map(|fd| fd.as_raw_fd()).collect();
-    // SAFETY: the closure calls only `fcntl`, which is async-signal-safe,
-    // and allocates nothing. (`exec` runs it in this process, unforked.)
+    let catching = *CATCHING.lock().unwrap_or_else(|e| e.into_inner());
+    // std leaves the signal mask as it finds it, so what is blocked here
+    // stays blocked in the new program.
+    // SAFETY: the closure calls only `fcntl`, `pthread_sigmask` and
+    // `pthread_self`, which are async-signal-safe, and allocates nothing.
+    // (`exec` runs it in this process, unforked.)
     unsafe {
         cmd.pre_exec(move || {
             for &fd in &inherit {
                 set_cloexec(fd, false)?;
             }
+            if catching {
+                hold_stop_signals()?;
+            }
             Ok(())
         });
     }
+    // The mask as it is, to put back.
+    // SAFETY: an all-zero `sigset_t` is a valid place to write one.
+    let mut mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: with no new set it only reads the mask into `mask`.
+    let read =
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask) } == 0;
     // `exec` resets SIGPIPE and changes directory before it can fail.
     // SAFETY: an all-zero `sigaction` is a valid place to write one.
     let mut sigpipe: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -494,6 +676,16 @@ pub(crate) fn exec_here(mut cmd: std::process::Command, pipes: Vec<OwnedFd>) -> 
 
     let error = cmd.exec();
 
+    if catching {
+        EXEC_THREAD.store(0, Ordering::SeqCst);
+        // One sent here meanwhile is delivered now, to the handlers.
+        if read {
+            // SAFETY: `mask` is the mask this thread had.
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut());
+            }
+        }
+    }
     // Their close-on-exec flag is cleared, so they go before a kernel can
     // be forked and inherit them.
     drop(pipes);
@@ -655,5 +847,143 @@ mod tests {
             end_unadopted(&handoff(pid, &file));
         }
         assert!(file.exists());
+    }
+
+    /// The variable that makes a test below the process it needs: signals and
+    /// `exec` are the whole process's.
+    const AS_CHILD: &str = "GANYMEDE_TEST_STOP_SIGNALS";
+
+    /// Run this test again in a process of its own, and give what it printed.
+    fn alone(test: &str, case: &str) -> String {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture", "--test-threads=1"])
+            .env(AS_CHILD, case)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{:?}: {said}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        said
+    }
+
+    /// Send this process SIGTERM, to whichever thread takes it, and wait until
+    /// it has been handled.
+    fn terminate_self() {
+        STOP_SEEN.store(false, Ordering::SeqCst);
+        // SAFETY: `kill` of this process takes no pointers.
+        assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !stop_signal_seen() {
+            assert!(std::time::Instant::now() < end, "SIGTERM was not handled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The handler goes on to send it on.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    fn blocked(signal: libc::c_int) -> bool {
+        // SAFETY: an all-zero `sigset_t` is a valid place to write one.
+        let mut mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // SAFETY: with no new set it only reads the mask into `mask`.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask);
+            libc::sigismember(&mask, signal) == 1
+        }
+    }
+
+    /// `/proc/self/status` of the program an `exec` runs: whether SIGTERM is
+    /// in the set `field` names.
+    #[cfg(target_os = "linux")]
+    fn has_sigterm(status: &str, field: &str) -> bool {
+        let line = status.lines().find(|l| l.starts_with(field)).unwrap();
+        let bits = u64::from_str_radix(line.split_whitespace().nth(1).unwrap(), 16).unwrap();
+        bits & (1 << (libc::SIGTERM - 1)) != 0
+    }
+
+    #[cfg(target_os = "linux")]
+    fn print_status() -> std::process::Command {
+        let mut cmd = std::process::Command::new("cat");
+        cmd.arg("/proc/self/status");
+        cmd
+    }
+
+    /// A signal another thread receives while this one is about to `exec` is
+    /// pending in the new program, not lost and not fatal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_signal_during_an_exec_is_pending_in_the_new_program() {
+        if std::env::var(AS_CHILD).as_deref() == Ok("pending") {
+            catch_stop_signals().unwrap();
+            hold_stop_signals().unwrap();
+            terminate_self();
+            STOP_SEEN.store(false, Ordering::SeqCst);
+            panic!("exec failed: {}", exec_here(print_status(), Vec::new()));
+        }
+        let status = alone(
+            "handoff::tests::a_stop_signal_during_an_exec_is_pending_in_the_new_program",
+            "pending",
+        );
+        assert!(has_sigterm(&status, "SigBlk:"), "{status}");
+        assert!(
+            has_sigterm(&status, "SigPnd:") || has_sigterm(&status, "ShdPnd:"),
+            "{status}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_exec_leaves_the_new_program_with_stop_signals_blocked() {
+        if std::env::var(AS_CHILD).as_deref() == Ok("blocked") {
+            catch_stop_signals().unwrap();
+            panic!("exec failed: {}", exec_here(print_status(), Vec::new()));
+        }
+        let status = alone(
+            "handoff::tests::an_exec_leaves_the_new_program_with_stop_signals_blocked",
+            "blocked",
+        );
+        assert!(has_sigterm(&status, "SigBlk:"), "{status}");
+    }
+
+    #[test]
+    fn an_exec_is_given_up_after_a_stop_signal_or_a_failure_puts_the_mask_back() {
+        let test =
+            "handoff::tests::an_exec_is_given_up_after_a_stop_signal_or_a_failure_puts_the_mask_back";
+        match std::env::var(AS_CHILD).as_deref() {
+            Ok("seen") => {
+                catch_stop_signals().unwrap();
+                terminate_self();
+                // Should it run all the same, this process fails.
+                let e = exec_here(std::process::Command::new("false"), Vec::new());
+                assert_eq!(e.kind(), std::io::ErrorKind::Interrupted, "{e}");
+                assert!(!blocked(libc::SIGTERM));
+            }
+            Ok("failed") => {
+                catch_stop_signals().unwrap();
+                let e = exec_here(
+                    std::process::Command::new("/nonexistent/program"),
+                    Vec::new(),
+                );
+                assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+                assert!(!blocked(libc::SIGTERM) && !blocked(libc::SIGINT));
+                // Handled here again, not sent to the thread that would have
+                // exec'ed.
+                assert_eq!(EXEC_THREAD.load(Ordering::SeqCst), 0);
+                terminate_self();
+            }
+            Ok("unblocked") => {
+                change_mask(libc::SIG_BLOCK).unwrap();
+                unblock_stop_signals().unwrap();
+                assert!(!blocked(libc::SIGTERM) && !blocked(libc::SIGINT));
+            }
+            _ => {
+                for case in ["seen", "failed", "unblocked"] {
+                    alone(test, case);
+                }
+            }
+        }
     }
 }

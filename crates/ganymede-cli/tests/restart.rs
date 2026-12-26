@@ -93,6 +93,17 @@ impl Server {
     /// `ganymede serve`, or `program serve`, on a port of its choosing and
     /// with the token it generates.
     fn start(program: Option<&Path>, extra: &[&str]) -> Server {
+        Server::launch(program, &["--port", "0"], extra)
+    }
+
+    /// `ganymede serve` with `extra` alone, its port from the file `config`,
+    /// which is given `port = 0` first.
+    fn start_on(extra: &[&str], config: &Path) -> Server {
+        std::fs::write(config, "port = 0\n").unwrap();
+        Server::launch(None, &[], extra)
+    }
+
+    fn launch(program: Option<&Path>, port: &[&str], extra: &[&str]) -> Server {
         let dirs = Dirs::new();
         let mut command = match program {
             Some(program) => {
@@ -109,7 +120,8 @@ impl Server {
         };
         let log = std::fs::File::create(dirs.log()).unwrap();
         let mut child = command
-            .args(["serve", "--port", "0"])
+            .arg("serve")
+            .args(port)
             .args(extra)
             .arg("--root-dir")
             .arg(dirs.root.path())
@@ -538,14 +550,24 @@ fn a_restart_is_refused_while_a_cell_runs_and_without_the_token() {
 fn installed_copy() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("ganymede");
-    std::fs::copy(bin(), &program).unwrap();
+    copy_program(bin().as_ref(), &program);
     (dir, program)
+}
+
+/// Copy a program to run, in another process: a file this one holds open for
+/// writing is inherited by whatever another test forks meanwhile, and can't
+/// be executed until that has exec'ed ("Text file busy").
+fn copy_program(from: &Path, to: &Path) {
+    let copied = Command::new("cp").arg(from).arg(to).status().unwrap();
+    assert!(copied.success(), "cp {} {}", from.display(), to.display());
 }
 
 /// Put `script` where the program was, as a new file.
 fn replace_with(program: &Path, script: &str) {
     let new = program.with_extension("new");
-    std::fs::write(&new, script).unwrap();
+    let text = program.with_extension("text");
+    std::fs::write(&text, script).unwrap();
+    copy_program(&text, &new);
     std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::rename(new, program).unwrap();
 }
@@ -574,7 +596,7 @@ fn a_replaced_program_is_checked_before_anything_stops() {
             assert_eq!(s.started().await, started);
             assert_eq!(s.printed(&kernel, c.read).await, "state");
 
-            std::fs::copy(bin(), program.with_extension("new")).unwrap();
+            copy_program(bin().as_ref(), &program.with_extension("new"));
             std::fs::rename(program.with_extension("new"), &program).unwrap();
             s.restart(json!({})).await;
             assert_eq!(s.printed(&kernel, c.read).await, "state");
@@ -618,7 +640,7 @@ fn a_new_server_that_cannot_start_ends_its_kernels() {
     for c in kernels().take(1) {
         let (dir, program) = installed_copy();
         let real = dir.path().join("real");
-        std::fs::copy(bin(), &real).unwrap();
+        copy_program(bin().as_ref(), &real);
         let mut s = Server::start(Some(&program), &[]);
         let root = s.dirs.root.path().to_path_buf();
         let pid = rt.block_on(async {
@@ -780,5 +802,241 @@ fn the_old_host_comm_is_closed() {
             s.printed(&kernel, &format!("console.log({call})")).await,
             "ok"
         );
+    });
+}
+
+/// The process ids of the children of `server`.
+#[cfg(target_os = "linux")]
+fn children(server: u32) -> Vec<u32> {
+    let parent = format!("PPid:\t{server}");
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/status"))
+                .is_ok_and(|s| s.lines().any(|l| l == parent))
+        })
+        .collect()
+}
+
+/// Whether the thread or process whose status file this is blocks SIGINT or
+/// SIGTERM.
+#[cfg(target_os = "linux")]
+fn blocks_a_stop_signal(status: &str) -> bool {
+    let text = std::fs::read_to_string(status).unwrap_or_default();
+    let Some(line) = text.lines().find(|l| l.starts_with("SigBlk:")) else {
+        return false;
+    };
+    let bits = u64::from_str_radix(line.split_whitespace().nth(1).unwrap(), 16).unwrap();
+    bits & ((1 << (2 - 1)) | (1 << (15 - 1))) != 0
+}
+
+/// The new server blocks no stop signal, and neither does anything it
+/// starts: a kernel, a terminal or a language server.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_a_restarted_server_starts_has_stop_signals_blocked() {
+    let rt = runtime();
+    let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        config.path(),
+        "terminals_enabled = true\n\
+         [language_servers.fake]\nargv = [\"sleep\", \"600\"]\nlanguages = [\"fake\"]\n",
+    )
+    .unwrap();
+    for c in kernels() {
+        let s = Server::start(None, &["--config", config.path().to_str().unwrap()]);
+        rt.block_on(async {
+            let (_, kernel) = s.session("before.ipynb", c.kernel).await;
+            // Idle, or the restart is refused.
+            s.printed(&kernel, c.set).await;
+            s.restart(json!({})).await;
+            // Each from here is started by the new image.
+            let before = children(s.child.id());
+            s.session("after.ipynb", c.kernel).await;
+            let (status, terminal) = s.post("api/terminals", json!({})).await;
+            assert_eq!(status, 200, "{terminal}");
+            let name = terminal["name"].as_str().unwrap();
+            let _terminal = s.connect(&format!("terminals/websocket/{name}?")).await;
+            let _language = s.connect("lsp/ws/fake").await;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let new = loop {
+                let new: Vec<u32> = children(s.child.id())
+                    .into_iter()
+                    .filter(|p| !before.contains(p))
+                    .collect();
+                if new.len() >= 3 {
+                    break new;
+                }
+                assert!(Instant::now() < deadline, "{new:?}\n{}", s.log());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            };
+            for pid in new {
+                // A shell blocks SIGINT for a moment of its own accord; what
+                // was inherited stays.
+                let status = format!("/proc/{pid}/status");
+                while blocks_a_stop_signal(&status) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "child {pid} {}",
+                        std::fs::read_to_string(&status).unwrap_or_default()
+                    );
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        });
+        let tasks = format!("/proc/{}/task", s.child.id());
+        for task in std::fs::read_dir(tasks).unwrap().flatten() {
+            let status = task.path().join("status");
+            assert!(
+                !blocks_a_stop_signal(status.to_str().unwrap()),
+                "{}",
+                status.display()
+            );
+        }
+    }
+}
+
+/// A stop signal sent just after a restart was accepted ends the server,
+/// cleanly, wherever in the restart it lands, and leaves no kernel.
+#[test]
+fn a_stop_signal_after_an_accepted_restart_stops_the_server() {
+    let rt = runtime();
+    for c in kernels().take(1) {
+        // Milliseconds after the 202: through the old server's stopping, the
+        // `exec` and the new one's start.
+        for delay in [
+            0, 1, 2, 3, 5, 7, 10, 13, 17, 20, 25, 30, 40, 50, 75, 100, 200,
+        ] {
+            let mut s = Server::start(None, &[]);
+            let pid = rt.block_on(async {
+                let (_, kernel) = s.session("nb.ipynb", c.kernel).await;
+                let pid = s.printed(&kernel, c.pid).await;
+                let (status, answer) = s.post("api/server/restart", json!({})).await;
+                assert_eq!(status, 202, "{answer}");
+                pid
+            });
+            std::thread::sleep(Duration::from_millis(delay));
+            let status = s.stop();
+            assert!(status.success(), "{delay} ms: {status}\n{}", s.log());
+            assert!(gone(&pid), "{delay} ms: the kernel outlived the server");
+            assert_eq!(
+                s.dirs.runtime_files("ganymede-restart-"),
+                Vec::<String>::new(),
+                "{delay} ms"
+            );
+        }
+    }
+}
+
+/// A kernel two notebooks share keeps the grant of the one it was started
+/// for, although the other's session id sorts first.
+#[test]
+fn a_shared_kernel_keeps_its_own_notebooks_grant() {
+    if !have_kernel(CDP.kernel) {
+        return;
+    }
+    let rt = runtime();
+    let s = Server::start(None, &[]);
+    let root = s.dirs.root.path();
+    let empty = r#"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}"#;
+    for dir in ["mine", "theirs"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("data.ipynb"), empty).unwrap();
+    }
+    let notebook = |name: &str, reads: &str| {
+        std::fs::write(root.join(name), empty).unwrap();
+        (name.to_string(), json!({"read": [reads]}))
+    };
+    rt.block_on(async {
+        let grant = |(name, grant): (String, Value)| {
+            let s = &s;
+            async move {
+                let path = format!("api/host/grants/{name}");
+                let (status, body) = s
+                    .send(reqwest::Method::PUT, &path, Some(grant), true)
+                    .await
+                    .unwrap();
+                assert!(status < 300, "{status} {body}");
+            }
+        };
+        let read = |dir: &str| {
+            format!(
+                "console.log(await h.call('notebooks.read', {{path: '{dir}/data.ipynb'}})\
+                 .then(() => 'ok', (e) => e.code))"
+            )
+        };
+        // Session ids are random, so try until another's sorts before the
+        // owner's.
+        let mut shared = None;
+        'owners: for n in 0..8 {
+            let name = format!("owner{n}.ipynb");
+            grant(notebook(&name, "mine")).await;
+            let (owner, kernel) = s.session(&name, CDP.kernel).await;
+            // Its first call settles whose grant it has.
+            s.printed(&kernel, "var h = await jupyter.host()").await;
+            assert_eq!(s.printed(&kernel, &read("theirs")).await, "denied");
+            for m in 0..8 {
+                let other = format!("other{n}-{m}.ipynb");
+                grant(notebook(&other, "theirs")).await;
+                let (status, session) = s
+                    .post(
+                        "api/sessions",
+                        json!({"path": other, "name": other, "type": "notebook",
+                               "kernel": {"id": kernel}}),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{session}");
+                assert_eq!(session["kernel"]["id"], kernel.as_str());
+                if session["id"].as_str().unwrap() < owner.as_str() {
+                    shared = Some(kernel);
+                    break 'owners;
+                }
+            }
+        }
+        let kernel = shared.expect("a session id sorting before the owner's");
+        assert_eq!(s.printed(&kernel, &read("mine")).await, "ok");
+        s.restart(json!({})).await;
+        s.printed(&kernel, "h = await jupyter.host()").await;
+        assert_eq!(s.printed(&kernel, &read("theirs")).await, "denied");
+        assert_eq!(s.printed(&kernel, &read("mine")).await, "ok");
+
+        // And the new server goes by its sessions again for a new kernel.
+        grant(notebook("later.ipynb", "mine")).await;
+        let (_, later) = s.session("later.ipynb", CDP.kernel).await;
+        s.printed(&later, "var h = await jupyter.host()").await;
+        assert_eq!(s.printed(&later, &read("theirs")).await, "denied");
+    });
+}
+
+/// A new config that names a log file that can't be opened, or a port that is
+/// taken, is refused while the server still runs.
+#[test]
+fn a_config_the_new_server_could_not_start_with_is_refused() {
+    let rt = runtime();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("ganymede.toml");
+    std::fs::write(&config, "").unwrap();
+    // No `--port` here, or it would win over the config file's.
+    let s = Server::start_on(&["--config", config.to_str().unwrap()], &config);
+    rt.block_on(async {
+        let started = s.started().await;
+        for (text, said) in [
+            (format!("port = {port}\n"), "binding"),
+            (
+                format!("port = 0\nlog_file = {:?}\n", dir.path()),
+                "log file",
+            ),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            let (status, refused) = s.post("api/server/restart", json!({})).await;
+            assert_eq!(status, 422, "{refused}");
+            let message = refused["message"].as_str().unwrap();
+            assert!(message.contains(said), "{message}");
+            assert_eq!(s.started().await, started);
+        }
     });
 }

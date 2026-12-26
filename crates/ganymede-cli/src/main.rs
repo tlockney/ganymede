@@ -263,6 +263,11 @@ enum Cmd {
         /// The state file format the server writes.
         #[arg(long)]
         format: u32,
+        /// The server's `--ip` and `--port`.
+        #[arg(long)]
+        ip: String,
+        #[arg(long)]
+        port: u16,
         /// The server's arguments.
         #[arg(last = true)]
         args: Vec<std::ffi::OsString>,
@@ -800,7 +805,7 @@ fn in_place() -> Option<ganymede_server::restart::InPlace> {
 /// The hidden `restart-check`: fails when this build can't take over from a
 /// server that writes state `format` and was started with `args`. It changes
 /// nothing.
-fn restart_check(format: u32, args: &[std::ffi::OsString]) -> Result<()> {
+fn restart_check(format: u32, running: (&str, u16), args: &[std::ffi::OsString]) -> Result<()> {
     use clap::FromArgMatches;
     let reads = ganymede_server::restart::STATE_FORMAT;
     if format != reads {
@@ -818,7 +823,7 @@ fn restart_check(format: u32, args: &[std::ffi::OsString]) -> Result<()> {
         cli.startup_timeout,
         cli.quiet,
     )?;
-    ganymede_server::serve::check_startup(&cfg)
+    ganymede_server::serve::check_takeover(&cfg, &serve.serve, running)
 }
 
 /// Whether the pre-runtime login-shell PATH step should run: the CLI flag
@@ -1079,8 +1084,13 @@ async fn dispatch(
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Restart(args) => tokio::task::spawn_blocking(move || restart::run(args)).await?,
-        Cmd::RestartCheck { format, args } => {
-            restart_check(format, &args)?;
+        Cmd::RestartCheck {
+            format,
+            ip,
+            port,
+            args,
+        } => {
+            restart_check(format, (&ip, port), &args)?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Mcp(args) => {

@@ -7,6 +7,7 @@
 //! removed as soon as it is read.
 
 use super::{InPlace, Request, NONCE_ENV, STATE_FORMAT};
+use crate::host::{HostApi, Owner};
 use crate::server_info::ServerInfoFiles;
 use anyhow::{bail, Context, Result};
 use ganymede_api::{KernelManager, KernelState, SessionManager, SessionState};
@@ -46,6 +47,10 @@ struct State {
     listener: Option<RawFd>,
     kernels: Vec<KernelState>,
     sessions: Vec<SessionState>,
+    /// The session each kernel's host calls answer for, and so whose grant
+    /// it has. Required: without it a kernel two notebooks share could come
+    /// out with the other's.
+    owners: Vec<Owner>,
 }
 
 /// Read first, so another format is refused for what it is.
@@ -148,6 +153,7 @@ pub struct Resume {
     listener: Option<std::net::TcpListener>,
     kernels: Orphans,
     sessions: Vec<SessionState>,
+    owners: Vec<Owner>,
 }
 
 /// Kernels no manager has yet.
@@ -176,18 +182,23 @@ impl Resume {
             .filter(|_| self.ip == ip && self.port == port)
     }
 
-    /// Hand the kernels and sessions to `kernels` and `sessions`. Call it
+    /// Hand the kernels and sessions to `kernels` and `sessions`, and to
+    /// `host` whose grant each kernel has. Call it
     /// after [`KernelManager::set_host`] and before anything starts a
     /// process. Returns how many kernels were kept.
     pub(crate) async fn adopt(
         mut self,
         kernels: &KernelManager,
         sessions: &SessionManager,
+        host: &HostApi,
     ) -> usize {
+        // Before any kernel is told of the host.
+        host.begin_adopting(std::mem::take(&mut self.owners));
         // From here the manager ends what it can't take.
         let states = std::mem::take(&mut self.kernels.0);
         let kept = kernels.adopt(states).await.len();
         sessions.adopt(std::mem::take(&mut self.sessions));
+        host.adopted();
         kept
     }
 }
@@ -199,6 +210,13 @@ impl Resume {
 pub fn resume_from_env() -> Result<Option<Resume>> {
     let nonce = std::env::var_os(NONCE_ENV);
     std::env::remove_var(NONCE_ENV);
+    if nonce.is_some() {
+        // The image before this one blocked the stop signals across the
+        // `exec`. Let them in before any thread starts and inherits that;
+        // one that is pending is noted, for `run_with` to act on.
+        handoff::catch_stop_signals().context("stop signal handlers")?;
+        handoff::unblock_stop_signals().context("unblocking stop signals")?;
+    }
     resume(
         nonce,
         &ganymede_kernel_host::kernelspec::jupyter_runtime_dir(),
@@ -242,6 +260,7 @@ fn resume(nonce: Option<OsString>, runtime_dir: &Path, pid: u32) -> Result<Optio
         listener,
         kernels,
         sessions: state.sessions,
+        owners: state.owners,
     }))
 }
 
@@ -250,6 +269,7 @@ pub(crate) struct Handover<'a> {
     pub program: &'a InPlace,
     pub kernels: &'a KernelManager,
     pub sessions: &'a SessionManager,
+    pub host: &'a HostApi,
     pub token: Option<String>,
     pub ip: &'a str,
     pub port: u16,
@@ -312,6 +332,9 @@ pub(crate) async fn hand_over(
     // One that ended, or stopped being one to keep, since.
     end(kernels, &handed.left).await;
     let mut pipes = handed.pipes;
+    let owners = over
+        .host
+        .owners(handed.kernels.iter().map(|k| k.id.as_str()));
     let listener = over.listener.as_ref().map(|fd| fd.as_raw_fd());
     pipes.extend(over.listener);
     let state = State {
@@ -323,6 +346,7 @@ pub(crate) async fn hand_over(
         listener,
         kernels: handed.kernels,
         sessions: over.sessions.hand_off(),
+        owners,
     };
     let runtime_dir = ganymede_kernel_host::kernelspec::jupyter_runtime_dir();
     let error = match write(&runtime_dir, std::process::id(), &state) {
@@ -340,6 +364,10 @@ pub(crate) async fn hand_over(
                 .env(NONCE_ENV, &state.nonce);
             let error = handoff::exec(command, pipes).await;
             let _ = std::fs::remove_file(&path);
+            // It gave up for a stop signal, or one came as well.
+            if handoff::stop_signal_seen() {
+                return Ok(());
+            }
             anyhow::Error::from(error)
                 .context(format!("running {}", over.program.program.display()))
         }
@@ -366,6 +394,7 @@ mod tests {
             listener: None,
             kernels: Vec::new(),
             sessions: Vec::new(),
+            owners: Vec::new(),
         }
     }
 
@@ -466,6 +495,7 @@ mod tests {
             listener: Some(std::net::TcpListener::bind("127.0.0.1:0").unwrap()),
             kernels: Orphans(Vec::new()),
             sessions: Vec::new(),
+            owners: Vec::new(),
         };
         assert!(resumed().take_listener("127.0.0.1", 0).is_some());
         assert!(resumed().take_listener("127.0.0.1", 8888).is_none());

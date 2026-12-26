@@ -317,19 +317,23 @@ ganymede restart
 
 `ganymede restart` asks the running server, waits until it is back and
 says how many kernels it kept. With several servers running it lists them;
-name one with `--pid`. It uses
-[`POST /api/server/restart`](api.md#restart-the-server).
+name one with `--pid`. It finds only servers reachable on loopback: one that
+listens on another address alone is restarted through
+[`POST /api/server/restart`](api.md#restart-the-server), which it uses.
 
 The server starts again with the arguments it was started with, at the
 same path, so it runs whatever program is there now. Kernel and session
 ids, the port and the token stay, unless the config file changes the
 address or the token. Before it stops anything, it asks that program
-whether it can start with those arguments and the config as it is now; if
-not, nothing changes. Clients' websockets close and they connect again, and
+whether it can start with those arguments and the config as it is now,
+open its log file and, for a changed `ip` or `port`, listen there; if not,
+nothing changes. Clients' websockets close and they connect again, and
 open rooms are saved first.
 
 - It is refused while a cell is running or a kernel is starting.
 - Terminals and language servers stop.
+- A kernel that notebooks share keeps the [grant](reference.md#the-host-api)
+  it had.
 - Kernels on a [gateway](#kernels-on-another-server) or a kernel provider
   can't be carried over: it is refused unless you pass `--end-kernels`.
 - A cell's `jupyter.host()` client from before the restart is closed; call
@@ -337,7 +341,8 @@ open rooms are saved first.
 - Only `ganymede serve` does this, not `lab`, `ui`, `mcp` or the apps, and
   not on Windows.
 
-If the new server can't start after all, its kernels end with it.
+A Ctrl-C or SIGTERM during a restart stops the server, kernels and all. If
+the new server can't start after all, its kernels end with it.
 
 ## More kernels
 

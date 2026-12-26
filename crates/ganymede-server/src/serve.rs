@@ -490,6 +490,100 @@ fn resolve_log_file(args: &ServeArgs, default_config_path: Option<&Path>) -> Opt
     path.filter(|p| !p.as_os_str().is_empty())
 }
 
+/// Whether [`open_log_file`] would manage `path`, without creating anything:
+/// a file that is there is opened for appending; else the nearest directory
+/// that is there must be one to make things in.
+fn check_log_file(path: &Path, home: Option<&Path>) -> Result<()> {
+    let path = expand_home(path, home)?;
+    let cannot = || format!("log file {}", path.display());
+    match std::fs::metadata(&path) {
+        Ok(_) => {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .with_context(cannot)?;
+            return Ok(());
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(cannot),
+        Err(_) => {}
+    }
+    // A bare file name is in the current directory.
+    let parent = path
+        .ancestors()
+        .skip(1)
+        .find(|p| p.as_os_str().is_empty() || p.symlink_metadata().is_ok())
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if !parent.is_dir() {
+        anyhow::bail!("{}: {} is not a directory", cannot(), parent.display());
+    }
+    #[cfg(all(unix, feature = "subprocess"))]
+    if !ganymede_kernel_host::handoff::can_create_in(parent) {
+        anyhow::bail!("{}: {} is not writable", cannot(), parent.display());
+    }
+    Ok(())
+}
+
+/// Whether an address configured for a restarted server can be bound, when it
+/// is not the one the running server is configured with: that one it holds
+/// already, and passes on.
+fn check_bind(ip: &str, port: u16, running: (&str, u16)) -> Result<()> {
+    if (ip, port) == running {
+        return Ok(());
+    }
+    match std::net::TcpListener::bind((ip, port)) {
+        Ok(_) => Ok(()),
+        // It may be the running server that is in the way, as when `ip`
+        // goes from loopback to every address on the same port: it closes
+        // its socket before the new one is bound.
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && overlaps((ip, port), running) => {
+            Ok(())
+        }
+        Err(e) => Err(e).with_context(|| format!("binding {ip}:{port}")),
+    }
+}
+
+/// Whether a socket on `a` keeps one on `b` from being bound.
+fn overlaps(a: (&str, u16), b: (&str, u16)) -> bool {
+    use std::net::ToSocketAddrs;
+    let addresses = |(ip, port): (&str, u16)| {
+        (ip, port)
+            .to_socket_addrs()
+            .map(|a| a.map(|a| a.ip()).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    if a.1 != b.1 || a.1 == 0 {
+        return false;
+    }
+    let (a, b) = (addresses(a), addresses(b));
+    a.iter().any(|a| {
+        b.iter()
+            .any(|b| a == b || a.is_unspecified() || b.is_unspecified())
+    })
+}
+
+/// The log file `args` and the config file name, if any.
+fn configured_log_file(args: &ServeArgs) -> Option<PathBuf> {
+    if args.log_file.is_some() {
+        resolve_log_file(args, None)
+    } else {
+        let default = default_config().path;
+        resolve_log_file(args, default.as_deref())
+    }
+}
+
+/// [`check_startup`], and what only a server taking over from a running one
+/// needs (#1307): that the log file can be opened, and that the address can
+/// be bound when it is not `running`, the `--ip` and `--port` that server is
+/// configured with. It changes nothing.
+pub fn check_takeover(cfg: &Config, args: &ServeArgs, running: (&str, u16)) -> Result<()> {
+    check_startup(cfg)?;
+    if let Some(path) = configured_log_file(args) {
+        check_log_file(&path, dirs::home_dir().as_deref())?;
+    }
+    check_bind(&cfg.ip, cfg.port, running)
+}
+
 /// Opens `path` for appending after expanding a leading `~/`, creating
 /// missing parent directories (`0700` on Unix) and creating new files with
 /// mode `0600` on Unix.
@@ -548,14 +642,7 @@ pub fn init_logging_with(
         Some(level) => EnvFilter::new(log_filter(level)),
         None => EnvFilter::try_from_default_env().unwrap_or_else(|_| default_filter.into()),
     };
-    let log_path = args.and_then(|a| {
-        if a.log_file.is_some() {
-            resolve_log_file(a, None)
-        } else {
-            let default = default_config().path;
-            resolve_log_file(a, default.as_deref())
-        }
-    });
+    let log_path = args.and_then(configured_log_file);
     let (writer, ansi) = match log_path {
         Some(path) => {
             let file = open_log_file(&path, dirs::home_dir().as_deref())?;
@@ -1484,7 +1571,8 @@ pub async fn run_with(
     .into_iter()
     .flatten()
     .collect();
-    let (restart_control, restarts) = crate::restart::Control::new(in_place.clone(), secrets);
+    let (restart_control, restarts) =
+        crate::restart::Control::new(in_place.clone(), (cfg.ip.clone(), cfg.port), secrets);
     let restart_control = Arc::new(restart_control);
     let restart_in_place = restart_control.supported();
     #[cfg_attr(
@@ -1542,8 +1630,8 @@ pub async fn run_with(
 
     // Kept here for as long as the server runs: the manager holds it
     // weakly, since it holds the state that holds the manager.
-    let host: Arc<dyn ganymede_host::Responder> =
-        Arc::new(crate::host::HostApi::new(state.clone(), &cfg.host));
+    let host_api = Arc::new(crate::host::HostApi::new(state.clone(), &cfg.host));
+    let host: Arc<dyn ganymede_host::Responder> = host_api.clone();
     kernels.set_host(&host, env!("CARGO_PKG_VERSION"));
     let mut app = crate::build_router(state);
     if !base.is_empty() {
@@ -1584,6 +1672,12 @@ pub async fn run_with(
         Some(stop) => stop,
         None => stop_signals()?,
     };
+    // So that none is lost to the `exec` of a restart. After the handlers
+    // above, which it calls.
+    #[cfg(all(unix, feature = "subprocess"))]
+    if restart_in_place {
+        ganymede_kernel_host::handoff::catch_stop_signals().context("stop signal handlers")?;
+    }
     // The socket from before a restart in place, which connections have
     // been queueing on.
     #[cfg(all(unix, feature = "subprocess"))]
@@ -1716,7 +1810,7 @@ pub async fn run_with(
     #[cfg(all(unix, feature = "subprocess"))]
     let resumed = match resume.take() {
         Some(resume) => {
-            let kept = resume.adopt(&kernels, &sessions).await;
+            let kept = resume.adopt(&kernels, &sessions, &host_api).await;
             tracing::info!("restarted in place: kept {kept} kernel(s)");
             true
         }
@@ -1827,6 +1921,7 @@ pub async fn run_with(
                 program,
                 kernels: &kernels,
                 sessions: &sessions,
+                host: &host_api,
                 token: generated_token,
                 ip: &cfg.ip,
                 port: cfg.port,
@@ -1971,6 +2066,12 @@ fn stop_signals() -> Result<tokio::sync::mpsc::Receiver<()>> {
         use tokio::signal::unix::{signal, SignalKind};
         let mut int = signal(SignalKind::interrupt()).context("SIGINT handler")?;
         let mut term = signal(SignalKind::terminate()).context("SIGTERM handler")?;
+        // One that came during a restart in place, before these handlers
+        // were there.
+        #[cfg(feature = "subprocess")]
+        if ganymede_kernel_host::handoff::stop_signal_seen() {
+            let _ = tx.try_send(());
+        }
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -2001,6 +2102,66 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
+
+    /// The restart check's look at the log file: it opens one that is there
+    /// and creates nothing.
+    #[cfg(unix)]
+    #[test]
+    fn the_log_file_check_opens_or_looks_and_creates_nothing() {
+        use super::check_log_file;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let why = |p: &std::path::Path| format!("{:#}", check_log_file(p, Some(d)).unwrap_err());
+
+        let new = d.join("a/b/new.log");
+        check_log_file(&new, None).unwrap();
+        assert!(!d.join("a").exists(), "nothing is created");
+        let there = d.join("there.log");
+        std::fs::write(&there, "kept").unwrap();
+        check_log_file(std::path::Path::new("~/there.log"), Some(d)).unwrap();
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "kept");
+
+        // Something that can't be opened for appending, a file where a
+        // directory must be, and a directory nothing can be made in (which
+        // root can, so that one is skipped for root).
+        assert!(why(d).contains("log file"), "{}", why(d));
+        assert!(why(&there.join("x.log")).contains("log file"));
+        let shut = d.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if ganymede_kernel_host::handoff::user_id() != 0 {
+            assert!(why(&shut.join("x.log")).contains("not writable"));
+        }
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("dangling")).unwrap();
+        assert!(why(&d.join("dangling/x.log")).contains("not a directory"));
+    }
+
+    /// The restart check binds only an address the server doesn't have yet,
+    /// and lets it go.
+    #[test]
+    fn the_bind_check_is_of_a_changed_address_only() {
+        use super::check_bind;
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        // The running server's own: not bound, so no quarrel with itself.
+        check_bind("127.0.0.1", port, ("127.0.0.1", port)).unwrap();
+        // Even one that has since left this machine: the socket is passed on.
+        check_bind("192.0.2.1", 0, ("192.0.2.1", 0)).unwrap();
+        // Someone else's.
+        let e = check_bind("127.0.0.1", port, ("127.0.0.1", 0)).unwrap_err();
+        assert!(format!("{e:#}").contains("binding 127.0.0.1"), "{e:#}");
+        // The running server in its own way: another name or a wider address
+        // on its port.
+        check_bind("0.0.0.0", port, ("127.0.0.1", port)).unwrap();
+        check_bind("localhost", port, ("127.0.0.1", port)).unwrap();
+        // Not an address of this machine.
+        assert!(check_bind("192.0.2.1", 0, ("127.0.0.1", 0)).is_err());
+        // What it bound, it let go.
+        drop(taken);
+        check_bind("127.0.0.1", port, ("127.0.0.1", 0)).unwrap();
+        std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    }
 
     /// A server that is never restarted.
     fn no_restarts() -> tokio::sync::mpsc::Receiver<()> {

@@ -726,7 +726,7 @@ arguments: they are the ones the server was started with.
 | --- | --- |
 | `202` | `{"kept": [ids], "ended": [ids]}`. The restart follows. |
 | `409` | `{"message", "reason", "kernels"}`. `reason` is `busy` (`kernels` are running a cell or starting; `end_kernels` doesn't override it), `would_end` (`kernels` can't be carried over and `end_kernels` isn't `true`) or `restarting` (a restart or stop is under way). |
-| `422` | `{"message"}`: the program at the server's path refused its arguments or config, failed, or took more than 10 seconds. |
+| `422` | `{"message"}`: the program at the server's path refused its arguments or config, couldn't open the log file or listen on a changed address, failed, or took more than 10 seconds. |
 | `501` | `{"message"}`: this server can't restart in place. |
 
 After a `202`, websockets close with code 1001 and the reason `server
