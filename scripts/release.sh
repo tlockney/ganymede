@@ -147,7 +147,8 @@ git push --quiet -u origin "$branch"
 shopt -s nullglob
 notes_files=(README.md docs/*.md site/index.html
   apps/web/README.md apps/apple/README.md apps/web/docs/*.md
-  apps/web/packages/*/README.md apps/web/packages/*/docs/*.md)
+  apps/web/packages/*/README.md apps/web/packages/*/docs/*.md
+  clients/python/README.md)
 shopt -u nullglob
 unreleased=$(awk '
   FNR == 1 { fenced = 0 }

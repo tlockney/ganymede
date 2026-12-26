@@ -1,6 +1,8 @@
 # Development
 
-Ganymede is a Cargo workspace, and `docs/` is this site. The apps are in
+Ganymede is a Cargo workspace, and `docs/` is this site. The [Python
+client](python-client.md) is in `clients/python` ([its
+README](../clients/python/README.md) has its test commands). The apps are in
 `apps/`: the web app and its TypeScript packages in
 [`apps/web`](../apps/web/CONTRIBUTING.md), and the Mac, iPad and iPhone apps
 in [`apps/apple`](../apps/apple/README.md).
@@ -61,8 +63,10 @@ These variables make the end-to-end tests strict or add to them:
   comm `ganymede.table.v1` (a page, and an error for a bad request), and
   the `ganymede.host.v1` hello and a call refused without a grant. The
   kernel is a parameter: add an entry to `KERNELS` with its kernelspec and
-  the cell source per scenario (cdp-kernel is the first). It runs with the
-  rest of `cargo test --workspace` in the e2e job.
+  the cell source per scenario (cdp-kernel, and `python3` with the
+  [Python client](python-client.md), which has no host API). The Python
+  one needs `pip install ./clients/python` in the kernel's Python. It
+  runs with the rest of `cargo test --workspace` in the e2e job.
 - `server.rs`: one REST and websocket scenario against `jupyter server`
   and `ganymede serve`, compared as transcripts, including which cells come
   back `trusted` after each kind of save and after `POST .../trust`.
@@ -164,6 +168,12 @@ prompt on known diffs and scores what it catches (on each change to
   manual runs run the whole CI. A failed weekly run opens a "Weekly CI run
   failed" issue, or comments on the open one. Add a path to the script's list only if
   no job can be affected by it.
+- **The Python client.** The `python-client` job builds the wheel of
+  `clients/python` and runs its tests on Python 3.10 and 3.13, some of
+  them in a real ipykernel. Its version is the workspace's, which `cargo
+  release` moves. The e2e and coverage jobs install it into the
+  `python3` kernel's Python, where `conformance.rs` runs it. A change
+  under `clients/` builds no ganymede-ffi and no app.
 - **The apps.** `apps/` (the web app in `apps/web/`, the Apple apps in
   `apps/apple/`) builds and tests in its own workflow, `apps.yml`, not
   in `ci.yml`: `scripts/ci-changes.sh` counts `apps/` as not Rust, and

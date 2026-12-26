@@ -4,6 +4,11 @@ dist/
 *.log
 validation/out/
 
+# The Python client's caches.
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
 e2e/wasm-smoke/target/
 docs/.vitepress/dist/
 docs/.vitepress/cache/

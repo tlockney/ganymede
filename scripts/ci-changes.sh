@@ -109,6 +109,9 @@ while IFS= read -r f; do
     # e2e/ is read by ganymede-cli's tests and validation/ is the
     # workstation job's Playwright and nb-cli tests.
     e2e/* | validation/*) code=true ;;
+    # The Python client: its own job (python-client) and the conformance
+    # tests in e2e. Nothing of it is in ganymede-ffi or the apps.
+    clients/*) code=true ;;
     # Run by Linux jobs only (the plugin and image jobs).
     evals/* | plugins/* | container/*) code=true ;;
     scripts/build-xcframework.sh | scripts/ffi-smoke.sh) code=true ffi=true ;;

@@ -10,3 +10,5 @@ validation/out
 e2e/wasm-smoke/target
 # The web and Apple apps (apps.yml); the image builds only the Rust crates.
 apps/
+# The Python client, which the image doesn't hold.
+clients/

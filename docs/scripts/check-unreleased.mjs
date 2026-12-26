@@ -18,7 +18,8 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 
 const root = new URL('../../', import.meta.url);
 // The pages the release checks (scripts/release.sh, CLAUDE.md): the docs
-// site's, the landing page, and the apps' READMEs, docs and packages'.
+// site's, the landing page, the apps' READMEs, docs and packages', and the
+// Python client's README.
 const markdown = (dir) => (existsSync(new URL(dir, root)) ? readdirSync(new URL(dir, root)).filter((f) => f.endsWith('.md') && f !== 'releasing.md').map((f) => `${dir}${f}`) : []);
 const packages = existsSync(new URL('apps/web/packages/', root)) ? readdirSync(new URL('apps/web/packages/', root)) : [];
 const files = [
@@ -27,6 +28,7 @@ const files = [
   'site/index.html',
   'apps/web/README.md',
   'apps/apple/README.md',
+  'clients/python/README.md',
   ...markdown('apps/web/docs/'),
   ...packages.flatMap((p) => [`apps/web/packages/${p}/README.md`, ...markdown(`apps/web/packages/${p}/docs/`)]),
 ].filter((f) => existsSync(new URL(f, root)));

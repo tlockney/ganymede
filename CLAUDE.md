@@ -39,7 +39,8 @@ request merges, review every "Unreleased" note:
 ```sh
 grep -rn 'Unreleased\.' README.md docs/*.md site/index.html \
   apps/web/README.md apps/apple/README.md apps/web/docs/*.md \
-  apps/web/packages/*/README.md apps/web/packages/*/docs/*.md
+  apps/web/packages/*/README.md apps/web/packages/*/docs/*.md \
+  clients/python/README.md
 ```
 
 `scripts/release.sh --execute` prints them and lists them in the pull

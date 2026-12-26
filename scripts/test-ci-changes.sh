@@ -66,6 +66,8 @@ run_case "v8-spike workflow"                  $PR false,false,false,false,true .
 run_case "evals only"                         $PR true,false,false,false,false evals/journal/x.mjs
 run_case "plugins only"                       $PR true,false,false,false,false plugins/ganymede-journal/x.json
 run_case "plugin skills"                      $PR true,true,false,false,false plugins/ganymede-journal/skills/journal/SKILL.md
+run_case "python client"                      $PR true,false,false,false,false clients/python/pyproject.toml clients/python/src/ganymede/a.py clients/python/tests/a.py
+run_case "python client README"               $PR false,false,false,false,false clients/python/README.md
 run_case "container only"                     $PR true,false,false,false,false container/Dockerfile
 run_case "release workflow only"              $PR true,false,false,false,true .github/workflows/release.yml
 run_case "dependabot config"                   $PR true,false,false,false,false .github/dependabot.yml
@@ -188,6 +190,7 @@ run_apps_case() {
 
 #            name                                event web,e2e,macos,macos_cli,device,device_swift,jupyterlab  paths
 run_apps_case "docs only"                         $PR false,false,false,false,false,false,false docs/guide.md README.md site/index.html examples/a.ipynb evals/x.mjs container/Dockerfile e2e/collab/x.py
+run_apps_case "python client"                     $PR false,false,false,false,false,false,false clients/python/pyproject.toml clients/python/src/ganymede/a.py
 run_apps_case "other crate-free root files"       $PR false,false,false,false,false,false,false scripts/release.sh .github/workflows/ci.yml CHANGELOG.md
 run_apps_case "web source"                        $PR true,true,true,false,false,false,false apps/web/src/a.ts
 run_apps_case "web e2e spec: no macOS"            $PR true,true,false,false,false,false,false apps/web/e2e/a.spec.ts

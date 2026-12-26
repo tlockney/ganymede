@@ -20,10 +20,11 @@
 //!
 //! The kernel under test is a parameter: add an entry to [`KERNELS`] with
 //! its kernelspec name and the cell source for each scenario, and every
-//! test runs on it. cdp-kernel (TypeScript on Node) is the first; a Python
-//! kernel with these features would be the second. Kernels that aren't
-//! installed skip, as in `kernels.rs`, unless `GANYMEDE_E2E_KERNELS` names
-//! them.
+//! test runs on it. cdp-kernel (TypeScript on Node) is one; ipykernel with
+//! the Python client (`clients/python`) is the other, without the host API.
+//! Kernels that aren't installed skip, as in `kernels.rs`, and so does the
+//! Python one when its Python can't import `ganymede`, unless
+//! `GANYMEDE_E2E_KERNELS` names them.
 
 mod common;
 
@@ -57,8 +58,10 @@ struct Fixture {
     /// Prints one line `HOST <json>`: `{ protocol, server, notebook,
     /// methods, list, run }` from the host's hello, and `list` and `run`,
     /// the error code of a `notebooks.list` and of a `notebooks.run` call
-    /// (or `ok`).
-    host_probe: &'static str,
+    /// (or `ok`). `None` for a kernel with no host API client.
+    host_probe: Option<&'static str>,
+    /// A module the cells import, which the kernel's Python may lack.
+    needs: Option<&'static str>,
 }
 
 const KERNELS: &[Fixture] = &[Fixture {
@@ -68,11 +71,62 @@ const KERNELS: &[Fixture] = &[Fixture {
     publish_result: "jupyter.result('weekday_drop', -0.19)",
     table_small: "jupyter.table([{ name: 'a', n: 1, ok: true }, { name: 'b', n: 2, ok: false }, { name: 'c', n: 3, ok: true }])",
     table_paged: "jupyter.table(Array.from({ length: 25 }, (_, id) => ({ id, label: 'row' + id })), { limit: 10 })",
-    host_probe: "const h = await jupyter.host();\nconst list = await h!.call('notebooks.list', {}).then(() => 'ok', (e) => e.code);\nconst run = await h!.call('notebooks.run', { path: 'other.ipynb' }).then(() => 'ok', (e) => e.code);\nconsole.log('HOST ' + JSON.stringify({ protocol: h!.protocol, server: h!.server, notebook: h!.notebook, methods: h!.methods, list, run }))",
+    host_probe: Some("const h = await jupyter.host();\nconst list = await h!.call('notebooks.list', {}).then(() => 'ok', (e) => e.code);\nconst run = await h!.call('notebooks.run', { path: 'other.ipynb' }).then(() => 'ok', (e) => e.code);\nconsole.log('HOST ' + JSON.stringify({ protocol: h!.protocol, server: h!.server, notebook: h!.notebook, methods: h!.methods, list, run }))"),
+    needs: None,
+}, Fixture {
+    kernel: "python3",
+    language: "python",
+    publish_params: "import ganymede\nganymede.result('echoed', ganymede.params())",
+    publish_result: "import ganymede\nganymede.result('weekday_drop', -0.19)",
+    table_small: "import ganymede\nganymede.table([{'name': 'a', 'n': 1, 'ok': True}, {'name': 'b', 'n': 2, 'ok': False}, {'name': 'c', 'n': 3, 'ok': True}])",
+    table_paged: "import ganymede\nganymede.table([{'id': i, 'label': f'row{i}'} for i in range(25)], limit=10)",
+    host_probe: None,
+    needs: Some("ganymede"),
 }];
 
 fn fixtures() -> impl Iterator<Item = &'static Fixture> {
-    KERNELS.iter().filter(|f| have_kernel(f.kernel))
+    KERNELS
+        .iter()
+        .filter(|f| have_kernel(f.kernel) && have_module(f))
+}
+
+/// True when the fixture's kernel can import what its cells need. Panics
+/// when the kernel is required and can't; otherwise prints why it skips.
+fn have_module(f: &Fixture) -> bool {
+    let Some(module) = f.needs else {
+        return true;
+    };
+    // Asked once: it starts a kernel.
+    static FOUND: std::sync::Mutex<Vec<(&str, bool)>> = std::sync::Mutex::new(Vec::new());
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let ok = match found.iter().find(|(k, _)| *k == f.kernel) {
+        Some((_, ok)) => *ok,
+        None => {
+            let ok = rt().block_on(async {
+                let engine = Engine::builder().quiet(true).build();
+                let k = engine.start(f.kernel).await.unwrap();
+                let r = k.execute(&format!("import {module}")).await.unwrap();
+                k.shutdown().await.unwrap();
+                r.is_ok()
+            });
+            found.push((f.kernel, ok));
+            ok
+        }
+    };
+    drop(found);
+    if !ok {
+        assert!(
+            !kernel_required(f.kernel),
+            "kernel {} is required by GANYMEDE_E2E_KERNELS but can't import {module}: \
+             install clients/python into its Python",
+            f.kernel
+        );
+        eprintln!(
+            "skipping: kernel {} can't import {module} (pip install ./clients/python)",
+            f.kernel
+        );
+    }
+    ok
 }
 
 fn rt() -> tokio::runtime::Runtime {
@@ -583,10 +637,11 @@ fn isolated_run(f: &Fixture, root: &std::path::Path) -> (std::path::PathBuf, std
 
 #[test]
 fn the_host_comm_says_hello_and_refuses_calls_without_a_grant() {
-    for f in fixtures() {
+    let with_host = fixtures().filter_map(|f| Some((f, f.host_probe?)));
+    for (f, host_probe) in with_host {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        std::fs::write(root.join("main.ipynb"), notebook(f, &[f.host_probe])).unwrap();
+        std::fs::write(root.join("main.ipynb"), notebook(f, &[host_probe])).unwrap();
         std::fs::write(root.join("other.ipynb"), notebook(f, &["1 + 1"])).unwrap();
         let (data, config) = isolated_run(f, root);
         let mut cmd = ganymede(&["execute", "main.ipynb", "--output", "-"]);

@@ -17,8 +17,10 @@ path = "src/main.rs"
 # hook lives on one crate so it runs once per release, not once per crate.
 [package.metadata.release]
 pre-release-hook = ["sh", "-c", "cd \"$WORKSPACE_ROOT\" && scripts/prepend-changelog.sh CHANGELOG.md \"$NEW_VERSION\" && scripts/release-apps.sh"]
-# Docs that name the current release.
+# Docs that name the current release, and the Python client's version,
+# which follows the workspace's (its tests check that they match).
 pre-release-replacements = [
+  { file = "../../clients/python/pyproject.toml", search = '(?m)^version = "[^"]*"', replace = 'version = "{{version}}"', exactly = 1 },
   { file = "../../docs/embedding.md", search = 'tag = "v[0-9][^"]*" \}', replace = 'tag = "v{{version}}" }', exactly = 1 },
   { file = "../../docs/reference.md", search = '"ganymede_version": "[^"]*"', replace = '"ganymede_version": "{{version}}"', exactly = 1 },
 ]
