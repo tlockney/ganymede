@@ -539,19 +539,31 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         _ strip: CGRect, scrolling list: XCUIElement, watching row: XCUIElement, name: String
     ) throws {
         let atRest = try settledStrip(strip)
+        // A blank capture compares equal with itself, and would pass.
+        XCTAssertFalse(
+            try isOneColour(atRest),
+            "\(name): the header strip at \(strip) is one flat colour, so the screenshot missed the header")
         let before = try row.snapshot().frame
 
         let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-        start.press(
-            forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -200)),
-            withVelocity: .slow, thenHoldForDuration: 0.3)
+        // On a slow runner one drag can move the list only a few points.
+        var after: CGRect?
+        var moved = false
+        for _ in 0..<4 where !moved {
+            start.press(
+                forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -200)),
+                withVelocity: .slow, thenHoldForDuration: 0.3)
+            moved = waitUntil(timeout: 2) {
+                after = (try? row.snapshot())?.frame
+                guard let frame = after else { return true }
+                return frame.minY < before.minY - 50 || frame.minX < before.minX - 50
+            }
+        }
+        XCTAssertTrue(
+            moved,
+            "\(name): the list did not scroll: row was at \(before), is at \(String(describing: after))")
 
         let scrolled = try settledStrip(strip)
-        if let after = (try? row.snapshot())?.frame {
-            XCTAssertTrue(
-                after.minY < before.minY - 50 || after.minX < before.minX - 50,
-                "\(name): the list did not scroll: row was at \(before), is at \(after)")
-        }
 
         add(attachment(atRest, "header strip at rest, \(name)"))
         add(attachment(scrolled, "header strip scrolled, \(name)"))
@@ -582,24 +594,11 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         return last
     }
 
-    /// `rect` of the app (in points), cut from a screenshot drawn upright.
+    /// `rect` of the app (in points), cut from a screenshot drawn upright. The
+    /// whole screen's: `app.screenshot()` on a landscape iPad simulator is
+    /// cropped, and misses part of the app.
     private func strip(_ rect: CGRect) throws -> CGImage {
-        let image = app.screenshot().image
-        let size = CGSize(
-            width: max(image.size.width, image.size.height),
-            height: min(image.size.width, image.size.height))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = image.scale
-        format.opaque = true
-        let upright = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            // A landscape iPad simulator can answer a portrait framebuffer,
-            // as in `ScreenshotUITests`.
-            if image.size.width < image.size.height {
-                context.cgContext.translateBy(x: 0, y: size.height)
-                context.cgContext.rotate(by: -.pi / 2)
-            }
-            image.draw(in: CGRect(origin: .zero, size: image.size))
-        }
+        let upright = uprightImage(XCUIScreen.main.screenshot())
         let pixels = try XCTUnwrap(upright.cgImage)
         let scale = CGFloat(pixels.width) / app.frame.width
         let crop = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
@@ -611,25 +610,34 @@ final class IOSNavigationUITests: GanymedeUITestCase {
     private func differingFraction(_ a: CGImage, _ b: CGImage) throws -> Double {
         XCTAssertEqual(a.width, b.width)
         XCTAssertEqual(a.height, b.height)
-        func bytes(_ image: CGImage) throws -> [UInt8] {
-            var data = [UInt8](repeating: 0, count: image.width * image.height * 4)
-            try data.withUnsafeMutableBytes { buffer in
-                let context = try XCTUnwrap(CGContext(
-                    data: buffer.baseAddress, width: image.width, height: image.height,
-                    bitsPerComponent: 8, bytesPerRow: image.width * 4,
-                    space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-            }
-            return data
-        }
-        let first = try bytes(a)
-        let second = try bytes(b)
+        let first = try rgba(a)
+        let second = try rgba(b)
         let count = min(first.count, second.count) / 4
-        let differing = (0..<count).filter { pixel in
-            (0..<3).contains { abs(Int(first[pixel * 4 + $0]) - Int(second[pixel * 4 + $0])) > 8 }
-        }.count
+        let differing = (0..<count).filter { differs(first, $0, from: second, $0) }.count
         return Double(differing) / Double(max(count, 1))
+    }
+
+    /// Whether every pixel is the first one's colour, give or take noise.
+    private func isOneColour(_ image: CGImage) throws -> Bool {
+        let data = try rgba(image)
+        return !(0..<data.count / 4).contains { differs(data, $0, from: data, 0) }
+    }
+
+    private func differs(_ a: [UInt8], _ pixel: Int, from b: [UInt8], _ other: Int) -> Bool {
+        (0..<3).contains { abs(Int(a[pixel * 4 + $0]) - Int(b[other * 4 + $0])) > 8 }
+    }
+
+    private func rgba(_ image: CGImage) throws -> [UInt8] {
+        var data = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        try data.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(
+                data: buffer.baseAddress, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return data
     }
 
     private func attachment(_ image: CGImage, _ name: String) -> XCTAttachment {
@@ -640,7 +648,7 @@ final class IOSNavigationUITests: GanymedeUITestCase {
     }
 
     private func screenshot(_ name: String) -> XCTAttachment {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(image: uprightImage(XCUIScreen.main.screenshot()))
         attachment.name = name
         attachment.lifetime = .keepAlways
         return attachment

@@ -1448,11 +1448,7 @@ private struct SidebarHeaderOnTop<Header: View>: ViewModifier {
         if tabbed {
             VStack(spacing: 0) {
                 header
-                // Cut at the top only: rows still run under the home
-                // indicator, which `clipped()` would stop.
-                content.mask {
-                    Rectangle().ignoresSafeArea(edges: [.horizontal, .bottom])
-                }
+                content
             }
             .background {
                 Rectangle().fill(ThemeColor(.sidebarTint)).ignoresSafeArea()
