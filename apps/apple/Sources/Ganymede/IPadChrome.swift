@@ -340,11 +340,6 @@ struct IPadSidebar: View {
             .refreshable { generation += 1 }
             .listStyle(.sidebar)
             .scrollContentBackground(tabbed ? .hidden : .automatic)
-            .background {
-                if tabbed {
-                    Rectangle().fill(ThemeColor(.sidebarTint)).ignoresSafeArea()
-                }
-            }
             .modifier(SidebarKeys(
                 selection: filesShown ? selection : nil,
                 isExpanded: { expandedFolders.contains($0.url) },
@@ -385,7 +380,7 @@ struct IPadSidebar: View {
             .navigationBarTitleDisplayMode(tabbed ? .inline : .automatic)
             .toolbarBackground(tabbed ? .hidden : .automatic, for: .navigationBar)
             // The iPad's brand header + capsule navigator tabs (#251, #914).
-            .safeAreaInset(edge: .top, spacing: 0) { sidebarHeader }
+            .modifier(SidebarHeaderOnTop(tabbed: tabbed, header: sidebarHeader))
     }
 
     /// Whether the Files tab shows in the iPad's tabbed list: the only
@@ -1437,6 +1432,33 @@ private struct IPadFindWatchers: ViewModifier {
             guard !Task.isCancelled else { return }
             sync.markNotebookFindSent()
             page.run("find-in-notebook", arg: trimmed)
+        }
+    }
+}
+
+/// The iPad's header above its list, not over it: the sidebar tint is
+/// translucent, so rows scrolled under the header showed through (#1300).
+/// The iPhone's list is left as the navigation root's scroll view, which its
+/// large title and search need.
+private struct SidebarHeaderOnTop<Header: View>: ViewModifier {
+    let tabbed: Bool
+    let header: Header
+
+    func body(content: Content) -> some View {
+        if tabbed {
+            VStack(spacing: 0) {
+                header
+                // Cut at the top only: rows still run under the home
+                // indicator, which `clipped()` would stop.
+                content.mask {
+                    Rectangle().ignoresSafeArea(edges: [.horizontal, .bottom])
+                }
+            }
+            .background {
+                Rectangle().fill(ThemeColor(.sidebarTint)).ignoresSafeArea()
+            }
+        } else {
+            content
         }
     }
 }

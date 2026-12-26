@@ -477,6 +477,159 @@ final class IOSNavigationUITests: GanymedeUITestCase {
         waitForDisappear(sheet, timeout: 10)
     }
 
+    func testIPadSidebarRowsStayUnderTheHeaderInDark() throws {
+        try checkRowsStayUnderTheSidebarHeader(appearance: "dark")
+    }
+
+    func testIPadSidebarRowsStayUnderTheHeaderInLight() throws {
+        try checkRowsStayUnderTheSidebarHeader(appearance: "light")
+    }
+
+    /// The sidebar header's tint is translucent, so no row may be behind it:
+    /// its pixels are the same scrolled as not, and every tab's list starts
+    /// below it (#1300).
+    private func checkRowsStayUnderTheSidebarHeader(appearance: String) throws {
+        try XCTSkipUnless(isPad, "iPad-only sidebar header test")
+
+        for i in 0..<40 {
+            try writeTextFile(relativePath: String(format: "strip-row-%02d.txt", i), contents: "row \(i)")
+        }
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchApp(appearance: appearance)
+
+        let picker = waitFor(element("sidebar-tab-files"), timeout: 35)
+        let list = waitFor(element("navigator-sidebar"), timeout: 10)
+        // Far enough down to stay on screen after the scroll.
+        let row = sidebarRow("strip-row-08.txt", in: list)
+        waitFor(row, timeout: 25)
+
+        // The section under the header can be "Ganymede" too: the header's
+        // own title is the highest one that ends above the tabs.
+        let title = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == 'Ganymede'"))
+            .allElementsBoundByIndex
+            .map { $0.frame }
+            .filter { $0.height > 0 && $0.maxY <= picker.frame.minY && $0.maxX <= list.frame.maxX }
+            .min { $0.minY < $1.minY }
+        let top = try XCTUnwrap(title, "no header title above the tabs").minY
+        let strip = CGRect(x: 0, y: top, width: list.frame.maxX, height: picker.frame.maxY - top)
+
+        let atRest = try settledStrip(strip)
+        let before = row.frame
+
+        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        start.press(
+            forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -200)),
+            withVelocity: .slow, thenHoldForDuration: 0.3)
+
+        let scrolled = try settledStrip(strip)
+        XCTAssertTrue(
+            row.frame.minY < before.minY - 50 || row.frame.minX < before.minX - 50,
+            "the list did not scroll: row was at \(before), is at \(row.frame)")
+
+        add(attachment(atRest, "header strip at rest, \(appearance)"))
+        add(attachment(scrolled, "header strip scrolled, \(appearance)"))
+        add(screenshot("sidebar scrolled, \(appearance)"))
+        let differing = try differingFraction(atRest, scrolled)
+        XCTAssertLessThan(
+            differing, 0.002,
+            "rows show through the header: \(String(format: "%.4f", differing)) of its pixels changed")
+
+        for name in ["files", "find", "running", "journals", "recents", "reference"] {
+            waitFor(element("sidebar-tab-\(name)"), timeout: 10).tap()
+            let pane = waitFor(element(name == "reference" ? "reference-pages" : "navigator-sidebar"), timeout: 20)
+            XCTAssertTrue(
+                waitUntil(timeout: 10) { pane.frame.minY >= picker.frame.maxY - 1 },
+                "\(name): the list at \(pane.frame) starts above the tabs' bottom, \(picker.frame.maxY)")
+            add(screenshot("\(name) tab, \(appearance)"))
+        }
+    }
+
+    /// `rect` of the app (in points) once two successive screenshots agree.
+    private func settledStrip(_ rect: CGRect) throws -> CGImage {
+        var last = try strip(rect)
+        var failure: Error?
+        let settled = waitUntil(timeout: 15, pollInterval: 0.5) {
+            do {
+                let next = try strip(rect)
+                let same = try differingFraction(last, next) == 0
+                last = next
+                return same
+            } catch {
+                failure = error
+                return true
+            }
+        }
+        if let failure { throw failure }
+        XCTAssertTrue(settled, "the sidebar header did not settle")
+        return last
+    }
+
+    /// `rect` of the app (in points), cut from a screenshot drawn upright.
+    private func strip(_ rect: CGRect) throws -> CGImage {
+        let image = app.screenshot().image
+        let size = CGSize(
+            width: max(image.size.width, image.size.height),
+            height: min(image.size.width, image.size.height))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = true
+        let upright = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            // A landscape iPad simulator can answer a portrait framebuffer,
+            // as in `ScreenshotUITests`.
+            if image.size.width < image.size.height {
+                context.cgContext.translateBy(x: 0, y: size.height)
+                context.cgContext.rotate(by: -.pi / 2)
+            }
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }
+        let pixels = try XCTUnwrap(upright.cgImage)
+        let scale = CGFloat(pixels.width) / app.frame.width
+        let crop = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+        return try XCTUnwrap(pixels.cropping(to: crop), "no pixels at \(crop)")
+    }
+
+    /// The share of pixels that differ by more than a little noise in any
+    /// channel.
+    private func differingFraction(_ a: CGImage, _ b: CGImage) throws -> Double {
+        XCTAssertEqual(a.width, b.width)
+        XCTAssertEqual(a.height, b.height)
+        func bytes(_ image: CGImage) throws -> [UInt8] {
+            var data = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            try data.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(
+                    data: buffer.baseAddress, width: image.width, height: image.height,
+                    bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            return data
+        }
+        let first = try bytes(a)
+        let second = try bytes(b)
+        let count = min(first.count, second.count) / 4
+        let differing = (0..<count).filter { pixel in
+            (0..<3).contains { abs(Int(first[pixel * 4 + $0]) - Int(second[pixel * 4 + $0])) > 8 }
+        }.count
+        return Double(differing) / Double(max(count, 1))
+    }
+
+    private func attachment(_ image: CGImage, _ name: String) -> XCTAttachment {
+        let attachment = XCTAttachment(image: UIImage(cgImage: image))
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        return attachment
+    }
+
+    private func screenshot(_ name: String) -> XCTAttachment {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        return attachment
+    }
+
     /// The tabs and the selected one are back after the app is closed
     /// (#1225). The relaunch ignores the scene's own saved tabs, which
     /// `terminate` may keep and a swipe in the App Switcher drops, so only

@@ -1,0 +1,11 @@
+## 2026-12-26, iPad sidebar rows under the header (#1300)
+
+- Cause: the sidebar header was a `safeAreaInset` over the list, and its
+  `sidebarTint` background is translucent in every theme, so rows scrolled
+  under it showed through.
+- Fix: on the iPad the header is stacked above the list, which is cut at the
+  header's bottom edge. The iPhone's list is unchanged.
+- Not an opaque header colour: the tint sits on a system background whose
+  colour isn't ours to match.
+- The test compares the header's pixels before and after scrolling Files, in
+  light and dark, and checks that each tab's list starts below the tabs.
