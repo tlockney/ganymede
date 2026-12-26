@@ -535,6 +535,7 @@ async fn the_socket_is_named_in_the_info_file() {
         kernel_providers_socket: Some(&path),
         role: None,
         restart_in_place: false,
+        started: "",
     };
     assert_eq!(
         info.to_json()["kernel_providers_socket"],

@@ -23,6 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+mod work;
+pub(crate) use work::{Running, Work};
 #[cfg(all(unix, feature = "subprocess"))]
 mod state;
 #[cfg(all(unix, feature = "subprocess"))]
@@ -40,7 +42,9 @@ pub const STATE_FORMAT: u32 = 1;
 pub const NONCE_ENV: &str = "GANYMEDE_RESTART_NONCE";
 
 /// The hidden subcommand that asks a program whether it can take over:
-/// `restart-check --format N -- ARGS`.
+/// `restart-check --format N --ip=IP --port=PORT (--running-root PATH |
+/// --running-mount NAME PATH...) -- ARGS`, the address and root being the
+/// running server's.
 pub const CHECK_COMMAND: &str = "restart-check";
 
 /// How long the program has to answer the check.
@@ -50,8 +54,20 @@ const CHECK_LIMIT: Duration = Duration::from_secs(10);
 const CHECK_LINES: usize = 10;
 const CHECK_BYTES: usize = 2000;
 
-/// What a binary that can be restarted in place gives the server. Both are
-/// fixed at startup: a client chooses neither.
+/// What a server serves: its root dir (no name), or its mounts by name,
+/// each path canonical. A restart in place keeps it, since sessions, grant
+/// owners and kernels' notebooks are API paths under it.
+pub type Served = Vec<(Option<String>, PathBuf)>;
+
+/// A variable the server set in its own environment, which a restart in
+/// place inherits: what was there before, to put back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct Replaced {
+    pub before: Option<String>,
+}
+
+/// What a binary that can be restarted in place gives the server. All are
+/// fixed at startup: a client chooses none.
 #[derive(Debug, Clone)]
 pub struct InPlace {
     /// The program to check and to `exec` ([`program_path`]).
@@ -59,6 +75,8 @@ pub struct InPlace {
     /// The arguments this process was started with, after the program's
     /// name. They must run `serve`.
     pub args: Vec<OsString>,
+    /// Set when the server set the kernels' crash reporting variable.
+    pub kernel_env: Option<Replaced>,
 }
 
 /// The restart route's side of the server, in [`AppState`]. The default
@@ -68,6 +86,9 @@ pub struct Control {
     in_place: Option<Supported>,
     /// A restart is under way.
     under_way: Arc<AtomicBool>,
+    /// The server's runs, which a restart waits for no more than it does
+    /// for a busy kernel.
+    pub(crate) work: Work,
 }
 
 struct Supported {
@@ -79,6 +100,9 @@ struct Supported {
     /// `--ip` and `--port` as configured, for the check.
     #[cfg_attr(not(all(unix, feature = "subprocess")), allow(dead_code))]
     listening: (String, u16),
+    /// For the check.
+    #[cfg_attr(not(all(unix, feature = "subprocess")), allow(dead_code))]
+    served: Served,
     /// Kept out of what a refusal repeats.
     #[cfg_attr(not(all(unix, feature = "subprocess")), allow(dead_code))]
     secrets: Vec<String>,
@@ -91,6 +115,7 @@ impl Control {
     pub(crate) fn new(
         program: Option<InPlace>,
         listening: (String, u16),
+        served: Served,
         secrets: Vec<String>,
     ) -> (Self, mpsc::Receiver<Request>) {
         let (requests, received) = mpsc::channel(1);
@@ -100,9 +125,11 @@ impl Control {
                 program,
                 requests,
                 listening,
+                served,
                 secrets,
             }),
             under_way: Arc::default(),
+            work: Work::default(),
         };
         (control, received)
     }
@@ -138,6 +165,8 @@ pub(crate) struct Request {
     pub kept: usize,
     pub ended: usize,
     _hold: ganymede_api::LaunchHold,
+    /// Keeps new runs from starting.
+    _work: work::Hold,
     _flag: Flag,
 }
 
@@ -200,17 +229,29 @@ pub(crate) async fn route(
     let Some(flag) = s.restart.take() else {
         return restarting();
     };
-    let checked = check(&supported.program, &supported.listening, &supported.secrets);
+    let checked = check(
+        &supported.program,
+        &supported.listening,
+        &supported.served,
+        &supported.secrets,
+    );
     if let Err(why) = checked.await {
         return refuse(StatusCode::UNPROCESSABLE_ENTITY, None, why, None);
     }
     let hold = s.kernels.hold_launches();
-    let busy = s.kernels.busy();
-    if !busy.is_empty() {
+    // Held and looked at in one step: a run is in `runs`, or is refused.
+    let (work, runs) = s.restart.work.hold();
+    let mut busy = s.kernels.busy();
+    if !busy.is_empty() || runs.is_some() {
+        busy.extend(runs.into_iter().flatten());
+        busy.sort();
+        busy.dedup();
         return refuse(
             StatusCode::CONFLICT,
             Some("busy"),
-            "kernels are busy or starting; try again once they are idle".into(),
+            "kernels are busy or starting, or cells are queued or a run is under way; try again \
+             once they are done"
+                .into(),
             Some(busy),
         );
     }
@@ -234,6 +275,7 @@ pub(crate) async fn route(
         kept: kept.len(),
         ended: ended.len(),
         _hold: hold,
+        _work: work,
         _flag: flag,
     };
     // Full or closed: the server is already stopping.
@@ -255,14 +297,16 @@ pub(crate) async fn route(
 async fn check(
     program: &InPlace,
     listening: &(String, u16),
+    served: &Served,
     secrets: &[String],
 ) -> Result<(), String> {
-    check_within(program, listening, secrets, CHECK_LIMIT).await
+    check_within(program, listening, served, secrets, CHECK_LIMIT).await
 }
 
 async fn check_within(
     program: &InPlace,
     (ip, port): &(String, u16),
+    served: &Served,
     secrets: &[String],
     limit: Duration,
 ) -> Result<(), String> {
@@ -273,7 +317,14 @@ async fn check_within(
         .arg("--format")
         .arg(STATE_FORMAT.to_string())
         .arg(format!("--ip={ip}"))
-        .arg(format!("--port={port}"))
+        .arg(format!("--port={port}"));
+    for (name, path) in served {
+        match name {
+            Some(name) => command.arg("--running-mount").arg(name).arg(path),
+            None => command.arg("--running-root").arg(path),
+        };
+    }
+    command
         .arg("--")
         .args(&program.args)
         .stdin(std::process::Stdio::null())
@@ -514,13 +565,16 @@ mod tests {
             // `sh restart-check …` reads a file of that name, so the script
             // is one.
             args: vec![script.into()],
+            kernel_env: None,
         };
         let missing = InPlace {
             program: "/nonexistent/ganymede".into(),
             args: Vec::new(),
+            kernel_env: None,
         };
         let here = ("127.0.0.1".to_string(), 0);
-        let why = check(&missing, &here, &[]).await.unwrap_err();
+        let root: Served = vec![(None, "/served".into())];
+        let why = check(&missing, &here, &root, &[]).await.unwrap_err();
         assert!(why.contains("could not run"), "{why}");
 
         let dir = tempfile::tempdir().unwrap();
@@ -532,18 +586,356 @@ mod tests {
             InPlace {
                 program: p,
                 args: sh("x").args,
+                kernel_env: None,
             }
         };
-        // Where the server listens goes with the question.
-        let told = r#"[ "$4 $5" = "--ip=127.0.0.1 --port=0" ]"#;
-        check(&script(told), &here, &[]).await.unwrap();
-        let why = check(&script("echo no-such-format >&2; exit 1"), &here, &[])
-            .await
-            .unwrap_err();
+        // Where the server listens, and what it serves, go with the
+        // question.
+        let told = r#"[ "$4 $5 $6 $7" = "--ip=127.0.0.1 --port=0 --running-root /served" ]"#;
+        check(&script(told), &here, &root, &[]).await.unwrap();
+        let why = check(
+            &script("echo no-such-format >&2; exit 1"),
+            &here,
+            &root,
+            &[],
+        )
+        .await
+        .unwrap_err();
         assert!(why.contains("no-such-format"), "{why}");
-        let why = check_within(&script("sleep 30"), &here, &[], Duration::from_millis(200))
+        let why = check_within(
+            &script("sleep 30"),
+            &here,
+            &root,
+            &[],
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap_err();
+        assert!(why.contains("did not answer"), "{why}");
+    }
+
+    /// An accepted restart holds launches until it is done with, and another
+    /// is refused meanwhile; work under way refuses it.
+    #[cfg(all(unix, feature = "subprocess"))]
+    #[tokio::test]
+    async fn an_accepted_restart_holds_launches_and_refuses_a_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = testing::Fake::new(dir.path()).state;
+        let program = InPlace {
+            program: "/bin/true".into(),
+            args: Vec::new(),
+            kernel_env: None,
+        };
+        let here = ("127.0.0.1".to_string(), 0);
+        let (control, mut requests) = Control::new(Some(program), here, Vec::new(), Vec::new());
+        state.restart = Arc::new(control);
+        let ask = || {
+            let state = state.clone();
+            async move {
+                let body = LenientJson(RestartBody::default());
+                let response = route(State(state), body).await;
+                let status = response.status().as_u16();
+                let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                (status, body)
+            }
+        };
+        let launch = || async {
+            match state.kernels.start(Some("fake"), None).await {
+                Ok(kernel) => {
+                    state.kernels.shutdown(&kernel.id).await.unwrap();
+                    201
+                }
+                Err(e) => e.status,
+            }
+        };
+
+        // A run, before it has a kernel and once it has one.
+        let mut run = state.restart.work.begin(None).unwrap();
+        for kernels in [json!([]), json!(["k"])] {
+            let (status, refused) = ask().await;
+            assert_eq!((status, &refused["reason"]), (409, &json!("busy")));
+            assert_eq!(refused["kernels"], kernels);
+            run.set_kernel("k");
+        }
+        drop(run);
+        // The refusals let go of everything.
+        assert_ne!(launch().await, 503);
+        assert!(state.restart.work.begin(None).is_some());
+
+        assert_eq!(ask().await.0, 202);
+        assert_eq!(launch().await, 503, "launches are held");
+        assert!(state.restart.work.begin(None).is_none(), "runs are held");
+        let (status, refused) = ask().await;
+        assert_eq!((status, &refused["reason"]), (409, &json!("restarting")));
+        drop(requests.try_recv().unwrap());
+        assert_ne!(launch().await, 503);
+        assert!(state.restart.work.begin(None).is_some());
+    }
+
+    /// A restart asked for while another's program is being checked is
+    /// refused without checking again.
+    #[cfg(all(unix, feature = "subprocess"))]
+    #[tokio::test]
+    async fn one_restart_is_decided_at_a_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let checks = dir.path().join("checks");
+        let program = dir.path().join("program");
+        let script = format!("#!/bin/sh\necho >> '{}'\nsleep 1\n", checks.display());
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut state = testing::Fake::new(dir.path()).state;
+        let program = InPlace {
+            program,
+            args: Vec::new(),
+            kernel_env: None,
+        };
+        let here = ("127.0.0.1".to_string(), 0);
+        let (control, _requests) = Control::new(Some(program), here, Vec::new(), Vec::new());
+        state.restart = Arc::new(control);
+        let ask = || async {
+            let body = LenientJson(RestartBody::default());
+            route(State(state.clone()), body).await.status().as_u16()
+        };
+        let (first, second) = tokio::join!(ask(), ask());
+        assert_eq!((first, second), (202, 409));
+        assert_eq!(std::fs::read_to_string(checks).unwrap().lines().count(), 1);
+    }
+
+    /// Every way the server runs a notebook's cells counts as under way,
+    /// and is refused while a restart is being decided or done.
+    #[tokio::test]
+    async fn every_run_is_seen_and_is_refused_while_held() {
+        use ganymede_host::Responder;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = testing::Fake::new(dir.path());
+        let state = &fake.state;
+        testing::notebook(dir.path(), "nb.ipynb", "sleep 1500");
+        let kernel = state.kernels.start(Some("fake"), None).await.unwrap().id;
+        state.kernels.wait_started(&kernel).await.unwrap();
+
+        let (hold, runs) = state.restart.work.hold();
+        assert_eq!(runs, None);
+        let timeout = Duration::from_secs(20);
+        let queued = || {
+            crate::execute::run_and_wait(
+                state,
+                "nb.ipynb",
+                &kernel,
+                vec!["c".into()],
+                "test".into(),
+                timeout,
+                None,
+            )
+        };
+        assert_eq!(
+            queued().await.err().as_deref(),
+            Some("the server is restarting")
+        );
+        let body = serde_json::from_value(json!({
+            "document_id": "json:notebook:nb.ipynb", "cells": "all",
+        }))
+        .unwrap();
+        let refused = crate::execute::execute(
+            State(state.clone()),
+            axum::extract::Path(kernel.clone()),
+            None,
+            LenientJson(body),
+        )
+        .await;
+        assert_eq!(refused.err().map(|e| e.0), Some(503));
+        let request = || crate::run::RunRequest::from_value(json!({"path": "nb.ipynb"})).unwrap();
+        let refused = crate::run::run_notebook(state, &request(), Vec::new()).await;
+        assert_eq!(refused.err().map(|e| e.status), Some(503));
+        let host = crate::host::HostApi::new(
+            state.clone(),
+            &crate::host::HostConfig {
+                run: vec![String::new()],
+                ..Default::default()
+            },
+        );
+        let caller = ganymede_host::Caller {
+            kernel_id: kernel.clone(),
+        };
+        // A path that is no notebook: without the check here it fails on
+        // that instead.
+        let refused = host
+            .call(&caller, "notebooks.run", json!({"path": "none.ipynb"}))
             .await
             .unwrap_err();
-        assert!(why.contains("did not answer"), "{why}");
+        assert!(
+            refused.message.contains("restarting"),
+            "{}",
+            refused.message
+        );
+        drop(hold);
+
+        // Queued cells count under their kernel, until they have all run.
+        let seen = || state.restart.work.hold().1;
+        let run = queued();
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                _ = &mut run => panic!("ran unseen"),
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+            if seen() == Some(vec![kernel.clone()]) {
+                break;
+            }
+        }
+        assert!(run.await.unwrap().finished);
+        testing::until(|| seen().is_none()).await;
+
+        // A run, under the kernel it starts.
+        let request = request();
+        let run = crate::run::run_notebook(state, &request, Vec::new());
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                _ = &mut run => panic!("ran unseen"),
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+            if seen().is_some_and(|k| k.len() == 1 && k[0] != kernel) {
+                break;
+            }
+        }
+        run.await.unwrap();
+        assert_eq!(seen(), None);
+
+        // One a kernel asked for counts under that kernel too, which need
+        // not be waiting for it.
+        let run = host.call(&caller, "notebooks.run", json!({"path": "nb.ipynb"}));
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                _ = &mut run => panic!("ran unseen"),
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+            if seen().is_some_and(|k| k.len() == 2 && k.contains(&kernel)) {
+                break;
+            }
+        }
+        run.await.unwrap();
+        assert_eq!(seen(), None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! A server's state on fake kernels.
+
+    use crate::AppState;
+    use async_trait::async_trait;
+    use ganymede_api::{KernelManager, KernelManagerConfig, SessionManager};
+    use ganymede_kernel_host::testing::{FakeKernel, ReplyOrder};
+    use ganymede_kernel_host::{
+        in_process, in_process_pair, KernelTransport, Kernelspec, LaunchOptions, LaunchedKernel,
+        Provisioner, TransportFactory,
+    };
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Semaphore;
+
+    /// Launches fake kernels, each once `open` has a permit.
+    pub(crate) struct Kernels {
+        pub open: Semaphore,
+        pub launched: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Provisioner for Kernels {
+        async fn launch(
+            &self,
+            _: &Kernelspec,
+            _: LaunchOptions,
+        ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+            self.launched.fetch_add(1, Ordering::SeqCst);
+            self.open.acquire().await.unwrap().forget();
+            Ok(in_process())
+        }
+    }
+
+    #[async_trait]
+    impl TransportFactory for Kernels {
+        async fn connect(
+            &self,
+            _: &LaunchedKernel,
+        ) -> ganymede_kernel_host::Result<KernelTransport> {
+            let (host, side) = in_process_pair(256);
+            FakeKernel::spawn(side, ReplyOrder::ReplyThenIdle);
+            Ok(host)
+        }
+    }
+
+    struct Specs;
+
+    impl ganymede_kernel_host::KernelspecSource for Specs {
+        fn list(&self) -> ganymede_kernel_host::Result<Vec<Kernelspec>> {
+            let mut spec: Kernelspec =
+                serde_json::from_value(serde_json::json!({"argv": ["fake"]})).unwrap();
+            spec.name = "fake".into();
+            Ok(vec![spec])
+        }
+    }
+
+    pub(crate) struct Fake {
+        pub state: AppState,
+        pub kernels: Arc<Kernels>,
+    }
+
+    impl Fake {
+        /// Serving `root`, with a kernel named `fake`.
+        pub(crate) fn new(root: &Path) -> Fake {
+            let kernels = Arc::new(Kernels {
+                open: Semaphore::new(100),
+                launched: AtomicUsize::new(0),
+            });
+            let config = KernelManagerConfig {
+                default_kernel: Some("fake".into()),
+                shutdown_grace: Duration::from_secs(60),
+                startup_timeout: Duration::from_secs(60),
+                ..Default::default()
+            };
+            let manager = Arc::new(KernelManager::new(
+                Arc::new(Specs),
+                kernels.clone(),
+                kernels.clone(),
+                config,
+            ));
+            let mut state = crate::serve::LocalHost::new(&crate::config::Config::default(), root)
+                .unwrap()
+                .state();
+            state.sessions = Arc::new(SessionManager::new(manager.clone()));
+            state.kernels = manager;
+            Fake { state, kernels }
+        }
+    }
+
+    /// A notebook at `root`/`name` for the fake kernel, with one cell, `c`.
+    pub(crate) fn notebook(root: &Path, name: &str, source: &str) {
+        let cell = serde_json::json!({
+            "cell_type": "code", "id": "c", "source": source, "metadata": {},
+            "outputs": [], "execution_count": null,
+        });
+        let nb = serde_json::json!({
+            "cells": [cell], "metadata": {"kernelspec": {"name": "fake", "display_name": "f"}},
+            "nbformat": 4, "nbformat_minor": 5,
+        });
+        std::fs::write(root.join(name), nb.to_string()).unwrap();
+    }
+
+    pub(crate) async fn until(mut done: impl FnMut() -> bool) {
+        for _ in 0..1000 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out");
     }
 }

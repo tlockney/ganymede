@@ -434,6 +434,28 @@ pub fn running_servers(runtime_dir: &Path) -> Vec<ListedServer> {
     servers
 }
 
+/// What the info file of the server with `pid` says, for one that
+/// [`running_servers`] leaves out because it listens beyond loopback. Only
+/// the file is read: nothing is sent to the address in it.
+pub struct OwnInfo {
+    pub url: String,
+    pub loopback: bool,
+    /// `ganymede_started`, which each start of a server changes.
+    pub started: Option<String>,
+}
+
+/// The info file of `pid` in `runtime_dir`, with the same private-file
+/// checks as discovery makes.
+pub fn own_info(runtime_dir: &Path, pid: u32) -> Option<OwnInfo> {
+    let (info, _) = read_private_info_file(&runtime_dir.join(format!("jpserver-{pid}.json")))?;
+    let url = non_empty_str(&info["url"])?.to_string();
+    Some(OwnInfo {
+        loopback: validate_loopback_url(&url).is_some(),
+        url,
+        started: non_empty_str(&info["ganymede_started"]).map(str::to_string),
+    })
+}
+
 /// Human-readable message written to stderr when a CLI command attaches to an
 /// existing running server. Never includes tokens.
 pub fn attached_message(command: &str, server: &RunningServer) -> String {

@@ -104,7 +104,24 @@ impl Server {
     }
 
     fn launch(program: Option<&Path>, port: &[&str], extra: &[&str]) -> Server {
-        let dirs = Dirs::new();
+        Server::spawn(Dirs::new(), program, port, extra, &[], true)
+    }
+
+    /// `ganymede serve` with the config file `config` and `envs`, its root
+    /// directory the config's to say: `root` when `config` names none.
+    fn configured(program: Option<&Path>, config: &Path, envs: &[(&str, &str)]) -> Server {
+        let args = ["--config", config.to_str().unwrap()];
+        Server::spawn(Dirs::new(), program, &[], &args, envs, false)
+    }
+
+    fn spawn(
+        dirs: Dirs,
+        program: Option<&Path>,
+        port: &[&str],
+        extra: &[&str],
+        envs: &[(&str, &str)],
+        root_flag: bool,
+    ) -> Server {
         let mut command = match program {
             Some(program) => {
                 let like = ganymede(&[]);
@@ -119,12 +136,12 @@ impl Server {
             None => ganymede(&[]),
         };
         let log = std::fs::File::create(dirs.log()).unwrap();
+        command.arg("serve").args(port).args(extra);
+        if root_flag {
+            command.arg("--root-dir").arg(dirs.root.path());
+        }
         let mut child = command
-            .arg("serve")
-            .args(port)
-            .args(extra)
-            .arg("--root-dir")
-            .arg(dirs.root.path())
+            .envs(envs.iter().copied())
             .arg("--config-dir")
             .arg(dirs.state.path())
             .arg("--notary-dir")
@@ -1039,4 +1056,268 @@ fn a_config_the_new_server_could_not_start_with_is_refused() {
             assert_eq!(s.started().await, started);
         }
     });
+}
+
+const EMPTY_NOTEBOOK: &str = r#"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}"#;
+
+/// A config file in a directory of its own, holding `text`.
+fn config_file(text: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ganymede.toml");
+    std::fs::write(&path, text).unwrap();
+    (dir, path)
+}
+
+/// A root directory holding the notebook `a.ipynb`.
+fn a_root() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a.ipynb"), EMPTY_NOTEBOOK).unwrap();
+    root
+}
+
+/// A new configuration with another root directory is refused; one that
+/// changes between the check and the `exec` keeps the kernels, without
+/// their sessions or any grant, also across a later restart.
+#[test]
+fn a_restart_keeps_the_root() {
+    if !have_kernel(CDP.kernel) {
+        return;
+    }
+    let rt = runtime();
+    let (old, new) = (a_root(), a_root());
+    let text = |root: &Path| format!("port = 0\nroot_dir = {root:?}\n");
+    let (_config_dir, config) = config_file(&text(old.path()));
+    let (dir, program) = installed_copy();
+    let real = dir.path().join("real");
+    copy_program(bin().as_ref(), &real);
+    let s = Server::configured(Some(&program), &config, &[]);
+    rt.block_on(async {
+        let (_, kernel) = s.session("a.ipynb", CDP.kernel).await;
+        s.printed(&kernel, "var kept = 'state'").await;
+        let read = "console.log(await h.call('notebooks.read', {path: 'a.ipynb'})\
+                    .then(() => 'ok', (e) => e.code))";
+        s.printed(&kernel, "var h = await jupyter.host()").await;
+        assert_eq!(s.printed(&kernel, read).await, "ok");
+
+        std::fs::write(&config, text(new.path())).unwrap();
+        let started = s.started().await;
+        let (status, refused) = s.post("api/server/restart", json!({})).await;
+        assert_eq!(status, 422, "{refused}");
+        let message = refused["message"].as_str().unwrap();
+        assert!(message.contains("a full restart is needed"), "{message}");
+        assert_eq!(s.started().await, started);
+
+        // The check passes, then the config changes under the new server.
+        std::fs::write(&config, text(old.path())).unwrap();
+        replace_with(
+            &program,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = restart-check ]; then exit 0; fi\n\
+                 printf 'port = 0\\nroot_dir = \"%s\"\\n' '{}' > '{}'\nexec '{}' \"$@\"\n",
+                new.path().display(),
+                config.display(),
+                real.display()
+            ),
+        );
+        s.restart(json!({})).await;
+        assert_eq!(s.kernel_ids().await, std::slice::from_ref(&kernel));
+        assert_eq!(s.get("api/sessions").await, json!([]), "{}", s.log());
+        assert_eq!(s.printed(&kernel, "console.log(kept)").await, "state");
+        s.printed(&kernel, "h = await jupyter.host()").await;
+        assert_eq!(s.printed(&kernel, read).await, "denied");
+
+        // A session on it now gives it no grant, before or after another
+        // restart.
+        let (status, session) = s
+            .post(
+                "api/sessions",
+                json!({"path": "a.ipynb", "name": "a.ipynb", "type": "notebook",
+                       "kernel": {"id": kernel}}),
+            )
+            .await;
+        assert_eq!(status, 201, "{session}");
+        assert_eq!(s.printed(&kernel, read).await, "denied");
+        s.restart(json!({})).await;
+        assert_eq!(s.get("api/sessions").await[0]["id"], session["id"]);
+        s.printed(&kernel, "h = await jupyter.host()").await;
+        assert_eq!(s.printed(&kernel, read).await, "denied");
+    });
+}
+
+/// Turning crash reporting off reaches a kernel started after the restart,
+/// and a kept one once it is restarted.
+#[test]
+fn a_restart_takes_back_the_kernels_crash_reporting() {
+    let rt = runtime();
+    for c in kernels().take(1) {
+        let read = if c.kernel == CDP.kernel {
+            "console.log(process.env.CDP_KERNEL_CRASH_REPORTS ?? 'unset')"
+        } else {
+            "import os; print(os.environ.get('CDP_KERNEL_CRASH_REPORTS', 'unset'))"
+        };
+        let (_dir, config) = config_file("port = 0\ncrash_reporting = true\n");
+        let root = a_root();
+        let text = |on| {
+            let root = root.path();
+            format!("port = 0\nroot_dir = {root:?}\ncrash_reporting = {on}\n")
+        };
+        std::fs::write(&config, text(true)).unwrap();
+        // Nowhere to send to, whatever happens.
+        let proxy = "http://127.0.0.1:9";
+        let s = Server::configured(
+            None,
+            &config,
+            &[("HTTPS_PROXY", proxy), ("https_proxy", proxy)],
+        );
+        rt.block_on(async {
+            let (_, kept) = s.session("a.ipynb", c.kernel).await;
+            assert_eq!(s.printed(&kept, read).await, "1");
+            s.restart(json!({})).await;
+            let (_, new) = s.session("b.ipynb", c.kernel).await;
+            assert_eq!(s.printed(&new, read).await, "1", "still opted in");
+
+            std::fs::write(&config, text(false)).unwrap();
+            s.restart(json!({})).await;
+            let (_, new) = s.session("c.ipynb", c.kernel).await;
+            assert_eq!(s.printed(&new, read).await, "unset");
+            assert_eq!(s.printed(&kept, read).await, "1", "as it was started");
+            let (status, body) = s
+                .post(&format!("api/kernels/{kept}/restart"), json!({}))
+                .await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(s.printed(&kept, read).await, "unset");
+        });
+    }
+}
+
+/// The restart ends terminals and language servers, and reaps them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restart_ends_terminals_and_language_servers() {
+    let rt = runtime();
+    let dir = tempfile::tempdir().unwrap();
+    // A language server that says more than a client takes: its websocket,
+    // left unread, is still open when the server stops serving, so only
+    // the restart ends it.
+    let flood = dir.path().join("flood.py");
+    std::fs::write(
+        &flood,
+        "import sys, time\n\
+         m = b'{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"params\":\"' + b'a' * 1000000 + b'\"}'\n\
+         for i in range(64):\n    \
+         sys.stdout.buffer.write(b'Content-Length: %d\\r\\n\\r\\n' % len(m) + m)\n\
+         sys.stdout.flush()\n\
+         time.sleep(600)\n",
+    )
+    .unwrap();
+    let (_dir, config) = config_file(&format!(
+        "terminals_enabled = true\nterminal_shell = [\"sleep\", \"600\"]\n\
+         [language_servers.fake]\nargv = [\"python3\", {flood:?}]\nlanguages = [\"fake\"]\n"
+    ));
+    let s = Server::start(None, &["--config", config.to_str().unwrap()]);
+    rt.block_on(async {
+        let (status, terminal) = s.post("api/terminals", json!({})).await;
+        assert_eq!(status, 200, "{terminal}");
+        let name = terminal["name"].as_str().unwrap();
+        let _terminal = s.connect(&format!("terminals/websocket/{name}?")).await;
+        let _language = s.connect("lsp/ws/fake").await;
+        // Until the server's writes to that websocket are stuck.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let started = children(s.child.id());
+        assert_eq!(started.len(), 2, "{started:?}\n{}", s.log());
+        s.restart(json!({})).await;
+        for pid in started {
+            let left = Path::new(&format!("/proc/{pid}")).exists();
+            assert!(!left, "process {pid} is left\n{}", s.log());
+        }
+    });
+}
+
+/// The login shell is asked for `PATH` once, not again by a restart.
+#[test]
+fn a_restart_runs_no_login_shell() {
+    let rt = runtime();
+    let dir = tempfile::tempdir().unwrap();
+    let ran = dir.path().join("ran");
+    let shell = dir.path().join("shell");
+    replace_with(
+        &shell,
+        &format!(
+            "#!/bin/sh\necho ran >> '{}'\nexec /bin/sh \"$@\"\n",
+            ran.display()
+        ),
+    );
+    let (_dir, config) = config_file("path_from_login_shell = true\n");
+    let args = ["--config", config.to_str().unwrap()];
+    let s = Server::spawn(
+        Dirs::new(),
+        None,
+        &["--port", "0"],
+        &args,
+        &[("SHELL", shell.to_str().unwrap())],
+        true,
+    );
+    let runs = || std::fs::read_to_string(&ran).unwrap().lines().count();
+    assert_eq!(runs(), 1, "{}", s.log());
+    rt.block_on(s.restart(json!({})));
+    assert_eq!(runs(), 1, "{}", s.log());
+}
+
+/// A stop saves what a room has not saved yet.
+#[test]
+fn a_stop_saves_the_rooms() {
+    if !have_kernel(CDP.kernel) {
+        return;
+    }
+    let rt = runtime();
+    let mut s = Server::start(None, &[]);
+    let path = s.dirs.root.path().join("a.ipynb");
+    std::fs::write(&path, EMPTY_NOTEBOOK).unwrap();
+    rt.block_on(async {
+        let (_, kernel) = s.session("a.ipynb", CDP.kernel).await;
+        s.printed(&kernel, "var h = await jupyter.host()").await;
+        s.printed(
+            &kernel,
+            "await h.call('self.add', {cell_type: 'markdown', source: 'unsaved'})",
+        )
+        .await;
+    });
+    assert!(s.stop().success(), "{}", s.log());
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("unsaved"), "{saved}\n{}", s.log());
+}
+
+/// An address of this machine that is not loopback, if it has one.
+fn beyond_loopback() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    // Sends nothing: it only picks the address a packet would leave by.
+    socket.connect("198.51.100.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+/// `ganymede restart` of a server that now listens beyond loopback says
+/// where, from its info file.
+#[test]
+fn the_restart_command_reports_a_server_that_left_loopback() {
+    let Some(ip) = beyond_loopback() else {
+        eprintln!("skipping: no address beyond loopback");
+        return;
+    };
+    let rt = runtime();
+    let (_dir, config) = config_file("");
+    let mut s = Server::start_on(&["--config", config.to_str().unwrap()], &config);
+    std::fs::write(&config, format!("port = 0\nip = \"{ip}\"\n")).unwrap();
+    let began = Instant::now();
+    let out = cli(&s.dirs, &["restart"]);
+    assert!(out.status.success(), "{}\n{}", stderr(&out), s.log());
+    assert!(began.elapsed() < Duration::from_secs(40));
+    let said = stdout(&out);
+    assert!(
+        said.contains(&format!("now listens at http://{ip}:")),
+        "{said}"
+    );
+    assert!(!said.contains(&s.token) && !stderr(&out).contains(&s.token));
+    drop(rt);
+    assert!(s.stop().success(), "{}", s.log());
 }

@@ -309,22 +309,41 @@ fn inherited_socket(fd: RawFd) -> std::result::Result<(), &'static str> {
 }
 
 fn is_listening_tcp(fd: &OwnedFd) -> bool {
-    let option = |name: libc::c_int| {
-        let mut value: libc::c_int = 0;
-        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        // SAFETY: `value` and `len` are valid for writes, and `len` is
-        // `value`'s size.
-        let rc = unsafe {
-            libc::getsockopt(
-                fd.as_raw_fd(),
-                libc::SOL_SOCKET,
-                name,
-                std::ptr::addr_of_mut!(value).cast(),
-                &mut len,
-            )
-        };
-        (rc == 0).then_some(value)
+    listening_tcp(fd, socket_option(fd, libc::SO_ACCEPTCONN), APPLE)
+}
+
+const APPLE: bool = cfg!(target_vendor = "apple");
+
+/// A `SOL_SOCKET` option's value, or the `errno` asking for it failed with.
+fn socket_option(fd: &OwnedFd, name: libc::c_int) -> std::result::Result<libc::c_int, libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `value` and `len` are valid for writes, and `len` is
+    // `value`'s size.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            name,
+            std::ptr::addr_of_mut!(value).cast(),
+            &mut len,
+        )
     };
+    match rc {
+        0 => Ok(value),
+        _ => Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or_default()),
+    }
+}
+
+/// Whether `fd` is a listening TCP socket, `acceptconn` being what the
+/// system, one of Apple's or not, answers for `SO_ACCEPTCONN`.
+fn listening_tcp(
+    fd: &OwnedFd,
+    acceptconn: std::result::Result<libc::c_int, libc::c_int>,
+    apple: bool,
+) -> bool {
     // SAFETY: an all-zero `sockaddr_storage` is a valid place to write an
     // address.
     let mut addr: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
@@ -341,8 +360,55 @@ fn is_listening_tcp(fd: &OwnedFd) -> bool {
     let family = libc::c_int::from(addr.ss_family);
     named
         && (family == libc::AF_INET || family == libc::AF_INET6)
-        && option(libc::SO_TYPE) == Some(libc::SOCK_STREAM)
-        && option(libc::SO_ACCEPTCONN).is_some_and(|v| v != 0)
+        && port_of(&addr) != 0
+        && socket_option(fd, libc::SO_TYPE) == Ok(libc::SOCK_STREAM)
+        && !has_peer(fd)
+        && accepting(acceptconn, apple)
+}
+
+/// The port of an `AF_INET` or `AF_INET6` address, in any byte order: only
+/// whether it is 0 is asked.
+fn port_of(addr: &libc::sockaddr_storage) -> u16 {
+    let addr: *const libc::sockaddr_storage = addr;
+    // SAFETY: `sockaddr_storage` is large and aligned enough for both, and
+    // is fully initialized.
+    unsafe {
+        if libc::c_int::from((*addr).ss_family) == libc::AF_INET {
+            (*addr.cast::<libc::sockaddr_in>()).sin_port
+        } else {
+            (*addr.cast::<libc::sockaddr_in6>()).sin6_port
+        }
+    }
+}
+
+/// Whether the socket may be connected: anything but `getpeername` saying it
+/// isn't. A listening socket has no peer.
+fn has_peer(fd: &OwnedFd) -> bool {
+    // SAFETY: an all-zero `sockaddr_storage` is a valid place to write an
+    // address.
+    let mut addr: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    // SAFETY: `addr` and `len` are valid for writes, and `len` is `addr`'s
+    // size.
+    let rc = unsafe {
+        libc::getpeername(
+            fd.as_raw_fd(),
+            std::ptr::addr_of_mut!(addr).cast(),
+            &mut len,
+        )
+    };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOTCONN)
+}
+
+/// Whether `SO_ACCEPTCONN`'s answer lets the socket be a listening one.
+/// Apple systems have no such answer for TCP, so there the checks beside it
+/// are all there is: a bound socket that neither listens nor is connected
+/// passes them.
+fn accepting(answer: std::result::Result<libc::c_int, libc::c_int>, apple: bool) -> bool {
+    match answer {
+        Ok(value) => value != 0,
+        Err(errno) => apple && (errno == libc::ENOPROTOOPT || errno == libc::EINVAL),
+    }
 }
 
 /// The user this process runs as (its effective uid), to check that a file
@@ -754,6 +820,31 @@ mod tests {
         assert!(is_cloexec(taken.as_raw_fd()), "made close-on-exec");
         // Taken once: it is close-on-exec now.
         assert!(take_listener(fd).is_err());
+
+        // Apple systems don't say whether a TCP socket listens.
+        assert!(accepting(Ok(1), false) && !accepting(Ok(0), true));
+        for unknown in [libc::ENOPROTOOPT, libc::EINVAL] {
+            assert!(accepting(Err(unknown), true));
+            assert!(!accepting(Err(unknown), false));
+        }
+        assert!(!accepting(Err(libc::EBADF), true));
+        // As on those, where the option says nothing: the other checks
+        // tell a listener from a connected socket and an unbound one.
+        let as_apple = |fd: &OwnedFd| listening_tcp(fd, Err(libc::ENOPROTOOPT), true);
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let connected: OwnedFd = std::net::TcpStream::connect(other.local_addr().unwrap())
+            .unwrap()
+            .into();
+        assert!(!as_apple(&connected));
+        assert!(as_apple(&other.into()));
+        // A TCP socket bound to no port.
+        // SAFETY: `socket` takes no pointers; the fd it returns is ours.
+        let unbound = unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0);
+            OwnedFd::from_raw_fd(fd)
+        };
+        assert!(!as_apple(&unbound));
 
         // A connected TCP socket and a Unix listener are sockets, but not
         // what was asked for: closed.

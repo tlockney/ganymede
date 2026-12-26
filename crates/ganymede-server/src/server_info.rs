@@ -45,6 +45,10 @@ pub struct ServerInfo<'a> {
     /// place (#1307), which `ganymede restart` looks for. Left out when
     /// false.
     pub restart_in_place: bool,
+    /// `/api/status`'s `started`, written as `ganymede_started` when the
+    /// server can restart in place: it tells `ganymede restart` the new
+    /// server from the old when it can't ask.
+    pub started: &'a str,
 }
 
 impl ServerInfo<'_> {
@@ -92,6 +96,7 @@ impl ServerInfo<'_> {
         }
         if self.restart_in_place {
             v["restart_in_place"] = true.into();
+            v["ganymede_started"] = self.started.into();
         }
         v
     }
@@ -268,6 +273,7 @@ mod tests {
             kernel_providers_socket: None,
             role: None,
             restart_in_place: false,
+            started: "",
         }
     }
 
@@ -330,6 +336,7 @@ mod tests {
             kernel_providers_socket: None,
             role: None,
             restart_in_place: false,
+            started: "",
         };
         let v = i.to_json();
         assert!(v.get("root_dir").is_none());
@@ -441,6 +448,7 @@ mod tests {
                 kernel_providers_socket: None,
                 role: None,
                 restart_in_place: false,
+                started: "",
             },
         );
         let updated = [

@@ -1426,6 +1426,12 @@ impl KernelManager {
     /// Shut down kernels idle longer than the configured limit with no
     /// clients connected. Returns the ids culled.
     pub async fn cull_idle(&self) -> Vec<String> {
+        self.cull_idle_unless(|| false).await
+    }
+
+    /// [`Self::cull_idle`], which starts no further cull once `stop` says
+    /// so. One under way runs to its end, and counts in [`Self::busy`].
+    pub async fn cull_idle_unless(&self, stop: impl Fn() -> bool) -> Vec<String> {
         let Some(limit) = self.core.config.cull_idle else {
             return vec![];
         };
@@ -1453,7 +1459,7 @@ impl KernelManager {
         for id in candidates {
             if let Ok(true) = self
                 .shutdown_if(&id, "after being idle", false, |k| {
-                    let idle = cullable(k);
+                    let idle = !stop() && cullable(k);
                     if idle {
                         tracing::info!(kernel = %id, "culling idle kernel");
                     }

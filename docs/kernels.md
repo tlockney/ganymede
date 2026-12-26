@@ -320,6 +320,8 @@ says how many kernels it kept. With several servers running it lists them;
 name one with `--pid`. It finds only servers reachable on loopback: one that
 listens on another address alone is restarted through
 [`POST /api/server/restart`](api.md#restart-the-server), which it uses.
+When the restart itself moves the server off loopback, the command reports
+the new address and exits without asking it what it kept.
 
 The server starts again with the arguments it was started with, at the
 same path, so it runs whatever program is there now. Kernel and session
@@ -330,7 +332,21 @@ open its log file and, for a changed `ip` or `port`, listen there; if not,
 nothing changes. Clients' websockets close and they connect again, and
 open rooms are saved first.
 
-- It is refused while a cell is running or a kernel is starting.
+- It is refused while a cell is running, a kernel is starting, or cells are
+  queued or a run is under way (run all, `notebooks.run`,
+  `POST /api/notebooks/run`, an agent's run). Once it is accepted, new
+  runs are refused.
+- The root directory, or the mounts with their names and folders, stay as
+  they are: sessions and grants are paths under them. A config that changes
+  them is refused, and takes effect with a full restart (stop the server,
+  then start it). If the config changes between that check and the restart
+  itself, the kernels are kept but lose their sessions, their notebook and
+  every [host API grant](reference.md#the-host-api), for as long as they
+  run.
+- Crash reporting follows the config as it is now; a kept kernel follows a
+  change once it is restarted ([Privacy](privacy.md#cdp-kernel)).
+- `path_from_login_shell` is not read again: the server keeps the `PATH` it
+  has, so turning it on or off takes a full restart.
 - Terminals and language servers stop.
 - A kernel that notebooks share keeps the [grant](reference.md#the-host-api)
   it had.

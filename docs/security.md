@@ -119,7 +119,8 @@ errors, with tokens taken out.
 To carry kernels over, the server writes `ganymede-restart-<pid>.json` in
 the Jupyter runtime directory. It holds the kernels' state, including the
 environment variables each was started with, which notebook's grant each
-has, and a token the server generated itself. It is created readable only by you (mode 0600), never
+has, the root directory or mounts, and a token the server generated
+itself. It is created readable only by you (mode 0600), never
 through a symlink, and the new server deletes it as soon as it has read it.
 The new server reads it only when told to by the server before it, and
 only if it is yours, private and carries that restart's random value.

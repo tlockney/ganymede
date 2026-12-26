@@ -268,6 +268,12 @@ enum Cmd {
         ip: String,
         #[arg(long)]
         port: u16,
+        /// The root directory the server serves, canonical.
+        #[arg(long, allow_hyphen_values = true)]
+        running_root: Option<PathBuf>,
+        /// Or each mount it serves: its name and canonical path.
+        #[arg(long, num_args = 2, allow_hyphen_values = true)]
+        running_mount: Vec<std::ffi::OsString>,
         /// The server's arguments.
         #[arg(last = true)]
         args: Vec<std::ffi::OsString>,
@@ -678,16 +684,29 @@ fn main() -> ExitCode {
     };
     // Fixed now, before the login shell's `PATH` can change what a bare
     // name finds.
-    let in_place = match &cli.cmd {
+    let mut in_place = match &cli.cmd {
         Cmd::Serve(_) => in_place(),
         _ => None,
     };
     let config = crash::config_text(cli.serve_args().and_then(|a| a.config.as_deref()));
     let opted_in = crash::opted_in(std::env::var_os(crash::ENV).as_deref(), config.as_deref());
-    if opted_in {
-        // Before any thread starts: kernels the server launches inherit
-        // this, and cdp-kernel reports its own crashes only when it is set.
-        std::env::set_var(crash::KERNEL_ENV, "1");
+    // Before any thread starts, and any kernel: kernels the server launches
+    // inherit this, and cdp-kernel reports its own crashes only when it is
+    // set. After a restart in place the server's own setting is inherited,
+    // and is taken back when the user no longer opts in.
+    #[cfg(unix)]
+    let carried = resume.as_ref().and_then(|r| r.kernel_env());
+    #[cfg(not(unix))]
+    let carried = None;
+    let (change, replaced) =
+        crash::kernel_env(opted_in, carried, std::env::var_os(crash::KERNEL_ENV));
+    match change {
+        Some(Some(value)) => std::env::set_var(crash::KERNEL_ENV, value),
+        Some(None) => std::env::remove_var(crash::KERNEL_ENV),
+        None => {}
+    }
+    if let Some(in_place) = &mut in_place {
+        in_place.kernel_env = replaced;
     }
     // Before any thread starts (including Sentry's transport thread and
     // Tokio's worker pool): adopt the login shell's PATH (#999) while the
@@ -794,6 +813,7 @@ fn in_place() -> Option<ganymede_server::restart::InPlace> {
         Ok(program) => Some(ganymede_server::restart::InPlace {
             program,
             args: args.collect(),
+            kernel_env: None,
         }),
         Err(e) => {
             eprintln!("ganymede: can't restart in place: {e}");
@@ -805,7 +825,12 @@ fn in_place() -> Option<ganymede_server::restart::InPlace> {
 /// The hidden `restart-check`: fails when this build can't take over from a
 /// server that writes state `format` and was started with `args`. It changes
 /// nothing.
-fn restart_check(format: u32, running: (&str, u16), args: &[std::ffi::OsString]) -> Result<()> {
+fn restart_check(
+    format: u32,
+    running: (&str, u16),
+    serving: &ganymede_server::restart::Served,
+    args: &[std::ffi::OsString],
+) -> Result<()> {
     use clap::FromArgMatches;
     let reads = ganymede_server::restart::STATE_FORMAT;
     if format != reads {
@@ -823,7 +848,7 @@ fn restart_check(format: u32, running: (&str, u16), args: &[std::ffi::OsString])
         cli.startup_timeout,
         cli.quiet,
     )?;
-    ganymede_server::serve::check_takeover(&cfg, &serve.serve, running)
+    ganymede_server::serve::check_takeover(&cfg, &serve.serve, running, serving)
 }
 
 /// Whether the pre-runtime login-shell PATH step should run: the CLI flag
@@ -1088,9 +1113,20 @@ async fn dispatch(
             format,
             ip,
             port,
+            running_root,
+            running_mount,
             args,
         } => {
-            restart_check(format, (&ip, port), &args)?;
+            let serving = match running_root {
+                Some(root) => vec![(None, root)],
+                None => running_mount
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|[name, path]| (Some(name.to_string_lossy().into_owned()), path.into()))
+                    .collect(),
+            };
+            restart_check(format, (&ip, port), &serving, &args)?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Mcp(args) => {

@@ -6,7 +6,7 @@
 //! so it is written `0600` in the Jupyter runtime dir, never logged, and
 //! removed as soon as it is read.
 
-use super::{InPlace, Request, NONCE_ENV, STATE_FORMAT};
+use super::{InPlace, Replaced, Request, Served, NONCE_ENV, STATE_FORMAT};
 use crate::host::{HostApi, Owner};
 use crate::server_info::ServerInfoFiles;
 use anyhow::{bail, Context, Result};
@@ -51,6 +51,30 @@ struct State {
     /// it has. Required: without it a kernel two notebooks share could come
     /// out with the other's.
     owners: Vec<Owner>,
+    /// What the server serves, which the sessions' and owners' paths are
+    /// under.
+    served: Vec<Root>,
+    /// Set when the server set the kernels' crash reporting variable.
+    #[serde(default)]
+    kernel_env: Option<Replaced>,
+}
+
+/// One of [`Served`], its path as bytes: a path needn't be UTF-8.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Root {
+    name: Option<String>,
+    path: Vec<u8>,
+}
+
+fn roots(served: &Served) -> Vec<Root> {
+    use std::os::unix::ffi::OsStrExt;
+    served
+        .iter()
+        .map(|(name, path)| Root {
+            name: name.clone(),
+            path: path.as_os_str().as_bytes().to_vec(),
+        })
+        .collect()
 }
 
 /// Read first, so another format is refused for what it is.
@@ -154,6 +178,8 @@ pub struct Resume {
     kernels: Orphans,
     sessions: Vec<SessionState>,
     owners: Vec<Owner>,
+    served: Vec<Root>,
+    kernel_env: Option<Replaced>,
 }
 
 /// Kernels no manager has yet.
@@ -182,6 +208,11 @@ impl Resume {
             .filter(|_| self.ip == ip && self.port == port)
     }
 
+    /// What the server before this one replaced in its environment.
+    pub fn kernel_env(&self) -> Option<Replaced> {
+        self.kernel_env.clone()
+    }
+
     /// Hand the kernels and sessions to `kernels` and `sessions`, and to
     /// `host` whose grant each kernel has. Call it
     /// after [`KernelManager::set_host`] and before anything starts a
@@ -191,7 +222,31 @@ impl Resume {
         kernels: &KernelManager,
         sessions: &SessionManager,
         host: &HostApi,
+        served: &Served,
     ) -> usize {
+        // The configuration changed between the check and the `exec`: the
+        // paths carried are under another root, so the kernels are kept
+        // and nothing that names a notebook is.
+        if self.served != roots(served) {
+            tracing::warn!(
+                "the root directory or mounts changed across the restart: kernels are kept, \
+                 without their sessions, notebooks or host API grants"
+            );
+            self.sessions.clear();
+            self.owners = self
+                .kernels
+                .0
+                .iter()
+                .map(|k| Owner {
+                    kernel_id: k.id.clone(),
+                    session_id: None,
+                    path: None,
+                })
+                .collect();
+            for kernel in &mut self.kernels.0 {
+                kernel.notebook = None;
+            }
+        }
         // Before any kernel is told of the host.
         host.begin_adopting(std::mem::take(&mut self.owners));
         // From here the manager ends what it can't take.
@@ -261,6 +316,8 @@ fn resume(nonce: Option<OsString>, runtime_dir: &Path, pid: u32) -> Result<Optio
         kernels,
         sessions: state.sessions,
         owners: state.owners,
+        served: state.served,
+        kernel_env: state.kernel_env,
     }))
 }
 
@@ -276,6 +333,8 @@ pub(crate) struct Handover<'a> {
     /// A duplicate of the listening socket.
     pub listener: Option<OwnedFd>,
     pub info_files: Option<Arc<ServerInfoFiles>>,
+    pub collab: &'a crate::collab::Collab,
+    pub served: &'a Served,
 }
 
 /// A stop signal waiting, or one that comes while `work` runs.
@@ -299,19 +358,19 @@ async fn end(kernels: &KernelManager, ids: &[String]) {
     .await;
 }
 
-/// Carry the kernels and sessions into a new image of this process, after
-/// the server has stopped serving. Returns only when it doesn't: `Ok` when
-/// a stop signal came first, so the caller stops as usual, and an error,
-/// with every kernel shut down, when the restart failed.
-pub(crate) async fn hand_over(
-    over: Handover<'_>,
-    request: Request,
+/// Before the state is taken: end what can't be kept, wait a little for a
+/// kernel that became busy, close the host comms, and save what the rooms
+/// got meanwhile. `false`: a stop signal came. The rooms are saved either
+/// way.
+async fn settle(
+    kernels: &KernelManager,
     stop: &mut mpsc::Receiver<()>,
-) -> Result<()> {
-    let kernels = over.kernels;
-    end(kernels, &kernels.hand_off().left).await;
+    busy_wait: Duration,
+    flush: impl std::future::Future<Output = ()>,
+) -> bool {
+    let left = kernels.hand_off().left;
     let idle = async {
-        let deadline = tokio::time::Instant::now() + BUSY_WAIT;
+        let deadline = tokio::time::Instant::now() + busy_wait;
         while !kernels.busy().is_empty() {
             if tokio::time::Instant::now() >= deadline {
                 tracing::warn!(
@@ -323,14 +382,32 @@ pub(crate) async fn hand_over(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    if !unless_stopped(stop, idle).await
-        || !unless_stopped(stop, kernels.close_host_comms(HOST_CLOSE_WAIT)).await
-    {
+    let go = unless_stopped(stop, end(kernels, &left)).await
+        && unless_stopped(stop, idle).await
+        && unless_stopped(stop, kernels.close_host_comms(HOST_CLOSE_WAIT)).await;
+    // Not cut short by a signal: stopping saves no more than this.
+    flush.await;
+    go
+}
+
+/// Carry the kernels and sessions into a new image of this process, after
+/// the server has stopped serving. Returns only when it doesn't: `Ok` when
+/// a stop signal came first, so the caller stops as usual, and an error,
+/// with every kernel shut down, when the restart failed.
+pub(crate) async fn hand_over(
+    over: Handover<'_>,
+    request: Request,
+    stop: &mut mpsc::Receiver<()>,
+) -> Result<()> {
+    let kernels = over.kernels;
+    if !settle(kernels, stop, BUSY_WAIT, over.collab.flush_all()).await {
         return Ok(());
     }
     let handed = kernels.hand_off();
     // One that ended, or stopped being one to keep, since.
-    end(kernels, &handed.left).await;
+    if !unless_stopped(stop, end(kernels, &handed.left)).await {
+        return Ok(());
+    }
     let mut pipes = handed.pipes;
     let owners = over
         .host
@@ -347,6 +424,8 @@ pub(crate) async fn hand_over(
         kernels: handed.kernels,
         sessions: over.sessions.hand_off(),
         owners,
+        served: roots(over.served),
+        kernel_env: over.program.kernel_env.clone(),
     };
     let runtime_dir = ganymede_kernel_host::kernelspec::jupyter_runtime_dir();
     let error = match write(&runtime_dir, std::process::id(), &state) {
@@ -395,6 +474,8 @@ mod tests {
             kernels: Vec::new(),
             sessions: Vec::new(),
             owners: Vec::new(),
+            served: Vec::new(),
+            kernel_env: None,
         }
     }
 
@@ -496,6 +577,8 @@ mod tests {
             kernels: Orphans(Vec::new()),
             sessions: Vec::new(),
             owners: Vec::new(),
+            served: Vec::new(),
+            kernel_env: None,
         };
         assert!(resumed().take_listener("127.0.0.1", 0).is_some());
         assert!(resumed().take_listener("127.0.0.1", 8888).is_none());
@@ -536,5 +619,65 @@ mod tests {
         assert!(!file.exists());
         // Reaped by the drop.
         assert!(child.try_wait().is_err());
+    }
+
+    use crate::restart::testing::Fake;
+
+    /// A kernel busy when the restart starts is waited for, and the rooms
+    /// are saved after that.
+    #[tokio::test]
+    async fn the_rooms_are_saved_after_a_busy_kernel_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new(dir.path());
+        let kernels = &fake.state.kernels;
+        fake.kernels.open.forget_permits(100);
+        // A launch in flight is busy, and nothing `end`s it.
+        let m = kernels.clone();
+        let start = tokio::spawn(async move { m.start(Some("fake"), None).await });
+        crate::restart::testing::until(|| !kernels.busy().is_empty()).await;
+        let launcher = fake.kernels.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            launcher.open.add_permits(100);
+        });
+        let (_keep, mut stop) = mpsc::channel(1);
+        let saved = std::sync::Mutex::new(Vec::new());
+        let flush = async { saved.lock().unwrap().push(kernels.busy().is_empty()) };
+        let go = settle(kernels, &mut stop, Duration::from_secs(30), flush).await;
+        assert!(go);
+        assert_eq!(*saved.lock().unwrap(), [true], "saved once, after the wait");
+        start.await.unwrap().unwrap();
+    }
+
+    /// A stop signal cuts short the ending of a kernel that can't be kept;
+    /// the rooms are saved all the same.
+    #[tokio::test]
+    async fn a_stop_signal_cuts_short_the_ending_of_kernels() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new(dir.path());
+        let kernels = &fake.state.kernels;
+        let id = kernels.start(Some("fake"), None).await.unwrap().id;
+        kernels.wait_started(&id).await.unwrap();
+        // A restart of it that waits for its launch holds its lock, so
+        // ending it waits too.
+        fake.kernels.open.forget_permits(100);
+        let m = kernels.clone();
+        tokio::spawn(async move { m.restart(&id).await });
+        let launched = &fake.kernels.launched;
+        crate::restart::testing::until(|| launched.load(std::sync::atomic::Ordering::SeqCst) == 2)
+            .await;
+        let (tx, mut stop) = mpsc::channel(1);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            tx.send(()).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let mut saved = false;
+        let flush = async { saved = true };
+        let settled = settle(kernels, &mut stop, Duration::from_secs(30), flush);
+        let go = tokio::time::timeout(Duration::from_secs(10), settled)
+            .await
+            .expect("the stop signal was not waited on");
+        assert!(!go && saved);
     }
 }

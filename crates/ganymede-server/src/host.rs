@@ -259,15 +259,17 @@ impl Drop for RunEntry<'_> {
 #[doc(hidden)]
 pub struct Owner {
     pub kernel_id: String,
-    /// The notebook session the kernel answers for, and its path.
-    pub session_id: String,
-    pub path: String,
+    /// The notebook session the kernel answers for, and its path. Neither:
+    /// the kernel has no notebook and no grant, for as long as it lives.
+    pub session_id: Option<String>,
+    pub path: Option<String>,
 }
 
 #[derive(Default)]
 struct Owners {
     /// Each kernel's notebook session id; `None` for a kernel that must
-    /// have no notebook, its session not having been carried over.
+    /// have no notebook and no grant, its session not having been carried
+    /// over.
     seen: std::collections::HashMap<String, Option<String>>,
     /// While kernels and sessions are being adopted: the carried owners, the
     /// only answer until [`HostApi::adopted`]. The sessions that would say
@@ -342,15 +344,20 @@ impl HostApi {
             || self.pinned.lock().unwrap().contains_key(kernel_id)
     }
 
-    /// The owner of each of `kernel_ids` that has a notebook, to carry
-    /// across a restart in place.
+    /// The owner of each of `kernel_ids` that has a notebook, or must
+    /// have none, to carry across a restart in place.
     #[cfg(all(unix, feature = "subprocess"))]
     pub(crate) fn owners<'a>(&self, kernel_ids: impl Iterator<Item = &'a str>) -> Vec<Owner> {
         kernel_ids
             .filter_map(|kernel_id| {
                 // What the kernel would be answered now, remembered.
-                let path = self.notebook(kernel_id)?;
-                let session_id = self.sessions.lock().unwrap().seen.get(kernel_id)?.clone()?;
+                let path = self.notebook(kernel_id);
+                let session_id = self.sessions.lock().unwrap().seen.get(kernel_id)?.clone();
+                // A session gone, and no other: not a kernel that must
+                // have none.
+                if session_id.is_some() && path.is_none() {
+                    return None;
+                }
                 Some(Owner {
                     kernel_id: kernel_id.to_string(),
                     session_id,
@@ -358,6 +365,18 @@ impl HostApi {
                 })
             })
             .collect()
+    }
+
+    /// Whether `kernel_id` must have no grant at all: its notebook's
+    /// session did not come across a restart in place.
+    fn disowned(&self, kernel_id: &str) -> bool {
+        let owners = self.sessions.lock().unwrap();
+        match &owners.adopting {
+            Some(adopting) => adopting
+                .get(kernel_id)
+                .is_some_and(|o| o.session_id.is_none()),
+            None => matches!(owners.seen.get(kernel_id), Some(None)),
+        }
     }
 
     /// Answer from `owners` alone until [`HostApi::adopted`]. A kernel not
@@ -375,10 +394,10 @@ impl HostApi {
     pub fn adopted(&self) {
         let mut owners = self.sessions.lock().unwrap();
         for (kernel_id, owner) in owners.adopting.take().unwrap_or_default() {
-            let there = self.state.sessions.notebook_path(&owner.session_id);
-            owners
-                .seen
-                .insert(kernel_id, there.map(|_| owner.session_id));
+            let there = owner
+                .session_id
+                .filter(|id| self.state.sessions.notebook_path(id).is_some());
+            owners.seen.insert(kernel_id, there);
         }
     }
 
@@ -392,7 +411,10 @@ impl HostApi {
         let mut owners = self.sessions.lock().unwrap();
         if let Some(adopting) = &owners.adopting {
             let owner = adopting.get(kernel_id)?;
-            return Some(ganymede_contents::normalize_api_path(&owner.path));
+            return owner
+                .path
+                .as_deref()
+                .map(ganymede_contents::normalize_api_path);
         }
         let seen = &mut owners.seen;
         let known = seen.get(kernel_id);
@@ -416,6 +438,9 @@ impl HostApi {
     /// The caller's notebook and its grant. A `notebooks.run` kernel has
     /// the grant its run was given; any other has its notebook's.
     async fn who(&self, caller: &Caller) -> Who {
+        if self.disowned(&caller.kernel_id) {
+            return Who::nothing();
+        }
         let kernel = self.state.kernels.get(&caller.kernel_id).ok();
         let token = kernel
             .as_ref()
@@ -746,6 +771,14 @@ impl HostApi {
         }
         let path = ganymede_contents::normalize_api_path(&request.path);
         self.check_run(who, &path, request.save_copy)?;
+        // From before the wait for a slot, under the calling kernel: its
+        // cell need not be waiting for the answer.
+        let _work = self
+            .state
+            .restart
+            .work
+            .begin(Some(&caller.kernel_id))
+            .ok_or_else(|| HostError::failed(crate::execute::RESTARTING))?;
         let slot = {
             let mut slots = self.slots.lock().unwrap();
             slots.retain(|k, _| self.is_live(k));

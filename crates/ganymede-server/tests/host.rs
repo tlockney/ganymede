@@ -1898,8 +1898,8 @@ async fn a_kernels_owner_is_the_one_carried_or_none() {
     let carried = |session_id: &str| {
         vec![Owner {
             kernel_id: caller.kernel_id.clone(),
-            session_id: session_id.into(),
-            path: "/journal/a.ipynb".into(),
+            session_id: Some(session_id.into()),
+            path: Some("/journal/a.ipynb".into()),
         }]
     };
     let notebook = |caller: Caller| {
@@ -1921,5 +1921,24 @@ async fn a_kernels_owner_is_the_one_carried_or_none() {
 
     api.begin_adopting(carried("gone"));
     api.adopted();
+    assert_eq!(notebook(caller.clone()).await, None);
+
+    // No notebook and no grant at all: not the defaults, which would let a
+    // notebook read the whole root. Its session on the kernel changes
+    // nothing.
+    let reads = || async {
+        let params = json!({"path": "journal/a.ipynb"});
+        let read = api.call(&caller, "notebooks.read", params).await;
+        read.map(drop).map_err(|e| e.code)
+    };
+    assert!(reads().await.is_err());
+    api.begin_adopting(vec![Owner {
+        kernel_id: caller.kernel_id.clone(),
+        session_id: None,
+        path: None,
+    }]);
+    assert!(reads().await.is_err());
+    api.adopted();
+    assert!(reads().await.is_err());
     assert_eq!(notebook(caller.clone()).await, None);
 }

@@ -183,6 +183,14 @@ fn count(n: usize) -> String {
     format!("{n} kernel{}", if n == 1 { "" } else { "s" })
 }
 
+/// The address of the server with `pid`, when its info file is a newer
+/// start's than `started` and the address is not on loopback.
+fn moved(runtime_dir: &Path, pid: u32, started: Option<&str>) -> Option<String> {
+    let now = attach::own_info(runtime_dir, pid)?;
+    let newer = now.started.is_some() && now.started.as_deref() != started;
+    (newer && !now.loopback).then_some(now.url)
+}
+
 fn restart(runtime_dir: &Path, server: &ListedServer, end_kernels: bool) -> Result<()> {
     let api = Api::new(server, ASK_LIMIT);
     let (status, before) = api
@@ -192,6 +200,7 @@ fn restart(runtime_dir: &Path, server: &ListedServer, end_kernels: bool) -> Resu
         bail!("{}", refusal(status, &before, &HashMap::new()));
     }
     let names = names(&api);
+    let started = attach::own_info(runtime_dir, server.pid).and_then(|i| i.started);
     let (status, answer) = api
         .post("api/server/restart", &json!({"end_kernels": end_kernels}))
         .with_context(|| format!("asking the server at {}", server.url))?;
@@ -203,6 +212,16 @@ fn restart(runtime_dir: &Path, server: &ListedServer, end_kernels: bool) -> Resu
 
     let deadline = Instant::now() + BACK_LIMIT;
     loop {
+        // A server that now listens beyond loopback can't be asked, and is
+        // never sent the token: its info file tells it from the one before.
+        if let Some(url) = moved(runtime_dir, server.pid, started.as_deref()) {
+            println!(
+                "Restarted: the server now listens at {url}, which is not on loopback, so it \
+                 was not asked how many of the {} it kept.",
+                count(kept.len())
+            );
+            return Ok(());
+        }
         // Read again each time: a changed config moves the server.
         if let Some(now) = attach::running_servers(runtime_dir)
             .into_iter()

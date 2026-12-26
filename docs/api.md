@@ -725,9 +725,14 @@ arguments: they are the ones the server was started with.
 | Status | Meaning |
 | --- | --- |
 | `202` | `{"kept": [ids], "ended": [ids]}`. The restart follows. |
-| `409` | `{"message", "reason", "kernels"}`. `reason` is `busy` (`kernels` are running a cell or starting; `end_kernels` doesn't override it), `would_end` (`kernels` can't be carried over and `end_kernels` isn't `true`) or `restarting` (a restart or stop is under way). |
-| `422` | `{"message"}`: the program at the server's path refused its arguments or config, couldn't open the log file or listen on a changed address, failed, or took more than 10 seconds. |
+| `409` | `{"message", "reason", "kernels"}`. `reason` is `busy` (`kernels` are running a cell or starting, or cells are queued or a run is under way; a run that has no kernel yet names none; `end_kernels` doesn't override it), `would_end` (`kernels` can't be carried over and `end_kernels` isn't `true`) or `restarting` (a restart or stop is under way). |
+| `422` | `{"message"}`: the program at the server's path refused its arguments or config, couldn't open the log file or listen on a changed address, would serve another root directory or other mounts (which takes a full restart), failed, or took more than 10 seconds. |
 | `501` | `{"message"}`: this server can't restart in place. |
+
+While a restart is being decided or done, requests that start a kernel or
+run a notebook's cells answer `503`. A [connected
+machine](embedding.md#connected-machines)'s proxy does not forward this
+route, so restart a machine on the machine.
 
 After a `202`, websockets close with code 1001 and the reason `server
 restarting`. `GET /api/status` gives a different `started` once the new

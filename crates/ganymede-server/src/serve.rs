@@ -12,6 +12,7 @@ use ganymede_lsp::{LspConfig, LspManager};
 use ganymede_terminals::{TerminalConfig, TerminalManager};
 use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -575,9 +576,20 @@ fn configured_log_file(args: &ServeArgs) -> Option<PathBuf> {
 /// [`check_startup`], and what only a server taking over from a running one
 /// needs (#1307): that the log file can be opened, and that the address can
 /// be bound when it is not `running`, the `--ip` and `--port` that server is
-/// configured with. It changes nothing.
-pub fn check_takeover(cfg: &Config, args: &ServeArgs, running: (&str, u16)) -> Result<()> {
-    check_startup(cfg)?;
+/// configured with; and that it would serve what that one does, `serving`.
+/// It changes nothing.
+pub fn check_takeover(
+    cfg: &Config,
+    args: &ServeArgs,
+    running: (&str, u16),
+    serving: &crate::restart::Served,
+) -> Result<()> {
+    if served(&checked_startup(cfg)?.root_mode) != *serving {
+        anyhow::bail!(
+            "the root directory or mounts changed, which a restart in place can't take: \
+             a full restart is needed (stop the server, then start it again)"
+        );
+    }
     if let Some(path) = configured_log_file(args) {
         check_log_file(&path, dirs::home_dir().as_deref())?;
     }
@@ -925,6 +937,12 @@ pub struct LocalHost {
 }
 
 impl LocalHost {
+    /// The state its host API answers from, for tests of routes.
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> AppState {
+        self.state.clone()
+    }
+
     pub fn new(cfg: &Config, root_dir: &Path) -> Result<Self> {
         let root_dir = root_dir
             .canonicalize()
@@ -1262,15 +1280,36 @@ fn preflight(cfg: &Config, fs_options: &FsOptions) -> Result<Preflight> {
     })
 }
 
+/// What `root_mode` serves, mounts in the order of their names.
+fn served(root_mode: &RootMode) -> crate::restart::Served {
+    match root_mode {
+        RootMode::Single { root_dir } => vec![(None, root_dir.clone())],
+        RootMode::Multi { multi } => {
+            let mut mounts: Vec<_> = multi
+                .mounts()
+                .iter()
+                .map(|m| (Some(m.name().to_string()), m.root().to_path_buf()))
+                .collect();
+            mounts.sort();
+            mounts
+        }
+    }
+}
+
 /// Whether a server would start with `cfg`, as far as that can be told
 /// without starting it or writing anything: how a new program answers for
 /// taking over from a running one (#1307).
 pub fn check_startup(cfg: &Config) -> Result<()> {
+    checked_startup(cfg).map(drop)
+}
+
+/// [`check_startup`], and what was found.
+fn checked_startup(cfg: &Config) -> Result<Preflight> {
     let fs_options = FsOptions {
         checkpoint_dir: cfg.checkpoint_dir.clone(),
         ..Default::default()
     };
-    preflight(cfg, &fs_options)?;
+    let found = preflight(cfg, &fs_options)?;
     #[cfg(feature = "gateway")]
     if let Some(url) = cfg
         .gateway_url
@@ -1283,7 +1322,7 @@ pub fn check_startup(cfg: &Config) -> Result<()> {
     if gateway_configured(cfg) {
         anyhow::bail!("gateway_url is set, but this build has no `gateway` feature");
     }
-    Ok(())
+    Ok(found)
 }
 
 /// [`run`], adjusted by `startup`.
@@ -1571,8 +1610,13 @@ pub async fn run_with(
     .into_iter()
     .flatten()
     .collect();
-    let (restart_control, restarts) =
-        crate::restart::Control::new(in_place.clone(), (cfg.ip.clone(), cfg.port), secrets);
+    let served = served(&root_mode);
+    let (restart_control, restarts) = crate::restart::Control::new(
+        in_place.clone(),
+        (cfg.ip.clone(), cfg.port),
+        served.clone(),
+        secrets,
+    );
     let restart_control = Arc::new(restart_control);
     let restart_in_place = restart_control.supported();
     #[cfg_attr(
@@ -1659,11 +1703,10 @@ pub async fn run_with(
 
     let culling = (cfg.cull_idle_secs > 0).then(|| {
         let k = kernels.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                tick.tick().await;
-                k.cull_idle().await;
+        Rounds::start(Duration::from_secs(60), move |stopping| {
+            let k = k.clone();
+            async move {
+                k.cull_idle_unless(|| stopping.load(Ordering::SeqCst)).await;
             }
         })
     });
@@ -1789,6 +1832,7 @@ pub async fn run_with(
                 kernel_providers_socket: None,
                 role: cfg.role.as_deref(),
                 restart_in_place,
+                started: &kernels.started,
             },
         ))
     });
@@ -1810,7 +1854,7 @@ pub async fn run_with(
     #[cfg(all(unix, feature = "subprocess"))]
     let resumed = match resume.take() {
         Some(resume) => {
-            let kept = resume.adopt(&kernels, &sessions, &host_api).await;
+            let kept = resume.adopt(&kernels, &sessions, &host_api, &served).await;
             tracing::info!("restarted in place: kept {kept} kernel(s)");
             true
         }
@@ -1857,6 +1901,11 @@ pub async fn run_with(
                             )
                         );
                     }
+                    // Before the websockets close: that would leave their
+                    // kernels looking unused.
+                    if let Some(culling) = &culling {
+                        culling.ask_to_stop();
+                    }
                     conns.begin_restart();
                 }
                 None => {
@@ -1893,8 +1942,16 @@ pub async fn run_with(
     if let Some(task) = update_task {
         task.abort();
     }
-    if let Some(task) = culling {
-        task.abort();
+    if let Some(culling) = culling {
+        // A cull under way is not dropped part way for a restart, which
+        // would kill a kernel without asking it to shut down.
+        match restart {
+            Some(_) => tokio::select! {
+                () = culling.finished() => {}
+                Some(()) = stop.recv() => restart = None,
+            },
+            None => culling.abort(),
+        }
     }
     state_collab.flush_all().await;
     // For a restart, waited for: the `exec` would otherwise leave them
@@ -1927,6 +1984,8 @@ pub async fn run_with(
                 port: cfg.port,
                 listener: kept_listener.take(),
                 info_files,
+                collab: &state_collab,
+                served: &served,
             },
             request,
             &mut stop,
@@ -1941,6 +2000,63 @@ pub async fn run_with(
     kernels.shutdown_all().await;
     drop(host);
     Ok(())
+}
+
+/// Work done at once and then every `period`, such as culling idle kernels,
+/// that can be stopped without being cut short.
+struct Rounds {
+    stopping: Arc<AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Rounds {
+    /// `round` is given the flag [`Self::ask_to_stop`] sets.
+    fn start<F: std::future::Future<Output = ()> + Send>(
+        period: Duration,
+        round: impl Fn(Arc<AtomicBool>) -> F + Send + 'static,
+    ) -> Self {
+        let stopping = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let task = tokio::spawn({
+            let (stopping, wake) = (stopping.clone(), wake.clone());
+            async move {
+                let mut tick = tokio::time::interval(period);
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => {}
+                        () = wake.notified() => {}
+                    }
+                    if stopping.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    round(stopping.clone()).await;
+                }
+            }
+        });
+        Rounds {
+            stopping,
+            wake,
+            task,
+        }
+    }
+
+    /// Start no more rounds.
+    fn ask_to_stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        // Kept for a loop that isn't waiting yet.
+        self.wake.notify_one();
+    }
+
+    /// Wait for the round under way, after [`Self::ask_to_stop`]. Dropping
+    /// this future leaves it running.
+    async fn finished(self) {
+        let _ = self.task.await;
+    }
+
+    fn abort(self) {
+        self.task.abort();
+    }
 }
 
 /// The token the server asks for, and, again, when it made it up: the one
@@ -2161,6 +2277,74 @@ mod tests {
         drop(taken);
         check_bind("127.0.0.1", port, ("127.0.0.1", 0)).unwrap();
         std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    }
+
+    /// A round under way when the rounds are asked to stop runs to its
+    /// end, and no other starts.
+    #[tokio::test]
+    async fn a_round_under_way_is_finished_and_no_other_starts() {
+        let started = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let go = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rounds = super::Rounds::start(Duration::from_millis(1), {
+            let (started, go, ran) = (started.clone(), go.clone(), ran.clone());
+            move |_| {
+                let (started, go, ran) = (started.clone(), go.clone(), ran.clone());
+                async move {
+                    started.add_permits(1);
+                    go.acquire().await.unwrap().forget();
+                    ran.lock().unwrap().push("done");
+                }
+            }
+        });
+        started.acquire().await.unwrap().forget();
+        rounds.ask_to_stop();
+        let finished = tokio::spawn(rounds.finished());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!finished.is_finished(), "did not wait for the round");
+        go.add_permits(10);
+        finished.await.unwrap();
+        assert_eq!(*ran.lock().unwrap(), ["done"]);
+    }
+
+    /// A restart in place keeps what is served: a mount renamed, moved,
+    /// added or removed needs a full restart.
+    #[test]
+    fn a_takeover_needs_the_same_mounts() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a", "b"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let takeover = |mounts: &[(&str, &str)], serving: &crate::restart::Served| {
+            let cfg = super::Config {
+                mounts: Some(
+                    mounts
+                        .iter()
+                        .map(|(name, path)| super::MountSpec {
+                            name: name.to_string(),
+                            path: dir.path().join(path),
+                            read_only: false,
+                        })
+                        .collect(),
+                ),
+                ..Default::default()
+            };
+            let args = super::ServeArgs::default();
+            super::check_takeover(&cfg, &args, (&cfg.ip, cfg.port), serving)
+        };
+        let at = |path: &str| dir.path().join(path).canonicalize().unwrap();
+        let serving: crate::restart::Served =
+            vec![(Some("x".into()), at("a")), (Some("y".into()), at("b"))];
+        // In any order.
+        takeover(&[("y", "b"), ("x", "a")], &serving).unwrap();
+        for other in [
+            &[("x", "a")][..],
+            &[("x", "a"), ("z", "b")],
+            &[("x", "b"), ("y", "a")],
+        ] {
+            let why = takeover(other, &serving).unwrap_err().to_string();
+            assert!(why.contains("a full restart"), "{why}");
+        }
     }
 
     /// A server that is never restarted.
