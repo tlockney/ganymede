@@ -204,10 +204,44 @@ shows how. The browser web app doesn't offer runs with parameters.
 
 The [device API](device.md) (`device`) is for TypeScript cells only.
 
+## While a cell is awaiting
+
+> [!NOTE]
+> **Unreleased.** Available only from a build of `main` (HEAD), not in
+> the latest release, where the in-app Python has no kernel subshells: what the page
+> or server sends waits for the cell to end, and Interrupt can't stop an
+> `await` until it finishes.
+
+Python runs one cell at a time, on one event loop. While a cell waits at
+an `await`, the loop is free, and comm messages reach it: a widget's
+callback runs, and a reply the cell is waiting for arrives. The next cell
+still waits its turn. A cell that computes without awaiting blocks
+everything until it ends.
+
+```python
+import asyncio, ipywidgets
+from IPython.display import display
+
+clicked = asyncio.get_running_loop().create_future()
+button = ipywidgets.Button(description="Continue")
+button.on_click(lambda _: clicked.set_result(True))
+display(button)
+await clicked
+```
+
+This is also what the server's
+[host API](https://ganymede-server.com/docs/host-api) needs, so in-app
+Python run by a Ganymede server (as in the Mac, iPad and iPhone apps) can
+call it. Python has no `host` client yet: open a comm to
+`ganymede.host.v1` with the `comm` package and send the
+[messages](https://ganymede-server.com/docs/host-api#transport-a-comm-the-server-opens)
+yourself. A comm opened by the first cell run as the kernel starts can be
+closed with `{"error": "taken"}`; open it again.
+
 ## Interrupt and restart
 
 **Interrupt** stops the running cell with `KeyboardInterrupt` and keeps
-your variables. That needs cross-origin isolation with `SharedArrayBuffer`
+your variables, whether the cell is computing or awaiting. That needs cross-origin isolation with `SharedArrayBuffer`
 available:
 
 - In the apps, it always works.

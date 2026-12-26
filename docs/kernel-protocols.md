@@ -299,6 +299,15 @@ the server checks. The kernel holds no token.
 - **Needs subshells:** yes. A cell awaiting a call is still running, so
   the server sends its open and replies on a kernel subshell, and only
   to a kernel that lists `kernel subshells` in its `supported_features`.
+  Ganymede's in-app Python (Pyodide) kernel lists it. It has one event
+  loop, so a subshell there handles comm messages while a cell awaits,
+  and queues cells as the main shell does.
+
+  > [!NOTE]
+  > **Unreleased.** Available only from a build of `main` (HEAD), not in
+  > the latest release, where the in-app Python kernel lists no
+  > `kernel subshells` and gets no host comm.
+
 - **Version:** the target name, and `protocol` in `hello`. New methods
   are added to `hello`'s `methods` list, and a client asks `hello` before
   it calls.

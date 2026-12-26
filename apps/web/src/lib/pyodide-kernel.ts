@@ -1,4 +1,5 @@
 import { KernelMessage, type Contents } from '@jupyterlab/services';
+import { UUID } from '@lumino/coreutils';
 import { wrap } from 'comlink';
 import type { IKernel } from '@jupyterlite/services';
 // Import the kernel module directly rather than the package barrel (`lib/index.js`),
@@ -16,6 +17,12 @@ import {
   type PyodideDebugReplyEnvelope,
   type PyodideDebugRequestEnvelope,
 } from './pyodide-inspector';
+import {
+  PYODIDE_INTERRUPT_KEY,
+  SUBSHELL_CONTROL_TYPES,
+  SUBSHELL_FEATURE,
+  SUBSHELL_LIGHT_TYPES,
+} from './pyodide-subshells';
 import { PYODIDE_INSTALL_PACKAGES_LABEL } from './pyodide-settings';
 import coincidentWorkerUrl from './pyodide-coincident.worker?worker&url';
 import comlinkWorkerUrl from './pyodide-comlink.worker?worker&url';
@@ -542,6 +549,15 @@ export function buildPackagePolicyScript(
   ].join('\n');
 }
 
+function unknownSubshell(id: string) {
+  return {
+    status: 'error',
+    ename: 'SubshellNotFound',
+    evalue: `Unknown subshell: ${id}`,
+    traceback: [],
+  };
+}
+
 /**
  * Tracks each kernel's Worker created during `super(options)` (`initWorker`)
  * without being overwritten by ES2022 class field initializers.
@@ -568,6 +584,8 @@ export class GanymedePyodideKernel extends PyodideKernel {
   private _debugSeq = 0;
   private _debugReqId = 0;
   private _pendingDebug = new Map<number, (reply: PyodideDebugReply) => void>();
+  // Gone with this instance, so a restart forgets every subshell (#1277).
+  private _subshells = new Set<string>();
 
   private readonly _onWorkerDebugMessage = (ev: MessageEvent): void => {
     const data = ev?.data as Partial<PyodideDebugReplyEnvelope> | null | undefined;
@@ -775,6 +793,24 @@ export class GanymedePyodideKernel extends PyodideKernel {
       await this._handleDebugRequest(msg);
       return;
     }
+    // Subshell messages also stay clear of `BaseKernel.handleMessage`, which
+    // would make them the parent of a cell waiting to start (#1277).
+    if (SUBSHELL_CONTROL_TYPES.has(msg.header.msg_type)) {
+      this._handleSubshellControl(msg);
+      return;
+    }
+    const subshellId = msg.header.subshell_id;
+    if (subshellId) {
+      if (!this._subshells.has(subshellId)) {
+        this._rejectUnknownSubshell(msg, subshellId);
+        return;
+      }
+      // Anything else (an execution, completion, …) takes its turn as usual.
+      if (SUBSHELL_LIGHT_TYPES.has(msg.header.msg_type)) {
+        await this._handleSubshellShell(msg);
+        return;
+      }
+    }
     return super.handleMessage(msg);
   }
 
@@ -785,9 +821,7 @@ export class GanymedePyodideKernel extends PyodideKernel {
     const features = Array.isArray(rawFeatures)
       ? rawFeatures.filter((f): f is string => typeof f === 'string')
       : [];
-    const supported_features = features.includes('variable_inspector')
-      ? features
-      : [...features, 'variable_inspector'];
+    const supported_features = [...new Set([...features, 'variable_inspector', SUBSHELL_FEATURE])];
     return {
       ...info,
       debugger: false,
@@ -816,30 +850,30 @@ export class GanymedePyodideKernel extends PyodideKernel {
     if (this.canInterruptInPlace) {
       return await this._remote.commOpen(
         encodeCoincidentMessage(msg),
-        encodeCoincidentMessage(this.parent),
+        encodeCoincidentMessage(this._commParent(msg)),
       );
     }
-    return await super.commOpen(msg);
+    return await this._remote.commOpen(msg, this._commParent(msg));
   }
 
   override async commMsg(msg: KernelMessage.ICommMsgMsg): Promise<void> {
     if (this.canInterruptInPlace) {
       return await this._remote.commMsg(
         encodeCoincidentMessage(msg),
-        encodeCoincidentMessage(this.parent),
+        encodeCoincidentMessage(this._commParent(msg)),
       );
     }
-    return await super.commMsg(msg);
+    return await this._remote.commMsg(msg, this._commParent(msg));
   }
 
   override async commClose(msg: KernelMessage.ICommCloseMsg): Promise<void> {
     if (this.canInterruptInPlace) {
       return await this._remote.commClose(
         encodeCoincidentMessage(msg),
-        encodeCoincidentMessage(this.parent),
+        encodeCoincidentMessage(this._commParent(msg)),
       );
     }
-    return await super.commClose(msg);
+    return await this._remote.commClose(msg, this._commParent(msg));
   }
 
   override async inputReply(content: KernelMessage.IInputReplyMsg['content']): Promise<void> {
@@ -861,6 +895,10 @@ export class GanymedePyodideKernel extends PyodideKernel {
     // an early click cannot abort `_configurePackagePolicy` with KeyboardInterrupt.
     if (!this._startupComplete) return true;
     Atomics.store(this._interruptBuffer, 0, PYODIDE_SIGINT);
+    // A cell that is awaiting runs no Python to see the signal (#1277).
+    if (this._executing) {
+      kernelWorkers.get(this)?.postMessage({ [PYODIDE_INTERRUPT_KEY]: true });
+    }
     // If Python is blocked in `input()` (`Atomics.wait` in coincident), resolve
     // the stdin delegate so the Worker wakes up and `checkInterrupt()` throws.
     void this.inputReply({ status: 'ok', value: '' });
@@ -889,6 +927,108 @@ export class GanymedePyodideKernel extends PyodideKernel {
     void this.inputReply({ status: 'ok', value: '' });
     this._rejectOnDispose?.();
     super.dispose();
+  }
+
+  /**
+   * The parent of a comm message entering Python: itself on a subshell, else
+   * `this.parent`, which `handleMessage` set to it.
+   */
+  private _commParent(msg: KernelMessage.IMessage): KernelMessage.IMessage {
+    return msg.header.subshell_id ? msg : (this.parent as KernelMessage.IMessage);
+  }
+
+  private _sendStatus(msg: KernelMessage.IMessage, executionState: 'busy' | 'idle'): void {
+    if (this.isDisposed) return;
+    this._send(
+      KernelMessage.createMessage({
+        channel: 'iopub',
+        msgType: 'status',
+        session: msg.header.session,
+        parentHeader: msg.header,
+        content: { execution_state: executionState },
+      }),
+    );
+  }
+
+  private _sendReply(
+    channel: 'shell' | 'control',
+    msg: KernelMessage.IMessage,
+    content: unknown,
+  ): void {
+    if (this.isDisposed) return;
+    this._send(
+      KernelMessage.createMessage({
+        channel,
+        msgType: msg.header.msg_type.replace(/_request$/, '_reply') as KernelMessage.MessageType,
+        session: msg.header.session,
+        parentHeader: msg.header,
+        content,
+      } as unknown as Parameters<typeof KernelMessage.createMessage>[0]),
+    );
+  }
+
+  private _handleSubshellControl(msg: KernelMessage.IMessage): void {
+    const id = (msg.content as { subshell_id?: unknown }).subshell_id;
+    let content: Record<string, unknown>;
+    if (msg.header.msg_type === 'create_subshell_request') {
+      const created = UUID.uuid4();
+      this._subshells.add(created);
+      content = { status: 'ok', subshell_id: created };
+    } else if (msg.header.msg_type === 'list_subshell_request') {
+      content = { status: 'ok', subshell_id: [...this._subshells] };
+    } else if (typeof id === 'string' && this._subshells.delete(id)) {
+      content = { status: 'ok' };
+    } else {
+      content = unknownSubshell(String(id));
+    }
+    this._sendStatus(msg, 'busy');
+    this._sendReply('control', msg, content);
+    this._sendStatus(msg, 'idle');
+  }
+
+  /** An error reply for a request; a comm message has none, so only statuses. */
+  private _rejectUnknownSubshell(msg: KernelMessage.IMessage, id: string): void {
+    this._sendStatus(msg, 'busy');
+    if (msg.header.msg_type.endsWith('_request')) {
+      const execution =
+        msg.header.msg_type === 'execute_request' ? { execution_count: this.executionCount } : {};
+      this._sendReply('shell', msg, { ...unknownSubshell(id), ...execution });
+    }
+    this._sendStatus(msg, 'idle');
+  }
+
+  private async _handleSubshellShell(msg: KernelMessage.IMessage): Promise<void> {
+    this._sendStatus(msg, 'busy');
+    try {
+      await this.ready;
+      if (this.isDisposed) return;
+      switch (msg.header.msg_type) {
+        case 'comm_open':
+          await this.commOpen(msg as KernelMessage.ICommOpenMsg);
+          break;
+        case 'comm_msg':
+          await this.commMsg(msg as KernelMessage.ICommMsgMsg);
+          break;
+        case 'comm_close':
+          await this.commClose(msg as KernelMessage.ICommCloseMsg);
+          break;
+        case 'comm_info_request':
+          this._sendReply(
+            'shell',
+            msg,
+            await this._remote.commInfo(
+              msg.content as KernelMessage.ICommInfoRequestMsg['content'],
+              msg,
+            ),
+          );
+          break;
+        case 'kernel_info_request':
+          this._sendReply('shell', msg, await this.kernelInfoRequest());
+          break;
+      }
+    } finally {
+      this._sendStatus(msg, 'idle');
+    }
   }
 
   private _cancelPendingDebug(message: string): void {

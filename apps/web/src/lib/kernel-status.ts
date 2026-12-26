@@ -29,6 +29,10 @@ export const UNTRACKED_MESSAGE_TYPES = [
   'history_reply',
   'usage_request',
   'usage_reply',
+  // A comm makes its subshell while a cell runs (#1277).
+  'create_subshell_request',
+  'delete_subshell_request',
+  'list_subshell_request',
 ] as const;
 
 /** Sets `untracked_message_types`, before any kernel connects. */

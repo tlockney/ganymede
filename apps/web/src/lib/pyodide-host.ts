@@ -9,6 +9,7 @@ import {
   PYODIDE_KERNEL_NAME,
   wrapDriveContents,
 } from './pyodide-kernel';
+import { skipsKernelQueue } from './pyodide-subshells';
 import { UNISOLATED_INTERRUPT_REASON } from './state-reset';
 
 export type HostChannel = 'shell' | 'control' | 'stdin' | 'iopub';
@@ -169,8 +170,9 @@ function replyMessage(
  * - Answers `kernel_info_request` on whichever channel (`shell` or `control`)
  *   it arrived on, required by `ganymede-kernel-host`'s startup nudge.
  * - Answers `comm_info_request` on `shell`.
- * - Delivers `input_reply`, `interrupt_request`, and `shutdown_request` out of
- *   band so they never deadlock behind a running cell.
+ * - Delivers `input_reply`, `interrupt_request`, `shutdown_request`, subshell
+ *   management and comm messages on a subshell out of band so they never
+ *   deadlock behind a running cell.
  * - Handles `interrupt_request` in place via `SharedArrayBuffer` when
  *   cross-origin isolated, or terminates and restarts the Worker in place with
  *   `UNISOLATED_INTERRUPT_REASON` when not isolated (#295).
@@ -427,6 +429,14 @@ export function startPyodideHostKernel(options: PyodideHostOptions): HostKernel 
       }
       if (msgType === 'shutdown_request') {
         handleShutdown(channel === 'control' ? 'control' : 'shell', msg);
+        return;
+      }
+      // Subshell messages don't wait for the running cell, which may be
+      // awaiting one of them (#1277). The kernel answers and drops as needed.
+      if (skipsKernelQueue(msg)) {
+        void currentKernel.handleMessage(msg).catch(() => {
+          // The Worker was torn down mid-request.
+        });
         return;
       }
       if (msgType === 'kernel_info_request') {

@@ -1118,3 +1118,54 @@ describe('startPyodideHostKernel', () => {
     host.stop();
   });
 });
+
+describe('startPyodideHostKernel subshells (#1277)', () => {
+  it('sends subshell control and comm messages past a running cell, and queues the rest', async () => {
+    const { createKernel, created } = makeFakeFactory();
+    const host = startPyodideHostKernel({
+      id: 'k-sub',
+      createKernel:
+        createKernel as unknown as typeof import('./pyodide-kernel').createPyodideKernel,
+    });
+    const fake = created[0]!;
+    fake.resolveReady();
+    const handled: string[] = [];
+    fake.handleMessage.mockImplementation((msg: KernelMessage.IMessage) => {
+      handled.push(msg.header.msg_id);
+      // The first cell never finishes: it is awaiting a reply.
+      return msg.header.msg_id === 'cell' ? new Promise(() => {}) : Promise.resolve();
+    });
+    const sub = (type: string, id: string) => {
+      const msg = req('shell', type, {}, id);
+      (msg.header as { subshell_id?: string }).subshell_id = 's1';
+      return msg;
+    };
+
+    host.send('shell', req('shell', 'execute_request', {}, 'cell'));
+    await vi.waitFor(() => expect(handled).toEqual(['cell']));
+    host.send('control', req('control', 'create_subshell_request', {}, 'create'));
+    host.send('control', req('control', 'list_subshell_request', {}, 'list'));
+    host.send('control', req('control', 'delete_subshell_request', {}, 'delete'));
+    host.send('shell', sub('execute_request', 'second-cell'));
+    host.send('shell', req('shell', 'comm_msg', {}, 'main-comm'));
+    host.send('shell', sub('comm_open', 'open'));
+    host.send('shell', sub('comm_msg', 'reply'));
+    host.send('shell', sub('comm_close', 'close'));
+    host.send('shell', sub('comm_info_request', 'info'));
+    host.send('shell', sub('kernel_info_request', 'kernel-info'));
+    await new Promise(r => setTimeout(r, 0));
+
+    expect(handled).toEqual([
+      'cell',
+      'create',
+      'list',
+      'delete',
+      'open',
+      'reply',
+      'close',
+      'info',
+      'kernel-info',
+    ]);
+    host.stop();
+  });
+});

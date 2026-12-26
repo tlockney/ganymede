@@ -4,6 +4,7 @@ import {
   PYODIDE_DEBUG_REQUEST_KEY,
   PYODIDE_INSPECTOR_BOOTSTRAP,
 } from './pyodide-inspector';
+import { PYODIDE_SUBSHELL_BOOTSTRAP } from './pyodide-subshells.worker';
 
 vi.mock('@jupyterlite/pyodide-kernel/lib/comlink.worker', () => {
   class PyodideComlinkKernel {
@@ -39,6 +40,8 @@ describe('pyodide-comlink.worker prototype hooks (#1119)', () => {
 
       await kernel.initGlobals({ location: '' });
       expect(runPython).toHaveBeenCalledWith(PYODIDE_INSPECTOR_BOOTSTRAP);
+      // A comm message beside a cell must keep the cell's parent here too (#1277).
+      expect(runPython).toHaveBeenCalledWith(PYODIDE_SUBSHELL_BOOTSTRAP);
 
       globalThis.dispatchEvent(
         new MessageEvent('message', {
