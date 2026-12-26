@@ -92,6 +92,18 @@ impl KernelLog {
         }
     }
 
+    /// A log that goes on from `lines` and `last_seq`, as another image
+    /// of the host read them.
+    #[cfg(all(feature = "subprocess", unix))]
+    pub(crate) fn restore(lines: Vec<KernelLogLine>, last_seq: u64) -> KernelLog {
+        let last_seq = last_seq.max(lines.last().map_or(0, |l| l.seq));
+        KernelLog(Mutex::new(Lines {
+            bytes: lines.iter().map(|l| l.text.len()).sum(),
+            lines: lines.into(),
+            last_seq,
+        }))
+    }
+
     /// A line from the host about the kernel's process.
     pub fn host(&self, text: &str) {
         self.push(OutputSource::Host, text)

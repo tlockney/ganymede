@@ -18,6 +18,11 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 use tokio::sync::{watch, Notify};
 
+#[cfg(all(feature = "subprocess", unix))]
+mod handoff;
+#[cfg(all(feature = "subprocess", unix))]
+pub use handoff::KernelState;
+
 /// Launches tried before a kernel that never answers counts as failed.
 const START_ATTEMPTS: u32 = 3;
 
@@ -1472,21 +1477,7 @@ impl Core {
         match result {
             Ok(()) => {
                 let session = kernel.session();
-                let responder = self.host.get().and_then(|(r, v)| Some((r.upgrade()?, v)));
-                if let Some((responder, version)) = responder {
-                    // Stored under the lock the pump checks, so none of the
-                    // comm's traffic reaches clients before the link is in.
-                    let mut host = kernel.host.lock().unwrap();
-                    let caller = ganymede_host::Caller {
-                        kernel_id: kernel.id.clone(),
-                    };
-                    *host = Some(ganymede_host::attach(
-                        &session,
-                        caller,
-                        responder.clone(),
-                        version,
-                    ));
-                }
+                self.attach_host(kernel, &session);
                 // The kernel answered, so it is idle unless a client's
                 // request has made it busy since: the statuses for the
                 // startup `kernel_info_request` are not tracked.
@@ -1530,6 +1521,21 @@ impl Core {
                 kernel.remove_dead(self, lost.then_some("lost"));
                 Err(e)
             }
+        }
+    }
+
+    /// Open the host API's comm with `kernel`'s session, when something
+    /// answers it.
+    fn attach_host(&self, kernel: &RunningKernel, session: &KernelSession) {
+        let responder = self.host.get().and_then(|(r, v)| Some((r.upgrade()?, v)));
+        if let Some((responder, version)) = responder {
+            // Stored under the lock the pump checks, so none of the comm's
+            // traffic reaches clients before the link is in.
+            let mut host = kernel.host.lock().unwrap();
+            let caller = ganymede_host::Caller {
+                kernel_id: kernel.id.clone(),
+            };
+            *host = Some(ganymede_host::attach(session, caller, responder, version));
         }
     }
 

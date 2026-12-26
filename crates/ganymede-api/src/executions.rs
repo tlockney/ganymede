@@ -197,6 +197,27 @@ impl ExecutionHistory {
             .collect()
     }
 
+    /// Take over the records another image of the host listed with
+    /// [`Self::list_with_seq`]. They keep their sequence numbers, so their
+    /// order across kernels holds, and new records count on past them.
+    /// One still running is aborted: its reply can't be matched any more.
+    #[cfg(all(feature = "subprocess", unix))]
+    pub(crate) fn restore(&self, mut records: Vec<(u64, KernelExecution)>) {
+        records.sort_by_key(|(seq, _)| *seq);
+        let mut h = self.0.lock().unwrap();
+        for (seq, mut record) in records {
+            NEXT_EXECUTION_SEQ.fetch_max(seq.saturating_add(1), Ordering::Relaxed);
+            if record.status == ExecutionStatus::Running {
+                record.status = ExecutionStatus::Aborted;
+                record.finished_at = Some(crate::now_iso());
+            }
+            if h.entries.len() >= h.capacity {
+                h.entries.pop_front();
+            }
+            h.entries.push_back(Entry { seq, record });
+        }
+    }
+
     /// Return all records with their global sequence numbers for cross-kernel
     /// sorting.
     pub(crate) fn list_with_seq(&self) -> Vec<(u64, KernelExecution)> {

@@ -4,6 +4,8 @@ use crate::kernelspec::{InterruptMode, Kernelspec};
 use crate::{Error, Result};
 use async_trait::async_trait;
 use ganymede_protocol::ConnectionInfo;
+#[cfg(all(feature = "subprocess", unix))]
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "subprocess")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +51,14 @@ pub trait KernelProcess: Send + Sync {
     /// False for OS subprocesses and embedded in-app kernels.
     fn is_provider(&self) -> bool {
         false
+    }
+    /// What a new image of the host needs to take this process over after
+    /// an [`exec`](crate::handoff::exec): none by default, and once the
+    /// process has exited. Only [`SubprocessProvisioner`]'s processes can
+    /// be handed off.
+    #[cfg(all(feature = "subprocess", unix))]
+    fn hand_off(&self) -> Option<crate::handoff::ProcessHandoff> {
+        None
     }
 }
 
@@ -345,7 +355,7 @@ fn reserve_port_in(dir: &Path, port: u16) -> bool {
 /// Without this, a concurrent `posix_spawn` between `socket()` and `fcntl(FD_CLOEXEC)`
 /// duplicates the unbound socket into the child process, which shares the kernel
 /// socket through `bind()`/`listen()` and keeps the port bound until the child exits.
-static SPAWN_FD_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+pub(crate) static SPAWN_FD_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 #[cfg(feature = "subprocess")]
 fn bind_cloexec_listener(
@@ -483,12 +493,17 @@ fn is_file_name_token(s: &str) -> bool {
 }
 
 #[cfg(feature = "subprocess")]
-struct ChildProcess {
+pub(crate) struct ChildProcess {
     pid: u32,
     exit: watch::Receiver<Option<Option<i32>>>,
     /// Set as soon as the process is reaped; `exit` is sent only after
     /// its output is logged.
     reaped: Arc<AtomicBool>,
+    /// Duplicates of the pipes' read ends, so their fd numbers are known
+    /// at a handoff, and they stay open across it. `None` when a pipe
+    /// couldn't be duplicated: this process then can't be handed off.
+    #[cfg(unix)]
+    pipes: Option<KeptPipes>,
     /// The job holding the kernel and everything it starts. `None` if the
     /// job could not be set up; the kernel then runs without one.
     #[cfg(windows)]
@@ -561,6 +576,20 @@ impl KernelProcess for ChildProcess {
 
     fn is_alive(&self) -> bool {
         self.exit.borrow().is_none()
+    }
+
+    #[cfg(unix)]
+    fn hand_off(&self) -> Option<crate::handoff::ProcessHandoff> {
+        use std::os::fd::AsRawFd;
+        if self.reaped.load(Ordering::SeqCst) {
+            return None;
+        }
+        let pipes = self.pipes.as_ref()?;
+        Some(crate::handoff::ProcessHandoff {
+            pid: self.pid,
+            stdout: pipes.stdout.as_ref().map(|fd| fd.as_raw_fd()),
+            stderr: pipes.stderr.as_ref().map(|fd| fd.as_raw_fd()),
+        })
     }
 
     fn kill_now(&self) {
@@ -746,33 +775,124 @@ impl Provisioner for SubprocessProvisioner {
                 &format!("started process {pid}: {}", argv.join(" ")),
             );
         }
-        // Echoed to the host's stderr as they would go without `output`.
-        let prefix = if opts.prefix_output {
-            format!("[kernel {}] ", kernel_id.get(..8).unwrap_or(&kernel_id))
+        #[cfg(unix)]
+        let pipes = KeptPipes::keep(
+            child.stdout.as_ref().map(|p| p.as_fd()),
+            child.stderr.as_ref().map(|p| p.as_fd()),
+        );
+        let readers = Readers::start(
+            child.stdout.take().map(|p| Box::pin(p) as Pipe),
+            child.stderr.take().map(|p| Box::pin(p) as Pipe),
+            &kernel_id,
+            opts.prefix_output,
+            opts.quiet,
+            output,
+        );
+
+        let (exit_tx, exit_rx) = watch::channel(None);
+        let reaped = Arc::new(AtomicBool::new(false));
+        let reaped_tx = reaped.clone();
+        #[cfg(windows)]
+        let leftovers = job.clone();
+        tokio::spawn(async move {
+            let status = child.wait().await.ok();
+            // Before anything else, so `signal_group` stops at once even
+            // while the pipes drain below.
+            reaped_tx.store(true, Ordering::SeqCst);
+            // The same as for the process group, for what is left in its job.
+            #[cfg(windows)]
+            if let Some(job) = leftovers {
+                let _ = job.terminate();
+            }
+            after_reap(pid, status, readers, exit_tx).await;
+        });
+
+        Ok(LaunchedKernel {
+            connection: Some(info),
+            connection_file: Some(connection_file),
+            process: Arc::new(ChildProcess {
+                pid,
+                exit: exit_rx,
+                reaped,
+                #[cfg(unix)]
+                pipes,
+                #[cfg(windows)]
+                job,
+            }),
+            interrupt_mode: spec.interrupt_mode,
+        })
+    }
+}
+
+#[cfg(feature = "subprocess")]
+pub(crate) type Pipe = std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>;
+
+/// The duplicates of a kernel's pipes [`ChildProcess`] holds.
+#[cfg(all(feature = "subprocess", unix))]
+pub(crate) struct KeptPipes {
+    pub(crate) stdout: Option<OwnedFd>,
+    pub(crate) stderr: Option<OwnedFd>,
+}
+
+#[cfg(all(feature = "subprocess", unix))]
+impl KeptPipes {
+    /// Duplicates, close-on-exec, of the pipes that exist, or `None` when
+    /// one can't be duplicated.
+    pub(crate) fn keep(
+        stdout: Option<BorrowedFd<'_>>,
+        stderr: Option<BorrowedFd<'_>>,
+    ) -> Option<KeptPipes> {
+        let dup = |fd: Option<BorrowedFd<'_>>| fd.map(|fd| fd.try_clone_to_owned()).transpose();
+        match (dup(stdout), dup(stderr)) {
+            (Ok(stdout), Ok(stderr)) => Some(KeptPipes { stdout, stderr }),
+            (Err(e), _) | (_, Err(e)) => {
+                tracing::warn!("the kernel can't be kept across a restart of the host: {e}");
+                None
+            }
+        }
+    }
+}
+
+/// The tasks reading a kernel's pipes.
+#[cfg(feature = "subprocess")]
+pub(crate) struct Readers {
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// Set once the exit has been logged: later output, from something
+    /// the kernel started outside its group that still holds a pipe,
+    /// stays out of the log (and out of the next process's lines), but
+    /// is still read, so its writer gets no SIGPIPE.
+    cut: Arc<AtomicBool>,
+    output: Option<KernelOutput>,
+}
+
+#[cfg(feature = "subprocess")]
+impl Readers {
+    /// Read `stdout` and `stderr` line by line: to `output`, and unless
+    /// `quiet` to the host's stderr as they would go without it.
+    pub(crate) fn start(
+        stdout: Option<Pipe>,
+        stderr: Option<Pipe>,
+        kernel_id: &str,
+        prefix_output: bool,
+        quiet: bool,
+        output: Option<KernelOutput>,
+    ) -> Readers {
+        let prefix = if prefix_output {
+            format!("[kernel {}] ", kernel_id.get(..8).unwrap_or(kernel_id))
         } else {
             String::new()
         };
-        let echo = !opts.quiet;
-        // Set once the exit has been logged: later output, from something
-        // the kernel started outside its group that still holds a pipe,
-        // stays out of the log (and out of the next process's lines), but
-        // is still read, so its writer gets no SIGPIPE.
+        let echo = !quiet;
         let cut = Arc::new(AtomicBool::new(false));
-        let mut readers = Vec::new();
+        let mut tasks = Vec::new();
         for (pipe, source) in [
-            (
-                child.stdout.take().map(|p| Box::pin(p) as Pipe),
-                OutputSource::Stdout,
-            ),
-            (
-                child.stderr.take().map(|p| Box::pin(p) as Pipe),
-                OutputSource::Stderr,
-            ),
+            (stdout, OutputSource::Stdout),
+            (stderr, OutputSource::Stderr),
         ] {
             let Some(pipe) = pipe else { continue };
             let output = output.clone();
             let cut = cut.clone();
-            readers.push(tokio::spawn(prefix_lines(
+            tasks.push(tokio::spawn(prefix_lines(
                 pipe,
                 prefix.clone(),
                 move |line, text| {
@@ -787,67 +907,72 @@ impl Provisioner for SubprocessProvisioner {
                 },
             )));
         }
-
-        let (exit_tx, exit_rx) = watch::channel(None);
-        let reaped = Arc::new(AtomicBool::new(false));
-        let reaped_tx = reaped.clone();
-        #[cfg(windows)]
-        let leftovers = job.clone();
-        tokio::spawn(async move {
-            let status = child.wait().await.ok();
-            // Before anything else, so `signal_group` stops at once even
-            // while the pipes drain below.
-            reaped_tx.store(true, Ordering::SeqCst);
-            let code = status.and_then(|s| s.code());
-            tracing::info!(pid, ?code, "kernel exited");
-            // Whatever the kernel left in its process group (a background
-            // job, a worker it forgot) goes with it, as `jupyter_client`'s
-            // `killpg` does on shutdown. Safe so soon after the reap: a
-            // group id is not reused as a pid while the group has members,
-            // and with none left this finds nothing.
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-            // The same for what is left in its job.
-            #[cfg(windows)]
-            if let Some(job) = leftovers {
-                let _ = job.terminate();
-            }
-            if let Some(o) = output {
-                // What the kernel wrote before it exited goes first, and
-                // the exit line before anyone hears of the exit (a restart
-                // writes its own lines). The pipes close with the process
-                // group, unless something it started outside the group
-                // still holds them: after a second in all, its output is
-                // left out of the log (the readers run on to EOF).
-                let deadline = tokio::time::Instant::now() + PIPE_DRAIN;
-                for r in readers {
-                    let _ = tokio::time::timeout_at(deadline, r).await;
-                }
-                cut.store(true, Ordering::SeqCst);
-                o.line(OutputSource::Host, &describe_exit(status));
-            }
-            let _ = exit_tx.send(Some(code));
-        });
-
-        Ok(LaunchedKernel {
-            connection: Some(info),
-            connection_file: Some(connection_file),
-            process: Arc::new(ChildProcess {
-                pid,
-                exit: exit_rx,
-                reaped,
-                #[cfg(windows)]
-                job,
-            }),
-            interrupt_mode: spec.interrupt_mode,
-        })
+        Readers { tasks, cut, output }
     }
 }
 
+/// What follows a kernel's reap, whoever waited for it: kill what is left
+/// in its process group, log what it wrote and how it ended, then report
+/// the exit.
 #[cfg(feature = "subprocess")]
-type Pipe = std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>;
+pub(crate) async fn after_reap(
+    pid: u32,
+    status: Option<std::process::ExitStatus>,
+    readers: Readers,
+    exit_tx: watch::Sender<Option<Option<i32>>>,
+) {
+    let code = status.and_then(|s| s.code());
+    tracing::info!(pid, ?code, "kernel exited");
+    // Whatever the kernel left in its process group (a background job, a
+    // worker it forgot) goes with it, as `jupyter_client`'s `killpg` does
+    // on shutdown.
+    #[cfg(unix)]
+    kill_group(pid);
+    if let Some(o) = readers.output {
+        // What the kernel wrote before it exited goes first, and the exit
+        // line before anyone hears of the exit (a restart writes its own
+        // lines). The pipes close with the process group, unless something
+        // it started outside the group still holds them: after a second in
+        // all, its output is left out of the log (the readers run on to
+        // EOF).
+        let deadline = tokio::time::Instant::now() + PIPE_DRAIN;
+        for r in readers.tasks {
+            let _ = tokio::time::timeout_at(deadline, r).await;
+        }
+        readers.cut.store(true, Ordering::SeqCst);
+        o.line(OutputSource::Host, &describe_exit(status));
+    }
+    let _ = exit_tx.send(Some(code));
+}
+
+/// SIGKILL the process group a reaped kernel led. Safe so soon after the
+/// reap: a group id is not reused as a pid while the group has members,
+/// and with none left this finds nothing.
+#[cfg(all(feature = "subprocess", unix))]
+pub(crate) fn kill_group(pid: u32) {
+    // SAFETY: `kill` takes no pointers. The caller owns the group: `pid`
+    // is above 1, so this signals one group, never every process.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+}
+
+#[cfg(all(feature = "subprocess", unix))]
+impl ChildProcess {
+    pub(crate) fn adopted(
+        pid: u32,
+        exit: watch::Receiver<Option<Option<i32>>>,
+        reaped: Arc<AtomicBool>,
+        pipes: Option<KeptPipes>,
+    ) -> ChildProcess {
+        ChildProcess {
+            pid,
+            exit,
+            reaped,
+            pipes,
+        }
+    }
+}
 
 /// How long a kernel's exit waits for its pipes to drain, with `output`.
 #[cfg(feature = "subprocess")]
@@ -1162,19 +1287,31 @@ pub mod job {
 }
 
 #[cfg(all(feature = "subprocess", target_os = "linux"))]
-mod spawner {
+pub(crate) mod spawner {
+    use std::os::fd::RawFd;
     use std::sync::mpsc;
     use std::sync::OnceLock;
     use tokio::sync::oneshot;
 
-    type Job = (
-        tokio::process::Command,
-        tokio::runtime::Handle,
-        oneshot::Sender<std::io::Result<tokio::process::Child>>,
-    );
+    enum Job {
+        Spawn(
+            Box<tokio::process::Command>,
+            tokio::runtime::Handle,
+            oneshot::Sender<std::io::Result<tokio::process::Child>>,
+        ),
+        /// `exec` on this thread, keeping these fds; answers only on
+        /// failure.
+        Exec(
+            Box<std::process::Command>,
+            Vec<RawFd>,
+            oneshot::Sender<std::io::Error>,
+        ),
+        /// The borrowed thread is wanted back.
+        Return,
+    }
 
     /// The spawner thread's queue. The sender lives in a static, so the
-    /// thread's `recv` loop never ends and the thread never exits.
+    /// thread's `recv` loop ends only when [`run_here`] is done with it.
     static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 
     fn jobs() -> &'static mpsc::Sender<Job> {
@@ -1182,28 +1319,98 @@ mod spawner {
             let (tx, rx) = mpsc::channel::<Job>();
             std::thread::Builder::new()
                 .name("ganymede-kernel-spawner".into())
-                .spawn(move || {
-                    for (mut cmd, handle, reply) in rx {
-                        // The child's exit is watched by the caller's
-                        // runtime, so register it there.
-                        let _guard = handle.enter();
-                        let _ = reply.send(cmd.spawn());
-                    }
-                })
+                .spawn(move || serve(rx))
                 .expect("spawning the kernel spawner thread");
             tx
         })
+    }
+
+    fn serve(rx: mpsc::Receiver<Job>) {
+        for job in rx {
+            match job {
+                Job::Spawn(mut cmd, handle, reply) => {
+                    // The child's exit is watched by the caller's
+                    // runtime, so register it there.
+                    let _guard = handle.enter();
+                    let _ = reply.send(cmd.spawn());
+                }
+                Job::Exec(cmd, keep, reply) => {
+                    let _ = reply.send(exec_checked(*cmd, keep));
+                }
+                Job::Return => return,
+            }
+        }
+    }
+
+    /// `exec`, unless it would kill an adopted kernel: those are children
+    /// of the main thread, which an exec from any other thread ends.
+    fn exec_checked(cmd: std::process::Command, keep: Vec<RawFd>) -> std::io::Error {
+        // SAFETY: `gettid` has no preconditions and takes no arguments.
+        let thread = unsafe { libc::syscall(libc::SYS_gettid) };
+        if crate::handoff::has_adopted() && thread != libc::c_long::from(std::process::id() as i32)
+        {
+            return std::io::Error::other(
+                "exec would kill the adopted kernels: the host must run under \
+                 handoff::host_kernels_on_this_thread, called from main",
+            );
+        }
+        crate::handoff::exec_here(cmd, keep)
+    }
+
+    /// Make the calling thread the spawner while `f` runs on another.
+    pub(crate) fn run_here<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+        let (tx, rx) = mpsc::channel::<Job>();
+        JOBS.set(tx)
+            .map_err(|_| std::io::Error::other("the kernel spawner thread is already running"))?;
+        struct Return;
+        impl Drop for Return {
+            fn drop(&mut self) {
+                if let Some(jobs) = JOBS.get() {
+                    let _ = jobs.send(Job::Return);
+                }
+            }
+        }
+        std::thread::scope(|scope| {
+            // As large as a main thread's stack usually is, since `f` is
+            // what would have run on it.
+            let host = std::thread::Builder::new()
+                .name("ganymede-host".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    let _done = Return;
+                    f()
+                })?;
+            serve(rx);
+            Ok(host
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        })
+    }
+
+    fn gone() -> std::io::Error {
+        std::io::Error::other("kernel spawner thread is gone")
     }
 
     pub(super) async fn spawn(
         cmd: tokio::process::Command,
     ) -> std::io::Result<tokio::process::Child> {
         let (tx, rx) = oneshot::channel();
-        let gone = || std::io::Error::other("kernel spawner thread is gone");
         jobs()
-            .send((cmd, tokio::runtime::Handle::current(), tx))
+            .send(Job::Spawn(
+                Box::new(cmd),
+                tokio::runtime::Handle::current(),
+                tx,
+            ))
             .map_err(|_| gone())?;
         rx.await.map_err(|_| gone())?
+    }
+
+    pub(crate) async fn exec(cmd: std::process::Command, keep: Vec<RawFd>) -> std::io::Error {
+        let (tx, rx) = oneshot::channel();
+        if jobs().send(Job::Exec(Box::new(cmd), keep, tx)).is_err() {
+            return gone();
+        }
+        rx.await.unwrap_or_else(|_| gone())
     }
 }
 

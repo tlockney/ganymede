@@ -1104,11 +1104,13 @@ name = "ganymede-api"
 version = "0.24.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "futures",
  "ganymede-contents",
  "ganymede-host",
  "ganymede-kernel-host",
  "jiff",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -1116,6 +1118,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "zeromq",
 ]
 
 [[package]]
