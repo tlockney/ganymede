@@ -219,6 +219,56 @@ async fn a_child_that_cannot_be_adopted_is_ended() {
     assert!(open(file));
 }
 
+/// The group goes, not only the kernel: what it started would otherwise
+/// run on with nothing to end it.
+#[tokio::test]
+async fn ending_a_child_that_cannot_be_adopted_ends_its_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let kernel = Kernel::start(&format!(
+        "sleep 60 >/dev/null 2>&1 & echo $! > {0}.new; mv {0}.new {0}; exec sleep 60",
+        pid_file.display()
+    ));
+    let end = Instant::now() + Duration::from_secs(10);
+    while !pid_file.exists() {
+        assert!(Instant::now() < end, "no second process");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let second: u32 = std::fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(second));
+    std::fs::remove_file(kernel.connection_file()).unwrap();
+    inherit(kernel.stdout);
+    kernel
+        .refused(kernel.handoff(kernel.pid, Some(kernel.stdout), None))
+        .await;
+    until_gone(second).await;
+}
+
+/// Once an adopted kernel has been reaped, its pid may be another
+/// process's: it is not handed off again, or signalled.
+#[tokio::test]
+async fn an_adopted_kernel_that_exited_is_not_handed_off() {
+    let kernel = Kernel::start("exec sleep 60");
+    inherit(kernel.stdout);
+    let handoff = kernel.handoff(kernel.pid, Some(kernel.stdout), None);
+    let adopted = handoff::adopt(handoff, LaunchOptions::default())
+        .await
+        .unwrap();
+    assert!(adopted.hand_off().is_some());
+    // SAFETY: `kill` takes no pointers.
+    unsafe { libc::kill(kernel.pid as i32, libc::SIGKILL) };
+    adopted.process.wait().await;
+    assert!(adopted.hand_off().is_none());
+    assert!(matches!(
+        adopted.process.interrupt().await,
+        Err(ganymede_kernel_host::Error::KernelDied)
+    ));
+}
+
 /// Exited, and not yet reaped: `adopt` reaps it and ends what it left.
 #[tokio::test]
 async fn an_exited_child_has_its_group_killed_and_pipes_closed() {

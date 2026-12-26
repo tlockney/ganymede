@@ -79,9 +79,11 @@ impl KernelManager {
     /// The state of each kernel that can be carried across an exec, with the
     /// pipes to keep open for them, and the ids of those that can't: a
     /// gateway's, a kernel provider's, an in-process one, one between two
-    /// processes, one that has exited, or one whose pipes can't be
-    /// duplicated. Changes nothing, so after a failed exec every kernel is
-    /// still managed here.
+    /// processes, one that has exited, one whose pipes can't be
+    /// duplicated, or one with a path that isn't UTF-8 (its working,
+    /// kernelspec or connection file path), which its state couldn't be
+    /// serialized with. Changes nothing, so after a failed exec every
+    /// kernel is still managed here.
     ///
     /// First take [`Self::hold_launches`], then wait for [`Self::busy`] to
     /// be empty, and keep the hold until the exec. Without that, a launch
@@ -97,7 +99,15 @@ impl KernelManager {
                     let launched = kernel.launched.lock().unwrap();
                     launched.as_ref().and_then(|l| l.hand_off())
                 })
-                .flatten();
+                .flatten()
+                .filter(|(process, _)| {
+                    let paths = [
+                        kernel.cwd.as_deref(),
+                        Some(&*kernel.spec.resource_dir),
+                        Some(&*process.connection_file),
+                    ];
+                    paths.into_iter().flatten().all(|p| p.to_str().is_some())
+                });
             let Some((process, kept)) = process else {
                 left.push(kernel.id.clone());
                 continue;
@@ -131,23 +141,34 @@ impl KernelManager {
     }
 
     /// Ids of the kernels that are not settled: being launched (listed yet
-    /// or not), starting or restarting, not idle, with shell requests
-    /// unanswered, or with an execution recorded as running (a cell the
-    /// server itself sent, for a room, a run or MCP).
+    /// or not), being ended (no longer listed, with a process that may
+    /// still run), starting or restarting, not idle, with an
+    /// `execute_request` unanswered, or with an execution recorded as
+    /// running (a cell the server itself sent, for a room, a run or MCP).
+    /// Other requests don't count: a kernel never answers a type it
+    /// doesn't know.
     pub fn busy(&self) -> Vec<String> {
-        // Read before the map: a launch ends only once its kernel is there.
-        let mut busy = self.core.gate.launching();
+        // Locked while the map is read, so no kernel moves between the two
+        // unseen: a launch leaves the gate only once its kernel is listed,
+        // and a kernel enters it before it leaves the map.
+        let gate = self.core.gate.lock();
+        let mut busy = gate.unlisted.clone();
         busy.extend(
             self.all()
                 .into_iter()
                 .filter(|k| {
                     k.booting.load(Ordering::SeqCst)
                         || k.execution_state.lock().unwrap().as_str() != "idle"
-                        || !k.unanswered.lock().unwrap().is_empty()
+                        || k.unanswered
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|h| h.msg_type == "execute_request")
                         || k.executions.any_running()
                 })
                 .map(|k| k.id.clone()),
         );
+        drop(gate);
         busy.sort();
         busy.dedup();
         busy
@@ -171,7 +192,9 @@ impl KernelManager {
     /// off, under the same ids, and return those ids. One that can't be is
     /// left out, its process ended (see
     /// [`ganymede_kernel_host::handoff::adopt`]) and why logged; its log
-    /// stays readable.
+    /// stays readable. A state whose id is a listed kernel's is skipped:
+    /// that kernel stays as it is, and the state's process, pipes and
+    /// connection file are not touched.
     ///
     /// Call it after [`Self::set_host`] and before anything starts a
     /// process. Each kernel is listed at once and waited for until it
@@ -226,11 +249,7 @@ impl KernelManager {
         log.host(&format!(
             "could not keep the kernel across the restart: {e}"
         ));
-        let mut ended = self.core.ended.lock().unwrap();
-        if ended.len() == ENDED_LOGS {
-            ended.pop_front();
-        }
-        ended.push_back((id.to_string(), log.clone()));
+        self.core.keep_ended(id, log.clone());
     }
 
     async fn insert_adopted(
@@ -266,6 +285,7 @@ impl KernelManager {
             last_activity: Mutex::new(state.last_activity),
             execution_state: Mutex::new("starting".into()),
             assumed_state: AtomicBool::new(true),
+            adopted_session: OnceLock::from(session.session_id().to_string()),
             unanswered: Mutex::default(),
             crashes: Mutex::default(),
             losses: Mutex::default(),
@@ -284,8 +304,24 @@ impl KernelManager {
             .insert(state.id, kernel.clone());
         let core = self.core.clone();
         tokio::spawn(async move {
-            let _guard = guard;
-            core.boot_adopted(&kernel).await;
+            let mut guard = guard;
+            let (mut since, mut said) = (0, false);
+            while core.boot_adopted(&kernel, since, &mut said).await {
+                // Let go for a shutdown or restart, which is ahead in the
+                // queue for the lock. Its caller may go away before its
+                // turn: then nothing else would wait for this kernel.
+                drop(guard);
+                since = *kernel.abandon_boot.borrow();
+                guard = kernel.lifecycle.clone().lock_owned().await;
+                if core.ensure_listed(&kernel).is_err()
+                    || kernel.session().session_id() != session.session_id()
+                    || !session.is_alive()
+                {
+                    break;
+                }
+                kernel.booting.store(true, Ordering::SeqCst);
+            }
+            drop(guard);
         });
     }
 }
@@ -316,15 +352,25 @@ impl Core {
     /// timeout, one `kernel_info_request` waits for it however long it
     /// takes, so that requests don't pile up in its queue, and then it is
     /// nudged again. Runs with `booting` set, under the lifecycle lock,
-    /// until it answers, dies, or a shutdown or restart wants it.
-    async fn boot_adopted(self: &Arc<Self>, kernel: &Arc<RunningKernel>) {
+    /// until it answers, dies, or a shutdown or restart wants it: then,
+    /// when [`RunningKernel::abandon_boot`] is no longer `since`, it
+    /// returns true. `said` is whether the log says it has not answered.
+    async fn boot_adopted(
+        self: &Arc<Self>,
+        kernel: &Arc<RunningKernel>,
+        since: u64,
+        said: &mut bool,
+    ) -> bool {
         let mut abandon = kernel.abandon_boot.subscribe();
         let session = kernel.session();
-        let mut said = false;
+        let mut abandoned = false;
         let answered = loop {
             let nudged = tokio::select! {
                 r = session.nudge(self.config.startup_timeout) => r,
-                _ = abandon.wait_for(|n| *n != 0) => break false,
+                _ = abandon.wait_for(|n| *n != since) => {
+                    abandoned = true;
+                    break false;
+                }
             };
             match nudged {
                 Ok(_) => break true,
@@ -334,7 +380,7 @@ impl Core {
                     break false;
                 }
             }
-            if !std::mem::replace(&mut said, true) {
+            if !std::mem::replace(said, true) {
                 kernel.assume_state("busy");
                 kernel
                     .log
@@ -345,7 +391,10 @@ impl Core {
                 // Only its end matters: an answer, or the kernel's death,
                 // which the next nudge reports.
                 _ = session.request(Channel::Shell, request, false, Duration::MAX) => {}
-                _ = abandon.wait_for(|n| *n != 0) => break false,
+                _ = abandon.wait_for(|n| *n != since) => {
+                    abandoned = true;
+                    break false;
+                }
             }
         };
         if answered {
@@ -357,6 +406,7 @@ impl Core {
         if !session.is_alive() {
             kernel.session_died(session.session_id(), self);
         }
+        abandoned
     }
 }
 
@@ -372,6 +422,7 @@ mod tests {
         TransportFactory,
     };
     use std::sync::atomic::AtomicUsize;
+    use std::sync::Weak;
     use tokio::sync::Semaphore;
 
     /// A newer reader takes a state without the optional fields, and an
@@ -512,6 +563,16 @@ mod tests {
         permits: usize,
         config: KernelManagerConfig,
     ) -> Fake {
+        fake_in(make, permits, config, "/spec".into())
+    }
+
+    /// [`fake_with`], with its kernelspec in `resource_dir`.
+    fn fake_in(
+        make: fn() -> LaunchedKernel,
+        permits: usize,
+        config: KernelManagerConfig,
+        resource_dir: PathBuf,
+    ) -> Fake {
         let launcher = Arc::new(Launcher {
             make,
             open: Semaphore::new(permits),
@@ -523,7 +584,7 @@ mod tests {
         let spec = Kernelspec {
             name: "fake".into(),
             gateway: true,
-            resource_dir: "/spec".into(),
+            resource_dir,
             ..spec
         };
         let m = Arc::new(KernelManager::new(
@@ -646,6 +707,11 @@ mod tests {
             .unwrap();
         until("the kernel to be left dead", || f.m.list().is_empty()).await;
         assert_eq!(f.launcher.launches.load(Ordering::SeqCst), 1);
+        assert!(logged(
+            &kernel,
+            "the kernel died; not restarted: the server is restarting"
+        ));
+        assert!(!logged(&kernel, "restarting it"));
     }
 
     /// A kernel that is busy starting finishes, retries included.
@@ -673,11 +739,18 @@ mod tests {
         assert!(busy(), "booting");
         kernel.booting.store(false, Ordering::SeqCst);
 
+        // A kernel never answers a type it doesn't know.
+        let unknown = kernel
+            .session()
+            .message("custom_request", &serde_json::json!({}));
+        kernel.sent_on_shell(&unknown.header);
+        assert!(f.m.busy().is_empty(), "an unanswered custom request");
+
         let request = kernel
             .session()
             .message("execute_request", &serde_json::json!({}));
         kernel.sent_on_shell(&request.header);
-        assert!(busy(), "an unanswered request");
+        assert!(busy(), "an unanswered execute_request");
         kernel.unanswered.lock().unwrap().clear();
 
         kernel.record_execution_start("cell", None, None, None);
@@ -771,6 +844,8 @@ mod tests {
         assert_eq!(kernel.notebook(), None);
         assert_eq!(sessions.adopt(vec![session("b", "free.ipynb")]), ["b"]);
         assert_eq!(kernel.notebook().as_deref(), Some("free.ipynb"));
+        assert!(sessions.adopt(vec![session("b", "third.ipynb")]).is_empty());
+        assert_eq!(sessions.get("b").unwrap().path, "free.ipynb");
     }
 
     // ----- boot_adopted --------------------------------------------------
@@ -856,7 +931,9 @@ mod tests {
         let (host, side) = in_process_pair(256);
         let (_fake, asked) =
             FakeKernel::spawn_slow_shell(side, ReplyOrder::ReplyThenIdle, Duration::from_secs(600));
-        let kernel = inserted(&f, state("k"), KernelSession::start(host, None)).await;
+        let mut before = state("k");
+        before.last_activity = LONG_AGO.into();
+        let kernel = inserted(&f, before, KernelSession::start(host, None)).await;
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert!(logged(&kernel, "has not answered yet"));
         assert_eq!(kernel.model().execution_state, "busy");
@@ -867,5 +944,293 @@ mod tests {
         assert!(early <= 3, "{early} requests");
         f.m.wait_started("k").await.unwrap();
         assert_eq!(kernel.model().execution_state, "idle");
+        // Its late answers to the queued requests are no activity either.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(kernel.model().last_activity, LONG_AGO);
+    }
+
+    const LONG_AGO: &str = "2001-01-01T00:00:00.000000Z";
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_clients_traffic_is_an_adopted_kernels_activity() {
+        let f = fake(in_process);
+        let echo: Arc<dyn ganymede_host::Responder> = Arc::new(Echo);
+        f.m.set_host(&echo, "1");
+        let session = session(&f).await;
+        let mut before = state("k");
+        before.last_activity = LONG_AGO.into();
+        let kernel = inserted(&f, before, session.clone()).await;
+        f.m.wait_started("k").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let welcome = Message::new("iopub_welcome", "kernel", "u", &serde_json::json!({}));
+        kernel.forward_from(session.session_id(), Channel::IoPub, welcome);
+        assert_eq!(kernel.model().last_activity, LONG_AGO);
+
+        let ask = |from: &str| {
+            Message::new(
+                "kernel_info_request",
+                from,
+                "u",
+                &KernelInfoRequest::default(),
+            )
+        };
+        session
+            .request(Channel::Shell, ask("client"), false, Duration::from_secs(5))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_ne!(kernel.model().last_activity, LONG_AGO, "a client's request");
+
+        // A cell the server sends itself is activity too.
+        *kernel.last_activity.lock().unwrap() = LONG_AGO.into();
+        let cell = ganymede_kernel_host::protocol::content::ExecuteRequest::new("x");
+        session.execute(cell, Duration::from_secs(5)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_ne!(kernel.model().last_activity, LONG_AGO, "the server's cell");
+    }
+
+    // ----- boot_adopted, abandoned ---------------------------------------
+
+    /// An adopted kernel `k` that answers in ten minutes, once the log says
+    /// it has not yet.
+    async fn still_busy(f: &Fake) -> Arc<RunningKernel> {
+        let (host, side) = in_process_pair(256);
+        FakeKernel::spawn_slow_shell(side, ReplyOrder::ReplyThenIdle, Duration::from_secs(600));
+        let kernel = inserted(f, state("k"), KernelSession::start(host, None)).await;
+        until("the first nudge to time out", || {
+            logged(&kernel, "has not answered yet")
+        })
+        .await;
+        kernel
+    }
+
+    fn quick_to_say_busy() -> Fake {
+        let config = KernelManagerConfig {
+            startup_timeout: Duration::from_secs(1),
+            ..Default::default()
+        };
+        fake_with(in_process, 100, config)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_does_not_wait_for_the_request_left_waiting() {
+        let f = quick_to_say_busy();
+        still_busy(&f).await;
+        let asked = tokio::time::Instant::now();
+        f.m.shutdown("k").await.unwrap();
+        assert!(
+            asked.elapsed() < Duration::from_secs(60),
+            "{:?}",
+            asked.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_adoption_goes_on_when_whoever_cut_it_short_goes_away() {
+        let f = quick_to_say_busy();
+        let kernel = still_busy(&f).await;
+        {
+            let mut shutdown = std::pin::pin!(f.m.shutdown("k"));
+            // Queued behind the boot, which it has told to let go.
+            assert!(futures::poll!(shutdown.as_mut()).is_pending());
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(kernel.booting.load(Ordering::SeqCst), "not waited for");
+        tokio::time::sleep(Duration::from_secs(700)).await;
+        assert_eq!(kernel.model().execution_state, "idle");
+        assert!(f.m.busy().is_empty());
+        assert!(f.m.get("k").is_ok());
+    }
+
+    // ----- ending --------------------------------------------------------
+
+    /// What a [`Stubborn`] process saw.
+    #[derive(Default)]
+    struct Probe {
+        manager: OnceLock<Weak<KernelManager>>,
+        /// `busy()` at each `kill_now`, which dropping its launch calls.
+        busy_at_kill: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl Probe {
+        fn kills(&self) -> Vec<Vec<String>> {
+            self.busy_at_kill.lock().unwrap().clone()
+        }
+    }
+
+    /// A process that only `kill_now` ends: it ignores `shutdown_request`
+    /// and every other way of asking.
+    struct Stubborn {
+        probe: Arc<Probe>,
+        killed: AtomicBool,
+    }
+
+    #[async_trait]
+    impl KernelProcess for Stubborn {
+        fn pid(&self) -> Option<u32> {
+            Some(4_000_000)
+        }
+        async fn interrupt(&self) -> ganymede_kernel_host::Result<()> {
+            Ok(())
+        }
+        async fn kill(&self) -> ganymede_kernel_host::Result<()> {
+            Ok(())
+        }
+        async fn wait(&self) -> Option<i32> {
+            std::future::pending().await
+        }
+        fn is_alive(&self) -> bool {
+            !self.killed.load(Ordering::SeqCst)
+        }
+        fn kill_now(&self) {
+            self.killed.store(true, Ordering::SeqCst);
+            let m = self.probe.manager.get().and_then(Weak::upgrade).unwrap();
+            self.probe.busy_at_kill.lock().unwrap().push(m.busy());
+        }
+    }
+
+    struct Stubbornly(Arc<Probe>);
+
+    #[async_trait]
+    impl Provisioner for Stubbornly {
+        async fn launch(
+            &self,
+            _: &Kernelspec,
+            _: LaunchOptions,
+        ) -> ganymede_kernel_host::Result<LaunchedKernel> {
+            Ok(LaunchedKernel {
+                connection: None,
+                connection_file: None,
+                process: Arc::new(Stubborn {
+                    probe: self.0.clone(),
+                    killed: AtomicBool::new(false),
+                }),
+                interrupt_mode: InterruptMode::Message,
+            })
+        }
+    }
+
+    /// A manager with one started kernel that ignores being asked to end.
+    async fn stubborn() -> (Arc<KernelManager>, Arc<Probe>, Arc<RunningKernel>) {
+        let probe = Arc::new(Probe::default());
+        let spec: Kernelspec =
+            serde_json::from_value(serde_json::json!({"argv": ["fake"]})).unwrap();
+        let spec = Kernelspec {
+            name: "fake".into(),
+            ..spec
+        };
+        let m = Arc::new(KernelManager::new(
+            Arc::new(StaticKernelspecs(vec![spec])),
+            Arc::new(Stubbornly(probe.clone())),
+            Arc::new(Transports::default()),
+            KernelManagerConfig {
+                shutdown_grace: Duration::from_secs(10),
+                restart_limit: 0,
+                ..Default::default()
+            },
+        ));
+        probe.manager.set(Arc::downgrade(&m)).unwrap();
+        let kernel = started(&m).await;
+        (m, probe, kernel)
+    }
+
+    /// Start shutting `kernel` down, and wait until it has left the map.
+    async fn shutting_down(
+        m: &Arc<KernelManager>,
+        kernel: &RunningKernel,
+    ) -> tokio::task::JoinHandle<Result<()>> {
+        let (manager, id) = (m.clone(), kernel.id.clone());
+        let task = tokio::spawn(async move { manager.shutdown(&id).await });
+        until("the kernel to leave the map", || m.list().is_empty()).await;
+        task
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kernel_being_shut_down_is_busy() {
+        let (m, probe, kernel) = stubborn().await;
+        let task = shutting_down(&m, &kernel).await;
+        assert_eq!(m.busy(), std::slice::from_ref(&kernel.id));
+        assert!(probe.kills().is_empty());
+        task.await.unwrap().unwrap();
+        assert_eq!(probe.kills().len(), 1);
+        assert!(m.busy().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_shutdown_kills_the_kernel() {
+        let (m, probe, kernel) = stubborn().await;
+        let task = shutting_down(&m, &kernel).await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        // Killed while still busy, though `kernel` is still held here.
+        assert_eq!(probe.kills(), [vec![kernel.id.clone()]]);
+        assert!(m.busy().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dead_kernel_is_busy_until_its_launch_is_dropped() {
+        let (m, probe, kernel) = stubborn().await;
+        // The fake kernel goes and its process stays.
+        let die = ganymede_kernel_host::protocol::content::ExecuteRequest::new("die");
+        let session = kernel.session();
+        let die = session.message("execute_request", &die);
+        session.send(Channel::Shell, die).await.unwrap();
+        until("the kernel to be removed", || !probe.kills().is_empty()).await;
+        assert_eq!(probe.kills(), [vec![kernel.id.clone()]]);
+        assert!(m.list().is_empty() && m.busy().is_empty());
+    }
+
+    // ----- what can't be serialized, or is gone --------------------------
+
+    fn not_utf8() -> PathBuf {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(b"/odd-\xff".to_vec()).into()
+    }
+
+    fn handable_odd_file() -> LaunchedKernel {
+        let mut launched = handable(false);
+        launched.connection_file = Some(not_utf8());
+        launched
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kernel_with_a_path_that_is_not_utf8_is_left() {
+        let config = KernelManagerConfig {
+            root_dir: not_utf8(),
+            ..Default::default()
+        };
+        let plain: fn() -> LaunchedKernel = || handable(false);
+        for (what, f) in [
+            ("cwd", fake_with(plain, 100, config)),
+            (
+                "resource_dir",
+                fake_in(plain, 100, KernelManagerConfig::default(), not_utf8()),
+            ),
+            ("connection_file", fake(handable_odd_file)),
+        ] {
+            let id = started(&f.m).await.id.clone();
+            let handed = f.m.hand_off();
+            assert_eq!(handed.left, [id], "{what}");
+            assert!(handed.kernels.is_empty() && handed.pipes.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kernel_that_has_ended_is_left() {
+        let f = fake(|| handable(false));
+        let kernel = started(&f.m).await;
+        kernel.alive.send_replace(false);
+        assert_eq!(f.m.hand_off().left, std::slice::from_ref(&kernel.id));
+    }
+
+    #[test]
+    fn a_record_aborted_by_the_restart_has_a_finish_time() {
+        let before = ExecutionHistory::default();
+        before.start("k", "cell", None, None, None);
+        let after = ExecutionHistory::default();
+        after.restore(before.list_with_seq());
+        let record = &after.list(1)[0];
+        assert_eq!(record.status, ExecutionStatus::Aborted);
+        assert!(record.finished_at.is_some());
     }
 }

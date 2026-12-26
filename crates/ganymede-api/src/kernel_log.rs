@@ -166,6 +166,23 @@ mod tests {
         assert!(lines[0].text.len() <= LINE_BYTES + '…'.len_utf8());
     }
 
+    /// The bytes of the lines another image read count against the bound.
+    #[cfg(all(feature = "subprocess", unix))]
+    #[test]
+    fn a_restored_log_stays_within_its_bounds() {
+        let log = KernelLog::default();
+        let line = "x".repeat(LINE_BYTES);
+        for _ in 0..LOG_BYTES / LINE_BYTES {
+            log.host(&line);
+        }
+        let (lines, last) = log.read(None, usize::MAX);
+        let log = KernelLog::restore(lines, last);
+        log.host(&line);
+        let (lines, _) = log.read(None, usize::MAX);
+        assert_eq!(lines.len(), LOG_BYTES / LINE_BYTES);
+        assert_eq!(lines[0].seq, 2);
+    }
+
     #[test]
     fn reads_after_a_seq_and_up_to_a_limit() {
         let log = KernelLog::default();

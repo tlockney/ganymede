@@ -47,7 +47,7 @@ mod unix {
             return;
         }
         let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
-        for name in ["kept", "busy", "exit", "died", "failed"] {
+        for name in ["kept", "busy", "exit", "gone", "died", "failed"] {
             if !filters.is_empty() && !filters.iter().any(|f| name.contains(f.as_str())) {
                 continue;
             }
@@ -116,8 +116,10 @@ mod unix {
                         ("busy", 1) => busy_launch(&dir).await,
                         ("busy", 2) => busy_adopt(&dir).await,
                         ("busy", 3) => busy_stop(&dir).await,
-                        ("exit", 1) => exit_launch(&dir).await,
+                        ("exit", 1) => exit_launch(&dir, "exit:2").await,
                         ("exit", 2) => exit_adopt(&dir).await,
+                        ("gone", 1) => exit_launch(&dir, "gone:2").await,
+                        ("gone", 2) => gone_adopt(&dir).await,
                         ("died", 1) => died_launch(&dir).await,
                         ("died", 2) => died_adopt(&dir).await,
                         ("failed", 1) => failed_exec(&dir).await,
@@ -127,8 +129,9 @@ mod unix {
         };
         // The first image forks from a thread of its own, as a server that
         // was not built for this would; later ones from the main thread,
-        // except `exit:2`, which checks what happens without that.
-        if n == 1 || name == "exit" {
+        // except `exit:2` and `gone:2`, which check what happens without
+        // that.
+        if n == 1 || name == "exit" || name == "gone" {
             run();
         } else {
             handoff::host_kernels_on_this_thread(run).unwrap();
@@ -629,11 +632,11 @@ mod unix {
 
     // ----- exit: the host goes away without shutting down ------------------
 
-    async fn exit_launch(dir: &Path) {
+    async fn exit_launch(dir: &Path, next: &str) {
         let host = manager(dir, LIMIT, 5);
         let id = host.start().await;
         let pid = host.pid(&id);
-        exec_to(dir, "exit:2", &host, vec![id], vec![pid]).await;
+        exec_to(dir, next, &host, vec![id], vec![pid]).await;
     }
 
     async fn exit_adopt(dir: &Path) {
@@ -656,6 +659,25 @@ mod unix {
         std::fs::write(dir.join("pid"), host.pid(id).to_string()).unwrap();
         std::fs::write(dir.join("done"), "").unwrap();
         std::process::exit(0);
+    }
+
+    // ----- gone: an exec is allowed once no adopted kernel is left ----------
+
+    async fn gone_adopt(dir: &Path) {
+        let saved = load(dir);
+        let id = &saved.ids[0];
+        let host = manager(dir, LIMIT, 5);
+        assert_eq!(host.m.adopt(saved.kernels).await, std::slice::from_ref(id));
+        host.m.wait_started(id).await.unwrap();
+        let missing = || std::process::Command::new(dir.join("no-such-program"));
+        if cfg!(target_os = "linux") {
+            let e = handoff::exec(missing(), Vec::new()).await;
+            assert!(e.to_string().contains("host_kernels_on_this_thread"), "{e}");
+        }
+        // Shutting down waits for the process, so it is reaped by now.
+        host.m.shutdown(id).await.unwrap();
+        let e = handoff::exec(missing(), Vec::new()).await;
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
     }
 
     // ----- died: kernels that end between the two images -------------------
