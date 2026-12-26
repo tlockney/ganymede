@@ -372,7 +372,7 @@ final class AppModel {
         if server != nil { stopThisMacTrust() }
         #endif
         guard let web = Bundle.main.url(forResource: "web", withExtension: nil) else {
-            error = "The app bundle has no web folder; build it with apple/scripts/bootstrap.sh."
+            error = "The app bundle has no web folder; build it with apps/apple/scripts/bootstrap.sh."
             return
         }
         #if os(macOS)

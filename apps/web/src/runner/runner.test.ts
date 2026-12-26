@@ -1,5 +1,5 @@
 // The headless script runner's engine (#69, a spike). Swift's side, in
-// JavaScriptCore, is apple/Tests/GanymedeTests/ScriptRunnerTests.swift.
+// JavaScriptCore, is apps/apple/Tests/GanymedeTests/ScriptRunnerTests.swift.
 import { describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64, installPolyfills, makeFetch } from './polyfills';
 import { program, run, toJavaScript, topLevelVar } from './engine';

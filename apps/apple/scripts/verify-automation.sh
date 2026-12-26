@@ -7,7 +7,7 @@
 # - Operates solely inside a freshly created temporary directory (`mktemp -d`),
 #   never modifying user notebooks.
 # - Targets an explicit `.app` bundle via `--app` / `GANYMEDE_APP` (defaulting to
-#   `apple/build/DerivedData/Build/Products/Debug/Ganymede.app`), rather than
+#   `apps/apple/build/DerivedData/Build/Products/Debug/Ganymede.app`), rather than
 #   blindly launching `/Applications/Ganymede.app`.
 # - Supports `--dry-run` to inspect every URL, fixture, and command without
 #   launching Ganymede or invoking `shortcuts run`.
@@ -30,16 +30,16 @@ shortcut_kernel="Ganymede Verify Kernel"
 
 usage() {
   cat <<'EOF'
-Usage: apple/scripts/verify-automation.sh [options]
+Usage: apps/apple/scripts/verify-automation.sh [options]
 
 Opt-in manual/semi-automated macOS verification for Ganymede `ganymede://`
 x-callback-url links (#303, #586) and `shortcuts run` AppIntents (#302, #472).
 
 Prerequisites (for live execution; not required for --dry-run):
   1. macOS 26+ GUI session with a built Ganymede.app:
-       GANYMEDE_REF=v0.17.0 apple/scripts/bootstrap.sh
-       xcodebuild build -project apple/Ganymede.xcodeproj -scheme Ganymede \
-         -destination platform=macOS -derivedDataPath apple/build/DerivedData \
+       apps/apple/scripts/bootstrap.sh
+       xcodebuild build -project apps/apple/Ganymede.xcodeproj -scheme Ganymede \
+         -destination platform=macOS -derivedDataPath apps/apple/build/DerivedData \
          -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile \
          CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
   2. For `shortcuts run`, create matching shortcuts in Shortcuts.app backed by
@@ -50,7 +50,7 @@ Prerequisites (for live execution; not required for --dry-run):
 
 Options:
   --app <path>              Target Ganymede.app bundle (env: GANYMEDE_APP)
-                            Default: apple/build/DerivedData/Build/Products/Debug/Ganymede.app
+                            Default: apps/apple/build/DerivedData/Build/Products/Debug/Ganymede.app
   -n, --dry-run             Print fixtures, URLs, and commands without running them
   --skip-shortcuts          Run only `ganymede://` URL checks
   --only-shortcuts          Run only `shortcuts run` checks
@@ -67,9 +67,9 @@ Options:
   -h, --help                Show this help and exit
 
 Examples:
-  apple/scripts/verify-automation.sh --dry-run
-  apple/scripts/verify-automation.sh --skip-shortcuts --app /tmp/Ganymede.app
-  apple/scripts/verify-automation.sh --app apple/build/DerivedData/Build/Products/Debug/Ganymede.app
+  apps/apple/scripts/verify-automation.sh --dry-run
+  apps/apple/scripts/verify-automation.sh --skip-shortcuts --app /tmp/Ganymede.app
+  apps/apple/scripts/verify-automation.sh --app apps/apple/build/DerivedData/Build/Products/Debug/Ganymede.app
 EOF
 }
 

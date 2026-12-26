@@ -353,27 +353,26 @@ other.
 
 The landing page's Apps section, `README.md`, and [Ganymede's app](app.md)
 show the Mac, iPad and iPhone apps from `docs/images/apps/`:
-`{mac,ipad,iphone}-{light,dark}.png`, captured from `ganymede-ui`'s
-Fremont Bridge fixture (`2026-11-09-fremont-bridge.ipynb`) via its
+`{mac,ipad,iphone}-{light,dark}.png`, captured from the apps' Fremont
+Bridge fixture (`2026-11-09-fremont-bridge.ipynb`) via their
 `ScreenshotUITests` and `ScreenshotUITests-iOS` XCUITest plans. Re-shoot
-them on a Mac when the apps' look changes, and after a ganymede-ui
-release, with [`docs/scripts/app-screenshots.sh`](scripts/app-screenshots.sh)
-and a ganymede-ui checkout:
+them on a Mac when the apps' look changes, and after a release, with
+[`docs/scripts/app-screenshots.sh`](scripts/app-screenshots.sh):
 
 ```sh
-docs/scripts/app-screenshots.sh ~/src/ganymede-ui docs/images/apps
+docs/scripts/app-screenshots.sh docs/images/apps
 ```
 
-The wrapper bootstraps the `ganymede-ui` checkout against the `GANYMEDE_REF`
-pinned in its `ci.yml` (downloading `GanymedeFFI.xcframework` and the
-bundled CLI for a release tag, or checking out and building from a commit),
-then delegates to `ganymede-ui`'s
-`apple/scripts/capture-screenshots.sh`. Against an already-bootstrapped
-`ganymede-ui` checkout, pass `--skip-bootstrap` or invoke
-`apple/scripts/capture-screenshots.sh /path/to/ganymede/docs/images/apps`
-directly; `--only mac|ipad|iphone|ios` captures a subset.
+The wrapper bootstraps `apps/apple` (building `GanymedeFFI.xcframework` and
+the bundled CLI from this tree unless a
+[`bootstrap.sh`](../apps/apple/scripts/bootstrap.sh) variable says
+otherwise), then delegates to `apps/apple/scripts/capture-screenshots.sh`.
+Once `apps/apple` is bootstrapped, pass `--skip-bootstrap` or invoke
+`apps/apple/scripts/capture-screenshots.sh docs/images/apps` directly. The
+wrapper's `--only mac|ipad|iphone|ios` captures a subset.
 
-It needs macOS with Xcode, the iOS Simulator runtime, Node, and XcodeGen.
+It needs macOS with Xcode, the iOS Simulator runtime, Node, XcodeGen, and
+Rust (rustup) for what is built from this tree.
 `capture-screenshots.sh` boots the largest 13-inch iPad Pro (landscape)
 and newest iPhone Pro (portrait) simulators with the status bar at 9:41,
 runs `ScreenshotUITests` and `ScreenshotUITests-iOS` in both light and
@@ -388,8 +387,8 @@ when dispatched with `capture_screenshots` (the nightly run skips it) and
 uploads the PNGs as one `app-screenshots-<platform>` artifact per platform
 job (`macos`, `ipad`, `iphone`).
 
-`docs/scripts/app-screenshots.sh` keeps its scratch `DerivedData` (and any
-commit-SHA `ganymede` checkout) in `docs/scripts/work/` (git-ignored).
+`docs/scripts/app-screenshots.sh` keeps its scratch `DerivedData` in
+`docs/scripts/work/` (git-ignored).
 Set `GANYMEDE_REF`, `GANYMEDE_DIR`, `GANYMEDE_XCFRAMEWORK`, `GANYMEDE_CLI`,
 `DERIVED_DATA`, `IPAD_UDID`, or `IPHONE_UDID` to override defaults, and
 inspect every picture before committing it.

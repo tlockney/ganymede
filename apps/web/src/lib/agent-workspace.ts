@@ -392,7 +392,7 @@ export interface AgentWorkspaceRootOptions {
   notebookPath?: string;
   /**
    * True when talking to the Mac app's embedded server, which serves `/`
-   * (`apple/Sources/Ganymede/AppModel.swift`). On a `/` server, file tools
+   * (`apps/apple/Sources/Ganymede/AppModel.swift`). On a `/` server, file tools
    * must NEVER fall back to `''` (`/`).
    */
   macRootServer: boolean;

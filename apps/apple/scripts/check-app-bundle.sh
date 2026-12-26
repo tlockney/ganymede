@@ -6,7 +6,7 @@
 # the archived iOS Release build before export (#423). PlistBuddy's own errors
 # stay on stderr, so a failure says whether the file or the key is missing.
 #
-#   apple/scripts/check-app-bundle.sh path/to/Ganymede.app
+#   apps/apple/scripts/check-app-bundle.sh path/to/Ganymede.app
 set -euo pipefail
 app=${1:?usage: check-app-bundle.sh path/to/Ganymede.app}
 fail() {

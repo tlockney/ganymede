@@ -44,7 +44,7 @@ and `host` options
 and in embedded JavaScriptCore contexts via `hostFunctionTransport`, and
 is tested end to end in headless Chromium against a fake Swift bridge. The
 Swift `DeviceBridge` answers the same methods; the Mac, iPad and iPhone
-apps in this repository (`apple/`) register it on their hidden kernel web
+apps in this repository (`apps/apple/`) register it on their hidden kernel web
 view (and on the experimental Share Sheet, Shortcuts script runner, and
 widget extensions).
 

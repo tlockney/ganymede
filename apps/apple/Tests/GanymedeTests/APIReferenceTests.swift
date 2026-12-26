@@ -1543,7 +1543,7 @@ final class APIReferenceTests: XCTestCase {
             .deletingLastPathComponent() // apple
             .appendingPathComponent("build/web", isDirectory: true)
         guard APIReferenceResources.isAvailable(in: buildWeb) else {
-            throw XCTSkip("apple/build/web/reference.html not built yet")
+            throw XCTSkip("apps/apple/build/web/reference.html not built yet")
         }
 
         let suiteName = "ganymede.api-ref-test.\(UUID().uuidString)"

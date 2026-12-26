@@ -4,7 +4,7 @@
 Fetches each font from its upstream release, checks it against the
 SHA-256 below, writes WOFF2 files, the fonts' licences, and
 `public/fonts/catalog.json`, which the page (src/lib/code-font.ts) and
-the Apple app (apple/Sources/Ganymede/CodeFont.swift) both read.
+the Apple app (apps/apple/Sources/Ganymede/CodeFont.swift) both read.
 
 Needs fontTools and Brotli: `pip install fonttools brotli`. Run from the
 repository root: `python3 scripts/fonts.py`. The output is committed, so

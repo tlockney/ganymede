@@ -189,16 +189,16 @@ The first build asks you to trust SwiftTerm's build plugin
 Trust & Enable. From the command line, `-skipPackagePluginValidation`
 does the same.
 
-The Swift packages' exact commits are in `apple/Package.resolved`, which
+The Swift packages' exact commits are in `apps/apple/Package.resolved`, which
 `bootstrap.sh` copies into the project; CI and release builds use only
 those (`-onlyUsePackageVersionsFromResolvedFile`). After changing
-`packages` in `project.yml`, run `apple/scripts/update-packages.sh` and
+`packages` in `project.yml`, run `apps/apple/scripts/update-packages.sh` and
 commit the new `Package.resolved`.
 
 From the command line:
 
 ```sh
-xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede \
+xcodebuild test -project apps/apple/Ganymede.xcodeproj -scheme Ganymede \
   -destination platform=macOS -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 ```
@@ -206,7 +206,7 @@ xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede \
 For an iPad simulator, name one from `xcrun simctl list devices`:
 
 ```sh
-xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
+xcodebuild test -project apps/apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
   -destination 'platform=iOS Simulator,name=iPad Air 11-inch (M3)' \
   -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
@@ -214,16 +214,16 @@ xcodebuild test -project apple/Ganymede.xcodeproj -scheme Ganymede-iOS \
 
 UI tests (`GanymedeUITests` on macOS, `GanymedeUITests-iOS` on iPad and iPhone
 Simulators) and automated dark/light Fremont Bridge screenshot captures live
-under `apple/Tests/GanymedeUITests/` and run via dedicated schemes/test plans
+under `apps/apple/Tests/GanymedeUITests/` and run via dedicated schemes/test plans
 (kept out of pull-request CI checks; scheduled nightly via
 `.github/workflows/apple-ui-tests.yml`):
 
 ```sh
-apple/scripts/run-uitests.sh all
-apple/scripts/capture-screenshots.sh apple/build/screenshots
+apps/apple/scripts/run-uitests.sh all
+apps/apple/scripts/capture-screenshots.sh apps/apple/build/screenshots
 ```
 
-Under `-UITesting` the app's pages (the API reference's too) and its kernel page each use a WebKit data store of the test's own (`UITestHarness.pageDataStore()`, `kernelDataStore()`), so the tests leave no cache in the installed app's website data or kernel store. `run-uitests.sh` checks after a macOS run that no `127.0.0.1` origin was added to the default store and that at most 4 test stores remain (the last two launches'). Removing old ports' data in normal use is #1523.
+Under `-UITesting` the app's pages (the API reference's too) and its kernel page each use a WebKit data store of the test's own (`UITestHarness.pageDataStore()`, `kernelDataStore()`), so the tests leave no cache in the installed app's website data or kernel store. `run-uitests.sh` checks after a macOS run that no `127.0.0.1` origin was added to the default store and that at most 4 test stores remain (the last two launches'). Removing old ports' data in normal use is #1255.
 
 To run some tests on CI, for example a flaky one, dispatch Apple UI tests on a
 branch (a dispatch from a branch needs the workflow file on `main`) with `platform`, `only_testing` (test classes or `Class/method`) and
@@ -235,7 +235,7 @@ gh workflow run apple-ui-tests.yml --ref my-branch -f platform=ipad \
 ```
 
 Locally, `UITEST_ONLY=IOSZenUITests UITEST_ITERATIONS=5
-apple/scripts/run-uitests.sh ipad` does the same.
+apps/apple/scripts/run-uitests.sh ipad` does the same.
 
 The nightly run, and a dispatch with `platform=all`, run one job per
 platform (macOS, iPad, iPhone) in parallel, each with its own timeout;

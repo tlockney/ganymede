@@ -12,7 +12,7 @@ enum BackgroundServer {
     /// The `Label` inside `plistName`.
     static let label = "com.ganymede-server.Ganymede.server"
     /// The stable code-signing identifier applied to `Contents/Helpers/ganymede`
-    /// (`apple/project.yml` and `apple/scripts/release-app.sh`) so signature
+    /// (`apps/apple/project.yml` and `apps/apple/scripts/release-app.sh`) so signature
     /// verification can match the helper across app updates.
     static let helperIdentifier = "com.ganymede-server.Ganymede.helper"
     /// Synthetic mount id on the embedded server for the verified background

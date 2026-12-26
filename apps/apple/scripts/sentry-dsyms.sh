@@ -3,7 +3,7 @@
 # so crash reports show Swift and Rust functions, files and lines. The
 # app's dSYM carries ganymede-ffi's line tables: its build-xcframework.sh
 # keeps them in the static library (tlockney/ganymede#389).
-#   apple/scripts/sentry-dsyms.sh apple/build/Ganymede.xcarchive
+#   apps/apple/scripts/sentry-dsyms.sh apps/apple/build/Ganymede.xcarchive
 # Without SENTRY_AUTH_TOKEN (a fork, a local build) it does nothing.
 set -euo pipefail
 archive=${1:?usage: sentry-dsyms.sh <xcarchive>}

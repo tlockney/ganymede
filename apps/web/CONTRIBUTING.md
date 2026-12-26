@@ -44,9 +44,9 @@ hand on the branch with a spec, a test title for `grep` and a repeat count
 timeout (30 min). It runs in Chromium and is not part of PR CI (#1431). GitHub
 dispatches only a workflow that exists on the default branch, so this works on
 branches once it is on `main`. Native XCUITest suites (`GanymedeUITests` and
-`GanymedeUITests-iOS`, `apple/scripts/run-uitests.sh`) and automated dark
+`GanymedeUITests-iOS`, `apps/apple/scripts/run-uitests.sh`) and automated dark
 and light Fremont Bridge screenshot captures
-(`apple/scripts/capture-screenshots.sh`) run nightly in
+(`apps/apple/scripts/capture-screenshots.sh`) run nightly in
 `.github/workflows/apple-ui-tests.yml` (#919). Pull-request CI is
 `.github/workflows/apps.yml` at the repository root, with jobs named by
 platform: `web-build` (checks, unit tests, build), `web-device`,
