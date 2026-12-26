@@ -848,6 +848,30 @@ mod tests {
         assert_eq!(sessions.get("b").unwrap().path, "free.ipynb");
     }
 
+    /// Two notebooks share a kernel: the restored notebook stays, whichever
+    /// session comes last.
+    #[tokio::test(start_paused = true)]
+    async fn sessions_sharing_a_kernel_keep_the_notebook_its_state_named() {
+        for named in ["one.ipynb", "two.ipynb"] {
+            let f = fake(in_process);
+            let sessions = SessionManager::new(f.m.clone());
+            let kernel = started(&f.m).await;
+            // As `KernelManager::adopt` restores it.
+            f.m.set_notebook(&kernel.id, Some(named.into())).unwrap();
+            let session = |id: &str, path: &str| SessionState {
+                id: id.into(),
+                path: path.into(),
+                name: "n".into(),
+                type_: "notebook".into(),
+                kernel_id: kernel.id.clone(),
+            };
+            let adopted =
+                sessions.adopt(vec![session("a", "one.ipynb"), session("b", "two.ipynb")]);
+            assert_eq!(adopted, ["a", "b"]);
+            assert_eq!(kernel.notebook().as_deref(), Some(named));
+        }
+    }
+
     // ----- boot_adopted --------------------------------------------------
 
     struct Echo;

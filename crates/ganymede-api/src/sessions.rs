@@ -246,7 +246,13 @@ impl SessionManager {
             {
                 continue;
             }
-            if s.type_ == "notebook" {
+            // The kernel's state names its notebook, which may be another
+            // session's when several share the kernel.
+            let named = self
+                .kernels
+                .get(&s.kernel_id)
+                .is_ok_and(|k| k.notebook().is_some());
+            if s.type_ == "notebook" && !named {
                 let _ = self
                     .kernels
                     .set_notebook(&s.kernel_id, Some(s.path.clone()));
