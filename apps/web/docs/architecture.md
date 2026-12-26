@@ -541,9 +541,11 @@ settings button, or a `ganymede:show-settings` window event).
   page confirms it: an open page is told the id with the command, and each
   page of that server the app loads is given those still unconfirmed
   (`window.ganymedeUnheardMoves`), which it applies before it opens anything.
+  A page of the background server loaded before the app has verified that
+  server gets none, as it gets no root.
   The pages of one origin note the ids applied in local storage, so what is
-  kept by path moves once at a load; each page posts the ids back as `heardMoves`, and
-  the app forgets them.
+  kept by path moves once at a load; each page posts the ids back as
+  `heardMoves`, and the app forgets those from a page on its usual port.
 
   > [!NOTE]
   > **Unreleased.** Available only from a build of `main` (HEAD), not in

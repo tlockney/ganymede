@@ -6,12 +6,15 @@ import XCTest
 @MainActor
 final class UnheardFileMovesTests: XCTestCase {
     private let thisMac = Place.thisMac("this-mac")
+    private let usualPort = 8123
 
     /// A suite of its own, removed after the test.
     private func makeDefaults() throws -> UserDefaults {
         let suite = "UnheardFileMovesTests-\(UUID().uuidString)"
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        return try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(usualPort, forKey: ServerPorts.usualKey)
+        return defaults
     }
 
     private func makeStore() throws -> UnheardFileMoves {
@@ -84,11 +87,21 @@ final class UnheardFileMovesTests: XCTestCase {
         let first = try XCTUnwrap(record(store, "a", "b"))
         record(store, "a", "b")
         let third = try XCTUnwrap(record(store, "c", "d"))
-        store.heard(["another"])
+        store.heard(["another"], onPort: usualPort)
         XCTAssertEqual(froms(store), ["a", "a", "c"])
-        store.heard([first, third])
+        store.heard([first, third], onPort: usualPort)
         XCTAssertEqual(froms(store), ["a"])
         XCTAssertEqual(froms(UnheardFileMoves(defaults: defaults)), ["a"])
+    }
+
+    func testAPageOnAnotherPortLeavesThemForTheUsualOne() throws {
+        let store = try makeStore()
+        let id = try XCTUnwrap(record(store, "a", "b"))
+        store.heard([id], onPort: usualPort + 1)
+        store.heard([id], onPort: nil)
+        XCTAssertEqual(froms(store), ["a"])
+        store.heard([id], onPort: usualPort)
+        XCTAssertEqual(froms(store), [])
     }
 
     func testAnUnknownRootKeepsThisMacsMovesAndAnotherRootDropsThem() throws {
@@ -185,7 +198,7 @@ final class UnheardFileMovesTests: XCTestCase {
                 installPageScripts(on: view, loaded: url, place: place, settings: settings)
         """))
         XCTAssertTrue(webView.contains("unheard: unheard,"))
-        XCTAssertTrue(webView.contains("if let ids = state.heardMoves { UnheardFileMoves.shared.heard(ids) }"))
+        XCTAssertTrue(webView.contains("if let ids = state.heardMoves { UnheardFileMoves.shared.heard(ids, onPort: loaded?.port) }"))
         // A window that lost this Mac's trust reinstalls them without.
         XCTAssertTrue(webView.contains("""
                 unheard = []

@@ -1415,7 +1415,7 @@ extension WebViewCoordinator {
             page?.update(state)
             kernels.showing(notebook: state.path)
             // Applied, so no later load needs them (#1232).
-            if let ids = state.heardMoves { UnheardFileMoves.shared.heard(ids) }
+            if let ids = state.heardMoves { UnheardFileMoves.shared.heard(ids, onPort: loaded?.port) }
         }
     }
 

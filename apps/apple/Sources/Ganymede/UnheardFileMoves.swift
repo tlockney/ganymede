@@ -74,10 +74,12 @@ final class UnheardFileMoves {
         return entries.filter { $0.place == place }
     }
 
-    /// A page applied the moves with these ids: they go. Any page given an id
-    /// may confirm it, also one whose window has since lost this Mac's trust.
-    func heard(_ ids: [String]) {
-        guard !entries.isEmpty else { return }
+    /// A page on `port` applied the moves with these ids: they go. Any page
+    /// given an id may confirm it, also one whose window has since lost this
+    /// Mac's trust. One on another port than the usual moved only what that
+    /// port's pages keep (`ServerPorts`), so the moves stay for the usual one.
+    func heard(_ ids: [String], onPort port: Int?) {
+        guard !entries.isEmpty, port == defaults.integer(forKey: ServerPorts.usualKey) else { return }
         let heard = Set(ids)
         let count = entries.count
         entries.removeAll { heard.contains($0.id) }

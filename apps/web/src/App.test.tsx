@@ -9029,6 +9029,35 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
       expect(heard()).toEqual(['m1', 'm2']);
     });
 
+    it('moves the console a new tab shows when its folder’s rename is still queued', async () => {
+      await send(['work', 'play']);
+      const moves = window.ganymedeUnheardMoves as object[];
+      await open(`${appUrl}&console=duckdb&dir=work`);
+      const folders = () => loadConsoles(recentsKey(app)).map(c => c.folder);
+      expect(folders()).toEqual(['work']);
+      await fileMoved(moves[0]!);
+      expect(folders()).toEqual(['play']);
+    });
+
+    it('moves the open path when the rename of its notebook is still queued', async () => {
+      await send(['a.ipynb', 'b.ipynb']);
+      const moves = window.ganymedeUnheardMoves as object[];
+      await open(`${appUrl}&open=a.ipynb`);
+      await fileMoved(moves[0]!);
+      expect(screen.getByTestId('pane')).toHaveTextContent('b.ipynb');
+    });
+
+    it('deletes a trashed notebook’s conversation opened before the page heard', async () => {
+      keep(app, 'a.ipynb');
+      await vi.advanceTimersByTimeAsync(10);
+      await open(appUrl);
+      const at = Date.now();
+      await vi.advanceTimersByTimeAsync(10);
+      openAgentStorageKey(app, 'a.ipynb', undefined);
+      expect(await fileMoved({ from: 'a.ipynb', to: null, at, id: 'live' })).toBe(true);
+      expect(agentAt(app, 'a.ipynb')).toBeUndefined();
+    });
+
     it('leaves the sidebar’s moves to its own server’s pages', async () => {
       const { agents } = keep(app, 'a.ipynb');
       await send(['a.ipynb', 'b.ipynb']);
@@ -9053,9 +9082,9 @@ describe('a machine that doesn’t answer yet (#1224)', () => {
       );
       await open(appUrl);
       const move = { from: 'b.ipynb', to: 'c.ipynb', at: Date.now() };
-      // Without an id there is nothing to confirm, and no backend to act on.
+      // One without an id is not kept.
       expect(await fileMoved(move)).toBe(false);
-      expect(await fileMoved({ ...move, id: 'live' })).toBe(true);
+      expect(await fileMoved({ ...move, id: 'live' })).toBe(false);
       expect(states.every(s => !('heardMoves' in s))).toBe(true);
       await act(async () => connected());
       await wait(0);

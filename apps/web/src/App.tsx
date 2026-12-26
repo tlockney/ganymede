@@ -329,9 +329,9 @@ export function App() {
    */
   const pendingMove = useRef(launchMove(window.ganymedeMoved, launch.open));
   /**
-   * The app's sidebar moves no page had confirmed (#1232), and those it tells
-   * of before a connection, until the first connection to the app's server or
-   * this Mac's applies them.
+   * The app's sidebar moves no page had confirmed (#1232), and those it told
+   * of while the page wasn't connected to that server: its next connection
+   * there applies them.
    */
   const pendingUnheard = useRef(unheardMoves(window.ganymedeUnheardMoves));
   /** The ids of the moves applied: the app keeps each until it reads it here. */
@@ -428,7 +428,10 @@ export function App() {
           moveConsoleFolders(scope, from, to);
           // A folder unlinked from the app can come back, and its notebooks'
           // conversations with it (#1226): their keys stay.
-          if (!unlinked) moveAgentStorageKeys(b.config, from, to, agentLocalRoot(), at);
+          if (!unlinked) {
+            const late = keptSince !== undefined;
+            moveAgentStorageKeys(b.config, from, to, agentLocalRoot(), at, late);
+          }
           const localRecovery = getLocalRecoveryStore();
           if (to === null) void localRecovery.removeUnder(scope, from, keptSince);
           else void localRecovery.moveUnder(scope, from, to, keptSince);
@@ -1227,8 +1230,6 @@ export function App() {
     pendingStart.current = undefined;
     if (config && !sameBackend(c, config)) {
       pendingOpen.current = undefined;
-      // Another server's paths: the app keeps them for a page of its own.
-      pendingUnheard.current = [];
       setSidebarRoot('');
       history.replaceState(
         null,
@@ -1456,16 +1457,21 @@ export function App() {
         // and has told its own device ledger then (#1226).
         const move = fileMove(arg);
         if (!move) return false;
-        if (!backend) {
-          // One with an id waits for the first connection (#1232).
-          if (!move.id) return false;
-          pendingUnheard.current.push(...unheardMoves([{ at: Date.now(), ...move }]));
+        if (!backend || !isSidebarServer(backend.config)) {
+          // One with an id waits until the page connects to that server (#1232).
+          pendingUnheard.current.push(...unheardMoves([move]));
+          return false;
+        }
+        if (move.id && isMoveAppliedHere(move.id)) {
+          // The page applied it as it connected, and the command waited in the
+          // app's queue: moving what is kept by path a second time could undo
+          // a later move (#1232). A console begun since has the old folder.
+          followMove(backend, move, { stored: false });
+          if (move.to !== null) {
+            moveConsoleFolders(recentsKey(backend.config), move.from, move.to);
+          }
           return true;
         }
-        if (!isSidebarServer(backend.config)) return false;
-        // The page applied it as it connected, and the command waited in the
-        // app's queue: a second time could undo a later move (#1232).
-        if (move.id && isMoveAppliedHere(move.id)) return true;
         // Also when another page has applied it: this one may have saved a
         // draft at the old path since.
         followMove(backend, move, { report: isAppServer(backend.config) });

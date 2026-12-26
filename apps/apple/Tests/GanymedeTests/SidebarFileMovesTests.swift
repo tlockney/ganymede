@@ -17,7 +17,9 @@ final class SidebarFileMovesTests: XCTestCase {
     private func makeStore() -> UnheardFileMoves {
         let suite = "SidebarFileMovesTests-\(UUID().uuidString)"
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        return UnheardFileMoves(defaults: UserDefaults(suiteName: suite)!)
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(8123, forKey: ServerPorts.usualKey)
+        return UnheardFileMoves(defaults: defaults)
     }
 
     private func entry(_ name: String, isDirectory: Bool = false) -> FolderEntry {
@@ -80,9 +82,9 @@ final class SidebarFileMovesTests: XCTestCase {
         XCTAssertEqual(ids.count, 2)
         guard ids.count == 2 else { return }
         XCTAssertEqual(other.pendingCommands, [moved("a", "b", id: ids[0]), moved("b", nil, id: ids[1])])
-        store.heard([ids[0]])
+        store.heard([ids[0]], onPort: 8123)
         XCTAssertEqual(keptNow(), [kept("b", nil)])
-        store.heard([ids[1]])
+        store.heard([ids[1]], onPort: 8123)
         XCTAssertEqual(unheard(), [])
     }
 
@@ -97,7 +99,7 @@ final class SidebarFileMovesTests: XCTestCase {
         let id = try XCTUnwrap(unheard().first?.id)
         XCTAssertEqual(page.pendingCommands, [moved("a", "b", id: id)])
         XCTAssertEqual(keptNow(), [kept("a", "b")])
-        store.heard([id])
+        store.heard([id], onPort: 8123)
         XCTAssertEqual(unheard(), [])
     }
 

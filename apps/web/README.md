@@ -558,15 +558,15 @@ renamed in the Mac sidebar isn't followed. Nor are these handled: the same
 notebook open in two pages and renamed through one of them; two notebooks
 that v0.23.0 gave one conversation, or one notebook with a conversation
 under both the app's own server and the background server; and a saved
-connection to a server of this Mac while the app can't verify it. A launch
-where the app had to use another port applies the saved moves to that
-port's data only, since its pages keep their data per port, and they aren't
-applied again on the usual one. The app's own server and the background
-server share one conversation for each file, but a saved move is applied
-only by pages of the server whose sidebar made it. Until one loads, a page
-of the other still finds the conversation at the old name, even for a new
-notebook made there; a trash applied after that leaves the conversation, and
-a rename leaves one started at the new name.
+connection to a server of this Mac, or a page of the background server that
+loaded before the app had verified it, which gets no saved moves until it
+loads again. The app's own server and the background server share one
+conversation for each file, but a saved move is applied only by pages of the
+server whose sidebar made it. Until one loads, a page of the other still
+finds the conversation at the old name, even for a new notebook made there,
+and one it starts at the new name stays: the older conversation is then left
+at the old name. A trash applied after the conversation was opened again
+leaves it.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
