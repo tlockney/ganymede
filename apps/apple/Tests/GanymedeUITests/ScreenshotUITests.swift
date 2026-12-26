@@ -105,40 +105,10 @@ final class ScreenshotUITests: GanymedeUITestCase {
     }
 
     private func makeIOSAttachment(from screenshot: XCUIScreenshot) -> XCTAttachment {
-        let image = screenshot.image
-        let rawWidth = image.cgImage?.width ?? Int(image.size.width)
-        let rawHeight = image.cgImage?.height ?? Int(image.size.height)
-        guard isPad, image.imageOrientation != .up || rawWidth < rawHeight else {
+        guard isPad, needsUprightRedraw(screenshot.image) else {
             return XCTAttachment(screenshot: screenshot)
         }
-        // `XCUIScreen.main.screenshot()` on landscape iPad simulators returns a
-        // portrait framebuffer (with non-.up `imageOrientation` or portrait CGImage);
-        // redraw into upright landscape PNG pixels.
-        let targetSize: CGSize
-        let needsManualRotate: Bool
-        if image.imageOrientation != .up, image.size.width > image.size.height {
-            targetSize = image.size
-            needsManualRotate = false
-        } else {
-            targetSize = CGSize(
-                width: max(image.size.width, image.size.height),
-                height: min(image.size.width, image.size.height)
-            )
-            needsManualRotate = true
-        }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = image.scale
-        format.opaque = true
-        let upright = UIGraphicsImageRenderer(size: targetSize, format: format).image { context in
-            if needsManualRotate {
-                let cg = context.cgContext
-                cg.translateBy(x: 0, y: min(image.size.width, image.size.height))
-                cg.rotate(by: -.pi / 2)
-                image.draw(in: CGRect(origin: .zero, size: image.size))
-            } else {
-                image.draw(in: CGRect(origin: .zero, size: targetSize))
-            }
-        }
+        let upright = uprightImage(screenshot)
         if let png = upright.pngData() {
             return XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         }
