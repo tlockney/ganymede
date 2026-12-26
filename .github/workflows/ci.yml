@@ -332,13 +332,13 @@ jobs:
       matrix:
         include:
           - python: "3.10"
-            packages: ipython==8.39.0 numpy==2.2.6 pandas==2.3.3 polars==2.2.0 pyarrow==25.0.1 pytest==9.2.0
+            packages: ipykernel==7.3.0 ipython==8.39.0 numpy==2.2.6 pandas==2.3.3 polars==2.0.0 pyarrow==25.0.1 pytest==9.2.0
           - python: "3.13"
-            packages: ipython==9.19.1 numpy==2.5.5 pandas==3.1.2 polars==2.2.0 pyarrow==27.0.0 pytest==9.2.0
+            packages: ipykernel==7.4.0 ipython==9.19.1 numpy==2.5.5 pandas==3.1.2 polars==2.2.0 pyarrow==27.0.0 pytest==9.2.0
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      PACKAGES: ${{ github.event_name == 'schedule' && 'ipython numpy pandas polars pyarrow pytest' || matrix.packages }}
+      PACKAGES: ${{ github.event_name == 'schedule' && 'ipykernel ipython numpy pandas polars pyarrow pytest' || matrix.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

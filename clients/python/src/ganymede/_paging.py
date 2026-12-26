@@ -34,35 +34,62 @@ class _Entry:
         self.table = table
         # (column, descending, rows, cell) -> row indexes in sorted order
         self.orders: OrderedDict[tuple[Any, ...], list[int]] = OrderedDict()
+        # How many outputs were given this table's id, how many of them a
+        # display published, and which displays those are.
+        self.given = 0
+        self.claimed = 0
+        self.displays: set[str] = set()
 
 
 # Comm messages arrive on a subshell's thread while a cell runs.
 _lock = threading.RLock()
 _tables: OrderedDict[str, _Entry] = OrderedDict()
-_displays: dict[str, str] = {}
 _registered: Any = None
-_hooked: Any = None
+# Per thread, as ipykernel's display hooks are: the publisher hooked, and
+# what the last keep() evicted.
+_local = threading.local()
 
 
 def keep(table: Table) -> str:
     """Keep ``table``, which is being shown cut, and return its id.
 
-    The same object keeps its id when it is shown again.
+    The same object keeps its id when it is shown again, unless a display's
+    update has since given that id to another table.
     """
     with _lock:
         _register_target()
         _hook_displays()
         page = table._page
-        if page not in _tables:
-            page = str(uuid.uuid4())
-            _tables[page] = _Entry(table)
-            table._page = page
+        entry = None if page is None else _tables.get(page)
+        if page is None or entry is None or entry.table is not table:
+            page = table._page = str(uuid.uuid4())
+            entry = _tables[page] = _Entry(table)
+        entry.given += 1
         _tables.move_to_end(page)
+        # A display's update may free a slot, and then these come back.
+        _local.evicted = []
         while len(_tables) > KEEP:
-            _tables.popitem(last=False)
-        for key in [k for k, v in _displays.items() if v not in _tables]:
-            del _displays[key]
+            _local.evicted.append(_tables.popitem(last=False))
         return page
+
+
+def inspecting() -> str | None:
+    """Whether a debugger is formatting a variable, which is not an output:
+    ``"running"``, ``"stopped"`` at a breakpoint, or None.
+
+
+    ipykernel's ``richInspectVariables`` calls the formatter itself, or,
+    while stopped at a breakpoint, has the debugger evaluate a call to it.
+    """
+    frame = sys._getframe()
+    while frame is not None:
+        code = frame.f_code
+        if code.co_name == "richInspectVariables":
+            return "running"
+        if code.co_filename == "<string>" and "display_formatter" in code.co_names:
+            return "stopped"
+        frame = frame.f_back
+    return None
 
 
 def _register_target() -> None:
@@ -82,14 +109,13 @@ def _hook_displays() -> None:
     """Keep a table's id across updates of one display id.
 
     ``_repr_mimebundle_`` isn't told the display id, so this reads it from
-    the message on its way out. Kernels whose display publisher takes no
-    hooks (Pyodide's) give each new table a new id.
+    the message on its way out. A publisher that takes no hooks gives each
+    new table a new id.
     """
-    global _hooked
     publisher = getattr(_shell(), "display_pub", None)
-    if publisher is not _hooked and hasattr(publisher, "register_hook"):
+    if publisher is not getattr(_local, "hooked", None) and hasattr(publisher, "register_hook"):
         publisher.register_hook(_keep_display_id)
-        _hooked = publisher
+        _local.hooked = publisher
 
 
 def _keep_display_id(msg: Any) -> Any:
@@ -101,18 +127,32 @@ def _keep_display_id(msg: Any) -> Any:
     except (KeyError, TypeError):
         return msg
     with _lock:
-        if page not in _tables:
+        evicted = getattr(_local, "evicted", [])
+        _local.evicted = []
+        entry = _tables.get(page)
+        if entry is None:
             return msg
-        old = _displays.get(display)
-        if old is None or old == page or old not in _tables:
-            _displays[display] = page
-            return msg
-        # The display shows a new table: it takes over the old one's id.
-        entry = _tables.pop(page)
-        _tables[old] = entry
-        _tables.move_to_end(old)
-        entry.table._page = old
-        counts["page"] = old
+        known = {**dict(evicted), **_tables}
+        old = next((i for i, e in known.items() if display in e.displays), None)
+        if old is not None and old != page:
+            prior = known[old]
+            alone = prior.displays == {display} and prior.claimed == prior.given
+            if alone and entry.given == 1:
+                # The display shows a new table: it takes over the old one's id.
+                del _tables[page]
+                entry.given += prior.given
+                entry.claimed = prior.claimed
+                _tables[old] = entry
+                _tables.move_to_end(old)
+                entry.table._page = counts["page"] = old
+                for other, kept in evicted:
+                    if other != old:
+                        _tables[other] = kept
+                        _tables.move_to_end(other, last=False)
+            else:
+                prior.displays.discard(display)
+        entry.displays.add(display)
+        entry.claimed += 1
     return msg
 
 
@@ -170,9 +210,9 @@ def _page(entry: _Entry, offset: int, limit: int, sort: Any) -> tuple[int, list[
         raw = source.read(start, end, None)
     else:
         wanted = sort if isinstance(sort, dict) else {}
-        order = _order(entry, str(wanted.get("column")), wanted.get("descending") is True, total)[
-            start:end
-        ]
+        column, descending = str(wanted.get("column")), wanted.get("descending") is True
+        # A request from the first row sorts again: the data may have changed.
+        order = _order(entry, column, descending, total, again=offset == 0)[start:end]
         # Read each run of neighbouring rows at once.
         raw = []
         i = 0
@@ -185,7 +225,7 @@ def _page(entry: _Entry, offset: int, limit: int, sort: Any) -> tuple[int, list[
     return total, [encode_row(source, table._fields, row) for row in raw]
 
 
-def _order(entry: _Entry, column: str, descending: bool, total: int) -> list[int]:
+def _order(entry: _Entry, column: str, descending: bool, total: int, again: bool) -> list[int]:
     from ._tables import encode_value
 
     fields = entry.table._fields
@@ -198,7 +238,7 @@ def _order(entry: _Entry, column: str, descending: bool, total: int) -> list[int
     # A later cell may have changed the table, so its orders are old then.
     key = (column, descending, total, getattr(_shell(), "execution_count", None))
     kept = entry.orders.get(key)
-    if kept is not None:
+    if kept is not None and not again:
         return kept
     kind = fields[at]["type"]
     values: list[Any] = []
@@ -208,6 +248,7 @@ def _order(entry: _Entry, column: str, descending: bool, total: int) -> list[int
     order = sort_order(values, kind, descending)
     with _lock:
         entry.orders[key] = order
+        entry.orders.move_to_end(key)
         while len(entry.orders) > _SORTS:
             entry.orders.popitem(last=False)
     return order

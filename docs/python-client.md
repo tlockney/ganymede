@@ -3,8 +3,11 @@
 `ganymede` is a small Python package for Ganymede's
 [kernel protocols](kernel-protocols.md). It reads a run's parameters,
 publishes named results, and shows tables that page through the kernel.
-It works in ipykernel 7 and in Pyodide, on Python 3.10 or later. Its one
-dependency is `comm`.
+It runs in ipykernel 7, on Python 3.10 or later, and its one dependency is
+`comm`. It is pure Python, but the Ganymede apps' Python kernel doesn't
+include it yet
+([tlockney/ganymede#1096](https://github.com/tlockney/ganymede/issues/1096)
+has that step).
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
@@ -68,7 +71,9 @@ reports it:
 The value becomes JSON. numpy and pandas scalars work, and so do
 `datetime`, `date` and `time` (as ISO 8601), `Decimal`, and sets and
 tuples (as lists). `NaN` and infinity raise `ValueError`, since JSON has
-neither. A type with no JSON form raises `TypeError`.
+neither, and so does a string holding a lone surrogate. A type with no
+JSON form raises `TypeError`. In a plain script, with no IPython shell,
+`result` prints its line instead.
 
 ## Tables
 
@@ -113,7 +118,8 @@ A table shows as a cell's last expression, or with `display()`.
 
 `columns=` picks and orders columns. `limit=` sets how many rows the
 output holds: 1,000 by default, at most 10,000. The output also stops at
-1,000,000 bytes of JSON. `title=` adds a caption.
+1,000,000 bytes of JSON, and a cell of the HTML table at 1,000
+characters. `title=` adds a caption.
 
 Values are encoded as [the protocol says](kernel-protocols.md#table-output).
 In detail:
@@ -125,6 +131,8 @@ In detail:
 - A duration is ISO 8601, such as `P1DT2H`.
 - A categorical column holds its values.
 - Bytes show as their length, and a value of another type as its text.
+  An integer too long for Python to write (over 4,300 digits by default)
+  shows as its size in bits.
 
 ## Paging
 
@@ -137,12 +145,15 @@ one, over the `ganymede.table.v1` comm
   them. Run the cell again to page.
 - A table is the live value. Change a DataFrame in a later cell and its
   pages show the change.
-- Sorting covers up to 1,000,000 rows.
-- On ipykernel, updating a display keeps the table's id. Pyodide gives
-  the new table a new id.
+- Sorting covers up to 1,000,000 rows. A page from the first row sorts
+  again, so it has the data as it is now.
+- Updating a display keeps the table's id, unless another output was
+  given that id too: then the new table gets its own.
+- Looking at a table in the debugger's variables doesn't keep it. Stopped
+  at a breakpoint, you see its HTML and text.
 
 ## What isn't there
 
-The client has no host API and no device API. The Ganymede apps' Pyodide
-kernel doesn't bundle it.
-[Known gaps](known-gaps.md#kernels) lists this.
+The client has no host API and no device API, and the Ganymede apps'
+Python kernel doesn't bundle it.
+[Known gaps](known-gaps.md#kernels) lists both.

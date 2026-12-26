@@ -28,6 +28,30 @@ def test_imports_with_neither_ipython_nor_pandas():
     assert out == "n = [1]\nTable (1 row, 1 column)\n"
 
 
+SCRIPT = """
+import sys
+import IPython
+from IPython.core.interactiveshell import InteractiveShell
+import ganymede
+
+main = sys.modules["__main__"]
+ganymede.params()
+ganymede.result("n", 1)
+print(repr(ganymede.table([{"a": 1}, {"a": 2}], limit=1)).splitlines()[0])
+assert not InteractiveShell.initialized()
+assert sys.modules["__main__"] is main
+"""
+
+
+def test_a_script_with_ipython_prints_and_makes_no_shell(tmp_path):
+    script = tmp_path / "script.py"
+    script.write_text(SCRIPT)
+    out = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, check=True
+    ).stdout
+    assert out == "n = 1\nTable (2 rows, 1 column; 1 shown)\n"
+
+
 def version(path, table):
     text = path.read_text()
     section = text.split(f"[{table}]\n", 1)[1].split("\n[", 1)[0]

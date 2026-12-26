@@ -253,7 +253,8 @@ kernel that serves paging should begin its message with those words.
 
 - A table is kept under its id when it is cut and shown, not when it is
   only built. A redisplay (an update of the same display id) keeps its
-  id.
+  id. The Python client gives the new table its own id when another
+  output was given the old one too.
 - The last 16 tables are kept; the oldest goes first. Each request looks
   its table up again, so an open comm doesn't keep an evicted table.
 - Sorting reads the whole column and is offered up to 1,000,000 rows.
@@ -343,11 +344,12 @@ Which parts to do first:
 
 [cdp-kernel](https://cdp-kernel.org) is the reference implementation of
 the run contract, tables, paging and the host client. For Python, [the
-Python client](python-client.md) has the run contract, tables and paging.
-The device client is `@tlockney/ganymede-device/remote`
-in [`apps/web/packages/device`](https://github.com/tlockney/ganymede/tree/main/apps/web/packages/device). [Other kernels](kernels.md) lists what a kernel like
-ipykernel gets without them.
+Python client](python-client.md) has the run contract, tables and
+paging. The device client is `@tlockney/ganymede-device/remote` in
+[`apps/web/packages/device`](https://github.com/tlockney/ganymede/tree/main/apps/web/packages/device).
+[Other kernels](kernels.md) lists what a kernel like ipykernel gets
+without them.
 
 > [!NOTE]
-> **Unreleased.** The Python client is available only from a build of `main` (HEAD), not in
-> the latest release.
+> **Unreleased.** The Python client is available only from a build of
+> `main` (HEAD), not in the latest release.

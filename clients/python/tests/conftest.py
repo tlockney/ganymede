@@ -1,3 +1,5 @@
+import threading
+
 import comm
 import pytest
 
@@ -50,7 +52,6 @@ def manager(monkeypatch):
     fake = FakeManager()
     monkeypatch.setattr(comm, "get_comm_manager", lambda: fake)
     _paging._tables.clear()
-    _paging._displays.clear()
     monkeypatch.setattr(_paging, "_registered", None)
-    monkeypatch.setattr(_paging, "_hooked", None)
+    monkeypatch.setattr(_paging, "_local", threading.local())
     return fake

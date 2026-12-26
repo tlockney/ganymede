@@ -96,8 +96,6 @@ def _pandas_declared(dtype: Any) -> str | None:
     name = str(dtype)
     if name.endswith("[pyarrow]"):
         return _arrow_declared(name.removesuffix("[pyarrow]"))
-    if name.startswith(("period", "interval")):
-        return "string"
     return {
         "i": "integer",
         "u": "integer",
@@ -204,29 +202,30 @@ def _arrow_declared(name: str) -> str | None:
     return None
 
 
+def _arrow_values(pa: Any, column: Any) -> list[Any]:
+    """An Arrow array's values as Python's."""
+    # Nanoseconds don't fit Python's datetime, so read them as microseconds.
+    kind = column.type
+    if getattr(kind, "unit", None) == "ns":
+        if pa.types.is_timestamp(kind):
+            column = column.cast(pa.timestamp("us", tz=kind.tz), safe=False)
+        elif pa.types.is_duration(kind):
+            column = column.cast(pa.duration("us"), safe=False)
+        elif pa.types.is_time(kind):
+            column = column.cast(pa.time64("us"), safe=False)
+    return column.to_pylist()
+
+
 def _from_arrow(pa: Any, table: Any, columns: Sequence[Any] | None) -> Source:
     labels = list(table.column_names)
     chosen = _pick(labels, columns)
-
-    def values_of(column: Any) -> list[Any]:
-        # Nanoseconds don't fit Python's datetime, so read them as
-        # microseconds.
-        kind = column.type
-        if getattr(kind, "unit", None) == "ns":
-            if pa.types.is_timestamp(kind):
-                column = column.cast(pa.timestamp("us", tz=kind.tz), safe=False)
-            elif pa.types.is_duration(kind):
-                column = column.cast(pa.duration("us"), safe=False)
-            elif pa.types.is_time(kind):
-                column = column.cast(pa.time64("us"), safe=False)
-        return column.to_pylist()
 
     def read(start: int, end: int, wanted: Sequence[int] | None) -> list[Sequence[Any]]:
         part = table.slice(start, max(0, end - start))
         at = chosen if wanted is None else [chosen[c] for c in wanted]
         if not at:
             return [() for _ in range(part.num_rows)]
-        return list(zip(*[values_of(part.column(i)) for i in at], strict=True))
+        return list(zip(*[_arrow_values(pa, part.column(i)) for i in at], strict=True))
 
     declared = [_arrow_declared(str(table.schema.types[i])) for i in chosen]
     return Source([labels[i] for i in chosen], declared, lambda: table.num_rows, read)
@@ -238,6 +237,15 @@ def _is_column(value: Any) -> bool:
         and hasattr(value, "__len__")
         and hasattr(value, "__getitem__")
     )
+
+
+def _slice(column: Any, start: int, end: int) -> list[Any]:
+    """The values at the positions ``start:end`` of a dict's column."""
+    pa = sys.modules.get("pyarrow")
+    if pa is not None and isinstance(column, (pa.Array, pa.ChunkedArray)):
+        return _arrow_values(pa, column.slice(start, max(0, end - start)))
+    # A pandas Series slices some indexes by label: iloc is by position.
+    return list(getattr(column, "iloc", column)[start:end])
 
 
 def _from_columns(data: Mapping[Any, Any], columns: Sequence[Any] | None) -> Source:
@@ -260,7 +268,7 @@ def _from_columns(data: Mapping[Any, Any], columns: Sequence[Any] | None) -> Sou
         at = chosen if wanted is None else [chosen[c] for c in wanted]
         if not at:
             return [() for _ in range(max(0, end - start))]
-        return list(zip(*[list(data[k][start:end]) for k in at], strict=True))
+        return list(zip(*[_slice(data[k], start, end) for k in at], strict=True))
 
     return Source([str(k) for k in chosen], [None] * len(chosen), total, read)
 
@@ -410,8 +418,16 @@ def _duration(value: timedelta) -> str:
     return f"{sign}P" + (f"{days}D" if days else "") + (f"T{clock}" if clock else "")
 
 
+def _digits(value: int) -> str:
+    try:
+        return str(int(value))
+    except ValueError:
+        # Past sys.get_int_max_str_digits(), 4,300 digits by default.
+        return f"<integer of {value.bit_length():,} bits>"
+
+
 def _integer(value: int) -> int | str:
-    return int(value) if -_MAX_SAFE <= value <= _MAX_SAFE else str(int(value))
+    return int(value) if -_MAX_SAFE <= value <= _MAX_SAFE else _digits(value)
 
 
 def _number(value: float) -> float | str:
@@ -458,7 +474,10 @@ def encode_value(value: Any, kind: str, nan_is_null: bool = False, depth: int = 
     if depth > 8:
         return "…"
     if isinstance(value, Mapping):
-        return {_clip(str(k)): encode_value(v, "", depth=depth + 1) for k, v in value.items()}
+        return {
+            _clip(_digits(k) if type(k) is int else str(k)): encode_value(v, "", depth=depth + 1)
+            for k, v in value.items()
+        }
     if isinstance(value, (list, tuple, set, frozenset)):
         return [encode_value(v, "", depth=depth + 1) for v in value]
     return _clip(str(value))
@@ -509,12 +528,13 @@ def _infer(values: list[Any], nan_is_null: bool) -> str:
 
 def fields_of(source: Source, rows: list[Sequence[Any]]) -> list[dict[str, str]]:
     """Each column's name and Table Schema type: declared, or inferred."""
+    # Clipped first: two long names may be the same once clipped.
     return [
         {
-            "name": _clip(name),
+            "name": name,
             "type": source.declared[i] or _infer([r[i] for r in rows], source.nan_is_null),
         }
-        for i, name in enumerate(unique_names(source.names))
+        for i, name in enumerate(unique_names([_clip(n) for n in source.names]))
     ]
 
 
@@ -593,7 +613,7 @@ def _html_table(
     def row(values: list[Any]) -> str:
         cells = []
         for field, value in zip(fields, values, strict=True):
-            text = "" if value is None else _cell_text(value)
+            text = "" if value is None else _clip(_cell_text(value))
             align = ' style="text-align:right"' if field["type"] in _NUMERIC else ""
             cells.append(f"<td{align}>{html.escape(text)}</td>")
         return f"<tr>{''.join(cells)}</tr>"
@@ -692,7 +712,7 @@ class Table:
             "data": data,
             "ganymede": counts,
         }
-        self._html = _html_table(fields, head, tail, total, title)
+        self._html = _html_table(fields, head, tail, total, counts.get("title"))
         self._text = _text_summary(fields, encoded, text_tail, total, title)
         self._source = source
         self._fields = fields
@@ -704,10 +724,15 @@ class Table:
 
     def _repr_mimebundle_(self, include: Any = None, exclude: Any = None) -> dict[str, Any]:
         resource = self._resource
-        if self._cut:
+        inspecting = _paging.inspecting()
+        if self._cut and not inspecting:
             page = _paging.keep(self)
             resource = {**resource, "ganymede": {**resource["ganymede"], "page": page}}
         bundle = {TABLE_MIME: resource, "text/html": self._html, "text/plain": self._text}
+        if inspecting == "stopped":
+            # ipykernel reads the debugger's repr of the bundle, which writes
+            # "..." for deep values, and then sends no reply.
+            del bundle[TABLE_MIME]
         return {
             k: v
             for k, v in bundle.items()

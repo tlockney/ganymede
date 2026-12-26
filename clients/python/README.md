@@ -1,7 +1,6 @@
 # ganymede-client
 
-Ganymede's kernel protocols for Python: `import ganymede` in ipykernel or
-Pyodide.
+Ganymede's kernel protocols for Python: `import ganymede` in ipykernel.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
@@ -22,6 +21,6 @@ To work on it:
 
 ```sh
 cd clients/python
-pip install -e . pytest ipython numpy pandas polars pyarrow
+pip install -e . pytest ipython ipykernel numpy pandas polars pyarrow
 pytest
 ```

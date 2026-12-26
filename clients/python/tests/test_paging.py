@@ -227,6 +227,141 @@ def test_an_update_of_a_display_keeps_its_id(manager):
     assert publish(ganymede.table({"a": [5, 6]}, limit=1), "other") != page
 
 
+def publish(table, display_id):
+    """What a display publishes: the id the output ends up with."""
+    msg = _paging._keep_display_id(message(table, display_id))
+    return msg["content"]["data"][MIME]["ganymede"]["page"]
+
+
+def made(value):
+    return ganymede.table({"a": [value, value]}, limit=1)
+
+
+def rows_of(manager, page):
+    return cells(manager.open(page).ask({"offset": 0}))
+
+
+def test_an_updated_table_shown_again_gets_its_own_id(manager):
+    first = made(1)
+    page = publish(first, "d")
+    assert publish(made(2), "d") == page
+    again = show(first)
+    assert again != page
+    assert rows_of(manager, again) == [1, 1]
+    assert rows_of(manager, page) == [2, 2]
+
+
+@pytest.mark.parametrize("elsewhere", ["result", "display"])
+def test_an_id_another_output_has_is_not_taken_over(manager, elsewhere):
+    shared = made(3)
+    if elsewhere == "result":
+        page = show(shared)
+    else:
+        page = publish(shared, "other")
+    assert publish(shared, "d") == page
+    new = publish(made(4), "d")
+    assert new != page
+    assert rows_of(manager, page) == [3, 3]
+    assert rows_of(manager, new) == [4, 4]
+    # The display has the new id to itself, so the next update keeps it.
+    assert publish(made(5), "d") == new
+
+
+def test_an_update_leaves_the_new_tables_other_output_alone(manager):
+    new = made(2)
+    result_page = show(new)
+    page = publish(made(1), "d")
+    assert publish(new, "d") == result_page != page
+    assert rows_of(manager, result_page) == [2, 2]
+
+
+@pytest.mark.parametrize("updated", [0, 5])
+def test_an_update_with_every_slot_taken(manager, updated):
+    pages = [publish(made(i), f"d{i}") for i in range(16)]
+    assert publish(made(99), f"d{updated}") == pages[updated]
+    assert set(_paging._tables) == set(pages)
+    assert rows_of(manager, pages[updated]) == [99, 99]
+
+
+def test_an_updated_table_is_the_newest(manager):
+    page = publish(made(0), "d")
+    others = [show(made(i)) for i in range(1, 15)]  # one slot is free
+    publish(made(99), "d")
+    show(made(100))
+    show(made(101))
+    assert page in _paging._tables and others[0] not in _paging._tables
+
+
+class Shell:
+    execution_count = 1
+
+
+@pytest.fixture
+def sorting(manager, monkeypatch):
+    shell = Shell()
+    monkeypatch.setattr(_paging, "_shell", lambda: shell)
+    values = [3, 1, 2]
+    channel = opened(manager, {"a": values, "b": values})
+
+    def ask(offset, column="a", descending=False):
+        sort = {"column": column, "descending": descending}
+        return cells(channel.ask({"offset": offset, "sort": sort}))
+
+    return ask, values, shell
+
+
+def test_a_sort_is_done_again_from_the_first_row(sorting):
+    ask, values, _ = sorting
+    assert ask(0) == [1, 2, 3]
+    values[0] = 0
+    # Later pages keep to the order the first one had.
+    assert ask(1) == [2, 0]
+    assert ask(0) == [0, 1, 2]
+
+
+def test_a_later_cell_makes_a_kept_order_old(sorting):
+    ask, values, shell = sorting
+    assert ask(0) == [1, 2, 3]
+    values[0] = 0
+    shell.execution_count = 2
+    assert ask(1) == [1, 2]
+
+
+def test_two_orders_are_kept(sorting):
+    ask, values, _ = sorting
+    ask(0)
+    ask(0, "b")
+    ask(0)  # sorted again: now the newer of the two
+    ask(0, descending=True)  # drops b
+    values[0] = 0
+    assert ask(1) == [2, 0]  # kept
+    assert ask(1, "b") == [1, 2]  # sorted again
+
+
+def test_neighbouring_rows_are_read_at_once(manager):
+    reads = []
+
+    class Rows(list):
+        def __getitem__(self, at):
+            reads.append((at.start, at.stop))
+            return super().__getitem__(at)
+
+    channel = opened(manager, {"a": Rows([1, 2, 3, 0])})
+    sort = {"column": "a"}
+    channel.ask({"offset": 0, "sort": sort})
+    reads.clear()
+    assert cells(channel.ask({"offset": 1, "sort": sort})) == [1, 2, 3]
+    assert reads == [(0, 3)]
+
+
+def test_a_changed_index_is_the_error(manager):
+    frame = pd.DataFrame({"v": [1, 2]}, index=["a", "b"])
+    channel = opened(manager, frame)
+    frame.index = pd.MultiIndex.from_tuples([("a", 1), ("b", 2)])
+    reply = channel.ask({"request": 1, "offset": 0})
+    assert reply == {"request": 1, "error": "the table's index changed: run the cell again"}
+
+
 def test_messages_without_a_table_pass_through(manager):
     for msg in [{}, {"content": {"transient": {}, "data": {}}}, None]:
         assert _paging._keep_display_id(msg) is msg

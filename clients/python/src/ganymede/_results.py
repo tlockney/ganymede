@@ -80,11 +80,13 @@ def _to_json(value: Any, name: str, seen: set[int]) -> Any:
 
 
 def _publish(bundle: dict[str, Any]) -> None:
-    try:
-        from IPython.display import publish_display_data
-    except ImportError:
+    # Without a shell, publishing would create one, which replaces __main__.
+    shell = sys.modules.get("IPython.core.interactiveshell")
+    if shell is None or not shell.InteractiveShell.initialized():
         print(bundle["text/plain"])
         return
+    from IPython.display import publish_display_data
+
     publish_display_data(bundle)
 
 
@@ -97,12 +99,14 @@ def result(name: str, value: Any = None) -> None:
 
     Raises:
         TypeError: ``name`` isn't a string, or a value has no JSON form.
-        ValueError: ``name`` is empty, or a number is NaN or infinite.
+        ValueError: ``name`` is empty, a number is NaN or infinite, or a
+            string holds a lone surrogate.
     """
     if not isinstance(name, str):
         raise TypeError("ganymede.result: name must be a non-empty string")
     if name == "":
         raise ValueError("ganymede.result: name must be a non-empty string")
+    name = _to_json(name, name, set())
     data = _to_json(value, name, set())
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     _publish({RESULT_MIME: {"name": name, "value": data}, "text/plain": f"{name} = {text}"})

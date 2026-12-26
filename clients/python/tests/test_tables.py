@@ -380,3 +380,92 @@ def test_ipython_shows_the_three_representations():
     data, _ = DisplayFormatter().format(ganymede.table(ROWS))
     assert set(data) == {MIME, "text/html", "text/plain"}
     assert data["text/plain"].startswith("Table (")
+
+
+def test_a_series_is_sliced_by_position(manager):
+    # pandas 2 slices a float index by label.
+    counts = pd.Series([3, 2, 1], index=[2.5, 1.0, 3.0])
+    out = resource({"n": counts}, limit=2)
+    assert out["data"] == [{"n": 3}, {"n": 2}]
+    channel = manager.open(resource({"n": counts}, limit=1)["ganymede"]["page"])
+    assert channel.ask({"offset": 1})["rows"] == [[2], [1]]
+
+
+@pytest.mark.parametrize("make", [pa.array, lambda v: pa.chunked_array([v])])
+def test_a_dict_of_arrow_arrays(make):
+    assert column(make([10, 9, None])) == ("integer", [10, 9, None])
+    assert column(make(pa.array([1_000_000_001], pa.duration("ns")))) == ("duration", ["PT1S"])
+
+
+def test_an_integer_too_long_to_write():
+    huge = 10**5000
+    short = f"<integer of {huge.bit_length():,} bits>"
+    assert column([huge, 1])[1] == [short, 1]
+    assert column([Decimal(huge)])[1] == [short]
+    assert column([{huge: -huge}])[1] == [{short: short}]
+
+
+def test_long_names_stay_unique_once_clipped():
+    names = ["x" * 1000 + "a", "x" * 1000 + "b"]
+    out = resource([{names[0]: 1, names[1]: 2}])
+    clipped = "x" * 999 + "…"
+    assert [f["name"] for f in out["schema"]["fields"]] == [clipped, clipped + "_1"]
+    assert out["data"] == [{clipped: 1, clipped + "_1": 2}]
+
+
+def test_a_title_with_a_lone_surrogate():
+    bundle = ganymede.table(ROWS, title="a\ud800")._repr_mimebundle_()
+    assert bundle[MIME]["ganymede"]["title"] == "a?"
+    assert "<caption>a?</caption>" in bundle["text/html"]
+    bundle["text/html"].encode("utf-8")
+    bundle["text/plain"].encode("utf-8")
+
+
+def test_html_cells_are_clipped():
+    bundle = ganymede.table([{"v": list(range(1000))}])._repr_mimebundle_()
+    cell = bundle["text/html"].split("<td>")[1].split("</td>")[0]
+    assert len(cell) == 1000 and cell.endswith("…")
+
+
+def test_pyarrow_dtypes_are_declared():
+    # All null, so only the dtype can say what they are.
+    frame = pd.DataFrame(
+        {
+            "i": pd.array([None], dtype=pd.ArrowDtype(pa.int64())),
+            "d": pd.array([None], dtype=pd.ArrowDtype(pa.date32())),
+        }
+    )
+    assert schema(frame) == [("i", "integer"), ("d", "date")]
+
+
+def test_nesting_is_capped():
+    loop = []
+    loop.append(loop)
+    cell = column([loop])[1][0]
+    depth = 0
+    while isinstance(cell, list):
+        cell, depth = cell[0], depth + 1
+    assert (cell, depth) == ("…", 9)
+
+
+def test_a_datetime_whose_utc_is_past_the_last_year():
+    late = datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-2)))
+    assert column([late])[1] == ["9999-12-31T23:00:00.000Z"]
+
+
+def test_the_text_summary_is_capped():
+    text = repr(ganymede.table([{f"c{i:029d}": "x" * 30 for i in range(20)}] * 5))
+    assert len(text) == 4096 and text.endswith("…")
+
+
+def test_the_text_summary_has_20_columns():
+    text = repr(ganymede.table([{f"c{i:02d}": i for i in range(22)}]))
+    assert "c19" in text and "c20" not in text
+    assert "… 2 more columns" in text
+    assert text.splitlines()[-1].endswith("| 19")
+
+
+def test_numbers_are_grouped_from_10_000():
+    text = repr(ganymede.table({"year": [2020, 9999], "n": [10_000, 1_234_567]}))
+    assert "2020 to 9999" in text
+    assert "10,000 to 1,234,567" in text

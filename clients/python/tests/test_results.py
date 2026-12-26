@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from IPython import display
+from IPython.core.interactiveshell import InteractiveShell
 
 import ganymede
 
@@ -16,6 +17,7 @@ MIME = "application/vnd.ganymede.result+json"
 def published(monkeypatch):
     out = []
     monkeypatch.setattr(display, "publish_display_data", out.append)
+    monkeypatch.setattr(InteractiveShell, "initialized", lambda: True)
     return out
 
 
@@ -90,4 +92,10 @@ def test_result_refuses(published, value, error, message):
 def test_result_name(published, name, error):
     with pytest.raises(error, match="non-empty string"):
         ganymede.result(name, 1)
+    assert published == []
+
+
+def test_a_name_with_a_lone_surrogate_is_refused(published):
+    with pytest.raises(ValueError, match="lone surrogate"):
+        ganymede.result("a\ud800", 1)
     assert published == []
