@@ -58,29 +58,51 @@ enum KernelProviderReservation {
         return ["kernel_providers": table]
     }
 
-    /// The patch that turns kernel providers on in `config` (`ganymede.toml`
-    /// as read), or nil when the app writes nothing (ganymede#1302):
-    /// `[kernel_providers]` has an `enabled` key, `true` or `false`, which is
-    /// the person's choice; or `kernel_providers` or its `reserve` isn't a
-    /// table, which the server reports. A name already in `reserve`, in any
-    /// case (the server lowercases them), keeps its own requirement.
+    /// The patch that adds what kernel providers still need in `config`
+    /// (`ganymede.toml` as read), or nil when the app writes nothing
+    /// (ganymede#1302):
+    /// - With no `enabled` key, `enabled = true` and the `reserve` entries.
+    /// - With `enabled = true`, only the `reserve` entries missing for
+    ///   `kernelNames`, in a signed build.
+    /// - Nothing when `enabled` is `false` (the person's choice) or not a
+    ///   boolean, when `kernel_providers` or its `reserve` isn't a table (the
+    ///   server reports those), or when `token` is `""`: with auth off the
+    ///   server never opens the socket.
+    ///
+    /// A name already in `reserve`, in any case (the server lowercases them),
+    /// keeps its own requirement. `identity` is asked only when something may
+    /// be missing.
     static func missingPatch(
         in config: [String: Any],
         kernelNames: [String] = AppKernels.inAppKernelNames,
-        identity: AppIdentity?
+        identity: () -> AppIdentity?
     ) -> [String: Any]? {
+        if config["token"] as? String == "" { return nil }
+        var enabled = false
         var reserved: Set<String> = []
         if let value = config["kernel_providers"] {
-            guard let table = value as? [String: Any], table["enabled"] == nil else { return nil }
+            guard let table = value as? [String: Any] else { return nil }
+            if let value = table["enabled"] {
+                // Strictly: `as? Bool` alone takes the numbers 0 and 1 too.
+                guard GanymedeConfig.boolValue(value) == true else { return nil }
+                enabled = true
+            }
             if let reserve = table["reserve"] {
                 guard let reserve = reserve as? [String: Any] else { return nil }
                 reserved = Set(reserve.keys.map { $0.lowercased() })
             }
         }
-        return configPatch(
-            enabled: true,
-            kernelNames: kernelNames.filter { !reserved.contains($0.lowercased()) },
-            identity: identity)
+        let missing = kernelNames.filter { !reserved.contains($0.lowercased()) }
+        if enabled, missing.isEmpty { return nil }
+        var patch = configPatch(enabled: true, kernelNames: missing, identity: identity())
+        if enabled {
+            // Already on: the reservations alone, which only a signed build has.
+            guard var table = patch["kernel_providers"] as? [String: Any], table["reserve"] != nil
+            else { return nil }
+            table["enabled"] = nil
+            patch["kernel_providers"] = table
+        }
+        return patch
     }
 }
 

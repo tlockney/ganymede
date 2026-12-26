@@ -816,13 +816,27 @@ final class MenuBarDiscoveryTests: XCTestCase {
         try writeInfo(
             pid: 5001, port: 62026, rootDir: "/Users/me", token: "old", version: "0.21.0",
             extra: ["kernel_providers_socket": "/tmp/ganymede-kernels-5001.sock"])
-        XCTAssertEqual(check(), .notStale(jobPID: 5001))
+        XCTAssertEqual(check(), .notStale(jobPID: 5001, hasKernelProvidersSocket: true))
 
         // The menu bar's scan never asks for the providers.
         try writeInfo(pid: 5001, port: 62026, rootDir: "/Users/me", token: "old", version: "0.21.0")
         let result = MenuBarServerDiscovery(probe: probe, jobProbe: job)
             .scan(in: directory, homeDirectory: home)
         XCTAssertNil(result.primaryBackground)
+    }
+
+    /// The app's own world asks discovery what the checks asked it
+    /// (ganymede#1302).
+    @MainActor
+    func testTheSystemWorldPassesWantsKernelProvidersToDiscovery() async throws {
+        let (probe, job) = try staleSetup(jobPID: 5001, jobVersion: "0.21.0")
+        let world = SystemThisMacCheckWorld(
+            directory: directory, service: DisabledBackgroundServerService(),
+            discovery: MenuBarServerDiscovery(probe: probe, jobProbe: job))
+        let wanted = await world.staleBackgroundServer(wantsKernelProviders: true)
+        XCTAssertEqual(wanted.stale?.reason, .kernelProvidersOff)
+        let unwanted = await world.staleBackgroundServer(wantsKernelProviders: false)
+        XCTAssertEqual(unwanted, .notStale(jobPID: 5001))
     }
 
     func testALookupThatCouldntAskLaunchdIsUnknownNotNotStale() throws {

@@ -284,7 +284,8 @@ struct MenuBarServerDiscovery: Sendable {
         ) {
             return .stale(stale)
         }
-        return .notStale(jobPID: jobPID)
+        return .notStale(
+            jobPID: jobPID, hasKernelProvidersSocket: candidate.hasKernelProvidersSocket)
     }
 
     /// This app's own helper path when the app has a team identifier and

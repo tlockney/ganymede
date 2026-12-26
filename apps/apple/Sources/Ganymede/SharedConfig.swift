@@ -503,37 +503,86 @@ enum SharedConfig {
     }
 }
 
+/// Whether the background server is still owed a restart to read
+/// `[kernel_providers]` (ganymede#1302). `KernelProviderSettings` sets it with
+/// the write and `ThisMacChecks` clears it. Kept in `defaults`, so it survives
+/// a quit; in memory with none.
+@MainActor
+final class KernelProviderRestart {
+    static let key = "kernelProviderRestartOwed"
+    private let defaults: UserDefaults?
+    private var inMemory = false
+    /// How many times `owe` ran in this process: a check that was out when it
+    /// did asked without it, so another check follows.
+    private(set) var writes = 0
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+    }
+
+    var isOwed: Bool { defaults?.bool(forKey: Self.key) ?? inMemory }
+
+    func owe() {
+        set(true)
+        writes += 1
+    }
+
+    func settle() {
+        set(false)
+    }
+
+    private func set(_ owed: Bool) {
+        inMemory = owed
+        defaults?.set(owed, forKey: Self.key)
+    }
+}
+
 /// Turns `[kernel_providers]` on in `ganymede.toml` for the background
 /// server, which opens the socket the in-app kernels register over only with
-/// it (ganymede#1302). The caller decides when: only as the background server
-/// is turned on, or while it is.
+/// it (ganymede#1302). It writes only as the background server is turned on,
+/// or while it is on.
 @MainActor
 @Observable
 final class KernelProviderSettings {
-    /// Why the last `ensureEnabled` couldn't read or write the file.
+    /// Why the last write, or the read before it, failed.
     private(set) var error: String?
     @ObservationIgnored private let store: any GanymedeConfigStore
+    @ObservationIgnored private let restart: KernelProviderRestart
     @ObservationIgnored private let identity: () -> KernelProviderReservation.AppIdentity?
 
     init(
         store: any GanymedeConfigStore,
+        restart: KernelProviderRestart,
         identity: @escaping () -> KernelProviderReservation.AppIdentity? = {
             KernelProviderReservation.currentIdentity()
         }
     ) {
         self.store = store
+        self.restart = restart
         self.identity = identity
     }
 
+    /// Before Settings turns the background server on: writes, so the server
+    /// starts with the setting and no restart is owed. A failure stays in
+    /// `error`, and the server is turned on all the same.
+    func serverTurningOn() {
+        write()
+    }
+
+    /// At app start and when the background server's status is read again:
+    /// nothing unless it is enabled. A server that was on may have started
+    /// without what is written here, so a write owes it a restart.
+    func serverStatusChanged(_ status: SMAppService.Status) {
+        guard status == .enabled else { return }
+        if write() { restart.owe() }
+    }
+
     /// Writes what `KernelProviderReservation.missingPatch` says is missing,
-    /// and whether it wrote. `identity` is asked only when there is something
-    /// to write.
-    @discardableResult
-    func ensureEnabled() -> Bool {
+    /// and whether it wrote.
+    private func write() -> Bool {
         do {
             let config = try store.read()
-            guard KernelProviderReservation.missingPatch(in: config, identity: nil) != nil,
-                  let patch = KernelProviderReservation.missingPatch(in: config, identity: identity())
+            guard let patch = KernelProviderReservation.missingPatch(in: config, identity: identity)
             else {
                 error = nil
                 return false
@@ -558,8 +607,8 @@ final class MCPSettingsController {
     /// Whether `ganymede.toml` records an MCP choice. Until it does, Settings
     /// shows the default, and picking any mode writes it.
     @ObservationIgnored private(set) var choiceRecorded: Bool
-    /// The last background server restart's error, shown in Settings › MCP.
-    /// Cleared when a change starts.
+    /// The last background server restart's error, shown in Settings › MCP
+    /// and under Background Server. Cleared when a change starts.
     private(set) var restartError: String?
     @ObservationIgnored private let store: any GanymedeConfigStore
     @ObservationIgnored private let backgroundStatus: @Sendable () -> SMAppService.Status

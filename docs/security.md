@@ -402,8 +402,9 @@ a loopback check doesn't exclude a proxy:
   optional background server, the Mac app writes that to `ganymede.toml`
   (with a macOS code-signature reservation in signed builds) so it can
   register its in-app TypeScript and Python (`python`, Pyodide) kernels
-  over the socket, one connection each. An `enabled` value already in the
-  file is left alone. A server started by hand reads the same file, so
+  over the socket, one connection each. `enabled = false` is left alone;
+  with `enabled = true` a signed build adds the `reserve` entries missing
+  for those names. A server started by hand reads the same file, so
   once the setting is there it opens the socket too.
 
   > [!NOTE]

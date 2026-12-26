@@ -213,17 +213,13 @@ final class ThisMacChecks {
     /// job pid, or none, or the process is current); a check that couldn't
     /// tell leaves the set alone (#1441).
     @ObservationIgnored private(set) var handledStalePIDs: Set<Int32> = []
-    /// Set when the app has just written `[kernel_providers] enabled` while
-    /// the background server is on, so a server with no provider socket is
-    /// restarted once to pick it up (ganymede#1302). Cleared by the completed
-    /// check that asked with it, so a server that can't open the socket is
-    /// never restarted again for it.
-    @ObservationIgnored var kernelProvidersJustEnabled = false {
-        didSet { if kernelProvidersJustEnabled { kernelProvidersWrites += 1 } }
-    }
-    /// How many times it was set: a check that was out when it was set asked
-    /// without it, so its answer doesn't clear it and another check follows.
-    @ObservationIgnored private var kernelProvidersWrites = 0
+    /// Whether a server with no provider socket is owed a restart, since the
+    /// app wrote `[kernel_providers]` for it (ganymede#1302). Cleared only when
+    /// a restart ran or failed, the person chose `Later`, a check sees the job
+    /// with a socket, or the background server is off. So it outlasts a quit
+    /// and a check that couldn't tell, and a restarted server that can't open
+    /// the socket is never restarted again for it.
+    @ObservationIgnored let providerRestart: KernelProviderRestart
     /// How many kernels run on a stale background server, nil when they
     /// can't be listed (#1424). The default's request runs off the main
     /// thread.
@@ -258,9 +254,13 @@ final class ThisMacChecks {
         restartBackgroundServer = restart
     }
 
-    /// `world` is the app's own unless a test passes a fake.
-    init(world: (any ThisMacCheckWorld)? = nil) {
+    /// `world` is the app's own unless a test passes a fake. `providerRestart`
+    /// is kept in memory unless one is passed: the app's is persisted.
+    init(
+        world: (any ThisMacCheckWorld)? = nil, providerRestart: KernelProviderRestart? = nil
+    ) {
         self.world = world ?? SystemThisMacCheckWorld()
+        self.providerRestart = providerRestart ?? KernelProviderRestart()
     }
 
     // MARK: Checking
@@ -364,27 +364,35 @@ final class ThisMacChecks {
         guard world.isBackgroundServerEnabled else {
             handledStalePIDs.removeAll()
             // A server started later reads the setting as it starts.
-            kernelProvidersJustEnabled = false
+            providerRestart.settle()
             return
         }
         guard staleCheck == nil else { return }
-        let wants = kernelProvidersJustEnabled
-        let writes = kernelProvidersWrites
+        let wants = providerRestart.isOwed
+        let writes = providerRestart.writes
         staleCheck = Task { [weak self, world] in
             let check = await world.staleBackgroundServer(wantsKernelProviders: wants)
             guard let self else { return }
             await self.handle(check, wantsKernelProviders: wants)
             self.staleCheck = nil
-            if writes != self.kernelProvidersWrites {
+            // Owed since this check was asked: it asked without it.
+            if writes != self.providerRestart.writes {
                 self.checkStaleBackgroundServer()
-            } else if check != .unknown {
-                self.kernelProvidersJustEnabled = false
             }
         }
     }
 
+    /// What the recheck answered when a restart's turn came; nil when it
+    /// wasn't asked.
+    @MainActor
+    private final class Recheck {
+        var answer: StaleBackgroundServerCheck?
+    }
+
     /// Restarts `stale` at once when no kernel runs on it, else asks once:
-    /// `Later` leaves it running, and the menu bar keeps offering the restart.
+    /// `Later` leaves it running. The menu bar keeps offering an update's
+    /// restart; the in-app kernels appear at the server's next restart (the
+    /// menu bar's Restart Server).
     /// A yes restarts only if the same process is still the job's stale one
     /// and the background server is still enabled, checked again when the
     /// restart's turn comes: the person may have taken minutes to answer, and
@@ -394,8 +402,9 @@ final class ThisMacChecks {
         switch check {
         case .unknown:
             return
-        case .notStale(let jobPID):
+        case .notStale(let jobPID, let hasKernelProvidersSocket):
             handledStalePIDs.formIntersection(jobPID.map { [$0] } ?? [])
+            if hasKernelProvidersSocket { providerRestart.settle() }
             return
         case .stale(let server):
             stale = server
@@ -409,14 +418,40 @@ final class ThisMacChecks {
         case .restart:
             break
         case .ask:
-            guard let askToRestart, await askToRestart(stale, count) else { return }
+            guard let askToRestart else { return }
+            guard await askToRestart(stale, count) else {
+                providerRestart.settle()
+                return
+            }
         }
         guard world.isBackgroundServerEnabled, let restartBackgroundServer else { return }
         let world = world
-        _ = await restartBackgroundServer {
-            // Asked as the first check was, whatever the flag says by now.
-            await world.staleBackgroundServer(wantsKernelProviders: wantsKernelProviders)
-                .stale?.pid == stale.pid && world.isBackgroundServerEnabled
+        let recheck = Recheck()
+        let restarted = await restartBackgroundServer {
+            // Asked as the first check was, whatever is owed by now.
+            let answer = await world.staleBackgroundServer(
+                wantsKernelProviders: wantsKernelProviders)
+            recheck.answer = answer
+            return answer.stale?.pid == stale.pid && world.isBackgroundServerEnabled
+        }
+        // False without the recheck: a restart already queued covers this one
+        // (or the server is off).
+        if !restarted, let answer = recheck.answer {
+            switch answer {
+            case .unknown:
+                // The next check tries this process again. None is asked for
+                // here, which could go round without end.
+                handledStalePIDs.remove(stale.pid)
+                return
+            case .notStale(_, let hasKernelProvidersSocket):
+                if hasKernelProvidersSocket { providerRestart.settle() }
+            case .stale:
+                // Another process, or the server was turned off: the check
+                // that follows handles it.
+                break
+            }
+        } else {
+            providerRestart.settle()
         }
         refresh()
     }

@@ -367,7 +367,14 @@ private struct BackgroundServerSettings: View {
                         .foregroundStyle(.red)
                 }
                 if controller.isEnabled, let error = model.kernelProviderError {
-                    Text("The background server won’t offer the in-app kernels: \(error)")
+                    Text("Ganymede couldn’t set up the in-app kernels in ganymede.toml: \(error)")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                // Also under MCP. Not gated on the toggle: a failed restart can
+                // leave the server off.
+                if let error = model.backgroundRestartError {
+                    Text("Could not restart the background server: \(error)")
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
@@ -546,7 +553,7 @@ private struct MCPSettings: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
-            if let error = model.mcpRestartError {
+            if let error = model.backgroundRestartError {
                 Text("Could not restart the background server: \(error)")
                     .font(.caption)
                     .foregroundStyle(.red)

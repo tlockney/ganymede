@@ -81,7 +81,9 @@ the longer of the two.
 - **Off by default.** `[kernel_providers] enabled = true` in the server's
   config makes the server open the socket. The Mac app writes it to
   `ganymede.toml` for its background server, unless an `enabled` value is
-  there already. A `ganymede serve` started by hand opens the socket only
+  there already or `token` is `""`; to an `enabled = true` of yours a
+  signed build adds only the missing `reserve` entries for its kernel
+  names. A `ganymede serve` started by hand opens the socket only
   if its config has the setting, as it does when it reads that same file.
   With auth off (`token = ""`) the socket stays closed: anyone who can
   reach the port can run code already, so a provider check adds nothing.

@@ -206,8 +206,9 @@ struct StaleBackgroundServer: Equatable, Sendable {
 enum StaleBackgroundServerCheck: Equatable, Sendable {
     case stale(StaleBackgroundServer)
     /// A completed check: launchd named this job pid (or none) and the
-    /// process isn't stale.
-    case notStale(jobPID: Int32?)
+    /// process isn't stale. `hasKernelProvidersSocket` when the job's info
+    /// file was read and names a provider socket (ganymede#1302).
+    case notStale(jobPID: Int32?, hasKernelProvidersSocket: Bool = false)
     /// Couldn't tell: `launchctl` failed or timed out, or the job's info
     /// file or live server didn't pass.
     case unknown

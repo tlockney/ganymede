@@ -6,13 +6,19 @@
   now writes it, with `reserve` for those names in a signed build: before
   Settings turns the server on, and for one already on at app start or when
   its status changes.
-- A file with an `enabled` value, `true` or `false`, is left alone, and so
-  are `reserve` entries, matched without case.
+- `enabled = false`, or a value that isn't a boolean, is left alone. With
+  `enabled = true` a signed build adds only the missing `reserve` entries,
+  matching names without case. `token = ""` gets nothing: the server opens
+  no socket with auth off.
 - A server running without the setting is restarted through the same path as
   one left over from an update: at once with no kernels, else after asking.
-  Only the check right after a write does this, so a server that can't open
-  the socket isn't restarted again.
+- The restart owed is kept in the app's defaults, so it survives a quit. It
+  is cleared when a restart runs or fails (or one already queued covers it),
+  on **Later**, when a check sees the server's socket, and when the server is
+  off. A check that can't tell keeps it. So a server that can't open the
+  socket isn't restarted twice.
 - A server already asked about for an update in the same run isn't asked
-  about again for the setting.
+  again for the setting until the next launch.
+- A failed restart now shows under Background Server too, not only under MCP.
 - `ganymede.toml` is shared with hand-run `ganymede serve`, which then opens
-  the socket too.
+  the socket too. `ganymede` 0.18.0 and earlier refuse the table.

@@ -117,15 +117,21 @@ true` (with `reserve` for its kernel names in a signed build) to
 `ganymede.toml` when you turn the background server on, or, where it is
 already on, when the app starts or hears of the change. A server running
 without the setting restarts, at once with no kernels running and after
-asking otherwise, at most once for each write. An `enabled` value you set
-is left alone, so `enabled = false` keeps the in-app kernels off the
-background server. A hand-run `ganymede serve` reads the same file and
-opens the socket too.
+asking otherwise; after **Later**, the kernels appear at its next restart
+(**Restart Server** in the menu bar). Nothing is written while the server
+is off, though the setting stays if turning it on fails. `enabled =
+false` keeps the in-app kernels off the background server; with `enabled
+= true` a signed build adds only missing `reserve` entries. With `token =
+""` nothing is written, since the server opens no socket with auth off. A
+hand-run `ganymede serve` reads the same file and opens the socket too.
+`ganymede` 0.18.0 and earlier refuse a `ganymede.toml` with
+`[kernel_providers]`, so update a separately installed copy.
 
 > [!NOTE]
 > **Unreleased.** Available only from a build of `main` (HEAD), not in
-> the latest release, where the app doesn't write `[kernel_providers]`
-> and you add it yourself.
+> the latest release, where the app doesn't write `[kernel_providers]`:
+> add `[kernel_providers]` with `enabled = true` yourself and restart the
+> background server. The next version adds the `reserve` entries.
 
 The menu bar item is a persistent standalone helper (`GanymedeMenuBar.app`,
 `com.ganymede-server.Ganymede.menubar` LaunchAgent), on by default and

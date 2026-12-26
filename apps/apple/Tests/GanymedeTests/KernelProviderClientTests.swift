@@ -1025,7 +1025,7 @@ final class KernelProviderClientTests: XCTestCase {
     private func missingTable(
         _ config: [String: Any], identity: KernelProviderReservation.AppIdentity?
     ) -> [String: Any]? {
-        KernelProviderReservation.missingPatch(in: config, identity: identity)?["kernel_providers"]
+        KernelProviderReservation.missingPatch(in: config, identity: { identity })?["kernel_providers"]
             as? [String: Any]
     }
 
@@ -1038,11 +1038,50 @@ final class KernelProviderClientTests: XCTestCase {
         }
     }
 
-    func testMissingPatchLeavesAnEnabledValueAlone() {
-        for enabled in [true, false] {
-            XCTAssertNil(KernelProviderReservation.missingPatch(
-                in: ["kernel_providers": ["enabled": enabled]], identity: signed))
+    func testMissingPatchAddsOnlyTheMissingReservationsWhenAlreadyEnabled() throws {
+        let none = try XCTUnwrap(missingTable(["kernel_providers": ["enabled": true]], identity: signed))
+        XCTAssertNil(none["enabled"])
+        XCTAssertEqual(
+            Set(try XCTUnwrap(none["reserve"] as? [String: String]).keys),
+            Set(AppKernels.inAppKernelNames))
+
+        let one = try XCTUnwrap(missingTable(
+            ["kernel_providers": ["enabled": true, "reserve": ["CDP-Browser": "mine"]]], identity: signed))
+        XCTAssertNil(one["enabled"])
+        XCTAssertEqual(
+            Set(try XCTUnwrap(one["reserve"] as? [String: String]).keys),
+            [AppKernels.pyodideKernelName])
+    }
+
+    func testMissingPatchAsksWhoItIsOnlyWhenSomethingMayBeMissing() {
+        var asked = 0
+        let identity: () -> KernelProviderReservation.AppIdentity? = {
+            asked += 1
+            return self.signed
         }
+        let complete: [[String: Any]] = [
+            ["kernel_providers": ["enabled": true, "reserve": ["Cdp-Browser": "a", "PYTHON": "b"]]],
+            ["kernel_providers": ["enabled": false]],
+            ["token": ""],
+        ]
+        for config in complete {
+            XCTAssertNil(KernelProviderReservation.missingPatch(in: config, identity: identity))
+        }
+        XCTAssertEqual(asked, 0)
+    }
+
+    func testMissingPatchWritesNothingWhenDisabledOrNotABoolean() {
+        let values: [Any] = [false, 1, 0, "true"]
+        for enabled in values {
+            XCTAssertNil(
+                missingTable(["kernel_providers": ["enabled": enabled]], identity: signed), "\(enabled)")
+        }
+    }
+
+    func testMissingPatchWritesNothingWithAuthOff() {
+        XCTAssertNil(missingTable(["token": ""], identity: signed))
+        XCTAssertNil(missingTable(["token": "", "kernel_providers": ["enabled": true]], identity: signed))
+        XCTAssertNotNil(missingTable(["token": "secret"], identity: signed))
     }
 
     func testMissingPatchKeepsExistingReservationsWhateverTheirCase() throws {
@@ -1061,13 +1100,12 @@ final class KernelProviderClientTests: XCTestCase {
         let table = try XCTUnwrap(missingTable([:], identity: nil))
         XCTAssertEqual(table["enabled"] as? Bool, true)
         XCTAssertNil(table["reserve"])
+        XCTAssertNil(missingTable(["kernel_providers": ["enabled": true]], identity: nil))
     }
 
     func testMissingPatchWritesNothingOverAValueThatIsNotATable() {
-        XCTAssertNil(KernelProviderReservation.missingPatch(
-            in: ["kernel_providers": true], identity: signed))
-        XCTAssertNil(KernelProviderReservation.missingPatch(
-            in: ["kernel_providers": ["reserve": "cdp-browser"]], identity: signed))
+        XCTAssertNil(missingTable(["kernel_providers": true], identity: signed))
+        XCTAssertNil(missingTable(["kernel_providers": ["reserve": "cdp-browser"]], identity: signed))
     }
 
     func testReservationRejectsMissingOrUnsafeIdentifiersAndOmitsReserveWhenUnsigned() throws {
